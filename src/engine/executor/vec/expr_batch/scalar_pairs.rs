@@ -1,5 +1,6 @@
 //! Ordered scalar residuals read source rows without gathering pair payloads.
 use super::*;
+use crate::engine::expr_program::EvalScratch;
 
 impl BatchExprProgram {
     pub(crate) fn scalar_pairs_eligible(&self, schema: &BatchSchema) -> bool {
@@ -86,40 +87,42 @@ impl BatchExprProgram {
             build_rows.len() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        with_eval_scratch(|scratch| {
-            for position in 0..build_rows.len() {
-                if position & crate::engine::cancel::SCALAR_ROW_CANCEL_MASK == 0 {
-                    crate::engine::cancel::check_cancelled()?;
-                }
-                let (a, b) = (first_rows[position], second_rows[position]);
-                for &index in references {
-                    let (column, row, changed) = if index < first.len() {
-                        (&first[index], a, last_first != Some(a))
-                    } else {
-                        (&second[index - first.len()], b, last_second != Some(b))
-                    };
-                    if changed {
-                        values[index] =
-                            column.typed_value_at(row as usize, schema.fields()[index].column_type);
-                    }
-                }
-                last_first = Some(a);
-                last_second = Some(b);
-                let value = program.eval_row(&RowView::from_values(&values), scratch)?;
-                if crate::engine::expr::truthiness_may_warn(&value) {
-                    if deferred.capacity() == 0 {
-                        deferred = crate::engine::executor::mem_budget::try_vec_with_capacity(
-                            build_rows.len(),
-                            "scalar pair truthiness",
-                        )?;
-                    }
-                    deferred.push((position, value));
+        let mut scratch = if build_rows.len() >= 128 {
+            program.pair_scratch(|bytes| charge.add_within(bytes, charge.remaining()))
+        } else {
+            EvalScratch::default()
+        };
+        for position in 0..build_rows.len() {
+            if position & crate::engine::cancel::SCALAR_ROW_CANCEL_MASK == 0 {
+                crate::engine::cancel::check_cancelled()?;
+            }
+            let (a, b) = (first_rows[position], second_rows[position]);
+            for &index in references {
+                let (column, row, changed) = if index < first.len() {
+                    (&first[index], a, last_first != Some(a))
                 } else {
-                    truth.set(position, crate::engine::expr::truthy(&value));
+                    (&second[index - first.len()], b, last_second != Some(b))
+                };
+                if changed {
+                    values[index] =
+                        column.typed_value_at(row as usize, schema.fields()[index].column_type);
                 }
             }
-            Ok(())
-        })?;
+            last_first = Some(a);
+            last_second = Some(b);
+            let value = program.eval_row(&RowView::from_values(&values), &mut scratch)?;
+            if crate::engine::expr::truthiness_may_warn(&value) {
+                if deferred.capacity() == 0 {
+                    deferred = crate::engine::executor::mem_budget::try_vec_with_capacity(
+                        build_rows.len(),
+                        "scalar pair truthiness",
+                    )?;
+                }
+                deferred.push((position, value));
+            } else {
+                truth.set(position, crate::engine::expr::truthy(&value));
+            }
+        }
         for (position, value) in deferred {
             truth.set(position, crate::engine::expr::truthy(&value));
         }

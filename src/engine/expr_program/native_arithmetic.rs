@@ -4,6 +4,64 @@ use super::*;
 
 const STACK_SLOTS: usize = 16;
 const MAX_INSTRUCTIONS: usize = 127;
+// A signed integer division retains at most four fractional scratch words
+// (36 digits). These numerators fit the fixed-width lane at every setting.
+const ALWAYS_FIXED_DIVIDEND: u64 = (i128::MAX / crate::util::decimal_pow::POW10_I128[36]) as u64;
+
+/// FLOOR/CEIL of an exact signed division only need the quotient and whether
+/// the fractional part survives the division's intermediate DECIMAL scale.
+/// Leave NULL, zero divisors, overflow and other operand types to the tree.
+pub(super) fn round_integral_division(
+    node: &ExprNode,
+    ceil: bool,
+    row: &dyn RowSource,
+) -> Option<i64> {
+    let ExprNode::Binary {
+        left,
+        op: BinaryOp::Div,
+        right,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let left = left.checked_integer(row)?;
+    let right = right.checked_integer(row)?;
+    let precision = (left.unsigned_abs() > ALWAYS_FIXED_DIVIDEND)
+        .then(crate::engine::expr::session_div_precision_increment);
+    // High-precision division of a large value can produce a wide DECIMAL.
+    // Its rounding can keep a DECIMAL result even when the quotient fits i64.
+    if precision.is_some_and(|precision| precision > 18) {
+        return None;
+    }
+    let quotient = left.checked_div(right)?;
+    let negative = (left < 0) ^ (right < 0);
+    if ceil == negative {
+        return Some(quotient);
+    }
+    let remainder = (left % right).unsigned_abs();
+    if remainder == 0 {
+        return Some(quotient);
+    }
+    let scale = crate::util::decimal::division_intermediate_scale(
+        0,
+        0,
+        precision.unwrap_or_else(crate::engine::expr::session_div_precision_increment),
+    );
+    let survives = crate::util::decimal_pow::POW10_I64
+        .get(usize::from(scale))
+        .is_none_or(|&factor| {
+            u128::from(remainder) * factor as u128 >= u128::from(right.unsigned_abs())
+        });
+    if !survives {
+        return Some(quotient);
+    }
+    if ceil {
+        quotient.checked_add(1)
+    } else {
+        quotient.checked_sub(1)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Instruction {
@@ -247,5 +305,69 @@ impl NativeArithmetic {
         } else {
             Value::Int(stack[0])
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_integral_division_matches_decimal_rounding() {
+        let node = ExprNode::Binary {
+            left: Box::new(ExprNode::Column(0)),
+            op: BinaryOp::Div,
+            right: Box::new(ExprNode::Column(1)),
+            semantics: BinarySemantics::default(),
+        };
+        let integers = [
+            i64::MIN,
+            -1_000_000_001,
+            -1_000_000_000,
+            -9,
+            -1,
+            0,
+            1,
+            9,
+            1_000_000_000,
+            1_000_000_001,
+            i64::MAX,
+        ];
+        for div_precision_increment in [0, 4, 9, 18, 30] {
+            let mut session = crate::engine::api::SessionContext::default();
+            session.sysvars.div_precision_increment = div_precision_increment;
+            crate::engine::expr::with_session_expr_info(&session, || {
+                for left in integers {
+                    for right in integers {
+                        let row = [Value::Int(left), Value::Int(right)];
+                        for ceil in [false, true] {
+                            let fast = round_integral_division(&node, ceil, &row.as_slice());
+                            if left.checked_div(right).is_none()
+                                || (div_precision_increment > 18
+                                    && left.unsigned_abs() > ALWAYS_FIXED_DIVIDEND)
+                            {
+                                assert_eq!(fast, None);
+                                continue;
+                            }
+                            let decimal = eval_arithmetic(&row[0], BinaryOp::Div, &row[1]).unwrap();
+                            let rounded =
+                                crate::engine::expr::eval_ceil_floor(&decimal, ceil).unwrap();
+                            assert_eq!(
+                                fast.map(Value::Int),
+                                Some(rounded),
+                                "left={left}, right={right}, ceil={ceil}, incr={div_precision_increment}"
+                            );
+                        }
+                    }
+                }
+            });
+        }
+        for left in [Value::Null, Value::UInt(1), Value::DecimalCompact(1, 1)] {
+            let values = [left, Value::Int(3)];
+            assert_eq!(
+                round_integral_division(&node, false, &values.as_slice()),
+                None
+            );
+        }
     }
 }

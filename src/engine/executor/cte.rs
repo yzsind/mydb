@@ -22,6 +22,7 @@ use crate::storage::{error, Database, IsolationLevel, TxnView};
 use crate::types::{Column, ColumnType, QueryError, Value};
 
 mod aggregate_existence;
+pub(super) mod bitmap_substitution;
 mod consumer_domain;
 pub(super) mod grouped_domain;
 mod grouped_share;
@@ -884,8 +885,44 @@ pub(super) fn materialize_ctes(
         ctes,
         body,
         registry,
-        &materialize_single_cte_filtered,
+        &|db, session, cte, visible, registry, filter| {
+            materialize_single_cte_filtered(
+                db,
+                session,
+                cte,
+                visible,
+                registry,
+                filter,
+                recursive_bitmap_consumer(ctes, body, cte),
+            )
+        },
     )
+}
+
+pub(super) fn recursive_bitmap_consumer<'a>(
+    ctes: &[CteDef],
+    body: &'a Statement,
+    cte: &CteDef,
+) -> Option<&'a Select> {
+    let Statement::Select(select) = body else {
+        return None;
+    };
+    let [table] = select.from.as_slice() else {
+        return None;
+    };
+    // Recursive results are excluded from the session CTE cache. Restrict
+    // the history only when no other producer or consumer reads this spool.
+    if cte.is_recursive
+        && table.name.eq_ignore_ascii_case(&cte.name)
+        && !ctes.iter().any(|other| {
+            !other.name.eq_ignore_ascii_case(&cte.name)
+                && statement_references_cte(&other.query, &cte.name)
+        })
+    {
+        Some(select)
+    } else {
+        None
+    }
 }
 
 /// Share dependency ordering, parallel admission, domains, caching and consumer
@@ -2138,7 +2175,7 @@ pub(super) fn materialize_single_cte(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
 ) -> Result<CteResult, QueryError> {
-    materialize_single_cte_filtered(db, session, cte, visible, registry, None)
+    materialize_single_cte_filtered(db, session, cte, visible, registry, None, None)
 }
 
 fn materialize_single_cte_filtered(
@@ -2148,6 +2185,7 @@ fn materialize_single_cte_filtered(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
     filter: Option<crate::planner::RuntimeFilter>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     let depth_limit = session.cte_max_recursion_depth;
     with_cte_registry_extended(visible, || {
@@ -2160,7 +2198,16 @@ fn materialize_single_cte_filtered(
             ));
         }
         if self_ref {
-            materialize_recursive(db, session, cte, registry, depth_limit, None, None)
+            materialize_recursive(
+                db,
+                session,
+                cte,
+                registry,
+                depth_limit,
+                None,
+                None,
+                output_consumer,
+            )
         } else {
             materialize_non_recursive(db, session, cte, registry, filter)
         }
@@ -2980,6 +3027,7 @@ pub(super) fn analyze_materialize_cte(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
     filter: Option<crate::planner::RuntimeFilter>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     // UNION ALL branch path: every branch's display plan was pre-planned
     // (LEFT in `cte_plans`, branches 1.. in `cte_extras`). Drive each
@@ -3019,7 +3067,16 @@ pub(super) fn analyze_materialize_cte(
             let io_start = db.buffer_stats_counts();
             let depth_limit = session.cte_max_recursion_depth;
             let result = with_cte_registry_extended(visible, || {
-                materialize_recursive(db, session, cte, registry, depth_limit, Some(plan), None)
+                materialize_recursive(
+                    db,
+                    session,
+                    cte,
+                    registry,
+                    depth_limit,
+                    Some(plan),
+                    None,
+                    output_consumer,
+                )
             })?;
             super::select::analyze_stats::record_if_absent_with_io_snapshot(
                 db,
@@ -3600,7 +3657,16 @@ pub(super) fn materialize_ctes_in_view(
                     ));
                 }
                 let depth = session.cte_max_recursion_depth;
-                materialize_recursive(db, &mut session, cte, registry, depth, None, Some(txn))
+                materialize_recursive(
+                    db,
+                    &mut session,
+                    cte,
+                    registry,
+                    depth,
+                    None,
+                    Some(txn),
+                    None,
+                )
             } else {
                 materialize_cte_in_view(db, txn, cte, registry)
             }
@@ -3630,6 +3696,7 @@ fn materialize_recursive(
     depth_limit: u32,
     execution_plan: Option<&crate::planner::PhysicalPlan>,
     read_view: Option<TxnView>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     let (anchor_stmt, recursive_selects, union_all) = recursive_parts(cte)?;
     let (limit, offset) = match &cte.query {
@@ -3874,6 +3941,45 @@ fn materialize_recursive(
             }
         })
         .collect::<Result<Vec<_>, QueryError>>()?;
+    if union_all && row_cap == usize::MAX && offset == 0 {
+        if let (Some(consumer), [step]) = (output_consumer, recursive_selects.as_slice()) {
+            if let Some(plan) = supplied_branches
+                .map(|(_, plan)| plan)
+                .or(owned_recursive_plans[0].as_ref())
+            {
+                let measurement =
+                    execution_plan.map(|_| (std::time::Instant::now(), db.buffer_stats_counts()));
+                if let Some(result) = bitmap_substitution::try_execute(
+                    &cte.name,
+                    step,
+                    plan,
+                    &working,
+                    consumer,
+                    depth_limit,
+                    db.data_dir(),
+                )? {
+                    if let (Some(root), Some((start, io))) = (execution_plan, measurement) {
+                        let union = match root {
+                            crate::planner::PhysicalPlan::Materialize { input, .. } => {
+                                input.as_ref()
+                            }
+                            other => other,
+                        };
+                        super::select::analyze_stats::record_bitmap_recursion(
+                            db,
+                            union,
+                            plan,
+                            start.elapsed().as_nanos(),
+                            result.visited,
+                            working.nrows() as u64,
+                            io,
+                        );
+                    }
+                    return Ok(result.output);
+                }
+            }
+        }
+    }
     let scalar_step = if recursive_selects.len() == 1 {
         supplied_branches
             .map(|(_, plan)| plan)

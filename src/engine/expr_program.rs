@@ -664,10 +664,11 @@ impl RowSource for RowView<'_> {
     }
 }
 
-/// Invocation-owned evaluation marker. Shared regex caches live in
-/// `func_cache`; this empty state needs neither allocation nor a TLS borrow.
+/// Invocation-owned evaluation state. Ordinary scalar calls keep it empty.
 #[derive(Default)]
-pub(crate) struct EvalScratch {}
+pub(crate) struct EvalScratch {
+    pair_substring_bounds: Option<Box<borrowed_compare::PairSubstringBounds>>,
+}
 
 thread_local! {
     /// When set, `compile_node` refuses sub-expression `LegacyEscape` and
@@ -2077,6 +2078,14 @@ impl ExprProgram {
         scratch: &mut EvalScratch,
     ) -> Result<Value, QueryError> {
         self.eval_source(row, scratch)
+    }
+
+    pub(crate) fn pair_scratch(&self, admit: impl FnOnce(usize) -> bool) -> EvalScratch {
+        EvalScratch {
+            pair_substring_bounds: borrowed_compare::PairSubstringBounds::compile(
+                &self.root, admit,
+            ),
+        }
     }
 
     #[allow(dead_code)]
@@ -3643,18 +3652,20 @@ impl BinarySemantics {
         if !matches!(self.integer_constant, IntegerKernel::None) {
             return None;
         }
-        crate::engine::expr::with_compare_collation(self.collation_id, || {
-            let order = crate::engine::expr::compare_borrowed_strings(left, right)?;
-            Some(Value::Int(match op {
-                BinaryOp::Eq | BinaryOp::NullSafeEq => order.is_eq(),
-                BinaryOp::NotEq => !order.is_eq(),
-                BinaryOp::Lt => order.is_lt(),
-                BinaryOp::LtEq => !order.is_gt(),
-                BinaryOp::Gt => order.is_gt(),
-                BinaryOp::GtEq => !order.is_lt(),
-                _ => return None,
-            } as i64))
-        })
+        let order = crate::engine::expr::compare_borrowed_strings_with_collation(
+            left,
+            right,
+            self.collation_id,
+        )?;
+        Some(Value::Int(match op {
+            BinaryOp::Eq | BinaryOp::NullSafeEq => order.is_eq(),
+            BinaryOp::NotEq => !order.is_eq(),
+            BinaryOp::Lt => order.is_lt(),
+            BinaryOp::LtEq => !order.is_gt(),
+            BinaryOp::Gt => order.is_gt(),
+            BinaryOp::GtEq => !order.is_lt(),
+            _ => return None,
+        } as i64))
     }
 
     fn compare(&self, left: &Value, op: BinaryOp, right: &Value) -> Result<Value, QueryError> {
@@ -8008,6 +8019,25 @@ impl ExprNode {
                 suppress_string_truncation,
                 result_coercion,
             } => {
+                if matches!(kernel, FunctionKernel::Floor | FunctionKernel::Ceil) {
+                    if let [arg] = args.as_slice() {
+                        if let Some(value) = native_arithmetic::round_integral_division(
+                            arg,
+                            matches!(kernel, FunctionKernel::Ceil),
+                            row,
+                        ) {
+                            return match result_coercion {
+                                Some(result_type) => {
+                                    crate::engine::expr::coerce_result_to_expr_type(
+                                        Value::Int(value),
+                                        *result_type,
+                                    )
+                                }
+                                None => Ok(Value::Int(value)),
+                            };
+                        }
+                    }
+                }
                 let mut evaluate = || {
                     crate::engine::expr::with_compare_collation(*collation_id, || {
                         kernel.eval(args, row, scratch)

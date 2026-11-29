@@ -11319,13 +11319,28 @@ pub(crate) fn eval_abs(value: &Value) -> Result<Value, QueryError> {
 /// MySQL `CEIL()` / `FLOOR()`: exact arguments yield a BIGINT, approximate
 /// arguments stay DOUBLE.
 pub(crate) fn eval_ceil_floor(value: &Value, ceil: bool) -> Result<Value, QueryError> {
+    match value {
+        Value::Int(_) | Value::UInt(_) => return Ok(value.clone()),
+        Value::DecimalCompact(magnitude, scale)
+            if *scale <= crate::util::decimal_pow::POW10_I128_MAX_EXP =>
+        {
+            // Any scale beyond the i64 power table makes the absolute
+            // value smaller than one (including i64::MIN).
+            let rounded = match crate::util::decimal_pow::POW10_I64.get(usize::from(*scale)) {
+                Some(&divisor) => {
+                    let whole = magnitude / divisor;
+                    let remainder = magnitude % divisor;
+                    whole + i64::from(ceil && remainder > 0) - i64::from(!ceil && remainder < 0)
+                }
+                None => i64::from(ceil && *magnitude > 0) - i64::from(!ceil && *magnitude < 0),
+            };
+            return Ok(Value::Int(rounded));
+        }
+        _ => {}
+    }
     if let Some((mag, scale)) = exact_parts_i128(value) {
         if scale == 0 {
-            // Already integral — preserve the (un)signedness.
-            return Ok(match value {
-                Value::Int(_) | Value::UInt(_) => value.clone(),
-                _ => make_int_from_i128(mag),
-            });
+            return Ok(make_int_from_i128(mag));
         }
         if let Some(shift) = crate::util::decimal::pow10_i128(scale as u32) {
             let q = if ceil {
@@ -12768,6 +12783,7 @@ impl BitAggregateState {
 pub(crate) fn string_extent_arg(value: &Value) -> i64 {
     use num_traits::ToPrimitive;
     match value {
+        Value::Int(value) | Value::DecimalCompact(value, 0) => *value,
         Value::UInt(value) => (*value).min(i64::MAX as u64) as i64,
         Value::DecimalCompact(magnitude, scale) => {
             fixed_decimal_string_extent(i128::from(*magnitude), *scale, value)
@@ -24968,6 +24984,22 @@ fn eval_arithmetic_inner(left: &Value, op: BinaryOp, right: &Value) -> Result<Va
                 | Value::Bytes(_)
         )
     {
+        // Scaling and the intermediate precision cap are immaterial for a
+        // scale-zero result that already fits in the compact coefficient.
+        if let (Some(left), Some(right)) =
+            (compact_integral_value(left), compact_integral_value(right))
+        {
+            let result = match op {
+                BinaryOp::Add => left.checked_add(right),
+                BinaryOp::Sub => left.checked_sub(right),
+                BinaryOp::Mul => left.checked_mul(right),
+                BinaryOp::Mod => left.checked_rem(right),
+                _ => None,
+            };
+            if let Some(result) = result {
+                return Ok(Value::DecimalCompact(result, 0));
+            }
+        }
         if let (Some(left_decimal), Some(right_decimal)) =
             (left.exact_decimal(), right.exact_decimal())
         {
@@ -25096,6 +25128,14 @@ fn eval_arithmetic_inner(left: &Value, op: BinaryOp, right: &Value) -> Result<Va
         ));
     }
     Ok(Value::Double(value))
+}
+
+#[inline]
+fn compact_integral_value(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int(value) | Value::DecimalCompact(value, 0) => Some(*value),
+        _ => None,
+    }
 }
 
 /// Apply MySQL's unsigned subtraction result rule after the common arithmetic
@@ -25521,6 +25561,11 @@ pub(crate) fn cast_to_decimal(
     scale: u8,
 ) -> Result<Value, QueryError> {
     use crate::util::decimal as dk;
+    if scale == 0 {
+        if let Some(magnitude) = compact_integral_value(value) {
+            return finish_cast_to_decimal(i128::from(magnitude), precision, scale);
+        }
+    }
     let approximate_text = match value {
         Value::Float(number) if number.is_finite() => Some(number.to_string()),
         Value::Double(number) if number.is_finite() => Some(number.to_string()),
@@ -25920,15 +25965,21 @@ fn try_decimal_division(left: &Value, right: &Value) -> Option<Result<Value, Que
     let exponent = i32::from(result_scale) - i32::from(l_scale) + i32::from(r_scale);
     let (numerator, denominator) = if exponent >= 0 {
         (
-            l_mag.checked_mul(10i128.checked_pow(exponent as u32)?)?,
+            l_mag.checked_mul(crate::util::decimal::pow10_i128(exponent as u32)?)?,
             r_mag,
         )
     } else {
         (
             l_mag,
-            r_mag.checked_mul(10i128.checked_pow((-exponent) as u32)?)?,
+            r_mag.checked_mul(crate::util::decimal::pow10_i128((-exponent) as u32)?)?,
         )
     };
+    if let (Ok(numerator), Ok(denominator)) = (i64::try_from(numerator), i64::try_from(denominator))
+    {
+        if let Some(result) = numerator.checked_div(denominator) {
+            return Some(Ok(Value::DecimalCompact(result, result_scale)));
+        }
+    }
     let result_mag = numerator.checked_div(denominator)?;
     Some(Ok(make_exact_decimal_value(result_mag, result_scale)))
 }
@@ -27551,7 +27602,12 @@ fn with_string_search_binary<T>(binary: bool, f: impl FnOnce() -> T) -> T {
 
 #[inline]
 fn compare_strings_with_scope(l: &str, r: &str) -> Ordering {
-    match COMPARE_COLLATION_ID.with(std::cell::Cell::get) {
+    compare_strings_with_collation(l, r, current_compare_collation_id())
+}
+
+#[inline]
+fn compare_strings_with_collation(l: &str, r: &str, collation: Option<u16>) -> Ordering {
+    match collation {
         Some(id) => crate::charset::compare_strings_by_id(id, l, r),
         None => crate::charset::default_compare_strings(l, r),
     }
@@ -27563,6 +27619,17 @@ pub(crate) fn compare_borrowed_strings(l: &str, r: &str) -> Option<Ordering> {
     NUMERIC_COMPARISON_CONTEXT
         .with(|context| context.get().is_none())
         .then(|| compare_strings_with_scope(l, r))
+}
+
+#[inline]
+pub(crate) fn compare_borrowed_strings_with_collation(
+    l: &str,
+    r: &str,
+    collation: Option<u16>,
+) -> Option<Ordering> {
+    NUMERIC_COMPARISON_CONTEXT
+        .with(|context| context.get().is_none())
+        .then(|| compare_strings_with_collation(l, r, collation))
 }
 
 /// STRCMP always enters a character-string comparison domain, even when both
@@ -28988,7 +29055,9 @@ pub(crate) fn coerce_result_to_expr_type(
         ExprTypeKind::Decimal {
             precision, scale, ..
         } => {
-            if value
+            if scale == 0 && compact_integral_value(&value).is_some() {
+                cast_to_decimal(&value, precision, scale)
+            } else if value
                 .exact_decimal()
                 .is_some_and(|exact| exact.scale() > scale)
             {

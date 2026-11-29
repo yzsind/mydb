@@ -3328,6 +3328,7 @@ use raw_page_bytes::RawPageBytes;
 #[derive(Debug)]
 struct Frame {
     key: PageKey,
+    clock_admission: AtomicU64,
     // Drop physical bytes before releasing their governed residency.
     bytes: RwLock<RawPageBytes>,
     raw_memory_charge: Mutex<Option<crate::engine::executor::mem_budget::ControlledMemoryCharge>>,
@@ -3522,6 +3523,25 @@ impl Ord for DirtyCandidate {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ClockEntry {
+    key: PageKey,
+    admission: u64,
+}
+
+impl ClockEntry {
+    fn belongs_to(&self, frame: &Frame) -> bool {
+        self.admission == frame.clock_admission.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug, Default)]
+struct BufferClock {
+    entries: VecDeque<ClockEntry>,
+    hand: usize,
+    last_admission: u64,
+}
+
 #[derive(Debug, Default)]
 struct BufferPoolShard {
     /// M-2 follow-up — page-lookup is the hottest BufferPool path
@@ -3532,16 +3552,17 @@ struct BufferPoolShard {
     /// guard. Pattern matches the file_cache conversion in M-2 commit
     /// `2d8c7f5` — read path no longer serialises on a global mutex.
     frames: RwLock<BufferFrameMap>,
-    clock: Mutex<VecDeque<PageKey>>,
+    clock: Mutex<BufferClock>,
     /// Append-only weak candidates for O(1)-amortized cold recycling.
     /// Stale entries are intentionally discarded lazily by the evictor.
     cold_candidates: Mutex<VecDeque<std::sync::Weak<Frame>>>,
     /// Scan replacements are indexed separately from the first-pass FIFO.
     scan_recycle_candidates: Mutex<VecDeque<std::sync::Weak<Frame>>>,
+    /// Recently written cold pages can satisfy clean eviction immediately.
+    clean_writeback_candidates: parking_lot::Mutex<VecDeque<std::sync::Weak<Frame>>>,
     /// Fixed-size raw page allocations detached from evicted frames and ready
     /// for immediate reuse by a miss admitted to this shard.
     recycled_raw_pages: Mutex<Vec<RawPageLease>>,
-    hand: AtomicUsize,
     /// Independent bounded sampling cursor for pressure writeback.
     cleaner_hand: AtomicUsize,
     // A hot page sends every hit to the same shard. Stripe the counter by

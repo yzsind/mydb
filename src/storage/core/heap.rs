@@ -5370,7 +5370,7 @@ impl HeapFile {
         set_page_lsn(&mut after, 0);
         let mut pre = crate::wal::LogManager::pre_encode_record(
             0, // FPI is a system record, not part of the transaction chain
-            WalPayload::full_page_image(self.relative_path(), page_id, after),
+            WalPayload::heap_full_page_image(self.relative_path(), page_id, after),
         )?;
         if admitted_drain {
             pre = pre.for_admitted_drain();

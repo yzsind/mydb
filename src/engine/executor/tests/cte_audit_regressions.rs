@@ -478,7 +478,15 @@ SELECT s FROM x WHERE ind=0;"#;
     let plan = format!("{analyzed:?}");
     assert!(plan.contains("rows=4632"), "{plan}");
     assert!(plan.contains("actual time="), "{plan}");
+    let hits = super::super::cte::bitmap_substitution::BITMAP_STEPS
+        .load(std::sync::atomic::Ordering::Relaxed);
     let result = rows(&e, sql);
+    assert!(
+        super::super::cte::bitmap_substitution::BITMAP_STEPS
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > hits,
+        "expected bitmap execution: {plan}"
+    );
     assert_eq!(result.len(), 1);
     let solved = result[0][0].to_display_string();
     assert_eq!(
@@ -528,6 +536,58 @@ SELECT s FROM x WHERE ind=0;"#;
         .map(|(ind, count)| vec![ind.to_owned(), count.to_owned()])
         .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn recursive_bitmap_keeps_multiplicity_filter_and_depth() {
+    let (_dir, e) = engine();
+    let prefix = r#"WITH RECURSIVE
+ choices(sym, n) AS (
+     VALUES('a', 1)
+     UNION ALL SELECT CASE n WHEN 1 THEN 'C' WHEN 2 THEN 'c' ELSE 'd' END, n+1
+     FROM choices WHERE n<4
+ ),
+ trail(txt, pos) AS (
+     SELECT '###x', 1
+     UNION ALL
+     SELECT concat(substr(txt, 1, pos-1), c.sym, substr(txt, pos+1)),
+            instr(concat(substr(txt, 1, pos-1), c.sym, substr(txt, pos+1)), '#')
+     FROM trail CROSS JOIN choices c
+     WHERE pos>0 AND NOT EXISTS (
+         SELECT 1 FROM choices r
+         WHERE substr(txt, r.n, 1)=c.sym OR c.sym=substr(txt, 0-r.n, 1)
+     )
+ )
+"#;
+    let hits = || {
+        super::super::cte::bitmap_substitution::BITMAP_STEPS
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = hits();
+    for predicate in ["pos=0", "pos>=2"] {
+        let sql = format!("{prefix} SELECT txt,pos FROM trail WHERE {predicate}");
+        let normalize = |rows: Vec<Vec<Value>>| {
+            let mut rows: Vec<_> = rows
+                .into_iter()
+                .map(|row| row.iter().map(Value::to_display_string).collect::<Vec<_>>())
+                .collect();
+            rows.sort_unstable();
+            rows
+        };
+        let actual = normalize(rows(&e, &sql));
+        assert!(!actual.is_empty());
+        assert_eq!(
+            actual,
+            normalize(rows(&e, &format!("{sql} ORDER BY txt,pos")))
+        );
+    }
+    assert!(hits() > before);
+    let mut session = SessionContext::default();
+    e.execute_with_session(&mut session, "SET cte_max_recursion_depth=3")
+        .unwrap();
+    let sql = format!("{prefix} SELECT txt FROM trail WHERE pos=0");
+    let depth_error = e.execute_with_session(&mut session, &sql).unwrap_err();
+    assert!(depth_error.is(crate::error::catalog::ER_CTE_MAX_RECURSION_DEPTH));
 }
 
 #[test]
