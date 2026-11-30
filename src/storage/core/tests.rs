@@ -1961,6 +1961,40 @@ fn live_row_delta_is_signed_and_commit_aware() {
 }
 
 #[test]
+fn heap_payload_prefix_resumes_inside_a_cold_page() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let heap = HeapFile::open(dir.path().join("prefix.heap"), 1, test_log(dir.path())).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(
+            heap.insert_mvcc(1, RowHeader::visible(1), &[Value::Int(i)])
+                .unwrap(),
+        );
+    }
+    assert!(ids.iter().all(|id| id.page_id == ids[0].page_id));
+    heap.buffer_pool.flush_and_evict_all().unwrap();
+    let mut seen = Vec::new();
+    let consumed = heap
+        .visit_mvcc_payload_prefix::<true, _>(&ids, &[], |row| {
+            if row.row_id == ids[2] {
+                return Ok(false);
+            }
+            seen.push(row.row_id);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(consumed, 2);
+    assert_eq!(seen, ids[..consumed]);
+    assert!(heap
+        .visit_mvcc_payloads_many_cached_with_plan(&ids[consumed..], &[], |row| {
+            seen.push(row.row_id);
+            Ok(true)
+        })
+        .unwrap());
+    assert_eq!(seen, ids);
+}
+
+#[test]
 fn resident_single_insert_does_not_wait_for_unrelated_file_extension() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let heap =

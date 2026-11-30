@@ -6753,8 +6753,17 @@ pub(super) fn execute_vector_index_scan(
         // Sort the merged pool by graph distance so subsequent dedup keeps
         // the closest copy in stale-graph cases.
         candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
-        if exact_order {
-            late_materialize = false;
+        // An exact pool that fits in LIMIT must be heap-checked in full anyway.
+        // Keep its inline scoring and projection together. A wider initial pool
+        // still benefits from stopping at the first k visible rows. Once a
+        // widening pass has retained heap scores, keep using the same sink.
+        if exact_order && examined == 0 {
+            late_materialize &= candidates.len() <= k
+                && cache_projection
+                && matches!(
+                    table.schema.columns[col_idx].data_type,
+                    crate::storage::schema::DataTypeKind::Vector { dim: Some(_), .. }
+                );
         }
         if late_materialize {
             let mut scoring_charge = retained_charge.sibling();

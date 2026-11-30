@@ -442,14 +442,7 @@ impl Database {
                         .map(|row_id| row_id.page_id as u64)
                         .collect();
                     unique_pages.dedup();
-                    let ordered_mrr = !crate::util::env::var("MYDB_MRR_SORT")
-                        .map(|value| {
-                            matches!(
-                                value.trim().to_ascii_lowercase().as_str(),
-                                "0" | "off" | "false" | "no" | "disable" | "disabled"
-                            )
-                        })
-                        .unwrap_or(false);
+                    let ordered_mrr = HeapFile::ordered_probe_reads_enabled();
                     let load_window = heap_read.ordered_probe_window_pages();
                     let mut page_group = 0usize;
                     let mut loaded_from = 0usize;
@@ -813,13 +806,13 @@ impl Database {
         });
         let score_columns = [column];
         let visit_columns = projection.unwrap_or(&score_columns);
-        for window in ordered.chunks(64) {
+        for window in ordered.chunks(HeapFile::INLINE_PROBE_WINDOW) {
             crate::engine::cancel::check_cancelled()?;
             let base = out.len();
-            let complete = {
+            let consumed = {
                 let heap_read = heap.read();
                 heap_read.with_lob(|| {
-                    heap_read.visit_mvcc_payloads_many_cached_with_plan(window, visit_columns, |row| {
+                    heap_read.visit_mvcc_payload_prefix::<true, _>(window, visit_columns, |row| {
                         if row.layout_id != table.active_layout_id
                             || !self.row_version_visible_cached(&mut vis_cache, row.header, txn)?
                         {
@@ -870,11 +863,11 @@ impl Database {
                     })
                 })?
             };
-            if complete {
-                crate::engine::perf_events::record_rows_examined((out.len() - base) as u64);
+            crate::engine::perf_events::record_rows_examined((out.len() - base) as u64);
+            let window = &window[consumed..];
+            if window.is_empty() {
                 continue;
             }
-            out.truncate(base);
             let _fallback_scratch =
                 crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_recoverable(
                     crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,

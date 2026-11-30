@@ -2638,14 +2638,7 @@ impl HeapFile {
         let mut unique_pages: Vec<u64> = Vec::with_capacity(unique_page_capacity);
         unique_pages.extend(row_ids.iter().map(|row_id| row_id.page_id as u64));
         unique_pages.dedup();
-        let ordered_mrr = !crate::util::env::var("MYDB_MRR_SORT")
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "0" | "off" | "false" | "no" | "disable" | "disabled"
-                )
-            })
-            .unwrap_or(false);
+        let ordered_mrr = Self::ordered_probe_reads_enabled();
         let load_window = self.ordered_probe_window_pages();
         let mut page_group = 0usize;
         let mut loaded_from = 0usize;
@@ -2799,16 +2792,34 @@ impl HeapFile {
         &self,
         row_ids: &[RowId],
         columns: &[usize],
-        mut visit: F,
+        visit: F,
     ) -> Result<bool, QueryError>
     where
         F: FnMut(PayloadMvccStoredRow<'_>) -> Result<bool, QueryError>,
     {
+        Ok(self.visit_mvcc_payload_prefix::<false, _>(row_ids, columns, visit)? == row_ids.len())
+    }
+
+    pub(crate) const INLINE_PROBE_WINDOW: usize = 64;
+
+    /// Return the length of the input prefix consumed by the inline reader.
+    /// The caller can resume at this offset under the same transaction view.
+    /// When requested, batch the first cold suffix once per input window.
+    pub(crate) fn visit_mvcc_payload_prefix<const LOAD_MISSING: bool, F>(
+        &self,
+        row_ids: &[RowId],
+        columns: &[usize],
+        mut visit: F,
+    ) -> Result<usize, QueryError>
+    where
+        F: FnMut(PayloadMvccStoredRow<'_>) -> Result<bool, QueryError>,
+    {
         if row_ids.is_empty() {
-            return Ok(true);
+            return Ok(0);
         }
         let page_count = self.page_count()?;
         let plan = self.decode_plan(columns);
+        let mut admit_cold = LOAD_MISSING;
         let mut start = 0usize;
         while start < row_ids.len() {
             let first = row_ids[start];
@@ -2825,15 +2836,15 @@ impl HeapFile {
                 self.verified_direct_checksums.as_ref(),
                 |page| {
                     let Some(page) = page else {
-                        return Ok(false);
+                        return Ok(start);
                     };
-                    for &row_id in &row_ids[start..end] {
+                    for (i, &row_id) in row_ids[start..end].iter().enumerate() {
                         let Some(payload) = page.payload(row_id.slot_id as usize)? else {
                             continue;
                         };
                         if crate::storage::core::decode_heap_forwarding_stub_pub(payload)?.is_some()
                         {
-                            return Ok(false);
+                            return Ok(start + i);
                         }
                         let Some((header, body_offset, has_external)) =
                             crate::storage::core::peek_mvcc_header(payload)
@@ -2841,7 +2852,7 @@ impl HeapFile {
                             continue;
                         };
                         if header.flags & crate::storage::core::MVCC_FLAG_ROW_PIECE_PUB != 0 {
-                            return Ok(false);
+                            return Ok(start + i);
                         }
                         let mut layout_pos = body_offset;
                         let layout_id =
@@ -2856,18 +2867,41 @@ impl HeapFile {
                             plan: &plan,
                             codec: &self.codec,
                         })? {
-                            return Ok(false);
+                            return Ok(start + i);
                         }
                     }
-                    Ok(true)
+                    Ok(end)
                 },
             )?;
-            if consumed != Some(true) {
-                return Ok(false);
+            match consumed {
+                Some(next) if next == end => start = end,
+                Some(next) => return Ok(next),
+                None if admit_cold => {
+                    // Only pin failures need I/O. Visibility, old layouts and
+                    // forwarding records resume through the ordinary reader.
+                    if !Self::ordered_probe_reads_enabled() {
+                        return Ok(start);
+                    }
+                    let mut pages = [0u64; Self::INLINE_PROBE_WINDOW];
+                    let mut count = 0;
+                    for row in row_ids[start..].iter().take(pages.len()) {
+                        let page = u64::from(row.page_id);
+                        if page < page_count && (count == 0 || pages[count - 1] != page) {
+                            pages[count] = page;
+                            count += 1;
+                        }
+                    }
+                    if self.load_ordered_probe_pages(&pages[..count]).is_err() {
+                        // The demand reader handles admission pressure and reports
+                        // persistent I/O errors for the remaining rows.
+                        return Ok(start);
+                    }
+                    admit_cold = false;
+                }
+                None => return Ok(start),
             }
-            start = end;
         }
-        Ok(true)
+        Ok(start)
     }
 
     /// Preserve an inline row's body when installing its MVCC tombstone.
@@ -5194,6 +5228,17 @@ impl HeapFile {
     pub(crate) fn prefetch_probe_pages(&self, page_ids: &[u64]) {
         self.buffer_pool
             .prefetch_pages(page_ids.iter().map(|page_id| self.page_key(*page_id)));
+    }
+
+    pub(crate) fn ordered_probe_reads_enabled() -> bool {
+        !crate::util::env::var("MYDB_MRR_SORT")
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "off" | "false" | "no" | "disable" | "disabled"
+                )
+            })
+            .unwrap_or(false)
     }
 
     /// Complete one bounded MRR page window through the buffer pool's
