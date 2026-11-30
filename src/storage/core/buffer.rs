@@ -11896,6 +11896,9 @@ mod oldest_dirty_tests {
         ));
         let pool =
             BufferPool::new_with_options(128, log, DurabilityMode::Relaxed, Duration::ZERO, 1, 0);
+        // Only the foreground flush should be able to write either file.
+        pool.shutdown_flusher();
+        pool.shutdown.store(false, Ordering::Release);
         let file = Arc::new(BufferPool::heap_file_key(path.clone(), 1));
         let other = Arc::new(BufferPool::heap_file_key(other_path.clone(), 2));
         // Reverse insertion order and multiple shards make hash iteration an
