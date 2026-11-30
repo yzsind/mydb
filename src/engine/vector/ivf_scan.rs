@@ -9,8 +9,6 @@ use crate::types::QueryError;
 // First coordinate followed by (scale, quantization error, tail norm) for each block.
 const HEADER: usize = 7 * 4;
 const VERSION: u8 = 5;
-const PACKED_VERSION: u8 = 6;
-mod packed;
 
 #[derive(Debug)]
 pub(super) enum IvfCodec {
@@ -20,7 +18,6 @@ pub(super) enum IvfCodec {
 pub(super) enum IvfQuery {
     Affine(ScanQuery),
     Projected(ProjectedQuery),
-    Packed(packed::Query),
 }
 
 impl IvfCodec {
@@ -46,20 +43,12 @@ impl IvfCodec {
     pub(super) fn record_len(&self) -> usize {
         match self {
             Self::Affine(c) => c.record_len(),
-            Self::Projected(p, _) => {
-                (if p.prefix_scales.is_empty() {
-                    HEADER
-                } else {
-                    packed::HEADER
-                }) + p.rank()
-                    + 1
-            }
+            Self::Projected(p, _) => HEADER + p.rank() + 1,
         }
     }
     pub(super) fn first_pass_len(&self) -> usize {
         match self {
             Self::Affine(c) => c.record_len(),
-            Self::Projected(p, first) if !p.prefix_scales.is_empty() => packed::HEADER + first / 2,
             Self::Projected(_, first) => HEADER + first,
         }
     }
@@ -73,41 +62,19 @@ impl IvfCodec {
         match self {
             Self::Affine(c) => c.serialize(),
             Self::Projected(p, first) => {
-                let packed = !p.prefix_scales.is_empty();
-                let mut bytes = vec![if packed { PACKED_VERSION } else { VERSION }];
+                let mut bytes = vec![VERSION];
                 bytes.extend_from_slice(&(*first as u32).to_le_bytes());
-                if packed {
-                    for scale in &p.prefix_scales {
-                        bytes.extend_from_slice(&scale.to_le_bytes());
-                    }
-                }
                 bytes.extend(p.serialize());
                 bytes
             }
         }
     }
     pub(super) fn deserialize(bytes: &[u8]) -> Result<Self, QueryError> {
-        if matches!(bytes.first(), Some(&VERSION | &PACKED_VERSION)) {
+        if bytes.first() == Some(&VERSION) {
             let corrupt = super::persistence::corrupt;
             let first = u32::from_le_bytes(bytes.get(1..5).ok_or_else(corrupt)?.try_into().unwrap())
                 as usize;
-            let packed = bytes[0] == PACKED_VERSION;
-            let scale_bytes = if packed {
-                if first == 0 || first > 512 || first % 32 != 0 {
-                    return Err(corrupt());
-                }
-                first * 4
-            } else {
-                0
-            };
-            let mut p = Projection::deserialize(bytes.get(5 + scale_bytes..).ok_or_else(corrupt)?)?;
-            for scale in bytes[5..5 + scale_bytes].chunks_exact(4) {
-                let scale = f32::from_le_bytes(scale.try_into().unwrap());
-                if !(1. / 16. ..=1.).contains(&scale) {
-                    return Err(corrupt());
-                }
-                p.prefix_scales.push(scale);
-            }
+            let p = Projection::deserialize(&bytes[5..])?;
             if first == 0 || first > p.rank() || first % 16 != 0 {
                 return Err(corrupt());
             }
@@ -132,7 +99,7 @@ impl IvfCodec {
             Self::Projected(p, first) => {
                 out.len() == self.record_len()
                     && p.lift_batch(&[row]).pop().flatten().is_some_and(|mut v| {
-                        encode_projection(p, &mut v, *first, out);
+                        encode_lifted(&mut v, *first, out);
                         true
                     })
             }
@@ -159,7 +126,7 @@ impl IvfCodec {
             out.extend(p.lift_batch(&decoded).into_iter().map(|v| {
                 v.map(|mut v| {
                     let mut record = vec![0; self.record_len()].into_boxed_slice();
-                    encode_projection(p, &mut v, *first, &mut record);
+                    encode_lifted(&mut v, *first, &mut record);
                     record
                 })
             }));
@@ -181,29 +148,13 @@ impl IvfCodec {
                     self.build_scratch(1, 1),
                 )
                 .ok()?;
-                let lifted = p.lift_batch(&[query]).pop().flatten()?;
-                if !p.prefix_scales.is_empty() {
-                    return Some(IvfQuery::Packed(packed::Query::new(
-                        lifted,
-                        p.dimension(),
-                        &p.prefix_scales,
-                    )));
-                }
                 Some(IvfQuery::Projected(ProjectedQuery::new(
-                    lifted,
+                    p.lift_batch(&[query]).pop().flatten()?,
                     p.dimension(),
                     *first,
                 )))
             }
         }
-    }
-}
-
-fn encode_projection(p: &Projection, v: &mut [f32], first: usize, out: &mut [u8]) {
-    if p.prefix_scales.is_empty() {
-        encode_lifted(v, first, out);
-    } else {
-        packed::encode(v, &p.prefix_scales, out);
     }
 }
 
@@ -357,7 +308,6 @@ impl IvfQuery {
         match self {
             Self::Affine(q) => q.bounds_batch4(rows.map(|r| r.0)),
             Self::Projected(q) => q.bounds4(rows, threshold),
-            Self::Packed(q) => q.bounds4(rows, threshold),
         }
     }
 }
@@ -377,6 +327,7 @@ mod tests {
                 definition.extend_from_slice(&(if i == j { 1f32 } else { 0. }).to_le_bytes());
             }
         }
+        let projection = Projection::deserialize(&definition).unwrap();
         let mut rows = vec![vec![0.; dim]; 8];
         for (i, x) in rows.iter_mut().enumerate() {
             x[i / 2] = (i / 2) as f32;
@@ -391,35 +342,29 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         }));
-        for packed in [false, true] {
-            let mut projection = Projection::deserialize(&definition).unwrap();
-            if packed {
-                projection.prefix_scales = (0..64).map(|i| 1.0 / (1 + i % 16) as f32).collect();
-            }
-            let book = IvfCodec::Projected(projection, 64);
-            let book = IvfCodec::deserialize(&book.serialize()).unwrap();
-            for q in &rows {
-                let exact = PreparedF32Distance::new(q, Metric::Cosine);
-                let scan = book.prepare(q).unwrap();
-                for xs in rows.chunks_exact(4) {
-                    let rs: Vec<_> = xs
-                        .iter()
-                        .map(|x| {
-                            let mut record = vec![0; book.record_len()];
-                            assert!(book.encode(x, &mut record));
-                            record
-                        })
-                        .collect();
-                    for t in [f64::NEG_INFINITY, 0.5, f64::INFINITY] {
-                        let bounds = scan.bounds4(
-                            &std::array::from_fn(|j| rs[j].split_at(book.first_pass_len())),
-                            t,
-                        );
-                        for (x, (lo, hi)) in xs.iter().zip(bounds) {
-                            let bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
-                            let score = exact.score_bytes(&bytes);
-                            assert!(lo <= score && score <= hi, "{lo} <= {score} <= {hi}");
-                        }
+        let book = IvfCodec::Projected(projection, 64);
+        let book = IvfCodec::deserialize(&book.serialize()).unwrap();
+        for q in &rows {
+            let exact = PreparedF32Distance::new(q, Metric::Cosine);
+            let scan = book.prepare(q).unwrap();
+            for xs in rows.chunks_exact(4) {
+                let rs: Vec<_> = xs
+                    .iter()
+                    .map(|x| {
+                        let mut record = vec![0; book.record_len()];
+                        assert!(book.encode(x, &mut record));
+                        record
+                    })
+                    .collect();
+                for t in [f64::NEG_INFINITY, 0.5, f64::INFINITY] {
+                    let bounds = scan.bounds4(
+                        &std::array::from_fn(|j| rs[j].split_at(book.first_pass_len())),
+                        t,
+                    );
+                    for (x, (lo, hi)) in xs.iter().zip(bounds) {
+                        let bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+                        let score = exact.score_bytes(&bytes);
+                        assert!(lo <= score && score <= hi, "{lo} <= {score} <= {hi}");
                     }
                 }
             }
