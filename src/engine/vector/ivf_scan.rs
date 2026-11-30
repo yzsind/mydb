@@ -363,42 +363,79 @@ impl ProjectedQuery {
     }
 
     fn banded_bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
+        let mut out = [(0., 0.); 4];
+        self.visit_bands::<true>(rows, threshold, |i, lo, hi| out[i] = (lo, hi));
+        out
+    }
+
+    // Each unit block has reconstructed norm at most 1 + sqrt(1024)/254.
+    // Byte dot products in at most 1024 dimensions convert exactly to f32.
+    // The scaled terms are below 2 in magnitude. 128 epsilons cover the
+    // f32 conversions, products, additions and endpoint rounding across
+    // all three bands in addition to the original-space scoring allowance.
+    #[inline(always)]
+    fn visit_bands<const ALL: bool>(
+        &self,
+        rows: &[(&[u8], &[u8]); 4],
+        threshold: f64,
+        mut visit: impl FnMut(usize, f64, f64),
+    ) {
         let [head, tail] = &self.blocks;
         let (prefix_query, middle_query) = signed(&head.codes).split_at(self.prefix);
         let prefix = |i: usize| signed(&rows[i].0[PREFIX_HEADER..]);
         let dots = dot_i8_batch4_ptrs(prefix_query, [prefix(0), prefix(1), prefix(2), prefix(3)]);
-        let mut bounds = [(0., 0.); 4];
-        for (i, dst) in bounds.iter_mut().enumerate() {
-            let (row, suffix) = rows[i];
-            let h: &[u8; PREFIX_HEADER] = row[..PREFIX_HEADER].try_into().unwrap();
-            let alpha = field(h, 0);
-            let scale = head.scale * field(h, 1);
-            let row_tail = field(h, 3);
-            let error = self.slack
-                + head.error * prefix_norm_bound(alpha, row_tail)
-                + head.norm * field(h, 2);
-            let tail_span = error + head.tail * row_tail;
-            let mut d = 1. - self.first * alpha - scale * f64::from(dots[i]);
-            let mut span = tail_span + self.middle_norm * field(h, 4);
-            if d - span <= threshold {
+        // Finish the first bound for all lanes before following any suffix.
+        // Keeping this loop branch-free lets the compiler vectorize the
+        // interval arithmetic independently of refinement.
+        let roundoff = self.slack as f32 + 128. * f32::EPSILON;
+        let mut errors = [0.; 4];
+        let mut scales = [0.; 4];
+        let mut distances = [0.; 4];
+        let mut tails = [0.; 4];
+        let mut spans = [0.; 4];
+        let mut rest_spans = [0.; 4];
+        for i in 0..4 {
+            let h: &[u8; PREFIX_HEADER] = rows[i].0[..PREFIX_HEADER].try_into().unwrap();
+            let alpha = field(h, 0) as f32;
+            scales[i] = (head.scale as f32) * (field(h, 1) as f32);
+            tails[i] = field(h, 3) as f32;
+            errors[i] = roundoff
+                + (head.error as f32)
+                    * ((1.25 - alpha * alpha - tails[i] * tails[i]).min(1.) + 16. * f32::EPSILON)
+                + (head.norm as f32) * (field(h, 2) as f32);
+            distances[i] = 1. - (self.first as f32) * alpha - scales[i] * (dots[i] as f32);
+            rest_spans[i] = errors[i] + (head.tail as f32) * tails[i];
+            spans[i] = rest_spans[i] + (self.middle_norm as f32) * (field(h, 4) as f32);
+        }
+        for i in 0..4 {
+            let mut d = distances[i];
+            let mut span = spans[i];
+            if f64::from(d - span) <= threshold {
+                let suffix = rows[i].1;
+                let scale = scales[i];
+                let tail_span = rest_spans[i];
+                let error = errors[i];
+                let row_tail = tails[i];
                 let (middle, rest) = suffix.split_at(middle_query.len());
-                d -= scale * f64::from(dot_i8(middle_query, signed(middle)));
+                d -= scale * (dot_i8(middle_query, signed(middle)) as f32);
                 span = tail_span;
-                if d - span <= threshold {
+                if f64::from(d - span) <= threshold {
                     let (fields, codes) = rest.split_at(TAIL_HEADER);
                     let t: &[u8; TAIL_HEADER] = fields.try_into().unwrap();
-                    d -= tail.scale
-                        * field(t, 0)
-                        * f64::from(dot_i8(signed(&tail.codes), signed(codes)));
+                    d -= (tail.scale as f32)
+                        * (field(t, 0) as f32)
+                        * (dot_i8(signed(&tail.codes), signed(codes)) as f32);
                     span = error
-                        + tail.error * row_tail
-                        + tail.norm * field(t, 1)
-                        + tail.tail * field(t, 2);
+                        + (tail.error as f32) * row_tail
+                        + (tail.norm as f32) * (field(t, 1) as f32)
+                        + (tail.tail as f32) * (field(t, 2) as f32);
                 }
             }
-            *dst = (d - span, d + span);
+            let low = f64::from(d - span);
+            if ALL || low <= threshold {
+                visit(i, low, f64::from(d + span));
+            }
         }
-        bounds
     }
 
     fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
@@ -437,6 +474,51 @@ impl ProjectedQuery {
     }
 }
 impl IvfQuery {
+    pub(super) fn visit_run<'a>(
+        &self,
+        len: usize,
+        record: impl Fn(usize) -> (&'a [u8], &'a [u8]),
+        mut threshold: f64,
+        mut visit: impl FnMut(usize, f64, f64) -> f64,
+    ) {
+        #[inline(always)]
+        fn groups<'a>(
+            len: usize,
+            record: impl Fn(usize) -> (&'a [u8], &'a [u8]),
+            mut scan: impl FnMut(usize, usize, [(&'a [u8], &'a [u8]); 4]),
+        ) {
+            let full = len / 4 * 4;
+            for pos in (0..full).step_by(4) {
+                scan(pos, 4, std::array::from_fn(|j| record(pos + j)));
+            }
+            if full < len {
+                scan(
+                    full,
+                    len - full,
+                    std::array::from_fn(|j| record((full + j).min(len - 1))),
+                );
+            }
+        }
+        if let Self::Projected(q) = self {
+            if q.prefix < q.blocks[0].codes.len() {
+                groups(len, record, |offset, live, rows| {
+                    q.visit_bands::<false>(&rows, threshold, |j, low, high| {
+                        if j < live {
+                            threshold = visit(offset + j, low, high);
+                        }
+                    });
+                });
+                return;
+            }
+        }
+        groups(len, record, |offset, live, rows| {
+            let b = self.bounds4(&rows, threshold);
+            for (j, (lo, hi)) in b.into_iter().take(live).enumerate() {
+                threshold = visit(offset + j, lo, hi);
+            }
+        });
+    }
+
     #[inline]
     pub(super) fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
         match self {
@@ -449,6 +531,76 @@ impl IvfQuery {
 mod tests {
     use super::*;
     use crate::engine::vector::distance::PreparedF32Distance;
+    #[test]
+    fn projected_run_preserves_cutoff_ties_and_partial_groups() {
+        let mut seed = 9918731u64;
+        for (width, prefix, head) in [(128, 32, 64), (352, 160, 224), (1024, 384, 768)] {
+            let bands = Bands { prefix, head };
+            let rows: Vec<Vec<f32>> = (0..19)
+                .map(|i| {
+                    let mut v = vec![0.; width];
+                    if i < 3 {
+                        v[if i == 2 { width - 1 } else { 0 }] = 1.;
+                    } else {
+                        for x in &mut v {
+                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                            *x = ((seed >> 32) as i32) as f32;
+                        }
+                        let n = norm(&v);
+                        for x in &mut v {
+                            *x = (f64::from(*x) / n) as f32;
+                        }
+                        v[width - 1] = v[width - 1].abs();
+                    }
+                    v
+                })
+                .collect();
+            let records: Vec<_> = rows
+                .iter()
+                .map(|x| {
+                    let mut bytes = vec![0; PREFIX_HEADER + TAIL_HEADER + width];
+                    encode_lifted(&mut x.clone(), bands, &mut bytes);
+                    bytes
+                })
+                .collect();
+            for q in &rows {
+                let scan = IvfQuery::Projected(ProjectedQuery::new(q.clone(), 1024, bands));
+                let exact: Vec<_> = rows
+                    .iter()
+                    .map(|x| {
+                        let d = 1.
+                            - q[..width - 1]
+                                .iter()
+                                .zip(x)
+                                .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                                .sum::<f64>();
+                        let discarded = f64::from(q[width - 1]) * f64::from(x[width - 1]);
+                        (d - discarded, d + discarded)
+                    })
+                    .collect();
+                for len in [1, 3, 4, 5, 15, 16, 17, 19] {
+                    for threshold in [f64::INFINITY, exact[len - 1].0, 0.] {
+                        let mut seen = vec![false; len];
+                        scan.visit_run(
+                            len,
+                            |i| records[i].split_at(PREFIX_HEADER + prefix),
+                            threshold,
+                            |i, lo, hi| {
+                                assert!(!seen[i]);
+                                seen[i] = true;
+                                assert!(lo <= exact[i].0 && hi >= exact[i].1);
+                                threshold
+                            },
+                        );
+                        for (i, found) in seen.into_iter().enumerate() {
+                            assert!(found || exact[i].0 > threshold);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn projected_bounds_cover_opposite_unobserved_components_and_reopen() {
         let dim = 256usize;

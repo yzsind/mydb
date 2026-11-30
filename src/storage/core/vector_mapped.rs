@@ -811,31 +811,20 @@ impl MappedVectorNavigation {
         }
     }
 
-    pub(crate) fn visit_ivf_run(
-        &self,
+    /// Validate both pages and the slot range once before scanning the run.
+    pub(crate) fn ivf_run_records<'a>(
+        &'a self,
         location: u64,
         len: usize,
         width: usize,
         first: usize,
-        mut visit: impl FnMut(usize, usize, [(&[u8], &[u8]); 4]),
-    ) -> Result<(), QueryError> {
+    ) -> Result<impl Fn(usize) -> (&'a [u8], &'a [u8]) + 'a, QueryError> {
         let page = self.ivf_posting_page(location, width, first)?;
         let slot = usize::from(vid_slot(location));
         if slot + len > page.count {
             return Err(crate::engine::vector::persistence::corrupt());
         }
-        let full = len / 4 * 4;
-        for pos in (0..full).step_by(4) {
-            visit(pos, 4, std::array::from_fn(|i| page.record(slot + pos + i)));
-        }
-        if full < len {
-            visit(
-                full,
-                len - full,
-                std::array::from_fn(|i| page.record(slot + (full + i).min(len - 1))),
-            );
-        }
-        Ok(())
+        Ok(move |offset| page.record(slot + offset))
     }
 
     /// Hint a code record, or a later code page's header, without dereferencing it.
