@@ -29,7 +29,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds MyDB 1.0.5, a public preview for feature validation and controlled-environment evaluation.
-See [current source changes](docs/current-source.md) for source builds and the [1.0.4 release notes](docs/release-notes-1.0.4.md) for the 1.0.4 packages.
+See the [1.0.5 release notes](docs/release-notes-1.0.5.md) for changes and migration requirements, and the [1.0.4 release notes](docs/release-notes-1.0.4.md) for the 1.0.4 packages.
 
 | Core advantage | What it gives you |
 | --- | --- |

@@ -7,11 +7,12 @@ describes that source revision. Use the docs from the matching Git tag when
 operating a release; the [format registry](storage-format-versions.md) on main
 must not be assumed to describe an older downloaded binary.
 
-The current source reports product version `1.0.5` and uses catalog format
-75 and WAL format 43. MyDB 1.0.4 uses catalog format 75 and WAL format 42.
-Use the logical-transfer path below when moving from 1.0.4 to 1.0.5. See
-[current source changes](current-source.md) for 1.0.5 format details and the
-[1.0.4 release notes](release-notes-1.0.4.md) for migration from 1.0.3 to 1.0.4.
+Use the logical-transfer path below when moving from 1.0.4 to 1.0.5 because
+the WAL and B-tree formats changed. See the
+[1.0.5 release notes](release-notes-1.0.5.md#moving-from-104-to-105) for format
+versions and graph migration, and the
+[1.0.4 release notes](release-notes-1.0.4.md#moving-from-103-to-104) for the
+previous migration.
 
 ## Choose a path
 

@@ -24,9 +24,10 @@ MyDB 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务与�
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
 当前源码构建的 MyDB 版本为 1.0.5，属于公开预览阶段，用于功能验证和受控环境下的评估。
+变更与迁移要求见 [1.0.5 Release Notes](docs/release-notes-1.0.5.md)。
 1.0.4 发布包的变更与升级要求见 [1.0.4 Release Notes](docs/release-notes-1.0.4.md)。
 
-当前检出的产品文档以源码为准，包含 1.0.3 发布之后的功能与存储格式变更。
+当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。
 参见[当前源码变更](docs/current-source.md)；运行发布包时，请使用对应 Git 标签的文档。
 部分索引、自动扫描裁剪与历史读取分别见[部分索引](docs/partial-indexes.md)、
 [Zone Maps](docs/zone-maps.md)和[时间旅行](docs/time-travel.md)。
