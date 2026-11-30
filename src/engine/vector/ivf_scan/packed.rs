@@ -97,8 +97,10 @@ unsafe fn neon<const N: usize>(q: &[i8], rows: [&[u8]; N]) -> [i32; N] {
         let b = vld1q_s8(q.as_ptr().add(i * 32 + 16));
         for (sum, r) in acc.iter_mut().zip(rows) {
             let bytes = vld1q_s8(r.as_ptr().add(i * 16).cast());
-            let lo = vshrq_n_s8::<4>(vshlq_n_s8::<4>(bytes));
-            let hi = vshrq_n_s8::<4>(bytes);
+            // Both signed nibbles are multiplied by 16. Accumulating
+            // them at this scale saves a sign-extension per register.
+            let lo = vshlq_n_s8::<4>(bytes);
+            let hi = vandq_s8(bytes, vdupq_n_s8(-16));
             std::arch::asm!(
                 "sdot {sum:v}.4s, {a:v}.16b, {lo:v}.16b",
                 "sdot {sum:v}.4s, {b:v}.16b, {hi:v}.16b",
@@ -106,7 +108,7 @@ unsafe fn neon<const N: usize>(q: &[i8], rows: [&[u8]; N]) -> [i32; N] {
                 options(pure,nomem,nostack,preserves_flags));
         }
     }
-    acc.map(|v| vaddvq_s32(v))
+    acc.map(|v| vaddvq_s32(v) >> 4)
 }
 
 #[inline]
@@ -152,24 +154,29 @@ impl Query {
         let h = &self.head;
         let t = &self.tail;
         let query = signed(&h.codes);
-        let rough = dots(query, rows.map(|(r, _)| &r[HEADER..]));
+        let prefix = |i: usize| &rows[i].0[HEADER..];
+        let rough = dots(query, [prefix(0), prefix(1), prefix(2), prefix(3)]);
         let mut result = [(0., 0.); 4];
         for i in 0..4 {
             let header: &[u8; HEADER] = rows[i].0[..HEADER].try_into().unwrap();
             let d = 1.
                 - self.alpha * field(header, 0)
                 - h.scale * f64::from(rough[i]) * field(header, 1);
-            let common = self.slack + h.error;
+            let row_tail = field(header, 3);
+            let row_head = super::prefix_norm_bound(field(header, 0), row_tail);
+            let common = self.slack + h.error * row_head;
             let rough_error = h.norm * field(header, 2);
-            let span = common + rough_error + h.tail * field(header, 3);
+            let span = common + rough_error + h.tail * row_tail;
             result[i] = if d - span > threshold {
                 (d - span, d + span)
             } else {
                 let (tail, fine) = rows[i].1.split_at(t.codes.len());
                 let td = dot_i8(signed(&t.codes), signed(tail));
                 let d = d - t.scale * f64::from(td) * field(header, 4);
-                let common =
-                    common + t.error + t.norm * field(header, 5) + t.tail * field(header, 6);
+                let common = common
+                    + t.error * row_tail
+                    + t.norm * field(header, 5)
+                    + t.tail * field(header, 6);
                 let span = common + rough_error;
                 if d - span > threshold {
                     (d - span, d + span)
