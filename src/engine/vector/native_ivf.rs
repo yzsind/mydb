@@ -2040,39 +2040,37 @@ impl NativeIvf {
             rows.saturating_add(limit)
                 .saturating_mul(std::mem::size_of::<Scored<usize>>()),
         )?;
-        let mut uppers = BinaryHeap::with_capacity(limit.min(rows));
-        let mut threshold = f64::INFINITY;
-        let mut survivors: Vec<Scored<usize>> = Vec::new();
-        // The threshold is an upper bound on the k-th exact distance. Every
-        // candidate admitted by a lower bound still gets its original payload
-        // scored below; batching does not approximate the returned scores.
-        let consider = |ids: &[usize; 4],
-                        records: &[(&[u8], &[u8]); 4],
-                        live: usize,
-                        uppers: &mut BinaryHeap<Scored<usize>>,
-                        threshold: &mut f64,
-                        survivors: &mut Vec<Scored<usize>>| {
-            let bounds = scan.bounds4(records, *threshold);
-            for (j, (low, high)) in bounds.into_iter().enumerate().take(live) {
-                if low > *threshold {
-                    continue;
-                }
-                let id = ids[j];
-                if high < *threshold {
-                    let upper = Scored { dist: high, id };
-                    if uppers.len() < limit {
-                        uppers.push(upper);
-                    } else if let Some(mut root) = uppers.peek_mut() {
-                        *root = upper;
-                    }
-                    if uppers.len() == limit {
-                        *threshold = uppers.peek().map_or(f64::INFINITY, |s| s.dist);
-                    }
-                }
-                survivors.push(Scored { dist: low, id });
+        let dense = (self.datatype == VectorDataType::Float32
+            && query.datatype == VectorDataType::Float32)
+            .then(|| codec::to_f32(query));
+        let exact = dense
+            .as_ref()
+            .map(|q| super::distance::PreparedF32Distance::new(q, self.metric));
+        let score_group = |chunk: &[Scored<usize>]| -> Result<[f64; 8], QueryError> {
+            let ids = std::array::from_fn(|j| chunk[j.min(chunk.len() - 1)].id);
+            let mut values = [&[][..]; 8];
+            for (dst, row) in values.iter_mut().zip(chunk) {
+                *dst = payload(&state.entries[row.id])?;
             }
+            let first = values[0];
+            values[chunk.len()..].fill(first);
+            let mut distances = [0.; 8];
+            let mut out = distances.iter_mut();
+            self.score_rows(
+                state,
+                &ids,
+                &values,
+                chunk.len(),
+                exact.as_ref(),
+                query,
+                None,
+                &mut |_, d| *out.next().unwrap() = d,
+            )?;
+            Ok(distances)
         };
-        for probe in probes {
+        let mut accepted = ScanCandidates::new(limit, rows);
+        let seed_after = probes.len() / 4;
+        for (probe_no, probe) in probes.iter().enumerate() {
             let list = &state.lists[probe.id];
             let mut position = 0;
             while position < list.len() {
@@ -2087,23 +2085,10 @@ impl NativeIvf {
                             .iter()
                             .enumerate()
                             .all(|(i, &member)| member == id + i));
-                        view.visit_ivf_run(
-                            word & !RUN_MASK,
-                            run,
-                            width,
-                            first,
-                            |offset, live, records| {
-                                let ids = std::array::from_fn(|i| id + offset + i);
-                                consider(
-                                    &ids,
-                                    &records,
-                                    live,
-                                    &mut uppers,
-                                    &mut threshold,
-                                    &mut survivors,
-                                );
-                            },
-                        )?;
+                        let record = view.ivf_run_records(word & !RUN_MASK, run, width, first)?;
+                        scan.visit_run(run, record, accepted.threshold, |offset, lo, hi| {
+                            accepted.consider(id + offset, lo, hi)
+                        });
                         position += run;
                         continue;
                     }
@@ -2125,14 +2110,7 @@ impl NativeIvf {
                 position += group_len;
                 if let Ok(ids) = <&[usize; 4]>::try_from(chunk) {
                     if let Some(records) = consecutive(ids)? {
-                        consider(
-                            ids,
-                            &records,
-                            4,
-                            &mut uppers,
-                            &mut threshold,
-                            &mut survivors,
-                        );
+                        accepted.group(ids, scan.bounds4(&records, accepted.threshold));
                         continue;
                     }
                 }
@@ -2142,7 +2120,7 @@ impl NativeIvf {
                 for &id in chunk {
                     match code(id) {
                         Coded::Skip => {}
-                        Coded::Exact => survivors.push(Scored {
+                        Coded::Exact => accepted.survivors.push(Scored {
                             dist: f64::NEG_INFINITY,
                             id,
                         }),
@@ -2156,29 +2134,15 @@ impl NativeIvf {
                 if live > 0 {
                     let first = records[0];
                     records[live..].fill(first);
-                    consider(
-                        &ids,
-                        &records,
-                        live,
-                        &mut uppers,
-                        &mut threshold,
-                        &mut survivors,
-                    );
+                    accepted.group(&ids[..live], scan.bounds4(&records, accepted.threshold));
                 }
+            }
+            if probe_no + 1 == seed_after && matches!(scan, ScanQuery::Projected(_)) {
+                accepted.refine_upper_bounds(best, &score_group)?;
             }
             crate::engine::cancel::check_cancelled()?;
         }
-        drop(uppers);
-        survivors.retain(|s| s.dist <= threshold);
-        survivors.sort_unstable();
-        let dense = (self.datatype == VectorDataType::Float32
-            && query.datatype == VectorDataType::Float32)
-            .then(|| codec::to_f32(query));
-        let exact = dense
-            .as_ref()
-            .map(|q| super::distance::PreparedF32Distance::new(q, self.metric));
-        let mut ids = [0usize; 8];
-        let mut rows: [&[u8]; 8] = [&[]; 8];
+        let survivors = accepted.finish();
         let mut chunks = survivors.chunks(8).peekable();
         while let Some(chunk) = chunks.next() {
             if best.bar().is_some_and(|bar| chunk[0].dist > bar) {
@@ -2191,24 +2155,9 @@ impl NativeIvf {
                     }
                 }
             }
-            for (j, s) in chunk.iter().enumerate() {
-                ids[j] = s.id;
-                rows[j] = payload(&state.entries[s.id])?;
+            for (row, distance) in chunk.iter().zip(score_group(chunk)?) {
+                best.push(row.id, distance);
             }
-            for j in chunk.len()..8 {
-                ids[j] = ids[0];
-                rows[j] = rows[0];
-            }
-            self.score_rows(
-                state,
-                &ids,
-                &rows,
-                chunk.len(),
-                exact.as_ref(),
-                query,
-                None,
-                &mut |id, dist| best.push(id, dist),
-            )?;
         }
         Ok(())
     }
@@ -2494,6 +2443,86 @@ impl NativeIvf {
     }
 }
 
+// A lower bound admits a row for exact scoring. The k-th smallest upper
+// bound can only decrease as more postings are visited.
+struct ScanCandidates {
+    limit: usize,
+    threshold: f64,
+    uppers: BinaryHeap<Scored<usize>>,
+    survivors: Vec<Scored<usize>>,
+}
+
+impl ScanCandidates {
+    fn new(limit: usize, rows: usize) -> Self {
+        Self {
+            limit,
+            threshold: f64::INFINITY,
+            uppers: BinaryHeap::with_capacity(limit.min(rows)),
+            survivors: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn consider(&mut self, id: usize, low: f64, high: f64) -> f64 {
+        if low > self.threshold {
+            return self.threshold;
+        }
+        if high < self.threshold {
+            let upper = Scored { dist: high, id };
+            if self.uppers.len() < self.limit {
+                self.uppers.push(upper);
+            } else if let Some(mut top) = self.uppers.peek_mut() {
+                *top = upper;
+            }
+            if self.uppers.len() == self.limit {
+                self.threshold = self.uppers.peek().unwrap().dist;
+            }
+        }
+        self.survivors.push(Scored { dist: low, id });
+        self.threshold
+    }
+
+    fn group(&mut self, ids: &[usize], bounds: [(f64, f64); 4]) {
+        for (&id, (lo, hi)) in ids.iter().zip(bounds) {
+            self.consider(id, lo, hi);
+        }
+    }
+
+    fn refine_upper_bounds(
+        &mut self,
+        best: &mut TopK,
+        score_group: impl Fn(&[Scored<usize>]) -> Result<[f64; 8], QueryError>,
+    ) -> Result<(), QueryError> {
+        if self.uppers.len() < self.limit || self.survivors.len() / 2 < self.limit {
+            return Ok(());
+        }
+        // Replace the k best upper bounds with measured distances.
+        // These same rows already belong to the scan; each is scored
+        // once and participates only once in both heaps.
+        let mut seeds = std::mem::take(&mut self.uppers).into_vec();
+        seeds.sort_unstable_by_key(|row| row.id);
+        for chunk in seeds.chunks_mut(8) {
+            let distances = score_group(chunk)?;
+            for (row, d) in chunk.iter_mut().zip(distances) {
+                row.dist = d;
+                best.push(row.id, d);
+            }
+        }
+        self.survivors
+            .retain(|row| seeds.binary_search_by_key(&row.id, |seed| seed.id).is_err());
+        self.uppers = BinaryHeap::from(seeds);
+        self.threshold = self.uppers.peek().unwrap().dist;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Vec<Scored<usize>> {
+        drop(self.uppers);
+        self.survivors.retain(|s| s.dist <= self.threshold);
+        self.survivors.sort_unstable();
+        self.survivors
+    }
+}
+
 /// The `limit` nearest `(distance, id)` pairs seen so far.
 struct TopK {
     best: BinaryHeap<Scored<usize>>,
@@ -2629,6 +2658,43 @@ mod tests {
         )
         .unwrap()
         .candidates
+    }
+
+    #[test]
+    fn exact_upper_witnesses_are_not_ranked_twice() {
+        let mut accepted = ScanCandidates::new(2, 6);
+        let mut best = TopK::new(2).unwrap();
+        for (id, high) in [0.9, 0.8, 0.7, 0.6].into_iter().enumerate() {
+            accepted.consider(id, 0., high);
+        }
+        let distances = [0.49, 0.6, 0.5, 0.5, 0.51, 0.48];
+        accepted
+            .refine_upper_bounds(&mut best, |group| {
+                let mut values = [0.; 8];
+                for (i, row) in group.iter().enumerate() {
+                    values[i] = distances[row.id];
+                }
+                Ok(values)
+            })
+            .unwrap();
+        assert_eq!(accepted.threshold, 0.5);
+        assert_eq!(
+            accepted.survivors.iter().map(|s| s.id).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        accepted.consider(4, 0.51, 0.52);
+        accepted.consider(5, 0.45, 0.50);
+        for row in accepted.finish() {
+            best.push(row.id, distances[row.id]);
+        }
+        assert_eq!(
+            best.best
+                .into_sorted_vec()
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            [5, 0]
+        );
     }
 
     #[test]
