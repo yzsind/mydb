@@ -481,42 +481,32 @@ impl IvfQuery {
         mut threshold: f64,
         mut visit: impl FnMut(usize, f64, f64) -> f64,
     ) {
-        #[inline(always)]
-        fn groups<'a>(
-            len: usize,
-            record: impl Fn(usize) -> (&'a [u8], &'a [u8]),
-            mut scan: impl FnMut(usize, usize, [(&'a [u8], &'a [u8]); 4]),
-        ) {
-            let full = len / 4 * 4;
-            for pos in (0..full).step_by(4) {
-                scan(pos, 4, std::array::from_fn(|j| record(pos + j)));
-            }
-            if full < len {
-                scan(
-                    full,
-                    len - full,
-                    std::array::from_fn(|j| record((full + j).min(len - 1))),
-                );
-            }
-        }
         if let Self::Projected(q) = self {
             if q.prefix < q.blocks[0].codes.len() {
-                groups(len, record, |offset, live, rows| {
+                for pos in (0..len).step_by(4) {
+                    let live = (len - pos).min(4);
+                    let rows = if live == 4 {
+                        std::array::from_fn(|j| record(pos + j))
+                    } else {
+                        std::array::from_fn(|j| record(pos + j.min(live - 1)))
+                    };
                     q.visit_bands::<false>(&rows, threshold, |j, low, high| {
                         if j < live {
-                            threshold = visit(offset + j, low, high);
+                            threshold = visit(pos + j, low, high);
                         }
                     });
-                });
+                }
                 return;
             }
         }
-        groups(len, record, |offset, live, rows| {
-            let b = self.bounds4(&rows, threshold);
-            for (j, (lo, hi)) in b.into_iter().take(live).enumerate() {
-                threshold = visit(offset + j, lo, hi);
+        for pos in (0..len).step_by(4) {
+            let live = (len - pos).min(4);
+            let rows = std::array::from_fn(|j| record(pos + j.min(live - 1)));
+            let bounds = self.bounds4(&rows, threshold);
+            for (j, (lo, hi)) in bounds.into_iter().take(live).enumerate() {
+                threshold = visit(pos + j, lo, hi);
             }
-        });
+        }
     }
 
     #[inline]
