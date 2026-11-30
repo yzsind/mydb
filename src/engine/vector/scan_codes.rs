@@ -979,11 +979,18 @@ unsafe fn weighted_codes_neon(codes: *const u8, weights: *const f32, len: usize)
             vmovl_u16(vget_high_u16(high)),
         ];
         for j in 0..4 {
-            acc[j] = vfmaq_f32(acc[j], vcvtq_f32_u32(values[j]), vld1q_f32(weights.add(i + j * 4)));
+            acc[j] = vfmaq_f32(
+                acc[j],
+                vcvtq_f32_u32(values[j]),
+                vld1q_f32(weights.add(i + j * 4)),
+            );
         }
         i += 16;
     }
-    let mut total = vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3])));
+    let mut total = vaddvq_f32(vaddq_f32(
+        vaddq_f32(acc[0], acc[1]),
+        vaddq_f32(acc[2], acc[3]),
+    ));
     while i < len {
         total += f32::from(*codes.add(i)) * *weights.add(i);
         i += 1;
