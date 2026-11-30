@@ -82,35 +82,43 @@ class RunnerTests(unittest.TestCase):
             targets=[target], prepare=prepare, evidence=evidence)
         self.assertEqual(1, code)
         for command in evidence['commands']:
-            self.assertIn('-timeout=180', command)
+            self.assertIn('-timeout=600', command)
         campaign, replay, minimize = evidence['timeouts']
-        self.assertGreaterEqual(campaign, 2 * 33 * 180)
-        self.assertGreater(replay, 2 * 180)
-        self.assertGreater(minimize, 2 * 180)
+        self.assertGreaterEqual(campaign, 2 * 33 * 600)
+        self.assertGreater(replay, 2 * 600)
+        self.assertGreater(minimize, 2 * 600)
 
     def test_explicit_timeouts_apply_to_campaign_replay_and_minimize(self):
-        def prepare(output):
-            artifacts = output / 'artifacts' / 'jsonb'
-            artifacts.mkdir(parents=True)
-            (artifacts / 'timeout-custom').write_bytes(b'\x01')
-        evidence = {}
-        code, _ = self.exercise(
-            [{'status': 'fail', 'exit_code': 70},
-             {'status': 'fail', 'exit_code': 70},
-             {'status': 'pass', 'exit_code': 0, 'write_minimized': True}],
-            targets=['jsonb'], prepare=prepare, evidence=evidence,
-            input_timeout=240, wall_timeout=900)
-        self.assertEqual(1, code)
-        self.assertEqual(900, evidence['timeouts'][0])
-        self.assertGreater(evidence['timeouts'][1], 2 * 240)
-        self.assertGreater(evidence['timeouts'][2], 2 * 240)
-        self.assertTrue(all('-timeout=240' in command for command in evidence['commands']))
+        for target in ('jsonb', 'sql_execution_differential'):
+            with self.subTest(target=target):
+                def prepare(output):
+                    artifacts = output / 'artifacts' / target
+                    artifacts.mkdir(parents=True)
+                    (artifacts / 'timeout-custom').write_bytes(b'\x01')
+                evidence = {}
+                code, _ = self.exercise(
+                    [{'status': 'fail', 'exit_code': 70},
+                     {'status': 'fail', 'exit_code': 70},
+                     {'status': 'pass', 'exit_code': 0, 'write_minimized': True}],
+                    targets=[target], prepare=prepare, evidence=evidence,
+                    input_timeout=240, wall_timeout=900)
+                self.assertEqual(1, code)
+                self.assertEqual(900, evidence['timeouts'][0])
+                self.assertGreater(evidence['timeouts'][1], 2 * 240)
+                self.assertGreater(evidence['timeouts'][2], 2 * 240)
+                self.assertTrue(all('-timeout=240' in command for command in evidence['commands']))
 
     def test_decoder_keeps_short_input_timeout(self):
         evidence = {}
         code, _ = self.exercise([{'status': 'pass', 'exit_code': 0}], targets=['jsonb'], evidence=evidence)
         self.assertEqual(0, code)
         self.assertIn('-timeout=30', evidence['commands'][0])
+
+    def test_storage_model_keeps_its_input_timeout(self):
+        evidence = {}
+        code, _ = self.exercise([{'status': 'pass', 'exit_code': 0}], targets=['storage_model'], evidence=evidence)
+        self.assertEqual(0, code)
+        self.assertIn('-timeout=60', evidence['commands'][0])
 
     def test_nonpositive_input_timeout_is_rejected(self):
         for timeout in (0, -1):

@@ -15,9 +15,12 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 # Stateful SQL inputs include setup, repeated execution oracles, DML and DDL.
+# The stress UNION seed runs ten spill sorts plus rollback/index/DDL checks;
+# its full replay takes over 180 seconds in the unoptimized ASan build.
+# Budget for the whole input, including contention from concurrent campaigns.
 # storage_model executes a full storage scenario per input, which the ASan
 # build under concurrent campaigns can easily stretch past 30 seconds.
-INPUT_TIMEOUTS = {'sql_execution_differential': 180, 'storage_model': 60}
+INPUT_TIMEOUTS = {'sql_execution_differential': 600, 'storage_model': 60}
 
 
 def seeds(output, targets):
@@ -110,7 +113,8 @@ def main(argv=None):
     parser.add_argument('--toolchain', default='nightly')
     parser.add_argument('--seconds', type=int, default=10)
     parser.add_argument('--runs', type=int, default=0)
-    parser.add_argument('--input-timeout', type=int, help='per-input libFuzzer limit; defaults to 180 seconds for SQL execution, 30 otherwise')
+    parser.add_argument('--input-timeout', type=int,
+                        help='per-input libFuzzer limit; defaults to 600 seconds for SQL execution, 60 for storage_model, 30 otherwise')
     parser.add_argument('--wall-timeout', type=int, help='per-target wall limit, including cargo startup')
     parser.add_argument('--target', action='append')
     parser.add_argument('--skip-target', action='append',

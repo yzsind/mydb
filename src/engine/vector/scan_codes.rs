@@ -742,6 +742,9 @@ fn weighted_codes(isa: Isa, codes: &[u8], weights: &[f32]) -> f32 {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: `Isa::detected` confirmed AVX2 and FMA; `len` bounds loads.
         Isa::Avx2 => unsafe { weighted_codes_avx2(codes.as_ptr(), weights.as_ptr(), len) },
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is baseline on aarch64; `len` bounds every load.
+        Isa::Neon => unsafe { weighted_codes_neon(codes.as_ptr(), weights.as_ptr(), len) },
         _ => weighted_codes_scalar(&codes[..len], &weights[..len]),
     }
 }
@@ -956,6 +959,34 @@ fn weighted_codes_scalar(codes: &[u8], weights: &[f32]) -> f32 {
         + ((lanes[2] + lanes[6]) + (lanes[3] + lanes[7]));
     for (c, w) in codes[tail..].iter().zip(&weights[tail..]) {
         total += f32::from(*c) * w;
+    }
+    total
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn weighted_codes_neon(codes: *const u8, weights: *const f32, len: usize) -> f32 {
+    use std::arch::aarch64::*;
+    let mut acc = [vdupq_n_f32(0.0); 4];
+    let mut i = 0;
+    while i + 16 <= len {
+        let bytes = vld1q_u8(codes.add(i));
+        let low = vmovl_u8(vget_low_u8(bytes));
+        let high = vmovl_u8(vget_high_u8(bytes));
+        let values = [
+            vmovl_u16(vget_low_u16(low)),
+            vmovl_u16(vget_high_u16(low)),
+            vmovl_u16(vget_low_u16(high)),
+            vmovl_u16(vget_high_u16(high)),
+        ];
+        for j in 0..4 {
+            acc[j] = vfmaq_f32(acc[j], vcvtq_f32_u32(values[j]), vld1q_f32(weights.add(i + j * 4)));
+        }
+        i += 16;
+    }
+    let mut total = vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3])));
+    while i < len {
+        total += f32::from(*codes.add(i)) * *weights.add(i);
+        i += 1;
     }
     total
 }

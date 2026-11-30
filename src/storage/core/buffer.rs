@@ -4037,9 +4037,13 @@ impl BufferPool {
         if self.durability == DurabilityMode::Memory {
             return Ok(());
         }
-        let frames = self.frames_for_file(file)?;
-        for frame in frames {
-            if let Err(err) = self.flush_frame(&frame) {
+        let mut frames = self.frames_for_file(file)?;
+        // File flushes must use physical order too: the shard maps otherwise
+        // turn a bulk-built index into random, one-page writes. Bounded runs
+        // reuse the cleaner's WAL, generation and dirty-epoch safeguards.
+        frames.sort_unstable_by_key(|frame| frame.key.page_id);
+        for batch in frames.chunks(BUFFER_POOL_FLUSH_BATCH_PAGES.max(1)) {
+            if let Err(err) = self.flush_frame_batch(batch) {
                 self.flush_errors.fetch_add(1, Ordering::Relaxed);
                 return Err(err);
             }

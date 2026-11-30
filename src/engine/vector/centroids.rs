@@ -186,7 +186,7 @@ unsafe fn dot_row4(isa: Isa, row: *const f32, centers: [*const f32; 4], n: usize
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => dot_tile2_avx2([row, row], centers, n)[0],
         #[cfg(target_arch = "aarch64")]
-        Isa::Neon => dot_tile_neon([row; 4], centers, n)[0],
+        Isa::Neon => dot_row4_neon(row, centers, n),
         Isa::Scalar => dot_tile_scalar([row; 4], centers, n)[0],
     }
 }
@@ -321,6 +321,31 @@ unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
     let sum = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
     let sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
     _mm_cvtss_f32(_mm_add_ss(sum, _mm_movehdup_ps(sum)))
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dot_row4_neon(row: *const f32, centers: [*const f32; 4], n: usize) -> [f32; 4] {
+    use std::arch::aarch64::*;
+    let mut acc = [vdupq_n_f32(0.0); 4];
+    let mut i = 0;
+    // Keep the same per-lane reduction as dot_tile_neon so single-row
+    // ranking and bulk assignment agree, without scoring three duplicate rows.
+    while i + 4 <= n {
+        let x = vld1q_f32(row.add(i));
+        for j in 0..4 {
+            acc[j] = vfmaq_f32(acc[j], x, vld1q_f32(centers[j].add(i)));
+        }
+        i += 4;
+    }
+    let mut out = acc.map(|sum| vaddvq_f32(sum));
+    while i < n {
+        let x = read_unaligned(row.add(i));
+        for j in 0..4 {
+            out[j] += x * read_unaligned(centers[j].add(i));
+        }
+        i += 1;
+    }
+    out
 }
 
 #[cfg(target_arch = "aarch64")]
