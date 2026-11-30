@@ -10,7 +10,7 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 
 [English](README.md) · [简体中文](readme_cn.md)
 
-[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.4) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
+[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.5) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
 </div>
 
@@ -29,7 +29,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds MyDB 1.0.5, a public preview for feature validation and controlled-environment evaluation.
-See the [1.0.5 release notes](docs/release-notes-1.0.5.md) for changes and migration requirements, and the [1.0.4 release notes](docs/release-notes-1.0.4.md) for the 1.0.4 packages.
+See the [1.0.5 release notes](docs/release-notes-1.0.5.md) for changes and migration requirements when upgrading from 1.0.4.
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -136,9 +136,14 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download prebuilt packages for macOS ARM64, Linux x86_64, and Windows x64 from the
-[1.0.4 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.4), which also
-includes SHA256 checksums and platform validation details.
+Download a prebuilt package from the [MyDB 1.0.5 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.5) or the Hangzhou OSS mirror. Verify its SHA-256 checksum before extracting it.
+
+| Platform or file | GitHub | Fast download in China (Hangzhou OSS) |
+| --- | --- | --- |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-linux-x86_64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-windows-x86_64.zip) |
+| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.5/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/SHA256SUMS) |
 
 ### Run a downloaded binary
 
