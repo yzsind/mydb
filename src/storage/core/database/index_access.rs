@@ -2033,6 +2033,19 @@ impl Database {
         })
     }
 
+    pub(crate) fn lookup_prefixes_prefetched_unsigned<const N: usize>(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        keys: &[IndexKey],
+        txn: TxnView,
+        max_entries: usize,
+    ) -> Result<Option<(Vec<([u64; N], RowId)>, u64)>, QueryError> {
+        self.prefetched_index_read(table, index, txn, |file| {
+            file.lookup_prefix_unsigned_many(keys, max_entries)
+        })
+    }
+
     pub(crate) fn lookup_exact_rows_prefetched(
         &self,
         table: &TableSchema,

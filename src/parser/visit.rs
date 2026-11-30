@@ -119,6 +119,7 @@ impl AstVisitorMut for CanonicalizeIdentifiers {
                 | QueryHint::NoZoneMap { table } => lower(table),
                 QueryHint::HashJoin { tables }
                 | QueryHint::NoHashJoin { tables }
+                | QueryHint::NoMerge { tables }
                 | QueryHint::NlJoin { tables }
                 | QueryHint::IndexNlj { tables } => {
                     for table in tables {

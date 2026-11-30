@@ -124,6 +124,78 @@ const PLANNED_REBUILD_MARKER: &[u8] = b"planned logical redo rebuild";
 // v24 adds the explicit tag-14 BigInt coefficient used by indexed
 // DECIMAL(39..65) columns. Older files are rejected at the meta page.
 use crate::storage::format_versions::{INDEX_PAGE_VERSION, INDEX_VERSION};
+
+// Generic B-tree page key parts. Logical WAL and run streams retain their
+// existing canonical representation.
+const INDEX_KEY_UINT8: u8 = 15;
+const INDEX_KEY_UINT16: u8 = 16;
+const INDEX_KEY_UINT32: u8 = 17;
+const INDEX_KEY_BYTES8: u8 = 18;
+const INDEX_KEY_UINT24: u8 = 19;
+// The tag itself carries the value of small unsigned key parts.
+const INDEX_KEY_IMMEDIATE: u8 = 32;
+const INDEX_KEY_IMMEDIATE_END: u8 = 95;
+
+#[inline]
+fn is_unsigned_key_tag(tag: u8) -> bool {
+    matches!(tag, 2 | INDEX_KEY_UINT8 | INDEX_KEY_UINT16 | INDEX_KEY_UINT24 | INDEX_KEY_UINT32
+        | INDEX_KEY_IMMEDIATE..=INDEX_KEY_IMMEDIATE_END)
+}
+
+#[inline]
+fn compact_unsigned_key_part(value: u64) -> (u8, usize) {
+    match value {
+        0..=63 => (INDEX_KEY_IMMEDIATE + value as u8, 0),
+        64..=0xff => (INDEX_KEY_UINT8, 1),
+        0x100..=0xffff => (INDEX_KEY_UINT16, 2),
+        0x1_0000..=0xff_ffff => (INDEX_KEY_UINT24, 3),
+        0x100_0000..=0xffff_ffff => (INDEX_KEY_UINT32, 4),
+        _ => (2, 8),
+    }
+}
+
+#[inline]
+fn append_compact_unsigned_key_part(value: u64, out: &mut Vec<u8>) {
+    let (tag, width) = compact_unsigned_key_part(value);
+    out.push(tag);
+    out.extend_from_slice(&value.to_le_bytes()[..width]);
+}
+
+#[inline]
+fn write_compact_unsigned_key_part(
+    buf: &mut [u8], offset: &mut usize, value: u64,
+) -> Result<(), QueryError> {
+    let (tag, width) = compact_unsigned_key_part(value);
+    write_index_payload_u8(buf, offset, tag)?;
+    write_index_payload_bytes(buf, offset, &value.to_le_bytes()[..width])
+}
+
+#[inline]
+fn append_compact_binary_key_part(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), QueryError> {
+    if let Ok(len) = u8::try_from(bytes.len()) {
+        out.extend_from_slice(&[INDEX_KEY_BYTES8, len]);
+        out.extend_from_slice(bytes);
+    } else {
+        out.push(4);
+        encode_bytes_into(bytes, out)?;
+    }
+    Ok(())
+}
+
+#[inline]
+fn read_unsigned_key_part(buf: &[u8], offset: &mut usize, tag: u8) -> Result<u64, QueryError> {
+    match tag {
+        INDEX_KEY_IMMEDIATE..=INDEX_KEY_IMMEDIATE_END => Ok(u64::from(tag - INDEX_KEY_IMMEDIATE)),
+        INDEX_KEY_UINT24 => {
+            let low = u64::from(read_u16_checked(buf, offset)?);
+            Ok(low | (u64::from(read_u8_checked(buf, offset)?) << 16))
+        }
+        INDEX_KEY_UINT8 => read_u8_checked(buf, offset).map(u64::from),
+        INDEX_KEY_UINT16 => read_u16_checked(buf, offset).map(u64::from),
+        INDEX_KEY_UINT32 => read_u32_checked(buf, offset).map(u64::from),
+        _ => read_u64_checked(buf, offset),
+    }
+}
 const INDEX_META_PAGE: u64 = 0;
 const INDEX_EMPTY_ROOT: u64 = 1;
 // A WAL frame is the physical-replication unit and the replication envelope
@@ -1670,6 +1742,25 @@ mod raw_internal_route_tests {
     }
 
     #[test]
+    fn tagged_unsigned_parts_round_trip_at_width_transitions() {
+        for (value, bytes) in [
+            (0, 1), (63, 1), (64, 2), (255, 2), (256, 3), (65535, 3),
+            (65536, 4), (0xff_ffff, 4), (0x100_0000, 5), (u32::MAX as u64, 5),
+            (u64::MAX, 9),
+        ] {
+            let mut encoded = Vec::new();
+            append_compact_unsigned_key_part(value, &mut encoded);
+            assert_eq!(encoded.len(), bytes);
+            let mut end = 1;
+            assert_eq!(read_unsigned_key_part(&encoded, &mut end, encoded[0]).unwrap(), value);
+            assert_eq!(end, bytes);
+            for n in 1..bytes {
+                assert!(read_unsigned_key_part(&encoded[..n], &mut 1, encoded[0]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn raw_route_matches_decoded_for_compact_int2_and_generic_keys() {
         let int2_keys = vec![(1, 1), (1, 9), (2, 3), (10, 4)]
             .into_iter()
@@ -1726,6 +1817,70 @@ mod raw_internal_route_tests {
                 ),
             ],
         );
+    }
+
+    #[test]
+    fn generic_leaf_short_keys_match_full_reads_and_projected_values() {
+        let entries: Vec<_> = [
+            (0, 0),
+            (255, 255),
+            (256, 256),
+            (65_535, 4),
+            (65_536, 5),
+            (u64::from(u32::MAX), 5),
+            (u64::from(u32::MAX) + 1, 6),
+            (u64::MAX, 8),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, (value, bytes))| IndexEntry {
+            key: IndexKey::from(vec![KeyPart::UInt(value), KeyPart::Bytes(vec![0xff; bytes])]),
+            row_id: row(11, slot as u16),
+        })
+        .collect();
+        let buffer = encode_index_tree_page(&IndexPage::Leaf(IndexLeafPage::new(
+            entries.clone(),
+            None,
+        )))
+        .unwrap();
+        let header = parse_leaf_payload_header(&buffer).unwrap();
+        for (slot, entry) in entries.iter().enumerate() {
+            let start = header.read_slot_offset(slot);
+            let mut cursor = start;
+            assert_eq!(header.decode_key_at(&mut cursor).unwrap(), entry.key);
+            let end = cursor;
+            let mut cursor = start;
+            assert_eq!(
+                header.decode_numeric_part_at(&mut cursor, 0).unwrap(),
+                entry.key.0[0]
+            );
+            assert_eq!(cursor, end);
+            let mut cursor = start;
+            let KeyPart::Bytes(expected) = &entry.key.0[1] else { unreachable!() };
+            assert_eq!(
+                header.decode_bytes_part_at(&mut cursor, 1, false).unwrap(),
+                Some(expected.as_slice()),
+            );
+            assert_eq!(cursor, end);
+            assert_eq!(
+                usize::from(header.read_slot(slot).len),
+                encoded_index_entry_len(entry)
+            );
+            for target in &entries {
+                let mut cursor = start;
+                assert_eq!(
+                    compare_generic_index_key_from(header.payload, &mut cursor, &target.key)
+                        .unwrap(),
+                    entry.key.cmp(&target.key),
+                );
+                assert_eq!(cursor, end);
+            }
+            let mut stream = vec![0; encoded_index_entry_run_stream_len(entry).unwrap()];
+            let mut cursor = 0;
+            encode_index_entry_for_run_stream(entry, &mut stream, &mut cursor).unwrap();
+            assert_eq!(stream[4], 2);
+            assert_eq!(decode_index_entry_from_run_stream(&stream, &mut 0).unwrap(), *entry);
+        }
     }
 
     #[test]
@@ -3580,10 +3735,44 @@ impl IndexFile {
         let _ = fs::remove_file(&path);
         let index = Self::open_rebuilt_with_durability(path, log, durability, buffer_pool)?;
         let started = Instant::now();
-        let lsn = index.prepare_direct_bulk_load()?;
+        index.bulk_load_encoded_keys(txn_id_for_ddl(), degree, produce)?;
+        record_bulk_index_build(&index, true, started);
+        Ok(index)
+    }
+
+    fn bulk_load_prelogged_encoded_keys<F>(
+        &self,
+        txn_id: u64,
+        lsn: Option<u64>,
+        produce: F,
+    ) -> Result<(), QueryError>
+    where
+        F: FnOnce(&mut dyn FnMut(&[u8], RowId) -> Result<(), QueryError>) -> Result<(), QueryError>,
+    {
+        self.with_prelogged_bulk_build(
+            lsn,
+            "encoded bulk index stream requires an empty index",
+            "encoded bulk index build failed",
+            |direct| {
+                debug_assert!(direct);
+                self.bulk_load_encoded_keys(txn_id, 1, produce)
+            },
+        )
+    }
+
+    fn bulk_load_encoded_keys<F>(
+        &self,
+        txn_id: u64,
+        degree: usize,
+        produce: F,
+    ) -> Result<(), QueryError>
+    where
+        F: FnOnce(&mut dyn FnMut(&[u8], RowId) -> Result<(), QueryError>) -> Result<(), QueryError>,
+    {
+        let lsn = self.prepare_direct_bulk_load()?;
         const RUN_PAGES: usize = 128;
-        let _scratch = index.reserve_direct_build_scratch((RUN_PAGES + 3) * PAGE_SIZE)?;
-        let file = index
+        let _scratch = self.reserve_direct_build_scratch((RUN_PAGES + 3) * PAGE_SIZE)?;
+        let file = self
             .file
             .lock()
             .as_ref()
@@ -3596,11 +3785,11 @@ impl IndexFile {
             .try_clone()
             .map_err(io_err)?;
         let leaf_started = Instant::now();
-        let level = with_parallel_bulk_image_writes(&index, &file, degree, |output| {
+        let level = with_parallel_bulk_image_writes(self, &file, degree, |output| {
             let mut images = Vec::with_capacity(RUN_PAGES * PAGE_SIZE);
             let mut run_first = None;
             let mut level = Vec::new();
-            let mut page_id = index.reserve_page_id()?;
+            let mut page_id = self.reserve_page_id()?;
             let mut leaf = EncodedLeafPageBuilder::new();
             let mut flush =
                 |images: &mut Vec<u8>, first: &mut Option<u64>| -> Result<(), QueryError> {
@@ -3620,9 +3809,9 @@ impl IndexFile {
                 if !leaf.slots.is_empty()
                     && leaf.offset + leaf.slots.len() * SLOT_OFFSET_BYTES + entry_bytes > PAGE_SIZE
                 {
-                    let next = index.reserve_page_id()?;
+                    let next = self.reserve_page_id()?;
                     let first = leaf.first.take().unwrap();
-                    let image = leaf.finish(Some(next), lsn)?;
+                    let image = leaf.finish_unsealed(Some(next), lsn, txn_id)?;
                     run_first.get_or_insert(page_id);
                     images.extend_from_slice(&image);
                     level.push((page_id, first));
@@ -3636,7 +3825,7 @@ impl IndexFile {
             })?;
             if !leaf.slots.is_empty() {
                 let first = leaf.first.take().unwrap();
-                let image = leaf.finish(None, lsn)?;
+                let image = leaf.finish_unsealed(None, lsn, txn_id)?;
                 run_first.get_or_insert(page_id);
                 images.extend_from_slice(&image);
                 level.push((page_id, first));
@@ -3645,10 +3834,9 @@ impl IndexFile {
             Ok(level)
         })?;
         INDEX_BUILD_LEAF_US.fetch_add(leaf_started.elapsed().as_micros() as u64, Ordering::Relaxed);
-        index.finish_fixed_direct_stream_level(level, lsn)?;
-        record_bulk_index_build(&index, true, started);
-        Ok(index)
+        self.finish_fixed_direct_stream_level(level, lsn)
     }
+
     fn persist_spatial_rebuild_marker(
         path: &Path,
         durability: DurabilityMode,
@@ -8368,6 +8556,33 @@ impl IndexFile {
         })
     }
 
+    pub(crate) fn lookup_prefix_unsigned_many<const N: usize>(
+        &self,
+        keys: &[IndexKey],
+        max_entries: usize,
+    ) -> Result<Option<(Vec<([u64; N], RowId)>, u64)>, QueryError> {
+        self.lookup_entries_many_prefetched_pages(keys, max_entries, false, |buf, keys, base| {
+            lookup_leaf_entries_many_page_bytes_projected(
+                buf, keys, base, false, &mut None,
+                decode_unsigned_leaf_tuple::<N>,
+                |values, target, _| {
+                    for (value, part) in values.iter().zip(&target.0) {
+                        let order = KeyPart::UInt(*value).cmp(part);
+                        if order != std::cmp::Ordering::Equal {
+                            return order;
+                        }
+                    }
+                    if N < target.0.len() {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                },
+                |_, values, row| (values, row),
+            )
+        })
+    }
+
     /// Covering probes that return the input slot and physical RowId. The
     /// full stored key is not needed by a caller probing an exact key.
     pub(crate) fn lookup_exact_rows_many_prefetched(
@@ -12848,7 +13063,8 @@ fn index_fillfactor_pct() -> u8 {
 fn encoded_key_part_len(part: &KeyPart) -> usize {
     match part {
         KeyPart::Null => 1,
-        KeyPart::Int(_) | KeyPart::UInt(_) => 9,
+        KeyPart::Int(_) => 9,
+        KeyPart::UInt(value) => 1 + compact_unsigned_key_part(*value).1,
         KeyPart::Float32(_) => 5,
         KeyPart::Float64(_) => 9,
         KeyPart::String(v) => 5 + v.len(),
@@ -12864,7 +13080,7 @@ fn encoded_key_part_len(part: &KeyPart) -> usize {
         KeyPart::Param { .. } | KeyPart::Statement { .. } => {
             panic!("internal error: KeyPart::Param leaked into btree encoding")
         }
-        KeyPart::Bytes(v) => 5 + v.len(),
+        KeyPart::Bytes(v) => (if v.len() <= u8::MAX as usize { 2 } else { 5 }) + v.len(),
     }
 }
 
@@ -13255,7 +13471,16 @@ impl EncodedLeafPageBuilder {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish(&mut self, next: Option<u64>, lsn: u64) -> Result<Vec<u8>, QueryError> {
+        let mut image = self.finish_unsealed(next, lsn, 0)?;
+        refresh_page_checksum(&mut image);
+        Ok(image)
+    }
+
+    fn finish_unsealed(
+        &mut self, next: Option<u64>, lsn: u64, txn_id: u64,
+    ) -> Result<Vec<u8>, QueryError> {
         let count = self.slots.len();
         for slot in self.slots.drain(..) {
             write_index_payload_u16(&mut self.image, &mut self.offset, slot.offset)?;
@@ -13268,15 +13493,13 @@ impl EncodedLeafPageBuilder {
         write_index_payload_i64(&mut self.image, &mut header, 0)?;
         write_index_payload_u64(&mut self.image, &mut header, next.unwrap_or(0))?;
         write_index_payload_u16(&mut self.image, &mut header, count as u16)?;
-        write_index_payload_u64(&mut self.image, &mut header, 0)?;
+        write_index_payload_u64(&mut self.image, &mut header, txn_id)?;
         write_u32(&mut self.image, 0, INDEX_PAGE_MAGIC);
         write_u16(&mut self.image, 4, INDEX_PAGE_VERSION);
         write_u16(&mut self.image, 6, 0);
         write_u64(&mut self.image, 8, lsn);
         write_u32(&mut self.image, 16, 0);
         write_u32(&mut self.image, 20, payload_len as u32);
-        let checksum = page_checksum(&self.image, 16);
-        write_u32(&mut self.image, 16, checksum);
         self.offset = LEAF_HEADER_BYTES;
         Ok(std::mem::replace(&mut self.image, vec![0; PAGE_SIZE]))
     }
@@ -14382,8 +14605,8 @@ impl<'a> LeafPayloadHeader<'a> {
                     let tag = read_u8_checked(self.payload, &mut cursor)?;
                     return match tag {
                         0 => Ok((Ordering::Less, cursor)),
-                        2 => {
-                            let value = read_u64_checked(self.payload, &mut cursor)?;
+                        tag if is_unsigned_key_tag(tag) => {
+                            let value = read_unsigned_key_part(self.payload, &mut cursor, tag)?;
                             Ok((value.cmp(&target), cursor))
                         }
                         _ => {
@@ -14665,8 +14888,8 @@ impl<'a> LeafPayloadHeader<'a> {
                 match tag {
                     0 => Ok(None),
                     1 => Ok(Some(read_i64_checked(self.payload, cursor)?)),
-                    2 => {
-                        let value = read_u64_checked(self.payload, cursor)?;
+                    tag if is_unsigned_key_tag(tag) => {
+                        let value = read_unsigned_key_part(self.payload, cursor, tag)?;
                         i64::try_from(value).map(Some).map_err(|_| {
                             error(
                                 crate::error::catalog::ER_GET_ERRNO,
@@ -14772,7 +14995,9 @@ impl<'a> LeafPayloadHeader<'a> {
             value = match tag {
                 0 => KeyPart::Null,
                 1 => KeyPart::Int(read_i64_checked(self.payload, cursor)?),
-                2 => KeyPart::UInt(read_u64_checked(self.payload, cursor)?),
+                tag if is_unsigned_key_tag(tag) => {
+                    KeyPart::UInt(read_unsigned_key_part(self.payload, cursor, tag)?)
+                }
                 9 => KeyPart::Date(read_i32_checked(self.payload, cursor)?),
                 10 => KeyPart::Time(read_i64_checked(self.payload, cursor)?),
                 11 => KeyPart::DateTime(read_i64_checked(self.payload, cursor)?),
@@ -14808,8 +15033,9 @@ impl<'a> LeafPayloadHeader<'a> {
             let tag = read_u8_checked(self.payload, cursor)?;
             match tag {
                 0 => {}
-                4 | 5 | 13 => {
-                    if part == position && (tag != 4) != utf8 {
+                4 | INDEX_KEY_BYTES8 | 5 | 13 => {
+                    let binary = matches!(tag, 4 | INDEX_KEY_BYTES8);
+                    if part == position && binary == utf8 {
                         return Err(error(
                             crate::error::catalog::ER_GET_ERRNO,
                             "byte projection disagrees with index key type",
@@ -14818,8 +15044,8 @@ impl<'a> LeafPayloadHeader<'a> {
                     if tag == 13 {
                         let _ = read_u16_checked(self.payload, cursor)?;
                     }
-                    let bytes = read_index_bytes_ref(self.payload, cursor)?;
-                    if tag != 4 {
+                    let bytes = read_tagged_index_bytes_ref(self.payload, cursor, tag)?;
+                    if !binary {
                         validate_index_string(bytes)?;
                     }
                     if part == position {
@@ -14893,8 +15119,8 @@ impl<'a> LeafPayloadHeader<'a> {
                 projected = match tag {
                     0 => None,
                     1 => Some(read_i64_checked(self.payload, cursor)?),
-                    2 => Some(
-                        i64::try_from(read_u64_checked(self.payload, cursor)?).map_err(|_| {
+                    tag if is_unsigned_key_tag(tag) => Some(
+                        i64::try_from(read_unsigned_key_part(self.payload, cursor, tag)?).map_err(|_| {
                             error(
                                 crate::error::catalog::ER_GET_ERRNO,
                                 "unsigned index key exceeds integer leaf projection range",
@@ -17732,8 +17958,8 @@ struct RawLeafRangeRows {
 /// entries are operation-local: nothing is attached to the frame or retained
 /// after the cursor hands the batch to its
 /// consumer.
-struct RawLeafRangeEntries {
-    entries: Vec<IndexEntry>,
+struct RawLeafRangeEntries<T = IndexEntry> {
+    entries: Vec<T>,
     /// Last physical entry examined, including rows rejected by a runtime
     /// filter. See `RawLeafRangeRows::resume_after`.
     resume_after: Option<IndexEntry>,
@@ -17775,6 +18001,42 @@ fn decode_raw_leaf_row_id_at(
     let row_id = decode_row_id_v7_from(hdr.payload, &mut cursor, hdr.page_table_id)?;
     debug_assert_eq!(cursor, record_end);
     Ok(row_id)
+}
+
+fn invalid_unsigned_key_tuple() -> QueryError {
+    error(crate::error::catalog::ER_GET_ERRNO, "Invalid unsigned index tuple")
+}
+
+fn project_unsigned_key_tuple<const N: usize>(key: &IndexKey) -> Result<[u64; N], QueryError> {
+    let mut values = [0; N];
+    if key.0.len() != N {
+        return Err(invalid_unsigned_key_tuple());
+    }
+    for (output, part) in values.iter_mut().zip(&key.0) {
+        let KeyPart::UInt(value) = part else { return Err(invalid_unsigned_key_tuple()) };
+        *output = *value;
+    }
+    Ok(values)
+}
+
+fn decode_unsigned_leaf_tuple<const N: usize>(
+    hdr: &LeafPayloadHeader<'_>, offset: &mut usize,
+) -> Result<[u64; N], QueryError> {
+    if hdr.key_layout != KEY_LAYOUT_GENERIC {
+        return project_unsigned_key_tuple(&hdr.decode_key_at(offset)?);
+    }
+    if usize::from(read_u8_checked(hdr.payload, offset)?) != N {
+        return Err(invalid_unsigned_key_tuple());
+    }
+    let mut values = [0; N];
+    for value in &mut values {
+        let tag = read_u8_checked(hdr.payload, offset)?;
+        if !is_unsigned_key_tag(tag) {
+            return Err(invalid_unsigned_key_tuple());
+        }
+        *value = read_unsigned_key_part(hdr.payload, offset, tag)?;
+    }
+    Ok(values)
 }
 
 fn decode_raw_leaf_entry_at(
@@ -17947,12 +18209,31 @@ fn range_leaf_entries_page_bytes(
     buf: &[u8],
     low: Option<&IndexBound>,
     high: Option<&IndexBound>,
+    entry_idx: usize,
+    positioned: bool,
+    last_row_id: Option<RowId>,
+    unique: bool,
+    max_entries: usize,
+) -> Result<RawLeafRangeEntries, QueryError> {
+    range_leaf_entries_page_bytes_projected(
+        buf, low, high, entry_idx, positioned, last_row_id, unique, max_entries,
+        |hdr, cursor| hdr.decode_key_at(cursor),
+        |key, row_id| IndexEntry { key, row_id },
+    )
+}
+
+fn range_leaf_entries_page_bytes_projected<K, T>(
+    buf: &[u8],
+    low: Option<&IndexBound>,
+    high: Option<&IndexBound>,
     mut entry_idx: usize,
     mut positioned: bool,
     mut last_row_id: Option<RowId>,
     unique: bool,
     max_entries: usize,
-) -> Result<RawLeafRangeEntries, QueryError> {
+    decode: impl Fn(&LeafPayloadHeader<'_>, &mut usize) -> Result<K, QueryError>,
+    entry: impl Fn(K, RowId) -> T,
+) -> Result<RawLeafRangeEntries<T>, QueryError> {
     let hdr = parse_leaf_payload_header(buf)?;
 
     if !positioned {
@@ -17967,14 +18248,14 @@ fn range_leaf_entries_page_bytes(
     let mut entries = Vec::with_capacity(max_entries.min(end.saturating_sub(entry_idx)));
     while entry_idx < end {
         let mut cursor = hdr.read_slot_offset(entry_idx);
-        let key = hdr.decode_key_at(&mut cursor)?;
+        let key = decode(&hdr, &mut cursor)?;
         let row_id = decode_row_id_v7_from(hdr.payload, &mut cursor, hdr.page_table_id)?;
         entry_idx += 1;
         if !unique && last_row_id == Some(row_id) {
             continue;
         }
         last_row_id = Some(row_id);
-        entries.push(IndexEntry { key, row_id });
+        entries.push(entry(key, row_id));
         if entries.len() >= max_entries {
             let resume_after = (entry_idx > examined_start)
                 .then(|| decode_raw_leaf_entry_at(&hdr, entry_idx - 1))
@@ -18775,6 +19056,33 @@ impl IndexRangeCursor {
         Ok((self.repaired_chunk(soft_cap)?, u64::MAX))
     }
 
+    /// Cover a fixed-width tuple of unsigned key parts directly from leaf
+    /// bytes. Snapshot repairs still merge complete keys before projection.
+    pub(crate) fn next_leaf_unsigned_chunk<const N: usize>(
+        &mut self,
+        soft_cap: usize,
+    ) -> Result<(Vec<([u64; N], RowId)>, u64), QueryError> {
+        if self.finished || soft_cap == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        if let Some(leaf) = self.physical_read(|cursor| {
+            cursor.fill_one_leaf_projected(|c| read_raw_leaf!(c, |buf| {
+                range_leaf_entries_page_bytes_projected(
+                    buf, c.low.as_ref(), c.high.as_ref(), c.entry_idx, c.positioned,
+                    c.last_row_id, c.unique, soft_cap,
+                    decode_unsigned_leaf_tuple::<N>,
+                    |values, row| (values, row),
+                )
+            }))
+        })? {
+            return Ok(leaf);
+        }
+        let entries = self.repaired_chunk(soft_cap)?.into_iter()
+            .map(|(key, row)| project_unsigned_key_tuple(&key).map(|values| (values, row)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((entries, u64::MAX))
+    }
+
     /// Project one all-visible leaf directly into a borrowed-byte consumer.
     /// Declining the visibility/layout proof consumes no entries. Callers
     /// must also guard against retired-key/rollback activity across the pull,
@@ -19138,12 +19446,22 @@ impl IndexRangeCursor {
         sink: &mut S,
         soft_cap: usize,
     ) -> Result<u64, QueryError> {
+        let (entries, bound) =
+            self.fill_one_leaf_projected(|cursor| cursor.read_raw_leaf_entries(soft_cap))?;
+        sink.extend_owned(entries);
+        Ok(bound)
+    }
+
+    fn fill_one_leaf_projected<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<RawLeafRangeEntries<T>, QueryError>,
+    ) -> Result<(Vec<T>, u64), QueryError> {
         loop {
             let Some(_leaf_id) = self.leaf_id else {
                 self.finished = true;
-                return Ok(0);
+                return Ok((Vec::new(), 0));
             };
-            let pulled = self.read_raw_leaf_entries(soft_cap - sink.len())?;
+            let pulled = read(self)?;
             let page_bound = if pulled.entries.is_empty() {
                 0
             } else {
@@ -19155,14 +19473,13 @@ impl IndexRangeCursor {
             if let Some(resume_after) = pulled.resume_after {
                 self.resume_after = Some(resume_after);
             }
-            sink.extend_owned(pulled.entries);
             if pulled.terminal {
                 self.finished = true;
                 self.leaf_id = None;
-                return Ok(page_bound);
+                return Ok((pulled.entries, page_bound));
             }
             if !pulled.exhausted_leaf {
-                return Ok(page_bound);
+                return Ok((pulled.entries, page_bound));
             }
             self.prefetch_after_leaf(pulled.next_leaf);
             self.leaf_id = pulled.next_leaf;
@@ -19170,8 +19487,8 @@ impl IndexRangeCursor {
             if self.leaf_id.is_none() {
                 self.finished = true;
             }
-            if sink.len() > 0 || self.finished {
-                return Ok(page_bound);
+            if !pulled.entries.is_empty() || self.finished {
+                return Ok((pulled.entries, page_bound));
             }
         }
     }
@@ -21285,6 +21602,22 @@ fn lookup_leaf_entries_many_page_bytes<E, F: Fn(usize, IndexKey, RowId) -> E>(
     seen: &mut Option<BtreeDedupSet>,
     make: &F,
 ) -> Result<LeafEntriesManyLookupResult<E>, QueryError> {
+    lookup_leaf_entries_many_page_bytes_projected(
+        buf, keys, base, exact, seen, |hdr, cursor| hdr.decode_key_at(cursor),
+        compare_index_entry_to_lookup_key, make,
+    )
+}
+
+fn lookup_leaf_entries_many_page_bytes_projected<K, E>(
+    buf: &[u8],
+    keys: &[IndexKey],
+    base: usize,
+    exact: bool,
+    seen: &mut Option<BtreeDedupSet>,
+    decode: impl Fn(&LeafPayloadHeader<'_>, &mut usize) -> Result<K, QueryError>,
+    compare: impl Fn(&K, &IndexKey, bool) -> std::cmp::Ordering,
+    make: impl Fn(usize, K, RowId) -> E,
+) -> Result<LeafEntriesManyLookupResult<E>, QueryError> {
     let hdr = parse_leaf_payload_header(buf)?;
     if hdr.count == 0 {
         return Ok(LeafEntriesManyLookupResult {
@@ -21339,8 +21672,8 @@ fn lookup_leaf_entries_many_page_bytes<E, F: Fn(usize, IndexKey, RowId) -> E>(
         let mut i = lo;
         while i < hdr.count {
             let mut cursor = hdr.read_slot_offset(i);
-            let entry_key = hdr.decode_key_at(&mut cursor)?;
-            match compare_index_entry_to_lookup_key(&entry_key, target, exact) {
+            let entry_key = decode(&hdr, &mut cursor)?;
+            match compare(&entry_key, target, exact) {
                 std::cmp::Ordering::Less => {
                     return Err(error(
                         crate::error::catalog::ER_GET_ERRNO,
@@ -22482,7 +22815,7 @@ fn encode_index_key_into_page(
         ));
     }
     write_index_payload_u32(buf, offset, key.0.len() as u32)?;
-    encode_index_key_parts_into_page(&key.0, buf, offset)
+    encode_index_key_parts_into_page::<false>(&key.0, buf, offset)
 }
 
 /// v10 .idx-page key encoder. Writes a u8 part_count (capped at 255
@@ -22502,10 +22835,10 @@ fn encode_index_key_into_leaf_page(
         ));
     }
     write_index_payload_u8(buf, offset, key.0.len() as u8)?;
-    encode_index_key_parts_into_page(&key.0, buf, offset)
+    encode_index_key_parts_into_page::<true>(&key.0, buf, offset)
 }
 
-fn encode_index_key_parts_into_page(
+fn encode_index_key_parts_into_page<const COMPACT: bool>(
     parts: &[KeyPart],
     buf: &mut [u8],
     offset: &mut usize,
@@ -22516,6 +22849,9 @@ fn encode_index_key_parts_into_page(
             KeyPart::Int(v) => {
                 write_index_payload_u8(buf, offset, 1)?;
                 write_index_payload_i64(buf, offset, *v)?;
+            }
+            KeyPart::UInt(v) if COMPACT => {
+                write_compact_unsigned_key_part(buf, offset, *v)?;
             }
             KeyPart::UInt(v) => {
                 write_index_payload_u8(buf, offset, 2)?;
@@ -22562,6 +22898,11 @@ fn encode_index_key_parts_into_page(
             KeyPart::Year(v) => {
                 write_index_payload_u8(buf, offset, 12)?;
                 write_index_payload_u8(buf, offset, *v)?;
+            }
+            KeyPart::Bytes(v) if COMPACT && v.len() <= u8::MAX as usize => {
+                write_index_payload_u8(buf, offset, INDEX_KEY_BYTES8)?;
+                write_index_payload_u8(buf, offset, v.len() as u8)?;
+                write_index_payload_bytes(buf, offset, v)?;
             }
             KeyPart::Bytes(v) => {
                 write_index_payload_u8(buf, offset, 4)?;
@@ -22718,16 +23059,16 @@ fn compare_generic_index_key_from_mode(
                     None => Ordering::Greater,
                 }
             }
-            2 => {
-                let value = read_u64_checked(buf, offset)?;
+            tag if is_unsigned_key_tag(tag) => {
+                let value = read_unsigned_key_part(buf, offset, tag)?;
                 match target_part {
                     Some(KeyPart::UInt(target)) => value.cmp(target),
                     Some(part) => stored_rank.cmp(&crate::storage::schema::key_part_rank(part)),
                     None => Ordering::Greater,
                 }
             }
-            4 => {
-                let value = read_index_bytes_ref(buf, offset)?;
+            4 | INDEX_KEY_BYTES8 => {
+                let value = read_tagged_index_bytes_ref(buf, offset, tag)?;
                 match target_part {
                     // An earlier differing part fixes the total order. Keep
                     // validating the binary field's bounds, but do not scan
@@ -22947,11 +23288,11 @@ fn encoded_key_part_rank(tag: u8) -> Result<u8, QueryError> {
     match tag {
         0 => Ok(0),
         1 => Ok(1),
-        2 => Ok(2),
+        tag if is_unsigned_key_tag(tag) => Ok(2),
         6 => Ok(3),
         7 => Ok(4),
         8 | 14 => Ok(5),
-        4 => Ok(6),
+        4 | INDEX_KEY_BYTES8 => Ok(6),
         5 => Ok(7),
         13 => Ok(8),
         9 => Ok(9),
@@ -22967,7 +23308,18 @@ fn encoded_key_part_rank(tag: u8) -> Result<u8, QueryError> {
 
 #[inline]
 fn read_index_bytes_ref<'a>(buf: &'a [u8], offset: &mut usize) -> Result<&'a [u8], QueryError> {
-    let len = read_u32_checked(buf, offset)? as usize;
+    read_tagged_index_bytes_ref(buf, offset, 4)
+}
+
+#[inline]
+fn read_tagged_index_bytes_ref<'a>(
+    buf: &'a [u8], offset: &mut usize, tag: u8,
+) -> Result<&'a [u8], QueryError> {
+    let len = if tag == INDEX_KEY_BYTES8 {
+        usize::from(read_u8_checked(buf, offset)?)
+    } else {
+        read_u32_checked(buf, offset)? as usize
+    };
     let end = offset.checked_add(len).ok_or_else(|| {
         error(
             crate::error::catalog::ER_GET_ERRNO,
@@ -23009,15 +23361,25 @@ fn skip_generic_index_key_part(buf: &[u8], offset: &mut usize, tag: u8) -> Resul
         4 | 5 => {
             let _ = read_index_bytes_ref(buf, offset)?;
         }
-        6 | 9 => {
+        INDEX_KEY_BYTES8 => {
+            let _ = read_tagged_index_bytes_ref(buf, offset, tag)?;
+        }
+        INDEX_KEY_IMMEDIATE..=INDEX_KEY_IMMEDIATE_END => {}
+        INDEX_KEY_UINT24 => {
+            read_unsigned_key_part(buf, offset, tag)?;
+        }
+        6 | 9 | INDEX_KEY_UINT32 => {
             let _ = read_u32_checked(buf, offset)?;
         }
         8 => {
             let _ = read_i128_checked(buf, offset)?;
             let _ = read_u8_checked(buf, offset)?;
         }
-        12 => {
+        12 | INDEX_KEY_UINT8 => {
             let _ = read_u8_checked(buf, offset)?;
+        }
+        INDEX_KEY_UINT16 => {
+            let _ = read_u16_checked(buf, offset)?;
         }
         13 => {
             let _ = read_u16_checked(buf, offset)?;
@@ -23068,12 +23430,16 @@ fn decode_index_key_parts_from(
         let part = match tag {
             0 => KeyPart::Null,
             1 => KeyPart::Int(read_i64_checked(buf, offset)?),
-            2 => KeyPart::UInt(read_u64_checked(buf, offset)?),
+            tag if is_unsigned_key_tag(tag) => {
+                KeyPart::UInt(read_unsigned_key_part(buf, offset, tag)?)
+            }
             // Tag 3 was the legacy ASCII-string Float encoding (v5). v6
             // emits Float32 / Float64 (tags 6/7) instead and rejects old
             // .idx files at the meta-page version check, so a tag 3 here
             // is corruption.
-            4 => KeyPart::Bytes(read_bytes_from(buf, offset)?),
+            4 | INDEX_KEY_BYTES8 => {
+                KeyPart::Bytes(read_tagged_index_bytes_ref(buf, offset, tag)?.to_vec())
+            }
             5 => KeyPart::String(String::from_utf8(read_bytes_from(buf, offset)?).map_err(
                 |err| {
                     error(

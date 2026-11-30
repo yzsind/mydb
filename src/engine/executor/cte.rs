@@ -1784,13 +1784,7 @@ fn aggregate_union_consumer_supported(cte: &CteDef, dep_name: &str) -> bool {
     {
         return false;
     }
-    if select
-        .from
-        .iter()
-        .filter(|t| t.name.eq_ignore_ascii_case(dep_name))
-        .count()
-        != 1
-    {
+    if count_mergeable_cte_refs(select, dep_name) != 1 {
         return false;
     }
     if select
@@ -4747,8 +4741,7 @@ fn inline_single_use_ctes_retaining<'q>(
             continue;
         };
         let no_merge = select_has_nondeterministic(cte_body);
-        let cte_body = cte_body.clone();
-        if try_inline_cte_into_select(body_select, &name, &cte_body, no_merge) {
+        if try_inline_cte_into_select(body_select, &name, cte_body, no_merge) {
             ctes.remove(i);
             // Vec shrank; the next CTE now sits at index `i`.
         } else {
@@ -4919,6 +4912,7 @@ pub(super) fn inline_in_subquery_only_ctes<'q>(
             i += 1;
             continue;
         }
+        // Keep one shared result if any consumer opts out of inlining.
         let total = count_statement_refs(body.as_ref(), &name);
         if total <= 1 || total != count_in_subquery_from_refs_stmt(body.as_ref(), &name) {
             i += 1;
@@ -8333,6 +8327,7 @@ fn try_inline_cte_into_select(
         if first.name.eq_ignore_ascii_case(name)
             && first.generate_series.is_none()
             && body.derived.is_none()
+            && !first.has_no_merge_hint(&body.query_hints)
         {
             let alias = first.alias.clone().unwrap_or_else(|| first.name.clone());
             body.from[0] = placeholder_table_ref(alias);
@@ -8345,6 +8340,7 @@ fn try_inline_cte_into_select(
         if join.derived.is_none()
             && join.table.name.eq_ignore_ascii_case(name)
             && join.table.generate_series.is_none()
+            && !join.table.has_no_merge_hint(&body.query_hints)
         {
             let alias = join
                 .table
@@ -8375,7 +8371,11 @@ fn count_in_subquery_from_refs_stmt<'q>(
             count_in_subquery_from_refs_stmt(&set.left, name)
                 + count_in_subquery_from_refs_stmt(&set.right, name)
         }
-        crate::parser::QueryRef::WithCte(w) => count_in_subquery_from_refs_stmt(&w.body, name),
+        crate::parser::QueryRef::WithCte(w)
+            if !w.ctes.iter().any(|cte| cte.name.eq_ignore_ascii_case(name)) =>
+        {
+            count_in_subquery_from_refs_stmt(&w.body, name)
+        }
         _ => 0,
     }
 }
@@ -8422,24 +8422,32 @@ fn count_in_subquery_from_refs_subquery(sub: &SubQuery, name: &str) -> usize {
     }
 }
 
-fn count_direct_select_from_refs(select: &Select, name: &str) -> usize {
-    let mut n = select
+fn count_mergeable_cte_refs(select: &Select, name: &str) -> usize {
+    select
         .from
         .iter()
-        .filter(|t| t.name.eq_ignore_ascii_case(name))
-        .count();
-    n += select
-        .joins
-        .iter()
-        .filter(|j| j.table.name.eq_ignore_ascii_case(name))
-        .count();
-    n
+        .enumerate()
+        .filter(|(index, _)| *index != 0 || select.derived.is_none())
+        .map(|(_, table)| table)
+        .chain(
+            select
+                .joins
+                .iter()
+                .filter(|join| join.derived.is_none())
+                .map(|join| &join.table),
+        )
+        .filter(|table| {
+            table.generate_series.is_none()
+                && table.name.eq_ignore_ascii_case(name)
+                && !table.has_no_merge_hint(&select.query_hints)
+        })
+        .count()
 }
 
 fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
     match expr {
         Expr::InSubquery { subquery, .. } => {
-            count_direct_select_from_refs(subquery, name)
+            count_mergeable_cte_refs(subquery, name)
                 + count_in_subquery_from_refs_select(subquery, name)
         }
         Expr::Subquery(s) | Expr::Exists { subquery: s, .. } => {
@@ -8473,7 +8481,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
             let crate::parser::WindowSpec {
                 partition_by,
                 order_by,
-                frame,
                 ..
             } = spec.as_ref();
 
@@ -8488,10 +8495,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
                     .iter()
                     .map(|o| count_in_subquery_from_refs_expr(&o.expr, name))
                     .sum::<usize>()
-                + frame
-                    .as_ref()
-                    .map(|f| count_in_subquery_from_refs_frame(f, name))
-                    .unwrap_or(0)
         }
         Expr::Case {
             operand,
@@ -8542,10 +8545,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
     }
 }
 
-fn count_in_subquery_from_refs_frame(frame: &crate::parser::WindowFrame, name: &str) -> usize {
-    count_frame_bound_refs(&frame.start, name) + count_frame_bound_refs(&frame.end, name)
-}
-
 fn inline_cte_into_in_subqueries_stmt<'q>(
     stmt: impl Into<crate::parser::QueryMut<'q>>,
     name: &str,
@@ -8565,7 +8564,9 @@ fn inline_cte_into_in_subqueries_stmt<'q>(
             inline_cte_into_in_subqueries_stmt(&mut set.left, name, cte_body)
                 + inline_cte_into_in_subqueries_stmt(&mut set.right, name, cte_body)
         }
-        crate::parser::QueryMut::WithCte(mut w) => {
+        crate::parser::QueryMut::WithCte(mut w)
+            if !w.ctes.iter().any(|cte| cte.name.eq_ignore_ascii_case(name)) =>
+        {
             inline_cte_into_in_subqueries_stmt(&mut w.body, name, cte_body)
         }
         _ => 0,

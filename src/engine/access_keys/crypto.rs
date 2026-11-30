@@ -125,7 +125,7 @@ fn read(path: &Path) -> Result<Keys, QueryError> {
     })
 }
 pub fn load(dir: &Path, create: bool) -> Result<Keys, QueryError> {
-    match std::env::var("MYDB_REST_ENCRYPT_KEY") {
+    match crate::util::env::var("MYDB_REST_ENCRYPT_KEY") {
         Ok(value) => {
             let value = Zeroizing::new(value);
             let key = decode(&value)?;

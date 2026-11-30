@@ -4,11 +4,11 @@ mod file_export;
 mod native_snapshot;
 
 use mydb::engine::{QueryResponse, SessionContext, StorageQueryEngine};
-use mydb::storage::{Database, IsolationLevel, RowId, TableSchema, TxnView};
+use mydb::storage::{Database, IndexKey, IsolationLevel, KeyPart, RowId, TableSchema, TxnView};
 use mydb::types::{QueryError, Value};
 use mydb::wal::{decode_frame_for_replication, WalPayload, WalReader};
 use serde_json::{json, Value as Json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
@@ -34,6 +34,98 @@ fn token(value: &Value) -> &str {
     }
 }
 
+fn edge_label_column(table: &TableSchema) -> Option<usize> {
+    table
+        .column_index("g_label_ids")
+        .or_else(|_| table.column_index("g_labels"))
+        .ok()
+}
+
+fn graph_snapshot_columns(table: &TableSchema) -> io::Result<Vec<usize>> {
+    let mut columns = ["g_id", "g_role", "g_a", "g_b", "g_token", "g_payload"]
+        .into_iter()
+        .map(|name| {
+            table
+                .column_index(name)
+                .map_err(|e| io::Error::other(e.to_string()))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    columns.extend(edge_label_column(table));
+    Ok(columns)
+}
+
+fn edge_label_dictionary(
+    db: &Database,
+    table: &TableSchema,
+    view: TxnView,
+) -> Result<Option<HashMap<u64, String>>> {
+    if table.column_index("g_label_ids").is_err() {
+        return Ok(None);
+    }
+    let index = table
+        .indexes
+        .iter()
+        .find(|index| index.name == "g_key")
+        .ok_or("Graph label index missing")?;
+    let mut labels = HashMap::new();
+    let label_column = table.column_index("g_token")?;
+    for row in db.prefix_index_visible(
+        table,
+        index,
+        IndexKey::from(vec![KeyPart::UInt(4), KeyPart::UInt(0)]),
+        view,
+    )? {
+        if let Some(row) = db.read_row(table, row, view)? {
+            labels.insert(
+                number(&row.values[0]),
+                token(&row.values[label_column]).to_owned(),
+            );
+        }
+    }
+    Ok(Some(labels))
+}
+
+fn inline_edge_labels<'a>(
+    value: &'a Value,
+    labels: Option<&'a HashMap<u64, String>>,
+) -> io::Result<impl Iterator<Item = io::Result<&'a str>> + 'a> {
+    let array = value
+        .as_json()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    if !matches!(value, Value::Null) && array.is_none() {
+        return Err(io::Error::other("Invalid inline edge label array"));
+    }
+    Ok(array
+        .map(|array| {
+            array
+                .array_iter()
+                .ok_or_else(|| io::Error::other("Invalid inline edge label array"))
+        })
+        .transpose()?
+        .into_iter()
+        .flatten()
+        .filter_map(move |value| {
+            let Some(labels) = labels else {
+                return Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("Invalid inline edge label")),
+                );
+            };
+            let code = value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()));
+            if code == Some(0) {
+                return None;
+            }
+            Some(
+                code.and_then(|code| labels.get(&code))
+                    .map(String::as_str)
+                    .ok_or_else(|| io::Error::other("Unknown inline edge label code")),
+            )
+        }))
+}
+
 fn write_io(error: io::Error) -> QueryError {
     mydb::error::catalog::ER_GET_ERRNO.error(format!("graph export: {error}"))
 }
@@ -52,10 +144,11 @@ fn element_id(value: &Value) -> io::Result<u32> {
 fn scan_shards<S: Send>(
     db: &Arc<Database>,
     table: &TableSchema,
-    scan: impl Fn(TxnView, usize, u64, u64) -> io::Result<S> + Sync,
+    scan: impl Fn(TxnView, Option<&HashMap<u64, String>>, usize, u64, u64) -> io::Result<S> + Sync,
 ) -> Result<(u64, Vec<S>)> {
     let view = db.read_only_statement_view(IsolationLevel::RepeatableRead, None);
     let _snapshot = db.register_statement_snapshot(view.snapshot_scn);
+    let dictionary = edge_label_dictionary(db, table, view)?;
     let pages = db.heap_page_count_by_name(&format!("test.{GRAPH_TABLE}"))?;
     if table.is_partitioned() || pages == 0 {
         return Err("expected a nonempty unpartitioned graph heap".into());
@@ -78,7 +171,7 @@ fn scan_shards<S: Send>(
                         }
                         let lo = shard as u64 * pages / shard_count as u64;
                         let hi = (shard as u64 + 1) * pages / shard_count as u64;
-                        output.push((shard, scan(view, shard, lo, hi)?));
+                        output.push((shard, scan(view, dictionary.as_ref(), shard, lo, hi)?));
                     }
                 })
             })
@@ -165,6 +258,7 @@ fn delta(
     reader: &mut WalReader,
     durable_lsn: u64,
     last_scn: u64,
+    mut dictionary: Option<&mut HashMap<u64, String>>,
 ) -> Result<(u64, Vec<Json>)> {
     let mut writes = Vec::new();
     let mut commits = Vec::new();
@@ -218,6 +312,18 @@ fn delta(
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut paths = BTreeSet::new();
+    let labels_column = edge_label_column(schema);
+    let token_column = schema.column_index("g_token")?;
+    let payload_column = schema.column_index("g_payload")?;
+    let properties = |value: &Value| -> Result<Json> {
+        Ok(match value {
+            Value::Null => json!({}),
+            _ => value
+                .as_json()?
+                .ok_or("invalid graph properties")?
+                .to_serde()?,
+        })
+    };
     for (path, row_id, writer) in writes {
         if writer != *txn {
             continue;
@@ -234,20 +340,31 @@ fn delta(
         let v = &r.values;
         let id = number(&v[0]);
         rows.push(match number(&v[1]) {
-            0 => json!([
-                "node",
-                id,
-                serde_json::from_str::<Json>(&v[7].to_display_string())?
-            ]),
-            role @ (1 | 2) => json!([
-                "edge",
-                id,
-                role,
-                number(&v[2]),
-                number(&v[3]),
-                serde_json::from_str::<Json>(&v[7].to_display_string())?
-            ]),
-            role @ (3 | 4) => json!(["label", role, id, number(&v[2]), token(&v[5])]),
+            0 => json!(["node", id, properties(&v[payload_column])?]),
+            role @ (1 | 2) => {
+                let mut edge = vec![
+                    json!("edge"),
+                    json!(id),
+                    json!(role),
+                    json!(number(&v[2])),
+                    json!(number(&v[3])),
+                    properties(&v[payload_column])?,
+                ];
+                if let Some(column) = labels_column {
+                    let labels = inline_edge_labels(&v[column], dictionary.as_deref())?
+                        .collect::<io::Result<Vec<_>>>()?;
+                    edge.push(json!(labels));
+                }
+                Json::Array(edge)
+            }
+            4 if dictionary.is_some() => {
+                dictionary
+                    .as_deref_mut()
+                    .unwrap()
+                    .insert(id, token(&v[token_column]).to_owned());
+                json!(["label-code", id])
+            }
+            role @ (3 | 4) => json!(["label", role, id, number(&v[2]), token(&v[token_column])]),
             6 => json!(["index", id]),
             role => return Err(format!("unexpected graph row role {role}").into()),
         });
@@ -281,6 +398,11 @@ fn capture_updates(
 ) -> Result<()> {
     let exported = start.elapsed();
     let db = engine.database_for_replication();
+    let mut dictionary = edge_label_dictionary(
+        db,
+        &schema,
+        TxnView::read_only(last_scn, IsolationLevel::RepeatableRead),
+    )?;
     let wal = db.wal_log();
     let (next_lsn, initial_wal_bytes) = {
         let log = wal.lock();
@@ -320,8 +442,15 @@ fn capture_updates(
         commit_seconds += commit_started.elapsed().as_secs_f64();
         let delta_started = Instant::now();
         let durable_lsn = wal.lock().durable_lsn();
-        let (scn, rows) = delta(db, &schema, &mut reader, durable_lsn, last_scn)
-            .map_err(|e| format!("ordinal {}: {e}", line["ordinal"]))?;
+        let (scn, rows) = delta(
+            db,
+            &schema,
+            &mut reader,
+            durable_lsn,
+            last_scn,
+            dictionary.as_mut(),
+        )
+        .map_err(|e| format!("ordinal {}: {e}", line["ordinal"]))?;
         last_scn = scn;
         serde_json::to_writer(
             &mut ledger,
@@ -339,7 +468,11 @@ fn capture_updates(
     }
     ledger.flush()?;
     let committed = start.elapsed();
-    let wal_bytes = wal.lock().stats().physical_write_bytes.saturating_sub(initial_wal_bytes);
+    let wal_bytes = wal
+        .lock()
+        .stats()
+        .physical_write_bytes
+        .saturating_sub(initial_wal_bytes);
     engine.shutdown()?;
     serde_json::to_writer(
         File::create(out.join("capture.json"))?,

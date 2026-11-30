@@ -237,19 +237,22 @@ fn issue_30_export_shapes_decimal_result_and_never_panics() {
     engine
         .execute(&format!(
             "SET GLOBAL secure_file_priv='{}'",
-            dir.path().display()
+            crate::util::file::sql_path(dir.path())
         ))
         .unwrap();
     let outfile = dir.path().join("result.txt");
     engine
-        .execute(&format!("SELECT 1/3 INTO OUTFILE '{}'", outfile.display()))
+        .execute(&format!(
+            "SELECT 1/3 INTO OUTFILE '{}'",
+            crate::util::file::sql_path(&outfile)
+        ))
         .unwrap();
     assert_eq!(std::fs::read(outfile).unwrap(), b"0.3333\n");
     let dumpfile = dir.path().join("result.bin");
     engine
         .execute(&format!(
             "SELECT CAST(0 AS DECIMAL(65,30))/CAST(1 AS DECIMAL(65,30)) INTO DUMPFILE '{}'",
-            dumpfile.display()
+            crate::util::file::sql_path(&dumpfile)
         ))
         .unwrap();
     assert_eq!(

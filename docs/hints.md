@@ -45,6 +45,7 @@ branch affect only that retrieval query. See [hybrid search](hybrid-search.md).
 | Scan/Index | `INDEX`/`USE_INDEX`, `NO_INDEX`, `INDEX_MERGE`, `NO_INDEX_MERGE`, `FULL_SCAN`, `INDEX_FFS` |
 | Zone Map | `ZONE_MAP`, `NO_ZONE_MAP` |
 | Join | `HASH_JOIN`, `NO_HASH_JOIN`, `NL_JOIN`, `INDEX_NLJ`, `ORDERED` |
+| CTE Materialization | `NO_MERGE` |
 | Parallelism | `PARALLEL`, `NO_PARALLEL` |
 | Runtime | `MAX_EXECUTION_TIME`, `SET_VAR(select_into_buffer_size=...)`, `SET_VAR(select_into_disk_sync=...)`, `SET_VAR(select_into_disk_sync_delay=...)` |
 | Vector Search | `HNSW_EF`, `IVF_NPROBE`, `NO_VECTOR_INDEX` |
@@ -125,6 +126,22 @@ do not hold, mydb falls back to an executable regular plan. For example:
 
 Use `EXPLAIN` or `EXPLAIN FORMAT=TREE` to verify whether a hint actually
 made it into the plan.
+
+### 2.4 `NO_MERGE([cte_reference [, ...]])`
+
+Keep the targeted CTE on the statement's shared materialization path.
+Use the reference alias if it has one and separate multiple targets with
+commas. `NO_MERGE()` targets all CTE references in that `SELECT` block.
+Hints in nested blocks apply locally.
+
+```sql
+WITH recent AS (SELECT id FROM orders WHERE status = 'ready')
+SELECT /*+ NO_MERGE(r) */ r.id FROM recent AS r;
+```
+
+Other CTE optimizations, including safe predicate and projection pushdown,
+can still reduce the materialized result. Use `EXPLAIN FORMAT=TREE` to inspect
+the `Materialize [recent]` operator. `@query_block` qualifiers are unsupported.
 
 ## 3. Table-Level Index Hints
 

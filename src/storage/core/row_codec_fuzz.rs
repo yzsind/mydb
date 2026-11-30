@@ -38,6 +38,7 @@ pub(crate) fn fuzz_schema_rows(bytes: &[u8]) {
         defaults: vec![Value::Null; columns.len()],
         active_layout_id: 1,
         columns,
+        graph_layout_start: None,
     };
     let header = RowHeader { flags: 0, last_txn_id: input.u64(), undo_ptr: Some(input.u64()) };
     let encoded = encode_mvcc_row(header, &values, &codec, &[]).unwrap();
@@ -98,7 +99,7 @@ pub(crate) fn fuzz_schema_rows(bytes: &[u8]) {
     let lob_codec = RowCodec {
         columns: vec![ColumnCodec { kind: ColumnKind::VarBytes }],
         layouts: vec![identity_layout_for_columns(&[ColumnCodec { kind: ColumnKind::VarBytes }], 1)],
-        defaults: vec![Value::Null], active_layout_id: 1,
+        defaults: vec![Value::Null], active_layout_id: 1, graph_layout_start: None,
     };
     let lob = LobRef { first_page_id: 1, last_page_id: 2, total_len: 20_000, generation: 1 };
     let encoded = encode_mvcc_row(header, &[Value::Bytes(Vec::new())], &lob_codec, &[Some(lob)]).unwrap();
@@ -137,7 +138,7 @@ impl Database {
         drop(overflow);
         let codec = RowCodec { columns: vec![ColumnCodec { kind: ColumnKind::VarBytes }],
             layouts: vec![identity_layout_for_columns(&[ColumnCodec { kind: ColumnKind::VarBytes }], 1)],
-            defaults: vec![Value::Null], active_layout_id: 1 };
+            defaults: vec![Value::Null], active_layout_id: 1, graph_layout_start: None };
         let encoded = encode_mvcc_row(RowHeader::visible(0), &[Value::Bytes(Vec::new())], &codec, &[Some(lob)]).unwrap();
         with_lob_materializer(Some(std::sync::Arc::new(OverflowReader::new(handle.clone()))), || {
             assert_eq!(decode_mvcc_row(&encoded, &codec).unwrap().1, vec![Value::Bytes(data.clone())]);

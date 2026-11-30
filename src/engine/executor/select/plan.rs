@@ -2124,7 +2124,8 @@ fn push_generate_series_row(
 }
 
 /// Render a fixed-point magnitude as the narrowest decimal `Value`.
-fn generate_series_decimal_value(mag: i128, scale: u8) -> Value {
+#[inline]
+pub(in crate::engine::executor) fn generate_series_decimal_value(mag: i128, scale: u8) -> Value {
     match i64::try_from(mag) {
         Ok(compact) => Value::DecimalCompact(compact, scale),
         Err(_) => Value::Decimal(crate::util::decimal::format_decimal_parts(mag, scale)),

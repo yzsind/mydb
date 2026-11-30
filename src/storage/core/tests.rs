@@ -30348,7 +30348,12 @@ fn release_format_golden_page_and_value_corpus() {
         )
     );
     let entry = IndexEntry {
-        key: IndexKey::from(vec![KeyPart::Int(-17), KeyPart::String("中".into())]),
+        key: IndexKey::from(vec![
+            KeyPart::Int(-17),
+            KeyPart::String("中".into()),
+            KeyPart::UInt(512),
+            KeyPart::Bytes(vec![0, 255]),
+        ]),
         row_id: RowId {
             page_id: 1,
             slot_id: 3,

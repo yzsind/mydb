@@ -68,6 +68,25 @@ def employees_by_country(reader, parameters):
     return eligible[: parameters.get("limit", 20)]
 
 
+def recent_messages(reader, parameters):
+    """Run the final ordered join once for the distinct one- and two-hop friends."""
+    from reads import MESSAGE, PERSON
+
+    friends = set.union(*reader.levels(parameters["personIdQ9"], 2))
+    if not friends:
+        return []
+    ids = ",".join(map(str, sorted(friends)))
+    cutoff = int(parameters["maxDate"])
+    limit = int(parameters.get("limit", 20))
+    rows = reader.get(
+        f"FOR k IN [{ids}] MATCH (p:Person {{id:k}})<-[:HAS_CREATOR]-"
+        f"(m:Message WHERE m.creationDate < {cutoff})",
+        PERSON + " " + MESSAGE,
+        f"ORDER BY m.creationDate DESC, m.id LIMIT {limit}",
+    )
+    return [(*row[:4], row[4] or row[5], row[6]) for row in rows]
+
+
 def run_bridge():
     """Start the Java driver's Python bridge with the grouped read implementation."""
     import argparse
@@ -79,6 +98,8 @@ def run_bridge():
     parser.add_argument("--adapter-dir", required=True, type=Path, help="Directory containing bridge.py and reads.py")
     parser.add_argument("--port", type=int, default=14951)
     parser.add_argument("--grouped-only", action="store_true", help="Use the grouped forum query with the original country queries")
+    parser.add_argument("--ordered-messages", action="store_true",
+                        help="Use the ordered message query with an INT64 index on Message.creationDate")
     args = parser.parse_args()
     adapter = args.adapter_dir.resolve()
     sys.path.insert(0, str(adapter))
@@ -87,6 +108,8 @@ def run_bridge():
     original = Reads.complex
 
     def complex_read(reader, number, parameters):
+        if number == 9 and args.ordered_messages:
+            return recent_messages(reader, parameters)
         if number == 3 and not args.grouped_only:
             return messages_by_country(reader, parameters)
         if number == 11 and not args.grouped_only:

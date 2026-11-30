@@ -1,3 +1,4 @@
+mod ordered;
 use super::storage::{
     adjacency_batch_size, AdjacencyBounds, ElementRef, GraphStore, LabeledNeighbor, Neighbor,
     ADJACENCY_WINDOW_SIZE,
@@ -40,6 +41,16 @@ pub(super) fn execute(
                 patterns,
                 predicate,
             } => {
+                if let Some(count) = degree_count(store, &program, &rows)? {
+                    return Ok(QueryResponse::ResultSet(ResultSet {
+                        columns,
+                        rows: vec![vec![Value::Int(count)]],
+                    }));
+                }
+                if let Some(winners) = ordered::candidates(store, &program, &rows)? {
+                    rows = winners;
+                    continue;
+                }
                 rows = match_clause(
                     store,
                     &program.atoms,
@@ -133,7 +144,7 @@ pub(super) fn execute(
         }
     }
 
-    let Some(projection) = program.result else {
+    let Some(ref projection) = program.result else {
         return Ok(QueryResponse::OkAffected {
             affected_rows: affected,
         });
@@ -758,6 +769,66 @@ fn reserve_binding(store: &mut GraphStore<'_>, row: &Bindings<'_>) -> Result<(),
     store.charge(bytes + 128)
 }
 
+/// A plain one-hop count needs edge multiplicity, not a binding per neighbor.
+/// The adjacency iterator already applies snapshot visibility, collapses extra
+/// label entries and handles self-loops according to traversal direction.
+fn degree_count<'p>(
+    store: &mut GraphStore<'_>, program: &'p Program, inputs: &[Bindings<'p>],
+) -> Result<Option<i64>, QueryError> {
+    let Some(projection) = &program.result else { return Ok(None) };
+    let [(Expression::Count(arg), _)] = projection.items.as_slice() else { return Ok(None) };
+    let (input, clause) = match program.clauses.as_slice() {
+        [clause] => (None, clause),
+        [Clause::For(name, _), clause] => (Some(name), clause),
+        _ => return Ok(None),
+    };
+    let Clause::Match { patterns, optional: false, predicate: None } = clause else { return Ok(None) };
+    let [pattern] = patterns.as_slice() else { return Ok(None) };
+    let [step] = pattern.steps.as_slice() else { return Ok(None) };
+    let end = step.node.variable.as_ref();
+    if !projection.order.is_empty() || projection.limit.is_some() || store.txn.dirty_read
+        || store.txn.historical || pattern.shortest || pattern.path.is_some()
+        || pattern.mode != PathMode::Walk || step.quantified || step.edge.variable.is_some()
+        || !step.edge.labels.is_empty() || !step.edge.properties.is_empty() || step.edge.predicate.is_some()
+        || !step.node.labels.is_empty() || !step.node.properties.is_empty() || step.node.predicate.is_some()
+        || end.is_some_and(|name| Some(name) == input || Some(name) == pattern.start.variable.as_ref())
+    {
+        return Ok(None);
+    }
+    if let Some(expr) = arg.as_deref() {
+        if !matches!(expr, Expression::Variable(name) if Some(name) == end || Some(name) == pattern.start.variable.as_ref()) {
+            return Ok(None);
+        }
+    }
+    let mut count = 0i64;
+    for window in inputs.chunks(ADJACENCY_WINDOW_SIZE) {
+        let mut anchors = Vec::new();
+        for row in window {
+            let (nodes, proof) = start_nodes(store, &program.atoms, row, &pattern.start, None)?;
+            for node in nodes {
+                if match_element_with_proof(store, &program.atoms, row, &pattern.start, node, proof)?.is_some() {
+                    anchors.push(node.id);
+                }
+            }
+        }
+        let size = adjacency_batch_size(store.txn);
+        for roots in anchors.chunks(ADJACENCY_WINDOW_SIZE) {
+            let batches = store.adjacent_window(roots, step.direction, true, size, AdjacencyBounds::default())?;
+            for (ids, batch) in roots.chunks(size).zip(batches) {
+                if let Some(batch) = batch {
+                    store.account_adjacency_batch(&batch)?;
+                    count += ids.iter().map(|&id| batch.degree(id) as i64).sum::<i64>();
+                } else {
+                    for &id in ids {
+                        count += store.adjacent(id, step.direction)?.len() as i64;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(count))
+}
+
 fn match_clause<'p>(
     store: &mut GraphStore<'_>,
     atoms: &[Expr],
@@ -1003,7 +1074,7 @@ fn expand_fixed_vertices<'p>(
         property: None,
     };
     let bounds = if starts.len() >= 16 {
-        let Some(bounds) = store.adjacency_bounds(edge_label, node_label)? else {
+        let Some(bounds) = store.adjacency_bounds(node_label)? else {
             return Ok(Vec::new());
         };
         bounds
@@ -1093,7 +1164,7 @@ fn expand_labeled_vertices<'p>(
 ) -> Result<Vec<(u64, Bindings<'p>)>, QueryError> {
     let node_field = predicate_projection(&step.node);
     let bounds = if starts.len() >= 16 {
-        let Some(bounds) = store.adjacency_bounds(None, step.node.labels.first())? else {
+        let Some(bounds) = store.adjacency_bounds(step.node.labels.first())? else {
             return Ok(Vec::new());
         };
         bounds
@@ -1153,7 +1224,7 @@ fn expand_labeled_vertices<'p>(
                     .filter(|e| !roots.contains_key(&e.edge))
                     .collect();
                 if !missing.is_empty() {
-                    roots.extend(store.labeled_edge_roots(missing.into_iter())?);
+                    roots.extend(store.labeled_edge_roots(missing.into_iter()));
                 }
                 if let Some(field) = predicate_projection(&step.edge).filter(|_| roots.len() >= 16)
                 {

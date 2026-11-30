@@ -166,7 +166,7 @@ fn assert_parallel_cte_gate_wait_cancellation(deadline: bool) {
         std::thread::sleep(Duration::from_millis(100));
         registry.kill_query(553).unwrap();
     }
-    let result = rx.recv_timeout(Duration::from_secs(1));
+    let result = rx.recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(1)));
     // Unblock a broken implementation before joining/asserting.
     drop(holder);
     worker.join().unwrap();

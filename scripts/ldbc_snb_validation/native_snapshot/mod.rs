@@ -1,8 +1,9 @@
 mod python;
 
 use crate::{
-    capture_updates, element_id, number, open_graph, publish_snapshot, scan_shards, token,
-    write_io, Database, Json, Result, TableSchema, TxnView, Value, MAX_ELEMENT_ID,
+    capture_updates, element_id, graph_snapshot_columns, inline_edge_labels, number, open_graph,
+    publish_snapshot, scan_shards, token, write_io, Database, Json, Result, TableSchema, TxnView,
+    Value, MAX_ELEMENT_ID,
 };
 use python::{Object, Py};
 use std::collections::HashMap;
@@ -124,17 +125,27 @@ struct Shard {
     edge_labels: Vec<(u32, Relation)>,
 }
 
-fn scan(db: &Database, table: &TableSchema, view: TxnView, lo: u64, hi: u64) -> io::Result<Shard> {
+fn scan(
+    db: &Database,
+    table: &TableSchema,
+    view: TxnView,
+    dictionary: Option<&HashMap<u64, String>>,
+    lo: u64,
+    hi: u64,
+) -> io::Result<Shard> {
     let mut shard = Shard::default();
     let mut visit = |row: &[Value]| -> io::Result<()> {
         let id = element_id(&row[0])?;
         let role = number(&row[1]) as usize;
         shard.extent = shard.extent.max(id);
         // Projection metadata shares the ID sequence with graph elements.
-        if matches!(role, 7 | 8) {
+        if matches!(role, 7 | 8) || (role == 4 && dictionary.is_some()) {
             return Ok(());
         }
-        *shard.counts.get_mut(role).ok_or_else(|| invalid("Unknown graph storage role"))? += 1;
+        *shard
+            .counts
+            .get_mut(role)
+            .ok_or_else(|| invalid("Unknown graph storage role"))? += 1;
         match role {
             0 => {
                 let Value::Json(props) = &row[5] else {
@@ -143,6 +154,12 @@ fn scan(db: &Database, table: &TableSchema, view: TxnView, lo: u64, hi: u64) -> 
                 shard.nodes.push((id, props.clone()));
             }
             1 => {
+                if let Some(inline) = row.get(6) {
+                    for label in inline_edge_labels(inline, dictionary)? {
+                        shard.edge_labels.push((id, relation(label?)?));
+                        shard.counts[4] += 1;
+                    }
+                }
                 let mut property = 0;
                 let mut value = 0;
                 if let Some(props) = row[5].as_json().map_err(query_error)? {
@@ -186,15 +203,10 @@ fn scan(db: &Database, table: &TableSchema, view: TxnView, lo: u64, hi: u64) -> 
         }
         Ok(())
     };
-    db.scan_rows_columns_storage_streaming_range(
-        table,
-        table.id,
-        view,
-        &[0, 1, 2, 3, 5, 7],
-        lo,
-        hi,
-        |row| visit(row).map_err(write_io),
-    )
+    let columns = graph_snapshot_columns(table)?;
+    db.scan_rows_columns_storage_streaming_range(table, table.id, view, &columns, lo, hi, |row| {
+        visit(row).map_err(write_io)
+    })
     .map_err(query_error)?;
     Ok(shard)
 }
@@ -474,8 +486,8 @@ unsafe extern "C" fn snb_snapshot(
             std::fs::create_dir(&out)?;
             let (engine, schema) = open_graph(&data)?;
             let db = engine.database_for_replication();
-            let (scn, shards) = scan_shards(db, &schema, |view, _, lo, hi| {
-                scan(db, &schema, view, lo, hi)
+            let (scn, shards) = scan_shards(db, &schema, |view, dictionary, _, lo, hi| {
+                scan(db, &schema, view, dictionary, lo, hi)
             })?;
             let scanned = start.elapsed();
             let target = out.clone();
@@ -537,13 +549,13 @@ unsafe extern "C" fn snb_rebuild(
         let snapshot = python::allow_threads(|| -> Result<_> {
             let (engine, schema) = open_graph(&path(data))?;
             let db = engine.database_for_replication();
-            let (scn, shards) = scan_shards(db, &schema, |view, _, lo, hi| {
+            let (scn, shards) = scan_shards(db, &schema, |view, dictionary, _, lo, hi| {
                 if view.snapshot_scn != snapshot_scn {
                     return Err(invalid(
                         "Source clone SCN differs from the verified snapshot",
                     ));
                 }
-                scan(db, &schema, view, lo, hi)
+                scan(db, &schema, view, dictionary, lo, hi)
             })?;
             let snapshot = assemble(shards)?;
             engine.shutdown()?;

@@ -91,6 +91,31 @@ fn internal_name(graph: &str) -> String {
     )
 }
 
+/// Initialize a fresh database directory and bulk-load its property graph.
+pub fn import_database(
+    data_dir: &std::path::Path,
+    manifest: &std::path::Path,
+    workers: usize,
+    startup_sysvars: Vec<crate::startup_config::StartupSysVarAssignment>,
+) -> Result<crate::graph::GraphImportStatistics, QueryError> {
+    let io_error = |path: &std::path::Path, error| {
+        crate::error::catalog::ER_GET_ERRNO.error(format!("{}: {error}", path.display()))
+    };
+    std::fs::metadata(manifest).map_err(|err| io_error(manifest, err))?;
+    std::fs::create_dir(data_dir).map_err(|err| io_error(data_dir, err))?;
+    let engine = StorageQueryEngine::open_full_with_startup_options(
+        data_dir,
+        QueryLogConfig::default(),
+        Arc::new(SessionRegistry::new()),
+        startup_sysvars,
+    )?;
+    let result = storage::bulk::import(engine.db_handle(), manifest, workers);
+    let shutdown = engine.shutdown();
+    let statistics = result?;
+    shutdown?;
+    Ok(statistics)
+}
+
 fn target(session: &SessionContext, command: &Command) -> Option<(String, String)> {
     match command {
         Command::Create { graph, .. }

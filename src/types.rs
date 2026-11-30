@@ -536,6 +536,10 @@ impl<'a> JsonRef<'a> {
         self.0.as_i64()
     }
 
+    pub fn as_u64(self) -> Option<u64> {
+        self.0.as_u64()
+    }
+
     pub fn as_str(self) -> Option<&'a str> {
         self.0.as_str()
     }
@@ -546,6 +550,10 @@ impl<'a> JsonRef<'a> {
 
     pub fn object_len(self) -> Option<usize> {
         self.0.is_object().then(|| self.0.container_len()).flatten()
+    }
+
+    pub fn array_iter(self) -> Option<impl Iterator<Item = Self> + 'a> {
+        self.0.is_array().then(|| self.0.array_iter().map(Self))
     }
 
     pub fn to_serde(self) -> Result<serde_json::Value, QueryError> {

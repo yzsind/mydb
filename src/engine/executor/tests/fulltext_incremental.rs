@@ -592,7 +592,7 @@ fn fulltext_incremental_load_cascade_and_xa_rollback() {
     .unwrap();
     e.execute(&format!(
         "LOAD DATA INFILE '{}' INTO TABLE ft_inc",
-        file.display()
+        crate::util::file::sql_path(&file)
     ))
     .unwrap();
     assert_corpora(&e, "test.ft_inc", current(&e));

@@ -239,7 +239,7 @@ fn audit13_load_null_defaults_and_strict_atomicity() {
                 &mut s,
                 &format!(
                     "LOAD DATA INFILE '{}' {ignore} INTO TABLE t",
-                    file.path().display()
+                    crate::util::file::sql_path(file.path())
                 ),
             )
             .unwrap();
@@ -258,7 +258,10 @@ fn audit13_load_null_defaults_and_strict_atomicity() {
     let err = engine
         .execute_with_session(
             &mut s,
-            &format!("LOAD DATA INFILE '{}' INTO TABLE t", file.path().display()),
+            &format!(
+                "LOAD DATA INFILE '{}' INTO TABLE t",
+                crate::util::file::sql_path(file.path())
+            ),
         )
         .unwrap_err();
     assert_eq!(err.code(), 1048);

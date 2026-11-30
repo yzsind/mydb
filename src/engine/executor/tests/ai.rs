@@ -322,7 +322,12 @@ fn ai_sql_projection_null_short_circuit_batch_and_contexts() {
         &[
             ("MYDB_AI_ENABLED", Some("ON")),
             ("MYDB_AI_LOCAL_CONFIG", policy.to_str()),
-            ("MYDB_AI_ENCRYPT_KEY", None),
+            (
+                "MYDB_AI_ENCRYPT_KEY",
+                cfg!(windows).then_some(
+                    "hex:1111111111111111111111111111111111111111111111111111111111111111",
+                ),
+            ),
         ],
         || {
             let engine = open_test_engine(&dir.path().join("data"));
@@ -424,7 +429,7 @@ fn ai_sql_projection_null_short_circuit_batch_and_contexts() {
                 &mut session,
                 "CREATE AI SECRET cloud VALUE 'dummy-regression-key'",
             );
-            assert!(dir.path().join("data/apikey.mydb").is_file());
+            assert_eq!(dir.path().join("data/apikey.mydb").is_file(), cfg!(unix));
             let bytes = serde_json::to_vec(&*engine.db.ai_catalog().unwrap()).unwrap();
             assert!(!bytes
                 .windows(b"dummy-regression-key".len())
@@ -449,7 +454,12 @@ fn with_provider(
         &[
             ("MYDB_AI_ENABLED", Some("ON")),
             ("MYDB_AI_LOCAL_CONFIG", policy.to_str()),
-            ("MYDB_AI_ENCRYPT_KEY", None),
+            (
+                "MYDB_AI_ENCRYPT_KEY",
+                cfg!(windows).then_some(
+                    "hex:1111111111111111111111111111111111111111111111111111111111111111",
+                ),
+            ),
         ],
         || {
             let engine = open_test_engine(&dir.path().join("data"));

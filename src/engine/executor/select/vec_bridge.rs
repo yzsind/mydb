@@ -6382,47 +6382,57 @@ impl BatchOperator for GenerateSeriesIntBatchStream {
         }
     }
 
+    fn consume_into_hash_aggregate(
+        &mut self,
+        aggregate: &mut vec_hash_agg::HashAggregateCore,
+    ) -> Result<bool, QueryError> {
+        if self.done {
+            return Ok(false);
+        }
+        self.done = aggregate.try_consume_exact_series(
+            vec_hash_agg::ExactSeries {
+                start: i128::from(self.current),
+                stop: i128::from(self.stop),
+                step: i128::from(self.step),
+                scale: None,
+            },
+            self.with_ordinality.then_some(self.ordinal),
+        )?;
+        Ok(self.done)
+    }
+
     fn next_batch(&mut self) -> Result<Option<Batch>, QueryError> {
         if self.done {
             return Ok(None);
         }
         crate::engine::cancel::check_cancelled()?;
-        let mut data: Vec<i64> = Vec::with_capacity(DEFAULT_BATCH_ROWS);
-        let mut ord: Vec<i64> = if self.with_ordinality {
-            Vec::with_capacity(DEFAULT_BATCH_ROWS)
-        } else {
-            Vec::new()
-        };
-        while data.len() < DEFAULT_BATCH_ROWS {
-            let in_range = if self.step > 0 {
-                self.current <= self.stop
-            } else {
-                self.current >= self.stop
-            };
-            if !in_range {
-                self.done = true;
-                break;
-            }
-            data.push(self.current);
-            if self.with_ordinality {
-                self.ordinal += 1;
-                ord.push(self.ordinal);
-            }
-            match self.current.checked_add(self.step) {
-                Some(next) => self.current = next,
-                None => {
-                    self.done = true;
-                    break;
-                }
-            }
-        }
-        if data.is_empty() {
+        let start = self.current;
+        let step = self.step;
+        if (step > 0 && start > self.stop) || (step < 0 && start < self.stop) {
+            self.done = true;
             return Ok(None);
         }
-        let mut columns = vec![ColumnVector::I64 { data, nulls: None }];
+        let intervals = start.abs_diff(self.stop) / step.unsigned_abs();
+        let rows = (intervals.min((DEFAULT_BATCH_ROWS - 1) as u64) + 1) as usize;
+        // The interval count proves every emitted value fits i64. The
+        // offset product alone can overflow, so use modular arithmetic for
+        // the multiply-add and leave the counted loop free of range checks.
+        let value_at = |offset: usize| start.wrapping_add(step.wrapping_mul(offset as i64));
+        let mut columns = vec![ColumnVector::I64 {
+            data: (0..rows).map(value_at).collect(),
+            nulls: None,
+        }];
+        self.done = intervals < DEFAULT_BATCH_ROWS as u64;
+        if !self.done {
+            self.current = value_at(rows);
+        }
         if self.with_ordinality {
+            let previous = self.ordinal;
+            self.ordinal += rows as i64;
             columns.push(ColumnVector::I64 {
-                data: ord,
+                data: (1..=rows)
+                    .map(|offset| previous.wrapping_add(offset as i64))
+                    .collect(),
                 nulls: None,
             });
         }
@@ -6485,6 +6495,34 @@ impl BatchOperator for GenerateSeriesValueBatchStream {
         }
     }
 
+    fn consume_into_hash_aggregate(
+        &mut self,
+        aggregate: &mut vec_hash_agg::HashAggregateCore,
+    ) -> Result<bool, QueryError> {
+        let GenerateSeriesValueState::Decimal {
+            current,
+            stop,
+            step,
+            scale,
+        } = self.state
+        else {
+            return Ok(false);
+        };
+        if self.done {
+            return Ok(false);
+        }
+        self.done = aggregate.try_consume_exact_series(
+            vec_hash_agg::ExactSeries {
+                start: current,
+                stop,
+                step,
+                scale: Some(scale),
+            },
+            self.with_ordinality.then_some(self.ordinal),
+        )?;
+        Ok(self.done)
+    }
+
     fn next_batch(&mut self) -> Result<Option<Batch>, QueryError> {
         if self.done {
             return Ok(None);
@@ -6508,12 +6546,7 @@ impl BatchOperator for GenerateSeriesValueBatchStream {
                     if !in_range {
                         None
                     } else {
-                        let value = match i64::try_from(*current) {
-                            Ok(compact) => Value::DecimalCompact(compact, *scale),
-                            Err(_) => Value::Decimal(crate::util::decimal::format_decimal_parts(
-                                *current, *scale,
-                            )),
-                        };
+                        let value = super::plan::generate_series_decimal_value(*current, *scale);
                         match current.checked_add(*step) {
                             Some(next) => *current = next,
                             None => self.done = true,

@@ -10,7 +10,7 @@ fn engine(path: &Path) -> StorageQueryEngine {
     StorageQueryEngine::open(path).unwrap()
 }
 fn job(coordinator: &Arc<Coordinator>, job: super::coordinator::Job) -> super::coordinator::Job {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
     loop {
         let result = coordinator
             .jobs()
@@ -25,7 +25,10 @@ fn job(coordinator: &Arc<Coordinator>, job: super::coordinator::Job) -> super::c
             );
             return result;
         }
-        assert!(Instant::now() < deadline, "job did not terminate");
+        assert!(
+            Instant::now() < deadline,
+            "job did not terminate: {result:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -247,7 +250,11 @@ fn sealed_fulltext_reads_prepared_xa_visible_rows_and_scores() {
 
 #[test]
 fn typed_sql_rejects_retired_duplicate_and_unknown_options() {
-    for sql in ["BACKUP DATABASE TO 'file:///tmp/mydb/repo'","BACKUP WAL TO 'file:///tmp/mydb/repo'","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,MAX_PENDING_WAL_BYTES=1024","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=DISABLED,DISCARD_PENDING=TRUE","SHOW MYDB BACKUP STATUS","SHOW MYDB BACKUP JOBS","SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repo'","CANCEL MYDB BACKUP 'job-id'"]{assert!(matches!(crate::parser::parse_statement(sql).unwrap(),Statement::BackupAdmin{..}),"{sql}");}
+    #[cfg(windows)]
+    const URI: &str = "file:///C:/tmp/mydb/repo";
+    #[cfg(not(windows))]
+    const URI: &str = "file:///tmp/mydb/repo";
+    for sql in ["BACKUP DATABASE TO 'file:///tmp/mydb/repo'","BACKUP WAL TO 'file:///tmp/mydb/repo'","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,MAX_PENDING_WAL_BYTES=1024","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=DISABLED,DISCARD_PENDING=TRUE","SHOW MYDB BACKUP STATUS","SHOW MYDB BACKUP JOBS","SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repo'","CANCEL MYDB BACKUP 'job-id'"]{assert!(matches!(crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).unwrap(),Statement::BackupAdmin{..}),"{sql}");}
     for tail in [
         " TYPE FULL",
         " FORMAT NATIVE",
@@ -258,12 +265,11 @@ fn typed_sql_rejects_retired_duplicate_and_unknown_options() {
         " ENCRYPTION_KEY_ID='key'",
         " GARBAGE",
     ] {
-        assert!(crate::parser::parse_statement(&format!(
-            "BACKUP DATABASE TO 'file:///tmp/mydb/repo'{tail}"
-        ))
-        .is_err());
+        assert!(
+            crate::parser::parse_statement(&format!("BACKUP DATABASE TO '{URI}'{tail}")).is_err()
+        );
     }
-    for sql in ["ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,WAL_ARCHIVE=CONTINUOUS","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,DISCARD_PENDING=TRUE","BACKUP WAL TO file:///tmp/mydb/repo","BACKUP WAL TO 'file:///tmp/mydb/repo'; SELECT 1"]{assert!(crate::parser::parse_statement(sql).is_err(),"{sql}");}
+    for sql in ["ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,WAL_ARCHIVE=CONTINUOUS","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,DISCARD_PENDING=TRUE","BACKUP WAL TO file:///tmp/mydb/repo","BACKUP WAL TO 'file:///tmp/mydb/repo'; SELECT 1"]{assert!(crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).is_err(),"{sql}");}
 }
 #[test]
 fn standalone_single_base_is_queryable_offline_and_restores_read_only() {
@@ -474,7 +480,7 @@ fn continuous_manual_stop_and_reenable_use_distinct_streams() {
         .clone();
     source.execute("INSERT INTO t VALUES(1)").unwrap();
     let target = source.db_handle().wal_log().lock().last_lsn();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(10));
     while c.control.lock().unwrap().as_ref().unwrap().cursor < target {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
@@ -739,7 +745,14 @@ fn release_audit_pending_base_recovers_after_repository_returns() {
     let path = fs::canonicalize(root.path()).unwrap().join("repo");
     let offline = root.path().join("offline");
     c.configure(&path, Policy::Manual, false, None).unwrap();
-    let from = path.clone();
+    // Windows cannot move a live repository tree with leased handles. Hide
+    // its identity header so new opens fail without moving those handles.
+    let unavailable = if cfg!(windows) {
+        path.join("repository.json")
+    } else {
+        path.clone()
+    };
+    let from = unavailable.clone();
     let to = offline.clone();
     super::faults::install(
         "base_before_verify",
@@ -750,7 +763,7 @@ fn release_audit_pending_base_recovers_after_repository_returns() {
         },
     );
     let request = c.backup(&path).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(30));
     loop {
         if c.jobs()
             .iter()
@@ -770,8 +783,8 @@ fn release_audit_pending_base_recovers_after_repository_returns() {
         .pending
         .is_some());
     assert!(source.db_handle().capture.leases().contains_key("archive"));
-    fs::rename(&offline, &path).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    fs::rename(&offline, &unavailable).unwrap();
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(5));
     loop {
         if c.control
             .lock()
@@ -870,12 +883,19 @@ fn release_audit_completed_publication_rejects_late_cancellation() {
         source.db_handle().data_dir(),
         move || {
             entered.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            wait.recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
+            .unwrap();
             Ok(())
         },
     );
     let request = c.backup(&root.path().join("repo")).unwrap();
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     let cancel = c.cancel(&request.id);
     release.send(()).unwrap();
     assert!(
@@ -969,7 +989,7 @@ fn idle_fences_are_bounded_and_export_import_is_self_contained() {
 }
 
 fn terminal(c: &Arc<Coordinator>, id: &str) -> super::coordinator::Job {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
     loop {
         let value = c.jobs().into_iter().find(|j| j.id == id).unwrap();
         if value.state != "RUNNING" {
@@ -1210,7 +1230,7 @@ fn durable_draining_restart_keeps_the_original_end_boundary() {
     drop(source);
     let source = engine(&source_path);
     let c = Coordinator::get(source.db_handle()).unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(30));
     while c.control.lock().unwrap().as_ref().unwrap().lifecycle != "CLOSED" {
         assert!(Instant::now() < until, "{:?}", c.jobs());
         std::thread::sleep(Duration::from_millis(10));
@@ -1992,7 +2012,11 @@ fn full_publication_parallel_to_archive_keeps_the_newest_base_status() {
         resume_rx.recv().unwrap();
     }));
     let request = c.backup_wal(&repository).unwrap();
-    ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    ready_rx
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            10,
+        )))
+        .unwrap();
     let newer = job(&c, c.backup(&repository).unwrap()).base_id.unwrap();
     resume_tx.send(()).unwrap();
     job(&c, request);
@@ -2720,7 +2744,9 @@ fn vector_online_ddl_base_and_pitr_preserve_private_image_and_tail() {
                     &format!("CREATE INDEX ix ON vector_live(v) USING {algo} LOCK=NONE"),
                 )
             });
-            let reached = hook.wait_until_reached(Duration::from_secs(10));
+            let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+                Duration::from_secs(10),
+            ));
             let writes = (|| -> Result<(), QueryError> {
                 source.execute("UPDATE vector_live SET v='[9,9]' WHERE id=1")?;
                 source.execute("DELETE FROM vector_live WHERE id=2")?;
@@ -2802,7 +2828,9 @@ fn copy_file_publication_base_and_pitr_cover_both_decisions() {
             let ddl = std::thread::spawn(move || {
                 worker.execute("ALTER TABLE copy_live MODIFY n BIGINT,LOCK=NONE")
             });
-            let reached = hook.wait_until_reached(Duration::from_secs(15));
+            let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+                Duration::from_secs(15),
+            ));
             let changes = (|| -> Result<(), QueryError> {
                 source.execute(
                     "UPDATE copy_live SET n=11,b=REPEAT('x',20000),v='[9,9]' WHERE id=1",

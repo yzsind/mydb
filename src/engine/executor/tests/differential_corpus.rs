@@ -1396,6 +1396,7 @@ fn open_corpus_fixture(
                 .join(run);
             std::fs::create_dir_all(&root).unwrap();
             let fixture = root.join(suite);
+            let ready = root.join(format!("{suite}.ready"));
             let lock = std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -1404,7 +1405,10 @@ fn open_corpus_fixture(
                 .open(root.join(format!("{suite}.lock")))
                 .unwrap();
             lock.lock().unwrap();
-            if !fixture.is_dir() {
+            if !ready.is_file() {
+                if fixture.is_dir() {
+                    std::fs::remove_dir_all(&fixture).unwrap();
+                }
                 let staging = tempfile::tempdir_in(&root).unwrap();
                 let data = staging.path().join("data");
                 std::fs::create_dir(&data).unwrap();
@@ -1421,7 +1425,14 @@ fn open_corpus_fixture(
                 engine.shutdown().unwrap();
                 drop(engine);
                 prepare.finish().unwrap();
+                #[cfg(windows)]
+                crate::util::file::copy_fixture_tree(&data, &fixture).unwrap();
+                #[cfg(not(windows))]
                 std::fs::rename(&data, &fixture).unwrap();
+                // Publish completion only after every file has been copied.
+                // Windows may reject directory renames while child handles
+                // remain open; copying avoids depending on those semantics.
+                std::fs::write(&ready, []).unwrap();
             }
             drop(lock);
             crate::util::file::copy_fixture_tree(&fixture, dir).unwrap();

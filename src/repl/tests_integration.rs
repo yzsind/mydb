@@ -33,11 +33,25 @@ fn fresh_database_tempdir() -> TempDir {
 }
 
 fn fresh_master_engine() -> (Arc<crate::engine::StorageQueryEngine>, TempDir) {
+    fresh_master_engine_with_background_workers(true)
+}
+
+fn fresh_master_engine_with_background_workers(
+    background_workers: bool,
+) -> (Arc<crate::engine::StorageQueryEngine>, TempDir) {
     let dir = fresh_database_tempdir();
     // Bootstrap a private fixture with real WAL starting at LSN 1. Complete
     // its device barrier before exposing it to a sender, backup or test DML.
     let sync = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();
-    let engine = Arc::new(crate::engine::StorageQueryEngine::open(dir.path()).unwrap());
+    let engine = Arc::new(if background_workers {
+        crate::engine::StorageQueryEngine::open(dir.path()).unwrap()
+    } else {
+        crate::engine::StorageQueryEngine::open_with_storage_config_without_background_workers(
+            dir.path(),
+            crate::storage::StorageConfig::from_env(),
+        )
+        .unwrap()
+    });
     sync.finish().unwrap();
     (engine, dir)
 }
@@ -626,7 +640,13 @@ mod online_apply {
     /// engine's underlying WAL log. Returns the engine, its data dir
     /// guard, and the service.
     async fn build_master_engine() -> (Arc<StorageQueryEngine>, TempDir, MasterService) {
-        let (engine, dir) = fresh_master_engine();
+        build_master_engine_with_background_workers(true).await
+    }
+
+    async fn build_master_engine_with_background_workers(
+        background_workers: bool,
+    ) -> (Arc<StorageQueryEngine>, TempDir, MasterService) {
+        let (engine, dir) = fresh_master_engine_with_background_workers(background_workers);
         let db = engine.database_for_replication().clone();
         let log = db.wal_log();
         let slots = Arc::new(PlMutex::new(SlotRegistry::open(dir.path()).unwrap()));
@@ -826,7 +846,8 @@ mod online_apply {
         min_rows: usize,
         deadline_ms: u64,
     ) -> Vec<Vec<Value>> {
-        let deadline = std::time::Instant::now() + Duration::from_millis(deadline_ms);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_millis(deadline_ms));
         loop {
             let engine_clone = Arc::clone(engine);
             let sql_owned = sql.to_string();
@@ -859,22 +880,50 @@ mod online_apply {
         expected: &[Vec<Value>],
         deadline_ms: u64,
     ) -> Vec<Vec<Value>> {
-        let deadline = std::time::Instant::now() + Duration::from_millis(deadline_ms);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_millis(deadline_ms));
         loop {
             let engine_clone = Arc::clone(engine);
             let sql_owned = sql.to_string();
             let outcome = tokio::task::spawn_blocking(move || engine_clone.execute(&sql_owned))
                 .await
                 .unwrap();
-            if let Ok(QueryResponse::ResultSet(rs)) = outcome {
-                if rs.rows == expected {
-                    return rs.rows;
+            match outcome {
+                Ok(QueryResponse::ResultSet(rs)) => {
+                    if rs.rows == expected || std::time::Instant::now() > deadline {
+                        return rs.rows;
+                    }
                 }
-                if std::time::Instant::now() > deadline {
-                    return rs.rows;
-                }
+                other => assert!(
+                    std::time::Instant::now() <= deadline,
+                    "replica query did not converge: {sql}; last outcome: {other:?}"
+                ),
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }
+
+    async fn wait_for_replica_lsn(
+        replica: &Arc<StorageQueryEngine>,
+        target: u64,
+        status: &Arc<PlMutex<String>>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + crate::util::file::test_wait_timeout(timeout);
+        loop {
+            let applied = replica.database_for_replication().replica_applied_lsn();
+            if applied >= target {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "replica did not reach target LSN {target}: applied_lsn={applied}; {}",
+                    status.lock()
+                ));
+            }
+            // Do not open catalog snapshots while waiting: those readers
+            // can themselves block physical slot reclamation on the replica.
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -1036,7 +1085,9 @@ mod online_apply {
                 });
                 let wait = hook.clone();
                 let reached = tokio::task::spawn_blocking(move || {
-                    wait.wait_until_reached(Duration::from_secs(10))
+                    wait.wait_until_reached(crate::util::file::test_wait_timeout(
+                        Duration::from_secs(10),
+                    ))
                 })
                 .await
                 .unwrap();
@@ -1154,10 +1205,13 @@ mod online_apply {
             worker.execute("ALTER TABLE copy_restart MODIFY n BIGINT,LOCK=NONE")
         });
         let wait = hook.clone();
-        let reached =
-            tokio::task::spawn_blocking(move || wait.wait_until_reached(Duration::from_secs(15)))
-                .await
-                .unwrap();
+        let reached = tokio::task::spawn_blocking(move || {
+            wait.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(
+                15,
+            )))
+        })
+        .await
+        .unwrap();
         if !reached {
             hook.release();
             panic!("DDL did not reach its binding: {:?}", ddl.await.unwrap());
@@ -1170,7 +1224,8 @@ mod online_apply {
         })
         .await
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(15));
         while replica.database_for_replication().replica_applied_lsn() < cutoff {
             if std::time::Instant::now() >= deadline {
                 hook.release();
@@ -1193,7 +1248,8 @@ mod online_apply {
         );
         hook.release();
         ddl.await.unwrap().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(15));
         while replica
             .database_for_replication()
             .table("test.copy_restart")
@@ -1276,7 +1332,9 @@ mod online_apply {
                 });
                 let wait = hook.clone();
                 let reached = tokio::task::spawn_blocking(move || {
-                    wait.wait_until_reached(Duration::from_secs(10))
+                    wait.wait_until_reached(crate::util::file::test_wait_timeout(
+                        Duration::from_secs(10),
+                    ))
                 })
                 .await
                 .unwrap();
@@ -1384,7 +1442,8 @@ mod online_apply {
         });
         let wait_hook = hook.clone();
         let reached = tokio::task::spawn_blocking(move || {
-            wait_hook.wait_until_reached(Duration::from_secs(5))
+            wait_hook
+                .wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(5)))
         })
         .await
         .unwrap();
@@ -1437,7 +1496,7 @@ mod online_apply {
     #[tokio::test]
     async fn physical_replica_online_drop_column_replays_and_retires_indexes() {
         let (source, _source_dir, service) = build_master_engine().await;
-        let (replica, _replica_dir, mut lifecycle, _status) =
+        let (replica, _replica_dir, mut lifecycle, status) =
             spawn_replica(service.bind_addr()).await;
         let writer = source.clone();
         tokio::task::spawn_blocking(move || {
@@ -1456,9 +1515,9 @@ mod online_apply {
                 .unwrap();
         });
         let wait = hook.clone();
-        assert!(tokio::task::spawn_blocking(
-            move || wait.wait_until_reached(Duration::from_secs(10))
-        )
+        assert!(tokio::task::spawn_blocking(move || wait.wait_until_reached(
+            crate::util::file::test_wait_timeout(Duration::from_secs(10))
+        ))
         .await
         .unwrap());
         let writer = source.clone();
@@ -1474,21 +1533,24 @@ mod online_apply {
         .unwrap();
         hook.release();
         ddl.await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if replica
-                .database_for_replication()
-                .table("test.removed")
-                .is_ok_and(|table| table.column_index("a").is_err())
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "replica did not publish column removal"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let target = source
+            .database_for_replication()
+            .wal_log()
+            .lock()
+            .durable_lsn();
+        if let Err(message) =
+            wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(5)).await
+        {
+            lifecycle.stop_and_wait().await;
+            service.shutdown().await;
+            panic!("{message}");
         }
+        assert!(replica
+            .database_for_replication()
+            .table("test.removed")
+            .unwrap()
+            .column_index("a")
+            .is_err());
         let writer = source.clone();
         tokio::task::spawn_blocking(move || {
             writer
@@ -1506,36 +1568,53 @@ mod online_apply {
             vec![Value::Int(2), Value::Int(201)],
             vec![Value::Int(3), Value::Int(300)],
         ];
+        let target = source
+            .database_for_replication()
+            .wal_log()
+            .lock()
+            .durable_lsn();
+        if let Err(message) =
+            wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(5)).await
+        {
+            lifecycle.stop_and_wait().await;
+            service.shutdown().await;
+            panic!("{message}");
+        }
+        let mut observed = Vec::new();
         for index in ["ab", "ba"] {
-            assert_eq!(
-                poll_select_exact(
-                    &replica,
-                    &format!(
-                        "SELECT id,b FROM removed FORCE INDEX({index}) WHERE b>=0 ORDER BY id"
-                    ),
-                    &expected,
-                    5000
-                )
-                .await,
-                expected
-            );
+            let reader = replica.clone();
+            let query =
+                format!("SELECT id,b FROM removed FORCE INDEX({index}) WHERE b>=0 ORDER BY id");
+            let response = tokio::task::spawn_blocking(move || reader.execute(&query))
+                .await
+                .unwrap();
+            observed.push((index, response));
         }
         lifecycle.stop_and_wait().await;
         service.shutdown().await;
+        for (index, response) in observed {
+            let QueryResponse::ResultSet(rows) = response.unwrap() else {
+                panic!("expected rows");
+            };
+            assert_eq!(
+                rows.rows, expected,
+                "index {index} after applied LSN {target}"
+            );
+        }
     }
 
     #[tokio::test]
     async fn physical_replica_fulltext_retirement_drop_scopes_follow_authority() {
+        // This fixture drives authority cleanup explicitly. Suppressing wakeups
+        // alone does not prevent the production worker's ten-second retries.
         for operation in ["index", "table", "leaf"] {
-            let (source, _source_dir, service) = build_master_engine().await;
-            source
-                .database_for_replication()
-                .set_catalog_retirement_waker(|| {});
+            let (source, _source_dir, service) =
+                build_master_engine_with_background_workers(false).await;
             source
                 .database_for_replication()
                 .set_recyclebin_variable("mydb_recyclebin", 0)
                 .unwrap();
-            let (replica, _replica_dir, mut lifecycle, _status) =
+            let (replica, _replica_dir, mut lifecycle, status) =
                 spawn_replica(service.bind_addr()).await;
             let writer = source.clone();
             tokio::task::spawn_blocking(move || {
@@ -1577,6 +1656,21 @@ mod online_apply {
                 poll_select_exact(&replica, count_sql, &expected, 5000).await,
                 expected
             );
+            let target = source
+                .database_for_replication()
+                .wal_log()
+                .lock()
+                .durable_lsn();
+            if let Err(message) =
+                wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(5)).await
+            {
+                lifecycle.stop_and_wait().await;
+                service.shutdown().await;
+                panic!("{message}");
+            }
+            let authority_manifests = source
+                .database_for_replication()
+                .catalog_retirement_count_for_test();
             let db = replica.database_for_replication().clone();
             let source_log = source.database_for_replication().wal_log();
             tokio::task::spawn_blocking(move || {
@@ -1607,7 +1701,14 @@ mod online_apply {
                 let counters = count_old();
                 assert!(counters > 256);
                 let manifests = db.catalog_retirement_count_for_test();
-                assert!(manifests >= if operation == "leaf" { 1 } else { 2 });
+                assert!(
+                    manifests >= if operation == "leaf" { 1 } else { 2 },
+                    "{operation}: replica={manifests}, source={authority_manifests}"
+                );
+                assert_eq!(
+                    manifests, authority_manifests,
+                    "{operation}: retirement catalog must match the applied source prefix"
+                );
                 let before = db.wal_log().lock().last_lsn();
                 db.maintain_catalog_retirements_until(|| false).unwrap();
                 assert_eq!(
@@ -1657,7 +1758,8 @@ mod online_apply {
             })
             .await
             .unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now()
+                + crate::util::file::test_wait_timeout(Duration::from_secs(5));
             while replica
                 .database_for_replication()
                 .catalog_retirement_count_for_test()
@@ -1686,12 +1788,10 @@ mod online_apply {
 
     #[tokio::test]
     async fn physical_replica_online_special_alter_preserves_derivatives() {
-        let (source, _source_dir, service) = build_master_engine().await;
+        let (source, _source_dir, service) =
+            build_master_engine_with_background_workers(false).await;
         // Keep authority cleanup pending until the replica has demonstrated
         // that it cannot retire source-owned counters on its own.
-        source
-            .database_for_replication()
-            .set_catalog_retirement_waker(|| {});
         let (replica, _replica_dir, mut lifecycle, _status) =
             spawn_replica(service.bind_addr()).await;
         let writer = source.clone();
@@ -1716,9 +1816,9 @@ mod online_apply {
                 .unwrap();
         });
         let wait = hook.clone();
-        assert!(tokio::task::spawn_blocking(
-            move || wait.wait_until_reached(Duration::from_secs(10))
-        )
+        assert!(tokio::task::spawn_blocking(move || wait.wait_until_reached(
+            crate::util::file::test_wait_timeout(Duration::from_secs(10))
+        ))
         .await
         .unwrap());
         let writer = source.clone();
@@ -1747,7 +1847,8 @@ mod online_apply {
             poll_select_exact(&replica, query, &expected, 5000).await,
             expected
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(5));
         while replica
             .database_for_replication()
             .table("test.transformed")
@@ -1812,7 +1913,8 @@ mod online_apply {
         })
         .await
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(5));
         while replica
             .database_for_replication()
             .catalog_retirement_count_for_test()
@@ -1859,12 +1961,10 @@ mod online_apply {
 
     #[tokio::test]
     async fn physical_replica_index_retirement_reuses_names_without_local_wal() {
-        let (source, _source_dir, service) = build_master_engine().await;
+        let (source, _source_dir, service) =
+            build_master_engine_with_background_workers(false).await;
         // Keep source authority pending until the explicit drain below.
-        // Otherwise legitimate source cleanup WAL can race this assertion.
-        source
-            .database_for_replication()
-            .set_catalog_retirement_waker(|| {});
+        // A no-op wake callback would not stop periodic maintenance.
         let (replica, _replica_dir, mut lifecycle, _status) =
             spawn_replica(service.bind_addr()).await;
         let writer = source.clone();
@@ -1901,7 +2001,8 @@ mod online_apply {
         })
         .await
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(5));
         while replica
             .database_for_replication()
             .table("test.retired")
@@ -2162,7 +2263,7 @@ mod online_apply {
     async fn physical_replica_applies_zone_map_wal_before_online_pruning() {
         let (master_engine, _master_dir, master_service) = build_master_engine().await;
         let bind_addr = master_service.bind_addr();
-        let (replica_engine, _replica_dir, mut lifecycle, _status) = spawn_replica(bind_addr).await;
+        let (replica_engine, _replica_dir, mut lifecycle, status) = spawn_replica(bind_addr).await;
         replica_engine
             .database_for_replication()
             .set_physical_replica_mode(true)
@@ -2224,17 +2325,17 @@ mod online_apply {
         })
         .await
         .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while replica_engine
-            .database_for_replication()
-            .replica_applied_lsn()
-            < rebuilt_lsn
+        if let Err(message) = wait_for_replica_lsn(
+            &replica_engine,
+            rebuilt_lsn,
+            &status,
+            Duration::from_secs(5),
+        )
+        .await
         {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "replica did not apply summary baseline"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            lifecycle.stop_and_wait().await;
+            master_service.shutdown().await;
+            panic!("{message}");
         }
         // Disabling source maintenance must revoke its replicated bounds
         // even though the replica's own master switch stays ON.

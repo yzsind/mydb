@@ -18,6 +18,58 @@ fn rows(engine: &StorageQueryEngine, sql: &str) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn cte_no_merge_executes_with_aliases_and_nested_consumers() {
+    let (_dir, e) = engine();
+    e.execute("CREATE TABLE items (id INT PRIMARY KEY)")
+        .unwrap();
+    e.execute("INSERT INTO items VALUES (1), (2), (3)").unwrap();
+
+    for sql in [
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE(x) */ x.id FROM c AS x ORDER BY x.id",
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE() */ id FROM c ORDER BY id",
+        "SELECT d.id FROM (WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE(c) */ id FROM c) AS d ORDER BY d.id",
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT id FROM items WHERE id IN (SELECT /*+ NO_MERGE(x) */ id FROM c AS x) \
+         AND id IN (SELECT id FROM c) ORDER BY id",
+    ] {
+        assert_eq!(
+            rows(&e, sql),
+            vec![vec![Value::Int(2)], vec![Value::Int(3)]],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn cte_no_merge_keeps_shared_result_for_in_subqueries() {
+    let (_dir, e) = engine();
+    let sql = "WITH c AS (SELECT 2 AS id) \
+               SELECT 2 WHERE 2 IN (SELECT /*+ NO_MERGE(x) */ id FROM c AS x) \
+               AND 2 IN (SELECT id FROM c)";
+    for (query, kept) in [
+        (sql.to_string(), true),
+        (sql.replace("/*+ NO_MERGE(x) */", ""), false),
+    ] {
+        let crate::parser::Statement::WithCte(mut with) =
+            crate::parser::parse_statement(&query).unwrap()
+        else {
+            panic!("expected WITH statement");
+        };
+        crate::engine::executor::cte::apply_pre_materialization_rewrites(
+            e.db_for_tests(),
+            "test",
+            &mut with.ctes,
+            &mut with.body,
+            true,
+        );
+        assert_eq!(with.ctes.iter().any(|cte| cte.name == "c"), kept, "{query}");
+    }
+}
+
+#[test]
 fn cte_audit_nested_scope() {
     let (_dir, e) = engine();
     e.execute("CREATE TABLE x(v INT)").unwrap();

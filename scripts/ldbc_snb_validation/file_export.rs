@@ -1,6 +1,6 @@
 use super::{
-    element_id, number, publish_snapshot, scan_shards, token, write_io, Database, Result,
-    TableSchema, TxnView, Value, MAX_ELEMENT_ID,
+    element_id, graph_snapshot_columns, inline_edge_labels, number, publish_snapshot, scan_shards,
+    token, write_io, Database, Result, TableSchema, TxnView, Value, MAX_ELEMENT_ID,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -148,6 +148,7 @@ fn export_shard(
     db: &Database,
     table: &TableSchema,
     view: TxnView,
+    edge_dictionary: Option<&HashMap<u64, String>>,
     out: &Path,
     shard: usize,
     page_lo: u64,
@@ -167,16 +168,25 @@ fn export_shard(
         let role = number(&v[1]) as usize;
         max_id = max_id.max(id);
         // Projection metadata shares the ID sequence with graph elements.
-        if matches!(role, 7 | 8) {
+        if matches!(role, 7 | 8) || (role == 4 && edge_dictionary.is_some()) {
             return Ok(());
         }
-        *counts.get_mut(role).ok_or_else(|| io::Error::other("Unknown graph storage role"))? += 1;
+        *counts
+            .get_mut(role)
+            .ok_or_else(|| io::Error::other("Unknown graph storage role"))? += 1;
         match role {
             0 => {
                 max_node_id = max_node_id.max(id);
                 nodes.record(|output| write!(output, "[{id},{}]", v[5].to_display_string()))
             }
             1 | 2 => {
+                if let Some(inline) = v.get(6) {
+                    for label in inline_edge_labels(inline, edge_dictionary)? {
+                        let code = intern(&mut dictionary, &mut codes, label?)?;
+                        labels.push((id, code, false));
+                        counts[4] += 1;
+                    }
+                }
                 let source = element_id(&v[2])?;
                 let target = element_id(&v[3])?;
                 let json = if matches!(v[5], Value::Null) {
@@ -208,11 +218,12 @@ fn export_shard(
             _ => unreachable!(),
         }
     };
+    let columns = graph_snapshot_columns(table)?;
     db.scan_rows_columns_storage_streaming_range(
         table,
         table.id,
         view,
-        &[0, 1, 2, 3, 5, 7],
+        &columns,
         page_lo,
         page_hi,
         |row| visit(row).map_err(write_io),
@@ -232,8 +243,8 @@ fn export_shard(
 
 pub(super) fn export(db: &Arc<Database>, table: &TableSchema, out: &Path) -> Result<u64> {
     let start = Instant::now();
-    let (scn, shards) = scan_shards(db, table, |view, shard, lo, hi| {
-        export_shard(db, table, view, out, shard, lo, hi)
+    let (scn, shards) = scan_shards(db, table, |view, dictionary, shard, lo, hi| {
+        export_shard(db, table, view, dictionary, out, shard, lo, hi)
     })?;
     let scanned = start.elapsed();
     let mut labels = SnapshotLabels::new();

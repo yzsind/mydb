@@ -6,6 +6,7 @@ enum Token {
     Word(String),
     Identifier(String),
     String(String),
+    DoubleQuoted(String),
     Integer(String),
     Float(String),
     Symbol(char),
@@ -107,16 +108,19 @@ fn lex(sql: &str) -> Result<Vec<(usize, Token)>> {
                         }
                     }
                 }
-                if ch == '\'' {
-                    Token::String(value)
-                } else {
-                    Token::Identifier(value)
+                match ch {
+                    '\'' => Token::String(value),
+                    '"' => Token::DoubleQuoted(value),
+                    _ => Token::Identifier(value),
                 }
             }
-            c if c.is_ascii_digit() => {
+            c if c.is_ascii_digit()
+                || c == '.' && chars.peek().is_some_and(|&(_, next)| next.is_ascii_digit()) =>
+            {
                 while chars.next_if(|&(_, c)| c.is_ascii_digit()).is_some() {}
-                let fraction = chars.next_if(|&(_, c)| c == '.').is_some();
-                if fraction {
+                let mut fraction = c == '.';
+                if !fraction && chars.next_if(|&(_, c)| c == '.').is_some() {
+                    fraction = true;
                     while chars.next_if(|&(_, c)| c.is_ascii_digit()).is_some() {}
                 }
                 let exponent = chars
@@ -455,7 +459,10 @@ impl<'s> Parser<'s> {
 
     fn pattern(&mut self, insert: bool) -> Result<Pattern> {
         let path = if !insert
-            && matches!(self.token(), Token::Word(_) | Token::Identifier(_))
+            && matches!(
+                self.token(),
+                Token::Word(_) | Token::Identifier(_) | Token::DoubleQuoted(_)
+            )
             && self
                 .tokens
                 .get(self.pos + 1)
@@ -558,8 +565,10 @@ impl<'s> Parser<'s> {
         self.require_symbol(open)?;
         let variable = if !self.at("IS")
             && !self.at("WHERE")
-            && matches!(self.token(), Token::Word(_) | Token::Identifier(_))
-        {
+            && matches!(
+                self.token(),
+                Token::Word(_) | Token::Identifier(_) | Token::DoubleQuoted(_)
+            ) {
             Some(self.name()?)
         } else {
             None
@@ -719,6 +728,16 @@ impl<'s> Parser<'s> {
         };
         let literal = match self.token() {
             Token::String(value) if sign.is_empty() => Literal::String(value.clone()),
+            // A qualified property can still use a double-quoted binding.
+            Token::DoubleQuoted(value)
+                if sign.is_empty()
+                    && !self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|(_, token)| *token == Token::Symbol('.')) =>
+            {
+                Literal::String(value.clone())
+            }
             Token::Integer(text) => {
                 let number = format!("{sign}{text}");
                 if let Ok(value) = number.parse() {
@@ -824,7 +843,9 @@ impl<'s> Parser<'s> {
     }
     fn name(&mut self) -> Result<String> {
         match self.token() {
-            Token::Word(word) | Token::Identifier(word) if !word.is_empty() => {
+            Token::Word(word) | Token::Identifier(word) | Token::DoubleQuoted(word)
+                if !word.is_empty() =>
+            {
                 let value = word.clone();
                 self.pos += 1;
                 Ok(value)

@@ -159,11 +159,9 @@ pub trait BatchOperator {
     fn grow_candidate_batch_rows(&mut self) -> Option<usize> {
         None
     }
-    /// Give an adjacent HashAggregate sink a chance to consume native join
-    /// match indices directly. The default is a strict pre-I/O rejection:
-    /// returning `false` must not pull any input. Join operators override this
-    /// for layouts where group/aggregate columns can be addressed on the
-    /// build/probe batches without first gathering a joined payload batch.
+    /// Give an adjacent HashAggregate sink a chance to consume the full input
+    /// in its native representation, such as join match indices or exact
+    /// series bounds. Returning `false` must leave both operators untouched.
     fn consume_into_hash_aggregate(
         &mut self,
         _aggregate: &mut crate::engine::executor::vec::hash_agg::HashAggregateCore,

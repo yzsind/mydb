@@ -98,6 +98,7 @@ imbl = { version = "7.0.1", features = ["serde"] }
 geo = { version = "0.31", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+iana-time-zone = "0.1.65"
 jiff-tzdb = "0.1.9"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
 

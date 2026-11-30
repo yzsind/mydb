@@ -217,6 +217,18 @@ struct EncodedVarDescriptor {
     has_null: bool,
 }
 
+// Both the starts and the ends of ranges are represented as u32.
+const MAX_ENCODED_VAR_ARENA_BYTES: usize = u32::MAX as usize;
+
+fn encoded_var_arena_capacity(run_bytes: usize) -> usize {
+    (run_bytes.saturating_mul(2) / 3).min(MAX_ENCODED_VAR_ARENA_BYTES)
+}
+
+fn encoded_var_record_fits(used: usize, order: usize, payload: usize, capacity: usize) -> bool {
+    used.saturating_add(order).saturating_add(payload)
+        <= capacity.min(MAX_ENCODED_VAR_ARENA_BYTES)
+}
+
 const VARIABLE_DICTIONARY_SAMPLE_ROWS: usize = 65_536;
 const VARIABLE_DICTIONARY_SAMPLE_DISTINCT_MAX: usize = VARIABLE_DICTIONARY_SAMPLE_ROWS / 8;
 
@@ -925,8 +937,7 @@ fn encode_fixed_leaf_key(
             FixedKeyOp::Unsigned(width) => {
                 let mut full = [0; 8];
                 full[8 - usize::from(width)..].copy_from_slice(data);
-                out.push(2);
-                out.extend_from_slice(&u64::from_be_bytes(full).to_le_bytes());
+                append_compact_unsigned_key_part(u64::from_be_bytes(full), out);
             }
             FixedKeyOp::Float32 => {
                 out.push(6);
@@ -1113,91 +1124,193 @@ fn create_rebuilt_from_encoded_composite_with_degree(
     validation: &mut Option<IndexBuildValidation>,
     degree: usize,
 ) -> Result<IndexFile, QueryError> {
-    let mut page_key = Vec::new();
-    let mut previous = Vec::new();
-    let mut have_previous = false;
-    let mut repeated = false;
-    let check_groups = index.unique || index.primary || validation.is_some();
     IndexFile::create_rebuilt_from_encoded_keys(
         path,
-        |append| {
-            visit_sorted_encoded_records(
-                sorted,
-                program.clone(),
-                |order, payload, row_id, has_null| {
-                    if check_groups {
-                        let equal = have_previous && previous == order;
-                        if index.primary && has_null {
-                            return Err(error(
-                                crate::error::catalog::ER_INVALID_USE_OF_NULL,
-                                "invalid use of NULL value for primary key",
-                            ));
-                        }
-                        if index.unique && !has_null && equal {
-                            let key = if let Some(payload) = payload {
-                                decode_index_key_from(payload, &mut 0)?
-                            } else {
-                                decode_compiled_fixed_order_key(order, &program)?
-                            };
-                            return Err(duplicate_entry_error_for_index(&index.name, &key));
-                        }
-                        if let Some(counts) = validation.as_mut() {
-                            if equal {
-                                if !has_null && !repeated {
-                                    counts.duplicate_key_groups += 1;
-                                }
-                            } else if has_null {
-                                counts.null_key_groups += 1;
-                            }
-                        }
-                        repeated = equal;
-                        if !equal {
-                            previous.clear();
-                            previous.extend_from_slice(order);
-                            have_previous = true;
-                        }
-                    }
-                    if let Some(payload) = payload {
-                        let len = encoded_materialized_leaf_key_len(payload)?;
-                        page_key.clear();
-                        page_key.reserve(len);
-                        page_key.push(u32::from_le_bytes(payload[..4].try_into().unwrap()) as u8);
-                        page_key.extend_from_slice(&payload[4..]);
-                    } else if let Some(ops) = program.fixed_ops.as_deref() {
-                        encode_fixed_leaf_key(order, ops, &mut page_key)?;
-                    } else {
-                        // Payload elision is legal when every actual part is
-                        // reconstructible from its order key (including NULL
-                        // in a declared string column and numeric expressions).
-                        let key = decode_key_memcmp(order, &program.decode_schema).map_err(
-                            |message| {
-                                error(
-                                    crate::error::catalog::ER_GET_ERRNO,
-                                    format!("invalid encoded index order key: {message}"),
-                                )
-                            },
-                        )?;
-                        u8::try_from(key.0.len()).map_err(|_| {
-                            error(
-                                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
-                                "index key has too many parts",
-                            )
-                        })?;
-                        page_key.clear();
-                        encode_index_key_into(&key, &mut page_key)?;
-                        // The canonical stream count is u32; the page count
-                        // is u8. Tagged parts have an identical representation.
-                        page_key.drain(1..4);
-                    }
-                    append(&page_key, row_id)
-                },
-            )
-        },
+        |append| visit_encoded_leaf_keys(index, program, sorted, validation, append),
         db.log.clone(),
         db.config.durability,
         db.buffer_pool.clone(),
         degree,
     )
+}
+
+fn visit_encoded_leaf_keys(
+    index: &IndexSchema,
+    program: Arc<CompiledIndexKeyProgram>,
+    sorted: EncodedSortedRecords,
+    validation: &mut Option<IndexBuildValidation>,
+    append: &mut dyn FnMut(&[u8], RowId) -> Result<(), QueryError>,
+) -> Result<(), QueryError> {
+    let mut page_key = Vec::new();
+    let mut previous = Vec::new();
+    let mut have_previous = false;
+    let mut repeated = false;
+    let check_groups = index.unique || index.primary || validation.is_some();
+    let simple_keys = program.decode_schema.iter().all(|target| {
+        matches!(target, ParamTarget::UInt | ParamTarget::Bytes)
+    });
+    visit_sorted_encoded_records(
+        sorted,
+        program.clone(),
+        |order, payload, row_id, has_null| {
+            if check_groups {
+                let equal = have_previous && previous == order;
+                if index.primary && has_null {
+                    return Err(error(
+                        crate::error::catalog::ER_INVALID_USE_OF_NULL,
+                        "invalid use of NULL value for primary key",
+                    ));
+                }
+                if index.unique && !has_null && equal {
+                    let key = if let Some(payload) = payload {
+                        decode_index_key_from(payload, &mut 0)?
+                    } else if program.fixed_ops.is_some() {
+                        decode_compiled_fixed_order_key(order, &program)?
+                    } else {
+                        decode_leaf_order_key(order, &program.decode_schema)?
+                    };
+                    return Err(duplicate_entry_error_for_index(&index.name, &key));
+                }
+                if let Some(counts) = validation.as_mut() {
+                    if equal {
+                        if !has_null && !repeated {
+                            counts.duplicate_key_groups += 1;
+                        }
+                    } else if has_null {
+                        counts.null_key_groups += 1;
+                    }
+                }
+                repeated = equal;
+                if !equal {
+                    previous.clear();
+                    previous.extend_from_slice(order);
+                    have_previous = true;
+                }
+            }
+            if let Some(payload) = payload {
+                compact_materialized_key::<true>(payload, &mut page_key)?;
+            } else if let Some(ops) = program.fixed_ops.as_deref() {
+                encode_fixed_leaf_key(order, ops, &mut page_key)?;
+            } else if simple_keys {
+                encode_unsigned_binary_leaf_key(order, &program.decode_schema, &mut page_key)?;
+            } else {
+                // Payload elision is legal when every actual part is
+                // reconstructible from its order key (including NULL
+                // in a declared string column and numeric expressions).
+                let key = decode_leaf_order_key(order, &program.decode_schema)?;
+                let len = 1 + key.0.iter().map(encoded_key_part_len).sum::<usize>();
+                page_key.resize(len, 0);
+                encode_index_key_into_leaf_page(&key, &mut page_key, &mut 0)?;
+            }
+            append(&page_key, row_id)
+        },
+    )
+}
+
+/// Transcode a materialized sorter key into tagged page parts. The interned
+/// writer keeps the four-byte count in its dictionary for separator decoding.
+fn compact_materialized_key<const LEAF: bool>(
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), QueryError> {
+    let mut cursor = 0;
+    let count = read_u32_checked(payload, &mut cursor)?;
+    let short_count = u8::try_from(count).map_err(|_| {
+        error(crate::error::catalog::ER_TOO_BIG_ROWSIZE, "index key has too many parts")
+    })?;
+    out.clear();
+    if LEAF {
+        out.push(short_count);
+    } else {
+        out.extend_from_slice(&count.to_le_bytes());
+    }
+    for _ in 0..count {
+        let start = cursor;
+        let tag = read_u8_checked(payload, &mut cursor)?;
+        match tag {
+            2 => append_compact_unsigned_key_part(read_u64_checked(payload, &mut cursor)?, out),
+            4 => append_compact_binary_key_part(read_index_bytes_ref(payload, &mut cursor)?, out)?,
+            _ => {
+                skip_generic_index_key_part(payload, &mut cursor, tag)?;
+                out.extend_from_slice(&payload[start..cursor]);
+            }
+        }
+    }
+    if cursor != payload.len() {
+        return Err(error(crate::error::catalog::ER_GET_ERRNO, "invalid materialized index key length"));
+    }
+    Ok(())
+}
+
+fn decode_leaf_order_key(order: &[u8], schema: &[ParamTarget]) -> Result<IndexKey, QueryError> {
+    decode_key_memcmp(order, schema).map_err(|message| {
+        error(
+            crate::error::catalog::ER_GET_ERRNO,
+            format!("invalid encoded index order key: {message}"),
+        )
+    })
+}
+
+fn encode_unsigned_binary_leaf_key(
+    mut order: &[u8],
+    schema: &[ParamTarget],
+    out: &mut Vec<u8>,
+) -> Result<(), QueryError> {
+    let invalid = || error(crate::error::catalog::ER_GET_ERRNO, "invalid unsigned/binary index order key");
+    out.clear();
+    out.push(u8::try_from(schema.len()).map_err(|_| {
+        error(crate::error::catalog::ER_TOO_BIG_ROWSIZE, "index key has too many parts")
+    })?);
+    for target in schema {
+        let (&marker, tail) = order.split_first().ok_or_else(invalid)?;
+        order = tail;
+        match marker {
+            NULL_MARKER => out.push(0),
+            NON_NULL_MARKER if matches!(target, ParamTarget::UInt) => {
+                let (value, tail) = order.split_first_chunk::<8>().ok_or_else(invalid)?;
+                append_compact_unsigned_key_part(u64::from_be_bytes(*value), out);
+                order = tail;
+            }
+            NON_NULL_MARKER => {
+                let zero = memchr::memchr(0, order).ok_or_else(invalid)?;
+                if order.get(zero + 1) == Some(&1) && zero <= u8::MAX as usize {
+                    out.extend_from_slice(&[INDEX_KEY_BYTES8, zero as u8]);
+                    out.extend_from_slice(&order[..zero]);
+                    order = &order[zero + 2..];
+                    continue;
+                }
+                out.push(4);
+                let length_offset = out.len();
+                out.extend_from_slice(&[0; 4]);
+                let start = out.len();
+                loop {
+                    let zero = memchr::memchr(0, order).ok_or_else(invalid)?;
+                    out.extend_from_slice(&order[..zero]);
+                    let escape = *order.get(zero + 1).ok_or_else(invalid)?;
+                    order = &order[zero + 2..];
+                    match escape {
+                        1 => break,
+                        255 => out.push(0),
+                        _ => return Err(invalid()),
+                    }
+                }
+                let len = u32::try_from(out.len() - start).map_err(|_| invalid())?;
+                if let Ok(short) = u8::try_from(len) {
+                    out[length_offset - 1] = INDEX_KEY_BYTES8;
+                    out[length_offset] = short;
+                    out.copy_within(start.., length_offset + 1);
+                    out.truncate(out.len() - 3);
+                } else {
+                    out[length_offset..start].copy_from_slice(&len.to_le_bytes());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !order.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn create_rebuilt_from_encoded_sorted(
@@ -1239,21 +1352,25 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
     let sorted = match sorted {
         EncodedSortedRecords::Interned { mut keys, records } => {
             for key in &mut keys {
-                if key.materialized_key.is_some() {
-                    continue;
-                }
-                let record = EncodedIndexRecord {
-                    order_key: key.order_key.clone(),
-                    materialized_key: None,
-                    row_id: RowId {
-                        page_id: 0,
-                        slot_id: 0,
-                    },
-                    has_null: key.has_null,
+                let canonical = if let Some(payload) = key.materialized_key.take() {
+                    payload
+                } else {
+                    let record = EncodedIndexRecord {
+                        order_key: key.order_key.clone(),
+                        materialized_key: None,
+                        row_id: RowId {
+                            page_id: 0,
+                            slot_id: 0,
+                        },
+                        has_null: key.has_null,
+                    };
+                    let materialized = program.materialize_key(&record)?;
+                    let mut payload = Vec::new();
+                    encode_index_key_into(&materialized, &mut payload)?;
+                    payload
                 };
-                let materialized = program.materialize_key(&record)?;
                 let mut payload = Vec::new();
-                encode_index_key_into(&materialized, &mut payload)?;
+                compact_materialized_key::<false>(&canonical, &mut payload)?;
                 key.materialized_key = Some(payload);
             }
             return IndexFile::create_rebuilt_from_sorted_interned_with_durability(
@@ -1603,6 +1720,14 @@ fn bulk_load_prelogged_encoded_sorted(
             file.bulk_load_prelogged_sorted_date_stream(txn_id, last_lsn, stream)
         }
         EncodedPhysicalLane::Generic => {
+            if file.durability != DurabilityMode::Memory
+                && program.decode_schema.len() >= 3
+                && !matches!(&sorted, EncodedSortedRecords::Interned { .. })
+            {
+                return file.bulk_load_prelogged_encoded_keys(txn_id, last_lsn, |append| {
+                    visit_encoded_leaf_keys(index, program, sorted, &mut None, append)
+                });
+            }
             let stream = validated_encoded_index_iter(sorted, program, index)?;
             file.bulk_load_prelogged_sorted_stream(txn_id, last_lsn, stream)
         }
@@ -2378,13 +2503,11 @@ impl EncodedIndexSorter {
                 }
             }
         } else {
-            // Variable sorting temporarily duplicates the descriptor array,
-            // but not the byte arena. Keep arena + source descriptors + sort
-            // scratch within the StorageScratch share.
+            // The variable radix sort permutes descriptors in place.
             EncodedSortStorage::Variable {
-                arena: Vec::with_capacity(run_bytes.saturating_mul(2) / 3),
+                arena: Vec::with_capacity(encoded_var_arena_capacity(run_bytes)),
                 records: Vec::with_capacity(
-                    (run_bytes / 6 / std::mem::size_of::<EncodedVarDescriptor>()).max(1),
+                    (run_bytes / 3 / std::mem::size_of::<EncodedVarDescriptor>()).max(1),
                 ),
                 dictionary_sampled: false,
             }
@@ -2410,15 +2533,31 @@ impl EncodedIndexSorter {
         lookup: &mut EncodedInternedLookup,
         pending: EncodedPendingIndexRecord,
     ) -> Result<u32, QueryError> {
+        Self::intern_key(
+            keys,
+            lookup,
+            &pending.order_key,
+            pending.materialized_key.as_deref(),
+            pending.has_null,
+        )
+    }
+
+    fn intern_key(
+        keys: &mut Vec<EncodedInternedKey>,
+        lookup: &mut EncodedInternedLookup,
+        order: &[u8],
+        payload: Option<&[u8]>,
+        has_null: bool,
+    ) -> Result<u32, QueryError> {
         let mut hasher = lookup.hasher().build_hasher();
-        pending.order_key.hash(&mut hasher);
-        pending.materialized_key.hash(&mut hasher);
-        pending.has_null.hash(&mut hasher);
+        order.hash(&mut hasher);
+        payload.hash(&mut hasher);
+        has_null.hash(&mut hasher);
         let hash = hasher.finish();
         match lookup.raw_entry_mut().from_hash(hash, |key| {
-            key.order_key.as_slice() == pending.order_key.as_slice()
-                && key.materialized_key.as_deref() == pending.materialized_key.as_deref()
-                && key.has_null == pending.has_null
+            key.order_key.as_slice() == order
+                && key.materialized_key.as_deref() == payload
+                && key.has_null == has_null
         }) {
             hashbrown::hash_map::RawEntryMut::Occupied(entry) => Ok(*entry.get()),
             hashbrown::hash_map::RawEntryMut::Vacant(entry) => {
@@ -2429,9 +2568,9 @@ impl EncodedIndexSorter {
                     )
                 })?;
                 let key = EncodedInternedKey {
-                    order_key: pending.order_key.into_vec(),
-                    materialized_key: pending.materialized_key,
-                    has_null: pending.has_null,
+                    order_key: order.to_vec(),
+                    materialized_key: payload.map(<[u8]>::to_vec),
+                    has_null,
                 };
                 entry.insert_hashed_nocheck(hash, key.clone(), key_id);
                 keys.push(key);
@@ -2500,16 +2639,15 @@ impl EncodedIndexSorter {
         let mut packed = Vec::with_capacity(record_capacity.max(records.len()));
         let mut dictionary_bytes = 0usize;
         for descriptor in &records {
-            let pending = EncodedPendingIndexRecord {
-                order_key: smallvec::SmallVec::from_slice(descriptor_order_key(&arena, descriptor)),
-                materialized_key: {
-                    let payload = descriptor_materialized_key(&arena, descriptor);
-                    (!payload.is_empty()).then(|| payload.to_vec())
-                },
-                has_null: descriptor.has_null,
-            };
+            let payload = descriptor_materialized_key(&arena, descriptor);
             let prior = keys.len();
-            let key_id = Self::intern_pending_key(&mut keys, &mut lookup, pending)?;
+            let key_id = Self::intern_key(
+                &mut keys,
+                &mut lookup,
+                descriptor_order_key(&arena, descriptor),
+                (!payload.is_empty()).then_some(payload),
+                descriptor.has_null,
+            )?;
             if keys.len() != prior {
                 dictionary_bytes += interned_key_capacity_bytes(&keys[key_id as usize]);
             }
@@ -2674,8 +2812,21 @@ impl EncodedIndexSorter {
         pending: EncodedPendingIndexRecord,
         row_id: RowId,
     ) -> Result<(), QueryError> {
-        let order_bytes = pending.order_key.len();
-        let payload_bytes = pending.materialized_key.as_ref().map_or(0, Vec::len);
+        self.push_key(
+            data_dir, &pending.order_key, pending.materialized_key.as_deref(), pending.has_null, row_id,
+        )
+    }
+
+    fn push_key(
+        &mut self,
+        data_dir: &Path,
+        key: &[u8],
+        payload: Option<&[u8]>,
+        has_null: bool,
+        row_id: RowId,
+    ) -> Result<(), QueryError> {
+        let order_bytes = key.len();
+        let payload_bytes = payload.map_or(0, <[u8]>::len);
         if self.len() != 0 && self.next_record_exceeds_capacity(order_bytes, payload_bytes) {
             self.flush_run(data_dir)?;
         }
@@ -2686,14 +2837,14 @@ impl EncodedIndexSorter {
                 stride,
                 records,
             } => {
-                if pending.materialized_key.is_some() || pending.order_key.len() != *key_width {
+                if payload.is_some() || key.len() != *key_width {
                     return Err(error(
                         crate::error::catalog::ER_GET_ERRNO,
                         "fixed128 encoded sorter received variable record",
                     ));
                 }
                 let mut encoded = [0u8; 16];
-                encoded[..*key_width].copy_from_slice(&pending.order_key);
+                encoded[..*key_width].copy_from_slice(key);
                 encoded[*key_width..*key_width + 4].copy_from_slice(&row_id.page_id.to_be_bytes());
                 encoded[*key_width + 4..*stride].copy_from_slice(&row_id.slot_id.to_be_bytes());
                 records.push(u128::from_be_bytes(encoded));
@@ -2704,13 +2855,13 @@ impl EncodedIndexSorter {
                 bytes,
                 order,
             } => {
-                if pending.materialized_key.is_some() || pending.order_key.len() != *key_width {
+                if payload.is_some() || key.len() != *key_width {
                     return Err(error(
                         crate::error::catalog::ER_GET_ERRNO,
                         "fixed encoded sorter received variable record",
                     ));
                 }
-                bytes.extend_from_slice(&pending.order_key);
+                bytes.extend_from_slice(key);
                 bytes.extend_from_slice(&row_id.page_id.to_be_bytes());
                 bytes.extend_from_slice(&row_id.slot_id.to_be_bytes());
                 order.push((bytes.len() / *stride - 1) as u32);
@@ -2719,14 +2870,14 @@ impl EncodedIndexSorter {
             EncodedSortStorage::Variable { arena, records, .. } => {
                 let order_start = u32::try_from(arena.len()).map_err(encoded_arena_too_large)?;
                 let order_len =
-                    u32::try_from(pending.order_key.len()).map_err(encoded_arena_too_large)?;
-                arena.extend_from_slice(&pending.order_key);
+                    u32::try_from(key.len()).map_err(encoded_arena_too_large)?;
+                arena.extend_from_slice(key);
                 let payload_start = u32::try_from(arena.len()).map_err(encoded_arena_too_large)?;
                 let payload_len =
-                    u32::try_from(pending.materialized_key.as_ref().map_or(0, Vec::len))
+                    u32::try_from(payload.map_or(0, <[u8]>::len))
                         .map_err(encoded_arena_too_large)?;
-                if let Some(payload) = pending.materialized_key {
-                    arena.extend_from_slice(&payload);
+                if let Some(payload) = payload {
+                    arena.extend_from_slice(payload);
                 }
                 records.push(EncodedVarDescriptor {
                     order_start,
@@ -2734,7 +2885,7 @@ impl EncodedIndexSorter {
                     payload_start,
                     payload_len,
                     row_id,
-                    has_null: pending.has_null,
+                    has_null,
                 });
             }
             EncodedSortStorage::Interned {
@@ -2745,7 +2896,7 @@ impl EncodedIndexSorter {
                 ..
             } => {
                 let previous_len = keys.len();
-                let key_id = Self::intern_pending_key(keys, lookup, pending)?;
+                let key_id = Self::intern_key(keys, lookup, key, payload, has_null)?;
                 if keys.len() != previous_len {
                     *dictionary_bytes += interned_key_capacity_bytes(&keys[key_id as usize]);
                 }
@@ -2788,11 +2939,7 @@ impl EncodedIndexSorter {
                     || order.len() == order.capacity()
             }
             EncodedSortStorage::Variable { arena, records, .. } => {
-                arena
-                    .len()
-                    .saturating_add(order_bytes)
-                    .saturating_add(payload_bytes)
-                    > arena.capacity()
+                !encoded_var_record_fits(arena.len(), order_bytes, payload_bytes, arena.capacity())
                     || records.len() == records.capacity()
             }
             EncodedSortStorage::Interned {
@@ -2838,7 +2985,7 @@ impl EncodedIndexSorter {
             EncodedSortStorage::Variable { arena, records, .. } => arena.capacity().saturating_add(
                 records
                     .capacity()
-                    .saturating_mul(2 * std::mem::size_of::<EncodedVarDescriptor>()),
+                    .saturating_mul(std::mem::size_of::<EncodedVarDescriptor>()),
             ),
             EncodedSortStorage::Interned {
                 records,
@@ -2873,7 +3020,7 @@ impl EncodedIndexSorter {
                 parallel_msd_sort_fixed_ordinals(bytes, *stride, order, self.sort_degree);
             }
             EncodedSortStorage::Variable { arena, records, .. } => {
-                radix_sort_variable_descriptors(arena, records);
+                radix_sort_variable_descriptors(arena, records, self.sort_degree);
                 records.dedup_by(|left, right| {
                     left.row_id == right.row_id
                         && descriptor_order_key(arena, left) == descriptor_order_key(arena, right)
@@ -3565,27 +3712,51 @@ fn partition_fixed_ordinal_task(
     mut task: FixedOrdinalSortTask,
     output: &mut Vec<FixedOrdinalSortTask>,
 ) {
-    while task.position < stride {
-        let slice = &mut order[task.lo..task.hi];
-        let counts = partition_fixed_ordinal_slice(bytes, stride, slice, task.position);
-        let non_empty = counts.iter().filter(|count| **count != 0).count();
-        if non_empty <= 1 {
-            task.position += 1;
-            continue;
-        }
-        let mut cursor = task.lo;
-        for count in counts {
-            if count > 1 {
-                output.push(FixedOrdinalSortTask {
-                    lo: cursor,
-                    hi: cursor + count,
-                    position: task.position + 1,
-                });
-            }
-            cursor += count;
-        }
+    let slice = &mut order[task.lo..task.hi];
+    task.position = first_varying_fixed_byte(bytes, stride, slice, task.position);
+    if task.position == stride {
         return;
     }
+    let counts = partition_fixed_ordinal_slice(bytes, stride, slice, task.position);
+    let mut cursor = task.lo;
+    for count in counts {
+        if count > 1 {
+            output.push(FixedOrdinalSortTask {
+                lo: cursor,
+                hi: cursor + count,
+                position: task.position + 1,
+            });
+        }
+        cursor += count;
+    }
+}
+
+fn first_varying_fixed_byte(bytes: &[u8], stride: usize, order: &[u32], mut pos: usize) -> usize {
+    let (&first, rest) = order.split_first().expect("nonempty radix partition");
+    let first = first as usize * stride;
+    while stride - pos >= 8 {
+        let word = |offset| u64::from_be_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        let expected = word(first + pos);
+        let mut changed = 0;
+        for &ordinal in rest {
+            changed |= expected ^ word(ordinal as usize * stride + pos);
+            if changed >> 56 != 0 {
+                return pos;
+            }
+        }
+        if changed != 0 {
+            return pos + changed.leading_zeros() as usize / 8;
+        }
+        pos += 8;
+    }
+    while pos < stride {
+        let expected = bytes[first + pos];
+        if rest.iter().any(|&ordinal| bytes[ordinal as usize * stride + pos] != expected) {
+            break;
+        }
+        pos += 1;
+    }
+    pos
 }
 
 fn partition_fixed_ordinal_slice(
@@ -3629,22 +3800,17 @@ fn msd_sort_fixed_ordinal_range(bytes: &[u8], stride: usize, order: &mut [u32], 
                 .sort_unstable_by(|left, right| fixed_ordinal_cmp(bytes, stride, *left, *right));
             continue;
         }
+        let position = first_varying_fixed_byte(bytes, stride, &order[lo..hi], position);
         if position == stride {
             continue;
         }
         let counts = partition_fixed_ordinal_slice(bytes, stride, &mut order[lo..hi], position);
         let mut cursor = lo;
-        let mut non_empty = 0usize;
         for count in counts {
-            non_empty += usize::from(count != 0);
             if count > 1 {
                 pending.push((cursor, cursor + count, position + 1));
             }
             cursor += count;
-        }
-        if non_empty <= 1 {
-            // The sole pending child advances over this constant byte.
-            continue;
         }
     }
 }
@@ -3654,73 +3820,142 @@ fn msd_sort_fixed_ordinal_range(bytes: &[u8], stride: usize, order: &mut [u32], 
 /// a shorter equal-prefix key sort before its extension exactly like slice
 /// comparison. Small partitions use the comparator oracle; equal complete
 /// keys only sort their RowIds.
-fn radix_sort_variable_descriptors(arena: &[u8], records: &mut [EncodedVarDescriptor]) {
-    const COMPARISON_CUTOFF: usize = 96;
-    if records.len() < 2 {
-        return;
-    }
+fn radix_sort_variable_descriptors(
+    arena: &[u8],
+    records: &mut [EncodedVarDescriptor],
+    degree: usize,
+) {
     let compare = |left: &EncodedVarDescriptor, right: &EncodedVarDescriptor| {
         descriptor_order_key(arena, left)
             .cmp(descriptor_order_key(arena, right))
             .then_with(|| left.row_id.cmp(&right.row_id))
     };
-    if records
-        .windows(2)
-        .all(|pair| !compare(&pair[0], &pair[1]).is_gt())
-    {
+    if records.windows(2).all(|pair| !compare(&pair[0], &pair[1]).is_gt()) {
         return;
     }
-    let mut pending = vec![(0usize, records.len(), 0usize)];
-    while let Some((lo, hi, position)) = pending.pop() {
-        if hi - lo <= COMPARISON_CUTOFF {
-            records[lo..hi].sort_unstable_by(&compare);
-            continue;
+    if degree <= 1 || records.len() < 128 * 1024 {
+        sort_variable_range(arena, records, 0);
+        return;
+    }
+
+    let mut tasks = vec![(records, 0)];
+    while tasks.len() < degree * 4 {
+        let Some(slot) = tasks.iter().enumerate()
+            .filter(|(_, (records, _))| records.len() >= 64 * 1024)
+            .max_by_key(|(_, (records, _))| records.len())
+            .map(|(slot, _)| slot) else { break };
+        let (records, position) = tasks.swap_remove(slot);
+        split_variable_range(arena, records, position, |bucket, position| {
+            tasks.push((bucket, position));
+        });
+    }
+    tasks.sort_unstable_by_key(|(records, _)| records.len());
+    let workers = degree.min(tasks.len());
+    let tasks = parking_lot::Mutex::new(tasks);
+    crate::util::thread_spawn::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let task = tasks.lock().pop();
+                let Some((records, position)) = task else { break };
+                sort_variable_range(arena, records, position);
+            });
         }
-        let bucket = |record: &EncodedVarDescriptor| {
-            descriptor_order_key(arena, record)
-                .get(position)
-                .map_or(0usize, |byte| usize::from(*byte) + 1)
-        };
-        let mut counts = [0usize; 257];
-        for record in &records[lo..hi] {
-            counts[bucket(record)] += 1;
+    });
+}
+
+fn sort_variable_range(arena: &[u8], records: &mut [EncodedVarDescriptor], position: usize) {
+    const COMPARISON_CUTOFF: usize = 96;
+    let mut pending = vec![(records, position)];
+    while let Some((records, position)) = pending.pop() {
+        if records.len() <= COMPARISON_CUTOFF {
+            records.sort_unstable_by(|left, right| {
+                descriptor_order_key(arena, left).cmp(descriptor_order_key(arena, right))
+                    .then_with(|| left.row_id.cmp(&right.row_id))
+            });
+        } else {
+            split_variable_range(arena, records, position, |bucket, position| {
+                pending.push((bucket, position));
+            });
         }
-        if counts.iter().filter(|count| **count != 0).count() == 1 {
-            if counts[0] != 0 {
-                records[lo..hi].sort_unstable_by_key(|record| record.row_id);
+    }
+}
+
+fn split_variable_range<'a>(
+    arena: &[u8],
+    records: &'a mut [EncodedVarDescriptor],
+    position: usize,
+    mut child: impl FnMut(&'a mut [EncodedVarDescriptor], usize),
+) {
+    let first = &descriptor_order_key(arena, &records[0])[position..];
+    let mut shared = first.len();
+    for record in &records[1..] {
+        let other = &descriptor_order_key(arena, record)[position..];
+        shared = common_order_prefix(first, other, shared);
+        if shared == 0 {
+            break;
+        }
+    }
+    let position = position + shared;
+    let bucket = |record: &EncodedVarDescriptor| {
+        descriptor_order_key(arena, record)
+            .get(position)
+            .map_or(0usize, |byte| usize::from(*byte) + 1)
+    };
+    let mut counts = [0usize; 257];
+    for record in records.iter() {
+        counts[bucket(record)] += 1;
+    }
+    if counts[0] == records.len() {
+        records.sort_unstable_by_key(|record| record.row_id);
+        return;
+    }
+    let mut starts = [0usize; 257];
+    let mut cursor = 0;
+    for (slot, count) in counts.iter().copied().enumerate() {
+        starts[slot] = cursor;
+        cursor += count;
+    }
+    let mut next = starts;
+    for expected in 0..257 {
+        let end = starts[expected] + counts[expected];
+        while next[expected] < end {
+            let actual = bucket(&records[next[expected]]);
+            if actual == expected {
+                next[expected] += 1;
             } else {
-                pending.push((lo, hi, position + 1));
-            }
-            continue;
-        }
-        let mut starts = [0usize; 257];
-        let mut cursor = lo;
-        for (slot, count) in counts.iter().copied().enumerate() {
-            starts[slot] = cursor;
-            cursor += count;
-        }
-        let mut next = starts;
-        for expected in 0..257 {
-            let end = starts[expected] + counts[expected];
-            while next[expected] < end {
-                let actual = bucket(&records[next[expected]]);
-                if actual == expected {
-                    next[expected] += 1;
-                } else {
-                    records.swap(next[expected], next[actual]);
-                    next[actual] += 1;
-                }
-            }
-        }
-        if counts[0] > 1 {
-            records[starts[0]..starts[0] + counts[0]].sort_unstable_by_key(|record| record.row_id);
-        }
-        for slot in (1..257).rev() {
-            if counts[slot] > 1 {
-                pending.push((starts[slot], starts[slot] + counts[slot], position + 1));
+                records.swap(next[expected], next[actual]);
+                next[actual] += 1;
             }
         }
     }
+    let (terminal, mut rest) = records.split_at_mut(counts[0]);
+    terminal.sort_unstable_by_key(|record| record.row_id);
+    for count in counts.into_iter().skip(1) {
+        let (bucket, tail) = rest.split_at_mut(count);
+        if count > 1 {
+            child(bucket, position + 1);
+        }
+        rest = tail;
+    }
+}
+
+#[inline]
+fn common_order_prefix(first: &[u8], other: &[u8], limit: usize) -> usize {
+    let end = limit.min(other.len());
+    let mut offset = 0;
+    while end - offset >= 8 {
+        let left = u64::from_be_bytes(first[offset..offset + 8].try_into().unwrap());
+        let right = u64::from_be_bytes(other[offset..offset + 8].try_into().unwrap());
+        let diff = left ^ right;
+        if diff != 0 {
+            return offset + diff.leading_zeros() as usize / 8;
+        }
+        offset += 8;
+    }
+    while offset < end && first[offset] == other[offset] {
+        offset += 1;
+    }
+    offset
 }
 
 fn fixed_order_key_has_null(bytes: &[u8], ops: &[FixedKeyOp]) -> bool {
@@ -5358,17 +5593,7 @@ impl CompiledIndexKeyProgram {
             }]);
         }
         let keys = if let Some(parts) = &self.direct_parts {
-            let mut key = smallvec::SmallVec::<[KeyPart; 4]>::with_capacity(parts.len());
-            for part in parts {
-                let column = &table.columns[part.source_column_idx];
-                let encoded = KeyPart::from_column_value_with_collation(
-                    &values[part.value_offset],
-                    &column.data_type,
-                    column.collation.as_deref(),
-                );
-                key.push(self.index.apply_prefix_to_key_part(part.key_pos, encoded));
-            }
-            vec![IndexKey::from(key)]
+            vec![self.direct_key(parts, table, values)]
         } else {
             // Expression, prefix-expression and MVI remain on the semantic
             // oracle, but their produced keys immediately enter the same
@@ -5376,6 +5601,109 @@ impl CompiledIndexKeyProgram {
             table.index_keys(&self.index, values)?
         };
         keys.iter().map(|key| self.encode_key(key)).collect()
+    }
+
+    /// Encode one B-tree key after the caller has proved index membership.
+    pub(crate) fn encode_known_member(
+        &self,
+        table: &TableSchema,
+        values: &[Value],
+    ) -> Result<EncodedPendingIndexRecord, QueryError> {
+        debug_assert!(!self.index.has_multi_valued_parts());
+        let key = match &self.direct_parts {
+            Some(parts) => self.direct_key(parts, table, values),
+            None => table.index_key(&self.index, values)?,
+        };
+        self.encode_key(&key)
+    }
+
+    pub(crate) fn supports_direct_member_order(&self) -> bool {
+        self.direct_parts.is_some()
+            && self.fixed_ops.is_none()
+            && self.index.column_prefix_lengths.iter().all(Option::is_none)
+            && self.decode_schema.iter().all(|target| matches!(target, ParamTarget::UInt | ParamTarget::Bytes))
+    }
+
+    pub(crate) fn supports_binary_with_unsigned_suffix(&self, suffix_len: usize) -> bool {
+        matches!(self.decode_schema.split_first(), Some((ParamTarget::Bytes, suffix))
+            if suffix.len() == suffix_len && suffix.iter().all(|target| matches!(target, ParamTarget::UInt)))
+            && self.index.column_prefix_lengths.iter().all(Option::is_none)
+    }
+
+    pub(crate) fn append_binary_with_unsigned_suffix_order(
+        binary: &[u8],
+        suffix: &[u64],
+        out: &mut Vec<u8>,
+    ) {
+        out.push(NON_NULL_MARKER);
+        encode_varlen_into(binary, out);
+        Self::append_unsigned_order(suffix, out);
+    }
+
+    pub(crate) fn append_unsigned_order(suffix: &[u64], out: &mut Vec<u8>) {
+        for field in suffix {
+            out.push(NON_NULL_MARKER);
+            out.extend_from_slice(&field.to_be_bytes());
+        }
+    }
+
+    pub(crate) fn append_known_member_order(
+        &self, values: &[Value], out: &mut Vec<u8>,
+    ) -> Result<bool, QueryError> {
+        let parts = self.direct_parts.as_ref().expect("direct member key program");
+        let mut has_null = false;
+        for (part, target) in parts.iter().zip(&self.decode_schema) {
+            match (&values[part.value_offset], target) {
+                (Value::Null, _) => {
+                    out.push(NULL_MARKER);
+                    has_null = true;
+                }
+                (Value::UInt(value), ParamTarget::UInt) => {
+                    out.push(NON_NULL_MARKER);
+                    out.extend_from_slice(&value.to_be_bytes());
+                }
+                (Value::Bytes(value), ParamTarget::Bytes) => {
+                    out.push(NON_NULL_MARKER);
+                    encode_varlen_into(value, out);
+                }
+                _ => return Err(error(crate::error::catalog::ER_GET_ERRNO, "invalid direct index member value")),
+            }
+        }
+        Ok(has_null)
+    }
+
+    /// Precompute key column positions without changing the partial index's
+    /// ordered-key representation. Use with prevalidated membership only.
+    pub(crate) fn compile_member_encoder(
+        table: &TableSchema,
+        index: &IndexSchema,
+    ) -> Result<Self, QueryError> {
+        let mut encoder = Self::compile(table, index)?;
+        if index.predicate.is_some() {
+            let mut key_only = index.clone();
+            key_only.predicate = None;
+            encoder.direct_parts = Self::compile(table, &key_only)?.direct_parts;
+        }
+        Ok(encoder)
+    }
+
+    fn direct_key(
+        &self,
+        parts: &[CompiledIndexKeyPart],
+        table: &TableSchema,
+        values: &[Value],
+    ) -> IndexKey {
+        let mut key = smallvec::SmallVec::<[KeyPart; 4]>::with_capacity(parts.len());
+        for part in parts {
+            let column = &table.columns[part.source_column_idx];
+            let encoded = KeyPart::from_column_value_with_collation(
+                &values[part.value_offset],
+                &column.data_type,
+                column.collation.as_deref(),
+            );
+            key.push(self.index.apply_prefix_to_key_part(part.key_pos, encoded));
+        }
+        IndexKey::from(key)
     }
 
     pub(crate) fn encode_fixed_values_into(
@@ -5936,6 +6264,76 @@ fn decode_fixed_order_key(bytes: &[u8], ops: &[FixedKeyOp]) -> Result<IndexKey, 
 
 #[cfg(test)]
 mod encoded_index_program_tests {
+    #[test]
+    fn encoded_variable_sorter_spills_before_exhausting_arena_offsets() {
+        let ceiling = MAX_ENCODED_VAR_ARENA_BYTES;
+        assert_eq!(encoded_var_arena_capacity(12 * 1024 * 1024), 8 * 1024 * 1024);
+        assert_eq!(encoded_var_arena_capacity(usize::MAX), ceiling);
+        assert!(encoded_var_record_fits(ceiling - 67, 40, 27, usize::MAX));
+        assert!(!encoded_var_record_fits(ceiling - 67, 40, 28, usize::MAX));
+        assert!(!encoded_var_record_fits(ceiling, 1, 0, usize::MAX));
+        assert!(!encoded_var_record_fits(12, 4, 1, 16));
+    }
+
+    #[test]
+    fn unsigned_binary_leaf_transcoding_matches_key_codec() {
+        let schema = [ParamTarget::UInt, ParamTarget::Bytes, ParamTarget::UInt];
+        for (value, binary) in [
+            (0, Vec::new()),
+            (255, vec![1; 255]),
+            (256, vec![1; 256]),
+            (65_535, vec![0; 255]),
+            (65_536, vec![0; 256]),
+            (u64::MAX, vec![0, 1, 255, 0, 7]),
+        ] {
+            let key = IndexKey::from(vec![
+                KeyPart::UInt(value),
+                KeyPart::Bytes(binary),
+                KeyPart::Null,
+            ]);
+            let order = encode_key_memcmp(&key);
+            let mut leaf = Vec::new();
+            encode_unsigned_binary_leaf_key(&order, &schema, &mut leaf).unwrap();
+            let mut expected = [0; 512];
+            let mut end = 0;
+            encode_index_key_into_leaf_page(&key, &mut expected, &mut end).unwrap();
+            assert_eq!(leaf, expected[..end]);
+            assert!(encode_unsigned_binary_leaf_key(&order[..order.len() - 2], &schema, &mut leaf).is_err());
+        }
+    }
+
+    #[test]
+    fn parallel_variable_radix_orders_shared_prefixes_and_row_ids() {
+        let mut arena = Vec::new();
+        let mut records = Vec::new();
+        for ordinal in (0..140_000u32).rev() {
+            let start = arena.len();
+            let suffix = (ordinal % 513).to_be_bytes();
+            arena.extend_from_slice(b"common prefix");
+            arena.extend_from_slice(&suffix[..if ordinal % 11 == 0 { 3 } else { 4 }]);
+            records.push(EncodedVarDescriptor {
+                order_start: start as u32,
+                order_len: (arena.len() - start) as u32,
+                payload_start: 0,
+                payload_len: 0,
+                row_id: RowId {
+                    page_id: ordinal % 4831,
+                    slot_id: 3,
+                },
+                has_null: false,
+            });
+        }
+        let mut expected = records.clone();
+        let compare = |a: &EncodedVarDescriptor, b: &EncodedVarDescriptor| {
+            descriptor_order_key(&arena, a)
+                .cmp(descriptor_order_key(&arena, b))
+                .then_with(|| a.row_id.cmp(&b.row_id))
+        };
+        expected.sort_unstable_by(compare);
+        radix_sort_variable_descriptors(&arena, &mut records, 4);
+        assert!(records.iter().zip(&expected).all(|(a, b)| compare(a, b).is_eq()));
+    }
+
     #[test]
     fn encoded_leaf_transcode_matches_canonical_codec_for_all_fixed_types() {
         let mut cases = Vec::new();

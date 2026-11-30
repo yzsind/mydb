@@ -19,6 +19,144 @@ fn open_graph(engine: &StorageQueryEngine, session: &mut SessionContext) {
 }
 
 #[test]
+fn property_graph_double_quoted_strings_and_delimited_names() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    query(
+        &engine,
+        session,
+        r#"CREATE GRAPH "quoted_graph" ANY PROPERTY GRAPH"#,
+    );
+    query(&engine, session, r#"SESSION SET GRAPH "quoted_graph""#);
+    query(
+        &engine,
+        session,
+        r#"INSERT (:"Label Name" {"prop name": "x""y", empty: ""})"#,
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            r#"MATCH ("n":`Label Name` {`prop name`: "x""y", empty: ""})
+               WHERE "n"."prop name" = 'x"y'
+               RETURN CAST("n" AS STRING), CAST("x""y" AS STRING), CAST("" AS STRING)"#,
+        ),
+        vec![vec![
+            Value::String("n".into()),
+            Value::String("x\"y".into()),
+            Value::String(String::new()),
+        ]],
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            r#"MATCH (`a b`:"Label Name") WHERE `a b`."prop name" = "x""y" RETURN COUNT(*)"#,
+        ),
+        vec![vec![Value::Int(1)]],
+    );
+}
+
+#[test]
+fn property_graph_leading_dot_numbers_use_float_semantics() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(
+        &engine,
+        session,
+        "INSERT (:N {ratio: .5}), (:N {ratio: -.25e1})",
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            "MATCH (n:N {ratio: +.5}) WHERE n.ratio = 0.5 \
+             RETURN CAST(-.5 AS FLOAT64), CAST(.25E+1 AS FLOAT64), CAST(1. AS FLOAT64)",
+        ),
+        vec![vec![
+            Value::Double(-0.5),
+            Value::Double(2.5),
+            Value::Double(1.0)
+        ]],
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            "MATCH (n:N) WHERE n.ratio = -.25e1 RETURN COUNT(*)"
+        ),
+        vec![vec![Value::Int(1)]],
+    );
+    let err = engine
+        .execute_with_session(session, "MATCH (n:N) RETURN 1 LIMIT .5")
+        .unwrap_err();
+    assert!(err.is(crate::error::catalog::ER_WRONG_ARGUMENTS));
+    assert_eq!(err.message(), "GQL LIMIT requires a nonnegative integer");
+    for sql in [
+        "MATCH (n:N)-[]->{.5}() RETURN 1",
+        "MATCH (n:N) RETURN .5e+",
+        "MATCH (n:N) RETURN .",
+    ] {
+        let err = engine.execute_with_session(session, sql).unwrap_err();
+        assert_eq!(err.code(), 1064, "{sql}: {err}");
+    }
+}
+
+#[test]
+fn property_graph_reserved_table_ddl_reports_the_target_name() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(
+        &engine,
+        session,
+        "CREATE TABLE ddl_src (id INT PRIMARY KEY)",
+    );
+    query(&engine, session, "INSERT INTO ddl_src VALUES (7)");
+    for sql in [
+        "CREATE TABLE __mydb_graph_spoof (id INT)",
+        "CREATE TABLE IF NOT EXISTS test.`__MYDB_GRAPH_kg` (id INT)",
+        "CREATE TEMPORARY TABLE __mydb_graph_spoof (id INT)",
+        "CREATE TABLE __mydb_graph_spoof LIKE ddl_src",
+        "CREATE TABLE __mydb_graph_spoof AS SELECT 1 AS id",
+        "ALTER TABLE ddl_src RENAME TO __mydb_graph_spoof",
+        "RENAME TABLE ddl_src TO __mydb_graph_spoof",
+        "RENAME TABLE ddl_src TO ddl_moved, ddl_moved TO __mydb_graph_spoof",
+    ] {
+        let err = engine.execute_with_session(session, sql).unwrap_err();
+        assert!(
+            err.is(crate::error::catalog::ER_WRONG_TABLE_NAME),
+            "{sql}: {err}"
+        );
+        assert!(err
+            .message()
+            .contains("uses reserved prefix '__mydb_graph_'"));
+    }
+    for sql in [
+        "SELECT * FROM __mydb_graph_kg",
+        "DROP TABLE __mydb_graph_kg",
+        "CREATE TABLE ddl_copy LIKE __mydb_graph_kg",
+        "RENAME TABLE __mydb_graph_kg TO ddl_moved",
+    ] {
+        let err = engine.execute_with_session(session, sql).unwrap_err();
+        assert!(
+            err.is(crate::error::catalog::ER_NO_SUCH_TABLE),
+            "{sql}: {err}"
+        );
+    }
+    query(&engine, session, "RENAME TABLE ddl_src TO ddl_moved");
+    assert_eq!(
+        rows(&engine, session, "SELECT id FROM ddl_moved"),
+        vec![vec![Value::Int(7)]]
+    );
+    assert!(rows(&engine, session, "MATCH (n) RETURN n").is_empty());
+}
+
+#[test]
 fn property_graph_paths_match_small_multigraph_oracle() {
     let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_strict_test_engine(tmp.path());
@@ -115,10 +253,32 @@ fn property_graph_indexes_follow_updates_and_statement_rollback() {
     )
     .is_empty());
     query(&engine, session, "BEGIN");
-    assert!(engine
+    let err = engine
         .execute_with_session(session, "INSERT (:Entity {k: 'c'}), (:Entity {k: 'a'})")
-        .is_err());
+        .unwrap_err();
+    assert!(err.is(crate::error::catalog::ER_DUP_ENTRY));
+    assert_eq!(
+        err.message(),
+        "Duplicate value for unique graph index 'keys'"
+    );
     assert!(rows(&engine, session, "MATCH (n:Entity {k: 'c'}) RETURN n").is_empty());
+    query(&engine, session, "INSERT (:Unindexed {k: 'b'})");
+    for sql in [
+        "MATCH (n:Entity {k: 'a'}) SET n.k = 'b'",
+        "MATCH (n:Unindexed) SET n:Entity",
+    ] {
+        let err = engine.execute_with_session(session, sql).unwrap_err();
+        assert!(err.is(crate::error::catalog::ER_DUP_ENTRY), "{sql}: {err}");
+        assert_eq!(
+            err.message(),
+            "Duplicate value for unique graph index 'keys'"
+        );
+    }
+    assert!(rows(&engine, session, "MATCH (n:Unindexed & Entity) RETURN n").is_empty());
+    assert_eq!(
+        rows(&engine, session, "MATCH (n:Entity {k: 'a'}) RETURN n").len(),
+        1
+    );
     query(&engine, session, "SAVEPOINT s");
     query(
         &engine,
@@ -152,13 +312,22 @@ fn property_graph_indexes_follow_updates_and_statement_rollback() {
         1
     );
     query(&engine, session, "DROP GRAPH INDEX keys ON kg");
-    query(&engine, session, "INSERT (:Entity {k: 'b'})");
-    assert!(engine
+    query(
+        &engine,
+        session,
+        "INSERT (:Entity {k: 'b'}), (:Numeric {k: 3}), (:Numeric {k: 3})",
+    );
+    let err = engine
         .execute_with_session(
             session,
-            "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL Entity (k STRING)"
+            "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL Numeric (k INT64)",
         )
-        .is_err());
+        .unwrap_err();
+    assert!(err.is(crate::error::catalog::ER_DUP_ENTRY));
+    assert_eq!(
+        err.message(),
+        "Duplicate value for unique graph index 'keys'"
+    );
     assert_eq!(
         rows(&engine, session, "MATCH (n:Entity {k: 'b'}) RETURN n").len(),
         2
@@ -168,6 +337,48 @@ fn property_graph_indexes_follow_updates_and_statement_rollback() {
         session,
         "CREATE GRAPH INDEX keys ON kg NODE LABEL Entity (k STRING)",
     );
+    let err = engine
+        .execute_with_session(
+            session,
+            "CREATE GRAPH INDEX keys ON kg NODE LABEL Entity (k STRING)",
+        )
+        .unwrap_err();
+    assert!(err.is(crate::error::catalog::ER_DUP_ENTRY));
+    assert_eq!(err.message(), "Graph index 'keys' already exists");
+}
+
+#[test]
+fn property_graph_direct_keys_keep_multiple_definitions_and_old_snapshots() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let writer = &mut SessionContext::default();
+    let reader = &mut SessionContext::default();
+    reader.connection_id = 2;
+    open_graph(&engine, writer);
+    query(&engine, reader, "SESSION SET GRAPH kg");
+    query(&engine, writer, "CREATE UNIQUE GRAPH INDEX ids ON kg NODE LABEL N (k INT64)");
+    query(&engine, writer, "CREATE UNIQUE GRAPH INDEX names ON kg NODE LABEL N (name STRING)");
+    query(&engine, writer, "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)");
+    query(&engine, writer, "INSERT (:N {k:1, name:'Ada', group_id:7}), (:N {k:2, name:'Grace', group_id:7})");
+    let err = engine.execute_with_session(writer, "INSERT (:N {k:3, name:'Ada'})").unwrap_err();
+    assert_eq!(err.message(), "Duplicate value for unique graph index 'names'");
+    let group = "MATCH (n:N {group_id:7}) RETURN CAST(n.k AS INT64) ORDER BY n.k";
+    let old_name = "MATCH (n:N {name:'Ada'}) RETURN CAST(n.k AS INT64)";
+    query(&engine, reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    query(&engine, reader, "START TRANSACTION READ ONLY");
+    let both = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
+    assert_eq!(rows(&engine, reader, group), both);
+    query(&engine, writer, "MATCH (n:N {k:1}) SET n.name = 'Lin', n.group_id = 8");
+    assert_eq!(rows(&engine, reader, old_name), vec![vec![Value::Int(1)]]);
+    assert_eq!(rows(&engine, reader, group), both);
+    query(&engine, reader, "COMMIT");
+    assert!(rows(&engine, reader, old_name).is_empty());
+    assert_eq!(rows(&engine, reader, group), vec![vec![Value::Int(2)]]);
+    query(&engine, writer, "DROP GRAPH INDEX groups ON kg");
+    query(&engine, writer, "DROP GRAPH INDEX names ON kg");
+    query(&engine, writer, "INSERT (:N {k:3, name:'Grace', group_id:7})");
+    query(&engine, writer, "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)");
+    assert_eq!(rows(&engine, reader, group), vec![vec![Value::Int(2)], vec![Value::Int(3)]]);
 }
 
 #[test]
@@ -536,8 +747,8 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
         .database_for_replication()
         .table_in_database("test", "__mydb_graph_kg")
         .unwrap();
-    assert!(schema.indexes.iter().any(|i| i.name == "g_lout"));
-    assert!(schema.indexes.iter().any(|i| i.name == "g_lin"));
+    assert!(schema.indexes.iter().any(|i| i.name == "g_adj_out"));
+    assert!(schema.indexes.iter().any(|i| i.name == "g_adj_in"));
     for (pattern, expected) in [
         ("(:N {k:0})-[:Blue]->(b)", vec![0, 1, 2]),
         ("(:N {k:0})<-[:Blue]-(b)", vec![0, 1]),
@@ -546,6 +757,8 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
         ("(:N {k:3})~[:Blue & Red]~(b)", vec![0]),
         ("(:N {k:0})-[:Blue & Red]->(b)", vec![1]),
         ("(:N {k:0})-[:Red]->(b)", vec![1, 1]),
+        ("(:N {k:0})-[]->(b)", vec![0, 1, 1, 2]),
+        ("(:N {k:0})~[]~(b)", vec![0, 3]),
     ] {
         assert_eq!(
             labeled_endpoints(&engine, reader, pattern),
@@ -598,6 +811,17 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
         labeled_endpoints(&engine, reader, "(:N {k:0})-[:Blue]-(b)"),
         vec![Value::Int(0), Value::Int(0), Value::Int(2), Value::Int(3)]
     );
+    query(&engine, writer, "MATCH (:N {k:0})-[e:Blue]->(:N {k:2}) REMOVE e:Blue");
+    assert_eq!(
+        labeled_endpoints(&engine, reader, "(:N {k:0})-[]->(b)"),
+        vec![Value::Int(0), Value::Int(2)],
+    );
+    query(&engine, writer, "MATCH (:N {k:0})-[e]->(:N {k:2}) SET e:`青 `");
+    assert_eq!(
+        labeled_endpoints(&engine, reader, "(:N {k:0})-[:`青 `]->(b)"),
+        vec![Value::Int(2)],
+    );
+    assert!(labeled_endpoints(&engine, reader, "(:N {k:0})-[:青]->(b)").is_empty());
 }
 
 #[test]
@@ -833,5 +1057,43 @@ fn property_graph_optional_join_counts_zero_and_parallel_paths() {
                 vec![Value::Int(2), Value::Int(0), Value::Int(n)]
             ]
         );
+    }
+}
+
+#[test]
+fn graph_ordered_range_join_preserves_boundary_ties_and_duplicate_inputs() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(&engine, session, "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL Root (k INT64)");
+    query(&engine, session, "INSERT (a:Root {k:1}), (b:Root {k:2}), (x:Item {t:-3}), (y:Item {t:4}), (z:Item {t:4}), (a)-[:R]->(x), (a)-[:R]->(y), (a)-[:R]->(y), (b)-[:R]->(z)");
+    let sql = |op, dir| format!("FOR v IN [2,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] MATCH (r:Root {{k:v}})-[:R]->(i:Item WHERE i.t {op} 4) RETURN CAST(r.k AS INT64), CAST(i.t AS INT64) ORDER BY i.t {dir}, r.k LIMIT 3");
+    let samples = [("<=", "DESC"), (">=", "ASC"), ("<", "ASC"), (">", "DESC")];
+    let reference: Vec<_> = samples.iter().map(|&(op, dir)| rows(&engine, session, &sql(op, dir))).collect();
+    query(&engine, session, "CREATE GRAPH INDEX times ON kg NODE LABEL Item (t INT64)");
+    for ((op, dir), expected) in samples.into_iter().zip(reference) {
+        assert_eq!(rows(&engine, session, &sql(op, dir)), expected);
+    }
+    query(&engine, session, "START TRANSACTION");
+    query(&engine, session, "MATCH (i:Item {t:-3}) SET i.t = 6");
+    assert_eq!(rows(&engine, session, &sql(">", "DESC")), vec![vec![Value::Int(1), Value::Int(6)]]);
+    query(&engine, session, "ROLLBACK");
+    assert!(rows(&engine, session, &sql(">", "DESC")).is_empty());
+}
+
+#[test]
+fn graph_one_hop_count_matches_visible_neighbor_bindings() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(&engine, session, "INSERT (a:N {k:1}), (b:N {k:2}), (a)-[:R & S]->(b), (a)-[:R]->(b), (a)-[:R]->(a), (a)~[:S]~(b)");
+    for direction in ["-[]->", "<-[]-", "-[]-", "~[]~"] {
+        let prefix = format!("FOR key IN [1,2,1,9] MATCH (:N {{k:key}}){direction}(n)");
+        let reference = rows(&engine, session, &format!("{prefix} RETURN COUNT(n.k)"));
+        for expr in ["COUNT(*)", "COUNT(n)"] {
+            assert_eq!(rows(&engine, session, &format!("{prefix} RETURN {expr}")), reference);
+        }
     }
 }

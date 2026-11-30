@@ -30,7 +30,7 @@ fn drop_column_default_admits_dml_during_index_build() {
         session.connection_id = 29101;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
     });
-    let reached = hook.wait_until_reached(Duration::from_secs(10));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
     let mut writer = SessionContext::default();
     writer.connection_id = 29102;
     writer.sysvars.lock_wait_timeout = Some(0);
@@ -165,7 +165,7 @@ fn drop_column_replays_transactions_and_preserves_projected_keys() {
         session.connection_id = 29301;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a, LOCK=NONE")
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     let mut writer = SessionContext::default();
     writer.connection_id = 29302;
     // The retained key stays unchanged, but its discarded component is updated
@@ -246,7 +246,7 @@ fn drop_column_unique_validation_tracks_repairs_and_failure_is_atomic() {
             session.connection_id = 29401;
             worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
         });
-        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
         if repair {
             engine.execute("UPDATE t SET b=200 WHERE id=2").unwrap();
         }
@@ -296,7 +296,7 @@ fn drop_column_shared_build_allows_readers_and_excludes_writers() {
         session.connection_id = 29501;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a, LOCK=SHARED")
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     let mut session = SessionContext::default();
     session.connection_id = 29502;
     session.sysvars.lock_wait_timeout = Some(0);
@@ -394,7 +394,7 @@ fn drop_column_crash_child() {
             .execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
             .unwrap();
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     if phase == "before" {
         engine.execute("UPDATE t SET b=101 WHERE id=1").unwrap();
     }
@@ -497,7 +497,7 @@ fn drop_column_cancellation_and_catalog_failure_preserve_source() {
             }
             worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
         });
-        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
         engine.execute("UPDATE t SET b=101 WHERE id=1").unwrap();
         engine.database().purge_obsolete_undo();
         assert!(engine.database().active_snapshot_count() > 0);
@@ -545,7 +545,7 @@ fn drop_column_projects_functional_partial_and_included_columns() {
         session.connection_id = 29801;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     engine
         .execute("UPDATE t SET active=1,b='GAMMA',c=201 WHERE id=2")
         .unwrap();
@@ -596,7 +596,7 @@ fn drop_column_final_barrier_drains_partition_moves_and_key_permutations() {
             )
             .unwrap();
         });
-        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
         let mut writer = SessionContext::default();
         writer.connection_id = 29922;
         for sql in [
@@ -726,7 +726,7 @@ fn drop_column_replays_multi_value_expression_keys() {
         session.connection_id = 29941;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a")
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     engine
         .execute("UPDATE t SET a=11,j='{\"ids\":[7,8]}' WHERE id=1")
         .unwrap();
@@ -771,7 +771,7 @@ fn drop_column_chases_large_write_bursts_before_publication() {
         session.connection_id = 29951;
         worker.execute_with_session(&mut session, "ALTER TABLE t DROP COLUMN a, LOCK=NONE")
     });
-    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
     // Arrive after the writable catch-up pass. This burst exceeds the final
     // barrier's row budget and must be chased while source writers can run.
     insert_fixture_rows(

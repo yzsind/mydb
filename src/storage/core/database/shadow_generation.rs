@@ -67,7 +67,116 @@ pub(crate) struct ShadowGenerationBuilder {
     build_lsn: u64,
     total_rows: u64,
     index_builders: Option<LoadDataIndexBuilders>,
+    index_feeds: Option<PrivateIndexFeeds>,
     published: bool,
+}
+
+enum PrivateIndexInput {
+    Batch(Vec<LoadDataIndexKeyBatch>, Arc<[RowId]>),
+    Finish,
+}
+
+#[derive(Default)]
+struct PrivateIndexFeeds {
+    inputs: Vec<std::sync::mpsc::SyncSender<PrivateIndexInput>>,
+    workers: Vec<std::thread::JoinHandle<Result<(), QueryError>>>,
+}
+
+impl PrivateIndexFeeds {
+    fn start(
+        db: &Arc<Database>,
+        txn_id: u64,
+        shadow_table: &TableSchema,
+        lanes: Vec<LoadDataIndexBuilders>,
+    ) -> Result<Self, QueryError> {
+        let mut feeds = Self::default();
+        for mut lane in lanes {
+            let (input, rx) = std::sync::mpsc::sync_channel(1);
+            let files = if db.config.durability == DurabilityMode::Memory {
+                Vec::new()
+            } else {
+                lane.plans.iter().map(|plan| {
+                    db.index_path_for_table_schema(shadow_table, shadow_table.id, &plan.index.name)
+                }).collect()
+            };
+            let db = Arc::clone(db);
+            let worker = std::thread::Builder::new()
+                .spawn(move || {
+                    for message in rx {
+                        match message {
+                            PrivateIndexInput::Batch(keys, rows) => {
+                                lane.push_batch(&db, txn_id, keys, &rows)?;
+                            }
+                            PrivateIndexInput::Finish => {
+                                lane.finish(&db, txn_id)?;
+                                for path in files {
+                                    sync_private_index_file(&path)?;
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(io_err)?;
+            feeds.inputs.push(input);
+            feeds.workers.push(worker);
+        }
+        Ok(feeds)
+    }
+
+    fn push(
+        &mut self,
+        keys: Vec<LoadDataIndexKeyBatch>,
+        rows: &[RowId],
+    ) -> Result<(), QueryError> {
+        let lanes = self.inputs.len();
+        let mut groups = (0..lanes).map(|_| Vec::new()).collect::<Vec<_>>();
+        for (index, keys) in keys.into_iter().enumerate() {
+            groups[index % lanes].push(keys);
+        }
+        let rows: Arc<[RowId]> = Arc::from(rows);
+        for (input, keys) in self.inputs.iter().zip(groups) {
+            if keys.iter().all(|batch| batch.key_count() == 0) {
+                continue;
+            }
+            if input.send(PrivateIndexInput::Batch(keys, rows.clone())).is_err() {
+                return self.join().and_then(|_| {
+                    Err(error(crate::error::catalog::ER_GET_ERRNO, "Private index feed stopped"))
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), QueryError> {
+        for input in &self.inputs {
+            let _ = input.send(PrivateIndexInput::Finish);
+        }
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<(), QueryError> {
+        self.inputs.clear();
+        let mut outcome = Ok(());
+        for worker in self.workers.drain(..) {
+            let result = worker.join().unwrap_or_else(|_| {
+                Err(error(crate::error::catalog::ER_GET_ERRNO, "Private index builder panicked"))
+            });
+            outcome = outcome.and(result);
+        }
+        outcome
+    }
+}
+
+fn sync_private_index_file(path: &Path) -> Result<(), QueryError> {
+    OpenOptions::new().read(true).open(path).and_then(|file| file.sync_all()).map_err(io_err)
+}
+
+impl Drop for PrivateIndexFeeds {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
 }
 
 #[derive(Clone)]
@@ -234,6 +343,7 @@ impl Database {
         self: &Arc<Self>,
         txn_id: u64,
         table: Arc<TableSchema>,
+        index_estimates: Option<&[usize]>,
     ) -> Result<Option<ShadowGenerationBuilder>, QueryError> {
         self.acquire_table_exclusive(txn_id, table.id)?;
         if !self.table_is_physically_empty_for_shadow_load(&table)? {
@@ -279,7 +389,7 @@ impl Database {
             heap.set_shadow_direct_nocache(true);
             Ok(())
         })?;
-        let index_builders = match self.shadow_load_data_index_builders(&shadow_table) {
+        let index_builders = match self.shadow_load_data_index_builders(&shadow_table, index_estimates) {
             Ok(builders) => builders,
             Err(err) => {
                 let _ = self.remove_heap_cache_entry(shadow_id);
@@ -296,6 +406,7 @@ impl Database {
             build_lsn: self.log.lock().last_lsn(),
             total_rows: 0,
             index_builders: Some(index_builders),
+            index_feeds: None,
             published: false,
         }))
     }
@@ -373,6 +484,34 @@ impl Database {
 }
 
 impl ShadowGenerationBuilder {
+    /// Require distinct keys in one private index stream before publication.
+    /// The caller owns enforcement for future writes when the catalog index
+    /// is nonunique.
+    pub(crate) fn require_unique_keys(&mut self, index_name: &str) -> Result<(), QueryError> {
+        let index = self.index_builders.as_mut()
+            .and_then(|builders| builders.plans.iter_mut().find(|plan| plan.index.name == index_name))
+            .ok_or_else(|| error(
+                crate::error::catalog::ER_GET_ERRNO,
+                format!("Private index '{index_name}' is unavailable for uniqueness validation"),
+            ))?;
+        index.index.unique = true;
+        Ok(())
+    }
+
+    pub(crate) fn start_parallel_index_feed(&mut self, workers: usize) -> Result<(), QueryError> {
+        let lanes = self
+            .index_builders
+            .as_mut()
+            .expect("shadow index builders present before publish")
+            .take_private_feed_lanes(workers);
+        if !lanes.is_empty() {
+            self.index_feeds = Some(PrivateIndexFeeds::start(
+                &self.db, self.txn_id, &self.shadow_table, lanes,
+            )?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn heap_appender(&self) -> ShadowHeapAppender {
         ShadowHeapAppender {
             db: Arc::clone(&self.db),
@@ -396,10 +535,14 @@ impl ShadowGenerationBuilder {
         row_ids: &[RowId],
     ) -> Result<(), QueryError> {
         let feed_started = Instant::now();
-        self.index_builders
-            .as_mut()
-            .expect("shadow index builders present before publish")
-            .push_batch(&self.db, self.txn_id, index_keys, row_ids)?;
+        if let Some(feeds) = &mut self.index_feeds {
+            feeds.push(index_keys, row_ids)?;
+        } else {
+            self.index_builders
+                .as_mut()
+                .expect("shadow index builders present before publish")
+                .push_batch(&self.db, self.txn_id, index_keys, row_ids)?;
+        }
         LOAD_SHADOW_INDEX_FEED_US.fetch_add(
             feed_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
             Ordering::Relaxed,
@@ -410,10 +553,31 @@ impl ShadowGenerationBuilder {
 
     pub(crate) fn finish_and_publish(mut self) -> Result<PublishedShadowGeneration, QueryError> {
         let finish_started = Instant::now();
-        self.index_builders
+        let builders = self.index_builders
             .take()
-            .expect("shadow index builders finish once")
-            .finish(&self.db, self.txn_id)?;
+            .expect("shadow index builders finish once");
+        let sync_heap = || {
+            self.db.with_heap_read(self.shadow_table.id, |heap| {
+                heap.set_shadow_direct_nocache(false);
+                heap.sync_shadow_direct()
+            })
+        };
+        let heap_synced = self.index_feeds.is_some();
+        if let Some(feeds) = self.index_feeds.take() {
+            // The heap and index lanes own disjoint files. Complete both
+            // barriers before publishing the generation's swap intent.
+            std::thread::scope(|scope| {
+                let heap = scope.spawn(sync_heap);
+                let indexes = feeds.finish();
+                let heap = heap.join().map_err(|_| {
+                    error(crate::error::catalog::ER_GET_ERRNO, "Private heap sync panicked")
+                })?;
+                indexes.and(heap)
+            })?;
+            drop(builders);
+        } else {
+            builders.finish(&self.db, self.txn_id)?;
+        }
         LOAD_SHADOW_INDEX_FINISH_US.fetch_add(
             finish_started
                 .elapsed()
@@ -423,22 +587,15 @@ impl ShadowGenerationBuilder {
         );
 
         let sync_started = Instant::now();
-        self.db.with_heap_read(self.shadow_table.id, |heap| {
-            heap.set_shadow_direct_nocache(false);
-            heap.sync_shadow_direct()
-        })?;
-        for index in &self.shadow_table.indexes {
-            let path = self.db.index_path_for_table_schema(
-                &self.shadow_table,
-                self.shadow_table.id,
-                &index.name,
-            );
+        if !heap_synced {
+            sync_heap()?;
             if self.db.config.durability != DurabilityMode::Memory {
-                OpenOptions::new()
-                    .read(true)
-                    .open(path)
-                    .and_then(|file| file.sync_all())
-                    .map_err(io_err)?;
+                for index in &self.shadow_table.indexes {
+                    let path = self.db.index_path_for_table_schema(
+                        &self.shadow_table, self.shadow_table.id, &index.name,
+                    );
+                    sync_private_index_file(&path)?;
+                }
             }
         }
         let (old_to_backup, shadow_to_live) = self.db.shadow_generation_swap_paths(
@@ -615,6 +772,7 @@ impl Drop for ShadowGenerationBuilder {
         if self.published {
             return;
         }
+        drop(self.index_feeds.take());
         let _ = self.db.remove_heap_cache_entry(self.shadow_table.id);
         for index in &self.shadow_table.indexes {
             let _ = self

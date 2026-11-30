@@ -699,8 +699,9 @@ fn encode_mvcc_row(
     let estimated = mvcc_header_len(&header) + 3 + value_bytes_est;
     let mut out = Vec::with_capacity(estimated);
     write_mvcc_header(&mut out, header, has_external);
-    write_varint(&mut out, codec.active_layout_id as u64);
-    encode_row_schema_into_ext(values, codec, external, &mut out)?;
+    let layout = codec.layout_for_write(values);
+    write_varint(&mut out, layout.layout_id as u64);
+    encode_row_for_layout(values, layout, external, &mut out)?;
     Ok(out)
 }
 
@@ -1975,6 +1976,7 @@ pub struct RowCodec {
     pub(crate) active_layout_id: u32,
     layouts: Vec<RowLayoutCodec>,
     defaults: Vec<Value>,
+    graph_layout_start: Option<usize>,
 }
 
 impl RowCodec {
@@ -2000,6 +2002,7 @@ impl RowCodec {
             active_layout_id: 1,
             layouts: vec![RowLayoutCodec::new(1, Vec::new())],
             defaults: Vec::new(),
+            graph_layout_start: None,
         }
     }
 
@@ -2017,7 +2020,7 @@ impl RowCodec {
                 kind: column_kind_for(&c.data_type, c.unsigned),
             })
             .collect::<Vec<_>>();
-        let defaults = schema
+        let mut defaults = schema
             .columns
             .iter()
             .map(crate::engine::executor::insert::column_read_backfill_default)
@@ -2084,12 +2087,62 @@ impl RowCodec {
                 layout_columns,
             ));
         }
+        let graph_layout_start = if crate::graph::layout::uses_compact_heap(schema) {
+            use crate::graph::layout::{A, B, HEAP_COLUMNS, HEAP_LAYOUT_BASE, ID};
+            defaults[A] = Value::UInt(0);
+            defaults[B] = Value::UInt(0);
+            let start = layouts.len();
+            for (role, fields) in HEAP_COLUMNS.iter().enumerate() {
+                for wide in [false, true] {
+                    let id = HEAP_LAYOUT_BASE + (role as u32) * 2 + u32::from(wide);
+                    let columns = fields.iter().map(|&column_index| RowLayoutColumnCodec {
+                        column_index,
+                        kind: if !wide && matches!(column_index, ID | A | B) {
+                            ColumnKind::Int { width: 4, signed: false }
+                        } else {
+                            columns[column_index].kind.clone()
+                        },
+                        nullable: schema.columns[column_index].nullable,
+                    }).collect();
+                    layouts.push(RowLayoutCodec::new(id, columns));
+                }
+            }
+            Some(start)
+        } else {
+            None
+        };
         Self {
             columns,
             active_layout_id: schema.active_layout_id.max(1),
             layouts,
             defaults,
+            graph_layout_start,
         }
+    }
+
+    fn layout_for_write(&self, values: &[Value]) -> &RowLayoutCodec {
+        if let Some(start) = self.graph_layout_start {
+            use crate::graph::layout::{A, B, DIRECTED, FRAGMENT, HEAP_COLUMNS, ID, NODE_LABEL, ROLE, UNDIRECTED};
+            if let Some(Value::UInt(role)) = values.get(ROLE) {
+                if HEAP_COLUMNS.get(*role as usize).is_some_and(|fields| !fields.is_empty()) {
+                    let fits = |column| {
+                        matches!(values.get(column), Some(Value::UInt(id)) if u32::try_from(*id).is_ok())
+                    };
+                    let narrow = fits(ID) && match *role {
+                        DIRECTED | UNDIRECTED | FRAGMENT => fits(A) && fits(B),
+                        NODE_LABEL => fits(A),
+                        _ => true,
+                    };
+                    let layout = &self.layouts[start + *role as usize * 2 + usize::from(!narrow)];
+                    debug_assert!(values.iter().enumerate().all(|(column, value)| {
+                        layout.columns.iter().any(|stored| stored.column_index == column)
+                            || value.storage_eq(&self.defaults[column])
+                    }));
+                    return layout;
+                }
+            }
+        }
+        self.active_layout()
     }
 
     fn active_layout(&self) -> &RowLayoutCodec {
@@ -2127,6 +2180,17 @@ impl RowCodec {
     }
 
     fn layout_for_id(&self, layout_id: u32) -> Result<&RowLayoutCodec, QueryError> {
+        if let Some(start) = self.graph_layout_start {
+            use crate::graph::layout::HEAP_LAYOUT_BASE;
+            if let Some(slot) = layout_id.checked_sub(HEAP_LAYOUT_BASE) {
+                return self.layouts.get(start + slot as usize)
+                    .filter(|layout| !layout.columns.is_empty())
+                    .ok_or_else(|| error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        format!("row payload references unknown graph layout_id {layout_id}"),
+                    ));
+            }
+        }
         self.layouts
             .iter()
             .find(|layout| layout.layout_id == layout_id.max(1))
@@ -2450,13 +2514,22 @@ fn dir_entry_offset(dir_start: usize, ord: usize) -> usize {
 /// shorter than `values` (missing entries are treated as inline). When
 /// no column is externalized the output is byte-for-byte identical to
 /// the pre-LOB format and carries no external bitmap.
+#[cfg(test)]
 pub(crate) fn encode_row_schema_into_ext(
     values: &[Value],
     codec: &RowCodec,
     external: &[Option<LobRef>],
     out: &mut Vec<u8>,
 ) -> Result<(), QueryError> {
-    let row_layout = codec.active_layout();
+    encode_row_for_layout(values, codec.active_layout(), external, out)
+}
+
+fn encode_row_for_layout(
+    values: &[Value],
+    row_layout: &RowLayoutCodec,
+    external: &[Option<LobRef>],
+    out: &mut Vec<u8>,
+) -> Result<(), QueryError> {
     let count = row_layout.columns.len();
     if count > u32::MAX as usize {
         return Err(error(
@@ -2611,12 +2684,12 @@ pub(crate) fn estimate_value_section_len(
     codec: &RowCodec,
     externalized: &[bool],
 ) -> usize {
-    let row_layout = codec.active_layout();
+    let row_layout = codec.layout_for_write(values);
     let n = row_layout.columns.len();
     let layout = &row_layout.value_layout;
     let bitmap_len = n.div_ceil(8);
     let ext_bitmap_len = layout.var_count.div_ceil(8);
-    let mut len = varint_len(codec.active_layout_id as u64)
+    let mut len = varint_len(row_layout.layout_id as u64)
         + varint_len(n as u64)
         + bitmap_len
         + layout.fixed_len
@@ -6956,6 +7029,7 @@ fn test_row_codec_from_columns(columns: Vec<ColumnCodec>) -> RowCodec {
         active_layout_id: 1,
         layouts,
         defaults,
+        graph_layout_start: None,
     }
 }
 
@@ -6978,6 +7052,46 @@ pub(crate) fn test_default_codec() -> std::sync::Arc<RowCodec> {
 #[cfg(test)]
 mod row_codec_tests {
     use super::*;
+
+    #[test]
+    fn property_graph_compact_heap_preserves_defaults_projections_and_wide_ids() {
+        use crate::graph::layout::*;
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = crate::engine::StorageQueryEngine::open(dir.path()).unwrap();
+        engine.execute("CREATE GRAPH compact ANY PROPERTY GRAPH").unwrap();
+        let table = engine.database_for_replication()
+            .table_in_database("test", "__mydb_graph_compact").unwrap();
+        let codec = &table.row_codec;
+        for role in [NODE, DIRECTED, NODE_LABEL] {
+            let mut row = vec![Value::Null; PROPERTY_KEYS + 1];
+            row[ID] = Value::UInt(15);
+            row[ROLE] = Value::UInt(role);
+            row[A] = Value::UInt(0);
+            row[B] = Value::UInt(0);
+            if role == DIRECTED {
+                row[A] = Value::UInt(7);
+                row[B] = Value::UInt(u64::from(u32::MAX));
+                row[LABELS] = Value::Json(crate::engine::json::from_serde(&serde_json::json!(["1"])));
+            }
+            if role == NODE_LABEL {
+                row[A] = Value::UInt(8);
+                row[TOKEN] = Value::Bytes(b"node-label".to_vec());
+            }
+            let narrow = encode_visible_row_payload(&row, codec, 1).unwrap();
+            assert_eq!(codec.layout_for_write(&row).layout_id, HEAP_LAYOUT_BASE + 2 * role as u32);
+            assert_eq!(decode_mvcc_row(&narrow, codec).unwrap().1, row);
+            let projected = [A, ID, B, TOKEN, PAYLOAD, LABELS];
+            let (_, columns, _) = decode_mvcc_row_columns(&narrow, &projected, codec).unwrap();
+            assert_eq!(columns, projected.map(|i| row[i].clone()));
+
+            let wide_column = if role == NODE { ID } else { A };
+            row[wide_column] = Value::UInt(u64::from(u32::MAX) + 1);
+            assert_eq!(codec.layout_for_write(&row).layout_id, HEAP_LAYOUT_BASE + 2 * role as u32 + 1);
+            let wide = encode_visible_row_payload(&row, codec, 1).unwrap();
+            assert_eq!(decode_mvcc_row(&wide, codec).unwrap().1, row);
+            assert!(wide.len() > narrow.len());
+        }
+    }
 
     #[test]
     fn final_1107_tagged_timestamp_fixed_codec_roundtrip() {
@@ -8757,12 +8871,14 @@ mod row_codec_tests {
             active_layout_id: 1,
             layouts: vec![old_layout.clone(), new_layout.clone()],
             defaults: vec![Value::Null, Value::Null, Value::String("fresh".to_string())],
+            graph_layout_start: None,
         };
         let new_reader = RowCodec {
             columns,
             active_layout_id: 2,
             layouts: vec![old_layout, new_layout],
             defaults: vec![Value::Null, Value::Null, Value::String("fresh".to_string())],
+            graph_layout_start: None,
         };
 
         let old_payload = encode_mvcc_row(

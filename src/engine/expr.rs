@@ -232,20 +232,36 @@ pub(crate) fn capture_index_settings() -> PolicyExpressionSettings {
 pub(crate) fn persistent_index_system_zone() -> Option<&'static str> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        let link = std::fs::read_link("/etc/localtime").ok();
-        let name = link
-            .as_ref()
-            .and_then(|p| p.to_str())
-            .and_then(|p| p.split_once("/zoneinfo/").map(|(_, name)| name.to_string()))
-            .or_else(|| {
-                std::fs::read_to_string("/etc/timezone")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-            });
+        #[cfg(windows)]
+        let name = iana_time_zone::get_timezone().ok();
+        #[cfg(not(windows))]
+        let name = {
+            let link = std::fs::read_link("/etc/localtime").ok();
+            link.as_ref()
+                .and_then(|p| p.to_str())
+                .and_then(|p| p.split_once("/zoneinfo/").map(|(_, name)| name.to_string()))
+                .or_else(|| {
+                    std::fs::read_to_string("/etc/timezone")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                })
+        };
         name.filter(|name| crate::engine::tz::find_named_zone(name).is_some())
     })
     .as_deref()
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn persistent_system_zone_uses_portable_windows_name() {
+    let name = persistent_index_system_zone().expect("resolve the Windows system IANA time zone");
+    assert_eq!(name, iana_time_zone::get_timezone().unwrap());
+    assert!(crate::engine::tz::find_named_zone(name).is_some());
+    let settings = capture_index_settings();
+    assert_eq!(settings.time_zone, name);
+    assert!(index_settings_have_portable_zone(&settings));
+}
+
 pub(crate) fn index_settings_have_portable_zone(settings: &PolicyExpressionSettings) -> bool {
     !settings.time_zone.is_empty()
         && !settings.time_zone.eq_ignore_ascii_case("SYSTEM")

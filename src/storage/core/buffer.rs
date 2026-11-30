@@ -8899,8 +8899,8 @@ fn direct_scan_uninit_read_checks_eof_and_preserves_position() {
     read_exact_at_uninit(&file, &mut [], 0).unwrap();
 }
 
-/// Read a set of consecutive page buffers. Unix uses one `preadv`; portable
-/// targets retain the established per-page positioned-read behavior.
+/// Read consecutive page buffers with bounded, coalesced positioned I/O.
+/// Unix reads directly into the frames; other targets use charged scratch.
 #[cfg(unix)]
 fn read_pages_batch_at(file: &File, pages: &mut [&mut [u8]], offset: u64) -> std::io::Result<u64> {
     if pages.is_empty() {
@@ -8940,16 +8940,43 @@ fn read_pages_batch_at(
     pages: &mut [&mut [u8]],
     mut offset: u64,
 ) -> std::io::Result<u64> {
-    for page in pages.iter_mut() {
-        read_exact_at(file, page, offset)?;
-        offset = offset.saturating_add(PAGE_SIZE as u64);
+    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
+    let mut calls = 0;
+    for batch in pages.chunks_mut(64) {
+        if batch.iter().any(|page| page.len() != PAGE_SIZE) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let bytes = batch.len() * PAGE_SIZE;
+        let next_offset = offset
+            .checked_add(bytes as u64)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        // Frame write latches may be held here. Optional admission neither
+        // reclaims through those latches nor latches query OOM on refusal.
+        let scratch = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::StorageScratch,
+            bytes,
+        )
+        .and_then(|charge| {
+            let mut scratch = Vec::new();
+            scratch.try_reserve_exact(bytes).ok()?;
+            scratch.resize(bytes, 0);
+            Some((charge, scratch))
+        });
+        if let Some((_charge, mut scratch)) = scratch {
+            calls += read_exact_at_counted(file, &mut scratch, offset)?;
+            for (page, input) in batch.iter_mut().zip(scratch.chunks_exact(PAGE_SIZE)) {
+                page.copy_from_slice(input);
+            }
+        } else {
+            // Preserve progress under memory pressure without an uncharged
+            // allocation or a different on-disk visibility rule.
+            for (position, page) in batch.iter_mut().enumerate() {
+                calls += read_exact_at_counted(file, page, offset + (position * PAGE_SIZE) as u64)?;
+            }
+        }
+        offset = next_offset;
     }
-    Ok(pages.len() as u64)
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
-    read_exact_at_counted(file, buf, offset).map(|_| ())
+    Ok(calls)
 }
 
 #[cfg(windows)]
@@ -11409,10 +11436,7 @@ mod oldest_dirty_tests {
         assert_eq!(pages[0][0], 22);
         assert_eq!(pages[1][PAGE_SIZE - 1], 33);
         assert_eq!(pages[2][0], 44);
-        #[cfg(unix)]
         assert_eq!(syscalls, 1);
-        #[cfg(not(unix))]
-        assert_eq!(syscalls, 3);
     }
 
     #[test]
@@ -11429,6 +11453,35 @@ mod oldest_dirty_tests {
             read_pages_batch_at(&file, &mut slices, 0).unwrap_err()
         };
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn positioned_batch_read_bounds_scratch_and_preserves_low_memory_fallback() {
+        use crate::engine::executor::mem_budget::{
+            with_query_budget, with_test_effective_memory_limit, MemBudget,
+        };
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("bounded-batch.heap");
+        let bytes = (0..130).flat_map(|n| vec![n as u8; PAGE_SIZE]).collect::<Vec<_>>();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = File::open(path).unwrap();
+        file.seek(SeekFrom::Start(17)).unwrap();
+        let mut pages = vec![vec![0; PAGE_SIZE]; 130];
+        let mut slices = pages.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>();
+        assert_eq!(read_pages_batch_at(&file, &mut slices, 0).unwrap(), 3);
+        let budget = Arc::new(MemBudget::new(0));
+        with_test_effective_memory_limit(1, || {
+            with_query_budget(budget.clone(), || {
+                assert_eq!(read_pages_batch_at(&file, &mut slices[..2], 0).unwrap(), 2);
+                assert!(budget.terminal_oom().is_none());
+                crate::engine::cancel::check_cancelled().unwrap();
+            });
+        });
+        for (n, page) in pages.iter().enumerate() {
+            assert!(page.iter().all(|byte| *byte == n as u8));
+        }
+        assert_eq!(file.stream_position().unwrap(), 17);
     }
 
     #[test]

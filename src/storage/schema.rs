@@ -6017,6 +6017,11 @@ fn cast_multi_valued_index_element(value: Value, target: &str) -> Result<Value, 
             Value::Json(bytes) => crate::engine::json::unquote_text(&bytes),
             other => other.to_display_string(),
         })),
+        "BINARY" => Ok(Value::Bytes(match value {
+            Value::Bytes(bytes) => bytes,
+            Value::Json(bytes) => crate::engine::json::unquote_text(&bytes).into_bytes(),
+            other => other.to_display_string().into_bytes(),
+        })),
         "JSON" => Ok(value),
         "DATE" | "DATETIME" | "TIME" | "DECIMAL" => {
             let text = multi_valued_index_element_text(value);
@@ -6398,7 +6403,8 @@ fn validate_multi_valued_index_expression(expr: &Expr, source: &str) -> Result<(
     if !matches!(
         target.as_str(),
         "SIGNED" | "UNSIGNED" | "CHAR" | "DATE" | "DATETIME" | "TIME" | "DECIMAL"
-    ) {
+    ) && !(target == "BINARY" && args.len() == 2)
+    {
         return Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
             format!("unsupported multi-valued index cast target `{target}`"),
@@ -6419,6 +6425,7 @@ fn multi_valued_index_target_type(expr: &Expr) -> DataTypeKind {
         "SIGNED" => DataTypeKind::BigInt,
         "UNSIGNED" => DataTypeKind::BigInt,
         "CHAR" => DataTypeKind::VarChar { len: None },
+        "BINARY" => DataTypeKind::VarBinary { len: None },
         "DATE" => DataTypeKind::Date,
         "DATETIME" => DataTypeKind::DateTime { fsp: 0 },
         "TIME" => DataTypeKind::Time { fsp: 0 },
