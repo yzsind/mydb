@@ -1,7 +1,9 @@
 //! Native IVF lists with numeric and binary coarse quantizers.
 use super::centroids::{assignment_threads, PreparedCentroids, EXACT};
 use super::hnsw_core::Scored;
-use super::scan_codes::{self, ScanCodec, ScanQuery};
+use super::hnsw_paged::{QueryNavCache, QUERY_CACHE_MAX_K};
+use super::ivf_scan::{IvfCodec as ScanCodec, IvfQuery as ScanQuery};
+use super::scan_codes;
 use super::{
     codec,
     distance::{typed_ordering_distance, Metric},
@@ -55,7 +57,7 @@ const DELETED_WORD: u64 = u64::MAX - 1;
 enum Coded<'p> {
     Skip,
     Exact,
-    Code(Result<&'p [u8], QueryError>),
+    Code(Result<(&'p [u8], &'p [u8]), QueryError>),
 }
 
 impl Entry {
@@ -100,6 +102,8 @@ pub(crate) const BULK_INSERT_BATCH: usize = 16 * 1024;
 #[derive(Debug)]
 struct State {
     cursor_epoch: u64,
+    memo_admission: Mutex<()>,
+    candidate_memo: std::sync::OnceLock<(QueryNavCache, ControlledMemoryCharge)>,
     exceptions: usize,
     incremental_exceptions: usize,
     entries: Vec<Entry>,
@@ -124,6 +128,38 @@ struct State {
 }
 
 impl State {
+    fn advance_epoch(&mut self) {
+        self.cursor_epoch = self.cursor_epoch.wrapping_add(1);
+        if self.cursor_epoch == 0 {
+            self.candidate_memo.take();
+        }
+    }
+
+    /// Candidates depend on postings, centroids and tombstones. Readers
+    /// retain this state's read lock from epoch lookup through publication.
+    fn candidate_memo(&self, dimension: usize) -> Option<&QueryNavCache> {
+        if self.candidate_memo.get().is_none() {
+            // A concurrent first probe may scan normally while one reader
+            // reserves the optional capacity. Never reserve it twice.
+            let _admission = self.memo_admission.try_lock()?;
+            if let Some((cache, _)) = self.candidate_memo.get() {
+                return Some(cache);
+            }
+            let limit = self
+                .charge
+                .bytes()
+                .min(crate::engine::executor::mem_budget::memory_target_bytes() / 4);
+            let (slots, bytes) = QueryNavCache::allocation(dimension, QUERY_CACHE_MAX_K, limit)?;
+            let charge = ControlledMemoryCharge::try_new_optional(
+                ControlledMemoryCategory::DerivedCache,
+                bytes,
+            )?;
+            let cache = QueryNavCache::with_policy(QUERY_CACHE_MAX_K, slots, true);
+            let _ = self.candidate_memo.set((cache, charge));
+        }
+        self.candidate_memo.get().map(|(cache, _)| cache)
+    }
+
     fn push_entry(&mut self, entry: Entry) {
         self.scan_words.push(if entry.deleted {
             DELETED_WORD
@@ -228,6 +264,8 @@ impl NativeIvf {
             file,
             state: RwLock::new(State {
                 cursor_epoch: 0,
+                memo_admission: Mutex::new(()),
+                candidate_memo: Default::default(),
                 exceptions: 0,
                 incremental_exceptions: 0,
                 entries: Vec::new(),
@@ -385,6 +423,7 @@ impl NativeIvf {
             let codec = ScanCodec::deserialize(codec)?;
             if !graph.codes_eligible()
                 || codec.dimension() != dimension as usize
+                || codec.metric() != metric
                 || state.centers.is_empty()
             {
                 return Err(super::persistence::corrupt());
@@ -458,7 +497,7 @@ impl NativeIvf {
         generation: u64,
     ) -> Result<(), QueryError> {
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         if self.quantizer().is_some() {
             if self.generation.load(Ordering::Acquire) >= generation {
                 return Ok(());
@@ -589,11 +628,15 @@ impl NativeIvf {
             by_vid.sort_unstable();
             // A crash between an entry's append and its code's leaves the
             // entry uncoded (scored exactly); an orphan code is ignored.
-            file.for_each_ivf_code(codec.record_len(), |location, data_vid, _| {
-                if let Ok(position) = by_vid.binary_search_by_key(&data_vid, |(vid, _)| *vid) {
-                    state.set_code(by_vid[position].1, location);
-                }
-            })?;
+            file.for_each_ivf_code_location(
+                codec.record_len(),
+                codec.first_pass_len(),
+                |location, data_vid| {
+                    if let Ok(position) = by_vid.binary_search_by_key(&data_vid, |(vid, _)| *vid) {
+                        state.set_code(by_vid[position].1, location);
+                    }
+                },
+            )?;
         }
         drop(state);
         graph.cluster_entries_by_list();
@@ -711,6 +754,7 @@ impl NativeIvf {
         quantizer: Option<Arc<super::quantization::Quantizer>>,
         generation: u64,
     ) {
+        self.state.get_mut().candidate_memo.take();
         self.quantization_requested = requested;
         self.generation.store(
             if quantizer.is_some() { generation } else { 0 },
@@ -980,7 +1024,7 @@ impl NativeIvf {
     pub(crate) fn insert(&self, row: RowId, value: VectorValue) -> Result<(), QueryError> {
         self.check_insertable(&value)?;
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         let list = self.assign_list(&state, &value)?;
         self.insert_locked(&mut state, row, value, list)
     }
@@ -1014,7 +1058,13 @@ impl NativeIvf {
             .map(|codec| {
                 ControlledMemoryCharge::try_new_recoverable(
                     ControlledMemoryCategory::StorageScratch,
-                    values.len().saturating_mul(codec.record_len() + 32),
+                    values
+                        .len()
+                        .saturating_mul(codec.record_len() + 32)
+                        .saturating_add(codec.build_scratch(
+                            values.len(),
+                            assignment_threads(values.len(), 1 << 10, self.dim()).min(16),
+                        )),
                 )
             })
             .transpose()?;
@@ -1024,7 +1074,7 @@ impl NativeIvf {
             .unwrap_or_default();
         drop(values);
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         let stale = state.centers_epoch != epoch;
         let same_codec = match (&codec, &state.codec) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1133,10 +1183,12 @@ impl NativeIvf {
                 .map(|values| {
                     let len = values.len();
                     let handle = scope.spawn(move || {
-                        values
-                            .iter()
-                            .map(|value| Self::encode_code(codec, value))
-                            .collect::<Vec<_>>()
+                        codec.batch_codes(values).unwrap_or_else(|| {
+                            values
+                                .iter()
+                                .map(|value| Self::encode_code(codec, value))
+                                .collect()
+                        })
                     });
                     (len, handle)
                 })
@@ -1173,10 +1225,10 @@ impl NativeIvf {
         }
         // Scan codes exist only for exact payloads (no quantizer), so the
         // row's value is the stored value.
-        let code = match &state.codec {
-            Some(codec) => code.unwrap_or_else(|| Self::encode_code(codec, &value)),
-            None => None,
-        };
+        let code = state.codec.as_ref().and_then(|codec| {
+            code.unwrap_or_else(|| Self::encode_code(codec, &value))
+                .map(|bytes| (bytes, codec.first_pass_len()))
+        });
         let value = if let Some(quantizer) = self.quantizer() {
             match stored {
                 Some(stored) => stored,
@@ -1207,11 +1259,16 @@ impl NativeIvf {
             None
         };
         let mut entry = Entry::new(exception, row, value, vid, false);
-        if let Some(code) = code {
+        if let Some((code, first_len)) = code {
             match &self.file {
                 Some(file) => {
-                    entry.code =
-                        file.append_ivf_code(list as u64, vid, &code, &state.code_pages[list])?;
+                    entry.code = file.append_ivf_code(
+                        list as u64,
+                        vid,
+                        &code,
+                        first_len,
+                        &state.code_pages[list],
+                    )?;
                 }
                 None => {
                     state.charge.try_grow_recoverable(code.len())?;
@@ -1255,7 +1312,7 @@ impl NativeIvf {
     }
     pub(crate) fn delete(&self, row: RowId) -> Result<u32, QueryError> {
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         if let Some(&id) = state.rows.get(&row) {
             self.delete_locked(&mut state, id)?;
             return Ok(1);
@@ -1288,7 +1345,7 @@ impl NativeIvf {
                 next += 1;
             }
         }
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         let state = &mut *state;
         for id in state.rows.values_mut() {
             *id = destination[*id];
@@ -1362,7 +1419,7 @@ impl NativeIvf {
         codec: Option<ScanCodec>,
     ) -> Result<(), QueryError> {
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         state
             .charge
             .try_grow_recoverable(centers.iter().map(|v| v.len() + 96).sum())?;
@@ -1526,7 +1583,7 @@ impl NativeIvf {
     #[cfg(test)]
     pub(crate) fn train(&self) -> Result<(), QueryError> {
         let mut state = self.state.write();
-        state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
+        state.advance_epoch();
         let live: Vec<usize> = state
             .entries
             .iter()
@@ -1678,6 +1735,7 @@ impl NativeIvf {
         &self,
         state: &State,
         query: &VectorValue,
+        nprobe: usize,
     ) -> Result<Vec<Scored<usize>>, QueryError> {
         let mut probes = Vec::new();
         if let Some(prepared) = state.prepared.as_ref().filter(|_| {
@@ -1712,6 +1770,10 @@ impl NativeIvf {
                     })
                 })
                 .collect::<Result<_, QueryError>>()?;
+        }
+        if nprobe < probes.len() {
+            probes.select_nth_unstable(nprobe);
+            probes.truncate(nprobe);
         }
         probes.sort_unstable();
         if probes.is_empty() {
@@ -1887,15 +1949,12 @@ impl NativeIvf {
         query: &VectorValue,
         scan: &ScanQuery,
         best: &mut TopK,
-        code: impl Fn(usize) -> Coded<'p>,
+        mut code: impl FnMut(usize) -> Coded<'p>,
         prefetch: impl Fn(usize, bool),
         payload: impl Fn(&'p Entry) -> Result<&'p [u8], QueryError>,
     ) -> Result<(), QueryError> {
-        // Every line of a code record is hinted four rows ahead, and the first
-        // line of the record a code page ahead so the hardware streamer has
-        // already ramped up when the scan crosses into that page. Measured
-        // best on Ice Lake-SP against 6–16 rows, half-line density and L2-only
-        // hints.
+        // Hint the first-pass bytes four rows ahead. Hint a more distant
+        // page header so its validation can overlap the current scan.
         const AHEAD: usize = 4;
         const PAGE_AHEAD: usize = 24;
         let limit = best.limit;
@@ -1905,9 +1964,40 @@ impl NativeIvf {
             rows.saturating_add(limit)
                 .saturating_mul(std::mem::size_of::<Scored<usize>>()),
         )?;
-        let mut uppers: BinaryHeap<Scored<usize>> = BinaryHeap::new();
+        let mut uppers = BinaryHeap::with_capacity(limit.min(rows));
         let mut threshold = f64::INFINITY;
         let mut survivors: Vec<Scored<usize>> = Vec::new();
+        let mut ids = [0usize; 4];
+        let mut records = [(&[][..], &[][..]); 4];
+        let mut filled = 0;
+        // The threshold is an upper bound on the k-th exact distance. Every
+        // candidate admitted by a lower bound still gets its original payload
+        // scored below; batching does not approximate the returned scores.
+        let consider = |ids: &[usize; 4],
+                        records: &[(&[u8], &[u8]); 4],
+                        live: usize,
+                        uppers: &mut BinaryHeap<Scored<usize>>,
+                        threshold: &mut f64,
+                        survivors: &mut Vec<Scored<usize>>| {
+            let bounds = scan.bounds4(records, *threshold);
+            for (j, (low, high)) in bounds.into_iter().enumerate().take(live) {
+                let id = ids[j];
+                if high < *threshold {
+                    let upper = Scored { dist: high, id };
+                    if uppers.len() < limit {
+                        uppers.push(upper);
+                    } else if let Some(mut root) = uppers.peek_mut() {
+                        *root = upper;
+                    }
+                    if uppers.len() == limit {
+                        *threshold = uppers.peek().map_or(f64::INFINITY, |s| s.dist);
+                    }
+                }
+                if low <= *threshold {
+                    survivors.push(Scored { dist: low, id });
+                }
+            }
+        };
         for probe in probes {
             let list = &state.lists[probe.id];
             for (position, &id) in list.iter().enumerate() {
@@ -1928,21 +2018,35 @@ impl NativeIvf {
                     }
                     Coded::Code(record) => record?,
                 };
-                let (low, high) = scan.bounds(record);
-                if high < threshold {
-                    uppers.push(Scored { dist: high, id });
-                    if uppers.len() > limit {
-                        uppers.pop();
-                    }
-                    if uppers.len() == limit {
-                        threshold = uppers.peek().map_or(f64::INFINITY, |s| s.dist);
-                    }
-                }
-                if low <= threshold {
-                    survivors.push(Scored { dist: low, id });
+                ids[filled] = id;
+                records[filled] = record;
+                filled += 1;
+                if filled == 4 {
+                    consider(
+                        &ids,
+                        &records,
+                        filled,
+                        &mut uppers,
+                        &mut threshold,
+                        &mut survivors,
+                    );
+                    filled = 0;
                 }
             }
             crate::engine::cancel::check_cancelled()?;
+        }
+        if filled > 0 {
+            for j in filled..4 {
+                records[j] = records[0];
+            }
+            consider(
+                &ids,
+                &records,
+                filled,
+                &mut uppers,
+                &mut threshold,
+                &mut survivors,
+            );
         }
         drop(uppers);
         survivors.retain(|s| s.dist <= threshold);
@@ -2043,6 +2147,12 @@ impl NativeIvf {
         Ok(())
     }
 
+    pub(crate) fn evict_query_navigation(&self) {
+        if let Some(mut state) = self.state.try_write() {
+            state.candidate_memo.take();
+        }
+    }
+
     pub(crate) fn search(
         &self,
         query: &VectorValue,
@@ -2082,8 +2192,25 @@ impl NativeIvf {
                         .saturating_mul(std::mem::size_of::<Scored<usize>>()),
                 ),
         )?;
-        let mut probes = self.rank_probes(&state, query)?;
-        probes.truncate(nprobe);
+        let memo = (candidate_limit <= QUERY_CACHE_MAX_K
+            && !self.quantization_requested
+            && super::session::current_config().query_cache
+            && query.dimension == self.dimension
+            && query.datatype == self.datatype
+            && query.payload.len() == self.datatype.payload_len(self.dimension))
+        .then(|| state.candidate_memo(self.dimension as usize))
+        .flatten();
+        if let Some(candidates) = memo.and_then(|m| {
+            m.get_bytes_at(&query.payload, candidate_limit, nprobe, state.cursor_epoch)
+        }) {
+            crate::engine::cancel::check_cancelled()?;
+            return Ok(VectorSearchResult {
+                candidates,
+                exact_order: true,
+                exhausted: nprobe == state.lists.len(),
+            });
+        }
+        let probes = self.rank_probes(&state, query, nprobe)?;
         let prepared = self.quantizer().map(|q| q.prepare(query)).transpose()?;
         let sq8 = prepared.as_ref().is_some_and(|p| p.has_scan());
         let mut best = TopK::new(candidate_limit)?;
@@ -2093,9 +2220,9 @@ impl NativeIvf {
             .codec
             .as_ref()
             .filter(|_| query.dimension == self.dimension && (self.file.is_none() || mapped))
-            .and_then(|codec| ScanQuery::new(codec, &codec::to_f32(query)).map(|q| (codec, q)));
+            .and_then(|codec| codec.prepare(&codec::to_f32(query)).map(|q| (codec, q)));
         let scanned = match (&self.file, coded) {
-            (None, Some((_, scan))) => Some(self.scan_coded(
+            (None, Some((codec, scan))) => Some(self.scan_coded(
                 &state,
                 &probes,
                 query,
@@ -2105,7 +2232,7 @@ impl NativeIvf {
                     let entry = &state.entries[id];
                     match entry.code_bytes() {
                         _ if entry.deleted => Coded::Skip,
-                        Some(code) => Coded::Code(Ok(code)),
+                        Some(code) => Coded::Code(Ok(code.split_at(codec.first_pass_len()))),
                         None => Coded::Exact,
                     }
                 },
@@ -2118,7 +2245,9 @@ impl NativeIvf {
             )),
             (Some(file), Some((codec, scan))) => {
                 let code_len = codec.record_len();
+                let hint_len = codec.first_pass_len();
                 file.with_navigation_mapping(|view| {
+                    let mut codes = view.ivf_codes(code_len, hint_len);
                     self.scan_coded(
                         &state,
                         &probes,
@@ -2128,15 +2257,12 @@ impl NativeIvf {
                         |id| match state.scan_words[id] {
                             DELETED_WORD => Coded::Skip,
                             NO_CODE => Coded::Exact,
-                            location => Coded::Code(view.ivf_code(location, code_len)),
+                            location => Coded::Code(codes(location)),
                         },
                         |id, first_line| {
                             let location = state.scan_words[id];
                             if location < DELETED_WORD {
-                                view.prefetch_ivf_code(
-                                    location,
-                                    if first_line { 1 } else { code_len },
-                                );
+                                view.prefetch_ivf_code(location, code_len, hint_len, first_line);
                             }
                         },
                         |e| view.native_payload(e.vid),
@@ -2207,12 +2333,21 @@ impl NativeIvf {
                 }
             }
         }
-        let candidates = best
+        let candidates: Vec<_> = best
             .best
             .into_sorted_vec()
             .into_iter()
             .map(|s| (state.entries[s.id].row, s.dist))
             .collect();
+        if let Some(memo) = memo {
+            memo.insert_bytes_at(
+                &query.payload,
+                candidate_limit,
+                nprobe,
+                &candidates,
+                state.cursor_epoch,
+            );
+        }
         Ok(VectorSearchResult {
             candidates,
             exact_order: self.quantizer().is_none(),
@@ -2358,6 +2493,47 @@ mod tests {
         .candidates
     }
 
+    #[test]
+    fn candidate_memo_observes_posting_epochs_effort_and_eviction() {
+        let graph = index(VectorDataType::Float32, 32, Metric::L2, 8);
+        let data = clustered(3000, 32, 7121);
+        let all = rows(&data, VectorDataType::Float32);
+        graph
+            .initialize_from_sample(all[..256].to_vec(), 8)
+            .unwrap();
+        graph.insert_batch(all.clone()).unwrap();
+        let (row, query) = &all[0];
+        let first = search(&graph, query, 8, 8);
+        assert_eq!(first[0].0, *row);
+        {
+            let state = graph.state.read();
+            let (memo, _) = state.candidate_memo.get().unwrap();
+            assert_eq!(
+                memo.get_bytes_at(&query.payload, 8, 8, state.cursor_epoch),
+                Some(first.clone())
+            );
+            assert!(memo
+                .get_bytes_at(&query.payload, 4, 8, state.cursor_epoch)
+                .is_none());
+            assert!(memo
+                .get_bytes_at(&query.payload, 8, 1, state.cursor_epoch)
+                .is_none());
+        }
+        // Reuse the same key across delete, reinsert and a centroid rebuild.
+        graph.delete(*row).unwrap();
+        assert!(search(&graph, query, 8, 8).iter().all(|r| r.0 != *row));
+        graph.insert(*row, query.clone()).unwrap();
+        assert_eq!(search(&graph, query, 8, 8)[0].0, *row);
+        graph.train().unwrap();
+        let rebuilt = search(&graph, query, 8, 8);
+        graph.evict_query_navigation();
+        assert!(graph.state.read().candidate_memo.get().is_none());
+        crate::engine::executor::mem_budget::with_test_effective_memory_limit(65536, || {
+            assert!(graph.state.read().candidate_memo(32).is_none());
+        });
+        assert_eq!(search(&graph, query, 8, 8), rebuilt);
+    }
+
     /// Scan codes only decide which rows are scored exactly: a coded index
     /// returns bit-identical candidates to the same index scanned without
     /// codes, for every metric, datatype, probe count and limit, including
@@ -2365,6 +2541,11 @@ mod tests {
     #[test]
     fn coded_scan_equals_uncoded_exact_scan() {
         for (datatype, metric, dim) in [
+            (VectorDataType::Float32, Metric::Cosine, 256),
+            (VectorDataType::Float16, Metric::Cosine, 256),
+            (VectorDataType::Float32, Metric::Cosine, 130),
+            (VectorDataType::Float16, Metric::Cosine, 128),
+            (VectorDataType::BFloat16, Metric::Cosine, 160),
             (VectorDataType::Float32, Metric::Cosine, 96),
             (VectorDataType::Float32, Metric::L2, 33),
             (VectorDataType::Float32, Metric::Dot, 48),
@@ -2387,6 +2568,13 @@ mod tests {
                 coded.state.read().codec.is_some(),
                 "{datatype:?} {metric:?}"
             );
+            #[cfg(target_os = "macos")]
+            if dim == 256 {
+                assert!(matches!(
+                    coded.state.read().codec.as_deref(),
+                    Some(ScanCodec::Projected(_, _))
+                ));
+            }
             // Rows inserted while the codec is withheld stay uncoded.
             let codec = coded.state.write().codec.take();
             for ivf in [&coded, &plain] {

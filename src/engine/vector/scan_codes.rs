@@ -52,7 +52,7 @@ pub(crate) fn eligible(datatype: VectorDataType, dimension: u32, metric: Metric)
 
 /// `y` of a row in f64: the row, or the unit row for COSINE. `None` when the
 /// row is outside the bounded domain (non-finite, or a degenerate norm).
-fn coded_space(values: &[f32], metric: Metric) -> Option<Vec<f64>> {
+pub(super) fn coded_space(values: &[f32], metric: Metric) -> Option<Vec<f64>> {
     let mut y: Vec<f64> = values.iter().map(|&v| f64::from(v)).collect();
     if y.iter().any(|v| !v.is_finite()) {
         return None;
@@ -70,7 +70,7 @@ fn coded_space(values: &[f32], metric: Metric) -> Option<Vec<f64>> {
 }
 
 /// The smallest f32 that is not below `value` (finite, non-negative input).
-fn f32_at_least(value: f64) -> f32 {
+pub(super) fn f32_at_least(value: f64) -> f32 {
     let mut rounded = value as f32;
     if f64::from(rounded) < value {
         rounded = f32::from_bits(rounded.to_bits() + 1);
@@ -438,7 +438,7 @@ impl ScanQuery {
 
     /// Code estimate of the row's ordering distance, on the scale of the
     /// exact scorers (`1 − cos`, `−dot`, squared L2). It navigates; only
-    /// [`Self::bounds`] or an exact score may decide a result.
+    /// [`Self::bounds_batch4`] or an exact score may decide a result.
     #[inline]
     pub(crate) fn estimate(&self, record: &[u8]) -> f64 {
         self.estimate_from_dot(record, self.weights.dot(&record[RECORD_HEADER..]))
@@ -472,15 +472,30 @@ impl ScanQuery {
     /// Lower and upper bounds of the exact ordering distance of the row
     /// whose code record is `record`.
     #[inline]
+    #[cfg(test)]
     pub(crate) fn bounds(&self, record: &[u8]) -> (f64, f64) {
-        let codes = &record[RECORD_HEADER..];
+        self.bounds_from_dot(record, self.weights.dot(&record[RECORD_HEADER..]))
+    }
+
+    /// Each bound equals the single-row bound; integer kernels share weights
+    /// across independently located records without changing any sum.
+    #[inline]
+    pub(crate) fn bounds_batch4(&self, records: [&[u8]; 4]) -> [(f64, f64); 4] {
+        let dots = self
+            .weights
+            .dot_batch4(records.map(|r| &r[RECORD_HEADER..]));
+        std::array::from_fn(|j| self.bounds_from_dot(records[j], dots[j]))
+    }
+
+    #[inline]
+    fn bounds_from_dot(&self, record: &[u8], dot: f64) -> (f64, f64) {
         let residual = f64::from(f32::from_le_bytes([
             record[0], record[1], record[2], record[3],
         ]));
         let coded_norm = f64::from(f32::from_le_bytes([
             record[4], record[5], record[6], record[7],
         ]));
-        let estimate = self.bias + self.weights.dot(codes);
+        let estimate = self.bias + dot;
         let error = self.estimate_error;
         match self.metric {
             Metric::Cosine => {
@@ -525,11 +540,18 @@ pub(crate) enum CodeKernel {
     /// codes with weights rounded to 16 bits.
     #[cfg(target_arch = "x86_64")]
     Vnni,
+    /// Exact 16-bit weight products using pairs of ARM signed byte dots.
+    #[cfg(target_arch = "aarch64")]
+    NeonDot,
 }
 
 impl CodeKernel {
     /// The fastest kernel this CPU supports, detected once.
     pub(crate) fn detected() -> Self {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return Self::NeonDot;
+        }
         #[cfg(target_arch = "x86_64")]
         {
             static VNNI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -548,6 +570,8 @@ impl CodeKernel {
     #[cfg(test)]
     pub(crate) fn supported() -> Vec<Self> {
         let kernels = Isa::supported().into_iter().map(Self::Float);
+        #[cfg(target_arch = "aarch64")]
+        let kernels = kernels.chain((Self::detected() == Self::NeonDot).then_some(Self::NeonDot));
         #[cfg(target_arch = "x86_64")]
         let kernels = kernels.chain((Self::detected() == Self::Vnni).then_some(Self::Vnni));
         kernels.collect()
@@ -560,14 +584,18 @@ impl CodeKernel {
 pub(crate) struct CodeWeights {
     kernel: CodeKernel,
     float: Vec<f32>,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     integer: Vec<i16>,
     /// `1 / s` for integer weights `round(wᵢ·s)`.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     inverse_scale: f64,
     /// `127.5 · Σ (wᵢ − round(wᵢ·s)/s)`: the expected weight-rounding term.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     shift: f64,
+    #[cfg(target_arch = "aarch64")]
+    integer_bias: i64,
+    #[cfg(target_arch = "aarch64")]
+    mixed: Vec<u8>,
     error: f64,
 }
 
@@ -600,17 +628,22 @@ impl CodeWeights {
                 Some(Self {
                     kernel,
                     float,
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     integer: Vec::new(),
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     inverse_scale: 0.0,
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     shift: 0.0,
+                    #[cfg(target_arch = "aarch64")]
+                    integer_bias: 0,
+                    #[cfg(target_arch = "aarch64")]
+                    mixed: Vec::new(),
                     error: error * (1.0 + 1e-9),
                 })
             }
-            #[cfg(target_arch = "x86_64")]
-            CodeKernel::Vnni => {
+            #[allow(unreachable_patterns)]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            _ => {
                 let magnitude: f64 = weights.iter().map(|w| w.abs()).sum();
                 let largest = weights.iter().fold(0.0f64, |m, w| m.max(w.abs()));
                 let scale = if largest > 0.0 {
@@ -634,9 +667,19 @@ impl CodeWeights {
                     spread += delta.abs();
                 }
                 let error = 127.5 * spread + 1e-12 * LEVELS * magnitude;
+                #[cfg(target_arch = "aarch64")]
+                let (integer, mixed) = if std::arch::is_aarch64_feature_detected!("i8mm") {
+                    (Vec::new(), pack_mixed_weights(&integer))
+                } else {
+                    (integer, Vec::new())
+                };
                 Some(Self {
                     kernel,
                     float: Vec::new(),
+                    #[cfg(target_arch = "aarch64")]
+                    mixed,
+                    #[cfg(target_arch = "aarch64")]
+                    integer_bias: integer.iter().map(|&w| i64::from(w >> 8) * 32768).sum(),
                     integer,
                     inverse_scale: 1.0 / scale,
                     shift: 127.5 * shift,
@@ -655,6 +698,12 @@ impl CodeWeights {
     #[inline]
     pub(crate) fn dot(&self, codes: &[u8]) -> f64 {
         match self.kernel {
+            #[cfg(target_arch = "aarch64")]
+            CodeKernel::NeonDot => {
+                // SAFETY: dispatch proved dotprod support; slice lengths bound loads.
+                let sum = unsafe { self.neon_dots([codes])[0] };
+                self.shift + sum as f64 * self.inverse_scale
+            }
             CodeKernel::Float(isa) => f64::from(weighted_codes(isa, codes, &self.float)),
             #[cfg(target_arch = "x86_64")]
             CodeKernel::Vnni => {
@@ -669,11 +718,28 @@ impl CodeWeights {
 }
 
 impl CodeWeights {
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn neon_dots<const N: usize>(&self, codes: [&[u8]; N]) -> [i64; N] {
+        if !self.mixed.is_empty() {
+            // Only prepared on CPUs with I8MM. Whole blocks contain two
+            // contiguous weight vectors, eliminating LD2 and code centering.
+            integer_codes_mixed(codes, &self.mixed)
+        } else {
+            integer_codes_neon_batch(codes, &self.integer, self.integer_bias)
+        }
+    }
+
     /// [`Self::dot`] of four code rows (each at least as long as the
     /// weights); every lane is identical to the single-row result.
     #[inline]
     pub(crate) fn dot_batch4(&self, codes: [&[u8]; 4]) -> [f64; 4] {
         match self.kernel {
+            #[cfg(target_arch = "aarch64")]
+            CodeKernel::NeonDot => {
+                // SAFETY: runtime dispatch proved dotprod support.
+                let sums = unsafe { self.neon_dots(codes) };
+                sums.map(|sum| self.shift + sum as f64 * self.inverse_scale)
+            }
             #[cfg(target_arch = "x86_64")]
             CodeKernel::Vnni => {
                 let len = codes
@@ -686,9 +752,122 @@ impl CodeWeights {
                 };
                 sums.map(|sum| self.shift + sum as f64 * self.inverse_scale)
             }
-            CodeKernel::Float(_) => codes.map(|row| self.dot(row)),
+            _ => codes.map(|row| self.dot(row)),
         }
     }
+}
+
+/// A pair of byte vectors per complete block: signed high and unsigned low.
+#[cfg(target_arch = "aarch64")]
+fn pack_mixed_weights(weights: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(weights.len() * 2);
+    for block in weights.chunks(16) {
+        out.extend(block.iter().map(|&w| (w >> 8) as u8));
+        out.extend(block.iter().map(|&w| w as u8));
+    }
+    out
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "i8mm,dotprod")]
+unsafe fn integer_codes_mixed<const N: usize>(rows: [&[u8]; N], packed: &[u8]) -> [i64; N] {
+    use std::arch::aarch64::*;
+    let mut total = [0i64; N];
+    let mut i = 0;
+    let dimension = packed.len() / 2;
+    let len = rows.iter().fold(dimension, |n, row| n.min(row.len()));
+    for block in packed[..len / 16 * 32].chunks(32 * 1024) {
+        let mut high = [vdupq_n_s32(0); N];
+        let mut low = [vdupq_n_u32(0); N];
+        for pair in block.chunks_exact(32) {
+            let h = vld1q_s8(pair.as_ptr().cast());
+            let l = vld1q_u8(pair.as_ptr().add(16));
+            for j in 0..N {
+                let row = vld1q_u8(rows[j].as_ptr().add(i));
+                std::arch::asm!(
+                    "usdot {high:v}.4s, {row:v}.16b, {h:v}.16b",
+                    "udot {low:v}.4s, {row:v}.16b, {l:v}.16b",
+                    high = inout(vreg) high[j], low = inout(vreg) low[j],
+                    row = in(vreg) row, h = in(vreg) h, l = in(vreg) l,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+            i += 16;
+        }
+        // At most 4096 byte products per lane between widenings.
+        for j in 0..N {
+            total[j] += 256 * vaddlvq_s32(high[j]) + vaddlvq_u32(low[j]) as i64;
+        }
+    }
+    let tail = &packed[i * 2..];
+    let width = (dimension - i).min(16);
+    for offset in 0..len - i {
+        let w = i16::from_le_bytes([tail[width + offset], tail[offset]]);
+        for j in 0..N {
+            total[j] += i64::from(w) * i64::from(rows[j][i + offset]);
+        }
+    }
+    total
+}
+
+/// Exact i16-weight/u8-code dot. For `s = c - 128` and
+/// `w = 256*h + l` (signed high byte, unsigned low byte), two byte dots give
+/// `sum(w*c) = 256*sum(h*s) + sum(l*c) + 32768*sum(h)`.
+/// Widen every 1024 coordinates, before combining or multiplying sums.
+#[cfg(target_arch = "aarch64")]
+#[cfg(test)]
+#[target_feature(enable = "dotprod")]
+unsafe fn integer_codes_neon(codes: &[u8], weights: &[i16], bias: i64) -> i64 {
+    integer_codes_neon_batch([codes], weights, bias)[0]
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+unsafe fn integer_codes_neon_batch<const N: usize>(
+    codes: [&[u8]; N],
+    weights: &[i16],
+    bias: i64,
+) -> [i64; N] {
+    use std::arch::aarch64::*;
+    let len = codes.iter().fold(weights.len(), |n, c| n.min(c.len()));
+    let mut bias = bias;
+    // The bias covers all weights; short slices are supported by dot().
+    for &w in &weights[len..] {
+        bias -= i64::from(w >> 8) * 32768;
+    }
+    let mut total = [bias; N];
+    let mut i = 0;
+    while i + 16 <= len {
+        let end = (i + 1024).min(len / 16 * 16);
+        let (mut hi, mut lo) = ([vdupq_n_s32(0); N], [vdupq_n_u32(0); N]);
+        while i < end {
+            let w = vld2q_u8(weights.as_ptr().add(i).cast());
+            for j in 0..N {
+                let c = vld1q_u8(codes[j].as_ptr().add(i));
+                let centered = vreinterpretq_s8_u8(veorq_u8(c, vdupq_n_u8(128)));
+                std::arch::asm!(
+                    "sdot {hi:v}.4s, {centered:v}.16b, {high:v}.16b",
+                    "udot {lo:v}.4s, {c:v}.16b, {low:v}.16b",
+                    hi = inout(vreg) hi[j], lo = inout(vreg) lo[j],
+                    c = in(vreg) c, centered = in(vreg) centered,
+                    high = in(vreg) vreinterpretq_s8_u8(w.1), low = in(vreg) w.0,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+            i += 16;
+        }
+        for j in 0..N {
+            total[j] += 256 * vaddlvq_s32(hi[j]) + vaddlvq_u32(lo[j]) as i64;
+        }
+    }
+    while i < len {
+        for j in 0..N {
+            total[j] +=
+                i64::from(weights[i]) * i64::from(codes[j][i]) - i64::from(weights[i] >> 8) * 32768;
+        }
+        i += 1;
+    }
+    total
 }
 
 /// [`integer_codes_vnni`] over four rows sharing each weight load. Every
@@ -979,11 +1158,18 @@ unsafe fn weighted_codes_neon(codes: *const u8, weights: *const f32, len: usize)
             vmovl_u16(vget_high_u16(high)),
         ];
         for j in 0..4 {
-            acc[j] = vfmaq_f32(acc[j], vcvtq_f32_u32(values[j]), vld1q_f32(weights.add(i + j * 4)));
+            acc[j] = vfmaq_f32(
+                acc[j],
+                vcvtq_f32_u32(values[j]),
+                vld1q_f32(weights.add(i + j * 4)),
+            );
         }
         i += 16;
     }
-    let mut total = vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3])));
+    let mut total = vaddvq_f32(vaddq_f32(
+        vaddq_f32(acc[0], acc[1]),
+        vaddq_f32(acc[2], acc[3]),
+    ));
     while i < len {
         total += f32::from(*codes.add(i)) * *weights.add(i);
         i += 1;
@@ -1126,6 +1312,71 @@ mod tests {
         match datatype {
             VectorDataType::Float32 => dense,
             other => super::super::codec::convert_value(&dense, other, None).unwrap(),
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn neon_integer_products_are_exact_across_signed_bytes_tails_and_blocks() {
+        if CodeKernel::detected() != CodeKernel::NeonDot {
+            return;
+        }
+        for len in [1, 15, 16, 17, 768, 1023, 1024, 1025, 4099, 16384] {
+            let weights: Vec<i16> = (0..len + 3)
+                .map(|i| {
+                    [
+                        -32767, -32768, -257, -256, -129, -128, -1, 0, 1, 127, 128, 255, 256, 32767,
+                    ][i % 14]
+                })
+                .collect();
+            let codes: Vec<u8> = (0..len + 3)
+                .map(|i| [0, 1, 127, 128, 254, 255][i % 6])
+                .collect();
+            for offset in [0, 1, 3] {
+                let w = &weights[offset..offset + len];
+                let c = &codes[offset..offset + len];
+                let expected: i64 = w
+                    .iter()
+                    .zip(c)
+                    .map(|(&w, &c)| i64::from(w) * i64::from(c))
+                    .sum();
+                let bias = w.iter().map(|&w| i64::from(w >> 8) * 32768).sum();
+                // SAFETY: runtime dispatch proved dotprod support.
+                let actual = unsafe { integer_codes_neon(c, w, bias) };
+                assert_eq!(actual, expected, "len={len} offset={offset}");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn mixed_byte_dots_match_full_i64_at_tails_and_widenings() {
+        if !std::arch::is_aarch64_feature_detected!("i8mm")
+            || !std::arch::is_aarch64_feature_detected!("dotprod")
+        {
+            return;
+        }
+        for n in [15, 16, 17, 768, 16383, 16384, 16385, 65536] {
+            let weights: Vec<_> = (0..n)
+                .map(|i| [i16::MIN, i16::MAX, -129, 0, 255][i % 5])
+                .collect();
+            let codes: [Vec<u8>; 4] = std::array::from_fn(|j| {
+                (0..n + 1)
+                    .map(|i| [0, 128, 255, 129, 1][(i + j) % 5])
+                    .collect()
+            });
+            let packed = pack_mixed_weights(&weights);
+            for count in [n, n - 1, n / 2] {
+                let rows = codes.each_ref().map(|v| &v[1..1 + count]);
+                let want: [i64; 4] = rows.map(|r| {
+                    r.iter()
+                        .zip(&weights)
+                        .map(|(&c, &w)| i64::from(c) * i64::from(w))
+                        .sum()
+                });
+                // SAFETY: the runtime supports I8MM and dotprod.
+                assert_eq!(unsafe { integer_codes_mixed(rows, &packed) }, want);
+            }
         }
     }
 

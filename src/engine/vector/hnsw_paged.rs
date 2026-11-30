@@ -257,6 +257,7 @@ pub(crate) const QUERY_CACHE_MAX_K: usize = 128;
 
 #[derive(Debug)]
 struct QueryCacheEntry {
+    epoch: u64,
     hash: u64,
     k: usize,
     ef: usize,
@@ -304,23 +305,28 @@ impl QueryNavCache {
     }
 
     pub(crate) fn with_capacity(max_k: usize, entries: usize) -> Self {
+        let enabled = crate::startup_config::var("MYDB_HNSW_QUERY_MEMO")
+            .ok()
+            .and_then(|value| crate::util::env::parse_bool(&value))
+            .unwrap_or(true);
+        Self::with_policy(max_k, entries, enabled)
+    }
+
+    pub(crate) fn with_policy(max_k: usize, entries: usize, enabled: bool) -> Self {
         let mut sets: Vec<parking_lot::RwLock<[Option<QueryCacheEntry>; QUERY_CACHE_WAYS]>> =
             std::iter::repeat_with(|| parking_lot::RwLock::new(std::array::from_fn(|_| None)))
                 .take((entries / QUERY_CACHE_WAYS).max(1))
                 .collect();
         sets.shrink_to_fit();
         Self {
-            enabled: crate::startup_config::var("MYDB_HNSW_QUERY_MEMO")
-                .ok()
-                .and_then(|value| crate::util::env::parse_bool(&value))
-                .unwrap_or(true),
+            enabled,
             max_k,
             sets,
         }
     }
 
     pub(crate) fn enabled(&self) -> bool {
-        self.enabled
+        self.enabled && super::session::current_config().query_cache
     }
 
     #[inline]
@@ -341,21 +347,31 @@ impl QueryNavCache {
     }
 
     pub(crate) fn get(&self, query: &[f32], k: usize, ef: usize) -> Option<Vec<(RowId, f64)>> {
-        if !self.enabled {
+        if !self.enabled() {
             return None;
         }
         // SAFETY: every f32 bit pattern may be borrowed as initialized bytes.
         let bytes = unsafe {
             std::slice::from_raw_parts(query.as_ptr().cast::<u8>(), std::mem::size_of_val(query))
         };
-        self.get_key(bytes, k, ef, Self::hash(query, k, ef))
+        self.get_key(bytes, k, ef, Self::hash(query, k, ef), 0)
     }
 
     pub(crate) fn get_bytes(&self, query: &[u8], k: usize, ef: usize) -> Option<Vec<(RowId, f64)>> {
-        if !self.enabled {
+        self.get_bytes_at(query, k, ef, 0)
+    }
+
+    pub(crate) fn get_bytes_at(
+        &self,
+        query: &[u8],
+        k: usize,
+        effort: usize,
+        epoch: u64,
+    ) -> Option<Vec<(RowId, f64)>> {
+        if !self.enabled() {
             return None;
         }
-        self.get_key(query, k, ef, Self::hash_bytes(query, k, ef))
+        self.get_key(query, k, effort, Self::hash_bytes(query, k, effort), epoch)
     }
 
     pub(crate) fn hash_bytes(query: &[u8], k: usize, ef: usize) -> u64 {
@@ -371,13 +387,21 @@ impl QueryNavCache {
         hash ^ (hash >> 32)
     }
 
-    fn get_key(&self, query: &[u8], k: usize, ef: usize, hash: u64) -> Option<Vec<(RowId, f64)>> {
+    fn get_key(
+        &self,
+        query: &[u8],
+        k: usize,
+        ef: usize,
+        hash: u64,
+        epoch: u64,
+    ) -> Option<Vec<(RowId, f64)>> {
         if k > self.max_k {
             return None;
         }
         let set = self.sets[(hash as usize) % self.sets.len()].read();
         for entry in set.iter().flatten() {
-            if entry.hash == hash
+            if entry.epoch == epoch
+                && entry.hash == hash
                 && entry.k == k
                 && entry.ef == ef
                 && entry.query_bytes.as_ref() == query
@@ -389,24 +413,50 @@ impl QueryNavCache {
     }
 
     pub(crate) fn insert(&self, query: &[f32], k: usize, ef: usize, result: &[(RowId, f64)]) {
-        if !self.enabled {
+        if !self.enabled() {
             return;
         }
         // SAFETY: the byte view is bounded by the initialized f32 slice.
         let bytes = unsafe {
             std::slice::from_raw_parts(query.as_ptr().cast::<u8>(), std::mem::size_of_val(query))
         };
-        self.insert_key(bytes, k, ef, result, Self::hash(query, k, ef));
+        self.insert_key(bytes, k, ef, result, Self::hash(query, k, ef), 0);
     }
 
     pub(crate) fn insert_bytes(&self, query: &[u8], k: usize, ef: usize, result: &[(RowId, f64)]) {
-        if !self.enabled {
-            return;
-        }
-        self.insert_key(query, k, ef, result, Self::hash_bytes(query, k, ef));
+        self.insert_bytes_at(query, k, ef, result, 0);
     }
 
-    fn insert_key(&self, query: &[u8], k: usize, ef: usize, result: &[(RowId, f64)], hash: u64) {
+    pub(crate) fn insert_bytes_at(
+        &self,
+        query: &[u8],
+        k: usize,
+        effort: usize,
+        result: &[(RowId, f64)],
+        epoch: u64,
+    ) {
+        if !self.enabled() {
+            return;
+        }
+        self.insert_key(
+            query,
+            k,
+            effort,
+            result,
+            Self::hash_bytes(query, k, effort),
+            epoch,
+        );
+    }
+
+    fn insert_key(
+        &self,
+        query: &[u8],
+        k: usize,
+        ef: usize,
+        result: &[(RowId, f64)],
+        hash: u64,
+        epoch: u64,
+    ) {
         if k > self.max_k || result.len() > self.max_k {
             return;
         }
@@ -422,12 +472,16 @@ impl QueryNavCache {
                         && entry.query_bytes.as_ref() == query
                 })
             })
-            .or_else(|| set.iter().position(Option::is_none))
+            .or_else(|| {
+                set.iter()
+                    .position(|slot| slot.as_ref().is_none_or(|entry| entry.epoch != epoch))
+            })
             .unwrap_or(((hash >> 32) as usize) % QUERY_CACHE_WAYS);
         // Free a victim before allocating its replacement. Independent set
         // writers must not multiply the cache's admitted replacement scratch.
         drop(set[slot].take());
         set[slot] = Some(QueryCacheEntry {
+            epoch,
             hash,
             k,
             ef,

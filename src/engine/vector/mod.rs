@@ -4,6 +4,8 @@
 
 pub(crate) mod bulk_hnsw;
 pub(crate) mod centroids;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod centroids_sme;
 pub(crate) mod codec;
 pub(crate) mod cursor;
 pub(crate) mod distance;
@@ -12,6 +14,8 @@ pub(crate) mod hnsw;
 pub(crate) mod hnsw_core;
 pub(crate) mod hnsw_paged;
 pub(crate) mod ivf;
+mod ivf_projection;
+mod ivf_scan;
 pub(crate) mod native_hnsw;
 pub(crate) mod native_ivf;
 pub(crate) mod persistence;

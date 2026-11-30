@@ -11885,6 +11885,67 @@ mod oldest_dirty_tests {
     }
 
     #[test]
+    fn file_flush_batches_pages_in_physical_order_and_preserves_other_files() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("file-flush.heap");
+        let other_path = dir.path().join("other.heap");
+        File::create(&path).unwrap();
+        File::create(&other_path).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        let pool =
+            BufferPool::new_with_options(128, log, DurabilityMode::Relaxed, Duration::ZERO, 1, 0);
+        let file = Arc::new(BufferPool::heap_file_key(path.clone(), 1));
+        let other = Arc::new(BufferPool::heap_file_key(other_path.clone(), 2));
+        // Reverse insertion order and multiple shards make hash iteration an
+        // unsuitable physical write order. Include a clean hole in the run.
+        for page_id in (0..64).rev() {
+            pool.store_page(
+                PageKey {
+                    file: file.clone(),
+                    page_id,
+                },
+                vec![page_id as u8; PAGE_SIZE],
+                0,
+            )
+            .unwrap();
+        }
+        let other_key = PageKey {
+            file: other,
+            page_id: 0,
+        };
+        pool.store_page(other_key.clone(), vec![123; PAGE_SIZE], 0)
+            .unwrap();
+        let hole = pool
+            .lookup_frame(&PageKey {
+                file: file.clone(),
+                page_id: 11,
+            })
+            .unwrap()
+            .unwrap();
+        pool.flush_frame(&hole).unwrap();
+        let before = pool.snapshot().write_syscalls;
+        pool.flush_file(&file).unwrap();
+        assert!(pool.snapshot().write_syscalls - before <= 3);
+        assert_eq!(pool.snapshot().dirty_pages, 1);
+        assert!(pool
+            .lookup_frame(&other_key)
+            .unwrap()
+            .unwrap()
+            .dirty
+            .load(Ordering::Acquire));
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 64 * PAGE_SIZE);
+        for page_id in 0..64 {
+            assert!(bytes[page_id * PAGE_SIZE..(page_id + 1) * PAGE_SIZE]
+                .iter()
+                .all(|value| *value == page_id as u8));
+        }
+        assert_eq!(fs::metadata(other_path).unwrap().len(), 0);
+    }
+
+    #[test]
     fn contiguous_dirty_pages_flush_with_one_physical_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("coalesced.heap");

@@ -1195,6 +1195,19 @@ unsafe fn dot_i8_batch4_ptrs_neon_dotprod(
         );
         i += 32;
     }
+    if i + 16 <= n {
+        let q = vld1q_s8(query.add(i));
+        for (acc, row) in [
+            (&mut a00, r0),
+            (&mut a10, r1),
+            (&mut a20, r2),
+            (&mut a30, r3),
+        ] {
+            let v = vld1q_s8(row.add(i));
+            std::arch::asm!("sdot {acc:v}.4s, {q:v}.16b, {v:v}.16b",acc=inout(vreg) *acc,q=in(vreg) q,v=in(vreg) v,options(pure,nomem,nostack,preserves_flags));
+        }
+        i += 16;
+    }
     let mut sums = [
         vaddvq_s32(vaddq_s32(a00, a01)),
         vaddvq_s32(vaddq_s32(a10, a11)),
