@@ -30363,7 +30363,7 @@ fn release_format_shadow_capacity_rejection_preserves_file_extent() {
     heap.page_count
         .store(u64::from(u32::MAX) + 1, Ordering::Release);
     let mut batch = ShadowPreparedHeapBatch {
-        encoded_pages: vec![0; PAGE_SIZE],
+        encoded_pages: ShadowPageBuffer::new(PAGE_SIZE).unwrap(),
         row_ids: vec![RowId {
             page_id: 0,
             slot_id: 0,
@@ -31396,6 +31396,47 @@ fn canonical_integer_key_batches_use_existing_range_reservations() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn private_heap_direct_io_and_alignment_fallback_preserve_page_images() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let path = dir.path().join("private.heap");
+    let heap = HeapFile::open_with_durability(
+        path.clone(),
+        1,
+        test_log(dir.path()),
+        DurabilityMode::Strict,
+        0,
+    )
+    .unwrap();
+    let mut pages = ShadowPageBuffer::new(PAGE_SIZE).unwrap();
+    pages.fill(0x5a);
+    heap.file.set_len(3 * PAGE_SIZE as u64).unwrap();
+    heap.write_shadow_pages(&pages, PAGE_SIZE as u64).unwrap();
+    // An unaligned address/length must fall back on filesystems enforcing
+    // direct-I/O alignment. Verify the bytes rather than assuming support.
+    heap.write_shadow_pages(&pages[1..], 2 * PAGE_SIZE as u64)
+        .unwrap();
+    heap.sync_shadow_direct().unwrap();
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[PAGE_SIZE..2 * PAGE_SIZE], &pages[..]);
+    assert_eq!(&bytes[2 * PAGE_SIZE..3 * PAGE_SIZE - 1], &pages[1..]);
+}
+
+#[test]
+fn private_heap_page_buffer_alignment_and_capacity() {
+    for len in [0, 1, PAGE_SIZE - 1, PAGE_SIZE, 17 * PAGE_SIZE] {
+        let mut pages = ShadowPageBuffer::new(len).unwrap();
+        assert_eq!(pages.len(), len);
+        assert_eq!(pages.as_ptr() as usize % SHADOW_IO_ALIGNMENT, 0);
+        assert!(pages.capacity() <= len + SHADOW_IO_ALIGNMENT - 1);
+        assert!(pages.iter().all(|byte| *byte == 0));
+        pages.fill(0x5a);
+        assert!(pages.iter().all(|byte| *byte == 0x5a));
+    }
+    assert!(ShadowPageBuffer::new(usize::MAX).is_err());
+}
+
 #[test]
 fn private_heap_batch_reservation_covers_wide_row_page_fragmentation() {
     let payloads = vec![vec![7u8; 10000]; 257];
@@ -31457,7 +31498,7 @@ fn private_heap_page_builder_matches_canonical_page_images_and_row_ids() {
         }
         // Private preparation may postpone sealing until the reservation
         // assigns physical identity. Compare the exact final disk images.
-        for bytes in [&mut batch.encoded_pages, &mut expected] {
+        for bytes in [&mut batch.encoded_pages[..], &mut expected[..]] {
             for (id, image) in bytes.chunks_exact_mut(PAGE_SIZE).enumerate() {
                 stamp_page_owner(image, &[0x5a; 16], 123 + id as u64);
                 refresh_page_checksum(image);
@@ -31465,7 +31506,7 @@ fn private_heap_page_builder_matches_canonical_page_images_and_row_ids() {
         }
         assert_eq!(batch.row_ids, row_ids);
         assert!(
-            batch.encoded_pages == expected,
+            batch.encoded_pages[..] == expected,
             "canonical private heap image changed"
         );
     }

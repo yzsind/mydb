@@ -179,7 +179,10 @@ impl EncodedPendingIndexRecord {
 
 #[derive(Debug, Clone)]
 struct EncodedIndexRecord {
-    order_key: Vec<u8>,
+    // Merge/validation streams need only a few live records. Keep short
+    // encoded keys inline instead of allocating and cloning them per row;
+    // arbitrary-width keys retain SmallVec's ordinary heap-backed storage.
+    order_key: smallvec::SmallVec<[u8; 32]>,
     materialized_key: Option<Vec<u8>>,
     row_id: RowId,
     has_null: bool,
@@ -380,6 +383,14 @@ struct ValidatedFixed128IndexIter {
 }
 
 struct ValidatedFixedIndexIter {
+    records: ValidatedFixedRecordCursor,
+    program: Arc<CompiledIndexKeyProgram>,
+}
+
+/// Validate resident fixed keys by their arena ordinals. A borrowed key is
+/// consumed before advancing, so neither the key nor its predecessor needs
+/// a per-record materialization or copy.
+struct ValidatedFixedRecordCursor {
     bytes: Vec<u8>,
     order: std::vec::IntoIter<u32>,
     key_width: usize,
@@ -389,6 +400,12 @@ struct ValidatedFixedIndexIter {
     primary: bool,
     index_name: String,
     previous_ordinal: Option<u32>,
+}
+
+struct ValidatedFixedPairIntIter {
+    records: ValidatedFixedRecordCursor,
+    left_bytes: u8,
+    right_bytes: u8,
 }
 
 impl Iterator for ValidatedEncodedIndexStream {
@@ -445,10 +462,30 @@ impl Iterator for ValidatedFixed128IndexIter {
     }
 }
 
-impl Iterator for ValidatedFixedIndexIter {
-    type Item = Result<IndexEntry, QueryError>;
+impl ValidatedFixedRecordCursor {
+    fn new(
+        bytes: Vec<u8>,
+        order: Vec<u32>,
+        key_width: usize,
+        stride: usize,
+        program: Arc<CompiledIndexKeyProgram>,
+        index: &IndexSchema,
+    ) -> Self {
+        Self {
+            bytes,
+            order: order.into_iter(),
+            key_width,
+            stride,
+            program,
+            unique: index.unique,
+            primary: index.primary,
+            index_name: index.name.clone(),
+            previous_ordinal: None,
+        }
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
+    #[inline]
+    fn next_record(&mut self) -> Option<Result<(&[u8], RowId), QueryError>> {
         let ordinal = self.order.next()?;
         let start = ordinal as usize * self.stride;
         let record = &self.bytes[start..start + self.stride];
@@ -481,13 +518,9 @@ impl Iterator for ValidatedFixedIndexIter {
         if self.unique && !has_null {
             self.previous_ordinal = Some(ordinal);
         }
-        let key = match decode_compiled_fixed_order_key(key_bytes, &self.program) {
-            Ok(key) => key,
-            Err(err) => return Some(Err(err)),
-        };
-        Some(Ok(IndexEntry {
-            key,
-            row_id: RowId {
+        Some(Ok((
+            key_bytes,
+            RowId {
                 page_id: u32::from_be_bytes(
                     record[self.key_width..self.key_width + 4]
                         .try_into()
@@ -497,7 +530,58 @@ impl Iterator for ValidatedFixedIndexIter {
                     record[self.key_width + 4..self.stride].try_into().unwrap(),
                 ),
             },
-        }))
+        )))
+    }
+}
+
+impl Iterator for ValidatedFixedIndexIter {
+    type Item = Result<IndexEntry, QueryError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (key_bytes, row_id) = match self.records.next_record()? {
+            Ok(record) => record,
+            Err(err) => return Some(Err(err)),
+        };
+        Some(
+            decode_compiled_fixed_order_key(key_bytes, &self.program)
+                .map(|key| IndexEntry { key, row_id }),
+        )
+    }
+}
+
+impl ValidatedFixedPairIntIter {
+    fn new(records: ValidatedFixedRecordCursor) -> Self {
+        let [FixedKeyOp::Signed(left), FixedKeyOp::Signed(right)] =
+            records.program.fixed_ops.as_deref().unwrap()
+        else {
+            unreachable!("pair-int stream requires two signed key parts")
+        };
+        let (left_bytes, right_bytes) = (*left, *right);
+        Self {
+            records,
+            left_bytes,
+            right_bytes,
+        }
+    }
+}
+
+impl Iterator for ValidatedFixedPairIntIter {
+    type Item = Result<((i64, i64), RowId), QueryError>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let (key, row_id) = match self.records.next_record()? {
+            Ok(record) => record,
+            Err(err) => return Some(Err(err)),
+        };
+        let split = 1 + usize::from(self.left_bytes);
+        Some(Ok((
+            (
+                decode_fixed_signed(&key[..split], self.left_bytes),
+                decode_fixed_signed(&key[split..], self.right_bytes),
+            ),
+            row_id,
+        )))
     }
 }
 
@@ -507,7 +591,7 @@ struct ValidatedEncodedRecordIter {
     unique: bool,
     primary: bool,
     index_name: String,
-    previous: Option<Vec<u8>>,
+    previous: Option<smallvec::SmallVec<[u8; 32]>>,
 }
 
 struct ValidatedFixed128Iter {
@@ -777,7 +861,7 @@ impl Iterator for ValidatedEncodedRecordIter {
             && self
                 .previous
                 .as_ref()
-                .is_some_and(|key| key.as_slice() == record.order_key)
+                .is_some_and(|key| key.as_slice() == record.order_key.as_slice())
         {
             return Some(Err(match self.program.materialize_key(&record) {
                 Ok(key) => duplicate_entry_error_for_index(&self.index_name, &key),
@@ -832,15 +916,15 @@ fn validated_encoded_index_iter(
             bytes,
             order,
         } => ValidatedEncodedIndexStream::Fixed(ValidatedFixedIndexIter {
-            bytes,
-            order: order.into_iter(),
-            key_width,
-            stride,
+            records: ValidatedFixedRecordCursor::new(
+                bytes,
+                order,
+                key_width,
+                stride,
+                program.clone(),
+                index,
+            ),
             program,
-            unique: index.unique,
-            primary: index.primary,
-            index_name: index.name.clone(),
-            previous_ordinal: None,
         }),
         sorted => ValidatedEncodedIndexStream::Other(ValidatedEncodedIndexIter {
             inner: validated_encoded_record_iter(sorted, program.clone(), index)?,
@@ -1243,7 +1327,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                     continue;
                 }
                 let record = EncodedIndexRecord {
-                    order_key: key.order_key.clone(),
+                    order_key: smallvec::SmallVec::from_slice(&key.order_key),
                     materialized_key: None,
                     row_id: RowId {
                         page_id: 0,
@@ -1279,7 +1363,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                         ..
                     }
             ) {
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let [FixedKeyOp::Signed(count)] = program.fixed_ops.as_deref().unwrap() else {
                     unreachable!()
                 };
@@ -1331,7 +1415,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                         ..
                     }
             ) {
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let [FixedKeyOp::Signed(left_bytes), FixedKeyOp::Signed(right_bytes)] =
                     program.fixed_ops.as_deref().unwrap()
                 else {
@@ -1362,6 +1446,27 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                     )
                 });
             }
+            let prefetch = fixed_merge_prefetch(&sorted);
+            if let EncodedSortedRecords::Fixed {
+                key_width,
+                stride,
+                bytes,
+                order,
+            } = sorted
+            {
+                let stream = ValidatedFixedPairIntIter::new(ValidatedFixedRecordCursor::new(
+                    bytes, order, key_width, stride, program, index,
+                ));
+                return build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
+                    IndexFile::create_rebuilt_from_sorted_pair_int_stream_with_durability(
+                        path,
+                        stream,
+                        db.log.clone(),
+                        db.config.durability,
+                        db.buffer_pool.clone(),
+                    )
+                });
+            }
             let source = validated_encoded_record_iter(sorted, program.clone(), index)?;
             let stream = source.map(move |record| {
                 let record = record?;
@@ -1379,13 +1484,15 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                     record.row_id,
                 ))
             });
-            IndexFile::create_rebuilt_from_sorted_pair_int_stream_with_durability(
-                path,
-                stream,
-                db.log.clone(),
-                db.config.durability,
-                db.buffer_pool.clone(),
-            )
+            build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
+                IndexFile::create_rebuilt_from_sorted_pair_int_stream_with_durability(
+                    path,
+                    stream,
+                    db.log.clone(),
+                    db.config.durability,
+                    db.buffer_pool.clone(),
+                )
+            })
         }
         EncodedPhysicalLane::Date => {
             if matches!(
@@ -1396,7 +1503,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                         ..
                     }
             ) {
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let source = validated_fixed128_from_sorted(sorted, program, index)?;
                 let key_width = source.key_width;
                 let stream = source.map(move |record| {
@@ -1460,10 +1567,11 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
 
 /// Spilled merges and large resident runs decode on a producer thread so the
 /// run merge overlaps leaf encoding and page writes.
-fn fixed128_merge_prefetch(sorted: &EncodedSortedRecords) -> bool {
+fn fixed_merge_prefetch(sorted: &EncodedSortedRecords) -> bool {
     match sorted {
         EncodedSortedRecords::Spilled { .. } => true,
         EncodedSortedRecords::Fixed128 { records, .. } => records.len() >= 256 * 1024,
+        EncodedSortedRecords::Fixed { order, .. } => order.len() >= 256 * 1024,
         _ => false,
     }
 }
@@ -1490,7 +1598,7 @@ fn bulk_load_prelogged_encoded_sorted(
                     unreachable!()
                 };
                 let count = *count;
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let source = validated_fixed128_from_sorted(sorted, program.clone(), index)?;
                 let key_width = source.key_width;
                 let stream = source.map(move |record| {
@@ -1534,7 +1642,7 @@ fn bulk_load_prelogged_encoded_sorted(
                 let left = *left;
                 let right = *right;
                 let left_width = 1 + usize::from(left);
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let source = validated_fixed128_from_sorted(sorted, program.clone(), index)?;
                 let key_width = source.key_width;
                 let stream = source.map(move |record| {
@@ -1547,6 +1655,21 @@ fn bulk_load_prelogged_encoded_sorted(
                         decode_fixed128_row_id(&record, key_width),
                     ))
                 });
+                return build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
+                    file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
+                });
+            }
+            let prefetch = fixed_merge_prefetch(&sorted);
+            if let EncodedSortedRecords::Fixed {
+                key_width,
+                stride,
+                bytes,
+                order,
+            } = sorted
+            {
+                let stream = ValidatedFixedPairIntIter::new(ValidatedFixedRecordCursor::new(
+                    bytes, order, key_width, stride, program, index,
+                ));
                 return build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
                     file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
                 });
@@ -1568,7 +1691,9 @@ fn bulk_load_prelogged_encoded_sorted(
                     record.row_id,
                 ))
             });
-            file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
+            build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
+                file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
+            })
         }
         EncodedPhysicalLane::Date => {
             if matches!(
@@ -1579,7 +1704,7 @@ fn bulk_load_prelogged_encoded_sorted(
                         ..
                     }
             ) {
-                let prefetch = fixed128_merge_prefetch(&sorted);
+                let prefetch = fixed_merge_prefetch(&sorted);
                 let source = validated_fixed128_from_sorted(sorted, program, index)?;
                 let key_width = source.key_width;
                 let stream = source.map(move |record| {
@@ -1618,11 +1743,42 @@ fn decode_fixed128_row_id(record: &[u8; 16], key_width: usize) -> RowId {
 
 fn decode_fixed_signed(bytes: &[u8], count: u8) -> i64 {
     debug_assert_eq!(bytes[0], 1);
-    let mut full = [0u8; 16];
-    full[16 - usize::from(count)..].copy_from_slice(&bytes[1..]);
-    let biased = u128::from_be_bytes(full) as i128;
-    let bits = u32::from(count) * 8;
-    (biased - (1_i128 << (bits - 1))) as i64
+    let payload = &bytes[1..];
+    // Native loads avoid a variable-sized copy and 128-bit arithmetic for
+    // every physical integer key. Cover odd widths as well as SQL lanes.
+    match count {
+        1 => i64::from(payload[0]) - (1_i64 << 7),
+        2 => i64::from(u16::from_be_bytes(payload.try_into().unwrap())) - (1_i64 << 15),
+        3 => i64::from(u32::from_be_bytes([0, payload[0], payload[1], payload[2]])) - (1_i64 << 23),
+        4 => i64::from(u32::from_be_bytes(payload.try_into().unwrap())) - (1_i64 << 31),
+        5 => {
+            u64::from_be_bytes([
+                0, 0, 0, payload[0], payload[1], payload[2], payload[3], payload[4],
+            ]) as i64
+                - (1_i64 << 39)
+        }
+        6 => {
+            u64::from_be_bytes([
+                0, 0, payload[0], payload[1], payload[2], payload[3], payload[4], payload[5],
+            ]) as i64
+                - (1_i64 << 47)
+        }
+        7 => {
+            u64::from_be_bytes([
+                0, payload[0], payload[1], payload[2], payload[3], payload[4], payload[5],
+                payload[6],
+            ]) as i64
+                - (1_i64 << 55)
+        }
+        8 => i64::from_be_bytes(payload.try_into().unwrap()) ^ i64::MIN,
+        _ => {
+            let mut full = [0u8; 16];
+            full[16 - usize::from(count)..].copy_from_slice(payload);
+            let biased = u128::from_be_bytes(full) as i128;
+            let bits = u32::from(count) * 8;
+            (biased - (1_i128 << (bits - 1))) as i64
+        }
+    }
 }
 
 struct EncodedFixedMemoryIter {
@@ -1887,7 +2043,7 @@ impl Iterator for EncodedFixed128RunIter {
             Err(err) => return Some(Err(err)),
         };
         let bytes = encoded.to_be_bytes();
-        let order_key = bytes[..self.key_width].to_vec();
+        let order_key = smallvec::SmallVec::from_slice(&bytes[..self.key_width]);
         Some(Ok(EncodedIndexRecord {
             has_null: self
                 .program
@@ -1907,7 +2063,7 @@ impl Iterator for EncodedFixed128MemoryIter {
     fn next(&mut self) -> Option<Self::Item> {
         let bytes = self.records.next()?.to_be_bytes();
         let record = &bytes[..self.stride];
-        let order_key = record[..self.key_width].to_vec();
+        let order_key = smallvec::SmallVec::from_slice(&record[..self.key_width]);
         Some(EncodedIndexRecord {
             has_null: self
                 .program
@@ -1934,7 +2090,7 @@ impl Iterator for EncodedFixedMemoryIter {
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.order.next()? as usize * self.stride;
         let record = self.bytes.get(start..start + self.stride)?;
-        let order_key = record[..self.key_width].to_vec();
+        let order_key = smallvec::SmallVec::from_slice(&record[..self.key_width]);
         Some(EncodedIndexRecord {
             has_null: self
                 .program
@@ -1962,7 +2118,7 @@ impl Iterator for EncodedVariableMemoryIter {
         let record = self.records.next()?;
         let payload = descriptor_materialized_key(&self.arena, &record);
         Some(EncodedIndexRecord {
-            order_key: descriptor_order_key(&self.arena, &record).to_vec(),
+            order_key: smallvec::SmallVec::from_slice(descriptor_order_key(&self.arena, &record)),
             materialized_key: (!payload.is_empty()).then(|| payload.to_vec()),
             row_id: record.row_id,
             has_null: record.has_null,
@@ -1977,7 +2133,7 @@ impl Iterator for EncodedInternedMemoryIter {
         let record = self.records.next()?;
         let key = self.keys.get(interned_record_key_id(record) as usize)?;
         Some(EncodedIndexRecord {
-            order_key: key.order_key.clone(),
+            order_key: smallvec::SmallVec::from_slice(&key.order_key),
             materialized_key: key.materialized_key.clone(),
             row_id: interned_record_row_id(record),
             has_null: key.has_null,
@@ -2025,7 +2181,7 @@ impl EncodedRunReader {
                     "invalid fixed index run extent",
                 )));
             }
-            let mut order_key = vec![0u8; self.fixed_key_width];
+            let mut order_key = smallvec::smallvec![0u8; self.fixed_key_width];
             order_key[0] = first[0];
             self.reader
                 .read_exact(&mut order_key[1..])
@@ -2065,7 +2221,7 @@ impl EncodedRunReader {
             page_id: u32::from_le_bytes(header[8..12].try_into().unwrap()),
             slot_id: u16::from_le_bytes(header[12..14].try_into().unwrap()),
         };
-        let mut order_key = vec![0u8; order_len];
+        let mut order_key = smallvec::smallvec![0u8; order_len];
         self.reader.read_exact(&mut order_key).map_err(io_err)?;
         let materialized_key = if payload_len == 0 {
             None
@@ -3213,7 +3369,16 @@ fn parallel_partition_sort_fixed128(records: &mut Vec<u128>, degree: usize) -> b
         remaining &= !(1u128 << position);
     }
     let positions = positions.as_slice();
+    let shift = *positions.last().expect("varying records have bucket bits");
+    let contiguous = positions[0] - shift + 1 == positions.len() as u32;
+    let mask = (1usize << positions.len()) - 1;
     let bucket_of = move |record: u128| {
+        // Numeric order keys commonly expose one contiguous varying range.
+        // Extract it once rather than shifting a u128 for every bucket bit.
+        // Sparse schemas retain the exact bit-gathering order below.
+        if contiguous {
+            return (record >> shift) as usize & mask;
+        }
         positions.iter().fold(0usize, |bucket, position| {
             (bucket << 1) | ((record >> position) & 1) as usize
         })
@@ -3351,7 +3516,7 @@ fn parallel_sort_fixed128_in_place(records: &mut Vec<u128>, degree: usize) {
 /// Packing and restoring reuse the input allocation, so run admission and
 /// spill boundaries are unchanged.
 fn try_sort_compact_fixed128(records: &mut [u128]) -> bool {
-    if records.len() >= 64 * 1024 {
+    if records.len() >= 4096 {
         // The comparison sorter handles long monotone runs especially well;
         // avoid paying two conversion passes for those inputs.
         let inversions = records
@@ -3381,10 +3546,17 @@ fn sort_compact_fixed128_portable(records: &mut [u128]) -> bool {
     let Some(&first) = records.first() else {
         return true;
     };
+    let bit_limit = if records.len() < 16 * 1024 {
+        32
+    } else if records.len() < 64 * 1024 {
+        48
+    } else {
+        64
+    };
     let mut varying = 0u128;
     for &record in records.iter() {
         varying |= record ^ first;
-        if varying.count_ones() > 64 {
+        if varying.count_ones() > bit_limit {
             return false;
         }
     }
@@ -3427,7 +3599,10 @@ fn sort_compact_fixed128_portable(records: &mut [u128]) -> bool {
             }
             *pointer.cast::<u64>().add(i) = compact;
         }
-        std::slice::from_raw_parts_mut(pointer.cast::<u64>(), length).sort_unstable();
+        sort_packed_fixed64(
+            std::slice::from_raw_parts_mut(pointer.cast::<u64>(), length * 2),
+            varying.count_ones(),
+        );
         for i in (0..length).rev() {
             let compact = *pointer.cast::<u64>().add(i);
             let mut record = fixed;
@@ -3447,10 +3622,17 @@ unsafe fn sort_compact_fixed128_bmi2(records: &mut [u128]) -> bool {
     let Some(&first) = records.first() else {
         return true;
     };
+    let bit_limit = if records.len() < 16 * 1024 {
+        32
+    } else if records.len() < 64 * 1024 {
+        48
+    } else {
+        64
+    };
     let mut varying = 0u128;
     for &record in records.iter() {
         varying |= record ^ first;
-        if varying.count_ones() > 64 {
+        if varying.count_ones() > bit_limit {
             return false;
         }
     }
@@ -3474,7 +3656,10 @@ unsafe fn sort_compact_fixed128_bmi2(records: &mut [u128]) -> bool {
             };
             *pointer.cast::<u64>().add(index) = compact;
         }
-        std::slice::from_raw_parts_mut(pointer.cast::<u64>(), length).sort_unstable();
+        sort_packed_fixed64(
+            std::slice::from_raw_parts_mut(pointer.cast::<u64>(), length * 2),
+            varying.count_ones(),
+        );
         // Reverse expansion cannot overwrite a compact value not yet read.
         for index in (0..length).rev() {
             let compact = *pointer.cast::<u64>().add(index);
@@ -3488,6 +3673,61 @@ unsafe fn sort_compact_fixed128_bmi2(records: &mut [u128]) -> bool {
         }
     }
     true
+}
+
+/// Packing u128 records leaves the second half of their allocation available.
+/// Reuse it for byte-wise radix passes instead of allocating sort scratch or
+/// comparing every pair of compact keys. Only varying bytes need a pass, and
+/// the complete packed identity retains both the key and its RowId ordering.
+fn sort_packed_fixed64(storage: &mut [u64], varying_bits: u32) {
+    let length = storage.len() / 2;
+    let (values, scratch) = storage.split_at_mut(length);
+    if length < 4096 {
+        values.sort_unstable();
+        return;
+    }
+    // The packing mask already established this dense low-bit range. Reuse
+    // it instead of rescanning the entire packed arena before sorting.
+    let passes = varying_bits.div_ceil(8);
+    // Extra radix passes pay off while both halves fit a modest cache
+    // working set. High-entropy keys outside that range keep comparison
+    // sorting rather than repeatedly scattering through a large arena.
+    let pass_limit = if (16 * 1024..64 * 1024).contains(&length) {
+        6
+    } else {
+        4
+    };
+    if passes > pass_limit {
+        values.sort_unstable();
+        return;
+    }
+    let mut in_scratch = false;
+    for shift in (0..varying_bits).step_by(8) {
+        let (source, target) = if in_scratch {
+            (&scratch[..], &mut values[..])
+        } else {
+            (&values[..], &mut scratch[..])
+        };
+        let mut counts = [0usize; 256];
+        for value in source {
+            counts[((value >> shift) & 255) as usize] += 1;
+        }
+        let mut offset = 0;
+        for count in &mut counts {
+            let size = *count;
+            *count = offset;
+            offset += size;
+        }
+        for &value in source {
+            let slot = &mut counts[((value >> shift) & 255) as usize];
+            target[*slot] = value;
+            *slot += 1;
+        }
+        in_scratch = !in_scratch;
+    }
+    if in_scratch {
+        values.copy_from_slice(scratch);
+    }
 }
 
 /// In-place MSD radix over compact ordinals into an immutable fixed-record
@@ -4088,10 +4328,8 @@ fn reserve_offline_index_build_scratch<'a>(
             wait_for_offline_index_scratch(admission_guard)?;
             continue;
         }
-        let mut buffer_lease = reclaim_index_build_headroom(
-            db,
-            requested.saturating_add(progress_headroom),
-        )?;
+        let mut buffer_lease =
+            reclaim_index_build_headroom(db, requested.saturating_add(progress_headroom))?;
         let mut granted =
             clamp_index_build_scratch_to_headroom(requested, minimum, progress_headroom);
         let charge = loop {
@@ -4124,16 +4362,15 @@ fn reserve_offline_index_build_scratch<'a>(
         drop(buffer_lease);
         if offline_index_scratch_admission()
             .progress_headroom
-            .load(Ordering::Acquire) == 0
+            .load(Ordering::Acquire)
+            == 0
         {
             // Mandatory admission may reclaim more than the optional probe.
             // Do not assume it must fail: a peer or the reclaimer can release
             // memory between the two attempts. Keep the gate until this
             // decision so a new sorter cannot consume the reclaimed window.
-            let charge = ControlledMemoryCharge::try_new(
-                ControlledMemoryCategory::StorageScratch,
-                minimum,
-            )?;
+            let charge =
+                ControlledMemoryCharge::try_new(ControlledMemoryCategory::StorageScratch, minimum)?;
             drop(charge);
             if clamp_index_build_scratch_to_headroom(requested, minimum, own_headroom).is_some() {
                 continue;
@@ -5071,7 +5308,9 @@ impl Database {
                         return Ok(false);
                     }
                     visible_rows = visible_rows.saturating_add(1);
-                    if online && visible_rows % 4096 == 0 { self.report_index_build_progress(table.id, 4096); }
+                    if online && visible_rows % 4096 == 0 {
+                        self.report_index_build_progress(table.id, 4096);
+                    }
                     for sorter in &mut sorters {
                         sorter.push_row(self.data_dir(), table, &row.values, row.row_id)?;
                     }
@@ -5083,7 +5322,9 @@ impl Database {
                     heap.scan_mvcc_columns_direct_until(&needed_columns, visit)
                 }
             })?;
-            if online { self.report_index_build_progress(table.id, visible_rows % 4096); }
+            if online {
+                self.report_index_build_progress(table.id, visible_rows % 4096);
+            }
         }
         for sorter in &mut sorters {
             sorter.sort_degree = sorter_degree;
@@ -5235,7 +5476,8 @@ impl CompiledIndexKeyProgram {
                 .len()
                 .saturating_add(index.included_columns.len()),
         );
-        let mut direct = index.predicate.is_none() && !index.is_fulltext()
+        let mut direct = index.predicate.is_none()
+            && !index.is_fulltext()
             && !index.is_spatial()
             && !index.is_vector()
             && !index.has_multi_valued_parts();
@@ -5434,7 +5676,7 @@ impl CompiledIndexKeyProgram {
         row_id: RowId,
     ) -> EncodedIndexRecord {
         EncodedIndexRecord {
-            order_key: record.order_key.into_vec(),
+            order_key: record.order_key,
             materialized_key: record.materialized_key,
             row_id,
             has_null: record.has_null,
@@ -5937,6 +6179,45 @@ fn decode_fixed_order_key(bytes: &[u8], ops: &[FixedKeyOp]) -> Result<IndexKey, 
 #[cfg(test)]
 mod encoded_index_program_tests {
     #[test]
+    fn signed_order_decode_covers_every_width_and_sign_boundary() {
+        for width in 1..=8u8 {
+            let bits = u32::from(width) * 8;
+            let low = if width == 8 {
+                i64::MIN
+            } else {
+                -(1_i64 << (bits - 1))
+            };
+            let high = if width == 8 {
+                i64::MAX
+            } else {
+                (1_i64 << (bits - 1)) - 1
+            };
+            let check = |value| {
+                let key = IndexKey::from(vec![KeyPart::Int(value)]);
+                let encoded = encode_fixed_order_key(&key, &[FixedKeyOp::Signed(width)]).unwrap();
+                assert_eq!(decode_fixed_signed(&encoded, width), value, "width={width}");
+            };
+            for value in [low, low + 1, -1, 0, 1, high - 1, high] {
+                check(value);
+            }
+            if width <= 2 {
+                for value in low..=high {
+                    check(value);
+                }
+            } else {
+                let mut random = 0x5829_e4d1_c3a7_b60fu64;
+                let shift = 64 - bits;
+                for _ in 0..4096 {
+                    random ^= random << 13;
+                    random ^= random >> 7;
+                    random ^= random << 17;
+                    check(((random << shift) as i64) >> shift);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn encoded_leaf_transcode_matches_canonical_codec_for_all_fixed_types() {
         let mut cases = Vec::new();
         for width in 1..=8 {
@@ -6269,7 +6550,7 @@ mod encoded_index_program_tests {
             fs::write(&variable_path, &bytes).unwrap();
             let mut reader = EncodedRunReader::open(&variable_path, capacity).unwrap();
             let record = reader.next_record().unwrap().unwrap();
-            assert_eq!(record.order_key, key);
+            assert_eq!(record.order_key.as_slice(), key);
             assert_eq!(record.materialized_key.as_deref(), Some(payload.as_slice()));
             assert_eq!(record.row_id, row_id);
             assert!(record.has_null);
@@ -6297,7 +6578,7 @@ mod encoded_index_program_tests {
                 EncodedIndexRunCodec::append(
                     &mut writer,
                     &EncodedIndexRecord {
-                        order_key: vec![value],
+                        order_key: smallvec::smallvec![value],
                         materialized_key: Some(vec![value, 42]),
                         row_id: RowId {
                             page_id: value as u32,
@@ -6316,7 +6597,7 @@ mod encoded_index_program_tests {
         let records = merger.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!(records.len(), 3);
         for (value, record) in records.iter().enumerate() {
-            assert_eq!(record.order_key, vec![value as u8]);
+            assert_eq!(record.order_key.as_slice(), [value as u8]);
             assert_eq!(record.materialized_key, Some(vec![value as u8, 42]));
             assert_eq!(record.has_null, value == 0);
         }
@@ -6375,6 +6656,33 @@ mod encoded_index_program_tests {
                 .unwrap()
                 .next_record()
                 .is_err());
+        }
+    }
+
+    #[test]
+    fn packed_fixed64_radix_preserves_every_byte_and_scratch_boundary() {
+        for length in [0, 1, 4095, 4096, 8193, 65_537] {
+            for mask in [0, 0xff, 0xff00_ff00_0000_00ff, u64::MAX] {
+                let mut seed = 0x1234_5678_9abc_def0u64;
+                let mut values = (0..length)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        seed & mask
+                    })
+                    .collect::<Vec<_>>();
+                let mut expected = values.clone();
+                expected.sort_unstable();
+                values.resize(length * 2, u64::MAX);
+                let varying_bits = 64 - mask.leading_zeros();
+                sort_packed_fixed64(&mut values, varying_bits);
+                assert_eq!(
+                    &values[..length],
+                    expected,
+                    "length={length}, mask={mask:x}"
+                );
+            }
         }
     }
 
@@ -6468,6 +6776,96 @@ mod encoded_index_program_tests {
             );
         }
         assert_eq!(encoded_sorter_budget_weights(None, 3), [1, 1, 1]);
+    }
+
+    #[test]
+    fn resident_pair_cursor_matches_generic_validation_across_prefetch_batches() {
+        let (program, _) = record_for(
+            vec![ParamTarget::Int, ParamTarget::Int],
+            IndexKey::from(vec![KeyPart::Int(0), KeyPart::Int(0)]),
+            RowId {
+                page_id: 1,
+                slot_id: 0,
+            },
+        );
+        let program = Arc::new(program);
+        let key_width = program.fixed_key_width().unwrap();
+        let stride = key_width + 6;
+        assert!(stride > 16);
+        let mut bytes = Vec::new();
+        let mut order = Vec::new();
+        for (position, value) in (0..10_001i64).chain(std::iter::once(10_000)).enumerate() {
+            let key = IndexKey::from(vec![KeyPart::Int(value), KeyPart::Int(-13 * value)]);
+            bytes.extend_from_slice(&program.encode_key(&key).unwrap().order_key);
+            bytes.extend_from_slice(&(position as u32 + 1).to_be_bytes());
+            bytes.extend_from_slice(&0u16.to_be_bytes());
+            order.push(position as u32);
+        }
+        for unique in [false, true] {
+            let mut index = program.index.clone();
+            index.unique = unique;
+            let sorted = EncodedSortedRecords::Fixed {
+                key_width,
+                stride,
+                bytes: bytes.clone(),
+                order: order.clone(),
+            };
+            let mut oracle =
+                validated_encoded_record_iter(sorted, program.clone(), &index).unwrap();
+            let stream = ValidatedFixedPairIntIter::new(ValidatedFixedRecordCursor::new(
+                bytes.clone(),
+                order.clone(),
+                key_width,
+                stride,
+                program.clone(),
+                &index,
+            ));
+            build_with_prefetched_fixed_entries(stream, true, |mut stream| {
+                loop {
+                    match (stream.next(), oracle.next()) {
+                        (None, None) => break,
+                        (Some(Ok(((left, right), row_id))), Some(Ok(record))) => {
+                            assert_eq!(row_id, record.row_id);
+                            assert_eq!(
+                                program.materialize_key(&record).unwrap(),
+                                IndexKey::from(vec![KeyPart::Int(left), KeyPart::Int(right)])
+                            );
+                        }
+                        (Some(Err(actual)), Some(Err(expected))) => {
+                            assert!(unique);
+                            assert!(actual.is(crate::error::catalog::ER_DUP_ENTRY));
+                            assert_eq!(actual.message(), expected.message());
+                            break;
+                        }
+                        _ => panic!("resident pair cursor diverged from the generic stream"),
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        let mut index = program.index.clone();
+        index.primary = true;
+        index.unique = true;
+        let null_key = program
+            .encode_key(&IndexKey::from(vec![KeyPart::Null, KeyPart::Int(0)]))
+            .unwrap();
+        let mut bytes = null_key.order_key.to_vec();
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        let mut stream = ValidatedFixedPairIntIter::new(ValidatedFixedRecordCursor::new(
+            bytes,
+            vec![0],
+            key_width,
+            stride,
+            program,
+            &index,
+        ));
+        assert!(stream
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .is(crate::error::catalog::ER_INVALID_USE_OF_NULL));
     }
 
     #[test]
@@ -6777,12 +7175,8 @@ mod encoded_index_program_tests {
             // The last sorter consumes the remaining run capacity. These are
             // reservations, so reproducing admission does not need huge heaps.
             builds.push(
-                reserve_offline_index_build_scratch(
-                    &db,
-                    16 * 1024 * 1024 * 1024,
-                    4 * 1024 * 1024,
-                )
-                .unwrap(),
+                reserve_offline_index_build_scratch(&db, 16 * 1024 * 1024 * 1024, 4 * 1024 * 1024)
+                    .unwrap(),
             );
             let mut writers = Vec::new();
             for _ in &builds {
@@ -6804,16 +7198,12 @@ mod encoded_index_program_tests {
         use crate::engine::executor::mem_budget::with_test_effective_memory_limit;
 
         let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
-        let first = Database::open_with_durability(
-            &root.path().join("first"),
-            DurabilityMode::Strict,
-        )
-        .unwrap();
-        let second = Database::open_with_durability(
-            &root.path().join("second"),
-            DurabilityMode::Strict,
-        )
-        .unwrap();
+        let first =
+            Database::open_with_durability(&root.path().join("first"), DurabilityMode::Strict)
+                .unwrap();
+        let second =
+            Database::open_with_durability(&root.path().join("second"), DurabilityMode::Strict)
+                .unwrap();
         let first_capacity = first.buffer_pool.capacity_pages();
         let second_capacity = second.buffer_pool.capacity_pages();
         with_test_effective_memory_limit(16 * 1024 * 1024 * 1024, || {
@@ -6848,14 +7238,22 @@ mod encoded_index_program_tests {
                 let (lease, charge, _) = build;
                 drop(charge);
                 drop(lease);
-                assert!(matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+                assert!(matches!(
+                    early,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ));
                 assert_eq!(
-                    done_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+                    done_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap(),
                     4 * 1024 * 1024,
                 );
             });
             assert_eq!(
-                offline_index_scratch_admission().progress_headroom.load(Ordering::Acquire),
+                offline_index_scratch_admission()
+                    .progress_headroom
+                    .load(Ordering::Acquire),
                 0,
             );
         });

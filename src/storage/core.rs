@@ -4954,6 +4954,10 @@ pub(crate) struct HeapFile {
     #[allow(dead_code)]
     path: PathBuf,
     file: File,
+    #[cfg(target_os = "linux")]
+    shadow_direct_file: std::sync::OnceLock<Option<File>>,
+    #[cfg(target_os = "linux")]
+    shadow_direct_disabled: AtomicBool,
     /// Catalog id of the table this heap belongs to. Carried only on
     /// the file handle now — `RowId` no longer redundantly stores it
     /// (the file already knows which table it serves). Still used to
