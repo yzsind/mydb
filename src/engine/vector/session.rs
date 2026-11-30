@@ -36,6 +36,7 @@ impl IterativeScan {
 /// HNSW knobs resolved from the current session (or defaults if none).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HnswSessionConfig {
+    pub query_cache: bool,
     pub ef_search: u64,
     pub ef_search_explicit: bool,
     pub ef_dynamic_factor: u64,
@@ -61,6 +62,7 @@ pub(crate) const DEFAULT_IVF_NPROBE: u64 = 8;
 impl Default for HnswSessionConfig {
     fn default() -> Self {
         Self {
+            query_cache: true,
             ef_search: super::DEFAULT_EF_SEARCH as u64,
             ef_search_explicit: false,
             ef_dynamic_factor: 2,
@@ -155,6 +157,7 @@ mod tests {
         let capture = |value: u64| {
             let mut session = SessionContext::default();
             let vars = &mut session.sysvars;
+            vars.mydb_vector_query_cache = value == 73;
             vars.mydb_hnsw_ef_search = value;
             vars.mydb_hnsw_ef_search_explicit = true;
             vars.mydb_hnsw_ef_dynamic_factor = value + 1;

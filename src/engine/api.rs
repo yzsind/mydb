@@ -2934,6 +2934,7 @@ pub struct SessionSysVarState {
     /// default, so it can override a per-index `NPROBE` of another value.
     pub mydb_ivf_nprobe_explicit: bool,
     /// Exact heap rerank pool multiplier, independent of `nprobe`.
+    pub mydb_vector_query_cache: bool,
     pub mydb_ivf_rerank_mult: u64,
     pub mydb_ivf_rerank_mult_explicit: bool,
     pub mydb_hnsw_rerank_mult: u64,
@@ -3047,6 +3048,7 @@ impl Default for SessionSysVarState {
             mydb_hnsw_brute_filter_rows: hnsw_env_u64("MYDB_HNSW_BRUTE_FILTER_ROWS", 1_000),
             mydb_ivf_nprobe: hnsw_env_u64("MYDB_IVF_NPROBE", 8),
             mydb_ivf_nprobe_explicit: false,
+            mydb_vector_query_cache: true,
             mydb_ivf_rerank_mult: 4,
             mydb_ivf_rerank_mult_explicit: false,
             mydb_hnsw_rerank_mult: 4,

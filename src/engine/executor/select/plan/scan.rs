@@ -6671,6 +6671,7 @@ pub(super) fn execute_vector_index_scan(
     // `examined` counts distinct heap reads against `max_scan_tuples`.
     let mut seen: std::collections::HashSet<(u64, RowId)> = std::collections::HashSet::new();
     let mut examined = 0usize;
+    let mut merged_upserts = false;
     let exact_fallback = 'candidate_search: loop {
         if !is_ivf && candidate_want.saturating_mul(storage_ids.len()) > max_scan {
             break true;
@@ -6684,6 +6685,7 @@ pub(super) fn execute_vector_index_scan(
         let mut candidates: Vec<(u64, RowId, f64)> = Vec::new();
         let mut all_backends_exhausted = true;
         let mut pool_saturated = false;
+        let mut unseen_bound = f64::INFINITY;
         for sid in &storage_ids {
             let request = vector::VectorSearchRequest {
                 candidate_limit: candidate_want,
@@ -6714,7 +6716,13 @@ pub(super) fn execute_vector_index_scan(
                 Err(index_error) => return Err(index_error),
             };
             exact_order &= part_result.exact_order;
-            pool_saturated |= part_result.candidates.len() >= candidate_want;
+            let saturated = part_result.candidates.len() >= candidate_want;
+            pool_saturated |= saturated;
+            if is_ivf && part_result.exact_order && saturated {
+                if let Some(&(_, distance)) = part_result.candidates.last() {
+                    unseen_bound = unseen_bound.min(distance);
+                }
+            }
             all_backends_exhausted &= part_result.exhausted;
             candidates.extend(
                 part_result
@@ -6727,6 +6735,13 @@ pub(super) fn execute_vector_index_scan(
                 // The graph distance for a transaction-local UPDATE would be
                 // stale, so exact-score the complete merged pool below and
                 // disable the exact-order early exit for this statement.
+                if late_materialize && examined != 0 {
+                    // A commit began publishing during a widening pass. The
+                    // already retained heap scores predate this overlay.
+                    break 'candidate_search true;
+                }
+                merged_upserts = true;
+                late_materialize = false;
                 exact_order = false;
                 candidates.extend(
                     txn_delta
@@ -6945,6 +6960,26 @@ pub(super) fn execute_vector_index_scan(
         }
         if budget_exhausted {
             break true;
+        }
+        // A locally updated nearest row can move behind the first unseen
+        // posting. Merely retaining k visible rows would leave that displaced
+        // row at rank k. Refill the same lists until k authoritative heap
+        // distances beat the frontier of every still-saturated partition.
+        if merged_upserts
+            && unseen_bound.is_finite()
+            && scored.len() >= k
+            && scored
+                .iter()
+                .filter(|(d, _)| *d <= unseen_bound)
+                .take(k)
+                .count()
+                < k
+        {
+            if examined >= max_scan || candidate_want >= max_scan {
+                break true;
+            }
+            candidate_want = candidate_want.saturating_mul(2).min(max_scan);
+            continue;
         }
         let boundary_ties = !is_ivf
             && metric == vector::Metric::Dot

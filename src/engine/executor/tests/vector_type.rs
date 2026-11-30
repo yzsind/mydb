@@ -4445,6 +4445,19 @@ fn ivf_transaction_delta_is_read_your_writes_and_rollback_safe() {
         vec![2],
         "KNN must merge this transaction's deferred vector replacement"
     );
+    // The old postings still put row 2 first at its former coordinates.
+    // Its replacement must not displace a nearer, previously unseen row.
+    engine
+        .execute_with_session(&mut tx, "SET SESSION mydb_ivf_rerank_mult=1")
+        .unwrap();
+    assert_eq!(
+        id_list_session(
+            &engine,
+            &mut tx,
+            "SELECT /*+ IVF_NPROBE(3) */ id FROM items ORDER BY DISTANCE(emb,'[1.9,0,0]') LIMIT 1"
+        ),
+        vec![1],
+    );
     engine.execute_with_session(&mut tx, "ROLLBACK").unwrap();
     assert_eq!(
         id_list(

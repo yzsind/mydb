@@ -737,35 +737,80 @@ impl MappedVectorNavigation {
         Ok(&page[start..start + datatype.payload_len(dimension)])
     }
 
-    /// Borrow the IVF scan-code record at `location` while the caller retains
-    /// the mapping read guard.
-    #[inline]
-    pub(crate) fn ivf_code(&self, location: u64, code_len: usize) -> Result<&[u8], QueryError> {
-        let page = self.page(location)?;
-        ivf_code_page_record(page, usize::from(vid_slot(location)), code_len).ok_or_else(|| {
-            error(
-                crate::error::catalog::ER_GET_ERRNO,
-                "corrupt mapped IVF scan-code record",
-            )
-        })
+    /// Sequential posting slots share the same validated page and stride.
+    /// The borrowed page lives only as long as the immutable mapping guard.
+    pub(crate) fn ivf_codes<'a>(
+        &'a self,
+        code_len: usize,
+        first_len: usize,
+    ) -> impl FnMut(u64) -> Result<(&'a [u8], &'a [u8]), QueryError> {
+        let mut current = None;
+        let mut page: &[u8] = &[];
+        let mut count = 0;
+        let mut layout = IvfCodeLayout::new(code_len, first_len, IVF_CODE_TAG);
+        move |location| {
+            let page_id = vid_page(location);
+            if current != Some(page_id) {
+                let next = self.page(location)?;
+                count = ivf_code_page_count(next, code_len)
+                    .ok_or_else(crate::engine::vector::persistence::corrupt)?;
+                layout = IvfCodeLayout::new(code_len, first_len, read_u32(next, IVF_CODE_OFF_TAG));
+                page = next;
+                current = Some(page_id);
+            }
+            let slot = usize::from(vid_slot(location));
+            if slot >= count {
+                return Err(crate::engine::vector::persistence::corrupt());
+            }
+            let (start, suffix) = layout.offsets(slot);
+            Ok((
+                &page[start + 8..start + 8 + first_len],
+                &page[suffix..suffix + code_len - first_len],
+            ))
+        }
     }
 
-    /// Timing hint for a later `ivf_code`; it validates and dereferences
-    /// nothing, and is skipped outside the mapped file.
+    /// Hint a code record, or a later code page's header, without dereferencing it.
+    /// The record width always determines its stride, independently of hint size.
     #[inline]
-    pub(crate) fn prefetch_ivf_code(&self, location: u64, code_len: usize) {
+    pub(crate) fn prefetch_ivf_code(
+        &self,
+        location: u64,
+        code_len: usize,
+        hint_len: usize,
+        page_ahead: bool,
+    ) {
         let page = vid_page(location) as usize;
-        let start = page
-            .saturating_mul(PAGE_SIZE)
-            .saturating_add(IVF_CODE_OFF_RECORDS + 8)
-            .saturating_add(usize::from(vid_slot(location)) * ivf_code_stride(code_len));
-        if page == 0 || start.saturating_add(code_len) > self.len {
+        let page_start = page.saturating_mul(PAGE_SIZE);
+        let (start, bytes) = if page_ahead {
+            if vid_slot(location) != 0 {
+                return;
+            }
+            // Page validation consumes this line before its first code record.
+            (page_start, 1)
+        } else {
+            (
+                page_start
+                    .saturating_add(IVF_CODE_OFF_RECORDS + 8)
+                    .saturating_add(
+                        usize::from(vid_slot(location))
+                            * (ivf_code_stride(code_len) - (code_len - hint_len)),
+                    ),
+                hint_len,
+            )
+        };
+        if page == 0 || start.saturating_add(bytes) > self.len {
             return;
         }
-        // SAFETY: `start..start + code_len` lies inside the mapping.
+        // SAFETY: the hinted range lies inside the live mapping.
         unsafe {
             let address = self.address.cast::<i8>().add(start);
-            for offset in (0..code_len).step_by(64) {
+            let line = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+                128
+            } else {
+                64
+            };
+            for offset in (0..bytes).step_by(line) {
                 crate::engine::vector::distance::prefetch_read(address.add(offset));
             }
         }

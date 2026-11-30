@@ -1086,6 +1086,15 @@ pub(crate) fn register(reg: &mut Registry) {
         4,
     );
 
+    register_session_bool(
+        reg,
+        "mydb_vector_query_cache",
+        |s| s.sysvars.mydb_vector_query_cache,
+        |s, b| s.sysvars.mydb_vector_query_cache = b,
+        "Reuse and publish exact repeated vector query candidates for this session.",
+        true,
+    );
+
     // IVF query-time knob: number of inverted-file cells probed per KNN
     // query (the IVF analogue of HNSW `ef_search`). pgvector-style dot-form
     // alias `ivf.nprobe` for muscle memory / tooling parity.

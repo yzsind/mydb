@@ -33,6 +33,7 @@ const CENTER_BLOCK: usize = 64;
 const MIN_NORM_SQUARED: f32 = 1e-30;
 const MAX_NORM_SQUARED: f32 = 1e30;
 /// Centroids per AVX-512 panel: one zmm register of f32 lanes.
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 const PANEL: usize = 16;
 /// Rows per panel micro-kernel step (6 rows × 2 panels = 12 accumulators).
 #[cfg(target_arch = "x86_64")]
@@ -131,6 +132,11 @@ unsafe impl Send for RowRef<'_> {}
 unsafe impl Sync for RowRef<'_> {}
 
 impl<'a> RowRef<'a> {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    pub(super) unsafe fn read(&self, k: usize) -> f32 {
+        read_unaligned(self.ptr.add(k))
+    }
+
     pub(crate) fn from_f32(row: &'a [f32]) -> Self {
         Self {
             ptr: row.as_ptr(),
@@ -416,6 +422,8 @@ pub(crate) struct PreparedCentroids {
     /// AVX-512 GEMM layout (built only when that kernel is in use).
     #[cfg(target_arch = "x86_64")]
     panels: Option<Panels>,
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    sme: Option<super::centroids_sme::SmeCenters>,
 }
 
 /// Centroids packed for the AVX-512 broadcast micro-kernel: each panel holds
@@ -497,6 +505,8 @@ impl PreparedCentroids {
         #[cfg(target_arch = "x86_64")]
         let panels =
             (Isa::detected() == Isa::Avx512).then(|| Panels::new(&data, &bias, &scale, dim));
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let sme = super::centroids_sme::SmeCenters::new(&data, dim);
         Some(Self {
             dim,
             count,
@@ -505,11 +515,20 @@ impl PreparedCentroids {
             scale,
             #[cfg(target_arch = "x86_64")]
             panels,
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            sme,
         })
     }
 
     /// Bytes a preparation of `count × dim` centroids allocates (upper bound).
     pub(crate) fn bytes_for(count: usize, dim: usize) -> usize {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let panels = count
+            .div_ceil(64)
+            .saturating_mul(64)
+            .saturating_mul(dim)
+            .saturating_mul(4);
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
         let panels = count
             .div_ceil(PANEL)
             .next_multiple_of(2)
@@ -601,6 +620,10 @@ impl PreparedCentroids {
 
     fn assign_with(&self, isa: Isa, rows: &[RowRef<'_>], out: &mut [u32]) {
         assert_eq!(rows.len(), out.len());
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if isa == Isa::Neon && self.assign_sme(rows, out) {
+            return;
+        }
         #[cfg(target_arch = "x86_64")]
         if isa == Isa::Avx512 {
             if let Some(panels) = &self.panels {
@@ -648,6 +671,44 @@ impl PreparedCentroids {
                 };
             }
         }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    fn assign_sme(&self, rows: &[RowRef<'_>], out: &mut [u32]) -> bool {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        let Some(sme) = &self.sme else {
+            return false;
+        };
+        let width = sme.lanes;
+        let count = sme.panels * width * width;
+        let Some(_scratch) = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::StorageScratch,
+            (self.dim * width + count) * 4,
+        ) else {
+            return false;
+        };
+        let mut packed = vec![0.0; self.dim * width];
+        let mut dots = vec![0.0; count];
+        for (block, assigned) in rows.chunks(width).zip(out.chunks_mut(width)) {
+            sme.pack(block, self.dim, &mut packed);
+            sme.dots(&packed, self.dim, &mut dots);
+            for (r, slot) in assigned.iter_mut().enumerate() {
+                let mut best = (f32::INFINITY, EXACT);
+                if self.row_in_domain(block[r]) {
+                    for c in 0..self.count {
+                        let dot = dots[(c / width * width + r) * width + c % width];
+                        let key = self.bias[c] + self.scale[c] * dot;
+                        if key < best.0 {
+                            best = (key, c as u32);
+                        }
+                    }
+                }
+                *slot = if best.0.is_finite() { best.1 } else { EXACT };
+            }
+        }
+        true
     }
 
     /// AVX-512 GEMM-style assignment over [`Panels`]: each step broadcasts

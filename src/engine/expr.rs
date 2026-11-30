@@ -1714,6 +1714,7 @@ fn vector_search_config_from_session(
         brute_filter_rows: s.sysvars.mydb_hnsw_brute_filter_rows,
         ivf_nprobe: s.sysvars.mydb_ivf_nprobe,
         ivf_nprobe_explicit: s.sysvars.mydb_ivf_nprobe_explicit,
+        query_cache: s.sysvars.mydb_vector_query_cache,
         ivf_rerank_mult: s.sysvars.mydb_ivf_rerank_mult,
         ivf_rerank_mult_explicit: s.sysvars.mydb_ivf_rerank_mult_explicit,
         hnsw_rerank_mult: s.sysvars.mydb_hnsw_rerank_mult,

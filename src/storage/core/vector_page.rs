@@ -735,10 +735,13 @@ fn node_page_append_native(
 // IVF scan-code page: a node page without slots (so node scans skip it, like
 // overflow pages) holding fixed-stride code records of one list:
 //   [32..40] list u64   [40..44] count u32   [44..48] IVF_CODE_TAG
-//   [48..]   count × { data vid u64, code record } at `ivf_code_stride`.
+//   Interleaved pages store data vid followed by the complete code.
+//   Split pages store data vid and the first-pass segment at the front,
+//   with the refinement segments growing backward from the page end.
 // Overflow pages keep [44..48] zero. A code record's location is
 // `vid_make(page_id, index)`.
 const IVF_CODE_TAG: u32 = 0x4356_4931; // "1IVC"
+const IVF_SPLIT_CODE_TAG: u32 = 0x4356_4932; // "2IVC"
 const IVF_CODE_OFF_LIST: usize = 32;
 const IVF_CODE_OFF_COUNT: usize = 40;
 const IVF_CODE_OFF_TAG: usize = 44;
@@ -752,18 +755,61 @@ fn ivf_code_capacity(code_len: usize) -> usize {
     ((PAGE_SIZE - IVF_CODE_OFF_RECORDS) / ivf_code_stride(code_len)).min(u16::MAX as usize)
 }
 
-fn format_ivf_code_page(buf: &mut [u8], list: u64) {
+/// Prefix records grow from the page head, suffix records from the end.
+/// Their total stride is the same as the original interleaved format.
+#[derive(Clone, Copy)]
+struct IvfCodeLayout {
+    first_len: usize,
+    prefix_stride: usize,
+    suffix_stride: usize,
+}
+impl IvfCodeLayout {
+    fn new(code_len: usize, first_len: usize, tag: u32) -> Self {
+        let suffix_stride = if tag == IVF_SPLIT_CODE_TAG {
+            code_len - first_len
+        } else {
+            0
+        };
+        Self {
+            first_len,
+            prefix_stride: ivf_code_stride(code_len) - suffix_stride,
+            suffix_stride,
+        }
+    }
+    #[inline]
+    fn offsets(&self, slot: usize) -> (usize, usize) {
+        let start = IVF_CODE_OFF_RECORDS + slot * self.prefix_stride;
+        let suffix = if self.suffix_stride == 0 {
+            start + 8 + self.first_len
+        } else {
+            PAGE_SIZE - (slot + 1) * self.suffix_stride
+        };
+        (start, suffix)
+    }
+}
+fn format_ivf_code_page(buf: &mut [u8], list: u64, split: bool) {
     format_empty_node_page(buf);
     write_u16(buf, NODE_OFF_HEAP_TOP, NODE_OFF_DIRECTORY as u16);
     write_u64(buf, IVF_CODE_OFF_LIST, list);
     write_u32(buf, IVF_CODE_OFF_COUNT, 0);
-    write_u32(buf, IVF_CODE_OFF_TAG, IVF_CODE_TAG);
+    write_u32(
+        buf,
+        IVF_CODE_OFF_TAG,
+        if split {
+            IVF_SPLIT_CODE_TAG
+        } else {
+            IVF_CODE_TAG
+        },
+    );
 }
 
 /// Record count of a well-formed code page for `code_len`-byte codes.
 fn ivf_code_page_count(buf: &[u8], code_len: usize) -> Option<usize> {
     if buf.len() != PAGE_SIZE
-        || read_u32(buf, IVF_CODE_OFF_TAG) != IVF_CODE_TAG
+        || !matches!(
+            read_u32(buf, IVF_CODE_OFF_TAG),
+            IVF_CODE_TAG | IVF_SPLIT_CODE_TAG
+        )
         || read_u16(buf, NODE_OFF_SLOT_COUNT) != 0
     {
         return None;
@@ -772,26 +818,24 @@ fn ivf_code_page_count(buf: &[u8], code_len: usize) -> Option<usize> {
     (count <= ivf_code_capacity(code_len)).then_some(count)
 }
 
-fn ivf_code_page_push(buf: &mut [u8], list: u64, data_vid: VecId, code: &[u8]) -> Option<u16> {
+fn ivf_code_page_push(
+    buf: &mut [u8],
+    list: u64,
+    data_vid: VecId,
+    code: &[u8],
+    first_len: usize,
+) -> Option<u16> {
     let count = ivf_code_page_count(buf, code.len())?;
     if read_u64(buf, IVF_CODE_OFF_LIST) != list || count >= ivf_code_capacity(code.len()) {
         return None;
     }
-    let start = IVF_CODE_OFF_RECORDS + count * ivf_code_stride(code.len());
+    let layout = IvfCodeLayout::new(code.len(), first_len, read_u32(buf, IVF_CODE_OFF_TAG));
+    let (start, suffix) = layout.offsets(count);
     write_u64(buf, start, data_vid);
-    buf[start + 8..start + 8 + code.len()].copy_from_slice(code);
+    buf[start + 8..start + 8 + first_len].copy_from_slice(&code[..first_len]);
+    buf[suffix..suffix + code.len() - first_len].copy_from_slice(&code[first_len..]);
     write_u32(buf, IVF_CODE_OFF_COUNT, count as u32 + 1);
     Some(count as u16)
-}
-
-/// The code record at `index` of a well-formed code page.
-#[inline]
-fn ivf_code_page_record(buf: &[u8], index: usize, code_len: usize) -> Option<&[u8]> {
-    if index >= ivf_code_page_count(buf, code_len)? {
-        return None;
-    }
-    let start = IVF_CODE_OFF_RECORDS + index * ivf_code_stride(code_len) + 8;
-    buf.get(start..start + code_len)
 }
 
 /// Locate a record offset by slot, validating bounds.
@@ -2357,9 +2401,10 @@ impl VectorIndexFile {
         list: u64,
         data_vid: VecId,
         code: &[u8],
+        first_len: usize,
         hint: &AtomicU64,
     ) -> Result<u64, QueryError> {
-        if ivf_code_capacity(code.len()) == 0 {
+        if first_len > code.len() || ivf_code_capacity(code.len()) == 0 {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "vector index: IVF scan code exceeds page capacity",
@@ -2368,10 +2413,12 @@ impl VectorIndexFile {
         let push = |page_id: u64| -> Result<Option<u64>, QueryError> {
             let _latch = self.page_latch(page_id);
             let index = self.rmw_node_page(0, page_id, |bytes| {
-                Ok(match ivf_code_page_push(bytes, list, data_vid, code) {
-                    Some(index) => (Some(index), true),
-                    None => (None, false),
-                })
+                Ok(
+                    match ivf_code_page_push(bytes, list, data_vid, code, first_len) {
+                        Some(index) => (Some(index), true),
+                        None => (None, false),
+                    },
+                )
             })?;
             Ok(index.map(|index| vid_make(page_id, index)))
         };
@@ -2390,19 +2437,20 @@ impl VectorIndexFile {
         }
         let new_page = self.alloc_node_page(0)?;
         let mut bytes = vec![0u8; PAGE_SIZE];
-        format_ivf_code_page(&mut bytes, list);
-        let index = ivf_code_page_push(&mut bytes, list, data_vid, code)
+        format_ivf_code_page(&mut bytes, list, first_len < code.len());
+        let index = ivf_code_page_push(&mut bytes, list, data_vid, code, first_len)
             .expect("a fresh code page holds at least one record (checked above)");
         self.write_page(0, new_page, bytes)?;
         hint.store(new_page, Ordering::Release);
         Ok(vid_make(new_page, index))
     }
 
-    /// Visit every IVF scan-code record: `(location, data vid, code)`.
-    pub(crate) fn for_each_ivf_code(
+    /// Visit the stable posting location and data vid of each IVF scan code.
+    pub(crate) fn for_each_ivf_code_location(
         &self,
         code_len: usize,
-        mut f: impl FnMut(u64, VecId, &[u8]),
+        first_len: usize,
+        mut f: impl FnMut(u64, VecId),
     ) -> Result<(), QueryError> {
         let next = self.meta_state.lock().meta.node_next_page_id;
         let require_checksum = !self.build_mode.load(Ordering::Acquire);
@@ -2410,7 +2458,10 @@ impl VectorIndexFile {
             self.buffer_pool
                 .with_raw_page(self.page_key(page_id), |bytes| {
                     if read_u32(bytes, 0) != VEC_NODE_MAGIC
-                        || read_u32(bytes, IVF_CODE_OFF_TAG) != IVF_CODE_TAG
+                        || !matches!(
+                            read_u32(bytes, IVF_CODE_OFF_TAG),
+                            IVF_CODE_TAG | IVF_SPLIT_CODE_TAG
+                        )
                         || read_u16(bytes, NODE_OFF_SLOT_COUNT) != 0
                     {
                         return Ok(());
@@ -2427,14 +2478,11 @@ impl VectorIndexFile {
                             "corrupt IVF scan-code page",
                         )
                     })?;
-                    let stride = ivf_code_stride(code_len);
+                    let layout =
+                        IvfCodeLayout::new(code_len, first_len, read_u32(bytes, IVF_CODE_OFF_TAG));
                     for index in 0..count {
-                        let start = IVF_CODE_OFF_RECORDS + index * stride;
-                        f(
-                            vid_make(page_id, index as u16),
-                            read_u64(bytes, start),
-                            &bytes[start + 8..start + 8 + code_len],
-                        );
+                        let (start, _) = layout.offsets(index);
+                        f(vid_make(page_id, index as u16), read_u64(bytes, start));
                     }
                     Ok(())
                 })?;
@@ -3785,6 +3833,38 @@ mod vector_page_tests {
             32,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn ivf_split_pages_preserve_both_segments_up_to_the_last_slot() {
+        let width = 380;
+        let prefix = 252;
+        for split in [false, true] {
+            let mut page = vec![0; PAGE_SIZE];
+            format_ivf_code_page(&mut page, 7, split);
+            let layout = IvfCodeLayout::new(width, prefix, read_u32(&page, IVF_CODE_OFF_TAG));
+            for i in 0..ivf_code_capacity(width) {
+                let row: Vec<u8> = (0..width).map(|j| (37 * i + j) as u8).collect();
+                assert_eq!(
+                    ivf_code_page_push(&mut page, 7, i as u64 + 1, &row, prefix),
+                    Some(i as u16)
+                );
+            }
+            assert!(ivf_code_page_push(&mut page, 7, 123, &vec![0; width], prefix).is_none());
+            for i in 0..ivf_code_page_count(&page, width).unwrap() {
+                let (head, tail) = layout.offsets(i);
+                assert_eq!(read_u64(&page, head), i as u64 + 1);
+                let row: Vec<_> = page[head + 8..head + 8 + prefix]
+                    .iter()
+                    .chain(&page[tail..tail + width - prefix])
+                    .copied()
+                    .collect();
+                assert!(row
+                    .iter()
+                    .enumerate()
+                    .all(|(j, &v)| v == (37 * i + j) as u8));
+            }
+        }
     }
 
     #[test]

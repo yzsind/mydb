@@ -224,6 +224,7 @@ impl VectorGraph {
         match self {
             Self::Paged(graph) => graph.evict_query_navigation(),
             Self::NativeHnsw(graph) => graph.evict_query_navigation(),
+            Self::NativeIvf(graph) => graph.evict_query_navigation(),
             _ => {}
         }
     }

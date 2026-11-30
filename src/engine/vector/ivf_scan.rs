@@ -1,0 +1,359 @@
+//! Exact IVF scanning with an optional low-rank cosine projection.
+//! A leading block of coordinates bounds every row. Only rows that can
+//! reach the current top-k threshold need the trailing block or exact payload.
+use super::distance::{dot_i8, dot_i8_batch4_ptrs, Metric};
+use super::ivf_projection::{Projection, TILE};
+use super::scan_codes::{f32_at_least, ScanCodec, ScanQuery};
+use crate::types::QueryError;
+
+// First coordinate followed by (scale, quantization error, tail norm) for each block.
+const HEADER: usize = 7 * 4;
+const VERSION: u8 = 5;
+
+#[derive(Debug)]
+pub(super) enum IvfCodec {
+    Affine(ScanCodec),
+    Projected(Projection, usize),
+}
+pub(super) enum IvfQuery {
+    Affine(ScanQuery),
+    Projected(ProjectedQuery),
+}
+
+impl IvfCodec {
+    pub(super) fn train<T: AsRef<[f32]>, I: Iterator<Item = T> + Clone>(
+        dim: usize,
+        metric: Metric,
+        sample: I,
+    ) -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        if metric == Metric::Cosine {
+            if let Some((p, first)) = Projection::train(dim, sample.clone()) {
+                return Some(Self::Projected(p, first));
+            }
+        }
+        ScanCodec::train(dim, metric, sample).map(Self::Affine)
+    }
+    pub(super) fn dimension(&self) -> usize {
+        match self {
+            Self::Affine(c) => c.dimension(),
+            Self::Projected(p, _) => p.dimension(),
+        }
+    }
+    pub(super) fn record_len(&self) -> usize {
+        match self {
+            Self::Affine(c) => c.record_len(),
+            Self::Projected(p, _) => HEADER + p.rank() + 1,
+        }
+    }
+    pub(super) fn first_pass_len(&self) -> usize {
+        match self {
+            Self::Affine(c) => c.record_len(),
+            Self::Projected(_, first) => HEADER + first,
+        }
+    }
+    pub(super) fn allocated_bytes(&self) -> usize {
+        match self {
+            Self::Affine(c) => c.allocated_bytes(),
+            Self::Projected(p, _) => p.allocated_bytes() + std::mem::size_of::<Self>(),
+        }
+    }
+    pub(super) fn serialize(&self) -> Vec<u8> {
+        match self {
+            Self::Affine(c) => c.serialize(),
+            Self::Projected(p, first) => {
+                let mut bytes = vec![VERSION];
+                bytes.extend_from_slice(&(*first as u32).to_le_bytes());
+                bytes.extend(p.serialize());
+                bytes
+            }
+        }
+    }
+    pub(super) fn deserialize(bytes: &[u8]) -> Result<Self, QueryError> {
+        if bytes.first() == Some(&VERSION) {
+            let corrupt = super::persistence::corrupt;
+            let first = u32::from_le_bytes(bytes.get(1..5).ok_or_else(corrupt)?.try_into().unwrap())
+                as usize;
+            let p = Projection::deserialize(&bytes[5..])?;
+            if first == 0 || first > p.rank() || first % 16 != 0 {
+                return Err(corrupt());
+            }
+            Ok(Self::Projected(p, first))
+        } else if bytes.first() == Some(&4) {
+            let p = Projection::deserialize(&bytes[1..])?;
+            let first = (p.rank() + 1) / 2;
+            Ok(Self::Projected(p, first))
+        } else {
+            ScanCodec::deserialize(bytes).map(Self::Affine)
+        }
+    }
+    pub(super) fn metric(&self) -> Metric {
+        match self {
+            Self::Affine(c) => c.metric(),
+            Self::Projected(_, _) => Metric::Cosine,
+        }
+    }
+    pub(super) fn encode(&self, row: &[f32], out: &mut [u8]) -> bool {
+        match self {
+            Self::Affine(c) => c.encode(row, out),
+            Self::Projected(p, first) => {
+                out.len() == self.record_len()
+                    && p.lift_batch(&[row]).pop().flatten().is_some_and(|mut v| {
+                        encode_lifted(&mut v, *first, out);
+                        true
+                    })
+            }
+        }
+    }
+    pub(super) fn build_scratch(&self, rows: usize, threads: usize) -> usize {
+        match self {
+            Self::Projected(p, _) => rows
+                .min(TILE.saturating_mul(threads.max(1)))
+                .saturating_mul((p.dimension() + p.rank() + 1) * 16 + 128),
+            _ => 0,
+        }
+    }
+    pub(super) fn batch_codes(
+        &self,
+        values: &[&crate::vector::VectorValue],
+    ) -> Option<Vec<Option<Box<[u8]>>>> {
+        let Self::Projected(p, first) = self else {
+            return None;
+        };
+        let mut out = Vec::with_capacity(values.len());
+        for tile in values.chunks(TILE) {
+            let decoded: Vec<_> = tile.iter().map(|v| super::codec::to_f32(*v)).collect();
+            out.extend(p.lift_batch(&decoded).into_iter().map(|v| {
+                v.map(|mut v| {
+                    let mut record = vec![0; self.record_len()].into_boxed_slice();
+                    encode_lifted(&mut v, *first, &mut record);
+                    record
+                })
+            }));
+        }
+        Some(out)
+    }
+    pub(super) fn prepare(&self, query: &[f32]) -> Option<IvfQuery> {
+        match self {
+            Self::Affine(c) => ScanQuery::new(c, query).map(IvfQuery::Affine),
+            Self::Projected(p, first) => {
+                use crate::engine::executor::mem_budget::{
+                    ControlledMemoryCategory, ControlledMemoryCharge,
+                };
+                // The query's existing dimension charge covers the packed codes.
+                // Reserve the temporary normalized row and projection buffers;
+                // under memory pressure the caller can still scan exact payloads.
+                let _scratch = ControlledMemoryCharge::try_new(
+                    ControlledMemoryCategory::StorageScratch,
+                    self.build_scratch(1, 1),
+                )
+                .ok()?;
+                Some(IvfQuery::Projected(ProjectedQuery::new(
+                    p.lift_batch(&[query]).pop().flatten()?,
+                    p.dimension(),
+                    *first,
+                )))
+            }
+        }
+    }
+}
+
+fn norm(v: &[f32]) -> f64 {
+    v.iter().map(|&a| f64::from(a).powi(2)).sum::<f64>().sqrt()
+}
+fn quantize(block: &[f32], codes: &mut [u8]) -> (f32, f32) {
+    let scale = block.iter().map(|v| v.abs()).fold(0.0, f32::max) / 127.;
+    let inv = if scale > 0. {
+        f64::from(scale).recip()
+    } else {
+        0.
+    };
+    let mut squared = 0.;
+    for (&v, c) in block.iter().zip(codes) {
+        let value = (f64::from(v) * inv).round().clamp(-127., 127.) as i8;
+        *c = value as u8;
+        squared += (f64::from(v) - f64::from(scale) * f64::from(value)).powi(2);
+    }
+    (
+        scale,
+        f32_at_least(squared.sqrt() * (1. + 4. * block.len() as f64 * f64::EPSILON)),
+    )
+}
+fn encode_lifted(lifted: &mut [f32], split: usize, out: &mut [u8]) {
+    let first = std::mem::take(&mut lifted[0]);
+    let tail1 = f32_at_least(norm(&lifted[split..]));
+    let tail2 = std::mem::take(lifted.last_mut().unwrap());
+    let (head, codes) = out.split_at_mut(HEADER);
+    let (scale1, err1) = quantize(&lifted[..split], &mut codes[..split]);
+    let (scale2, err2) = quantize(&lifted[split..], &mut codes[split..]);
+    for (dst, v) in head
+        .chunks_exact_mut(4)
+        .zip([first, scale1, err1, tail1, scale2, err2, tail2])
+    {
+        dst.copy_from_slice(&v.to_le_bytes());
+    }
+}
+fn signed(b: &[u8]) -> &[i8] {
+    // SAFETY: i8 and u8 have identical alignment and every byte is valid.
+    unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len()) }
+}
+#[inline]
+fn field(row: &[u8; HEADER], n: usize) -> f64 {
+    f64::from(f32::from_le_bytes(
+        row[n * 4..n * 4 + 4].try_into().unwrap(),
+    ))
+}
+
+struct QueryBlock {
+    codes: Vec<u8>,
+    scale: f64,
+    error: f64,
+    norm: f64,
+    tail: f64,
+}
+impl QueryBlock {
+    fn new(v: &[f32], tail: f64) -> Self {
+        let mut codes = vec![0; v.len()];
+        let (scale, err) = quantize(v, &mut codes);
+        // Quantized-query norm bounds its product with row quantization error.
+        Self {
+            codes,
+            scale: f64::from(scale),
+            error: f64::from(err) * 1.00001,
+            norm: norm(v) + f64::from(err),
+            tail,
+        }
+    }
+    #[inline]
+    fn contribution(&self, row: &[u8; HEADER], header: usize, dot: i32) -> (f64, f64) {
+        let value = f64::from(dot) * self.scale * field(row, header);
+        let error = self.error + self.norm * field(row, header + 1);
+        (value, error)
+    }
+}
+
+pub(super) struct ProjectedQuery {
+    first: f64,
+    blocks: [QueryBlock; 2],
+    slack: f64,
+}
+impl ProjectedQuery {
+    fn new(mut lifted: Vec<f32>, source_dim: usize, split: usize) -> Self {
+        let first = f64::from(std::mem::take(&mut lifted[0]));
+        let tail1 = norm(&lifted[split..]);
+        let tail2 = f64::from(std::mem::take(lifted.last_mut().unwrap()));
+        let blocks = [
+            QueryBlock::new(&lifted[..split], tail1),
+            QueryBlock::new(&lifted[split..], tail2),
+        ];
+        // Covers f32 coordinate conversion, f64 projection and the original
+        // scorer's f32 dot/norm reductions in the source dimension.
+        let slack = 1e-5 + 2. * (source_dim + 32) as f64 * f64::from(f32::EPSILON);
+        Self {
+            first,
+            blocks,
+            slack,
+        }
+    }
+
+    fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
+        let [a, b] = &self.blocks;
+        let split = HEADER + a.codes.len();
+        let prefix = |i: usize| signed(&rows[i].0[HEADER..split]);
+        let dots = dot_i8_batch4_ptrs(
+            signed(&a.codes),
+            [prefix(0), prefix(1), prefix(2), prefix(3)],
+        );
+        let mut bounds = [(0., 0.); 4];
+        for (i, dst) in bounds.iter_mut().enumerate() {
+            let (row, suffix) = rows[i];
+            let header: &[u8; HEADER] = row[..HEADER].try_into().unwrap();
+            let (dot, err) = a.contribution(header, 1, dots[i]);
+            let d = 1. - self.first * field(header, 0) - dot;
+            let error = err + self.slack;
+            // The omitted inner product is bounded by the two tail norms.
+            let span = error + a.tail * field(header, 3);
+            *dst = if d - span > threshold {
+                (d - span, d + span)
+            } else {
+                let dot = dot_i8(signed(&b.codes), signed(suffix));
+                let (dot, err) = b.contribution(header, 4, dot);
+                let d = d - dot;
+                let span = error + err + b.tail * field(header, 6);
+                (d - span, d + span)
+            };
+        }
+        bounds
+    }
+}
+impl IvfQuery {
+    #[inline]
+    pub(super) fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
+        match self {
+            Self::Affine(q) => q.bounds_batch4(rows.map(|r| r.0)),
+            Self::Projected(q) => q.bounds4(rows, threshold),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::vector::distance::PreparedF32Distance;
+    #[test]
+    fn projected_bounds_cover_opposite_unobserved_components_and_reopen() {
+        let dim = 256usize;
+        let rank = 127usize;
+        let mut definition = Vec::new();
+        definition.extend_from_slice(&(dim as u32).to_le_bytes());
+        definition.extend_from_slice(&(rank as u32).to_le_bytes());
+        for i in 0..rank {
+            for j in 0..dim {
+                definition.extend_from_slice(&(if i == j { 1f32 } else { 0. }).to_le_bytes());
+            }
+        }
+        let projection = Projection::deserialize(&definition).unwrap();
+        let mut rows = vec![vec![0.; dim]; 8];
+        for (i, x) in rows.iter_mut().enumerate() {
+            x[i / 2] = (i / 2) as f32;
+            x[dim - 1] = if i % 2 == 0 { 1. } else { -1. };
+        }
+        let mut seed = 718537u64;
+        rows.extend((0..16).map(|_| {
+            (0..dim)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    ((seed >> 32) as i32 as f64 / i32::MAX as f64) as f32
+                })
+                .collect::<Vec<_>>()
+        }));
+        let book = IvfCodec::Projected(projection, 64);
+        let book = IvfCodec::deserialize(&book.serialize()).unwrap();
+        for q in &rows {
+            let exact = PreparedF32Distance::new(q, Metric::Cosine);
+            let scan = book.prepare(q).unwrap();
+            for xs in rows.chunks_exact(4) {
+                let rs: Vec<_> = xs
+                    .iter()
+                    .map(|x| {
+                        let mut record = vec![0; book.record_len()];
+                        assert!(book.encode(x, &mut record));
+                        record
+                    })
+                    .collect();
+                for t in [f64::NEG_INFINITY, 0.5, f64::INFINITY] {
+                    let bounds = scan.bounds4(
+                        &std::array::from_fn(|j| rs[j].split_at(book.first_pass_len())),
+                        t,
+                    );
+                    for (x, (lo, hi)) in xs.iter().zip(bounds) {
+                        let bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+                        let score = exact.score_bytes(&bytes);
+                        assert!(lo <= score && score <= hi, "{lo} <= {score} <= {hi}");
+                    }
+                }
+            }
+        }
+        definition[8..12].copy_from_slice(&2f32.to_le_bytes());
+        assert!(Projection::deserialize(&definition).is_err());
+    }
+}
