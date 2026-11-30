@@ -1950,6 +1950,9 @@ impl NativeIvf {
         scan: &ScanQuery,
         best: &mut TopK,
         mut code: impl FnMut(usize) -> Coded<'p>,
+        mut consecutive: impl FnMut(
+            &[usize; 4],
+        ) -> Result<Option<[(&'p [u8], &'p [u8]); 4]>, QueryError>,
         prefetch: impl Fn(usize, bool),
         payload: impl Fn(&'p Entry) -> Result<&'p [u8], QueryError>,
     ) -> Result<(), QueryError> {
@@ -1967,9 +1970,6 @@ impl NativeIvf {
         let mut uppers = BinaryHeap::with_capacity(limit.min(rows));
         let mut threshold = f64::INFINITY;
         let mut survivors: Vec<Scored<usize>> = Vec::new();
-        let mut ids = [0usize; 4];
-        let mut records = [(&[][..], &[][..]); 4];
-        let mut filled = 0;
         // The threshold is an upper bound on the k-th exact distance. Every
         // candidate admitted by a lower bound still gets its original payload
         // scored below; batching does not approximate the returned scores.
@@ -2000,53 +2000,58 @@ impl NativeIvf {
         };
         for probe in probes {
             let list = &state.lists[probe.id];
-            for (position, &id) in list.iter().enumerate() {
+            for (group, chunk) in list.chunks(4).enumerate() {
+                let position = group * 4;
                 if let Some(&ahead) = list.get(position + AHEAD) {
                     prefetch(ahead, false);
                 }
                 if let Some(&ahead) = list.get(position + PAGE_AHEAD) {
                     prefetch(ahead, true);
                 }
-                let record = match code(id) {
-                    Coded::Skip => continue,
-                    Coded::Exact => {
-                        survivors.push(Scored {
-                            dist: f64::NEG_INFINITY,
-                            id,
-                        });
+                if let Ok(ids) = <&[usize; 4]>::try_from(chunk) {
+                    if let Some(records) = consecutive(ids)? {
+                        consider(
+                            ids,
+                            &records,
+                            4,
+                            &mut uppers,
+                            &mut threshold,
+                            &mut survivors,
+                        );
                         continue;
                     }
-                    Coded::Code(record) => record?,
-                };
-                ids[filled] = id;
-                records[filled] = record;
-                filled += 1;
-                if filled == 4 {
+                }
+                let mut ids = [0; 4];
+                let mut records = [(&[][..], &[][..]); 4];
+                let mut live = 0;
+                for &id in chunk {
+                    match code(id) {
+                        Coded::Skip => {}
+                        Coded::Exact => survivors.push(Scored {
+                            dist: f64::NEG_INFINITY,
+                            id,
+                        }),
+                        Coded::Code(record) => {
+                            ids[live] = id;
+                            records[live] = record?;
+                            live += 1;
+                        }
+                    }
+                }
+                if live > 0 {
+                    let first = records[0];
+                    records[live..].fill(first);
                     consider(
                         &ids,
                         &records,
-                        filled,
+                        live,
                         &mut uppers,
                         &mut threshold,
                         &mut survivors,
                     );
-                    filled = 0;
                 }
             }
             crate::engine::cancel::check_cancelled()?;
-        }
-        if filled > 0 {
-            for j in filled..4 {
-                records[j] = records[0];
-            }
-            consider(
-                &ids,
-                &records,
-                filled,
-                &mut uppers,
-                &mut threshold,
-                &mut survivors,
-            );
         }
         drop(uppers);
         survivors.retain(|s| s.dist <= threshold);
@@ -2236,6 +2241,7 @@ impl NativeIvf {
                         None => Coded::Exact,
                     }
                 },
+                |_| Ok(None),
                 |_, _| {},
                 |e| {
                     e.value()
@@ -2247,7 +2253,8 @@ impl NativeIvf {
                 let code_len = codec.record_len();
                 let hint_len = codec.first_pass_len();
                 file.with_navigation_mapping(|view| {
-                    let mut codes = view.ivf_codes(code_len, hint_len);
+                    let mut codes = view.ivf_codes::<1>(code_len, hint_len);
+                    let mut groups = view.ivf_codes::<4>(code_len, hint_len);
                     self.scan_coded(
                         &state,
                         &probes,
@@ -2257,7 +2264,21 @@ impl NativeIvf {
                         |id| match state.scan_words[id] {
                             DELETED_WORD => Coded::Skip,
                             NO_CODE => Coded::Exact,
-                            location => Coded::Code(codes(location)),
+                            location => Coded::Code(codes(location).map(|[r]| r)),
+                        },
+                        |ids| {
+                            let first = state.scan_words[ids[0]];
+                            // An appended or deleted row may interrupt a run. The
+                            // scalar path handles it, including missing codes.
+                            if first < DELETED_WORD - 3
+                                && state.scan_words[ids[1]] == first + 1
+                                && state.scan_words[ids[2]] == first + 2
+                                && state.scan_words[ids[3]] == first + 3
+                            {
+                                groups(first).map(Some)
+                            } else {
+                                Ok(None)
+                            }
                         },
                         |id, first_line| {
                             let location = state.scan_words[id];

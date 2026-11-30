@@ -204,6 +204,14 @@ fn field(row: &[u8; HEADER], n: usize) -> f64 {
     ))
 }
 
+// The unit lifted row consists of the exact leading coordinate, the
+// quantized prefix and the tail. For its prefix length u, (u-0.5)^2 >= 0
+// gives u <= u^2+0.25. Allow for f32 rounding of the stored norms.
+#[inline]
+fn prefix_norm_bound(first: f64, tail: f64) -> f64 {
+    (1.25 - first * first - tail * tail).min(1.0) + 16.0 * f64::from(f32::EPSILON)
+}
+
 struct QueryBlock {
     codes: Vec<u8>,
     scale: f64,
@@ -225,9 +233,15 @@ impl QueryBlock {
         }
     }
     #[inline]
-    fn contribution(&self, row: &[u8; HEADER], header: usize, dot: i32) -> (f64, f64) {
+    fn contribution(
+        &self,
+        row: &[u8; HEADER],
+        header: usize,
+        dot: i32,
+        row_norm: f64,
+    ) -> (f64, f64) {
         let value = f64::from(dot) * self.scale * field(row, header);
-        let error = self.error + self.norm * field(row, header + 1);
+        let error = self.error * row_norm + self.norm * field(row, header + 1);
         (value, error)
     }
 }
@@ -268,16 +282,18 @@ impl ProjectedQuery {
         for (i, dst) in bounds.iter_mut().enumerate() {
             let (row, suffix) = rows[i];
             let header: &[u8; HEADER] = row[..HEADER].try_into().unwrap();
-            let (dot, err) = a.contribution(header, 1, dots[i]);
+            let row_tail = field(header, 3);
+            let row_head = prefix_norm_bound(field(header, 0), row_tail);
+            let (dot, err) = a.contribution(header, 1, dots[i], row_head);
             let d = 1. - self.first * field(header, 0) - dot;
             let error = err + self.slack;
             // The omitted inner product is bounded by the two tail norms.
-            let span = error + a.tail * field(header, 3);
+            let span = error + a.tail * row_tail;
             *dst = if d - span > threshold {
                 (d - span, d + span)
             } else {
                 let dot = dot_i8(signed(&b.codes), signed(suffix));
-                let (dot, err) = b.contribution(header, 4, dot);
+                let (dot, err) = b.contribution(header, 4, dot, row_tail);
                 let d = d - dot;
                 let span = error + err + b.tail * field(header, 6);
                 (d - span, d + span)

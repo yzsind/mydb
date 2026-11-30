@@ -4884,6 +4884,45 @@ mod vector_page_tests {
     }
 
     #[test]
+    fn mapped_ivf_batch_checks_last_slot_in_both_page_layouts() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let vectors = gen_vectors(8, 8, 612);
+        let (graph, vids) =
+            build_paged_with_wal_mode(dir.path(), "ivf_batch", 8, 0, &vectors, true);
+        let file = graph.file();
+        let mut cases = Vec::new();
+        for first_len in [13, 30] {
+            let hint = AtomicU64::new(0);
+            let mut locations = Vec::new();
+            let codes: Vec<[u8; 30]> = (0..5)
+                .map(|i| std::array::from_fn(|j| (i * 30 + j) as u8))
+                .collect();
+            for (&vid, code) in vids.iter().zip(&codes) {
+                locations.push(
+                    file.append_ivf_code(first_len as u64, vid, code, first_len, &hint)
+                        .unwrap(),
+                );
+            }
+            cases.push((first_len, locations, codes));
+        }
+        file.mapped_navigation.write().take();
+        assert!(file.prepare_navigation_mapping().unwrap());
+        file.with_navigation_mapping(|view| {
+            for (first_len, loc, codes) in cases {
+                let mut read = view.ivf_codes::<4>(30, first_len);
+                for start in [0, 1] {
+                    assert_eq!(
+                        read(loc[start]).unwrap(),
+                        std::array::from_fn(|i| codes[start + i].split_at(first_len))
+                    );
+                }
+                assert!(read(loc[2]).is_err());
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn mapped_navigation_rejects_corrupt_pages_lazily() {
         let dir = tempfile::Builder::new()
             .prefix("mapped-nav-")

@@ -739,11 +739,11 @@ impl MappedVectorNavigation {
 
     /// Sequential posting slots share the same validated page and stride.
     /// The borrowed page lives only as long as the immutable mapping guard.
-    pub(crate) fn ivf_codes<'a>(
+    pub(crate) fn ivf_codes<'a, const N: usize>(
         &'a self,
         code_len: usize,
         first_len: usize,
-    ) -> impl FnMut(u64) -> Result<(&'a [u8], &'a [u8]), QueryError> {
+    ) -> impl FnMut(u64) -> Result<[(&'a [u8], &'a [u8]); N], QueryError> {
         let mut current = None;
         let mut page: &[u8] = &[];
         let mut count = 0;
@@ -759,14 +759,16 @@ impl MappedVectorNavigation {
                 current = Some(page_id);
             }
             let slot = usize::from(vid_slot(location));
-            if slot >= count {
+            if slot + N > count {
                 return Err(crate::engine::vector::persistence::corrupt());
             }
-            let (start, suffix) = layout.offsets(slot);
-            Ok((
-                &page[start + 8..start + 8 + first_len],
-                &page[suffix..suffix + code_len - first_len],
-            ))
+            Ok(std::array::from_fn(|i| {
+                let (start, suffix) = layout.offsets(slot + i);
+                (
+                    &page[start + 8..start + 8 + first_len],
+                    &page[suffix..suffix + code_len - first_len],
+                )
+            }))
         }
     }
 
