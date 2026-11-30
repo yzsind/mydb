@@ -2490,6 +2490,77 @@ impl VectorIndexFile {
         Ok(vid_make(head, slot as u16))
     }
 
+    /// Balanced scan bands can use separate prefix and suffix pages during a private build.
+    pub(crate) fn private_ivf_pair_capacity(&self, width: usize, first: usize) -> Option<usize> {
+        if !self.in_bulk_build() || first >= width {
+            return None;
+        }
+        let single = ivf_code_capacity(width);
+        let paired = ivf_pair_capacity(width, first);
+        (single != 0 && paired > single && paired + 2 >= 2 * single).then_some(paired)
+    }
+
+    /// Emit one list segment into a contiguous prefix extent and a contiguous suffix extent.
+    /// The private build publishes its allocator high-water mark after both planes exist.
+    pub(crate) fn write_private_ivf_segment<'a>(
+        &self,
+        list: u64,
+        width: usize,
+        first: usize,
+        mut rows: impl ExactSizeIterator<Item = (VecId, &'a [u8])>,
+    ) -> Result<Vec<VecId>, QueryError> {
+        let corrupt = crate::engine::vector::persistence::corrupt;
+        let capacity = self
+            .private_ivf_pair_capacity(width, first)
+            .ok_or_else(corrupt)?;
+        let n = rows.len();
+        let pairs = n.div_ceil(capacity) as u64;
+        let _alloc = self.append_alloc.lock();
+        let start = self.meta_state.lock().meta.node_next_page_id;
+        let end = pairs
+            .checked_mul(2)
+            .and_then(|n| start.checked_add(n))
+            .filter(|&end| end <= NODE_ID_MAX_PAGE + 1)
+            .ok_or_else(|| {
+                error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "vector index: v3 navigation page limit exceeded",
+                )
+            })?;
+        let layout = IvfCodeLayout::new(width, first, IVF_PREFIX_TAG);
+        let mut locations = Vec::with_capacity(n);
+        for head in start..start + pairs {
+            let tail = head + pairs;
+            let count = capacity.min(rows.len());
+            let mut prefix = vec![0; PAGE_SIZE];
+            let mut suffix = vec![0; PAGE_SIZE];
+            for (page, tag, peer) in [
+                (&mut prefix, IVF_PREFIX_TAG, tail),
+                (&mut suffix, IVF_SUFFIX_TAG, head),
+            ] {
+                format_ivf_code_page(page, list, false);
+                write_u32(page, IVF_CODE_OFF_TAG, tag);
+                write_u64(page, IVF_PAIR_LINK, peer);
+                write_u32(page, IVF_CODE_OFF_COUNT, count as u32);
+            }
+            for (slot, (vid, code)) in rows.by_ref().take(count).enumerate() {
+                if code.len() != width {
+                    return Err(corrupt());
+                }
+                let (at, back) = layout.offsets(slot);
+                write_u64(&mut prefix, at, vid);
+                prefix[at + 8..at + 8 + first].copy_from_slice(&code[..first]);
+                suffix[back..back + width - first].copy_from_slice(&code[first..]);
+                locations.push(vid_make(head, slot as u16));
+            }
+            self.write_page(0, head, prefix)?;
+            self.write_page(0, tail, suffix)?;
+        }
+        self.meta_state.lock().meta.node_next_page_id = end;
+        self.write_meta_page(0)?;
+        Ok(locations)
+    }
+
     /// Append the scan-code record of native IVF entry `data_vid` to `list`'s
     /// current code page (`hint`), allocating a fresh code page when it is
     /// full. Returns the record's stable location.
@@ -2507,14 +2578,8 @@ impl VectorIndexFile {
                 "vector index: IVF scan code exceeds page capacity",
             ));
         }
-        if self.build_mode.load(Ordering::Acquire) && first_len < code.len() {
-            let single = ivf_code_capacity(code.len());
-            let paired = ivf_pair_capacity(code.len(), first_len);
-            // Pair balanced planes only, with more usable slots per prefix
-            // page and a loss of at most one slot per physical page.
-            if paired > single && paired + 2 >= 2 * single {
-                return self.append_paired_ivf_code(list, data_vid, code, first_len, hint, paired);
-            }
+        if let Some(capacity) = self.private_ivf_pair_capacity(code.len(), first_len) {
+            return self.append_paired_ivf_code(list, data_vid, code, first_len, hint, capacity);
         }
         let push = |page_id: u64| -> Result<Option<u64>, QueryError> {
             let _latch = self.page_latch(page_id);
@@ -3510,19 +3575,12 @@ impl VectorIndexFile {
                 self.write_page(txn_id, page_id, bytes)?;
             }
         } else {
-            // Refresh checksums once per allocated node page, then flush the
-            // dirty `.hvec` frames straight to the data file. The page LSN stays
-            // 0: node pages are made durable by the pre-commit flush, not by
-            // redo. The finalized meta page below is the only logged commit
-            // record for the bulk-built graph.
+            // Full-image reads seal deferred checksums under the frame lock and
+            // validate clean pages without publishing another dirty epoch. Pages
+            // already written by the cleaner need only the file durability barrier.
             for page_id in 1..next {
                 self.buffer_pool
-                    .with_raw_page_mut(self.page_key(page_id), 0, |bytes| {
-                        if read_u32(bytes, 0) == VEC_NODE_MAGIC {
-                            refresh_page_checksum(bytes);
-                        }
-                        Ok(())
-                    })?;
+                    .with_raw_page(self.page_key(page_id), |_| Ok(()))?;
             }
             self.buffer_pool.flush_file(&self.file_key)?;
         }
@@ -5092,6 +5150,73 @@ mod vector_page_tests {
                 assert_eq!(read(loc).unwrap()[0], code.split_at(first));
             }
             assert!(view.ivf_codes::<4>(width, first)(locs[capacity - 3]).is_err());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn direct_bulk_finalize_keeps_clean_node_epochs() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let vectors = gen_vectors(16, 8, 539);
+        let (graph, vids) =
+            build_paged_with_wal_mode(dir.path(), "clean-finalize", 8, 0, &vectors, true);
+        let file = graph.file();
+        file.begin_build();
+        file.flush().unwrap();
+        let frame = file
+            .buffer_pool
+            .lookup_frame(&file.page_key(vid_page(vids[0])))
+            .unwrap()
+            .unwrap();
+        let epoch = frame.dirty_epoch.load(Ordering::Acquire);
+        file.finalize_build(0).unwrap();
+        if !matches!(
+            std::env::var("MYDB_HNSW_BULK_WAL_FINALIZE").as_deref(),
+            Ok("1" | "true" | "TRUE" | "on" | "ON")
+        ) {
+            assert_eq!(frame.dirty_epoch.load(Ordering::Acquire), epoch);
+        }
+        assert!(file.prepare_navigation_mapping().unwrap());
+    }
+
+    #[test]
+    fn private_ivf_segment_packs_prefixes_before_suffixes() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let (graph, _) =
+            build_paged_with_wal_mode(dir.path(), "segment", 8, 0, &gen_vectors(2, 8, 431), true);
+        let file = graph.file();
+        let (width, first) = (384, 180);
+        file.begin_build();
+        let capacity = file.private_ivf_pair_capacity(width, first).unwrap();
+        let codes: Vec<Vec<u8>> = (0..2 * capacity + 1)
+            .map(|i| (0..width).map(|j| (i * 7 + j) as u8).collect())
+            .collect();
+        let locations = file
+            .write_private_ivf_segment(
+                7,
+                width,
+                first,
+                codes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (i as u64, c.as_slice())),
+            )
+            .unwrap();
+        file.finalize_build(0).unwrap();
+        assert_eq!(file.private_ivf_pair_capacity(width, first), None);
+        let first_page = vid_page(locations[0]);
+        assert!(file.prepare_navigation_mapping().unwrap());
+        file.with_navigation_mapping(|view| {
+            let mut read = view.ivf_codes::<1>(width, first);
+            for (i, (&loc, code)) in locations.iter().zip(&codes).enumerate() {
+                let head = first_page + (i / capacity) as u64;
+                assert_eq!(vid_page(loc), head);
+                assert_eq!(vid_slot(loc) as usize, i % capacity);
+                let page = view.page(loc).unwrap();
+                assert_eq!(read_u64(page, IVF_PAIR_LINK), head + 3);
+                assert_eq!(read_u64(page, IVF_CODE_OFF_LIST), 7);
+                assert_eq!(read(loc).unwrap()[0], code.split_at(first));
+            }
         })
         .unwrap();
     }

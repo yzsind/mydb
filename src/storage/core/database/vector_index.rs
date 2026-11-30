@@ -1290,6 +1290,7 @@ impl Database {
         // order, so lists and vids match a row-at-a-time build.
         let batch_bytes = vector::native_ivf::BULK_INSERT_BATCH
             .saturating_mul(datatype.payload_len(dimension).saturating_add(96));
+        let clustered_codes = graph.can_cluster_build_codes();
         let built = (|| {
             let _batch_charge =
                 crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
@@ -1300,7 +1301,7 @@ impl Database {
             let mut inserting = std::time::Duration::ZERO;
             let mut insert = |batch: Vec<_>| {
                 let start = std::time::Instant::now();
-                let result = graph.insert_batch(batch);
+                let result = graph.insert_build_batch(batch, clustered_codes);
                 inserting += start.elapsed();
                 result
             };
@@ -1331,12 +1332,19 @@ impl Database {
             }
             Ok(())
         })();
-        graph.cluster_entries_by_list();
-        phase("assign");
+        let built = built.and_then(|()| {
+            if clustered_codes {
+                graph.write_clustered_build_codes()
+            } else {
+                Ok(())
+            }
+        });
         if let Err(err) = built {
             graph.invalidate();
             return Err(err);
         }
+        graph.cluster_entries_by_list();
+        phase("assign");
         graph.persist_definition()?;
         if let Some(file) = graph.file() {
             file.advance_coverage(txn.snapshot_scn);
