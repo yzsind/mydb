@@ -200,10 +200,11 @@ fn borrowed_comparison_admission_uses_only_stable_text_leaves() {
         Value::Int(1),
     ];
     let row = RowView::from_values(&values);
-    assert!(substring_input(left, &row).is_some());
+    let input = substring_input(left, &row);
+    assert!(input.is_some());
     with_eval_scratch(|scratch| {
         assert!(matches!(
-            operand(left, &row, scratch).unwrap(),
+            operand(left, input, &row, scratch).unwrap(),
             Operand::Text("中")
         ));
         Ok(())
@@ -222,4 +223,53 @@ fn borrowed_comparison_admission_uses_only_stable_text_leaves() {
         panic!("binary root")
     };
     assert!(substring_input(left, &row).is_none());
+}
+
+#[test]
+fn pair_substring_bounds_reuse_values_without_suppressing_diagnostics() {
+    let schema = schema(crate::charset::UTF8MB4_0900_AI_CI_ID);
+    let ast = crate::parser::parse_expr_fragment("SUBSTRING(s,FLOOR(p/n),1)=k").unwrap();
+    let program = ExprCompiler::compile(&ast, &schema).unwrap();
+    let rows: Vec<_> = [
+        ("a中", "中", 2, 1),
+        ("aÉ", "e", 2, 1),
+        ("abc", "b", 2, 1),
+        ("abc", "c", 3, 1),
+        ("abc", "a", 1, 0),
+        ("abc", "b", 1, 0),
+    ]
+    .into_iter()
+    .map(|(s, k, p, n)| {
+        [
+            Value::String(s.into()),
+            Value::String(k.into()),
+            Value::Int(p),
+            Value::Int(n),
+        ]
+    })
+    .collect();
+    let session = crate::engine::api::SessionContext::default();
+    crate::engine::expr::with_session_expr_info(&session, || {
+        let evaluate = |scratch: &mut EvalScratch| {
+            let sink = crate::engine::api::StatementWarningSink::default();
+            let values = crate::engine::api::with_statement_warning_sink(sink.clone(), || {
+                rows.iter()
+                    .map(|row| {
+                        program
+                            .eval_row(&RowView::from_values(row), scratch)
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let warnings = sink.lock().clone();
+            (values, warnings)
+        };
+        let mut memo = program.pair_scratch(|_| true);
+        let cached = evaluate(&mut memo);
+        assert_eq!(cached, evaluate(&mut EvalScratch::default()));
+        assert_eq!(cached.1.total_len(), 2);
+        let cache = memo.pair_substring_bounds.unwrap();
+        assert!(cache.expressions[0].reused);
+        assert_eq!(cache.expressions[0].cache.iter().flatten().count(), 2);
+    });
 }

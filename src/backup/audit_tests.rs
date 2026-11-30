@@ -55,13 +55,13 @@ impl Drop for Fixture {
     }
 }
 fn terminal(c: &Coordinator, id: &str) -> Job {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
     loop {
         let job = c.jobs().into_iter().find(|j| j.id == id).unwrap();
         if job.state != "RUNNING" {
             return job;
         }
-        assert!(Instant::now() < until, "job did not terminate");
+        assert!(Instant::now() < until, "job did not terminate: {job:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -138,7 +138,17 @@ fn audit_b02_promotion_interruption_preserves_a_valid_image() {
 #[test]
 fn audit_b03_invalid_target_does_not_poison_full_backup_admission() {
     let f = Fixture::new(Policy::Disabled);
-    let bad = f.repo.join("..").join("bad");
+    // PathBuf::push normalizes dot components in Windows verbatim paths.
+    // Preserve the invalid input instead of accidentally testing a valid path.
+    let mut bad = f.repo.as_os_str().to_os_string();
+    bad.push(std::path::MAIN_SEPARATOR_STR);
+    bad.push("..");
+    bad.push(std::path::MAIN_SEPARATOR_STR);
+    bad.push("bad");
+    let bad = PathBuf::from(bad);
+    assert!(bad
+        .components()
+        .any(|part| matches!(part, Component::ParentDir)));
     assert!(f.c.backup(&bad).is_err());
     completed(&f.c, f.c.backup(&f.repo).expect("capture admission leaked"));
     f.c.configure(&f.repo, Policy::Manual, false, None).unwrap();
@@ -349,7 +359,11 @@ fn audit_r01_queued_archive_cannot_rebind_to_a_reenabled_stream() {
         f.source.db_handle().data_dir(),
         move || {
             ready_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            release_rx
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                    30,
+                )))
+                .unwrap();
             Ok(())
         },
     );
@@ -362,7 +376,11 @@ fn audit_r01_queued_archive_cannot_rebind_to_a_reenabled_stream() {
             .stream_id
             .clone();
     let old = f.c.backup_wal(&f.repo).unwrap();
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     f.c.configure(&f.repo, Policy::Disabled, true, None)
         .unwrap();
     f.c.configure(&f.repo, Policy::Manual, false, None).unwrap();
@@ -395,13 +413,21 @@ fn audit_r02_scheduler_cannot_start_after_shutdown() {
         f.source.db_handle().data_dir(),
         move || {
             ready_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            release_rx
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                    30,
+                )))
+                .unwrap();
             Ok(())
         },
     );
     let c = f.c.clone();
     let start = std::thread::spawn(move || c.test_start_scheduler());
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     f.c.shutdown().unwrap();
     release.send(()).unwrap();
     let _ = start.join().unwrap();
@@ -503,7 +529,11 @@ fn audit_r05_file_generations_and_authoritative_objects_continue_from_e() {
         f.source.db_handle().data_dir(),
         move || {
             pinned_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            release_rx
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                    30,
+                )))
+                .unwrap();
             Ok(())
         },
     );
@@ -514,12 +544,20 @@ fn audit_r05_file_generations_and_authoritative_objects_continue_from_e() {
         f.source.db_handle().data_dir(),
         move || {
             captured_tx.send(()).unwrap();
-            finish_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            finish_rx
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                    30,
+                )))
+                .unwrap();
             Ok(())
         },
     );
     let job = f.c.backup(&f.repo).unwrap();
-    pinned.recv_timeout(Duration::from_secs(30)).unwrap();
+    pinned
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     for sql in [
         "UPDATE t SET v=21,p=REPEAT('captured',10000) WHERE id=1",
         "UPDATE mixed SET j=JSON_OBJECT('n',2),s='捕获边界' WHERE id=1",
@@ -540,7 +578,11 @@ fn audit_r05_file_generations_and_authoritative_objects_continue_from_e() {
         .map(|q| query_rows(&f.source, q))
         .collect::<Vec<_>>();
     release.send(()).unwrap();
-    captured.recv_timeout(Duration::from_secs(30)).unwrap();
+    captured
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     for sql in [
         "TRUNCATE TABLE t",
         "INSERT INTO t VALUES(2,99,REPEAT('later',12000))",
@@ -783,7 +825,11 @@ fn audit_r02_shutdown_waits_for_an_admitted_worker_registration() {
         f.source.db_handle().data_dir(),
         move || {
             ready_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            release_rx
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                    30,
+                )))
+                .unwrap();
             Ok(())
         },
     );
@@ -791,7 +837,11 @@ fn audit_r02_shutdown_waits_for_an_admitted_worker_registration() {
         let c = f.c.clone();
         std::thread::spawn(move || c.test_noop())
     };
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     let (closing_tx, closing) = mpsc::channel();
     faults::install(
         "shutdown_admission_closed",
@@ -809,7 +859,11 @@ fn audit_r02_shutdown_waits_for_an_admitted_worker_registration() {
             done_tx.send(()).unwrap();
         })
     };
-    closing.recv_timeout(Duration::from_secs(30)).unwrap();
+    closing
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     assert!(
         done.recv_timeout(Duration::from_millis(100)).is_err(),
         "shutdown forgot an admitted worker"

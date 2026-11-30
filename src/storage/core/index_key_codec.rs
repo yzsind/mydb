@@ -156,12 +156,13 @@ pub(crate) fn encode_part_memcmp(part: &KeyPart, out: &mut Vec<u8>) {
 #[allow(dead_code)]
 fn encode_varlen_into(bytes: &[u8], out: &mut Vec<u8>) {
     out.reserve(bytes.len() + 2);
-    for &b in bytes {
-        out.push(b);
-        if b == 0x00 {
-            out.push(0xff);
-        }
+    let mut remaining = bytes;
+    while let Some(zero) = memchr::memchr(0, remaining) {
+        out.extend_from_slice(&remaining[..=zero]);
+        out.push(0xff);
+        remaining = &remaining[zero + 1..];
     }
+    out.extend_from_slice(remaining);
     out.extend_from_slice(&VARLEN_TERMINATOR);
 }
 

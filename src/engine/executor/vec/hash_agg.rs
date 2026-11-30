@@ -40,8 +40,10 @@ pub(crate) use columnar_finalize::try_merge_columnar_sum_batches;
 
 mod direct_join;
 use direct_join::DirectJoinState;
+mod exact_series;
 #[cfg(test)]
 use direct_join::JoinAggregateGroups;
+pub(crate) use exact_series::ExactSeries;
 
 #[cfg(test)]
 mod lane_tests;
@@ -6463,6 +6465,7 @@ pub struct HashAggregateCore {
     native_rows_consumed: u64,
     scalar_rows_consumed: u64,
     direct_join_input: bool,
+    exact_series_input: bool,
     pub(crate) direct_build_rollup: bool,
     direct_join: DirectJoinState,
     // ---- Per-row scratch ----
@@ -7199,6 +7202,7 @@ impl HashAggregateCore {
             native_rows_consumed: 0,
             scalar_rows_consumed: 0,
             direct_join_input: false,
+            exact_series_input: false,
             direct_build_rollup: false,
             direct_join: DirectJoinState::default(),
             row_key_buf: Vec::with_capacity(64),
@@ -7481,6 +7485,8 @@ impl HashAggregateCore {
             fallback_expression_rows: 0,
             aggregate_mode: Some(if self.direct_join_input {
                 "join_matches"
+            } else if self.exact_series_input {
+                "exact_series"
             } else if self.group_columns.is_empty() {
                 "typed_batch"
             } else {

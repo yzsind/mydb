@@ -18,6 +18,58 @@ fn rows(engine: &StorageQueryEngine, sql: &str) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn cte_no_merge_executes_with_aliases_and_nested_consumers() {
+    let (_dir, e) = engine();
+    e.execute("CREATE TABLE items (id INT PRIMARY KEY)")
+        .unwrap();
+    e.execute("INSERT INTO items VALUES (1), (2), (3)").unwrap();
+
+    for sql in [
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE(x) */ x.id FROM c AS x ORDER BY x.id",
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE() */ id FROM c ORDER BY id",
+        "SELECT d.id FROM (WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT /*+ NO_MERGE(c) */ id FROM c) AS d ORDER BY d.id",
+        "WITH c AS (SELECT id FROM items WHERE id > 1) \
+         SELECT id FROM items WHERE id IN (SELECT /*+ NO_MERGE(x) */ id FROM c AS x) \
+         AND id IN (SELECT id FROM c) ORDER BY id",
+    ] {
+        assert_eq!(
+            rows(&e, sql),
+            vec![vec![Value::Int(2)], vec![Value::Int(3)]],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn cte_no_merge_keeps_shared_result_for_in_subqueries() {
+    let (_dir, e) = engine();
+    let sql = "WITH c AS (SELECT 2 AS id) \
+               SELECT 2 WHERE 2 IN (SELECT /*+ NO_MERGE(x) */ id FROM c AS x) \
+               AND 2 IN (SELECT id FROM c)";
+    for (query, kept) in [
+        (sql.to_string(), true),
+        (sql.replace("/*+ NO_MERGE(x) */", ""), false),
+    ] {
+        let crate::parser::Statement::WithCte(mut with) =
+            crate::parser::parse_statement(&query).unwrap()
+        else {
+            panic!("expected WITH statement");
+        };
+        crate::engine::executor::cte::apply_pre_materialization_rewrites(
+            e.db_for_tests(),
+            "test",
+            &mut with.ctes,
+            &mut with.body,
+            true,
+        );
+        assert_eq!(with.ctes.iter().any(|cte| cte.name == "c"), kept, "{query}");
+    }
+}
+
+#[test]
 fn cte_audit_nested_scope() {
     let (_dir, e) = engine();
     e.execute("CREATE TABLE x(v INT)").unwrap();
@@ -478,7 +530,15 @@ SELECT s FROM x WHERE ind=0;"#;
     let plan = format!("{analyzed:?}");
     assert!(plan.contains("rows=4632"), "{plan}");
     assert!(plan.contains("actual time="), "{plan}");
+    let hits = super::super::cte::bitmap_substitution::BITMAP_STEPS
+        .load(std::sync::atomic::Ordering::Relaxed);
     let result = rows(&e, sql);
+    assert!(
+        super::super::cte::bitmap_substitution::BITMAP_STEPS
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > hits,
+        "expected bitmap execution: {plan}"
+    );
     assert_eq!(result.len(), 1);
     let solved = result[0][0].to_display_string();
     assert_eq!(
@@ -528,6 +588,58 @@ SELECT s FROM x WHERE ind=0;"#;
         .map(|(ind, count)| vec![ind.to_owned(), count.to_owned()])
         .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn recursive_bitmap_keeps_multiplicity_filter_and_depth() {
+    let (_dir, e) = engine();
+    let prefix = r#"WITH RECURSIVE
+ choices(sym, n) AS (
+     VALUES('a', 1)
+     UNION ALL SELECT CASE n WHEN 1 THEN 'C' WHEN 2 THEN 'c' ELSE 'd' END, n+1
+     FROM choices WHERE n<4
+ ),
+ trail(txt, pos) AS (
+     SELECT '###x', 1
+     UNION ALL
+     SELECT concat(substr(txt, 1, pos-1), c.sym, substr(txt, pos+1)),
+            instr(concat(substr(txt, 1, pos-1), c.sym, substr(txt, pos+1)), '#')
+     FROM trail CROSS JOIN choices c
+     WHERE pos>0 AND NOT EXISTS (
+         SELECT 1 FROM choices r
+         WHERE substr(txt, r.n, 1)=c.sym OR c.sym=substr(txt, 0-r.n, 1)
+     )
+ )
+"#;
+    let hits = || {
+        super::super::cte::bitmap_substitution::BITMAP_STEPS
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = hits();
+    for predicate in ["pos=0", "pos>=2"] {
+        let sql = format!("{prefix} SELECT txt,pos FROM trail WHERE {predicate}");
+        let normalize = |rows: Vec<Vec<Value>>| {
+            let mut rows: Vec<_> = rows
+                .into_iter()
+                .map(|row| row.iter().map(Value::to_display_string).collect::<Vec<_>>())
+                .collect();
+            rows.sort_unstable();
+            rows
+        };
+        let actual = normalize(rows(&e, &sql));
+        assert!(!actual.is_empty());
+        assert_eq!(
+            actual,
+            normalize(rows(&e, &format!("{sql} ORDER BY txt,pos")))
+        );
+    }
+    assert!(hits() > before);
+    let mut session = SessionContext::default();
+    e.execute_with_session(&mut session, "SET cte_max_recursion_depth=3")
+        .unwrap();
+    let sql = format!("{prefix} SELECT txt FROM trail WHERE pos=0");
+    let depth_error = e.execute_with_session(&mut session, &sql).unwrap_err();
+    assert!(depth_error.is(crate::error::catalog::ER_CTE_MAX_RECURSION_DEPTH));
 }
 
 #[test]

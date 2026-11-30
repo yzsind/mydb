@@ -380,7 +380,10 @@ fn final_1107_load_decimal_integer_rounding_matches_insert() {
     exec(
         &engine,
         &mut s,
-        &format!("LOAD DATA INFILE '{}' INTO TABLE t", path.display()),
+        &format!(
+            "LOAD DATA INFILE '{}' INTO TABLE t",
+            crate::util::file::sql_path(&path)
+        ),
     )
     .unwrap();
     assert_eq!(

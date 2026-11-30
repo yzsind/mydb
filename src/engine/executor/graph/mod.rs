@@ -57,8 +57,10 @@ impl Drop for GraphReadActivity {
     }
 }
 
-fn try_graph_read_worker(txn: TxnView) -> Option<GraphReadWorker> {
-    if txn.txn_id != 0
+fn try_graph_read_worker(txn: TxnView, shared_read: bool) -> Option<GraphReadWorker> {
+    if !shared_read
+        || txn.isolation == IsolationLevel::Serializable
+        || crate::storage::lock_waits_nonblocking()
         || crate::planner::cpu_bound_parallel_degree(2) < 2
         || super::mem_budget::current_budget().is_none()
     {
@@ -89,6 +91,31 @@ fn internal_name(graph: &str) -> String {
         crate::graph::TABLE_PREFIX,
         graph.to_ascii_lowercase()
     )
+}
+
+/// Initialize a fresh database directory and bulk-load its property graph.
+pub fn import_database(
+    data_dir: &std::path::Path,
+    manifest: &std::path::Path,
+    workers: usize,
+    startup_sysvars: Vec<crate::startup_config::StartupSysVarAssignment>,
+) -> Result<crate::graph::GraphImportStatistics, QueryError> {
+    let io_error = |path: &std::path::Path, error| {
+        crate::error::catalog::ER_GET_ERRNO.error(format!("{}: {error}", path.display()))
+    };
+    std::fs::metadata(manifest).map_err(|err| io_error(manifest, err))?;
+    std::fs::create_dir(data_dir).map_err(|err| io_error(data_dir, err))?;
+    let engine = StorageQueryEngine::open_full_with_startup_options(
+        data_dir,
+        QueryLogConfig::default(),
+        Arc::new(SessionRegistry::new()),
+        startup_sysvars,
+    )?;
+    let result = storage::bulk::import(engine.db_handle(), manifest, workers);
+    let shutdown = engine.shutdown();
+    let statistics = result?;
+    shutdown?;
+    Ok(statistics)
 }
 
 fn target(session: &SessionContext, command: &Command) -> Option<(String, String)> {
@@ -194,12 +221,15 @@ fn program_columns(program: &Program) -> Vec<Column> {
                     ColumnType::VarString
                 }
                 Expression::Count(_)
+                | Expression::CountDistinct(_)
                 | Expression::Cast(_, Cast::Int64)
                 | Expression::PathLength(_) => ColumnType::LongLong,
                 Expression::Cast(_, Cast::Float64) => ColumnType::Double,
                 Expression::Cast(_, Cast::Boolean)
                 | Expression::Binary(..)
                 | Expression::Not(_)
+                | Expression::HasLabel(..)
+                | Expression::In(..)
                 | Expression::IsNull(..) => ColumnType::Tiny,
                 _ => ColumnType::Json,
             };

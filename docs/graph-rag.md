@@ -54,6 +54,22 @@ projected expressions form the grouping key. A null expression contributes
 zero to its count, including the missing side of an optional match. A grouped
 result can order by a projected expression or its alias.
 
+A one-hop directed traversal from a list of unique indexed property values can
+use an ordered range scan when the target node has an INT64 index on the first
+sort property. A range predicate on that property and a small LIMIT let the
+executor read targets in order, check their reverse adjacency against the
+input nodes, and stop after processing ties at the limit. For example:
+
+```sql
+CREATE GRAPH INDEX published ON knowledge NODE LABEL Document (publishedAt INT64);
+FOR key IN [1, 2, 3, 4] MATCH (a:Author {id:key})<-[:WRITTEN_BY]-
+    (d:Document WHERE d.publishedAt < 1800000000)
+RETURN d.title ORDER BY d.publishedAt DESC, d.title LIMIT 10;
+```
+
+The access path also requires a unique index on the anchor property
+(`Author.id` in the example). Small input lists use forward expansion.
+
 For repeated traversals over a large graph, use a property projection to
 pack label membership, heap locations and selected scalar fields into blocks:
 
@@ -103,6 +119,81 @@ services. The data is intentionally small, so the vector optimizer may choose
 an exact scan. The example uses fixed object names and expects a fresh
 database.
 
+## Offline graph import
+
+Use `mydb graph-import` to initialize a new data directory from delimited
+node and edge files. The importer builds the graph and its indexes before
+publishing the store. Start the server on the directory after the import exits
+successfully.
+
+The import report includes the heap size and each index's stored size, key
+count, and estimated sort memory. The graph stores edge label names in an
+immutable dictionary and keeps their IDs in the edge row. Each directional
+adjacency index supports both typed and untyped walks. Property indexes
+point directly to node rows. Nodes, edges, and label memberships use compact
+heap layouts tailored to their stored fields. Element and endpoint IDs
+use four bytes when they fit, with a wider layout for larger IDs. Graphs
+created with the earlier storage layout need to be re-imported.
+
+```sh
+mydb graph-import graph.json --data-dir /srv/mydb/graph-data --workers 8
+mydb --data-dir /srv/mydb/graph-data
+```
+
+The destination directory must be new and its parent must exist. File paths
+are relative to the manifest directory unless absolute. Each input file has
+one header line. Column offsets start at zero. The delimiter is one printable
+ASCII character. Fields are literal and line breaks delimit records. A field
+may contain quotes. Delimiters and line breaks inside fields are unsupported.
+
+```json
+{
+  "database": "test",
+  "graph": "social",
+  "delimiter": "|",
+  "nodes": [
+    {
+      "id": {"namespace": "people", "column": 0},
+      "source": {
+        "path": "people.txt",
+        "labels": ["Person"],
+        "properties": [
+          {"column": 0, "name": "id", "kind": "int64"},
+          {"column": 1, "name": "name", "kind": "string"}
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": {"namespace": "people", "column": 0},
+      "to": {"namespace": "people", "column": 1},
+      "source": {"path": "follows.txt", "labels": ["FOLLOWS"]}
+    }
+  ],
+  "indexes": [
+    {
+      "name": "person_id",
+      "spec": {"label": "Person", "property": "id", "kind": "Int64", "unique": true}
+    }
+  ]
+}
+```
+
+Node keys are nonempty and unique within each namespace. Edge endpoints
+resolve against the exact input key bytes in the named namespace. Set
+`"undirected": true` on an edge input to import undirected edges. A source
+can provide an additional label with
+`"label_column": {"column": 2, "values": {"vip": "VIP", "regular": "Regular"}}`.
+
+Property types include `string`, `int64`, `uint64`, `float64`, and
+`boolean`. Boolean fields accept `true`, `false`, `1`, and `0`. Set
+`"empty_as_null": true` on a property to map an empty field to null.
+An encoded element must fit in one heap page. Index types are `Int64`
+and `String`. Duplicate keys for a unique index fail the import. The
+command writes JSON with total node and edge counts, per-file counts,
+and elapsed time for construction and publication.
+
 ## Benchmark indexed traversal
 
 The benchmark compares complete 1–3 hop result multisets on a seeded,
@@ -119,3 +210,17 @@ python scripts/graph_rag_bench.py measure --port 4837
 For first-touch measurements, restart the server between load and measure.
 The repeated pass reuses the same seeds. The operating system can retain file
 pages across a process restart. Pass `--server-pid` to sample resident memory.
+
+For a numeric edge range predicate, an offline import can include
+`"edge_ranges": [{"direction":"in","property":"timestamp"}]`. Use `out` for
+outgoing traversal. Each entry adds a sparse B-tree, maintained on writes,
+over the anchor and the numeric JSON property. The executor checks the
+original value and edge label in the reader's snapshot. Include its build
+time and storage when comparing access paths.
+
+GQL supports `value IN [expression, ...]` and `element IS [NOT] LABELED label`.
+A constant endpoint set on an element ID or unique indexed node property can
+filter a traversal before property materialization. A missing value in a
+nonempty list yields NULL when no comparison is true. An empty list yields
+false. For a single labeled variable-length edge with both endpoints bound,
+`ANY SHORTEST` can search from both ends within the declared hop bounds.

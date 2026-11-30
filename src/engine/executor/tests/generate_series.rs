@@ -659,6 +659,179 @@ fn vectorized_series_with_ordinality_matches_legacy() {
 }
 
 #[test]
+fn exact_series_sum_handles_both_sides_of_bigint_limit() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for (start, count, expected) in [
+        ("1+(1<<16)", 4_294_901_760_u64, "9223372036854743040"),
+        ("1", 4_294_967_296_u64, "9223372039002259456"),
+    ] {
+        let sql = format!("SELECT SUM(generate_series) FROM generate_series({start},1<<32)");
+        let explain = rows(&engine, &format!("EXPLAIN ANALYZE FORMAT=TREE {sql}"));
+        let plan = format!("{explain:?}");
+        assert!(plan.contains("aggregate_mode=exact_series"), "{plan}");
+        assert!(
+            plan.contains(&format!("native_aggregate_rows={count}")),
+            "{plan}"
+        );
+        assert_eq!(rows(&engine, &sql)[0][0].to_display_string(), expected);
+    }
+}
+
+#[test]
+fn exact_series_aggregate_matches_row_consumption() {
+    use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for bounds in [
+        "-101, 50, 4",
+        "101, -50, -4",
+        "-50, 101, 4",
+        "98, -101, -4",
+        "9223372036854775699, 9223372036854775807, 3",
+        "-9223372036854775698, -9223372036854775808, -3",
+        "9223372036854775807, -9223372036854775808, -9223372036854775808",
+        "-10.000, 20.024, 0.125",
+        "20.024, -10.000, -0.125",
+        "9223372036854775806, 9223372036854775807, 0.02",
+        "NULL, 1.25",
+        "1, 0",
+        "10, 10, -2",
+    ] {
+        let sql = format!(
+            "SELECT COUNT(*), COUNT(s.n), SUM(s.n), AVG(s.n), MIN(s.n), MAX(s.n), \
+             COUNT(s.p), SUM(s.p), AVG(s.p), MIN(s.p), MAX(s.p) \
+             FROM generate_series({bounds}) WITH ORDINALITY AS s(n,p)"
+        );
+        let execute = |mode| {
+            with_vec_mode(mode, || {
+                let QueryResponse::ResultSet(result) = engine.execute(&sql).unwrap() else {
+                    panic!("expected result set for {sql}");
+                };
+                result
+            })
+        };
+        let exact = execute(VecMode::On);
+        let oracle = execute(VecMode::Off);
+        assert_eq!(exact.columns, oracle.columns, "{sql}");
+        assert_eq!(exact.rows, oracle.rows, "{sql}");
+        let render = |row: &[Value]| row.iter().map(Value::to_display_string).collect::<Vec<_>>();
+        assert_eq!(render(&exact.rows[0]), render(&oracle.rows[0]), "{sql}");
+    }
+}
+
+#[test]
+fn exact_decimal_series_aggregate_promotes_sum_past_i128() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let sql =
+        "SELECT /*+ MAX_EXECUTION_TIME(5000) */ COUNT(*), SUM(n), AVG(n) FROM generate_series(\
+               9223372036854775806, 9223372036854775807, 0.000000000000000001) s(n)";
+    let result = rows(&engine, sql);
+    assert_eq!(result[0][0], Value::Int(1_000_000_000_000_000_001));
+    assert_eq!(
+        result[0][1].to_display_string(),
+        "9223372036854775815723372036854775806.500000000000000000"
+    );
+    assert_eq!(
+        result[0][2].to_display_string(),
+        "9223372036854775806.5000000000000000000000"
+    );
+}
+
+#[test]
+fn exact_series_preserves_having_and_declines_row_dependent_consumers() {
+    use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let sql = "SELECT SUM(s.n) + MAX(s.n) AS total, SUM(s.p) \
+               FROM generate_series(5,222,2) WITH ORDINALITY s(n,p) HAVING total > 10000";
+    let explain = rows(&engine, &format!("EXPLAIN ANALYZE FORMAT=TREE {sql}"));
+    assert!(
+        format!("{explain:?}").contains("aggregate_mode=exact_series"),
+        "{explain:?}"
+    );
+    let result = rows(&engine, sql);
+    assert_eq!(result[0][0].to_display_string(), "12538");
+    assert_eq!(result[0][1].to_display_string(), "5995");
+    assert!(rows(&engine, &sql.replace("10000", "15000")).is_empty());
+
+    for sql in [
+        "SELECT SUM(n), COUNT(*) FROM generate_series(1,200) s(n) WHERE n % 3 = 0",
+        "SELECT SUM(n), SUM(DISTINCT n) FROM generate_series(1,200) s(n)",
+        "SELECT SUM(n % 3), COUNT(*) FROM generate_series(1,200) s(n)",
+        "SELECT n % 3, SUM(n) FROM generate_series(1,200) s(n) GROUP BY n % 3 ORDER BY 1",
+        "SELECT COUNT(*), MIN(d) FROM generate_series('2025-01-31','2029-01-31',INTERVAL '1' MONTH) s(d)",
+    ] {
+        let explain = rows(&engine, &format!("EXPLAIN ANALYZE FORMAT=TREE {sql}"));
+        assert!(
+            !format!("{explain:?}").contains("aggregate_mode=exact_series"),
+            "{sql}: {explain:?}"
+        );
+        assert_eq!(
+            rows(&engine, sql),
+            with_vec_mode(VecMode::Off, || rows(&engine, sql)),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn exact_series_prepared_sum_rebinds_having() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(
+            &mut session,
+            "PREPARE s FROM 'SELECT SUM(n) AS total FROM generate_series(1,100) g(n) HAVING total > ?'",
+        )
+        .unwrap();
+    for (bound, expected) in [(100, Some("5050")), (5050, None)] {
+        engine
+            .execute_with_session(&mut session, &format!("SET @bound = {bound}"))
+            .unwrap();
+        let QueryResponse::ResultSet(result) = engine
+            .execute_with_session(&mut session, "EXECUTE s USING @bound")
+            .unwrap()
+        else {
+            panic!("expected result set for bound {bound}");
+        };
+        assert_eq!(
+            result
+                .rows
+                .first()
+                .map(|row| row[0].to_display_string())
+                .as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn integer_series_batches_preserve_endpoints_and_ordinals() {
+    use crate::engine::executor::vec::DEFAULT_BATCH_ROWS;
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let batch = DEFAULT_BATCH_ROWS as i64;
+    let last = (batch * 3 + 7) / 3 + 1;
+    for (start, stop, step) in [
+        (i64::MAX - (batch * 3 + 7), i64::MAX, 3),
+        (i64::MIN + (batch * 3 + 7), i64::MIN, -3),
+    ] {
+        let sql = format!(
+            "SELECT n,p FROM generate_series({start},{stop},{step}) WITH ORDINALITY s(n,p) \
+             WHERE p IN ({batch},{batch}+1,{last},{last}+1) ORDER BY p"
+        );
+        let expected: Vec<_> = [batch, batch + 1, last]
+            .into_iter()
+            .map(|p| vec![Value::Int(start + (p - 1) * step), Value::Int(p)])
+            .collect();
+        assert_eq!(rows(&engine, &sql), expected, "{sql}");
+    }
+}
+
+#[test]
 fn vectorized_grouped_series_matches_legacy() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
     let dir = tempfile::tempdir().unwrap();

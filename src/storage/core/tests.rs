@@ -1869,6 +1869,61 @@ fn heap_batch_inserts_emit_one_fpi_per_checkpoint_window() {
 }
 
 #[test]
+fn checkpoint_heap_zstd_fpi_recovers_a_torn_page() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let (heap_path, block_id) = {
+        let db = Database::open_with_durability(dir.path(), DurabilityMode::Strict).unwrap();
+        create_checkpoint_test_table(&db);
+        insert_checkpoint_test_row(&db, 1);
+        db.checkpoint().unwrap();
+        let floor = db.storage_status().current_lsn;
+        insert_checkpoint_test_row(&db, 2);
+        db.flush_dirty_data().unwrap();
+        let heap_path = db.table_path(db.table("test.t").unwrap().id);
+        let relative = db.relative_path(&heap_path);
+        let scan = LogManager::scan(dir.path()).unwrap();
+        let block_id = scan
+            .records
+            .iter()
+            .filter(|record| record.lsn >= floor)
+            .find_map(|record| match &record.payload {
+                WalPayload::FullPageImageCompressed {
+                    path,
+                    page_id,
+                    compressed_after,
+                } if path == &relative
+                    && compressed_after.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) =>
+                {
+                    Some(*page_id)
+                }
+                _ => None,
+            })
+            .expect("expected a Zstd heap image after checkpoint");
+        (heap_path, block_id)
+    };
+    // Preserve the latest page LSN while tearing part of the durable image.
+    // Recovery must validate the checksum before trusting that LSN.
+    let mut file = OpenOptions::new().write(true).open(heap_path).unwrap();
+    file.seek(SeekFrom::Start(block_id * PAGE_SIZE as u64 + 512))
+        .unwrap();
+    file.write_all(&[0xa5; 512]).unwrap();
+    file.sync_data().unwrap();
+    drop(file);
+
+    let db = Database::open_with_durability(dir.path(), DurabilityMode::Strict).unwrap();
+    let rows = db
+        .scan_rows(
+            "test.t",
+            db.read_only_statement_view(IsolationLevel::ReadCommitted, None),
+        )
+        .unwrap();
+    assert_eq!(
+        rows.into_iter().map(|row| row.values).collect::<Vec<_>>(),
+        [vec![Value::Int(1)], vec![Value::Int(2)]],
+    );
+}
+
+#[test]
 fn live_row_delta_is_signed_and_commit_aware() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
@@ -7208,7 +7263,12 @@ fn flush_data_cache_compacts_each_shard_clock_in_one_pass() {
         // A stale duplicate exercises compaction without requiring a timing
         // assertion, which would be flaky on shared CI hosts.
         let shard_idx = pool.shard_index(&key);
-        pool.shards[shard_idx].clock.lock().unwrap().push_back(key);
+        pool.shards[shard_idx]
+            .clock
+            .lock()
+            .unwrap()
+            .entries
+            .push_back(ClockEntry { key, admission: 0 });
     }
 
     let before = pool.snapshot();
@@ -7220,7 +7280,7 @@ fn flush_data_cache_compacts_each_shard_clock_in_one_pass() {
     assert!(
         pool.shards
             .iter()
-            .all(|shard| shard.clock.lock().unwrap().is_empty()),
+            .all(|shard| shard.clock.lock().unwrap().entries.is_empty()),
         "full flush left stale clock entries"
     );
 }
@@ -30288,7 +30348,12 @@ fn release_format_golden_page_and_value_corpus() {
         )
     );
     let entry = IndexEntry {
-        key: IndexKey::from(vec![KeyPart::Int(-17), KeyPart::String("中".into())]),
+        key: IndexKey::from(vec![
+            KeyPart::Int(-17),
+            KeyPart::String("中".into()),
+            KeyPart::UInt(512),
+            KeyPart::Bytes(vec![0, 255]),
+        ]),
         row_id: RowId {
             page_id: 1,
             slot_id: 3,
@@ -31535,7 +31600,7 @@ fn release1106_heap_meta_redo_allocates_extent_before_online_open() {
         lsn,
         txn_id: 0,
         prev_txn_lsn: 0,
-        payload: WalPayload::full_page_image(db.relative_path(&path), 0, after),
+        payload: WalPayload::heap_full_page_image(db.relative_path(&path), 0, after),
     })
     .unwrap();
     assert_eq!(

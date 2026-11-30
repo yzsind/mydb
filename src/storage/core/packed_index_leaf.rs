@@ -212,7 +212,11 @@ impl PackedLeafRawEntry {
                     let (kind, scale, value) = match tag {
                         0 => (0, 0, 0),
                         1 => (1, 0, i128::from(cursor.unsigned(8)? as i64)),
-                        2 => (2, 0, i128::from(cursor.unsigned(8)?)),
+                        tag if is_unsigned_key_tag(tag) => (
+                            2,
+                            0,
+                            i128::from(read_unsigned_key_part(cursor.bytes, &mut cursor.offset, tag)?),
+                        ),
                         6 => (7, 0, i128::from(cursor.unsigned(4)?)),
                         7 => (8, 0, i128::from(cursor.unsigned(8)?)),
                         8 => {
@@ -227,7 +231,7 @@ impl PackedLeafRawEntry {
                         10 => (5, 0, i128::from(cursor.unsigned(8)? as i64)),
                         11 => (4, 0, i128::from(cursor.unsigned(8)? as i64)),
                         12 => (6, 0, i128::from(cursor.unsigned(1)?)),
-                        4 | 5 | 13 | 14 => return Ok(None),
+                        4 | INDEX_KEY_BYTES8 | 5 | 13 | 14 => return Ok(None),
                         _ => {
                             return Err(error(
                                 crate::error::catalog::ER_GET_ERRNO,
@@ -854,6 +858,10 @@ impl PackedNumericLeaf {
                         write_index_payload_u8(image, cursor, 0)?;
                         continue;
                     };
+                    if part.kind == 2 {
+                        write_compact_unsigned_key_part(image, cursor, scalar as u64)?;
+                        continue;
+                    }
                     let tag = [0, 1, 2, 9, 11, 10, 12, 6, 7, 8][part.kind as usize];
                     write_index_payload_u8(image, cursor, tag)?;
                     match part.kind {

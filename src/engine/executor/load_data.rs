@@ -2449,7 +2449,7 @@ fn execute_load_data_fast_parallel_inner(
                 hook();
             }
         });
-        let builder = db.try_begin_shadow_generation(txn_id, Arc::new(table.clone()))?;
+        let builder = db.try_begin_shadow_generation(txn_id, Arc::new(table.clone()), None)?;
         if builder.is_none() {
             db.record_load_shadow_fallback();
         }
@@ -8589,7 +8589,7 @@ mod tests {
                 if case == "success" {
                     assert_eq!(
                         engine.db.load_shadow_perf_snapshot()[0] - shadow_hits,
-                        u64::from(degree > 1),
+                        u64::from(cfg!(unix) && degree > 1),
                         "the smaller fixture must retain parallel publication"
                     );
                 }

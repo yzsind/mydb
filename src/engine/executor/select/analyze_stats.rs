@@ -1330,6 +1330,24 @@ pub(in crate::engine::executor) fn record_if_absent_with_io_snapshot(
     });
 }
 
+pub(in crate::engine::executor) fn record_bitmap_recursion(
+    db: &crate::storage::Database,
+    union: &PhysicalPlan,
+    step: &PhysicalPlan,
+    elapsed_ns: u128,
+    visited: u64,
+    anchor: u64,
+    io_start: (u64, u64),
+) {
+    record_if_absent_with_io_snapshot(db, union, elapsed_ns, visited, io_start);
+    let PhysicalPlan::Projection { input, .. } = step else {
+        return;
+    };
+    let generated = visited.saturating_sub(anchor);
+    record(input, elapsed_ns, generated, NodeIoStats::default());
+    add_expression_runtime(input, "bitmap", generated, 0);
+}
+
 pub(super) fn record_key_with_io_snapshot(
     db: &crate::storage::Database,
     key: PlanNodeId,

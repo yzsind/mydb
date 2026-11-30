@@ -3742,6 +3742,36 @@ fn parses_optimizer_hint_full_scan() {
 }
 
 #[test]
+fn parses_optimizer_hint_no_merge() {
+    let Statement::Select(query) =
+        parse_statement("SELECT /*+ no_merge(`x@1`, y) NO_MERGE() */ * FROM t AS `x@1`, u AS y")
+            .unwrap()
+    else {
+        panic!("expected SELECT");
+    };
+    assert_eq!(
+        query.query_hints,
+        vec![
+            QueryHint::NoMerge {
+                tables: vec!["x@1".to_string(), "y".to_string()]
+            },
+            QueryHint::NoMerge { tables: vec![] },
+        ]
+    );
+    assert!(query.hint_warnings.is_empty());
+
+    for malformed in ["NO_MERGE", "NO_MERGE(@qb)", "NO_MERGE(x@qb)", "NO_MERGE(,)"] {
+        let Statement::Select(query) =
+            parse_statement(&format!("SELECT /*+ {malformed} */ * FROM t AS x")).unwrap()
+        else {
+            panic!("expected SELECT");
+        };
+        assert!(query.query_hints.is_empty(), "{malformed}");
+        assert_eq!(query.hint_warnings.len(), 1, "{malformed}");
+    }
+}
+
+#[test]
 fn parses_optimizer_hint_no_index() {
     let stmt = parse_statement("SELECT /*+ NO_INDEX(t idx_a) */ * FROM t WHERE a = 1").unwrap();
     let Statement::Select(select) = stmt else {

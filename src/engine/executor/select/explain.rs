@@ -796,6 +796,7 @@ fn explain_analyze_with_cte_formatted(
                             visible.clone(),
                             registry,
                             filter,
+                            super::cte::recursive_bitmap_consumer(&with.ctes, &with.body, cte),
                         )?
                     };
                     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;

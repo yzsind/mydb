@@ -2,13 +2,10 @@
 //!
 //! `CONVERT_TZ('…','Asia/Shanghai','UTC')` and `SET time_zone =
 //! 'Europe/Berlin'` need real UTC-offset history, not just `±HH:MM`
-//! literals. mydb deliberately avoids a tzdata crate dependency: every
-//! deployment target (macOS / Linux) ships compiled TZif files under a
-//! well-known zoneinfo directory, so this module parses those files
-//! directly (v1 32-bit and v2/v3 64-bit blocks) and caches the result
-//! process-wide. Hosts without a zoneinfo database simply report
-//! "unknown time zone", same as a MySQL server whose `mysql.time_zone*`
-//! tables were never loaded.
+//! literals. Unix hosts provide compiled TZif files in their zoneinfo
+//! directories; Windows uses the embedded IANA database. This module parses
+//! those files (v1 32-bit and v2/v3 64-bit blocks) and caches the result
+//! process-wide. Unknown names remain errors instead of falling back to UTC.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -228,14 +225,19 @@ pub(crate) fn find_named_zone(name: &str) -> Option<Arc<TimeZoneData>> {
     loaded
 }
 
-/// Parse the host's active `/etc/localtime` once so `time_zone=SYSTEM` can
-/// use the same lock-free transition lookup as a named IANA zone. Reading the
-/// symlink target bytes preserves historical/DST behavior; hosts without a
-/// readable TZif file retain the chrono/OS fallback in the caller.
+/// Resolve the host zone once so SYSTEM shares the cached transition lookup
+/// with named zones. Unix reads the active TZif bytes; Windows resolves its
+/// system IANA name against the embedded database. Unresolved hosts retain
+/// the chrono/OS fallback in the caller.
 pub(crate) fn find_system_zone() -> Option<Arc<TimeZoneData>> {
     static SYSTEM: OnceLock<Option<Arc<TimeZoneData>>> = OnceLock::new();
     SYSTEM
         .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                return find_named_zone(crate::engine::expr::persistent_index_system_zone()?);
+            }
+            #[cfg(not(windows))]
             std::fs::read("/etc/localtime")
                 .ok()
                 .and_then(|bytes| parse_tzif(&bytes))

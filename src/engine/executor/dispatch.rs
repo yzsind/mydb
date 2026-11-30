@@ -4544,6 +4544,22 @@ pub(super) fn authorize_prepared_statement_with_epoch(
     for required in required_privileges {
         if let PrivilegeScope::Table { database, table } = &required.scope {
             if crate::graph::is_storage_table(table) {
+                if matches!(
+                    required.privilege,
+                    Privilege::Create | Privilege::CreateTmpTable
+                ) && matches!(
+                    statement,
+                    Statement::CreateTable(_)
+                        | Statement::CreateTableLike { .. }
+                        | Statement::CreateTableAsSelect { .. }
+                        | Statement::RenameTables { .. }
+                        | Statement::AlterTable(_)
+                ) {
+                    return Err(crate::error::catalog::ER_WRONG_TABLE_NAME.error(format!(
+                        "Table name '{database}.{table}' uses reserved prefix '{}'",
+                        crate::graph::TABLE_PREFIX,
+                    )));
+                }
                 return Err(crate::error::catalog::ER_NO_SUCH_TABLE
                     .error(format!("Table '{database}.{table}' does not exist")));
             }

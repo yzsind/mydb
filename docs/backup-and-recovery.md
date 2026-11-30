@@ -32,14 +32,14 @@ Native images and their state pointers have separate format versions; earlier de
 
 ### 2.1 Tools and Privileges
 
-The server executes online backup SQL; `mydb-backup` inspects repositories and performs recovery from the operating system command line. To build the tools from source:
+The server executes online backup SQL. Use `mydb backup` to inspect repositories and perform offline recovery without starting the server. The `mydb-backup` launcher accepts the same commands and uses the `mydb` executable installed alongside it. On Windows, keep `mydb-backup.exe` and `mydb.exe` in the same directory. To build both executables from source:
 
 ```bash
 cargo build --release --locked --features tools --bin mydb --bin mydb-backup
 ./target/release/mydb-backup --help
 ```
 
-The examples below assume both binaries are in `PATH`. When running from the source directory, replace the command names with `./target/release/mydb` and `./target/release/mydb-backup`.
+The examples below use `mydb-backup` from `PATH`. You can substitute `mydb backup` in any of these commands. When running from the source directory, use `./target/release/mydb backup` or `./target/release/mydb-backup`. On Windows, run `mydb.exe backup` directly if a supervisor needs to track or terminate the recovery process by PID.
 
 Accounts executing backup administration SQL need `BACKUP_ADMIN` or equivalent administrative privileges. An administrator with grant authority can grant it to an existing account:
 

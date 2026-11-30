@@ -2597,6 +2597,10 @@ pub enum QueryHint {
     NoHashJoin {
         tables: Vec<String>,
     },
+    /// Prevent merging the named references, or every reference when empty.
+    NoMerge {
+        tables: Vec<String>,
+    },
     NlJoin {
         tables: Vec<String>,
     },
@@ -2716,6 +2720,21 @@ pub struct TableRef {
     pub generate_series: Option<Box<GenerateSeriesSpec>>,
     /// Derived output aliases whose width is known only after binding.
     pub column_aliases: Vec<String>,
+}
+
+impl TableRef {
+    pub(crate) fn optimizer_hint_name(&self) -> &str {
+        self.alias
+            .as_deref()
+            .unwrap_or_else(|| self.name.rsplit('.').next().unwrap_or(&self.name))
+    }
+
+    pub(crate) fn has_no_merge_hint(&self, hints: &[QueryHint]) -> bool {
+        hints.iter().any(|hint| {
+            matches!(hint, QueryHint::NoMerge { tables } if tables.is_empty()
+                || tables.iter().any(|table| table.eq_ignore_ascii_case(self.optimizer_hint_name())))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

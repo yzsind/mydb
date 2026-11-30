@@ -12,7 +12,7 @@ import tomllib
 
 from build_linux_glibc217 import source_hash
 from release_licenses import collect_third_party
-from release_archive import package_prefix, runtime_files, write_archive, write_runtime_readme
+from release_archive import backup_executable_sizes, package_prefix, runtime_files, write_archive, write_runtime_readme
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,7 @@ def main():
         shutil.copy2(ROOT / "LICENSE", payload / "LICENSE")
         write_runtime_readme(payload, version, windows=os.name == "nt")
         contents = runtime_files(payload, windows=os.name == "nt")
+        executable_sizes = backup_executable_sizes(payload, windows=os.name == "nt")
         if source_hash(ROOT) != before:
             raise SystemExit("source changed during build; candidate was not published")
         manifest = {"schema_version": 2, "version": version, "host": host,
@@ -80,6 +81,7 @@ def main():
                     "cargo_lock_sha256": sha256(ROOT / "Cargo.lock"),
                     "client_cargo_lock_sha256": sha256(ROOT / "clients/mydb-cli/Cargo.lock"),
                     "release_binaries": ["mydb", "mydb-backup", "mydb-cli"],
+                    "executable_sizes_bytes": executable_sizes,
                     "packager_sha256": sha256(Path(__file__).resolve()),
                     "archive_writer_sha256": sha256(Path(__file__).with_name("release_archive.py")),
                     "license_collector_sha256": sha256(Path(__file__).with_name("release_licenses.py")),

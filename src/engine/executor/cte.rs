@@ -22,6 +22,7 @@ use crate::storage::{error, Database, IsolationLevel, TxnView};
 use crate::types::{Column, ColumnType, QueryError, Value};
 
 mod aggregate_existence;
+pub(super) mod bitmap_substitution;
 mod consumer_domain;
 pub(super) mod grouped_domain;
 mod grouped_share;
@@ -884,8 +885,44 @@ pub(super) fn materialize_ctes(
         ctes,
         body,
         registry,
-        &materialize_single_cte_filtered,
+        &|db, session, cte, visible, registry, filter| {
+            materialize_single_cte_filtered(
+                db,
+                session,
+                cte,
+                visible,
+                registry,
+                filter,
+                recursive_bitmap_consumer(ctes, body, cte),
+            )
+        },
     )
+}
+
+pub(super) fn recursive_bitmap_consumer<'a>(
+    ctes: &[CteDef],
+    body: &'a Statement,
+    cte: &CteDef,
+) -> Option<&'a Select> {
+    let Statement::Select(select) = body else {
+        return None;
+    };
+    let [table] = select.from.as_slice() else {
+        return None;
+    };
+    // Recursive results are excluded from the session CTE cache. Restrict
+    // the history only when no other producer or consumer reads this spool.
+    if cte.is_recursive
+        && table.name.eq_ignore_ascii_case(&cte.name)
+        && !ctes.iter().any(|other| {
+            !other.name.eq_ignore_ascii_case(&cte.name)
+                && statement_references_cte(&other.query, &cte.name)
+        })
+    {
+        Some(select)
+    } else {
+        None
+    }
 }
 
 /// Share dependency ordering, parallel admission, domains, caching and consumer
@@ -1747,13 +1784,7 @@ fn aggregate_union_consumer_supported(cte: &CteDef, dep_name: &str) -> bool {
     {
         return false;
     }
-    if select
-        .from
-        .iter()
-        .filter(|t| t.name.eq_ignore_ascii_case(dep_name))
-        .count()
-        != 1
-    {
+    if count_mergeable_cte_refs(select, dep_name) != 1 {
         return false;
     }
     if select
@@ -2138,7 +2169,7 @@ pub(super) fn materialize_single_cte(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
 ) -> Result<CteResult, QueryError> {
-    materialize_single_cte_filtered(db, session, cte, visible, registry, None)
+    materialize_single_cte_filtered(db, session, cte, visible, registry, None, None)
 }
 
 fn materialize_single_cte_filtered(
@@ -2148,6 +2179,7 @@ fn materialize_single_cte_filtered(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
     filter: Option<crate::planner::RuntimeFilter>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     let depth_limit = session.cte_max_recursion_depth;
     with_cte_registry_extended(visible, || {
@@ -2160,7 +2192,16 @@ fn materialize_single_cte_filtered(
             ));
         }
         if self_ref {
-            materialize_recursive(db, session, cte, registry, depth_limit, None, None)
+            materialize_recursive(
+                db,
+                session,
+                cte,
+                registry,
+                depth_limit,
+                None,
+                None,
+                output_consumer,
+            )
         } else {
             materialize_non_recursive(db, session, cte, registry, filter)
         }
@@ -2980,6 +3021,7 @@ pub(super) fn analyze_materialize_cte(
     visible: HashMap<String, Arc<CteResult>>,
     registry: &SessionRegistry,
     filter: Option<crate::planner::RuntimeFilter>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     // UNION ALL branch path: every branch's display plan was pre-planned
     // (LEFT in `cte_plans`, branches 1.. in `cte_extras`). Drive each
@@ -3019,7 +3061,16 @@ pub(super) fn analyze_materialize_cte(
             let io_start = db.buffer_stats_counts();
             let depth_limit = session.cte_max_recursion_depth;
             let result = with_cte_registry_extended(visible, || {
-                materialize_recursive(db, session, cte, registry, depth_limit, Some(plan), None)
+                materialize_recursive(
+                    db,
+                    session,
+                    cte,
+                    registry,
+                    depth_limit,
+                    Some(plan),
+                    None,
+                    output_consumer,
+                )
             })?;
             super::select::analyze_stats::record_if_absent_with_io_snapshot(
                 db,
@@ -3600,7 +3651,16 @@ pub(super) fn materialize_ctes_in_view(
                     ));
                 }
                 let depth = session.cte_max_recursion_depth;
-                materialize_recursive(db, &mut session, cte, registry, depth, None, Some(txn))
+                materialize_recursive(
+                    db,
+                    &mut session,
+                    cte,
+                    registry,
+                    depth,
+                    None,
+                    Some(txn),
+                    None,
+                )
             } else {
                 materialize_cte_in_view(db, txn, cte, registry)
             }
@@ -3630,6 +3690,7 @@ fn materialize_recursive(
     depth_limit: u32,
     execution_plan: Option<&crate::planner::PhysicalPlan>,
     read_view: Option<TxnView>,
+    output_consumer: Option<&Select>,
 ) -> Result<CteResult, QueryError> {
     let (anchor_stmt, recursive_selects, union_all) = recursive_parts(cte)?;
     let (limit, offset) = match &cte.query {
@@ -3874,6 +3935,45 @@ fn materialize_recursive(
             }
         })
         .collect::<Result<Vec<_>, QueryError>>()?;
+    if union_all && row_cap == usize::MAX && offset == 0 {
+        if let (Some(consumer), [step]) = (output_consumer, recursive_selects.as_slice()) {
+            if let Some(plan) = supplied_branches
+                .map(|(_, plan)| plan)
+                .or(owned_recursive_plans[0].as_ref())
+            {
+                let measurement =
+                    execution_plan.map(|_| (std::time::Instant::now(), db.buffer_stats_counts()));
+                if let Some(result) = bitmap_substitution::try_execute(
+                    &cte.name,
+                    step,
+                    plan,
+                    &working,
+                    consumer,
+                    depth_limit,
+                    db.data_dir(),
+                )? {
+                    if let (Some(root), Some((start, io))) = (execution_plan, measurement) {
+                        let union = match root {
+                            crate::planner::PhysicalPlan::Materialize { input, .. } => {
+                                input.as_ref()
+                            }
+                            other => other,
+                        };
+                        super::select::analyze_stats::record_bitmap_recursion(
+                            db,
+                            union,
+                            plan,
+                            start.elapsed().as_nanos(),
+                            result.visited,
+                            working.nrows() as u64,
+                            io,
+                        );
+                    }
+                    return Ok(result.output);
+                }
+            }
+        }
+    }
     let scalar_step = if recursive_selects.len() == 1 {
         supplied_branches
             .map(|(_, plan)| plan)
@@ -4641,8 +4741,7 @@ fn inline_single_use_ctes_retaining<'q>(
             continue;
         };
         let no_merge = select_has_nondeterministic(cte_body);
-        let cte_body = cte_body.clone();
-        if try_inline_cte_into_select(body_select, &name, &cte_body, no_merge) {
+        if try_inline_cte_into_select(body_select, &name, cte_body, no_merge) {
             ctes.remove(i);
             // Vec shrank; the next CTE now sits at index `i`.
         } else {
@@ -4813,6 +4912,7 @@ pub(super) fn inline_in_subquery_only_ctes<'q>(
             i += 1;
             continue;
         }
+        // Keep one shared result if any consumer opts out of inlining.
         let total = count_statement_refs(body.as_ref(), &name);
         if total <= 1 || total != count_in_subquery_from_refs_stmt(body.as_ref(), &name) {
             i += 1;
@@ -8227,6 +8327,7 @@ fn try_inline_cte_into_select(
         if first.name.eq_ignore_ascii_case(name)
             && first.generate_series.is_none()
             && body.derived.is_none()
+            && !first.has_no_merge_hint(&body.query_hints)
         {
             let alias = first.alias.clone().unwrap_or_else(|| first.name.clone());
             body.from[0] = placeholder_table_ref(alias);
@@ -8239,6 +8340,7 @@ fn try_inline_cte_into_select(
         if join.derived.is_none()
             && join.table.name.eq_ignore_ascii_case(name)
             && join.table.generate_series.is_none()
+            && !join.table.has_no_merge_hint(&body.query_hints)
         {
             let alias = join
                 .table
@@ -8269,7 +8371,11 @@ fn count_in_subquery_from_refs_stmt<'q>(
             count_in_subquery_from_refs_stmt(&set.left, name)
                 + count_in_subquery_from_refs_stmt(&set.right, name)
         }
-        crate::parser::QueryRef::WithCte(w) => count_in_subquery_from_refs_stmt(&w.body, name),
+        crate::parser::QueryRef::WithCte(w)
+            if !w.ctes.iter().any(|cte| cte.name.eq_ignore_ascii_case(name)) =>
+        {
+            count_in_subquery_from_refs_stmt(&w.body, name)
+        }
         _ => 0,
     }
 }
@@ -8316,24 +8422,32 @@ fn count_in_subquery_from_refs_subquery(sub: &SubQuery, name: &str) -> usize {
     }
 }
 
-fn count_direct_select_from_refs(select: &Select, name: &str) -> usize {
-    let mut n = select
+fn count_mergeable_cte_refs(select: &Select, name: &str) -> usize {
+    select
         .from
         .iter()
-        .filter(|t| t.name.eq_ignore_ascii_case(name))
-        .count();
-    n += select
-        .joins
-        .iter()
-        .filter(|j| j.table.name.eq_ignore_ascii_case(name))
-        .count();
-    n
+        .enumerate()
+        .filter(|(index, _)| *index != 0 || select.derived.is_none())
+        .map(|(_, table)| table)
+        .chain(
+            select
+                .joins
+                .iter()
+                .filter(|join| join.derived.is_none())
+                .map(|join| &join.table),
+        )
+        .filter(|table| {
+            table.generate_series.is_none()
+                && table.name.eq_ignore_ascii_case(name)
+                && !table.has_no_merge_hint(&select.query_hints)
+        })
+        .count()
 }
 
 fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
     match expr {
         Expr::InSubquery { subquery, .. } => {
-            count_direct_select_from_refs(subquery, name)
+            count_mergeable_cte_refs(subquery, name)
                 + count_in_subquery_from_refs_select(subquery, name)
         }
         Expr::Subquery(s) | Expr::Exists { subquery: s, .. } => {
@@ -8367,7 +8481,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
             let crate::parser::WindowSpec {
                 partition_by,
                 order_by,
-                frame,
                 ..
             } = spec.as_ref();
 
@@ -8382,10 +8495,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
                     .iter()
                     .map(|o| count_in_subquery_from_refs_expr(&o.expr, name))
                     .sum::<usize>()
-                + frame
-                    .as_ref()
-                    .map(|f| count_in_subquery_from_refs_frame(f, name))
-                    .unwrap_or(0)
         }
         Expr::Case {
             operand,
@@ -8436,10 +8545,6 @@ fn count_in_subquery_from_refs_expr(expr: &Expr, name: &str) -> usize {
     }
 }
 
-fn count_in_subquery_from_refs_frame(frame: &crate::parser::WindowFrame, name: &str) -> usize {
-    count_frame_bound_refs(&frame.start, name) + count_frame_bound_refs(&frame.end, name)
-}
-
 fn inline_cte_into_in_subqueries_stmt<'q>(
     stmt: impl Into<crate::parser::QueryMut<'q>>,
     name: &str,
@@ -8459,7 +8564,9 @@ fn inline_cte_into_in_subqueries_stmt<'q>(
             inline_cte_into_in_subqueries_stmt(&mut set.left, name, cte_body)
                 + inline_cte_into_in_subqueries_stmt(&mut set.right, name, cte_body)
         }
-        crate::parser::QueryMut::WithCte(mut w) => {
+        crate::parser::QueryMut::WithCte(mut w)
+            if !w.ctes.iter().any(|cte| cte.name.eq_ignore_ascii_case(name)) =>
+        {
             inline_cte_into_in_subqueries_stmt(&mut w.body, name, cte_body)
         }
         _ => 0,

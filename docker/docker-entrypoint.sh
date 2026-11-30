@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = backup ]; then
+    exec /usr/local/bin/mydb "$@"
+fi
+
 default_config=/etc/mydb/mydb.cnf
 has_explicit_config=false
 

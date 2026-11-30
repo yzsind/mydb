@@ -1,4 +1,12 @@
 use super::*;
+fn test_master_key() -> crate::util::env::ScopedVars {
+    crate::util::env::scoped_vars(&[(
+        "MYDB_REST_ENCRYPT_KEY",
+        cfg!(windows)
+            .then_some("hex:1111111111111111111111111111111111111111111111111111111111111111"),
+    )])
+}
+
 fn root() -> SessionContext {
     let mut s = SessionContext::default();
     s.mysql_authenticated = true;
@@ -22,6 +30,7 @@ fn temp() -> tempfile::TempDir {
 }
 #[test]
 fn rest_api_key_reveal_recovery_revocation_and_ownership() {
+    let _key = test_master_key();
     let dir = temp();
     let token;
     {
@@ -93,8 +102,10 @@ fn rest_api_key_reveal_recovery_revocation_and_ownership() {
             .is_err());
     }
 }
+
 #[test]
 fn rest_api_key_quota_expiration_and_durable_ciphertext() {
+    let _key = test_master_key();
     let dir = temp();
     let engine = open_strict_test_engine(dir.path());
     let mut s = root();
@@ -155,6 +166,7 @@ fn rest_api_key_quota_expiration_and_durable_ciphertext() {
     }
     scan(dir.path(), token.as_bytes());
 }
+
 #[test]
 fn rest_api_key_parser_rejects_ambiguous_or_multiple_commands() {
     for sql in [
@@ -175,29 +187,64 @@ fn rest_api_key_parser_rejects_ambiguous_or_multiple_commands() {
 
 #[test]
 fn rest_api_key_master_rotation_and_authenticated_envelopes() {
+    let _key = test_master_key();
+    #[cfg(unix)]
     use base64::Engine;
     let dir = temp();
     let engine = open_strict_test_engine(dir.path());
     let mut s = root();
     let original = rows(&engine, &mut s, "CREATE API KEY 'rotate'")[0][6].to_display_string();
-    let path = dir.path().join("rest-keys.mydb");
-    let mut file: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let key = [0x79u8; 32];
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(b"mydb.rest.ak.kek.v1\0");
-    hash.update(key);
-    let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    file["active_key_id"] = serde_json::json!(id);
-    file["keys"][&id] = serde_json::json!(format!(
-        "base64:{}",
-        base64::engine::general_purpose::STANDARD.encode(key)
-    ));
-    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    #[cfg(windows)]
+    let original_records = engine.db.auth_catalog().api_keys.clone();
+    #[cfg(unix)]
+    {
+        let path = dir.path().join("rest-keys.mydb");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let key = [0x79u8; 32];
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"mydb.rest.ak.kek.v1\0");
+        hash.update(key);
+        let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        file["active_key_id"] = serde_json::json!(id);
+        file["keys"][&id] = serde_json::json!(format!(
+            "base64:{}",
+            base64::engine::general_purpose::STANDARD.encode(key)
+        ));
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    }
+    #[cfg(windows)]
+    crate::util::env::with_vars(
+        &[(
+            "MYDB_REST_ENCRYPT_KEY",
+            Some("hex:7979797979797979797979797979797979797979797979797979797979797979"),
+        )],
+        || {
+            // A replacement key without the old master cannot rotate or
+            // overwrite existing envelopes. Restore the fixture key below.
+            assert!(engine
+                .execute_with_session(&mut s, "ALTER INSTANCE ROTATE API KEY MASTER KEY")
+                .unwrap_err()
+                .message()
+                .contains("master key unavailable"));
+        },
+    );
+    #[cfg(unix)]
     engine
         .execute_with_session(&mut s, "ALTER INSTANCE ROTATE API KEY MASTER KEY")
         .unwrap();
+    #[cfg(windows)]
+    {
+        // The environment-only path has no previous-master keyring. Both a
+        // missing prior key and an unchanged candidate must fail explicitly.
+        assert!(engine
+            .execute_with_session(&mut s, "ALTER INSTANCE ROTATE API KEY MASTER KEY")
+            .unwrap_err()
+            .message()
+            .contains("different API key master-key candidate"));
+        assert_eq!(engine.db.auth_catalog().api_keys, original_records);
+    }
     assert_eq!(
         rows(&engine, &mut s, "SHOW API KEY 'rotate'")[0][6].to_display_string(),
         original

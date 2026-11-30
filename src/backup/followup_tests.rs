@@ -37,14 +37,18 @@ impl Fixture {
         }
     }
     fn wait(c: &Coordinator, job: super::coordinator::Job) -> super::coordinator::Job {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline =
+            Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
         loop {
             let found = c.jobs().into_iter().find(|j| j.id == job.id).unwrap();
             if found.state != "RUNNING" {
                 assert_eq!(found.state, "COMPLETED", "{}", found.error);
                 return found;
             }
-            assert!(Instant::now() < deadline);
+            assert!(
+                Instant::now() < deadline,
+                "job did not terminate: {found:?}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -264,7 +268,11 @@ fn bounded_queue_records_monotonic_jobs_and_drains_every_admitted_task() {
         let (entered, ready) = mpsc::sync_channel(0);
         let (release, wait) = mpsc::sync_channel(0);
         f.coordinator.test_blocked_job(entered, wait).unwrap();
-        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        ready
+            .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
+            .unwrap();
         releases.push(release);
     }
     for _ in 0..limits.queue_capacity {
@@ -606,7 +614,11 @@ fn budget_emergency_patch_does_not_wait_for_bulk_archive_lock() {
     let (entered, ready) = mpsc::sync_channel(0);
     let (release, wait) = mpsc::sync_channel(0);
     f.coordinator.test_hold_archive(entered, wait).unwrap();
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     let coordinator = f.coordinator.clone();
     let repository = f.repository.clone();
     let (completed, result) = mpsc::sync_channel(1);
@@ -614,7 +626,7 @@ fn budget_emergency_patch_does_not_wait_for_bulk_archive_lock() {
         let changed = coordinator.configure(&repository, Policy::Manual, false, Some(512 << 20));
         completed.send(changed.is_ok()).unwrap();
     });
-    let changed = result.recv_timeout(Duration::from_secs(3));
+    let changed = result.recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(3)));
     release.send(()).unwrap();
     thread.join().unwrap();
     assert_eq!(changed.unwrap(), true);
@@ -791,9 +803,13 @@ fn bandwidth_wait_can_be_cancelled_without_waiting_for_a_low_rate_deadline() {
         done.send(super::resources::throttle(CHUNK_BYTES as u64).is_err())
             .unwrap();
     });
-    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(3)))
+        .unwrap();
     flag.store(true, Ordering::Release);
-    assert!(result.recv_timeout(Duration::from_secs(3)).unwrap());
+    assert!(result
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(3)))
+        .unwrap());
     worker.join().unwrap();
 }
 
@@ -806,12 +822,14 @@ fn cancelled_full_waiting_for_process_admission_releases_its_capture_reservation
         let (entered, ready) = mpsc::sync_channel(0);
         let (release, wait) = mpsc::sync_channel(0);
         first.coordinator.test_blocked_job(entered, wait).unwrap();
-        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        ready
+            .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(3)))
+            .unwrap();
         releases.push(release);
     }
     let queued = second.coordinator.backup(&second.repository).unwrap();
     second.coordinator.cancel(&queued.id).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(3));
     let mut terminal = None;
     while Instant::now() < deadline {
         let job = second
@@ -901,7 +919,11 @@ fn archive_ack_cannot_overwrite_a_budget_patch_accepted_during_bulk_work() {
         Ok(())
     });
     let request = f.coordinator.backup_wal(&f.repository).unwrap();
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     let changed = f
         .coordinator
         .configure(&f.repository, Policy::Manual, false, Some(512 << 20));
@@ -938,11 +960,18 @@ fn release_audit_archive_publication_serializes_disable_and_discard() {
         let (release, wait) = mpsc::sync_channel(0);
         super::faults::install("archive_before_publish", &f.repository, move || {
             entered.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            wait.recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
+            .unwrap();
             Ok(())
         });
         let request = f.coordinator.backup_wal(&f.repository).unwrap();
-        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        ready
+            .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
+            .unwrap();
         let c = f.coordinator.clone();
         let repository = f.repository.clone();
         let (done, result) = mpsc::channel();
@@ -958,7 +987,9 @@ fn release_audit_archive_publication_serializes_disable_and_discard() {
         );
         Fixture::wait(&f.coordinator, request);
         if let Some(stop) = result
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
             .unwrap()
             .unwrap()
         {
@@ -988,18 +1019,25 @@ fn release_audit_queued_wal_failure_does_not_prevent_a_new_stream_after_discard(
         f.source.db_handle().data_dir(),
         move || {
             entered.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            wait.recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+                30,
+            )))
+            .unwrap();
             Ok(())
         },
     );
     let request = f.coordinator.backup_wal(&f.repository).unwrap();
-    ready.recv_timeout(Duration::from_secs(30)).unwrap();
+    ready
+        .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(
+            30,
+        )))
+        .unwrap();
     let disabled = f
         .coordinator
         .configure(&f.repository, Policy::Disabled, true, None);
     release.send(()).unwrap();
     disabled.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(30));
     loop {
         if f.coordinator
             .jobs()
@@ -1368,6 +1406,11 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
     );
     // Applications are quiescent across this first-release repository switch.
     // No cross-repository continuous-PITR claim is inferred from two snapshots.
+    // Closing may archive a final tail from background maintenance. Preserve
+    // the complete closed inventory instead of assuming exactly one range.
+    let retained = super::diagnostics::keys(&old, Some(&old_key)).unwrap();
+    assert!(retained["dependent_ranges"].as_u64().unwrap() >= 1);
+    assert!(retained["dependent_raw_bytes"].as_u64().unwrap() > 0);
     std::env::set_var("MYDB_BACKUP_KEY_FILE", &new_key);
     f.coordinator
         .configure(&new, Policy::Manual, false, None)
@@ -1377,7 +1420,14 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
         .unwrap();
     let dependencies = super::diagnostics::keys(&old, None).unwrap();
     assert_eq!(dependencies["wal_key_id"], "rotation-old");
-    assert_eq!(dependencies["dependent_ranges"], 1);
+    assert_eq!(
+        dependencies["dependent_ranges"],
+        retained["dependent_ranges"]
+    );
+    assert_eq!(
+        dependencies["dependent_raw_bytes"],
+        retained["dependent_raw_bytes"]
+    );
     assert!(!dependencies["key_error"].is_null());
     assert_eq!(dependencies["baseline_encrypted"], false);
     for (repository, base, key, target, value, point) in [
@@ -1859,7 +1909,8 @@ fn online_capture_enforces_spool_budget_and_keeps_rollback_and_management_availa
         .unwrap();
     for _ in 0..2 {
         let id = coordinator.backup(&repository).unwrap().id;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline =
+            Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
         loop {
             let job = coordinator
                 .jobs()

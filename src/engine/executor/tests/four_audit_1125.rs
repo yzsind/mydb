@@ -218,7 +218,10 @@ fn audit1125_load_conversion_diagnostic_source_rows() {
     exec(
         &e,
         &mut s,
-        &format!("LOAD DATA INFILE '{}' IGNORE INTO TABLE ld", file.display()),
+        &format!(
+            "LOAD DATA INFILE '{}' IGNORE INTO TABLE ld",
+            crate::util::file::sql_path(&file)
+        ),
     )
     .unwrap();
     let warnings = rows(&e, &mut s, "SHOW WARNINGS");

@@ -3002,11 +3002,26 @@ fn convert_select(
         resolve_window_inherits_in_expr(&mut o.expr, &resolved_named)
             .map_err(window_resolution_error)?;
     }
-    let (query_hints, hint_warnings) = select
+    let (query_hints, mut hint_warnings) = select
         .optimizer_hint
         .as_ref()
         .map(|h| parse_query_hints(&h.text))
         .unwrap_or_default();
+    for hint in &query_hints {
+        if let QueryHint::NoMerge { tables } = hint {
+            for target in tables {
+                if !from
+                    .iter()
+                    .chain(joins.iter().map(|join| &join.table))
+                    .any(|table| target.eq_ignore_ascii_case(table.optimizer_hint_name()))
+                {
+                    hint_warnings.push(format!(
+                        "NO_MERGE: table \"{target}\" not referenced in FROM"
+                    ));
+                }
+            }
+        }
+    }
     let (mut group_by, grouping_sets, group_by_modifier) = convert_group_by(&select.group_by)?;
     match resolve_group_by_ordinals(&mut group_by, &projection) {
         Ok(()) => {}
@@ -9582,7 +9597,7 @@ pub(super) fn parse_query_hints(text: &str) -> (Vec<QueryHint>, Vec<String>) {
         while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
             pos += 1;
         }
-        let args = if pos < bytes.len() && bytes[pos] == b'(' {
+        let argument_text = if pos < bytes.len() && bytes[pos] == b'(' {
             pos += 1; // skip '('
             let args_start = pos;
             let mut depth = 1u32;
@@ -9622,12 +9637,23 @@ pub(super) fn parse_query_hints(text: &str) -> (Vec<QueryHint>, Vec<String>) {
             if pos < bytes.len() {
                 pos += 1; // skip ')'
             }
-            split_hint_arguments(args_str)
+            Some(args_str)
         } else {
-            vec![]
+            None
         };
 
         let upper = name.to_ascii_uppercase();
+        if upper == "NO_MERGE" {
+            match argument_text.and_then(parse_no_merge_targets) {
+                Some(tables) => hints.push(QueryHint::NoMerge { tables }),
+                None => warnings.push(
+                    "NO_MERGE: expected (table [, table ...]) or () in the current query block"
+                        .to_string(),
+                ),
+            }
+            continue;
+        }
+        let args = argument_text.map(split_hint_arguments).unwrap_or_default();
         match upper.as_str() {
             // MySQL accepts INDEX(table index...) as the original spelling
             // of the query-block index hint; USE_INDEX is its newer explicit
@@ -9862,6 +9888,25 @@ pub(super) fn parse_query_hints(text: &str) -> (Vec<QueryHint>, Vec<String>) {
     dedupe_query_hints(hints, warnings)
 }
 
+fn parse_no_merge_targets(text: &str) -> Option<Vec<String>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut parser = SqlParser::new(&MySqlDialect {}).try_with_sql(text).ok()?;
+    let tables = parser
+        .parse_comma_separated(SqlParser::parse_identifier)
+        .ok()?;
+    parser.expect_token(&Token::EOF).ok()?;
+    // The SQL tokenizer also accepts unquoted @ in identifier tokens.
+    if tables
+        .iter()
+        .any(|table| table.quote_style.is_none() && table.value.contains('@'))
+    {
+        return None;
+    }
+    Some(tables.into_iter().map(|table| table.value).collect())
+}
+
 fn split_hint_arguments(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = None;
@@ -9930,6 +9975,14 @@ fn dedupe_query_hints(
                     .collect::<Vec<_>>();
                 targets.sort_unstable();
                 format!("JOIN_METHOD:{}", targets.join(","))
+            }
+            QueryHint::NoMerge { tables } => {
+                let mut targets = tables
+                    .iter()
+                    .map(|table| table.to_ascii_lowercase())
+                    .collect::<Vec<_>>();
+                targets.sort_unstable();
+                format!("NO_MERGE:{targets:?}")
             }
             QueryHint::Ordered => "ORDERED".to_string(),
             QueryHint::Parallel { .. } | QueryHint::NoParallel => "PARALLEL".to_string(),

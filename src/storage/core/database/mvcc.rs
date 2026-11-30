@@ -825,7 +825,7 @@ impl Database {
         }
     }
 
-    fn acquire_table_write_binding(
+    pub(crate) fn acquire_table_write_binding(
         &self,
         txn_id: u64,
         table: &TableSchema,

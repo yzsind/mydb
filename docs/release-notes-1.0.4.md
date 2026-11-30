@@ -2,14 +2,15 @@
 
 ## Downloads
 
-| Platform | Archive |
-| --- | --- |
-| macOS Apple Silicon | [mydb-1.0.4-macos-arm64.tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17 baseline) | [mydb-1.0.4-linux-x86_64.tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) |
-| Windows x64 | [mydb-1.0.4-windows-x86_64.zip](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-windows-x86_64.zip) |
+| Platform | GitHub | Fast Download (China) |
+| --- | --- | --- |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17 baseline) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-windows-x86_64.zip) |
 
-[Download SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.4/SHA256SUMS)
-to verify the archives.
+Verify the archives with SHA256SUMS.
+[GitHub](https://github.com/yzsind/mydb/releases/download/v1.0.4/SHA256SUMS) ·
+[Fast Download (China)](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/SHA256SUMS)
 
 Each archive includes `mydb`, `mydb-cli`, `mydb-backup`, the Apache-2.0
 license, third-party notices, and corresponding MPL source archives.

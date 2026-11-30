@@ -4,8 +4,6 @@ use super::*;
 use crate::graph::ReadProjection;
 use serde::{Deserialize, Serialize};
 
-const DEFINITION: u64 = 7;
-const FRAGMENT: u64 = 8;
 const WIDTH: u64 = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -149,23 +147,26 @@ impl GraphStore<'_> {
             .insert_row(vec![
                 Value::Null,
                 Value::UInt(DEFINITION),
-                Value::Null,
-                Value::Null,
+                Value::UInt(0),
                 Value::UInt(0),
                 Value::Bytes(token(name)?),
-                Value::UInt(0),
                 encode(Descriptor {
                     generation: self.table.active_generation,
                     spec: spec.clone(),
                 })?,
             ])?
             .id;
-        let role = if spec.node { NODE_LABEL } else { EDGE_LABEL };
+        let label = token(&spec.label)?;
+        let edge_code = if spec.node {
+            None
+        } else {
+            self.edge_label_code(&spec.label)?
+        };
         let bound = Some(IndexBound {
             key: IndexKey(smallvec![
-                KeyPart::UInt(role),
+                KeyPart::UInt(NODE_LABEL),
                 KeyPart::UInt(0),
-                KeyPart::Bytes(token(&spec.label)?)
+                KeyPart::Bytes(label)
             ]),
             inclusive: true,
         });
@@ -173,35 +174,41 @@ impl GraphStore<'_> {
         let mut scratch = super::super::super::mem_budget::ScopedCharge::for_budget(
             super::super::super::mem_budget::current_budget(),
         );
-        let mut cursor = self.db.range_index_snapshot_cursor(
-            &self.table,
-            self.index("g_key"),
-            bound.clone(),
-            bound,
-            view,
-        )?;
-        loop {
-            let (keys, page) = cursor.next_leaf_chunk(4096)?;
-            if keys.is_empty() {
-                break;
-            }
-            crate::engine::cancel::check_cancelled()?;
-            let visible =
-                self.index_visibility_mask("g_key", page, keys.iter().map(|(_, r)| Ok(*r)))?;
-            for (slot, (key, _)) in keys.into_iter().enumerate() {
-                if visible.as_ref().is_some_and(|mask| !mask[slot]) {
-                    continue;
+        if spec.node {
+            let mut cursor = self.db.range_index_snapshot_cursor(
+                &self.table,
+                self.index("g_key"),
+                bound.clone(),
+                bound,
+                view,
+            )?;
+            loop {
+                let (keys, page) = cursor.next_leaf_chunk(4096)?;
+                if keys.is_empty() {
+                    break;
                 }
-                let Some(KeyPart::UInt(id)) = key.0.last() else {
-                    return Err(invalid("Invalid graph label index"));
-                };
-                if !members.contains_key(&(id / 64)) {
-                    scratch.add(48)?;
+                crate::engine::cancel::check_cancelled()?;
+                let visible =
+                    self.index_visibility_mask("g_key", page, keys.iter().map(|(_, r)| Ok(*r)))?;
+                for (slot, (key, _)) in keys.into_iter().enumerate() {
+                    if visible.as_ref().is_some_and(|mask| !mask[slot]) {
+                        continue;
+                    }
+                    let Some(KeyPart::UInt(id)) = key.0.last() else {
+                        return Err(invalid("Invalid graph label index"));
+                    };
+                    if !members.contains_key(&(id / 64)) {
+                        scratch.add(48)?;
+                    }
+                    *members.entry(id / 64).or_default() |= 1 << (id % 64);
                 }
-                *members.entry(id / 64).or_default() |= 1 << (id % 64);
             }
         }
-        drop(cursor);
+        let columns: &[usize] = if spec.node {
+            &[ID, ROLE, PAYLOAD]
+        } else {
+            &[ID, ROLE, PAYLOAD, LABELS]
+        };
         let total = self.db.heap_page_count_for_storage(self.table.id)?;
         for first in (0..total).step_by(512) {
             crate::engine::cancel::check_cancelled()?;
@@ -213,7 +220,7 @@ impl GraphStore<'_> {
                 &self.table,
                 self.table.id,
                 view,
-                &[ID, ROLE, PAYLOAD],
+                columns,
                 first,
                 (first + 512).min(total),
                 |rid, values| {
@@ -222,10 +229,23 @@ impl GraphStore<'_> {
                         return Ok(());
                     }
                     let id = uint(&values[0])?;
-                    if !members
-                        .get(&(id / 64))
-                        .is_some_and(|bits| bits & (1 << (id % 64)) != 0)
-                    {
+                    let labeled = if spec.node {
+                        members
+                            .get(&(id / 64))
+                            .is_some_and(|bits| bits & (1 << (id % 64)) != 0)
+                    } else {
+                        let mut present = false;
+                        if let Some(code) = edge_code {
+                            for stored in edge_label_codes(&values[3])? {
+                                if stored? == code {
+                                    present = true;
+                                    break;
+                                }
+                            }
+                        }
+                        present
+                    };
+                    if !labeled {
                         return Ok(());
                     }
                     let properties = spec
@@ -246,7 +266,6 @@ impl GraphStore<'_> {
             )?;
             for (block, mut records) in windows {
                 records.sort_unstable_by_key(|row| row.0);
-                let tie = block * WIDTH + u64::from(records[0].0);
                 let mut offsets = Vec::with_capacity(records.len());
                 let mut locations = Vec::with_capacity(records.len());
                 let mut values = vec![Vec::new(); spec.fields.len()];
@@ -274,9 +293,7 @@ impl GraphStore<'_> {
                     Value::UInt(FRAGMENT),
                     Value::UInt(block),
                     Value::UInt(owner),
-                    Value::UInt(owner),
-                    Value::Bytes(block.to_be_bytes().to_vec()),
-                    Value::UInt(tie),
+                    Value::Null,
                     encode(Fragment {
                         offsets,
                         locations,
@@ -300,8 +317,8 @@ impl GraphStore<'_> {
             .first()
             .ok_or_else(|| invalid("Graph projection does not exist"))?;
         let owner = uint(&entry.values[ID])?;
-        let key = IndexKey(smallvec![KeyPart::UInt(FRAGMENT), KeyPart::UInt(owner)]);
-        for row in self.prefix("g_key", key, view)? {
+        let key = IndexKey(smallvec![KeyPart::UInt(owner)]);
+        for row in self.prefix(PROJECTION_BLOCK, key, view)? {
             self.delete_row(row)?;
         }
         self.delete_row(entry.row_id)?;
@@ -332,7 +349,7 @@ impl GraphStore<'_> {
     fn read_fragment(
         &mut self,
         owner: u64,
-        tie: u64,
+        fragment_id: u64,
         rid: RowId,
         field_count: usize,
     ) -> Result<Option<Arc<Fragment>>, QueryError> {
@@ -341,7 +358,7 @@ impl GraphStore<'_> {
             d.packed
                 .read()
                 .fragments
-                .get(&(owner, tie))
+                .get(&(owner, fragment_id))
                 .map(|pair| pair.0.clone())
         }) {
             return Ok(Some(block));
@@ -377,7 +394,7 @@ impl GraphStore<'_> {
         let fragment = Arc::new(fragment);
         if let Some(d) = directory {
             let mut cache = d.packed.write();
-            if let Some((existing, _)) = cache.fragments.get(&(owner, tie)) {
+            if let Some((existing, _)) = cache.fragments.get(&(owner, fragment_id)) {
                 return Ok(Some(existing.clone()));
             }
             let limit = super::super::super::mem_budget::memory_target_bytes() / 12;
@@ -389,7 +406,7 @@ impl GraphStore<'_> {
                     cache.bytes += bytes;
                     cache
                         .fragments
-                        .insert((owner, tie), (fragment.clone(), charge));
+                        .insert((owner, fragment_id), (fragment.clone(), charge));
                     return Ok(Some(fragment));
                 }
             }
@@ -432,17 +449,11 @@ impl GraphStore<'_> {
         if !blocks.is_empty() {
             let keys: Vec<_> = blocks
                 .iter()
-                .map(|id| {
-                    IndexKey(smallvec![
-                        KeyPart::UInt(FRAGMENT),
-                        KeyPart::UInt(*owner),
-                        KeyPart::Bytes(id.to_be_bytes().to_vec())
-                    ])
-                })
+                .map(|id| IndexKey(smallvec![KeyPart::UInt(*owner), KeyPart::UInt(*id)]))
                 .collect();
             let Some((entries, bound)) = self.db.lookup_prefixes_prefetched(
                 &self.table,
-                self.index("g_key"),
+                self.index(PROJECTION_BLOCK),
                 &keys,
                 self.txn,
                 blocks.len() * 32,
@@ -451,7 +462,7 @@ impl GraphStore<'_> {
                 return Ok(hit);
             };
             let visible = self.index_visibility_mask(
-                "g_key",
+                PROJECTION_BLOCK,
                 bound,
                 entries.iter().map(|(_, rid)| Ok(*rid)),
             )?;
@@ -465,15 +476,16 @@ impl GraphStore<'_> {
                 if visible.as_ref().is_some_and(|mask| !mask[slot]) {
                     continue;
                 }
-                let Some(KeyPart::UInt(tie)) = key.0.last() else {
+                let [_, KeyPart::UInt(block), KeyPart::UInt(fragment_id)] = key.0.as_slice() else {
                     return Err(invalid("Invalid graph projection key"));
                 };
-                let Some(fragment) = self.read_fragment(*owner, *tie, rid, fields.len())? else {
+                let Some(fragment) = self.read_fragment(*owner, *fragment_id, rid, fields.len())?
+                else {
                     continue;
                 };
                 self.packed
                     .blocks
-                    .get_mut(&(*owner, tie / WIDTH))
+                    .get_mut(&(*owner, *block))
                     .ok_or_else(|| invalid("Invalid graph projection offset"))?
                     .push(fragment);
             }

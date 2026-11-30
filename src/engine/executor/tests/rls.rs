@@ -65,7 +65,10 @@ fn issue_17_bulk_load_retains_authorized_bypass_fast_path() {
     };
     let before = engine.db_handle().load_shadow_perf_snapshot()[0];
     load(&mut root).unwrap();
-    assert!(engine.db_handle().load_shadow_perf_snapshot()[0] > before);
+    assert_eq!(
+        engine.db_handle().load_shadow_perf_snapshot()[0] > before,
+        cfg!(unix)
+    );
     engine
         .execute_with_session(&mut root, "TRUNCATE TABLE bypass_rows")
         .unwrap();
@@ -74,7 +77,10 @@ fn issue_17_bulk_load_retains_authorized_bypass_fast_path() {
         .unwrap();
     let before = engine.db_handle().load_shadow_perf_snapshot()[0];
     load(&mut alice).unwrap();
-    assert!(engine.db_handle().load_shadow_perf_snapshot()[0] > before);
+    assert_eq!(
+        engine.db_handle().load_shadow_perf_snapshot()[0] > before,
+        cfg!(unix)
+    );
     engine
         .execute_with_session(&mut root, "TRUNCATE TABLE bypass_rows")
         .unwrap();

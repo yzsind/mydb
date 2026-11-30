@@ -4,6 +4,7 @@ use crate::parser::Expr;
 use serde::{Deserialize, Serialize};
 
 mod binding;
+pub(crate) mod layout;
 mod syntax;
 pub(crate) use syntax::parse;
 
@@ -68,6 +69,33 @@ pub struct PropertyIndex {
 pub enum IndexType {
     String,
     Int64,
+}
+
+pub use crate::engine::executor::graph::import_database;
+
+#[derive(Debug, Default, Serialize)]
+pub struct GraphImportStatistics {
+    pub nodes: u64,
+    pub edges: u64,
+    pub inputs: Vec<GraphImportInput>,
+    pub heap_bytes: u64,
+    pub indexes: Vec<GraphImportIndex>,
+    pub write_seconds: f64,
+    pub publish_seconds: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GraphImportIndex {
+    pub name: String,
+    pub keys: u64,
+    pub estimated_sort_bytes: Option<usize>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GraphImportInput {
+    pub path: std::path::PathBuf,
+    pub rows: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,15 +189,18 @@ pub enum Direction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Expression {
     Count(Option<Box<Expression>>),
+    CountDistinct(Box<Expression>),
     Atom(usize),
     Record(Vec<(String, Expression)>),
     Variable(String),
     Property(String, String),
     ElementId(String),
+    HasLabel(String, String),
     PathLength(String),
     Cast(Box<Expression>, Cast),
     Not(Box<Expression>),
     IsNull(Box<Expression>, bool),
+    In(Box<Expression>, Vec<Expression>),
     Binary(Box<Expression>, Operator, Box<Expression>),
 }
 

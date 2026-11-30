@@ -162,6 +162,31 @@ pub(crate) fn sql_path(path: impl AsRef<Path>) -> String {
     path.replace('\'', "''")
 }
 
+/// Scale explicit observation/synchronization waits on slow CI or emulation.
+/// Callers must not scale SQL deadlines or throughput comparisons with this.
+/// The default preserves the ordinary test budget.
+#[cfg(test)]
+pub(crate) fn test_wait_timeout(base: std::time::Duration) -> std::time::Duration {
+    static SCALE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    base.saturating_mul(*SCALE.get_or_init(|| {
+        std::env::var("MYDB_TEST_WAIT_MULTIPLIER")
+            .ok()
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .expect("MYDB_TEST_WAIT_MULTIPLIER must be an integer")
+            })
+            .map(|scale| {
+                assert!(
+                    (1..=60).contains(&scale),
+                    "MYDB_TEST_WAIT_MULTIPLIER must be between 1 and 60"
+                );
+                scale
+            })
+            .unwrap_or(1)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

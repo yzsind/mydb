@@ -1,62 +1,70 @@
+pub(super) mod bulk;
+mod edge_range;
+mod ordered;
 mod packed;
 use super::super::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
 use super::*;
+use crate::graph::layout::*;
 use crate::graph::{Direction, IndexType, PropertyIndex};
 use crate::storage::{IndexState, KeyPart, StoredRow};
 use crate::util::fast_hash::{ah_hash_map, ah_hash_set, AhHashMap, AhHashSet};
 use serde_json::{Map, Value as Json};
 use smallvec::{smallvec, SmallVec};
 
-const NODE: u64 = 0;
-const DIRECTED: u64 = 1;
-const UNDIRECTED: u64 = 2;
-const NODE_LABEL: u64 = 3;
-const EDGE_LABEL: u64 = 4;
-const INDEX: u64 = 5;
-const PROPERTY: u64 = 6;
-const ID: usize = 0;
-const ROLE: usize = 1;
-const A: usize = 2;
-const B: usize = 3;
-const OWNER: usize = 4;
-const TOKEN: usize = 5;
-const TIE: usize = 6;
-const PAYLOAD: usize = 7;
-const EDGE_ROLE: usize = 10;
-const LABELED_OUT: &str = "g_lout";
-const LABELED_IN: &str = "g_lin";
+const ADJ_OUT: &str = "g_adj_out";
+const ADJ_IN: &str = "g_adj_in";
+const NODE_UNIQUE: &str = "g_unique";
+const NODE_PROPERTY: &str = "g_property";
+const PROJECTION_BLOCK: &str = "g_projection_block";
 const MAX_KEY_BYTES: usize = 512;
 pub(super) const MAX_EDGES: usize = 1_000_000;
 const MAX_INLINE_EDGES: usize = 128;
 const MAX_ORDERED_ROOTS: usize = 1024;
 
 pub(super) fn create(db: &Database, name: &str) -> Result<(), QueryError> {
+    create_with_ranges(db, name, &[])
+}
+
+fn create_with_ranges(
+    db: &Database,
+    name: &str,
+    ranges: &[edge_range::EdgeRange],
+) -> Result<(), QueryError> {
     // Each graph has one catalog descriptor and one heap. Stable element IDs,
     // adjacency, label membership, and index definitions share its lifetime.
-    let Statement::CreateTable(def) = parse_statement(
+    let Statement::CreateTable(mut def) = parse_statement(
         "CREATE TABLE graph_layout (
             g_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            g_role BIGINT UNSIGNED NOT NULL,
-            g_a BIGINT UNSIGNED,
-            g_b BIGINT UNSIGNED,
-            g_owner BIGINT UNSIGNED,
+            g_role TINYINT UNSIGNED NOT NULL,
+            g_a BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            g_b BIGINT UNSIGNED NOT NULL DEFAULT 0,
             g_token VARBINARY(512),
-            g_tie BIGINT UNSIGNED,
             g_payload JSON,
-            g_edge_src BIGINT UNSIGNED,
-            g_edge_dst BIGINT UNSIGNED,
-            g_edge_role BIGINT UNSIGNED,
-            INDEX g_out (g_role, g_a, g_b, g_id),
-            INDEX g_in (g_role, g_b, g_a, g_id) WHERE g_role IN (1,2,6),
-            UNIQUE INDEX g_key (g_role, g_owner, g_token, g_tie) WHERE g_role >= 3,
-            INDEX g_lout (g_token, g_edge_role, g_edge_src, g_edge_dst, g_a) WHERE g_role = 4,
-            INDEX g_lin (g_token, g_edge_role, g_edge_dst, g_edge_src, g_a) WHERE g_role = 4
+            g_label_ids JSON,
+            g_unique_keys JSON,
+            g_property_keys JSON,
+            INDEX g_out (g_role, g_a, g_id) WHERE g_role NOT IN (1,2),
+            UNIQUE INDEX g_key (g_role, g_b, g_token, g_a) WHERE g_role IN (3,4,5,7),
+            INDEX g_projection_block (g_b, g_a, g_id) WHERE g_role = 8,
+            INDEX g_adj_out (g_role, g_a, (CAST(g_label_ids AS UNSIGNED ARRAY)), g_b, g_id) WHERE g_role IN (1,2),
+            INDEX g_adj_in (g_role, g_b, (CAST(g_label_ids AS UNSIGNED ARRAY)), g_a, g_id) WHERE g_role IN (1,2),
+            INDEX g_unique ((CAST(g_unique_keys AS BINARY ARRAY))) WHERE g_role = 0,
+            INDEX g_property ((CAST(g_property_keys AS BINARY ARRAY)), g_id) WHERE g_role = 0
         )",
     )
     .map_err(super::super::parse_error_to_query_error)?
     else {
         unreachable!()
     };
+    for (i, range) in ranges.iter().enumerate() {
+        if ranges[..i]
+            .iter()
+            .any(|r| r.property == range.property && r.direction == range.direction)
+        {
+            return Err(invalid("Duplicate graph edge range index"));
+        }
+        def.indexes.push(edge_range::definition(range, i)?);
+    }
     db.create_table(name, def.columns, def.primary_key, def.indexes)
 }
 
@@ -84,6 +92,7 @@ pub(super) struct LabeledNeighbor {
     pub edge: u64,
     pub role: u64,
     pub node: u64,
+    pub row: RowId,
 }
 
 #[derive(Clone)]
@@ -268,17 +277,13 @@ type AdjacencyCacheKey = (u64, Direction, bool, AdjacencyBounds);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct AdjacencyBounds {
-    edge: Option<(u64, u64)>,
     endpoint: Option<(u64, u64)>,
 }
 
 impl AdjacencyBounds {
-    fn contains(self, edge: u64, endpoint: u64) -> bool {
-        self.edge
-            .is_none_or(|(low, high)| (low..=high).contains(&edge))
-            && self
-                .endpoint
-                .is_none_or(|(low, high)| (low..=high).contains(&endpoint))
+    fn contains(self, endpoint: u64) -> bool {
+        self.endpoint
+            .is_none_or(|(low, high)| (low..=high).contains(&endpoint))
     }
 }
 
@@ -647,6 +652,13 @@ impl AdjacentBatch {
         }
     }
 
+    pub fn degree(&self, id: u64) -> usize {
+        self.lists.get(&id).map_or(0, |list| match &list.payload {
+            AdjacencyPayload::Edges(edges) => edges.len(),
+            AdjacencyPayload::Vertices(nodes) => nodes.len(),
+        })
+    }
+
     pub fn append_vertices(&self, id: u64, frontier: &mut Vec<u64>) {
         if let Some(list) = self.lists.get(&id) {
             match &list.payload {
@@ -680,31 +692,73 @@ impl AdjacencyPayload {
     }
 }
 
-enum NeighborBuffer {
+enum NeighborValues {
     Edges(Vec<Neighbor>),
-    Vertices(Vec<u64>),
+    Vertices(Vec<(u64, u64)>),
+}
+
+struct NeighborBuffer {
+    values: NeighborValues,
+    complete: usize,
+}
+
+/// Label groups are individually ordered by endpoint and edge ID. Restore
+/// that order across groups and collapse extra memberships of the same edge.
+fn finish_adjacency_probe<T, K: Ord>(values: &mut Vec<T>, start: usize, key: impl Fn(&T) -> K) {
+    let tail = &mut values[start..];
+    if tail.windows(2).all(|pair| key(&pair[0]) < key(&pair[1])) {
+        return;
+    }
+    tail.sort_unstable_by_key(&key);
+    let mut next = start;
+    for current in start..values.len() {
+        if next == start || key(&values[next - 1]) != key(&values[current]) {
+            values.swap(next, current);
+            next += 1;
+        }
+    }
+    values.truncate(next);
 }
 
 impl NeighborBuffer {
     fn new(vertices_only: bool) -> Self {
-        if vertices_only {
-            Self::Vertices(Vec::new())
+        let values = if vertices_only {
+            NeighborValues::Vertices(Vec::new())
         } else {
-            Self::Edges(Vec::new())
+            NeighborValues::Edges(Vec::new())
+        };
+        Self {
+            values,
+            complete: 0,
         }
     }
 
     fn push(&mut self, neighbor: Neighbor) {
-        match self {
-            Self::Edges(edges) => edges.push(neighbor),
-            Self::Vertices(nodes) => nodes.push(neighbor.node),
+        match &mut self.values {
+            NeighborValues::Edges(edges) => edges.push(neighbor),
+            NeighborValues::Vertices(nodes) => nodes.push((neighbor.node, neighbor.edge.id)),
         }
     }
 
+    fn finish_probe(&mut self) {
+        self.complete = match &mut self.values {
+            NeighborValues::Edges(edges) => {
+                finish_adjacency_probe(edges, self.complete, |n| (n.node, n.edge.id));
+                edges.len()
+            }
+            NeighborValues::Vertices(nodes) => {
+                finish_adjacency_probe(nodes, self.complete, |pair| *pair);
+                nodes.len()
+            }
+        };
+    }
+
     fn into_payload(self) -> AdjacencyPayload {
-        match self {
-            Self::Edges(edges) => AdjacencyPayload::Edges(edges.into()),
-            Self::Vertices(nodes) => AdjacencyPayload::Vertices(nodes.into()),
+        match self.values {
+            NeighborValues::Edges(edges) => AdjacencyPayload::Edges(edges.into()),
+            NeighborValues::Vertices(nodes) => {
+                AdjacencyPayload::Vertices(nodes.into_iter().map(|(node, _)| node).collect())
+            }
         }
     }
 }
@@ -749,7 +803,7 @@ pub(super) struct GraphStore<'a> {
     table: Arc<TableSchema>,
     name: String,
     pub txn: TxnView,
-    share_read_snapshot: bool,
+    pub(super) share_read_snapshot: bool,
     read_cache: std::sync::OnceLock<Option<Arc<GraphReadCache>>>,
     nodes: AhHashMap<u64, Option<ElementRef>>,
     packed: packed::StatementProjection,
@@ -760,45 +814,23 @@ pub(super) struct GraphStore<'a> {
     projection_charge: super::super::mem_budget::ScopedCharge,
     definitions: Option<Vec<Definition>>,
     read_definitions: Option<Arc<[Definition]>>,
+    edge_label_codes: parking_lot::RwLock<AhHashMap<String, u64>>,
     edges_examined: usize,
     charge: super::super::mem_budget::ScopedCharge,
 }
 
 fn adjacency_probes(direction: Direction) -> &'static [(&'static str, u64)] {
     match direction {
-        Direction::Out => &[("g_out", DIRECTED)],
-        Direction::In => &[("g_in", DIRECTED)],
-        Direction::Undirected => &[("g_out", UNDIRECTED), ("g_in", UNDIRECTED)],
+        Direction::Out => &[(ADJ_OUT, DIRECTED)],
+        Direction::In => &[(ADJ_IN, DIRECTED)],
+        Direction::Undirected => &[(ADJ_OUT, UNDIRECTED), (ADJ_IN, UNDIRECTED)],
         Direction::Either => &[
-            ("g_out", DIRECTED),
-            ("g_in", DIRECTED),
-            ("g_out", UNDIRECTED),
-            ("g_in", UNDIRECTED),
+            (ADJ_OUT, DIRECTED),
+            (ADJ_IN, DIRECTED),
+            (ADJ_OUT, UNDIRECTED),
+            (ADJ_IN, UNDIRECTED),
         ],
     }
-}
-
-fn decode_neighbor(
-    key: &IndexKey,
-    row: RowId,
-    index: &str,
-    role: u64,
-    direction: Direction,
-) -> Result<(u64, Option<Neighbor>), QueryError> {
-    let (anchor, node, edge) =
-        adjacency_key(key).ok_or_else(|| invalid("Invalid graph adjacency index key"))?;
-    Ok((
-        anchor,
-        neighbor_for_key(anchor, node, edge, row, index, role, direction),
-    ))
-}
-
-fn adjacency_key(key: &IndexKey) -> Option<(u64, u64, u64)> {
-    let [_, KeyPart::UInt(anchor), KeyPart::UInt(node), KeyPart::UInt(edge)] = key.0.as_slice()
-    else {
-        return None;
-    };
-    Some((*anchor, *node, *edge))
 }
 
 fn neighbor_for_key(
@@ -810,7 +842,7 @@ fn neighbor_for_key(
     role: u64,
     direction: Direction,
 ) -> Option<Neighbor> {
-    let duplicate_loop = index == "g_in"
+    let duplicate_loop = index == ADJ_IN
         && node == anchor
         && matches!(direction, Direction::Either | Direction::Undirected);
     (!duplicate_loop).then_some(Neighbor {
@@ -891,6 +923,95 @@ fn token(input: &str) -> Result<Vec<u8>, QueryError> {
     Ok(input.as_bytes().to_vec())
 }
 
+fn encode_edge_label_codes(codes: &[u64]) -> Value {
+    // The typed index casts both JSON integer and decimal-string entries.
+    // Short codes use fewer JSONB bytes as decimal strings.
+    let scalar = |code: u64| {
+        if code < 10_000_000 {
+            Json::String(code.to_string())
+        } else {
+            Json::from(code)
+        }
+    };
+    let codes = if codes.is_empty() { &[0][..] } else { codes };
+    json(Json::Array(codes.iter().copied().map(scalar).collect()))
+}
+
+fn graph_key_array(value: &Value) -> Result<Option<crate::engine::json::JsonbRef<'_>>, QueryError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Json(bytes) => {
+            let array = crate::engine::json::JsonbRef::new(bytes)?;
+            if !array.is_array() {
+                return Err(invalid("Invalid graph key array"));
+            }
+            Ok(Some(array))
+        }
+        _ => Err(invalid("Invalid graph key array")),
+    }
+}
+
+fn edge_label_codes(
+    value: &Value,
+) -> Result<impl Iterator<Item = Result<u64, QueryError>> + '_, QueryError> {
+    Ok(graph_key_array(value)?
+        .into_iter()
+        .flat_map(|array| array.array_iter())
+        .map(|code| {
+            code.as_u64()
+                .or_else(|| code.as_str().and_then(|text| text.parse().ok()))
+                .ok_or_else(|| invalid("Invalid graph edge label code"))
+        }))
+}
+
+fn encode_key_array(keys: Vec<String>) -> Value {
+    if keys.is_empty() {
+        Value::Null
+    } else {
+        json(Json::Array(keys.into_iter().map(Json::String).collect()))
+    }
+}
+
+fn key_array(value: &Value) -> Result<impl Iterator<Item = Result<&str, QueryError>>, QueryError> {
+    Ok(graph_key_array(value)?
+        .into_iter()
+        .flat_map(|array| array.array_iter())
+        .map(|label| {
+            label
+                .as_str()
+                .ok_or_else(|| invalid("Invalid graph key array element"))
+        }))
+}
+
+fn key_array_contains(value: &Value, label: &str) -> Result<bool, QueryError> {
+    for stored in key_array(value)? {
+        if stored? == label {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn property_index_key(owner: u64, kind: IndexType, token: &[u8]) -> String {
+    match kind {
+        IndexType::String => format!(
+            "{owner:x}:{}",
+            std::str::from_utf8(token).expect("string property token")
+        ),
+        IndexType::Int64 => {
+            let value = u64::from_be_bytes(token.try_into().expect("INT64 property token"));
+            // Fixed-width two's complement orders negative values within the
+            // negative domain. Positive values sort by digit count, then digits.
+            if value > i64::MAX as u64 {
+                format!("{owner:x}:0{value:016x}")
+            } else {
+                let digits_minus_one = (value.checked_ilog2().unwrap_or(0)) / 4;
+                format!("{owner:x}:1{digits_minus_one:x}{value:x}")
+            }
+        }
+    }
+}
+
 fn property_token(kind: IndexType, value: &Json) -> Result<Vec<u8>, QueryError> {
     match kind {
         IndexType::String => token(
@@ -912,6 +1033,11 @@ impl<'a> GraphStore<'a> {
         table: Arc<TableSchema>,
         txn: TxnView,
     ) -> Result<Self, QueryError> {
+        if !uses_compact_heap(&table) {
+            return Err(invalid(
+                "Graph storage layout is outdated. Re-import the graph.",
+            ));
+        }
         let name = table.qualified_name();
         let share_read_snapshot = !txn.historical
             && !txn.dirty_read
@@ -934,6 +1060,7 @@ impl<'a> GraphStore<'a> {
             ),
             definitions: None,
             read_definitions: None,
+            edge_label_codes: Default::default(),
             edges_examined: 0,
             charge: super::super::mem_budget::ScopedCharge::for_budget(
                 super::super::mem_budget::current_budget(),
@@ -943,6 +1070,18 @@ impl<'a> GraphStore<'a> {
 
     pub fn projection_source(&self) -> (&'a Arc<Database>, Arc<TableSchema>) {
         (self.db, self.table.clone())
+    }
+
+    pub(super) fn examined(&self) -> usize {
+        self.edges_examined
+    }
+
+    pub(super) fn add_worker_edges(&mut self, examined: usize) -> Result<(), QueryError> {
+        if examined > MAX_EDGES.saturating_sub(self.edges_examined) {
+            return Err(invalid("GQL adjacency examination limit exceeded"));
+        }
+        self.edges_examined += examined;
+        Ok(())
     }
 
     pub fn into_charge(self) -> super::super::mem_budget::ScopedCharge {
@@ -968,7 +1107,7 @@ impl<'a> GraphStore<'a> {
 
     pub fn has_labeled_adjacency(&self) -> bool {
         !self.txn.historical
-            && [LABELED_OUT, LABELED_IN].iter().all(|name| {
+            && [ADJ_OUT, ADJ_IN].iter().all(|name| {
                 self.table
                     .indexes
                     .iter()
@@ -1016,7 +1155,7 @@ impl<'a> GraphStore<'a> {
             crate::engine::cancel::check_cancelled()?;
             if let Some(row) = self.read_at(id, txn)? {
                 if uint(&row.values[ROLE])? == role
-                    && uint(&row.values[OWNER])? == owner
+                    && uint(&row.values[B])? == owner
                     && bytes(&row.values[TOKEN])? == key
                 {
                     rows.push(row);
@@ -1431,13 +1570,132 @@ impl<'a> GraphStore<'a> {
     }
 
     pub fn has_label(&self, entry: ElementRef, label: &str) -> Result<bool, QueryError> {
-        let role = if entry.node() { NODE_LABEL } else { EDGE_LABEL };
-        self.has_label_id(role, entry.id, &token(label)?)
+        if entry.node() {
+            return self.has_label_id(entry.id, &token(label)?);
+        }
+        self.edge_label_code(label)?
+            .map_or(Ok(false), |code| self.edge_has_label(entry.row, code))
     }
 
-    fn has_label_id(&self, role: u64, id: u64, key: &[u8]) -> Result<bool, QueryError> {
+    fn edge_label_key(label: &str) -> Result<IndexKey, QueryError> {
+        Ok(IndexKey(smallvec![
+            KeyPart::UInt(EDGE_LABEL),
+            KeyPart::UInt(0),
+            KeyPart::Bytes(token(label)?),
+            KeyPart::UInt(0),
+        ]))
+    }
+
+    fn edge_label_code(&self, label: &str) -> Result<Option<u64>, QueryError> {
+        if let Some(&id) = self.edge_label_codes.read().get(label) {
+            return Ok(Some(id));
+        }
+        // Dictionary entries are immutable. A command's edge visibility
+        // still comes from its own view, including after registering a name.
+        let view = self.current();
+        let id = self.db.read_unique_index_candidate(
+            &self.table,
+            self.index("g_key"),
+            Self::edge_label_key(label)?,
+            view,
+            |row, _| {
+                let Some(values) = self.db.read_row_columns_at(
+                    self.table.id,
+                    &self.table,
+                    row,
+                    view,
+                    &[ID, ROLE, TOKEN],
+                )?
+                else {
+                    return Ok(None);
+                };
+                if uint(&values[1])? != EDGE_LABEL || bytes(&values[2])? != label.as_bytes() {
+                    return Ok(None);
+                }
+                Ok(Some(uint(&values[0])?))
+            },
+        )?;
+        if let Some(id) = id {
+            let mut cache = self.edge_label_codes.write();
+            if cache.len() < 256 {
+                cache.insert(label.to_owned(), id);
+            }
+        }
+        Ok(id)
+    }
+
+    fn intern_edge_label(&self, label: &str) -> Result<u64, QueryError> {
+        if let Some(id) = self.edge_label_code(label)? {
+            return Ok(id);
+        }
+        self.db.lock_unique_keys_nonblocking(
+            self.txn.txn_id,
+            vec![(self.table.id, "g_key", Self::edge_label_key(label)?)],
+        )?;
+        if let Some(id) = self.edge_label_code(label)? {
+            return Ok(id);
+        }
+        let id = self
+            .insert_row(vec![
+                Value::Null,
+                Value::UInt(EDGE_LABEL),
+                Value::UInt(0),
+                Value::UInt(0),
+                Value::Bytes(token(label)?),
+            ])?
+            .id;
+        let mut cache = self.edge_label_codes.write();
+        if cache.len() < 256 {
+            cache.insert(label.to_owned(), id);
+        }
+        Ok(id)
+    }
+
+    fn edge_label_name(&self, code: u64) -> Result<String, QueryError> {
+        if let Some((name, _)) = self
+            .edge_label_codes
+            .read()
+            .iter()
+            .find(|(_, id)| **id == code)
+        {
+            return Ok(name.clone());
+        }
+        let view = self.current();
+        let entry = self
+            .lookup_at(code, view)?
+            .filter(|entry| entry.role == EDGE_LABEL)
+            .ok_or_else(|| invalid("Missing graph edge label code"))?;
+        let values = self
+            .db
+            .read_row_columns_at(self.table.id, &self.table, entry.row, view, &[TOKEN])?
+            .ok_or_else(|| invalid("Missing graph edge label record"))?;
+        let label = std::str::from_utf8(bytes(&values[0])?)
+            .map_err(|_| invalid("Invalid persisted graph label"))?
+            .to_owned();
+        let mut cache = self.edge_label_codes.write();
+        if cache.len() < 256 {
+            cache.insert(label.clone(), code);
+        }
+        Ok(label)
+    }
+
+    fn edge_has_label(&self, row: RowId, label: u64) -> Result<bool, QueryError> {
+        let values =
+            self.db
+                .read_row_columns_at(self.table.id, &self.table, row, self.txn, &[LABELS])?;
+        if let Some(values) = values {
+            for code in edge_label_codes(&values[0])? {
+                if code? == label {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn has_label_id(&self, id: u64, key: &[u8]) -> Result<bool, QueryError> {
         let full = IndexKey(smallvec![
-            KeyPart::UInt(role),
+            KeyPart::UInt(NODE_LABEL),
             KeyPart::UInt(0),
             KeyPart::Bytes(key.to_vec()),
             KeyPart::UInt(id)
@@ -1447,8 +1705,8 @@ impl<'a> GraphStore<'a> {
             .lookup_index_visible(&self.table, self.index("g_key"), full, self.txn)?
         {
             if let Some(row) = self.read_at(row, self.txn)? {
-                if uint(&row.values[ROLE])? == role
-                    && uint(&row.values[TIE])? == id
+                if uint(&row.values[ROLE])? == NODE_LABEL
+                    && uint(&row.values[A])? == id
                     && bytes(&row.values[TOKEN])? == key
                 {
                     return Ok(true);
@@ -1467,7 +1725,26 @@ impl<'a> GraphStore<'a> {
         if ids.is_empty() {
             return Ok(ah_hash_set());
         }
-        let role = if node { NODE_LABEL } else { EDGE_LABEL };
+        if !node {
+            let Some(code) = self.edge_label_code(label)? else {
+                return Ok(ah_hash_set());
+            };
+            ids.sort_unstable();
+            ids.dedup();
+            let mut members = ah_hash_set();
+            for id in ids {
+                crate::engine::cancel::check_cancelled()?;
+                if let Some(edge) = self.lookup_at(id, self.txn)? {
+                    if matches!(edge.role, DIRECTED | UNDIRECTED)
+                        && self.edge_has_label(edge.row, code)?
+                    {
+                        members.insert(id);
+                    }
+                }
+            }
+            return Ok(members);
+        }
+        let role = NODE_LABEL;
         let label = token(label)?;
         ids.sort_unstable();
         ids.dedup();
@@ -1553,7 +1830,7 @@ impl<'a> GraphStore<'a> {
                 }
             }
             for &id in window {
-                if self.has_label_id(role, id, &label)? {
+                if self.has_label_id(id, &label)? {
                     members.insert(id);
                 }
             }
@@ -1586,7 +1863,6 @@ impl<'a> GraphStore<'a> {
 
     pub fn adjacency_bounds(
         &self,
-        edge_label: Option<&String>,
         endpoint_label: Option<&String>,
     ) -> Result<Option<AdjacencyBounds>, QueryError> {
         let extent = |role, label: Option<&String>| {
@@ -1596,13 +1872,11 @@ impl<'a> GraphStore<'a> {
                 Ok(None)
             }
         };
-        let edge = extent(EDGE_LABEL, edge_label)?;
         let endpoint = extent(NODE_LABEL, endpoint_label)?;
-        if edge == Some(None) || endpoint == Some(None) {
+        if endpoint == Some(None) {
             return Ok(None);
         }
         Ok(Some(AdjacencyBounds {
-            edge: edge.flatten(),
             endpoint: endpoint.flatten(),
         }))
     }
@@ -1711,13 +1985,12 @@ impl<'a> GraphStore<'a> {
         Ok(Some(extent))
     }
 
-    fn labels_for(
+    fn node_labels(
         &self,
         entry: ElementRef,
         txn: TxnView,
     ) -> Result<Vec<(RowId, String)>, QueryError> {
-        let role = if entry.node() { NODE_LABEL } else { EDGE_LABEL };
-        self.related(role, entry.id, txn)?
+        self.related(NODE_LABEL, entry.id, txn)?
             .into_iter()
             .map(|row| {
                 let label = std::str::from_utf8(bytes(&row.values[TOKEN])?)
@@ -1749,11 +2022,22 @@ impl<'a> GraphStore<'a> {
         let Some(row) = self.read_at(entry.row, self.txn)? else {
             return Ok(Json::Null);
         };
-        let labels: Vec<_> = self
-            .labels_for(entry, self.txn)?
-            .into_iter()
-            .map(|(_, label)| label)
-            .collect();
+        let labels: Vec<_> = if entry.node() {
+            self.node_labels(entry, self.txn)?
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect()
+        } else {
+            let mut names = Vec::new();
+            for code in edge_label_codes(&row.values[LABELS])? {
+                let code = code?;
+                if code != 0 {
+                    names.push(self.edge_label_name(code)?);
+                }
+            }
+            names.sort_unstable();
+            names
+        };
         let properties = payload(&row.values[PAYLOAD])?;
         if entry.node() {
             Ok(
@@ -1789,14 +2073,40 @@ impl<'a> GraphStore<'a> {
                 }
                 if let Ok(key) = property_token(def.spec.kind, value) {
                     let label = labels.iter().position(|label| label == &def.spec.label);
+                    let owner = def.element.id;
+                    let kind = def.spec.kind;
                     if def.spec.unique {
-                        return Ok((self.unique_indexed_node(def.element.id, key)?, label, true));
+                        return Ok((self.unique_indexed_node(owner, kind, key)?, label, true));
                     }
                     if crate::storage::lock_waits_nonblocking() {
                         return Err(crate::storage::lock_would_block_error());
                     }
-                    let entries = self.rows_for_key(PROPERTY, def.element.id, key, self.txn)?;
-                    return Ok((self.resolve_node_rows(entries)?, label, true));
+                    let text = property_index_key(owner, kind, &key);
+                    let bound = IndexKey(smallvec![KeyPart::Bytes(text.as_bytes().to_vec())]);
+                    let rows = self.prefix(NODE_PROPERTY, bound, self.txn)?;
+                    let mut nodes = Vec::new();
+                    for row in rows {
+                        crate::engine::cancel::check_cancelled()?;
+                        let Some(values) = self.db.read_row_columns_at(
+                            self.table.id,
+                            &self.table,
+                            row,
+                            self.txn,
+                            &[ID, PROPERTY_KEYS],
+                        )?
+                        else {
+                            continue;
+                        };
+                        if key_array_contains(&values[1], &text)? {
+                            self.charge(std::mem::size_of::<ElementRef>())?;
+                            nodes.push(ElementRef {
+                                id: uint(&values[0])?,
+                                role: NODE,
+                                row,
+                            });
+                        }
+                    }
+                    return Ok((nodes, label, true));
                 }
                 // A differently represented numeric predicate can still compare equal.
             }
@@ -1825,6 +2135,7 @@ impl<'a> GraphStore<'a> {
     fn unique_indexed_node(
         &mut self,
         owner: u64,
+        kind: IndexType,
         token: Vec<u8>,
     ) -> Result<Vec<ElementRef>, QueryError> {
         let scn = self.txn.snapshot_scn;
@@ -1838,33 +2149,44 @@ impl<'a> GraphStore<'a> {
             self.charge(std::mem::size_of::<ElementRef>())?;
             return Ok(vec![node]);
         }
-        let key = IndexKey(smallvec![
-            KeyPart::UInt(PROPERTY),
-            KeyPart::UInt(owner),
-            KeyPart::Bytes(token.clone()),
-            KeyPart::UInt(0)
-        ]);
-        let Some(row) = self.db.lookup_unique_index_candidate_one(
-            &self.table,
-            self.index("g_key"),
-            key,
-            self.txn,
-        )?
-        else {
-            return Ok(Vec::new());
-        };
-        let Some(values) =
-            self.db
-                .read_row_columns_at(self.table.id, &self.table, row, self.txn, &[A])?
-        else {
-            return Ok(Vec::new());
-        };
-        self.charge(std::mem::size_of::<ElementRef>())?;
-        let node = self.visible_node_root(uint(&values[0])?)?;
+        let text = property_index_key(owner, kind, &token);
+        let node = self.unique_property_owner(&text, self.txn)?;
+        if node.is_some() {
+            self.charge(std::mem::size_of::<ElementRef>())?;
+        }
         if let (Some(directory), Some(node)) = (directory, node) {
             directory.remember_indexed_node(scn, owner, token, node);
         }
         Ok(node.into_iter().collect())
+    }
+
+    fn unique_property_owner(
+        &self,
+        text: &str,
+        txn: TxnView,
+    ) -> Result<Option<ElementRef>, QueryError> {
+        let key = IndexKey(smallvec![KeyPart::Bytes(text.as_bytes().to_vec())]);
+        let rows = self.prefix(NODE_UNIQUE, key, txn)?;
+        for row in rows {
+            let Some(values) = self.db.read_row_columns_at(
+                self.table.id,
+                &self.table,
+                row,
+                txn,
+                &[ID, UNIQUE_KEYS],
+            )?
+            else {
+                continue;
+            };
+            if key_array_contains(&values[1], text)? {
+                return Ok(Some(ElementRef {
+                    id: uint(&values[0])?,
+                    role: NODE,
+                    row,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn resolve_node_rows(
@@ -1956,15 +2278,12 @@ impl<'a> GraphStore<'a> {
                 .iter()
                 .map(|&id| IndexKey(smallvec![KeyPart::UInt(role), KeyPart::UInt(id)]))
                 .collect();
-            let Some((mut entries, bound)) = self.db.lookup_prefixes_prefetched_mapped(
+            let Some((mut entries, bound)) = self.db.lookup_prefixes_prefetched_unsigned::<5>(
                 &self.table,
                 index,
                 &keys,
                 self.txn,
                 remaining.saturating_sub(batch_entries).min(65_536),
-                |key, row| {
-                    adjacency_key(&key).map(|(anchor, node, edge)| (anchor, node, edge, row))
-                },
             )?
             else {
                 return if inline {
@@ -1974,15 +2293,12 @@ impl<'a> GraphStore<'a> {
                 };
             };
             batch_entries += entries.len();
-            let invalid_key = || invalid("Invalid graph adjacency index key");
             if bounds != AdjacencyBounds::default() {
                 // A label extent is only a negative proof. Drop unrelated
                 // entries before visiting their heap pages for visibility.
                 entries.retain(|entry| {
-                    let Some((anchor, node, edge, _)) = *entry else {
-                        return true;
-                    };
-                    if bounds.contains(edge, node) {
+                    let ([_, anchor, _, node, _], _) = *entry;
+                    if bounds.contains(node) {
                         return true;
                     }
                     pending
@@ -1992,15 +2308,9 @@ impl<'a> GraphStore<'a> {
                     false
                 });
             }
-            let visible = self.index_visibility_mask(
-                name,
-                bound,
-                entries
-                    .iter()
-                    .map(|entry| entry.map(|(_, _, _, row)| row).ok_or_else(invalid_key)),
-            )?;
-            for (slot, entry) in entries.into_iter().enumerate() {
-                let (anchor, node, edge, row) = entry.ok_or_else(invalid_key)?;
+            let visible =
+                self.index_visibility_mask(name, bound, entries.iter().map(|&(_, row)| Ok(row)))?;
+            for (slot, ([_, anchor, _, node, edge], row)) in entries.into_iter().enumerate() {
                 let (examined, neighbors) = pending
                     .entry(anchor)
                     .or_insert_with(|| (0, NeighborBuffer::new(vertices_only)));
@@ -2012,6 +2322,9 @@ impl<'a> GraphStore<'a> {
                         neighbors.push(neighbor);
                     }
                 }
+            }
+            for (_, neighbors) in pending.values_mut() {
+                neighbors.finish_probe();
             }
         }
         for &id in &unique {
@@ -2065,7 +2378,7 @@ impl<'a> GraphStore<'a> {
         if anchors.len() <= batch_size {
             return collect(anchors);
         }
-        let Some(worker) = try_graph_read_worker(self.txn) else {
+        let Some(worker) = try_graph_read_worker(self.txn, self.share_read_snapshot) else {
             return collect(anchors);
         };
         let split = (anchors.len() / 2).div_ceil(batch_size) * batch_size;
@@ -2090,8 +2403,7 @@ impl<'a> GraphStore<'a> {
         })
     }
 
-    /// The index entries belong to transactional edge-label memberships.
-    /// An anonymous edge needs only the logical edge and neighbor IDs.
+    /// A label narrows the same directional index used for untyped walks.
     pub fn labeled_adjacency(
         &mut self,
         anchors: &[u64],
@@ -2099,7 +2411,9 @@ impl<'a> GraphStore<'a> {
         label: &str,
         bounds: AdjacencyBounds,
     ) -> Result<AhHashMap<u64, Vec<LabeledNeighbor>>, QueryError> {
-        let label = token(label)?;
+        let Some(code) = self.edge_label_code(label)? else {
+            return Ok(ah_hash_map());
+        };
         let mut unique = anchors.to_vec();
         unique.sort_unstable();
         unique.dedup();
@@ -2115,31 +2429,18 @@ impl<'a> GraphStore<'a> {
         };
         let mut found = ah_hash_map::<u64, (usize, Vec<LabeledNeighbor>)>();
         let mut examined = 0;
-        for &(adjacency, role) in adjacency_probes(direction) {
-            let incoming = adjacency == "g_in";
-            let name = if incoming { LABELED_IN } else { LABELED_OUT };
+        for &(name, role) in adjacency_probes(direction) {
+            let incoming = name == ADJ_IN;
             let index = self.index(name);
             let prefix = |anchor| {
                 IndexKey(smallvec![
-                    KeyPart::Bytes(label.clone()),
                     KeyPart::UInt(role),
                     KeyPart::UInt(anchor),
+                    KeyPart::UInt(code),
                 ])
             };
             let keys = unique.iter().map(|&id| prefix(id)).collect::<Vec<_>>();
-            let decode = |key: IndexKey, row| match key.0.as_slice() {
-                [_, _, KeyPart::UInt(anchor), KeyPart::UInt(node), KeyPart::UInt(edge)] => Some((
-                    *anchor,
-                    LabeledNeighbor {
-                        edge: *edge,
-                        role,
-                        node: *node,
-                    },
-                    row,
-                )),
-                _ => None,
-            };
-            let consume = |entries: Vec<Option<(u64, LabeledNeighbor, RowId)>>,
+            let consume = |entries: Vec<([u64; 5], RowId)>,
                            page_bound,
                            found: &mut AhHashMap<u64, (usize, Vec<LabeledNeighbor>)>,
                            examined: &mut usize|
@@ -2148,45 +2449,78 @@ impl<'a> GraphStore<'a> {
                 if *examined > remaining {
                     return Err(too_many());
                 }
-                let invalid_key = || invalid("Invalid labeled graph adjacency index key");
                 let visible = self.index_visibility_mask(
                     name,
                     page_bound,
-                    entries
-                        .iter()
-                        .map(|entry| entry.map(|(_, _, row)| row).ok_or_else(invalid_key)),
+                    entries.iter().map(|&(_, row)| Ok(row)),
                 )?;
-                for (slot, entry) in entries.into_iter().enumerate() {
-                    let (anchor, edge, _) = entry.ok_or_else(invalid_key)?;
+                for (slot, ([_, anchor, _, node, edge], row)) in entries.into_iter().enumerate() {
                     let (count, neighbors) = found.entry(anchor).or_default();
                     *count += 1;
                     let duplicate_loop = incoming
-                        && edge.node == anchor
+                        && node == anchor
                         && matches!(direction, Direction::Either | Direction::Undirected);
                     if !duplicate_loop
-                        && bounds.contains(edge.edge, edge.node)
-                        && visible.as_ref().is_none_or(|mask| mask[slot])
+                        && bounds.contains(node)
+                        && match &visible {
+                            None => true,
+                            Some(mask) => mask[slot] && self.edge_has_label(row, code)?,
+                        }
                     {
-                        neighbors.push(edge);
+                        neighbors.push(LabeledNeighbor {
+                            edge,
+                            role,
+                            node,
+                            row,
+                        });
                     }
                 }
                 Ok(())
             };
-            if let Some((entries, bound)) = self.db.lookup_prefixes_prefetched_mapped(
-                &self.table,
-                index,
-                &keys,
-                self.txn,
-                (remaining - examined).min(65_536),
-                decode,
-            )? {
+            let cap = (remaining - examined).min(65536);
+            let (lower, upper) = if let Some((lo, hi)) = bounds.endpoint {
+                let with_end = |key: &IndexKey, end| {
+                    let mut key = key.clone();
+                    key.0.push(KeyPart::UInt(end));
+                    key
+                };
+                (
+                    keys.iter().map(|k| with_end(k, lo)).collect(),
+                    Some(keys.iter().map(|k| with_end(k, hi)).collect::<Vec<_>>()),
+                )
+            } else {
+                (keys, None)
+            };
+            let prefetched = if let Some(high) = &upper {
+                self.db.lookup_ranges_prefetched_unsigned::<5>(
+                    &self.table,
+                    index,
+                    &lower,
+                    high,
+                    self.txn,
+                    cap,
+                )?
+            } else {
+                self.db.lookup_prefixes_prefetched_unsigned::<5>(
+                    &self.table,
+                    index,
+                    &lower,
+                    self.txn,
+                    cap,
+                )?
+            };
+            if let Some((entries, bound)) = prefetched {
                 consume(entries, bound, &mut found, &mut examined)?;
                 continue;
             }
             if inline {
                 return Err(crate::storage::lock_would_block_error());
             }
-            for key in keys {
+            for (offset, key) in lower.into_iter().enumerate() {
+                let high = upper
+                    .as_ref()
+                    .map(|h| h[offset].clone())
+                    .unwrap_or_else(|| key.clone());
                 let bound = Some(IndexBound {
                     key,
                     inclusive: true,
@@ -2194,25 +2528,20 @@ impl<'a> GraphStore<'a> {
                 let mut cursor = self.db.range_index_snapshot_cursor(
                     &self.table,
                     index,
-                    bound.clone(),
                     bound,
+                    Some(IndexBound {
+                        key: high,
+                        inclusive: true,
+                    }),
                     self.txn,
                 )?;
                 loop {
                     crate::engine::cancel::check_cancelled()?;
-                    let (entries, page_bound) = cursor.next_leaf_chunk(256)?;
+                    let (entries, page_bound) = cursor.next_leaf_unsigned_chunk::<5>(256)?;
                     if entries.is_empty() {
                         break;
                     }
-                    consume(
-                        entries
-                            .into_iter()
-                            .map(|(key, row)| decode(key, row))
-                            .collect(),
-                        page_bound,
-                        &mut found,
-                        &mut examined,
-                    )?;
+                    consume(entries, page_bound, &mut found, &mut examined)?;
                 }
             }
         }
@@ -2236,42 +2565,75 @@ impl<'a> GraphStore<'a> {
             .collect())
     }
 
-    // Visible label memberships prove the logical edge exists. Its immutable
-    // primary key supplies the heap root for reads in the same snapshot.
+    /// A small build side for a two-ended path join. Decline when a prefix
+    /// is too wide or needs index repair, before committing to this plan.
+    pub(super) fn bounded_edges(
+        &mut self,
+        ids: &[u64],
+        direction: Direction,
+        label: &str,
+        cap: usize,
+    ) -> Result<Option<Vec<(u64, u64, u64)>>, QueryError> {
+        let name = match direction {
+            Direction::Out => ADJ_OUT,
+            Direction::In => ADJ_IN,
+            _ => return Ok(None),
+        };
+        let Some(code) = self.edge_label_code(label)? else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut keys = ids
+            .iter()
+            .map(|&id| {
+                IndexKey(smallvec![
+                    KeyPart::UInt(DIRECTED),
+                    KeyPart::UInt(id),
+                    KeyPart::UInt(code),
+                ])
+            })
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys.dedup();
+        let Some((entries, bound)) = self.db.lookup_prefixes_prefetched_unsigned::<5>(
+            &self.table,
+            self.index(name),
+            &keys,
+            self.txn,
+            cap.min(MAX_EDGES.saturating_sub(self.edges_examined)),
+        )?
+        else {
+            return Ok(None);
+        };
+        let mask = self.index_visibility_mask(name, bound, entries.iter().map(|(_, r)| Ok(*r)))?;
+        self.add_worker_edges(entries.len())?;
+        self.charge(entries.len() * 48)?;
+        let mut matches = Vec::with_capacity(entries.len());
+        for (slot, ([_, end, _, middle, edge], rid)) in entries.into_iter().enumerate() {
+            if mask.as_ref().is_none_or(|m| m[slot])
+                && (mask.is_none() || self.edge_has_label(rid, code)?)
+            {
+                matches.push((end, middle, edge));
+            }
+        }
+        Ok(Some(matches))
+    }
+
     pub fn labeled_edge_roots(
         &self,
         edges: impl Iterator<Item = LabeledNeighbor>,
-    ) -> Result<AhHashMap<u64, ElementRef>, QueryError> {
-        let mut ids: Vec<_> = edges.map(|edge| (edge.edge, edge.role)).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let keys: Vec<_> = ids
-            .iter()
-            .map(|(id, _)| IndexKey(smallvec![KeyPart::UInt(*id)]))
-            .collect();
+    ) -> AhHashMap<u64, ElementRef> {
         let mut roots = ah_hash_map();
-        if let Some((rows, _)) = self.db.lookup_exact_rows_prefetched(
-            &self.table,
-            self.index("PRIMARY"),
-            &keys,
-            self.txn,
-            ids.len(),
-        )? {
-            for (slot, row) in rows {
-                let (id, role) = ids[slot as usize];
-                roots.insert(id, ElementRef { id, role, row });
-            }
-        } else {
-            for (id, _) in &ids {
-                if let Some(edge) = self.lookup_at(*id, self.txn)? {
-                    roots.insert(*id, edge);
-                }
-            }
+        for edge in edges {
+            roots.insert(
+                edge.edge,
+                ElementRef {
+                    id: edge.edge,
+                    role: edge.role,
+                    row: edge.row,
+                },
+            );
         }
-        if roots.len() != ids.len() {
-            return Err(invalid("Missing heap root for a visible labeled edge"));
-        }
-        Ok(roots)
+        roots
     }
 
     pub fn account_adjacency_batch(&mut self, batch: &AdjacentBatch) -> Result<(), QueryError> {
@@ -2301,61 +2663,116 @@ impl<'a> GraphStore<'a> {
         }
         let mut neighbors = Vec::new();
         for &(name, role) in adjacency_probes(direction) {
-            let idx = self.index(name);
-            let bound = |endpoint: Option<u64>| {
-                let mut key = smallvec![KeyPart::UInt(role), KeyPart::UInt(id)];
-                if let Some(endpoint) = endpoint {
-                    key.push(KeyPart::UInt(endpoint));
-                }
-                Some(IndexBound {
-                    key: IndexKey(key),
-                    inclusive: true,
-                })
+            let start = neighbors.len();
+            let root = || IndexKey(smallvec![KeyPart::UInt(role), KeyPart::UInt(id)]);
+            let high = IndexBound {
+                key: root(),
+                inclusive: true,
             };
-            let mut cursor = self.db.range_index_snapshot_cursor(
-                &self.table,
-                idx,
-                bound(bounds.endpoint.map(|(low, _)| low)),
-                bound(bounds.endpoint.map(|(_, high)| high)),
-                self.txn,
+            let mut low = IndexBound {
+                key: root(),
+                inclusive: true,
+            };
+            if let Some((first, last)) = bounds.endpoint {
+                // Discover only labels present on this anchor. The two
+                // endpoint bounds then apply within that label's key range.
+                loop {
+                    crate::engine::cancel::check_cancelled()?;
+                    let mut head = self.db.range_index_snapshot_cursor(
+                        &self.table,
+                        self.index(name),
+                        Some(low),
+                        Some(high.clone()),
+                        self.txn,
+                    )?;
+                    let (entries, _) = head.next_leaf_chunk(1)?;
+                    let Some((key, _)) = entries.first() else {
+                        break;
+                    };
+                    let Some(KeyPart::UInt(label)) = key.0.get(2) else {
+                        return Err(invalid("Invalid graph adjacency label key"));
+                    };
+                    let label = *label;
+                    drop(head);
+                    let mut label_key = root();
+                    label_key.0.push(KeyPart::UInt(label));
+                    let endpoint = |id| {
+                        let mut key = label_key.clone();
+                        key.0.push(KeyPart::UInt(id));
+                        IndexBound {
+                            key,
+                            inclusive: true,
+                        }
+                    };
+                    self.append_adjacent_run(
+                        name,
+                        role,
+                        direction,
+                        endpoint(first),
+                        endpoint(last),
+                        &mut neighbors,
+                    )?;
+                    low = IndexBound {
+                        key: label_key,
+                        inclusive: false,
+                    };
+                }
+            } else {
+                self.append_adjacent_run(name, role, direction, low, high, &mut neighbors)?;
+            }
+            finish_adjacency_probe(&mut neighbors, start, |n| (n.node, n.edge.id));
+        }
+        Ok(neighbors)
+    }
+
+    fn append_adjacent_run(
+        &mut self,
+        name: &str,
+        role: u64,
+        direction: Direction,
+        low: IndexBound,
+        high: IndexBound,
+        neighbors: &mut Vec<Neighbor>,
+    ) -> Result<(), QueryError> {
+        let mut cursor = self.db.range_index_snapshot_cursor(
+            &self.table,
+            self.index(name),
+            Some(low),
+            Some(high),
+            self.txn,
+        )?;
+        let mut batch_size = 16;
+        loop {
+            let (entries, page_bound) = cursor.next_leaf_unsigned_chunk::<5>(batch_size)?;
+            if entries.is_empty() {
+                return Ok(());
+            }
+            batch_size = 256;
+            if let Some(c) = &self.profile.counters {
+                c.edge_candidates
+                    .fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.edges_examined += entries.len();
+            if self.edges_examined > MAX_EDGES {
+                return Err(invalid("GQL adjacency examination limit exceeded"));
+            }
+            self.charge(entries.len() * std::mem::size_of::<Neighbor>())?;
+            let visible = self.index_visibility_mask(
+                name,
+                page_bound,
+                entries.iter().map(|(_, row)| Ok(*row)),
             )?;
-            let mut batch_size = 16;
-            loop {
-                let (mut entries, page_bound) = cursor.next_leaf_chunk(batch_size)?;
-                if entries.is_empty() {
-                    break;
+            for (slot, ([_, anchor, _, node, edge], row)) in entries.into_iter().enumerate() {
+                if visible.as_ref().is_some_and(|mask| !mask[slot]) {
+                    continue;
                 }
-                batch_size = 256;
-                if let Some(c) = &self.profile.counters {
-                    c.edge_candidates
-                        .fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-                self.edges_examined += entries.len();
-                if self.edges_examined > MAX_EDGES {
-                    return Err(invalid("GQL adjacency examination limit exceeded"));
-                }
-                if bounds.edge.is_some() {
-                    entries.retain(|(key, _)| {
-                        adjacency_key(key).is_none_or(|(_, node, edge)| bounds.contains(edge, node))
-                    });
-                }
-                self.charge(entries.len() * std::mem::size_of::<Neighbor>())?;
-                let visible = self.index_visibility_mask(
-                    name,
-                    page_bound,
-                    entries.iter().map(|(_, row)| Ok(*row)),
-                )?;
-                for (slot, (key, row)) in entries.into_iter().enumerate() {
-                    if visible.as_ref().is_some_and(|mask| !mask[slot]) {
-                        continue;
-                    }
-                    if let Some(neighbor) = decode_neighbor(&key, row, name, role, direction)?.1 {
-                        neighbors.push(neighbor);
-                    }
+                if let Some(neighbor) =
+                    neighbor_for_key(anchor, node, edge, row, name, role, direction)
+                {
+                    neighbors.push(neighbor);
                 }
             }
         }
-        Ok(neighbors)
     }
 
     fn insert_row(&self, mut values: Vec<Value>) -> Result<ElementRef, QueryError> {
@@ -2376,19 +2793,27 @@ impl<'a> GraphStore<'a> {
         labels: &[String],
         props: Map<String, Json>,
     ) -> Result<ElementRef, QueryError> {
+        self.db
+            .acquire_table_write_binding(self.txn.txn_id, &self.table)?;
+        let [unique, properties] = self.node_property_values(labels, &props)?;
+        self.check_property_keys(&Value::Null, &unique, None)?;
         let entry = self.insert_row(vec![
             Value::Null,
             Value::UInt(NODE),
+            Value::UInt(0),
+            Value::UInt(0),
             Value::Null,
+            if props.is_empty() {
+                Value::Null
+            } else {
+                json(Json::Object(props))
+            },
             Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            json(Json::Object(props.clone())),
+            unique,
+            properties,
         ])?;
         self.nodes.remove(&entry.id);
-        self.insert_labels(entry, labels, None)?;
-        self.refresh_properties(entry, labels, &props)?;
+        self.insert_node_labels(entry, labels)?;
         Ok(entry)
     }
 
@@ -2403,6 +2828,8 @@ impl<'a> GraphStore<'a> {
         if !src.node() || !dst.node() {
             return Err(invalid("An edge endpoint must be a node"));
         }
+        self.db
+            .acquire_table_write_binding(self.txn.txn_id, &self.table)?;
         if direction == Direction::In || (direction == Direction::Undirected && src.id > dst.id) {
             std::mem::swap(&mut src, &mut dst);
         }
@@ -2420,18 +2847,27 @@ impl<'a> GraphStore<'a> {
         } else {
             DIRECTED
         };
-        let entry = self.insert_row(vec![
+        let mut names: SmallVec<[&str; 4]> = labels.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut codes = names
+            .into_iter()
+            .map(|name| self.intern_edge_label(name))
+            .collect::<Result<SmallVec<[u64; 4]>, _>>()?;
+        codes.sort_unstable();
+        self.insert_row(vec![
             Value::Null,
             Value::UInt(role),
             Value::UInt(src.id),
             Value::UInt(dst.id),
             Value::Null,
-            Value::Null,
-            Value::Null,
-            json(Json::Object(props)),
-        ])?;
-        self.insert_labels(entry, labels, Some((src.id, dst.id)))?;
-        Ok(entry)
+            if props.is_empty() {
+                Value::Null
+            } else {
+                json(Json::Object(props))
+            },
+            encode_edge_label_codes(&codes),
+        ])
     }
 
     fn lock_node(
@@ -2452,29 +2888,16 @@ impl<'a> GraphStore<'a> {
         Ok(())
     }
 
-    fn insert_labels(
-        &self,
-        entry: ElementRef,
-        labels: &[String],
-        endpoints: Option<(u64, u64)>,
-    ) -> Result<(), QueryError> {
-        let role = if entry.node() { NODE_LABEL } else { EDGE_LABEL };
+    fn insert_node_labels(&self, entry: ElementRef, labels: &[String]) -> Result<(), QueryError> {
         let labels: std::collections::BTreeSet<_> = labels.iter().collect();
         for label in labels {
-            let mut row = vec![
+            self.insert_row(vec![
                 Value::Null,
-                Value::UInt(role),
+                Value::UInt(NODE_LABEL),
                 Value::UInt(entry.id),
-                Value::Null,
                 Value::UInt(0),
                 Value::Bytes(token(label)?),
-                Value::UInt(entry.id),
-                Value::Null,
-            ];
-            if let Some((src, dst)) = endpoints.filter(|_| self.table.columns.len() > EDGE_ROLE) {
-                row.extend([Value::UInt(src), Value::UInt(dst), Value::UInt(entry.role)]);
-            }
-            self.insert_row(row)?;
+            ])?;
         }
         Ok(())
     }
@@ -2486,6 +2909,8 @@ impl<'a> GraphStore<'a> {
         value: Option<Json>,
         label: bool,
     ) -> Result<(), QueryError> {
+        self.db
+            .acquire_table_write_binding(self.txn.txn_id, &self.table)?;
         self.db.acquire_row_lock_blocking(
             self.txn.txn_id,
             self.table.id,
@@ -2499,17 +2924,43 @@ impl<'a> GraphStore<'a> {
             return Err(invalid("Graph element identity changed"));
         }
         self.invalidate_projection(entry.id)?;
+        if label && !entry.node() {
+            let code = if value.is_some() {
+                Some(self.intern_edge_label(key)?)
+            } else {
+                self.edge_label_code(key)?
+            };
+            let Some(code) = code else { return Ok(()) };
+            let mut labels = edge_label_codes(&current.values[LABELS])?
+                .collect::<Result<SmallVec<[u64; 4]>, _>>()?;
+            labels.retain(|label| *label != 0);
+            match (value.is_some(), labels.binary_search(&code)) {
+                (true, Err(position)) => labels.insert(position, code),
+                (false, Ok(position)) => {
+                    labels.remove(position);
+                }
+                _ => return Ok(()),
+            }
+            let encoded = encode_edge_label_codes(&labels);
+            return self
+                .db
+                .update_row_by_id(self.txn, &self.table, entry.row, |values| {
+                    let mut updated = values.to_vec();
+                    updated[LABELS] = encoded.clone();
+                    Ok(updated)
+                })
+                .map(|_| ());
+        }
         let mut props = payload(&current.values[PAYLOAD])?;
-        let mut labels = self.labels_for(entry, self.current())?;
+        let mut labels = if entry.node() {
+            self.node_labels(entry, self.current())?
+        } else {
+            Vec::new()
+        };
         if label {
             let old = labels.iter().position(|(_, old_label)| old_label == key);
             if value.is_some() && old.is_none() {
-                let endpoints = if entry.node() {
-                    None
-                } else {
-                    Some((uint(&current.values[A])?, uint(&current.values[B])?))
-                };
-                self.insert_labels(entry, &[key.to_owned()], endpoints)?;
+                self.insert_node_labels(entry, &[key.to_owned()])?;
                 labels.push((entry.row, key.into()));
             } else if let Some(old) = old.filter(|_| value.is_none()) {
                 self.delete_row(labels.remove(old).0)?;
@@ -2523,21 +2974,32 @@ impl<'a> GraphStore<'a> {
                     props.remove(key);
                 }
             }
-            let encoded = json(Json::Object(props.clone()));
-            self.db
-                .update_row_by_id(self.txn, &self.table, entry.row, |values| {
-                    let mut updated = values.to_vec();
-                    updated[PAYLOAD] = encoded.clone();
-                    Ok(updated)
-                })?;
         }
-        if entry.node() {
+        let [unique, indexed] = if entry.node() {
             let names = labels
                 .into_iter()
                 .map(|(_, label)| label)
                 .collect::<Vec<_>>();
-            self.refresh_properties(entry, &names, &props)?;
+            self.node_property_values(&names, &props)?
+        } else {
+            [Value::Null, Value::Null]
+        };
+        if entry.node() {
+            self.check_property_keys(&current.values[UNIQUE_KEYS], &unique, Some(entry.row))?;
         }
+        let encoded = if props.is_empty() {
+            Value::Null
+        } else {
+            json(Json::Object(props))
+        };
+        self.db
+            .update_row_by_id(self.txn, &self.table, entry.row, |values| {
+                let mut updated = values.to_vec();
+                updated[PAYLOAD] = encoded.clone();
+                updated[UNIQUE_KEYS] = unique.clone();
+                updated[PROPERTY_KEYS] = indexed.clone();
+                Ok(updated)
+            })?;
         Ok(())
     }
 
@@ -2547,6 +3009,8 @@ impl<'a> GraphStore<'a> {
     }
 
     pub fn delete(&mut self, entry: ElementRef, detach: bool) -> Result<bool, QueryError> {
+        self.db
+            .acquire_table_write_binding(self.txn.txn_id, &self.table)?;
         self.db.acquire_row_lock_blocking(
             self.txn.txn_id,
             self.table.id,
@@ -2561,8 +3025,9 @@ impl<'a> GraphStore<'a> {
             return Ok(false);
         }
         if entry.node() {
+            self.check_property_keys(&record.values[UNIQUE_KEYS], &Value::Null, Some(entry.row))?;
             let mut edges = HashSet::new();
-            for (index, field) in [("g_out", A), ("g_in", B)] {
+            for (index, field) in [(ADJ_OUT, A), (ADJ_IN, B)] {
                 for role in [DIRECTED, UNDIRECTED] {
                     let ids = self.prefix(
                         index,
@@ -2595,13 +3060,14 @@ impl<'a> GraphStore<'a> {
             for edge in edges {
                 self.delete_edge(edge)?;
             }
-            for row in self.related(PROPERTY, entry.id, current)? {
-                self.delete_row(row.row_id)?;
-            }
             self.nodes.remove(&entry.id);
         }
         self.invalidate_projection(entry.id)?;
-        self.delete_labels(entry)?;
+        if entry.node() {
+            for (row, _) in self.node_labels(entry, current)? {
+                self.delete_row(row)?;
+            }
+        }
         self.delete_row(entry.row)
     }
 
@@ -2613,15 +3079,7 @@ impl<'a> GraphStore<'a> {
             crate::storage::LockMode::Exclusive,
         )?;
         self.invalidate_projection(edge.id)?;
-        self.delete_labels(edge)?;
         self.delete_row(edge.row)?;
-        Ok(())
-    }
-
-    fn delete_labels(&self, entry: ElementRef) -> Result<(), QueryError> {
-        for (row, _) in self.labels_for(entry, self.current())? {
-            self.delete_row(row)?;
-        }
         Ok(())
     }
 
@@ -2691,78 +3149,163 @@ impl<'a> GraphStore<'a> {
         Ok(definitions)
     }
 
-    fn refresh_properties(
+    fn node_property_values(
         &mut self,
-        entry: ElementRef,
         labels: &[String],
         props: &Map<String, Json>,
-    ) -> Result<(), QueryError> {
+    ) -> Result<[Value; 2], QueryError> {
         if self.definitions.is_none() {
             self.definitions = Some(self.definitions_at(self.current())?);
         }
-        let definitions = self.definitions.as_deref().unwrap_or_default();
-        if definitions.is_empty() {
+        let mut unique = Vec::new();
+        let mut nonunique = Vec::new();
+        for definition in self.definitions.as_deref().unwrap_or_default() {
+            let spec = &definition.spec;
+            if let Some(value) = props
+                .get(&spec.property)
+                .filter(|value| !value.is_null() && labels.contains(&spec.label))
+            {
+                let token = property_token(spec.kind, value)?;
+                let keys = if spec.unique {
+                    &mut unique
+                } else {
+                    &mut nonunique
+                };
+                keys.push(property_index_key(definition.element.id, spec.kind, &token));
+            }
+        }
+        // An identical logical key set encodes to identical bytes.
+        unique.sort_unstable();
+        nonunique.sort_unstable();
+        Ok([encode_key_array(unique), encode_key_array(nonunique)])
+    }
+
+    // Graph property definitions share one multi-valued index. Lock the
+    // changed logical keys before testing their latest committed owners.
+    fn check_property_keys(
+        &self,
+        old: &Value,
+        new: &Value,
+        row: Option<RowId>,
+    ) -> Result<(), QueryError> {
+        if old == new {
             return Ok(());
         }
-        let existing = self.related(PROPERTY, entry.id, self.current())?;
-        for def in definitions {
-            let want = props
-                .get(&def.spec.property)
-                .filter(|value| !value.is_null() && labels.contains(&def.spec.label))
-                .map(|value| property_token(def.spec.kind, value))
-                .transpose()?;
-            let old = existing
-                .iter()
-                .find(|row| uint(&row.values[OWNER]).is_ok_and(|id| id == def.element.id));
-            if let Some(old) = old {
-                if want.as_deref() == Some(bytes(&old.values[TOKEN])?) {
-                    continue;
-                }
-                self.delete_row(old.row_id)?;
-            }
-            if let Some(key) = want {
-                self.insert_property(entry, def, key)?;
+        let old = key_array(old)?.collect::<Result<SmallVec<[&str; 4]>, _>>()?;
+        let new = key_array(new)?.collect::<Result<SmallVec<[&str; 4]>, _>>()?;
+        let mut changed: SmallVec<[&str; 8]> = old
+            .iter()
+            .copied()
+            .filter(|key| !new.contains(key))
+            .chain(new.iter().copied().filter(|key| !old.contains(key)))
+            .collect();
+        changed.sort_unstable();
+        let locks = changed
+            .into_iter()
+            .map(|key| {
+                (
+                    self.table.id,
+                    NODE_UNIQUE,
+                    IndexKey(smallvec![KeyPart::Bytes(key.as_bytes().to_vec())]),
+                )
+            })
+            .collect();
+        self.db
+            .lock_unique_keys_nonblocking(self.txn.txn_id, locks)?;
+        let view = self.current();
+        for key in new.into_iter().filter(|key| !old.contains(key)) {
+            if self
+                .unique_property_owner(key, view)?
+                .is_some_and(|owner| Some(owner.row) != row)
+            {
+                let owner = key
+                    .split_once(':')
+                    .and_then(|(prefix, _)| u64::from_str_radix(prefix, 16).ok());
+                let definition = self
+                    .definitions
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|def| Some(def.element.id) == owner)
+                    .ok_or_else(|| invalid("Missing unique graph property index definition"))?;
+                return Err(self.duplicate_property_error(definition));
             }
         }
         Ok(())
     }
 
-    fn insert_property(
+    fn change_index_keys(
         &self,
-        node: ElementRef,
-        def: &Definition,
-        key: Vec<u8>,
+        row: RowId,
+        column: usize,
+        change: impl Fn(&mut Vec<String>),
     ) -> Result<(), QueryError> {
-        let tie = if def.spec.unique { 0 } else { node.id };
-        self.insert_row(vec![
-            Value::Null,
-            Value::UInt(PROPERTY),
-            Value::UInt(node.id),
-            Value::UInt(def.element.id),
-            Value::UInt(def.element.id),
-            Value::Bytes(key),
-            Value::UInt(tie),
-            Value::Null,
-        ])?;
-        Ok(())
+        self.db
+            .update_row_by_id(self.txn, &self.table, row, |values| {
+                let mut keys = key_array(&values[column])?
+                    .map(|key| key.map(str::to_owned))
+                    .collect::<Result<Vec<_>, _>>()?;
+                change(&mut keys);
+                keys.sort_unstable();
+                let mut updated = values.to_vec();
+                updated[column] = encode_key_array(keys);
+                Ok(updated)
+            })
+            .map(|_| ())
+    }
+
+    fn duplicate_property_error(&self, def: &Definition) -> QueryError {
+        crate::error::catalog::ER_DUP_ENTRY.error(self.duplicate_property_message(def))
+    }
+
+    #[cold]
+    fn duplicate_property_message(&self, def: &Definition) -> String {
+        // Fetch the logical name only on conflict so index probes and writes
+        // do not need to carry diagnostic metadata in their definitions.
+        if let Ok(Some(row)) = self.read_at(def.element.row, self.current()) {
+            if let Value::Bytes(name) = &row.values[TOKEN] {
+                if let Ok(name) = std::str::from_utf8(name) {
+                    return format!("Duplicate value for unique graph index '{name}'");
+                }
+            }
+        }
+        format!(
+            "Duplicate value for unique graph index on label '{}' property '{}'",
+            def.spec.label, def.spec.property,
+        )
     }
 
     pub fn create_index(&mut self, name: &str, spec: PropertyIndex) -> Result<(), QueryError> {
+        self.db
+            .acquire_table_exclusive(self.txn.txn_id, self.table.id)?;
+        self.txn = self.current();
+        token(&spec.label)?;
         let data =
             serde_json::to_value(&spec).map_err(|_| invalid("Invalid graph index definition"))?;
-        let entry = self.insert_row(vec![
-            Value::Null,
-            Value::UInt(INDEX),
-            Value::Null,
-            Value::Null,
-            Value::UInt(0),
-            Value::Bytes(token(name)?),
-            Value::UInt(0),
-            json(data),
-        ])?;
+        let entry = self
+            .insert_row(vec![
+                Value::Null,
+                Value::UInt(INDEX),
+                Value::UInt(0),
+                Value::UInt(0),
+                Value::Bytes(token(name)?),
+                json(data),
+            ])
+            .map_err(|err| {
+                if err.is(crate::error::catalog::ER_DUP_ENTRY) {
+                    err.with_message(format!("Graph index '{name}' already exists"))
+                } else {
+                    err
+                }
+            })?;
         let def = Definition {
             element: entry,
             spec,
+        };
+        let column = if def.spec.unique {
+            UNIQUE_KEYS
+        } else {
+            PROPERTY_KEYS
         };
         for row in self.rows_for_key(NODE_LABEL, 0, token(&def.spec.label)?, self.txn)? {
             crate::engine::cancel::check_cancelled()?;
@@ -2772,30 +3315,61 @@ impl<'a> GraphStore<'a> {
                     .get(&def.spec.property)
                     .filter(|value| !value.is_null())
                 {
-                    self.insert_property(node, &def, property_token(def.spec.kind, value)?)?;
+                    let token = property_token(def.spec.kind, value)?;
+                    let key = property_index_key(def.element.id, def.spec.kind, &token);
+                    if def.spec.unique
+                        && self.unique_property_owner(&key, self.current())?.is_some()
+                    {
+                        return Err(self.duplicate_property_error(&def));
+                    }
+                    self.change_index_keys(node.row, column, |keys| keys.push(key.clone()))?;
                 }
             }
         }
         Ok(())
     }
 
-    pub fn drop_index(&self, name: &str) -> Result<(), QueryError> {
+    pub fn drop_index(&mut self, name: &str) -> Result<(), QueryError> {
+        self.db
+            .acquire_table_exclusive(self.txn.txn_id, self.table.id)?;
+        self.txn = self.current();
         let mut descriptors = self.rows_for_key(INDEX, 0, token(name)?, self.txn)?;
         let record = descriptors
             .pop()
             .ok_or_else(|| invalid("Graph property index does not exist"))?;
         let id = uint(&record.values[ID])?;
-        let rows = self.prefix(
-            "g_in",
-            IndexKey(smallvec![KeyPart::UInt(PROPERTY), KeyPart::UInt(id)]),
+        let spec: PropertyIndex =
+            serde_json::from_value(Json::Object(payload(&record.values[PAYLOAD])?))
+                .map_err(|_| invalid("Invalid graph property index descriptor"))?;
+        let (index, column) = if spec.unique {
+            (NODE_UNIQUE, UNIQUE_KEYS)
+        } else {
+            (NODE_PROPERTY, PROPERTY_KEYS)
+        };
+        let owner = format!("{id:x}:");
+        let bound = |owner: &str, inclusive| {
+            Some(IndexBound {
+                key: IndexKey(smallvec![KeyPart::Bytes(owner.as_bytes().to_vec())]),
+                inclusive,
+            })
+        };
+        let mut cursor = self.db.range_index_snapshot_cursor(
+            &self.table,
+            self.index(index),
+            bound(&owner, true),
+            bound(&format!("{id:x};"), false),
             self.txn,
         )?;
-        for row in rows {
+        loop {
             crate::engine::cancel::check_cancelled()?;
-            if let Some(record) = self.read_at(row, self.txn)? {
-                if uint(&record.values[ROLE])? == PROPERTY && uint(&record.values[OWNER])? == id {
-                    self.delete_row(row)?;
-                }
+            let (keys, _) = cursor.next_leaf_chunk(1024)?;
+            if keys.is_empty() {
+                break;
+            }
+            for (_, row) in keys {
+                self.change_index_keys(row, column, |keys| {
+                    keys.retain(|key| !key.starts_with(&owner));
+                })?;
             }
         }
         self.delete_row(record.row_id)?;

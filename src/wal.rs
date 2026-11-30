@@ -3,6 +3,7 @@ mod backup;
 pub(crate) use backup::RAW_PREFIX_READ_BYTES;
 mod checksum;
 mod clock;
+mod heap_fpi;
 mod ordered_time;
 pub(crate) use clock::{persist_source_clock, read_source_clock};
 mod replay;
@@ -279,6 +280,9 @@ pub fn wal_full_page_image_after(payload: &WalPayload) -> Result<Vec<u8>, QueryE
         WalPayload::FullPageImage { after, .. } => Ok(after.clone()),
         WalPayload::FullPageImageCompressed {
             compressed_after, ..
+        } if heap_fpi::is_zstd(compressed_after) => heap_fpi::decompress(compressed_after),
+        WalPayload::FullPageImageCompressed {
+            compressed_after, ..
         } => decode_bounded_wal_page(compressed_after, "corrupt WAL compressed full-page image"),
         _ => Err(error(
             crate::error::catalog::ER_GET_ERRNO,
@@ -358,7 +362,7 @@ pub enum WalRecordType {
     /// physical before-image and is always system-scoped (`txn_id = 0`),
     /// so recovery never treats it as a loser-transaction undo step.
     FullPageImage = 22,
-    /// lz4-compressed form of `FullPageImage`; redo inflates it to the
+    /// Compressed form of `FullPageImage`; redo inflates it to the
     /// original page bytes before applying.
     FullPageImageCompressed = 23,
     /// Ordered transaction tail ending in CommitTxn. One outer frame/header/
@@ -4997,6 +5001,21 @@ impl WalPayload {
             after_crc,
             compressed_after,
         })
+    }
+
+    /// Checkpoint-driven heap images benefit from entropy compression while
+    /// retaining the same FPI ordering and exact after-image.
+    pub(crate) fn heap_full_page_image(path: String, page_id: u64, after: Vec<u8>) -> Self {
+        if wal_fpi_compression_enabled() {
+            if let Some(compressed_after) = heap_fpi::compress(&after) {
+                return Self::FullPageImageCompressed {
+                    path,
+                    page_id,
+                    compressed_after,
+                };
+            }
+        }
+        Self::full_page_image(path, page_id, after)
     }
 
     pub fn full_page_image(path: String, page_id: u64, after: Vec<u8>) -> Self {

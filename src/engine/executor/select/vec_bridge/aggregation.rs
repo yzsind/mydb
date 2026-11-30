@@ -1619,10 +1619,9 @@ pub(super) fn build_vec_hash_agg_stream_from_input(
     // so neither input collection nor a failed worker can grow/block the
     // pipeline without bound.
     // Worker count comes from the public parallel resource configuration.
-    // An adjacent HashJoin may expose match-index batches directly to this
-    // aggregate. Admission is checked without pulling either child; once
-    // accepted, both operators keep their ordinary semantics and state/spill
-    // implementations while skipping joined payload materialization.
+    // An adjacent source may supply aggregate states directly from join
+    // matches or exact series bounds. Admission precedes any input pull, and
+    // the resulting states use the usual memory accounting and finalization.
     let mut direct_aggregate = if let Some(budget) = mem_budget::current_budget() {
         vec_hash_agg::HashAggregateCore::with_budget(
             group_cols.clone(),
@@ -1637,6 +1636,7 @@ pub(super) fn build_vec_hash_agg_stream_from_input(
     if worker_transform.is_none()
         && input_stream.consume_into_hash_aggregate(&mut direct_aggregate)?
     {
+        direct_aggregate.set_input_schema(final_schema.clone());
         let metrics = direct_aggregate.metrics();
         let out_schema = direct_aggregate.output_schema();
         let group_template = group_cols

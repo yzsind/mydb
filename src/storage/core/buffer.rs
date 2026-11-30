@@ -2616,7 +2616,7 @@ impl BufferPool {
                 self.observe_new_scan_origin(shard_idx, &frame);
             }
             drop(shard);
-            self.push_clock_key(shard_idx, key.clone())?;
+            self.push_clock_frame(shard_idx, &frame)?;
             let load_result = {
                 let mut frame_bytes = frame.write_bytes().map_err(|_| {
                     error(
@@ -3417,7 +3417,7 @@ impl BufferPool {
                 self.observe_new_scan_origin(shard_idx, &frame);
             }
             drop(shard);
-            self.push_clock_key(shard_idx, key.clone())?;
+            self.push_clock_frame(shard_idx, &frame)?;
             if let Err(err) = self.ensure_capacity(self.lock_wait, None) {
                 frame.unpin();
                 self.remove_frame_if_same(&frame)?;
@@ -4004,7 +4004,7 @@ impl BufferPool {
                         // live-membership pass compacts every stale clock key
                         // in O(clock_len); retaining once per removed key made
                         // a full-cache flush quadratic in resident pages.
-                        self.retain_live_clock_keys(shard_idx, &mut clock);
+                        self.retain_live_clock_keys(shard_idx, &mut clock.entries);
                     }
                     for frame in removed_frames {
                         self.recycle_frame_raw_page(shard_idx, &frame);
@@ -4673,6 +4673,14 @@ impl BufferPool {
         // pages to take.
         let prefer_dirty_first = self.dirty_ratio_high();
         let victim = if prefer_dirty_first {
+            if self.over_quota_kind_mask() == 0 {
+                if let Some(victim) = self.find_clean_writeback_candidate(start) {
+                    let scan_priority = victim.2.scan_origin.load(Ordering::Acquire);
+                    if self.consume_victim_with_policy(victim, scan_priority, false)? {
+                        return Ok(true);
+                    }
+                }
+            }
             // B2 - honour the bounded grace window by default before a
             // synchronous foreground dirty flush (see
             // `evict_dirty_ratio_grace_enabled`). Operators can explicitly
@@ -4704,6 +4712,48 @@ impl BufferPool {
         };
         let scan_priority = victim.2.scan_origin.load(Ordering::Acquire);
         self.consume_victim(victim, scan_priority)
+    }
+
+    fn offer_clean_writeback_candidate(&self, shard_idx: usize, frame: &Arc<Frame>) {
+        const MAX_CANDIDATES_PER_SHARD: usize = 128;
+        if self.used_pages.load(Ordering::Relaxed) < self.capacity_pages.load(Ordering::Relaxed)
+            || !self.dirty_ratio_high()
+            || !frame.is_cold_clean_eviction_candidate()
+        {
+            return;
+        }
+        if let Some(mut candidates) = self.shards[shard_idx].clean_writeback_candidates.try_lock() {
+            if candidates.len() == MAX_CANDIDATES_PER_SHARD {
+                candidates.pop_front();
+            }
+            candidates.push_back(Arc::downgrade(frame));
+        }
+    }
+
+    fn find_clean_writeback_candidate(&self, start: usize) -> Option<(usize, PageKey, Arc<Frame>)> {
+        const MAX_PROBES: usize = 32;
+        let mut remaining = MAX_PROBES;
+        for offset in 0..self.shards.len() {
+            let shard_idx = start.wrapping_add(offset) % self.shards.len();
+            let Some(mut candidates) = self.shards[shard_idx].clean_writeback_candidates.try_lock()
+            else {
+                continue;
+            };
+            for _ in 0..candidates.len().min(remaining) {
+                let candidate = candidates.pop_front().expect("candidate count checked");
+                remaining -= 1;
+                if let Some(frame) = candidate
+                    .upgrade()
+                    .filter(|frame| frame.is_cold_clean_eviction_candidate())
+                {
+                    return Some((shard_idx, frame.key.clone(), frame));
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        None
     }
 
     /// Pop maintained weak candidates instead of scanning the resident map.
@@ -5058,152 +5108,81 @@ impl BufferPool {
     ) -> Result<Option<(usize, PageKey, Arc<Frame>)>, QueryError> {
         let shard_count = self.shards.len();
         let start = start % shard_count;
-        // PERF-1 - the old hand walked the clock with `shard.clock` held
-        // for the ENTIRE `len*4` sweep AND took a nested `shard.frames`
-        // read lock on every probe. That serialised inserts
-        // (`push_clock_key` needs the clock lock) and the victim removal
-        // (`consume_victim` needs the frames write lock) behind the whole
-        // eviction scan — under data-set > pool pressure (1 evict per
-        // insert) the shard went effectively single-threaded.
-        //
-        // Now each round samples a small WINDOW of candidate keys while
-        // briefly holding the clock lock (advancing the hand), releases
-        // it, and evaluates that window under a single short-lived frames
-        // read lock. The ref_bit / usage_count second-chance mutations
-        // are frame atomics, so doing them outside the clock lock changes
-        // nothing about their concurrency; any victim is re-validated by
-        // `consume_victim`'s `pin_count` CAS before removal.
+        // Borrow one bounded window in the existing clock -> frame-map lock
+        // order. Advancing the hand before releasing the clock prevents
+        // concurrent evictors from repeatedly aging the same window. No file
+        // reference counts are touched until a victim is actually selected.
         const VICTIM_SAMPLE_WINDOW: usize = 16;
         for offset in 0..shard_count {
             let shard_idx = (start + offset) % shard_count;
             let shard = &self.shards[shard_idx];
-            let max_scans = {
-                let clock = shard.clock.lock().map_err(|_| {
-                    error(
-                        crate::error::catalog::ER_GET_ERRNO,
-                        "buffer pool clock lock poisoned",
-                    )
-                })?;
-                clock.len().saturating_mul(4).max(1).min(probes_per_shard)
-            };
-            let mut scanned = 0usize;
-            while scanned < max_scans {
-                // Snapshot a window of consecutive keys starting at the
-                // current hand WITHOUT advancing the persistent hand yet —
-                // the hand is advanced below by the number of candidates we
-                // actually evaluate, so the second-chance sweep (ref_bit
-                // clear / usage decrement) stays uniform and the hand never
-                // jumps over un-evaluated frames. Two evictors that race on
-                // the same base re-evaluate the same window; that is benign
-                // (ref_bit/usage ops are idempotent enough and the victim
-                // is re-validated by consume_victim's CAS) and still far
-                // cheaper than the old whole-sweep clock lock.
-                // PERF - the candidate window is a fixed `VICTIM_SAMPLE_WINDOW`
-                // slots, so snapshot it into a stack array instead of a fresh
-                // heap `Vec<PageKey>` per round. Under data-set > pool pressure
-                // this inner block runs ~120 times per eviction and millions of
-                // times per second; the old per-window `Vec` allocation showed
-                // up directly in the allocator profile of the eviction hot loop.
-                let mut candidate_buf: [Option<PageKey>; VICTIM_SAMPLE_WINDOW] = Default::default();
-                let candidate_count = {
-                    let clock = shard.clock.lock().map_err(|_| {
+            let mut remaining = None;
+            loop {
+                let (consumed, victim) = {
+                    let mut clock = shard.clock.lock().map_err(|_| {
                         error(
                             crate::error::catalog::ER_GET_ERRNO,
                             "buffer pool clock lock poisoned",
                         )
                     })?;
-                    let len = clock.len();
-                    if len == 0 {
+                    let len = clock.entries.len();
+                    let budget = remaining
+                        .get_or_insert_with(|| len.saturating_mul(4).min(probes_per_shard));
+                    let take = VICTIM_SAMPLE_WINDOW.min(*budget).min(len);
+                    if take == 0 {
                         break;
                     }
-                    let base = (shard.hand.load(Ordering::Relaxed)) % len;
-                    let take = VICTIM_SAMPLE_WINDOW
-                        .min(max_scans.saturating_sub(scanned))
-                        .min(len);
-                    let mut n = 0usize;
-                    for i in 0..take {
-                        if let Some(k) = clock.get((base + i) % len) {
-                            candidate_buf[n] = Some(k.clone());
-                            n += 1;
-                        }
-                    }
-                    n
-                };
-                if candidate_count == 0 {
-                    break;
-                }
-                let candidates = &candidate_buf[..candidate_count];
-                // Evaluate the window under a single frames read lock with
-                // the clock lock released.
-                let mut consumed = 0u64;
-                let mut victim: Option<(PageKey, Arc<Frame>)> = None;
-                {
                     let frames = shard.frames.read().map_err(|_| {
                         error(
                             crate::error::catalog::ER_GET_ERRNO,
                             "buffer pool shard lock poisoned",
                         )
                     })?;
-                    for key in candidates.iter().flatten() {
-                        scanned += 1;
+                    let base = clock.hand % len;
+                    let mut consumed = 0;
+                    let mut victim = None;
+                    for offset in 0..take {
+                        let entry = &clock.entries[(base + offset) % len];
                         consumed += 1;
-                        self.eviction_scans.fetch_add(1, Ordering::Relaxed);
-                        let Some(frame) = frames.get(key) else {
+                        let Some(frame) = frames.get(&entry.key) else {
                             continue;
                         };
-                        if frame.pin_count.load(Ordering::Acquire) != 0 || !frame.is_ready() {
-                            continue;
-                        }
-                        // Txn-buffering: a frame with un-drained deferred writers
-                        // cannot be flushed (its WAL isn't written yet), so it must
-                        // not be evicted either — discarding it would lose the
-                        // change. Treat like a pinned frame. (Always 0 unless
-                        // MYDB_WAL_TXN_BUFFER is on.)
-                        if frame.deferred_pins.load(Ordering::Acquire) != 0 {
+                        if !entry.belongs_to(frame)
+                            || frame.pin_count.load(Ordering::Acquire) != 0
+                            || !frame.is_ready()
+                            || frame.deferred_pins.load(Ordering::Acquire) != 0
+                        {
                             continue;
                         }
                         if clean_only && frame.dirty.load(Ordering::Acquire) {
-                            // Writeback eligibility must not freeze cache heat.
-                            // The cleaner ranks dirty candidates using the same
-                            // CLOCK heat as eviction; otherwise cold dirty pages
-                            // stay young forever while clean hot pages churn.
+                            // The cleaner ranks dirty pages using CLOCK heat.
                             frame.clock_second_chance();
                             continue;
                         }
                         if quota_only_mask != 0
-                            && quota_only_mask & (1 << key.file.kind.slot()) == 0
+                            && quota_only_mask & (1 << entry.key.file.kind.slot()) == 0
                         {
                             continue;
                         }
-                        // N-2 - scan-origin frames skip the ref_bit /
-                        // usage_count discount and become an immediate
-                        // victim. A Normal access promotes the frame out
-                        // of scan_origin before the hand reaches it.
                         if frame.scan_origin.load(Ordering::Acquire) {
-                            victim = Some((key.clone(), frame.clone()));
+                            victim = Some(frame.clone());
                             break;
                         }
-                        // Q-1 - over-quota kinds recycle among themselves.
-                        if quota_only_mask != 0
-                            && quota_only_mask & (1 << key.file.kind.slot()) != 0
-                        {
+                        if quota_only_mask != 0 {
                             self.quota_evictions.fetch_add(1, Ordering::Relaxed);
-                            victim = Some((key.clone(), frame.clone()));
-                            break;
-                        }
-                        if frame.clock_second_chance() {
+                        } else if frame.clock_second_chance() {
                             continue;
                         }
-                        victim = Some((key.clone(), frame.clone()));
+                        victim = Some(frame.clone());
                         break;
                     }
-                }
-                // Advance the persistent hand by exactly the frames we
-                // evaluated (victim included), so the next round resumes
-                // immediately past them.
-                shard.hand.fetch_add(consumed as usize, Ordering::Relaxed);
-                if let Some((key, frame)) = victim {
-                    return Ok(Some((shard_idx, key, frame)));
+                    clock.hand = (base + consumed) % len;
+                    *budget -= consumed;
+                    (consumed, victim)
+                };
+                self.eviction_scans.fetch_add(consumed as u64, Ordering::Relaxed);
+                if let Some(frame) = victim {
+                    return Ok(Some((shard_idx, frame.key.clone(), frame)));
                 }
             }
             // A bounded probe must not turn into a full-shard walk here.
@@ -5211,16 +5190,16 @@ impl BufferPool {
             // compaction across evictions.
             if probes_per_shard == usize::MAX {
                 if let Ok(mut clock) = shard.clock.lock() {
-                    self.retain_live_clock_keys(shard_idx, &mut clock);
+                    self.retain_live_clock_keys(shard_idx, &mut clock.entries);
                 }
             }
         }
         Ok(None)
     }
 
-    fn retain_live_clock_keys(&self, shard_idx: usize, clock: &mut VecDeque<PageKey>) {
+    fn retain_live_clock_keys(&self, shard_idx: usize, entries: &mut VecDeque<ClockEntry>) {
         if let Ok(frames) = self.shards[shard_idx].frames.read() {
-            clock.retain(|key| frames.contains_key(key));
+            entries.retain(|entry| frames.get(&entry.key).is_some_and(|frame| entry.belongs_to(frame)));
         }
     }
 
@@ -5439,13 +5418,14 @@ impl BufferPool {
                     "buffer pool clock lock poisoned",
                 )
             })?;
-            let take = max_probes.min(clock.len());
+            let len = clock.entries.len();
+            let take = max_probes.min(len);
             if take == 0 {
                 return Ok(Vec::new());
             }
-            let base = shard.cleaner_hand.fetch_add(take, Ordering::Relaxed) % clock.len();
+            let base = shard.cleaner_hand.fetch_add(take, Ordering::Relaxed) % len;
             (0..take)
-                .map(|i| clock[(base + i) % clock.len()].clone())
+                .map(|i| clock.entries[(base + i) % len].clone())
                 .collect::<Vec<_>>()
         };
         // Follow the eviction path's lock order: never hold clock while
@@ -5468,7 +5448,7 @@ impl BufferPool {
         };
         Ok(keys
             .iter()
-            .filter_map(|key| frames.get(key))
+            .filter_map(|entry| frames.get(&entry.key).filter(|frame| entry.belongs_to(frame)))
             .filter(|frame| {
                 frame.dirty.load(Ordering::Acquire)
                     && frame.pin_count.load(Ordering::Acquire) == 0
@@ -6024,10 +6004,12 @@ impl BufferPool {
             };
             if cleared {
                 cleared_count += 1;
+                let shard_idx = self.shard_index(&frame.key);
                 self.prune_clean_dirty_keys(
-                    self.shard_index(&frame.key),
+                    shard_idx,
                     std::slice::from_ref(&frame.key),
                 )?;
+                self.offer_clean_writeback_candidate(shard_idx, frame);
             }
         }
         if cleared_count > 0 {
@@ -6187,10 +6169,12 @@ impl BufferPool {
         }
         if cleared {
             self.dirty_pages.fetch_sub(1, Ordering::Relaxed);
+            let shard_idx = self.shard_index(&frame.key);
             self.prune_clean_dirty_keys(
-                self.shard_index(&frame.key),
+                shard_idx,
                 std::slice::from_ref(&frame.key),
             )?;
+            self.offer_clean_writeback_candidate(shard_idx, frame);
         }
         self.flushes.fetch_add(1, Ordering::Relaxed);
         self.notify_frame_waiters();
@@ -6986,14 +6970,20 @@ impl BufferPool {
         }
     }
 
-    fn push_clock_key(&self, shard_idx: usize, key: PageKey) -> Result<(), QueryError> {
+    fn push_clock_frame(&self, shard_idx: usize, frame: &Frame) -> Result<(), QueryError> {
         let mut clock = self.shards[shard_idx].clock.lock().map_err(|_| {
             error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "buffer pool clock lock poisoned",
             )
         })?;
-        clock.push_back(key);
+        let admission = clock.last_admission.wrapping_add(1);
+        clock.last_admission = admission;
+        frame.clock_admission.store(admission, Ordering::Release);
+        clock.entries.push_back(ClockEntry {
+            key: frame.key.clone(),
+            admission,
+        });
         // Lazy compaction: `consume_victim` deliberately skips removing
         // its victim's key from the clock (O(n) per evict), so dead
         // keys would accumulate forever without an amortized retain.
@@ -7009,8 +6999,8 @@ impl BufferPool {
             })?;
             frames.len()
         };
-        if live > 0 && clock.len() > live.saturating_mul(2) {
-            self.retain_live_clock_keys(shard_idx, &mut clock);
+        if live > 0 && clock.entries.len() > live.saturating_mul(2) {
+            self.retain_live_clock_keys(shard_idx, &mut clock.entries);
         }
         Ok(())
     }
@@ -7886,13 +7876,13 @@ impl BufferPool {
             self.note_kind_added(key);
             self.observe_new_scan_origin(shard_idx, &frame);
             drop(frames);
-            let clock_key = key.clone();
-            reserved.push(PendingFrameLoad {
+            let pending = PendingFrameLoad {
                 pool: self,
                 frame,
                 owns_pin: true,
-            });
-            self.push_clock_key(shard_idx, clock_key)?;
+            };
+            self.push_clock_frame(shard_idx, &pending.frame)?;
+            reserved.push(pending);
         }
         if reserved.is_empty() {
             return Ok(());
@@ -8913,8 +8903,8 @@ fn direct_scan_uninit_read_checks_eof_and_preserves_position() {
     read_exact_at_uninit(&file, &mut [], 0).unwrap();
 }
 
-/// Read a set of consecutive page buffers. Unix uses one `preadv`; portable
-/// targets retain the established per-page positioned-read behavior.
+/// Read consecutive page buffers with bounded, coalesced positioned I/O.
+/// Unix reads directly into the frames; other targets use charged scratch.
 #[cfg(unix)]
 fn read_pages_batch_at(file: &File, pages: &mut [&mut [u8]], offset: u64) -> std::io::Result<u64> {
     if pages.is_empty() {
@@ -8954,16 +8944,43 @@ fn read_pages_batch_at(
     pages: &mut [&mut [u8]],
     mut offset: u64,
 ) -> std::io::Result<u64> {
-    for page in pages.iter_mut() {
-        read_exact_at(file, page, offset)?;
-        offset = offset.saturating_add(PAGE_SIZE as u64);
+    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
+    let mut calls = 0;
+    for batch in pages.chunks_mut(64) {
+        if batch.iter().any(|page| page.len() != PAGE_SIZE) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let bytes = batch.len() * PAGE_SIZE;
+        let next_offset = offset
+            .checked_add(bytes as u64)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        // Frame write latches may be held here. Optional admission neither
+        // reclaims through those latches nor latches query OOM on refusal.
+        let scratch = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::StorageScratch,
+            bytes,
+        )
+        .and_then(|charge| {
+            let mut scratch = Vec::new();
+            scratch.try_reserve_exact(bytes).ok()?;
+            scratch.resize(bytes, 0);
+            Some((charge, scratch))
+        });
+        if let Some((_charge, mut scratch)) = scratch {
+            calls += read_exact_at_counted(file, &mut scratch, offset)?;
+            for (page, input) in batch.iter_mut().zip(scratch.chunks_exact(PAGE_SIZE)) {
+                page.copy_from_slice(input);
+            }
+        } else {
+            // Preserve progress under memory pressure without an uncharged
+            // allocation or a different on-disk visibility rule.
+            for (position, page) in batch.iter_mut().enumerate() {
+                calls += read_exact_at_counted(file, page, offset + (position * PAGE_SIZE) as u64)?;
+            }
+        }
+        offset = next_offset;
     }
-    Ok(pages.len() as u64)
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
-    read_exact_at_counted(file, buf, offset).map(|_| ())
+    Ok(calls)
 }
 
 #[cfg(windows)]
@@ -11121,7 +11138,7 @@ mod oldest_dirty_tests {
                 .unwrap();
         }
         let shard_idx = pool.shard_index(&key(0));
-        let count = pool.shards[shard_idx].clock.lock().unwrap().len();
+        let count = pool.shards[shard_idx].clock.lock().unwrap().entries.len();
         assert!(count > 3);
         assert!(pool
             .collect_dirty_clock_window(shard_idx, 0, false)
@@ -11233,6 +11250,79 @@ mod oldest_dirty_tests {
         assert!(!pool.evict_one_with_policy(false, None).unwrap());
         assert!(pool.capacity_pressure.load(Ordering::Acquire));
         assert!(pool.lookup_frame(&key).unwrap().is_some());
+        assert_eq!(pool.snapshot().evict_sync_dirty_flushes, 0);
+    }
+
+    #[test]
+    fn clock_ignores_a_stale_entry_for_a_reloaded_page() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("clock-reload.heap");
+        File::create(&path).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(LogManager::open(dir.path()).unwrap()));
+        let pool =
+            BufferPool::new_with_options(8, log, DurabilityMode::Memory, Duration::ZERO, 1, 0);
+        let key = PageKey {
+            file: Arc::new(BufferPool::heap_file_key(path, 1)),
+            page_id: 0,
+        };
+        let old = pool.pin_page_with_intent(key.clone(), AccessIntent::Normal).unwrap();
+        let old_frame = old.frame.clone();
+        drop(old);
+        pool.remove_frame_if_same(&old_frame).unwrap();
+
+        let reloaded = pool.pin_page_with_intent(key.clone(), AccessIntent::Normal).unwrap();
+        let frame = reloaded.frame.clone();
+        drop(reloaded);
+        let shard = pool.shard_index(&key);
+        assert_eq!(pool.shards[shard].clock.lock().unwrap().entries.len(), 2);
+        assert!(frame.ref_bit.load(Ordering::Relaxed));
+
+        // Probe only the obsolete entry. A new admission gets its own
+        // second chance, regardless of how often the key was evicted.
+        assert!(pool.find_clock_victim_with_mask_budget(true, 0, shard, 1).unwrap().is_none());
+        assert!(frame.ref_bit.load(Ordering::Relaxed));
+        let mut clock = pool.shards[shard].clock.lock().unwrap();
+        pool.retain_live_clock_keys(shard, &mut clock.entries);
+        assert_eq!(clock.entries.len(), 1);
+    }
+
+    #[test]
+    fn dirty_pressure_recycles_clean_writeback_without_clock_scan() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let path = dir.path().join("clean-writeback.heap");
+        File::create(&path).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        let pool =
+            BufferPool::new_with_options(8, log, DurabilityMode::Memory, Duration::ZERO, 1, 0);
+        let file = Arc::new(BufferPool::heap_file_key(path, 1));
+        let key = |page_id| PageKey {
+            file: file.clone(),
+            page_id,
+        };
+        for page_id in 0..8 {
+            pool.store_page(key(page_id), vec![7; PAGE_SIZE], 1)
+                .unwrap();
+        }
+        let first = pool.lookup_frame(&key(0)).unwrap().unwrap();
+        let second = pool.lookup_frame(&key(1)).unwrap().unwrap();
+        let third = pool.lookup_frame(&key(2)).unwrap().unwrap();
+        for frame in [&first, &second, &third] {
+            frame.ref_bit.store(false, Ordering::Relaxed);
+            frame.usage_count.store(0, Ordering::Relaxed);
+            assert!(pool.flush_frame(frame).unwrap());
+        }
+        pool.store_page(key(0), vec![13; PAGE_SIZE], 2).unwrap();
+        second.touch(AccessIntent::Normal);
+        assert!(pool.dirty_ratio_high());
+
+        let scans = pool.eviction_scans.load(Ordering::Relaxed);
+        assert!(pool.evict_one_with_policy(false, None).unwrap());
+        assert_eq!(pool.eviction_scans.load(Ordering::Relaxed), scans);
+        assert!(pool.lookup_frame(&key(0)).unwrap().is_some());
+        assert!(pool.lookup_frame(&key(1)).unwrap().is_some());
+        assert!(pool.lookup_frame(&key(2)).unwrap().is_none());
         assert_eq!(pool.snapshot().evict_sync_dirty_flushes, 0);
     }
 
@@ -11350,10 +11440,7 @@ mod oldest_dirty_tests {
         assert_eq!(pages[0][0], 22);
         assert_eq!(pages[1][PAGE_SIZE - 1], 33);
         assert_eq!(pages[2][0], 44);
-        #[cfg(unix)]
         assert_eq!(syscalls, 1);
-        #[cfg(not(unix))]
-        assert_eq!(syscalls, 3);
     }
 
     #[test]
@@ -11370,6 +11457,35 @@ mod oldest_dirty_tests {
             read_pages_batch_at(&file, &mut slices, 0).unwrap_err()
         };
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn positioned_batch_read_bounds_scratch_and_preserves_low_memory_fallback() {
+        use crate::engine::executor::mem_budget::{
+            with_query_budget, with_test_effective_memory_limit, MemBudget,
+        };
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("bounded-batch.heap");
+        let bytes = (0..130).flat_map(|n| vec![n as u8; PAGE_SIZE]).collect::<Vec<_>>();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = File::open(path).unwrap();
+        file.seek(SeekFrom::Start(17)).unwrap();
+        let mut pages = vec![vec![0; PAGE_SIZE]; 130];
+        let mut slices = pages.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>();
+        assert_eq!(read_pages_batch_at(&file, &mut slices, 0).unwrap(), 3);
+        let budget = Arc::new(MemBudget::new(0));
+        with_test_effective_memory_limit(1, || {
+            with_query_budget(budget.clone(), || {
+                assert_eq!(read_pages_batch_at(&file, &mut slices[..2], 0).unwrap(), 2);
+                assert!(budget.terminal_oom().is_none());
+                crate::engine::cancel::check_cancelled().unwrap();
+            });
+        });
+        for (n, page) in pages.iter().enumerate() {
+            assert!(page.iter().all(|byte| *byte == n as u8));
+        }
+        assert_eq!(file.stream_position().unwrap(), 17);
     }
 
     #[test]
@@ -12316,6 +12432,7 @@ impl Frame {
             .is_some_and(|file| raw_page.scan_file_hash == Some(file.hash));
         Self {
             key,
+            clock_admission: AtomicU64::new(0),
             raw_memory_charge: Mutex::new(Some(raw_page.charge)),
             bytes: RwLock::new(raw_page.bytes),
             root_routing: parking_lot::Mutex::new(None),
@@ -12380,6 +12497,7 @@ impl Frame {
     ) -> Self {
         Self {
             key,
+            clock_admission: AtomicU64::new(0),
             raw_memory_charge: Mutex::new(Some(raw_memory_charge)),
             bytes: RwLock::new(bytes),
             root_routing: parking_lot::Mutex::new(None),
@@ -12531,7 +12649,7 @@ impl Frame {
     /// another hand or scan demotion clears the heat between those operations.
     fn clock_second_chance(&self) -> bool {
         self.refresh_root_routing_reference();
-        if self.ref_bit.swap(false, Ordering::AcqRel) {
+        if self.ref_bit.load(Ordering::Relaxed) && self.ref_bit.swap(false, Ordering::AcqRel) {
             return true;
         }
         self.usage_count
@@ -12611,6 +12729,16 @@ impl Frame {
             && self.is_ready()
             && self.deferred_pins.load(Ordering::Acquire) == 0
             && !self.dirty.load(Ordering::Acquire)
+    }
+
+    fn is_cold_clean_eviction_candidate(&self) -> bool {
+        if !self.is_clean_eviction_candidate() {
+            return false;
+        }
+        self.refresh_root_routing_reference();
+        self.scan_origin.load(Ordering::Acquire)
+            || (!self.ref_bit.load(Ordering::Acquire)
+                && self.usage_count.load(Ordering::Acquire) == 0)
     }
 
     fn is_ready(&self) -> bool {

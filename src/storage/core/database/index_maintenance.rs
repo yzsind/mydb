@@ -671,7 +671,49 @@ pub(crate) enum LoadDataIndexKeyBatch {
         keys: Vec<u8>,
     },
     Encoded(Vec<smallvec::SmallVec<[EncodedPendingIndexRecord; 1]>>),
+    EncodedMembers {
+        rows: usize,
+        keys: Vec<(usize, EncodedPendingIndexRecord)>,
+    },
+    EncodedOrder {
+        rows: usize,
+        arena: Vec<u8>,
+        // Source-row ordinal, exclusive key end, and NULL membership flag.
+        slots: Vec<(usize, usize, bool)>,
+    },
     Generic(Vec<smallvec::SmallVec<[IndexKey; 1]>>),
+}
+
+impl LoadDataIndexKeyBatch {
+    pub(crate) fn key_count(&self) -> usize {
+        match self {
+            Self::EncodedFixed { key_width, keys } => keys.len() / key_width,
+            Self::EncodedOrder { slots, .. } => slots.len(),
+            Self::EncodedMembers { keys, .. } => keys.len(),
+            Self::Encoded(rows) => rows.iter().map(|keys| keys.len()).sum(),
+            Self::Generic(rows) => rows.iter().map(|keys| keys.len()).sum(),
+        }
+    }
+
+    pub(crate) fn estimated_sort_bytes(&self) -> usize {
+        let descriptor = std::mem::size_of::<EncodedVarDescriptor>();
+        match self {
+            Self::EncodedFixed { key_width, keys } => {
+                let stride = key_width + 6;
+                (keys.len() / key_width) * if stride <= 16 { 16 } else { stride + 4 }
+            }
+            Self::EncodedOrder { arena, slots, .. } => {
+                (arena.len() * 3 / 2).max(slots.len() * descriptor * 3)
+            }
+            Self::EncodedMembers { keys, .. } => {
+                let arena: usize = keys.iter().map(|(_, key)| {
+                    key.order_key.len() + key.materialized_key.as_ref().map_or(0, Vec::len)
+                }).sum();
+                (arena * 3 / 2).max(keys.len() * descriptor * 3)
+            }
+            _ => 0,
+        }
+    }
 }
 
 pub(crate) struct LoadDataIndexBuilders {
@@ -904,20 +946,22 @@ impl Database {
         // not a harmless planning probe. Preserve concurrent appenders (IX
         // is compatible with IX) while excluding a generation publisher.
         self.acquire_table_write_binding(txn.txn_id, table)?;
-        self.load_data_index_builders_for(table, true)
+        self.load_data_index_builders_for(table, true, None)
     }
 
     fn shadow_load_data_index_builders(
         &self,
         table: &TableSchema,
+        estimates: Option<&[usize]>,
     ) -> Result<LoadDataIndexBuilders, QueryError> {
-        self.load_data_index_builders_for(table, false)
+        self.load_data_index_builders_for(table, false, estimates)
     }
 
     fn load_data_index_builders_for(
         &self,
         table: &TableSchema,
         emit_logical_wal: bool,
+        estimates: Option<&[usize]>,
     ) -> Result<LoadDataIndexBuilders, QueryError> {
         if table.indexes.is_empty() || table.is_partitioned() {
             return Ok(LoadDataIndexBuilders {
@@ -947,17 +991,18 @@ impl Database {
         let (charge, aggregate_budget) =
             reserve_load_data_index_scratch(self, requested_budget.max(minimum), minimum)?;
         INDEX_BUILD_SCRATCH_GRANTED_PEAK.fetch_max(aggregate_budget as u64, Ordering::Relaxed);
-        let per_index_budget = aggregate_budget / table.indexes.len();
-        // Special-index registries still use the canonical IndexEntry sorter;
-        // every B-tree shape uses the compiled encoded sorter below.
-        let run_bytes = (per_index_budget / 4).max(1024 * 1024);
+        let budgets = resident_encoded_index_budgets(
+            estimates.filter(|estimates| estimates.len() == table.indexes.len()),
+            table.indexes.len(),
+            aggregate_budget,
+        );
 
         // A private generation replaces files that can still have older
         // initialization WAL. Stamp every page with the captured generation
         // floor even though its rows do not emit logical index WAL.
         let generation_lsn = (!emit_logical_wal).then(|| self.log.lock().last_lsn());
         let mut plans = Vec::with_capacity(table.indexes.len());
-        for index in &table.indexes {
+        for (index, per_index_budget) in table.indexes.iter().zip(budgets) {
             let empty_at_start = !index.is_spatial()
                 && index.state == IndexState::Public
                 && self.with_index_read(table.id, &index.name, |file| file.is_empty())?;
@@ -969,7 +1014,7 @@ impl Database {
                 }
             } else {
                 LoadDataIndexSorter::Generic(IndexEntryExternalSorter::with_exact_run_bytes(
-                    run_bytes,
+                    (per_index_budget / 4).max(1024 * 1024),
                 ))
             };
             plans.push(LoadDataIndexPlan {
@@ -1282,6 +1327,45 @@ impl LoadDataIndexBuilders {
             ));
         }
         for (plan, index_keys) in self.plans.iter_mut().zip(index_keys) {
+            if let LoadDataIndexKeyBatch::EncodedOrder { rows, arena, slots } = index_keys {
+                let invalid_batch = || error(crate::error::catalog::ER_GET_ERRNO,
+                    "Encoded order batch does not match private index rows");
+                let LoadDataIndexSorter::Encoded { sorter, .. } = &mut plan.sorter else {
+                    return Err(invalid_batch());
+                };
+                if self.emit_logical_wal || rows != row_ids.len() {
+                    return Err(invalid_batch());
+                }
+                let mut start = 0;
+                for (slot, end, has_null) in slots {
+                    let row = row_ids.get(slot).copied().ok_or_else(invalid_batch)?;
+                    let key = arena.get(start..end).ok_or_else(invalid_batch)?;
+                    sorter.push_key(db.data_dir(), key, None, has_null, row)?;
+                    start = end;
+                }
+                if start != arena.len() {
+                    return Err(invalid_batch());
+                }
+                continue;
+            }
+            if let LoadDataIndexKeyBatch::EncodedMembers { rows, keys } = index_keys {
+                let valid = !self.emit_logical_wal && rows == row_ids.len();
+                let LoadDataIndexSorter::Encoded { sorter, .. } = &mut plan.sorter else {
+                    return Err(error(crate::error::catalog::ER_GET_ERRNO,
+                        "Sparse index keys require an encoded private sorter"));
+                };
+                if !valid {
+                    return Err(error(crate::error::catalog::ER_GET_ERRNO,
+                        "Sparse index key batch does not match private rows"));
+                }
+                for (slot, key) in keys {
+                    let row = row_ids.get(slot).copied().ok_or_else(|| {
+                        error(crate::error::catalog::ER_GET_ERRNO, "Sparse index key row out of range")
+                    })?;
+                    sorter.push(db.data_dir(), key, row)?;
+                }
+                continue;
+            }
             if let LoadDataIndexKeyBatch::EncodedFixed { key_width, keys } = index_keys {
                 if keys.len() != row_ids.len().saturating_mul(key_width) {
                     return Err(error(
@@ -1405,6 +1489,31 @@ impl LoadDataIndexBuilders {
             }
         }
         Ok(())
+    }
+
+    /// Split index plans into independent lanes and keep their shared scratch
+    /// reservation on the shadow generation.
+    pub(super) fn take_private_feed_lanes(&mut self, workers: usize) -> Vec<Self> {
+        debug_assert!(!self.emit_logical_wal);
+        let lanes = workers.min(self.plans.len());
+        if lanes <= 1 {
+            return Vec::new();
+        }
+        let mut groups = (0..lanes)
+            .map(|_| Self {
+                table_id: self.table_id,
+                plans: Vec::new(),
+                emit_logical_wal: false,
+                _charge: None,
+            })
+            .collect::<Vec<_>>();
+        for (index, mut plan) in self.plans.drain(..).enumerate() {
+            if let LoadDataIndexSorter::Encoded { sorter, .. } = &mut plan.sorter {
+                sorter.sort_degree = (workers / lanes).max(1);
+            }
+            groups[index % lanes].plans.push(plan);
+        }
+        groups
     }
 
     pub(crate) fn finish(self, db: &Database, txn_id: u64) -> Result<(), QueryError> {
@@ -3947,7 +4056,7 @@ impl Database {
         Ok(Some(max_value))
     }
 
-    fn lock_unique_keys_nonblocking<'a>(
+    pub(crate) fn lock_unique_keys_nonblocking<'a>(
         &self,
         txn_id: u64,
         locks: Vec<(u64, &'a str, IndexKey)>,

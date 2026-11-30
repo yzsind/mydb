@@ -204,7 +204,7 @@ fn wal_fault_lob_allocation_prefix_is_readable_online_and_after_recovery() {
         5 * PAGE_SIZE as u64
     );
     db.remove_overflow_cache_entry(id).unwrap();
-    File::options()
+    OpenOptions::new()
         .write(true)
         .open(db.overflow_path(id))
         .unwrap()

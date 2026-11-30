@@ -6645,6 +6645,48 @@ fn explain_single_use_cte_inlines_matching_execution() {
     );
 }
 
+#[test]
+fn explain_cte_no_merge_materializes_only_targeted_references() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE items (id INT PRIMARY KEY)")
+        .unwrap();
+    engine.execute("INSERT INTO items VALUES (1), (2)").unwrap();
+    let with = "WITH l AS (SELECT id FROM items), r AS (SELECT id FROM items)";
+    let tail = "x.id FROM l AS x JOIN r AS y ON x.id = y.id";
+
+    for prefix in ["EXPLAIN FORMAT=TREE", "EXPLAIN ANALYZE FORMAT=TREE"] {
+        let plan =
+            |hint| explain_single_text(&engine, &format!("{prefix} {with} SELECT {hint} {tail}"));
+        let default = plan("");
+        assert!(!default.contains("Materialize [l]"), "{default}");
+        assert!(!default.contains("Materialize [r]"), "{default}");
+
+        let named = plan("/*+ no_merge(`Y`) */");
+        assert!(!named.contains("hint warning"), "{named}");
+        assert!(!named.contains("Materialize [l]"), "{named}");
+        let spool = named
+            .lines()
+            .find(|line| line.contains("Materialize [r]"))
+            .unwrap_or_else(|| panic!("{named}"));
+        if prefix.contains("ANALYZE") {
+            assert!(spool.contains("rows=2 loops=1"), "{named}");
+        }
+
+        let all = plan("/*+ NO_MERGE() */");
+        assert!(all.contains("Materialize [l]"), "{all}");
+        assert!(all.contains("Materialize [r]"), "{all}");
+
+        let wrong_name = plan("/*+ NO_MERGE(r) */");
+        assert!(
+            wrong_name.contains("NO_MERGE: table \"r\" not referenced in FROM"),
+            "{wrong_name}"
+        );
+        assert!(!wrong_name.contains("Materialize [r]"), "{wrong_name}");
+    }
+}
+
 /// Regression (TPC-DS q95 shape): traditional `EXPLAIN ANALYZE` of a WITH whose
 /// body references the CTE inside a WHERE `IN`-subquery that JOINs a real table
 /// with the CTE. The traditional analyze path must (a) build each CTE stub's

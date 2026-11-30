@@ -33,6 +33,21 @@ const MYDB_BANNER: &str = r#"
 "#;
 
 fn main() -> std::io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "backup") {
+        let Ok(args) = args.map(std::ffi::OsString::into_string).collect() else {
+            eprintln!("mydb-backup: arguments must be valid UTF-8");
+            std::process::exit(1);
+        };
+        if let Err(err) = mydb::backup::cli_main(args) {
+            eprintln!("mydb-backup: {} ({})", err.message(), err.sql_state());
+            if let Some(detail) = err.diagnostic_detail() {
+                eprintln!("  {detail}");
+            }
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     mydb::util::system_memory::configure_allocator_page_policy();
     mydb::engine::initialize_server_status_clock();
     // Snapshot argv / exe path up front so a later `RESTART` can re-exec
@@ -62,6 +77,9 @@ fn main() -> std::io::Result<()> {
             mydb::engine::sysvar::builtin::server::MYDB_VERSION_STRING
         );
         return Ok(());
+    }
+    if args.first().is_some_and(|arg| arg == "graph-import") {
+        return import_graph(&args[1..]);
     }
     let startup = match startup_config::bootstrap(&args) {
         Ok(config) => config,
@@ -147,6 +165,40 @@ fn startup_error(err: mydb::error::QueryError) -> std::io::Error {
         None => err.message().to_string(),
     };
     std::io::Error::other(message)
+}
+
+fn import_graph(args: &[String]) -> std::io::Result<()> {
+    let (manifest, args) = args.split_first().ok_or_else(|| {
+        std::io::Error::other("graph-import requires a manifest and a new data directory")
+    })?;
+    let mut workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(16));
+    let mut startup_args = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--workers" {
+            workers = args
+                .next()
+                .and_then(|arg| arg.parse().ok())
+                .filter(|workers| (1..=64).contains(workers))
+                .ok_or_else(|| std::io::Error::other("--workers must be between 1 and 64"))?;
+        } else {
+            startup_args.push(arg.clone());
+        }
+    }
+    let startup = startup_config::bootstrap(&startup_args).map_err(std::io::Error::other)?;
+    let data_dir = startup_config::var_os("MYDB_DATA_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| std::io::Error::other("graph-import requires an explicit --data-dir"))?;
+    configure_open_files_limit();
+    let statistics = mydb::graph::import_database(
+        &data_dir,
+        std::path::Path::new(manifest),
+        workers,
+        startup.sysvars,
+    )
+    .map_err(startup_error)?;
+    println!("{}", serde_json::to_string(&statistics)?);
+    Ok(())
 }
 
 async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
@@ -417,6 +469,8 @@ impl Config {
 fn print_help() {
     println!(
         "Usage: mydb [OPTIONS]\n\
+         \x20      mydb backup <COMMAND> [OPTIONS]\n\
+         \x20      mydb graph-import MANIFEST --data-dir NEW_DIRECTORY [--workers N]\n\
          \nStartup configuration:\n\
          \x20 --config PATH                  Read one explicit MySQL-style option file\n\
          \x20 --host ADDRESS                 Listen address (default 0.0.0.0)\n\

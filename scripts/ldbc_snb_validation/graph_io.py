@@ -127,8 +127,8 @@ class Catalog:
         for row in changes:
             if row[0] != "edge":
                 continue
-            _, ident, role, src, dst, props = row
-            names = labels.pop(ident, ())
+            _, ident, role, src, dst, props, *inline_labels = row
+            names = labels.pop(ident, ()) if not inline_labels else inline_labels[0]
             if role != 1 or len(names) != 1:
                 raise ValueError("Expected a directed edge with one label")
             name = names[0]

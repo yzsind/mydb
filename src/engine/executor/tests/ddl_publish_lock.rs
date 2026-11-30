@@ -33,7 +33,9 @@ fn fulltext_copy_statistics_replay_shared_corpora_savepoints_and_final_tail() {
             session.connection_id = 28301;
             worker.execute_with_session(&mut session, "OPTIMIZE TABLE t")
         });
-        let reached = scan.wait_until_reached(Duration::from_secs(10));
+        let reached = scan.wait_until_reached(crate::util::file::test_wait_timeout(
+            Duration::from_secs(10),
+        ));
         let mut writer = SessionContext::default();
         writer.connection_id = 28302;
         writer.sysvars.lock_wait_timeout = Some(0);
@@ -56,7 +58,9 @@ fn fulltext_copy_statistics_replay_shared_corpora_savepoints_and_final_tail() {
         if changes.is_err() {
             publish.release();
         }
-        let publishing = publish.wait_until_reached(Duration::from_secs(10));
+        let publishing = publish.wait_until_reached(crate::util::file::test_wait_timeout(
+            Duration::from_secs(10),
+        ));
         let tail = (|| {
             engine.execute_with_session(
                 &mut writer,
@@ -174,7 +178,9 @@ fn retired_table_cleanup_preserves_same_name_replacements_and_rejects_stale_writ
                     .database()
                     .maintain_catalog_retirements_until(|| false)
             });
-            let reached = hook.wait_until_reached(Duration::from_secs(10));
+            let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+                Duration::from_secs(10),
+            ));
             let mut writer = SessionContext::default();
             writer.connection_id = 28401;
             writer.sysvars.lock_wait_timeout = Some(0);
@@ -239,7 +245,11 @@ fn ddl_publication_crash_child() {
                 .execute_with_session(&mut session, "OPTIMIZE TABLE t")
                 .unwrap();
         });
-        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        assert!(
+            hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(
+                10
+            )))
+        );
         if phase == "fulltext_before_publish" {
             let mut writer = SessionContext::default();
             writer.connection_id = 28502;
@@ -352,7 +362,8 @@ fn retirement_worker_wakes_without_waiting_for_zone_map_maintenance() {
     engine.execute("INSERT INTO t VALUES(1)").unwrap();
     let hook = engine.database().install_retirement_cleanup_test_hook();
     engine.execute("DROP TABLE t").unwrap();
-    let reached = hook.wait_until_reached(Duration::from_secs(3));
+    let reached =
+        hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(3)));
     let replacement = engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY)")
         .and_then(|_| engine.execute("INSERT INTO t VALUES(2)"));
@@ -391,7 +402,9 @@ fn retired_special_index_caches_do_not_affect_replacement_vectors_or_lobs() {
                 .database()
                 .maintain_catalog_retirements_until(|| false)
         });
-        let reached = hook.wait_until_reached(Duration::from_secs(10));
+        let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+            Duration::from_secs(10),
+        ));
         let write = engine.execute("INSERT INTO t VALUES(2,REPEAT('replacement zircon ',3000),ST_GeomFromText('POINT(2 2)'),'[3,2,1]')");
         let query = engine.execute("SELECT id FROM t WHERE MATCH(body) AGAINST('zircon') ORDER BY DISTANCE(emb,STRING_TO_VECTOR('[3,2,1]'),'EUCLIDEAN') LIMIT 1").and_then(QueryResponse::materialize);
         hook.release();
@@ -472,7 +485,9 @@ fn fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters
         session.connection_id = 28601;
         worker.execute_with_session(&mut session, "OPTIMIZE TABLE t")
     });
-    let reached = hook.wait_until_reached(Duration::from_secs(15));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(15),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 28602;
     let deletion = engine.execute_with_session(&mut writer, "DELETE FROM t");
@@ -527,7 +542,9 @@ fn fulltext_copy_statistics_scan_admits_concurrent_writes() {
         session.connection_id = 28101;
         worker.execute_with_session(&mut session, "OPTIMIZE TABLE t")
     });
-    let reached = hook.wait_until_reached(Duration::from_secs(10));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 28102;
     writer.sysvars.lock_wait_timeout = Some(0);
@@ -577,7 +594,9 @@ fn truncate_returns_before_retired_file_cleanup() {
             .database()
             .maintain_catalog_retirements_until(|| false)
     });
-    let reached = hook.wait_until_reached(Duration::from_secs(10));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 28202;
     writer.sysvars.lock_wait_timeout = Some(0);
