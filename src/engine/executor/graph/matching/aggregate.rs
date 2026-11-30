@@ -208,10 +208,9 @@ pub(super) fn optional_weights<'p>(
         counts.insert((src.id, dst.id), 0);
     }
     store.charge(rows.len() * 72)?;
-    let bounds = match store.adjacency_bounds(l.node.labels.first())? {
-        Some(bounds) => bounds,
-        None => AdjacencyBounds::default(),
-    };
+    let bounds = store
+        .adjacency_bounds(l.node.labels.first())?
+        .unwrap_or_default();
     let mut roots = origins.into_iter().collect::<Vec<_>>();
     roots.sort_unstable();
     for batch in roots.chunks(128) {
