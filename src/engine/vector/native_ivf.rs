@@ -1079,12 +1079,21 @@ impl NativeIvf {
         self.insert_locked(&mut state, row, value, list)
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_batch(&self, batch: Vec<(RowId, VectorValue)>) -> Result<(), QueryError> {
+        self.insert_build_batch(batch, false)
+    }
+
     /// Bulk insert used by index builds. Validation and list assignment run
     /// in parallel; appends then happen in batch order under one write lock,
     /// so the resulting lists and vids equal a serial `insert` loop. On an
     /// invalid value the rows before it are inserted and its error returned,
     /// as the serial loop would.
-    pub(crate) fn insert_batch(&self, batch: Vec<(RowId, VectorValue)>) -> Result<(), QueryError> {
+    pub(crate) fn insert_build_batch(
+        &self,
+        batch: Vec<(RowId, VectorValue)>,
+        defer_codes: bool,
+    ) -> Result<(), QueryError> {
         if batch.is_empty() {
             return Ok(());
         }
@@ -1099,7 +1108,11 @@ impl NativeIvf {
             (
                 self.assign_lists(&state.centers, state.prepared.as_ref(), &values, threads)?,
                 state.centers_epoch,
-                state.codec.clone(),
+                if defer_codes {
+                    None
+                } else {
+                    state.codec.clone()
+                },
             )
         };
         let mut encoded = self.encode_batch(&values);
@@ -1141,7 +1154,11 @@ impl NativeIvf {
                 list
             };
             let stored = encoded.get_mut(i).and_then(Option::take);
-            let code = codes.get_mut(i).map(Option::take);
+            let code = if defer_codes {
+                Some(None)
+            } else {
+                codes.get_mut(i).map(Option::take)
+            };
             self.insert_encoded_locked(&mut state, row, value, stored, code, list)?;
         }
         checked.map_err(|(_, err)| err)
@@ -1372,6 +1389,95 @@ impl NativeIvf {
     pub(crate) fn has_row(&self, row: RowId) -> bool {
         self.state.read().rows.contains_key(&row)
     }
+    pub(crate) fn can_cluster_build_codes(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| {
+            self.state.read().codec.as_ref().is_some_and(|codec| {
+                file.private_ivf_pair_capacity(codec.record_len(), codec.first_pass_len())
+                    .is_some()
+            })
+        })
+    }
+
+    /// Encode private payloads in list order. Batch across list boundaries to retain parallel
+    /// projection, then write complete posting pages. Incremental maintenance uses append_ivf_code.
+    pub(crate) fn write_clustered_build_codes(&self) -> Result<(), QueryError> {
+        let file = self.file.as_ref().ok_or_else(super::persistence::corrupt)?;
+        let mut state = self.state.write();
+        let codec = state
+            .codec
+            .clone()
+            .ok_or_else(super::persistence::corrupt)?;
+        let (width, first) = (codec.record_len(), codec.first_pass_len());
+        let batch_size = BULK_INSERT_BATCH.min(state.entries.len());
+        if batch_size == 0 {
+            return Ok(());
+        }
+        let _memory = ControlledMemoryCharge::try_new_recoverable(
+            ControlledMemoryCategory::StorageScratch,
+            batch_size
+                .saturating_mul(
+                    self.datatype
+                        .payload_len(self.dimension)
+                        .saturating_add(width)
+                        .saturating_add(192),
+                )
+                .saturating_add(codec.build_scratch(
+                    batch_size,
+                    assignment_threads(batch_size, 1 << 10, self.dim()).min(16),
+                )),
+        )?;
+        let State {
+            lists,
+            entries,
+            scan_words,
+            ..
+        } = &mut *state;
+        let mut members = lists
+            .iter()
+            .enumerate()
+            .flat_map(|(list, ids)| ids.iter().map(move |&id| (list, id)));
+        loop {
+            let mut batch: Vec<_> = members.by_ref().take(batch_size).collect();
+            if batch.is_empty() {
+                break;
+            }
+            crate::engine::cancel::check_cancelled()?;
+            batch.retain(|&(_, id)| !entries[id].deleted);
+            let mut values = Vec::with_capacity(batch.len());
+            for &(_, id) in &batch {
+                values.push(file.with_native_vector(entries[id].vid, |v| {
+                    Ok(VectorValue::new(
+                        v.datatype,
+                        v.dimension,
+                        v.payload.to_vec(),
+                    ))
+                })?);
+            }
+            let refs: Vec<_> = values.iter().collect();
+            let codes = self.code_batch(&codec, &refs);
+            let records: Vec<_> = batch
+                .into_iter()
+                .zip(codes)
+                .filter_map(|((list, id), code)| Some((list, id, code?)))
+                .collect();
+            for group in records.chunk_by(|a, b| a.0 == b.0) {
+                let locations = file.write_private_ivf_segment(
+                    group[0].0 as u64,
+                    width,
+                    first,
+                    group
+                        .iter()
+                        .map(|(_, id, code)| (entries[*id].vid, code.as_ref())),
+                )?;
+                for ((_, id, _), loc) in group.iter().zip(locations) {
+                    entries[*id].code = loc;
+                    scan_words[*id] = loc;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Relabel entries so every inverted list occupies one contiguous id
     /// range (list order, then append order). Builds append rows in heap scan
     /// order, so without this a probe's membership, tombstone and norm checks
