@@ -57,8 +57,10 @@ impl Drop for GraphReadActivity {
     }
 }
 
-fn try_graph_read_worker(txn: TxnView) -> Option<GraphReadWorker> {
-    if txn.txn_id != 0
+fn try_graph_read_worker(txn: TxnView, shared_read: bool) -> Option<GraphReadWorker> {
+    if !shared_read
+        || txn.isolation == IsolationLevel::Serializable
+        || crate::storage::lock_waits_nonblocking()
         || crate::planner::cpu_bound_parallel_degree(2) < 2
         || super::mem_budget::current_budget().is_none()
     {
@@ -219,12 +221,15 @@ fn program_columns(program: &Program) -> Vec<Column> {
                     ColumnType::VarString
                 }
                 Expression::Count(_)
+                | Expression::CountDistinct(_)
                 | Expression::Cast(_, Cast::Int64)
                 | Expression::PathLength(_) => ColumnType::LongLong,
                 Expression::Cast(_, Cast::Float64) => ColumnType::Double,
                 Expression::Cast(_, Cast::Boolean)
                 | Expression::Binary(..)
                 | Expression::Not(_)
+                | Expression::HasLabel(..)
+                | Expression::In(..)
                 | Expression::IsNull(..) => ColumnType::Tiny,
                 _ => ColumnType::Json,
             };

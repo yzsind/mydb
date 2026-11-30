@@ -55,7 +55,9 @@ pub(super) fn eval(
     expr: &Expression,
 ) -> Result<Json, QueryError> {
     match expr {
-        Expression::Count(_) => Err(invalid("COUNT requires a grouped RETURN projection")),
+        Expression::Count(_) | Expression::CountDistinct(_) => {
+            Err(invalid("COUNT requires a grouped RETURN projection"))
+        }
         Expression::Atom(index) => {
             let atom = atoms
                 .get(*index)
@@ -108,6 +110,11 @@ pub(super) fn eval(
             Bound::Element(entry) => store.property(*entry, name),
             _ => Err(invalid("GQL property access requires a node or an edge")),
         },
+        Expression::HasLabel(name, label) => match binding(row, name)? {
+            Bound::Null => Ok(Json::Null),
+            Bound::Element(entry) => Ok(Json::Bool(store.has_label(*entry, label)?)),
+            _ => Err(invalid("IS LABELED requires a node or edge")),
+        },
         Expression::ElementId(name) => match binding(row, name)? {
             Bound::Null => Ok(Json::Null),
             Bound::Element(entry) => Ok(Json::String(entry.id.to_string())),
@@ -125,6 +132,23 @@ pub(super) fn eval(
             .unwrap_or_default()),
         Expression::IsNull(expr, not) => {
             Ok(Json::Bool(eval(store, atoms, row, expr)?.is_null() != *not))
+        }
+        Expression::In(needle, list) => {
+            let needle = eval(store, atoms, row, needle)?;
+            let mut unknown = false;
+            for item in list {
+                let value = eval(store, atoms, row, item)?;
+                if needle.is_null() || value.is_null() {
+                    unknown = true;
+                } else if compare(&needle, &value) == Some(Ordering::Equal) {
+                    return Ok(Json::Bool(true));
+                }
+            }
+            Ok(if unknown {
+                Json::Null
+            } else {
+                Json::Bool(false)
+            })
         }
         Expression::Binary(left, op, right) => {
             let left = eval(store, atoms, row, left)?;

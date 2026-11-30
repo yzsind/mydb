@@ -22,6 +22,7 @@ struct ImportIndex {
     multi_valued: bool,
     binary_expansion: Option<(usize, SmallVec<[usize; 4]>)>,
     adjacency: Option<[usize; 4]>,
+    range_property: Option<String>,
 }
 
 fn prepare_indexes(table: &TableSchema) -> Result<Vec<ImportIndex>, QueryError> {
@@ -80,6 +81,10 @@ fn prepare_indexes(table: &TableSchema) -> Result<Vec<ImportIndex>, QueryError> 
                 member_by_role,
                 multi_valued: index.has_multi_valued_parts(),
                 binary_expansion,
+                range_property: index
+                    .name
+                    .starts_with("g_range_")
+                    .then(|| index.comment.clone()),
                 adjacency: match index.name.as_str() {
                     ADJ_OUT => Some([ROLE, A, B, ID]),
                     ADJ_IN => Some([ROLE, B, A, ID]),
@@ -108,6 +113,34 @@ fn index_keys(
                     rows: rows.len(),
                     arena: Vec::new(),
                     slots: Vec::new(),
+                });
+            }
+            if let Some(field) = &index.range_property {
+                let mut keys = Vec::new();
+                if roles & ((1 << DIRECTED) | (1 << UNDIRECTED)) != 0 {
+                    for (slot, row) in rows.iter().enumerate() {
+                        if !matches!(row[ROLE], Value::UInt(DIRECTED | UNDIRECTED)) {
+                            continue;
+                        }
+                        let Value::Json(bytes) = &row[PAYLOAD] else {
+                            continue;
+                        };
+                        if crate::engine::json::JsonbRef::new(bytes)?
+                            .get(field)
+                            .is_some_and(|v| {
+                                matches!(
+                                    v.type_name(),
+                                    "INTEGER" | "UNSIGNED INTEGER" | "DOUBLE" | "DECIMAL"
+                                )
+                            })
+                        {
+                            keys.push((slot, index.program.encode_known_member(table, row)?));
+                        }
+                    }
+                }
+                return Ok(LoadDataIndexKeyBatch::EncodedMembers {
+                    rows: rows.len(),
+                    keys,
                 });
             }
             if let Some([role, from, to, id]) = index.adjacency {
@@ -231,6 +264,8 @@ struct Manifest {
     edges: Vec<EdgeInput>,
     #[serde(default)]
     indexes: Vec<NamedIndex>,
+    #[serde(default)]
+    edge_ranges: Vec<super::edge_range::EdgeRange>,
 }
 
 #[derive(Deserialize)]
@@ -1017,7 +1052,7 @@ pub(in crate::engine::executor) fn import(
     if db.relation_name_exists(&name) {
         return Err(invalid("Graph import requires a new graph name"));
     }
-    create(db, &name)?;
+    create_with_ranges(db, &name, &manifest.edge_ranges)?;
     let table = db.graph_descriptor(&name)?;
     let txn = db.begin_txn()?;
     let result = import_new_graph(db, &table, txn, &manifest, path, workers);

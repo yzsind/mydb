@@ -369,13 +369,21 @@ impl<'s> Parser<'s> {
                     && matches!(p.tokens.get(p.pos + 1), Some((_, Token::Symbol('('))))
                 {
                     p.pos += 2;
+                    let distinct = p.eat("DISTINCT");
                     let argument = if p.symbol('*') {
                         None
                     } else {
                         Some(Box::new(p.expression(0)?))
                     };
                     p.require_symbol(')')?;
-                    Expression::Count(argument)
+                    if distinct {
+                        Expression::CountDistinct(match argument {
+                            Some(value) => value,
+                            None => return p.err("COUNT(DISTINCT) requires an expression"),
+                        })
+                    } else {
+                        Expression::Count(argument)
+                    }
                 } else {
                     p.expression(0)?
                 };
@@ -628,9 +636,32 @@ impl<'s> Parser<'s> {
             if operators == 64 {
                 return self.err("GQL expression contains too many chained operators");
             }
+            if min <= 3 && self.eat("IN") {
+                operators += 1;
+                self.require_symbol('[')?;
+                let list = if self.symbol(']') {
+                    Vec::new()
+                } else {
+                    let values = self.list(|p| p.expression(0))?;
+                    self.require_symbol(']')?;
+                    values
+                };
+                left = Expression::In(Box::new(left), list);
+                continue;
+            }
             if min <= 3 && self.eat("IS") {
                 operators += 1;
                 let not = self.eat("NOT");
+                if self.eat("LABELED") {
+                    let Expression::Variable(name) = left else {
+                        return self.err("IS LABELED requires an element variable");
+                    };
+                    left = Expression::HasLabel(name, self.name()?);
+                    if not {
+                        left = Expression::Not(Box::new(left));
+                    }
+                    continue;
+                }
                 self.require("NULL")?;
                 left = Expression::IsNull(Box::new(left), not);
                 continue;

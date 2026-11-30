@@ -1,4 +1,8 @@
+mod aggregate;
+mod distinct;
+mod intersection;
 mod ordered;
+mod shortest;
 use super::storage::{
     adjacency_batch_size, AdjacencyBounds, ElementRef, GraphStore, LabeledNeighbor, Neighbor,
     ADJACENCY_WINDOW_SIZE,
@@ -16,6 +20,7 @@ pub(super) fn execute(
 ) -> Result<QueryResponse, QueryError> {
     let columns = program_columns(&program);
     let mut rows = vec![Bindings::new()];
+    let mut weights = None;
     let mut affected = 0u64;
     for clause in &program.clauses {
         crate::engine::cancel::check_cancelled()?;
@@ -41,11 +46,35 @@ pub(super) fn execute(
                 patterns,
                 predicate,
             } => {
+                if program
+                    .clauses
+                    .last()
+                    .is_some_and(|last| std::ptr::eq(last, clause))
+                {
+                    if let Some(counts) = aggregate::optional_weights(
+                        store,
+                        program.result.as_ref(),
+                        clause,
+                        &mut rows,
+                    )? {
+                        weights = Some(counts);
+                        continue;
+                    }
+                }
                 if let Some(count) = degree_count(store, &program, &rows)? {
                     return Ok(QueryResponse::ResultSet(ResultSet {
                         columns,
                         rows: vec![vec![Value::Int(count)]],
                     }));
+                }
+                if let Some((groups, counts)) = aggregate::weighted_roots(store, &program, &rows)? {
+                    rows = groups;
+                    weights = Some(counts);
+                    continue;
+                }
+                if let Some(endpoints) = distinct::targets(store, &program, &rows)? {
+                    rows = endpoints;
+                    continue;
                 }
                 if let Some(winners) = ordered::candidates(store, &program, &rows)? {
                     rows = winners;
@@ -162,9 +191,17 @@ pub(super) fn execute(
     if projection
         .items
         .iter()
-        .any(|(expr, _)| matches!(expr, Expression::Count(_)))
+        .any(|(expr, _)| matches!(expr, Expression::Count(_) | Expression::CountDistinct(_)))
     {
-        return grouped_result(store, &program.atoms, &projection, columns, rows, limit);
+        return grouped_result(
+            store,
+            &program.atoms,
+            &projection,
+            columns,
+            rows,
+            limit,
+            weights.as_deref(),
+        );
     }
     if projection.order.is_empty() && !projection.distinct {
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -258,16 +295,26 @@ fn grouped_result(
     columns: Vec<Column>,
     rows: Vec<Bindings<'_>>,
     limit: u64,
+    weights: Option<&[i64]>,
 ) -> Result<QueryResponse, QueryError> {
     let mut groups = Vec::<Vec<Json>>::new();
     let mut indices = crate::util::fast_hash::ah_hash_map();
     let mut variables = SmallVec::new();
     let mut fields = SmallVec::new();
+    #[derive(Hash, PartialEq, Eq)]
+    enum DistinctKey {
+        Element(u64),
+        Value(Vec<u8>),
+    }
+    let mut distinct_counts = crate::util::fast_hash::ah_hash_set();
     let mut counts = Vec::new();
     let mut keys = Vec::new();
     for (slot, (expr, _)) in projection.items.iter().enumerate() {
-        if let Expression::Count(argument) = expr {
-            counts.push((slot, argument.as_deref()));
+        if let Expression::CountDistinct(arg) = expr {
+            counts.push((slot, Some(arg.as_ref()), true));
+            collect_properties(arg, &mut variables, &mut fields);
+        } else if let Expression::Count(argument) = expr {
+            counts.push((slot, argument.as_deref(), false));
             if let Some(arg) = argument {
                 collect_properties(arg, &mut variables, &mut fields);
             }
@@ -280,10 +327,10 @@ fn grouped_result(
     if keys.is_empty() {
         groups.push(empty.clone());
     }
-    for window in rows.chunks(512) {
+    for (batch, window) in rows.chunks(512).enumerate() {
         crate::engine::cancel::check_cancelled()?;
         preload_projection_batch(store, window, &variables, &fields)?;
-        for row in window {
+        for (offset, row) in window.iter().enumerate() {
             let index = if keys.is_empty() {
                 0
             } else {
@@ -314,7 +361,38 @@ fn grouped_result(
                 }
             };
             let group = &mut groups[index];
-            for &(slot, arg) in &counts {
+            for &(slot, arg, distinct) in &counts {
+                if distinct {
+                    let expr = arg.expect("COUNT DISTINCT requires an argument");
+                    let element = match expr {
+                        Expression::Variable(name) => match values::binding(row, name)? {
+                            Bound::Element(e) => Some(e.id),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let key = if let Some(id) = element {
+                        DistinctKey::Element(id)
+                    } else {
+                        let v = eval(store, atoms, row, expr)?;
+                        if v.is_null() {
+                            continue;
+                        }
+                        DistinctKey::Value(
+                            serde_json::to_vec(&values::distinct_value(&v))
+                                .map_err(|_| invalid("Cannot encode distinct aggregate value"))?,
+                        )
+                    };
+                    let bytes = match &key {
+                        DistinctKey::Element(_) => 48,
+                        DistinctKey::Value(v) => v.capacity() + 48,
+                    };
+                    if distinct_counts.insert((index, slot, key)) {
+                        store.charge(bytes)?;
+                        group[slot] = Json::from(group[slot].as_i64().unwrap() + 1);
+                    }
+                    continue;
+                }
                 let present = match arg {
                     None => true,
                     Some(Expression::Variable(name)) => !matches!(
@@ -324,7 +402,10 @@ fn grouped_result(
                     Some(expr) => !eval(store, atoms, row, expr)?.is_null(),
                 };
                 if present {
-                    group[slot] = Json::from(group[slot].as_i64().unwrap() + 1);
+                    group[slot] = Json::from(
+                        group[slot].as_i64().unwrap()
+                            + weights.map_or(1, |w| w[batch * 512 + offset]),
+                    );
                 }
             }
         }
@@ -500,7 +581,7 @@ impl GraphProjection<'_> {
         if rows.len() < 4096 || self.projection.distinct || self.projection.order.is_empty() {
             return project_slice(self, store, rows);
         }
-        let Some(worker) = try_graph_read_worker(store.txn) else {
+        let Some(worker) = try_graph_read_worker(store.txn, store.share_read_snapshot) else {
             return project_slice(self, store, rows);
         };
         let context = super::super::select::execution_context::ExecutionContext::capture(store.txn);
@@ -723,6 +804,12 @@ fn collect_properties<'a>(
         }
         Expression::Cast(expr, _) | Expression::Not(expr) | Expression::IsNull(expr, _) => {
             collect_properties(expr, variables, fields);
+        }
+        Expression::In(value, entries) => {
+            collect_properties(value, variables, fields);
+            for entry in entries {
+                collect_properties(entry, variables, fields);
+            }
         }
         Expression::Binary(left, _, right) => {
             collect_properties(left, variables, fields);
@@ -1065,8 +1152,14 @@ fn match_fixed_walk<'p>(
             }
         }
     }
-    for step in &pattern.steps {
-        frontier = expand_fixed_vertices(store, atoms, &frontier, step)?;
+    for (position, step) in pattern.steps.iter().enumerate() {
+        if let [first, last] = &pattern.steps[position..] {
+            if let Some(rows) = intersection::bound_tail(store, atoms, &frontier, first, last)? {
+                frontier = rows;
+                break;
+            }
+        }
+        frontier = expand_frontier(store, atoms, &frontier, step)?;
         if frontier.is_empty() {
             break;
         }
@@ -1097,6 +1190,70 @@ fn covers_edge(edge: &Element) -> bool {
     !edge.labels.is_empty()
 }
 
+/// Partition independent roots in input order. Workers share the statement's
+/// snapshot, cancellation context and memory budget. Each retains its own bindings.
+fn expand_frontier<'p>(
+    store: &mut GraphStore<'_>,
+    atoms: &[Expr],
+    roots: &[(u64, Bindings<'p>)],
+    step: &'p Step,
+) -> Result<Vec<(u64, Bindings<'p>)>, QueryError> {
+    if roots.len() < 64
+        || (roots.len() < 256 && step.edge.predicate.is_none() && step.node.predicate.is_none())
+        || !store.share_read_snapshot
+        || !covers_edge(&step.edge)
+    {
+        return expand_fixed_vertices(store, atoms, roots, step);
+    }
+    let mut workers = Vec::new();
+    for _ in 1..roots.len().div_ceil(32).min(4) {
+        let Some(worker) = try_graph_read_worker(store.txn, store.share_read_snapshot) else {
+            break;
+        };
+        workers.push(worker);
+    }
+    if workers.is_empty() {
+        return expand_fixed_vertices(store, atoms, roots, step);
+    }
+    let (db, table) = store.projection_source();
+    let txn = store.txn;
+    let mut chunks = roots.chunks(roots.len().div_ceil(workers.len() + 1));
+    let first = chunks.next().unwrap();
+    crate::util::thread_spawn::scope(|scope| {
+        let mut tasks = Vec::new();
+        for (chunk, lease) in chunks.zip(workers) {
+            let table = table.clone();
+            let context = super::super::select::execution_context::ExecutionContext::capture(txn);
+            let job = crate::util::thread_spawn::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let _lease = lease;
+                    context.run(db, || {
+                        let mut local = GraphStore::new(db, table, txn)?;
+                        let matches = expand_fixed_vertices(&mut local, atoms, chunk, step)?;
+                        Ok::<_, QueryError>((matches, local.examined(), local.into_charge()))
+                    })
+                });
+            tasks.push((chunk, job));
+        }
+        let mut result = expand_fixed_vertices(store, atoms, first, step)?;
+        for (chunk, task) in tasks {
+            match task {
+                Ok(task) => {
+                    let (rows, edges, charge) = task
+                        .join()
+                        .map_err(|_| invalid("Graph traversal worker failed"))??;
+                    store.add_worker_edges(edges)?;
+                    store.retain_worker_charge(charge);
+                    result.extend(rows);
+                }
+                Err(_) => result.extend(expand_fixed_vertices(store, atoms, chunk, step)?),
+            }
+        }
+        Ok(result)
+    })
+}
+
 fn expand_fixed_vertices<'p>(
     store: &mut GraphStore<'_>,
     atoms: &[Expr],
@@ -1113,10 +1270,16 @@ fn expand_fixed_vertices<'p>(
         || step.edge.predicate.is_some();
     let node_label = step.node.labels.first();
     let edge_field = predicate_projection(&step.edge);
-    let node_field = predicate_projection(&step.node);
+    let allowed = endpoint_set(store, atoms, &step.node)?;
+    let node_field = if allowed.is_some() {
+        None
+    } else {
+        predicate_projection(&step.node)
+    };
     let edge_proof = ElementProof {
         label: edge_label.map(|_| 0),
         property: None,
+        predicate: false,
     };
     let bounds = if starts.len() >= 16 {
         let Some(bounds) = store.adjacency_bounds(node_label)? else {
@@ -1191,7 +1354,15 @@ fn expand_fixed_vertices<'p>(
                     };
                     endpoints.push((edge.node, row));
                 }
-                match_fixed_targets(store, atoms, &step.node, node_field, endpoints, &mut out)?;
+                match_fixed_targets(
+                    store,
+                    atoms,
+                    &step.node,
+                    node_field,
+                    allowed.as_ref(),
+                    endpoints,
+                    &mut out,
+                )?;
             }
         }
     }
@@ -1207,7 +1378,12 @@ fn expand_labeled_vertices<'p>(
     starts: &[(u64, Bindings<'p>)],
     step: &'p Step,
 ) -> Result<Vec<(u64, Bindings<'p>)>, QueryError> {
-    let node_field = predicate_projection(&step.node);
+    let allowed = endpoint_set(store, atoms, &step.node)?;
+    let node_field = if allowed.is_some() {
+        None
+    } else {
+        predicate_projection(&step.node)
+    };
     let bounds = if starts.len() >= 16 {
         let Some(bounds) = store.adjacency_bounds(step.node.labels.first())? else {
             return Ok(Vec::new());
@@ -1218,10 +1394,35 @@ fn expand_labeled_vertices<'p>(
     };
     let mut out = Vec::new();
     let (label, additional_labels) = step.edge.labels.split_first().expect("covering edge label");
+    let range = match &step.edge.predicate {
+        Some(Expression::Binary(
+            left,
+            op @ (Operator::Gt | Operator::Ge | Operator::Lt | Operator::Le),
+            right,
+        )) if matches!(right.as_ref(), Expression::Atom(_)) => match left.as_ref() {
+            Expression::Property(name, field) if Some(name) == step.edge.variable.as_ref() => {
+                eval(store, atoms, &Bindings::new(), right)
+                    .ok()
+                    .filter(|v| v.is_number())
+                    .map(|cutoff| (field, *op, cutoff))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
     let batch_size = adjacency_batch_size(store.txn);
     for roots in starts.chunks(batch_size) {
         let anchors = roots.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let neighbors = store.labeled_adjacency(&anchors, step.direction, label, bounds)?;
+        let narrowed = if let Some((field, op, cutoff)) = &range {
+            store.range_neighbors(&anchors, step.direction, label, field, *op, cutoff, bounds)?
+        } else {
+            None
+        };
+        let range_proven = narrowed.is_some();
+        let neighbors = match narrowed {
+            Some(neighbors) => neighbors,
+            None => store.labeled_adjacency(&anchors, step.direction, label, bounds)?,
+        };
         let mut scratch = super::super::mem_budget::ScopedCharge::for_budget(
             super::super::mem_budget::current_budget(),
         );
@@ -1255,7 +1456,34 @@ fn expand_labeled_vertices<'p>(
             let needs_edge = step.edge.variable.is_some()
                 || !step.edge.properties.is_empty()
                 || step.edge.predicate.is_some();
-            let endpoints = if needs_edge {
+            let endpoints = if range_proven
+                && additional_labels.is_empty()
+                && step.edge.properties.is_empty()
+            {
+                let mut endpoints = Vec::with_capacity(edges.len());
+                for &(edge, row) in edges {
+                    let entry = ElementRef {
+                        id: edge.edge,
+                        role: edge.role,
+                        row: edge.row,
+                    };
+                    if let Some(bound) = match_element_with_proof(
+                        store,
+                        atoms,
+                        row,
+                        &step.edge,
+                        entry,
+                        ElementProof {
+                            label: Some(0),
+                            property: None,
+                            predicate: true,
+                        },
+                    )? {
+                        endpoints.push((edge.node, bound));
+                    }
+                }
+                endpoints
+            } else if needs_edge {
                 let ids = edges.iter().map(|(edge, _)| edge.edge).collect::<Vec<_>>();
                 let mut roots = store.projected_members(
                     false,
@@ -1288,6 +1516,7 @@ fn expand_labeled_vertices<'p>(
                         ElementProof {
                             label: Some(0),
                             property: None,
+                            predicate: false,
                         },
                     )? {
                         endpoints.push((edge.node, bound));
@@ -1300,7 +1529,15 @@ fn expand_labeled_vertices<'p>(
                     .map(|(edge, row)| (edge.node, Cow::Borrowed(*row)))
                     .collect()
             };
-            match_fixed_targets(store, atoms, &step.node, node_field, endpoints, &mut out)?;
+            match_fixed_targets(
+                store,
+                atoms,
+                &step.node,
+                node_field,
+                allowed.as_ref(),
+                endpoints,
+                &mut out,
+            )?;
         }
     }
     if node_field.is_some() {
@@ -1309,14 +1546,76 @@ fn expand_labeled_vertices<'p>(
     Ok(out)
 }
 
+/// A constant IN list on element identity or a typed unique key is a
+/// semijoin. Resolve its build side once and reject endpoints before heap IO.
+fn endpoint_set(
+    store: &mut GraphStore<'_>,
+    atoms: &[Expr],
+    node: &Element,
+) -> Result<Option<crate::util::fast_hash::AhHashSet<u64>>, QueryError> {
+    let Some(Expression::In(needle, list)) = &node.predicate else {
+        return Ok(None);
+    };
+    if !node.properties.is_empty() || !list.iter().all(|e| matches!(e, Expression::Atom(_))) {
+        return Ok(None);
+    }
+    let key = match needle.as_ref() {
+        Expression::ElementId(name) if Some(name) == node.variable.as_ref() => None,
+        Expression::Property(name, key) if Some(name) == node.variable.as_ref() => {
+            let [label] = node.labels.as_slice() else {
+                return Ok(None);
+            };
+            let Some(kind) = store.indexed_kind(label, key, true)? else {
+                return Ok(None);
+            };
+            Some((key, kind))
+        }
+        _ => return Ok(None),
+    };
+    store.charge(list.len().saturating_mul(32))?;
+    let mut ids = crate::util::fast_hash::ah_hash_set();
+    for item in list {
+        let Ok(value) = eval(store, atoms, &Bindings::new(), item) else {
+            // Keep row-dependent evaluation and short-circuit error behavior.
+            return Ok(None);
+        };
+        if value.is_null() {
+            continue;
+        }
+        if let Some((key, kind)) = key {
+            if !(kind == crate::graph::IndexType::Int64 && value.as_i64().is_some()
+                || kind == crate::graph::IndexType::String && value.is_string())
+            {
+                return Ok(None);
+            }
+            let (nodes, _, exact) = store.node_candidates(&node.labels, Some((key, &value)))?;
+            if !exact {
+                return Ok(None);
+            }
+            ids.extend(nodes.into_iter().map(|n| n.id));
+        } else if let Some(text) = value.as_str() {
+            if let Ok(id) = text.parse::<u64>() {
+                if id.to_string() == text {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    Ok(Some(ids))
+}
+
 fn match_fixed_targets<'p>(
     store: &mut GraphStore<'_>,
     atoms: &[Expr],
     node: &'p Element,
     field: Option<Option<&str>>,
+    allowed: Option<&crate::util::fast_hash::AhHashSet<u64>>,
     mut endpoints: Vec<(u64, Cow<'_, Bindings<'p>>)>,
     out: &mut Vec<(u64, Bindings<'p>)>,
 ) -> Result<(), QueryError> {
+    if let Some(ids) = allowed {
+        endpoints.retain(|(id, _)| ids.contains(id));
+    }
     let initial_len = out.len();
     let label = node.labels.first();
     if let Some(label) = label {
@@ -1348,6 +1647,7 @@ fn match_fixed_targets<'p>(
     let proof = ElementProof {
         label: label.map(|_| 0),
         property: None,
+        predicate: allowed.is_some(),
     };
     for (id, row) in endpoints {
         let row = if check_node {
@@ -1423,6 +1723,21 @@ fn match_pattern<'p>(
             }
             continue;
         }
+        if let Some(path) = shortest::bound_path(store, pattern, &row, start)? {
+            if let Some(path) = path {
+                let mut row = row.into_owned();
+                if pattern
+                    .path
+                    .as_ref()
+                    .is_none_or(|name| bind(&mut row, name, Bound::Path(path)))
+                    && passes(store, atoms, &row, predicate)?
+                {
+                    reserve_binding(store, &row)?;
+                    out.push(row);
+                }
+            }
+            continue;
+        }
         let mut frontier = vec![Walk {
             row: row.into_owned(),
             node: start.id,
@@ -1472,6 +1787,7 @@ fn match_pattern<'p>(
 struct ElementProof {
     label: Option<usize>,
     property: Option<usize>,
+    predicate: bool,
 }
 
 fn start_nodes(
@@ -1506,6 +1822,7 @@ fn start_nodes(
                 ElementProof {
                     label,
                     property: None,
+                    predicate: false,
                 },
             ));
         }
@@ -1528,6 +1845,7 @@ fn start_nodes(
             ElementProof {
                 label,
                 property: exact.then_some(slot),
+                predicate: false,
             },
         ));
     }
@@ -1537,6 +1855,7 @@ fn start_nodes(
         ElementProof {
             label,
             property: None,
+            predicate: false,
         },
     ))
 }
@@ -1570,12 +1889,16 @@ fn find_constraint<'a>(
 
 fn ready(expr: &Expression, row: &Bindings<'_>) -> bool {
     match expr {
-        Expression::Count(_) => false,
+        Expression::Count(_) | Expression::CountDistinct(_) => false,
         Expression::Atom(_) => true,
         Expression::Record(fields) => fields.iter().all(|(_, expr)| ready(expr, row)),
+        Expression::In(value, entries) => {
+            ready(value, row) && entries.iter().all(|e| ready(e, row))
+        }
         Expression::Variable(name)
         | Expression::Property(name, _)
         | Expression::ElementId(name)
+        | Expression::HasLabel(name, _)
         | Expression::PathLength(name) => row.contains_key(name),
         Expression::Cast(expr, _) | Expression::Not(expr) | Expression::IsNull(expr, _) => {
             ready(expr, row)
@@ -1834,7 +2157,7 @@ fn match_element_with_proof<'a, 'p>(
             }
         }
     }
-    Ok(passes(store, atoms, &row, pattern.predicate.as_ref())?.then_some(row))
+    Ok((proof.predicate || passes(store, atoms, &row, pattern.predicate.as_ref())?).then_some(row))
 }
 
 fn passes(

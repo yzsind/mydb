@@ -8558,16 +8558,22 @@ impl IndexFile {
         max_entries: usize,
         map: impl Fn(IndexKey, RowId) -> T,
     ) -> Result<Option<(Vec<T>, u64)>, QueryError> {
-        self.lookup_entries_many_prefetched_pages(keys, max_entries, false, |buf, keys, base| {
-            lookup_leaf_entries_many_page_bytes(
-                buf,
-                keys,
-                base,
-                false,
-                &mut None,
-                &|_, key, row| map(key, row),
-            )
-        })
+        self.lookup_entries_many_prefetched_pages(
+            keys,
+            None,
+            max_entries,
+            false,
+            |buf, keys, base| {
+                lookup_leaf_entries_many_page_bytes(
+                    buf,
+                    keys,
+                    base,
+                    false,
+                    &mut None,
+                    &|_, key, row| map(key, row),
+                )
+            },
+        )
     }
 
     pub(crate) fn lookup_prefix_unsigned_many<const N: usize>(
@@ -8575,26 +8581,73 @@ impl IndexFile {
         keys: &[IndexKey],
         max_entries: usize,
     ) -> Result<Option<(Vec<([u64; N], RowId)>, u64)>, QueryError> {
-        self.lookup_entries_many_prefetched_pages(keys, max_entries, false, |buf, keys, base| {
-            lookup_leaf_entries_many_page_bytes_projected(
-                buf, keys, base, false, &mut None,
-                decode_unsigned_leaf_tuple::<N>,
-                |values, target, _| {
-                    for (value, part) in values.iter().zip(&target.0) {
-                        let order = KeyPart::UInt(*value).cmp(part);
-                        if order != std::cmp::Ordering::Equal {
-                            return order;
+        self.lookup_bounded_unsigned_many(keys, None, max_entries)
+    }
+
+    pub(crate) fn lookup_bounded_unsigned_many<const N: usize>(
+        &self,
+        keys: &[IndexKey],
+        upper: Option<&[IndexKey]>,
+        max_entries: usize,
+    ) -> Result<Option<(Vec<([u64; N], RowId)>, u64)>, QueryError> {
+        self.lookup_entries_many_prefetched_pages(
+            keys,
+            upper,
+            max_entries,
+            false,
+            |buf, keys, base| {
+                lookup_leaf_entries_many_page_bytes_projected(
+                    buf,
+                    keys,
+                    upper,
+                    base,
+                    false,
+                    &mut None,
+                    decode_unsigned_leaf_tuple::<N>,
+                    |values, target, _| {
+                        for (value, part) in values.iter().zip(&target.0) {
+                            let order = KeyPart::UInt(*value).cmp(part);
+                            if order != std::cmp::Ordering::Equal {
+                                return order;
+                            }
                         }
-                    }
-                    if N < target.0.len() {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                },
-                |_, values, row| (values, row),
-            )
-        })
+                        if N < target.0.len() {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    },
+                    |_, values, row| (values, row),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn lookup_ranges_many(
+        &self,
+        low: &[IndexKey],
+        high: &[IndexKey],
+        max_entries: usize,
+    ) -> Result<Option<(Vec<(IndexKey, RowId)>, u64)>, QueryError> {
+        self.lookup_entries_many_prefetched_pages(
+            low,
+            Some(high),
+            max_entries,
+            false,
+            |buf, keys, base| {
+                lookup_leaf_entries_many_page_bytes_projected(
+                    buf,
+                    keys,
+                    Some(high),
+                    base,
+                    false,
+                    &mut None,
+                    |hdr, cursor| hdr.decode_key_at(cursor),
+                    compare_index_entry_to_lookup_key,
+                    |_, key, row| (key, row),
+                )
+            },
+        )
     }
 
     /// Covering probes that return the input slot and physical RowId. The
@@ -8604,14 +8657,21 @@ impl IndexFile {
         keys: &[IndexKey],
         max_entries: usize,
     ) -> Result<Option<(Vec<(u32, RowId)>, u64)>, QueryError> {
-        self.lookup_entries_many_prefetched_pages(keys, max_entries, true, |buf, keys, base| {
-            lookup_leaf_entries_many_keyed_page_bytes(buf, keys, base, true, &mut None)
-        })
+        self.lookup_entries_many_prefetched_pages(
+            keys,
+            None,
+            max_entries,
+            true,
+            |buf, keys, base| {
+                lookup_leaf_entries_many_keyed_page_bytes(buf, keys, base, true, &mut None)
+            },
+        )
     }
 
     fn lookup_entries_many_prefetched_pages<T>(
         &self,
         keys: &[IndexKey],
+        upper: Option<&[IndexKey]>,
         max_entries: usize,
         exact: bool,
         lookup_page: impl Fn(
@@ -8620,6 +8680,10 @@ impl IndexFile {
             usize,
         ) -> Result<LeafEntriesManyLookupResult<T>, QueryError>,
     ) -> Result<Option<(Vec<T>, u64)>, QueryError> {
+        if upper.is_some_and(|high| high.len() != keys.len() || !keys.is_sorted()) {
+            return Ok(None);
+        }
+        let upper_keys = upper.unwrap_or(keys);
         let _structure = self.structure_lock.read_recursive();
         self.ensure_healthy()?;
         let mut entries = Vec::new();
@@ -8636,7 +8700,7 @@ impl IndexFile {
                 for offset in result.continue_key_offsets {
                     let offset = range.start + offset;
                     if range.upper.as_deref().is_some_and(|upper| {
-                        compare_index_entry_to_lookup_key(upper, &keys[offset], exact)
+                        compare_index_entry_to_lookup_key(upper, &upper_keys[offset], exact)
                             == std::cmp::Ordering::Greater
                     }) {
                         continue;
@@ -21714,14 +21778,22 @@ fn lookup_leaf_entries_many_page_bytes<E, F: Fn(usize, IndexKey, RowId) -> E>(
     make: &F,
 ) -> Result<LeafEntriesManyLookupResult<E>, QueryError> {
     lookup_leaf_entries_many_page_bytes_projected(
-        buf, keys, base, exact, seen, |hdr, cursor| hdr.decode_key_at(cursor),
-        compare_index_entry_to_lookup_key, make,
+        buf,
+        keys,
+        None,
+        base,
+        exact,
+        seen,
+        |hdr, cursor| hdr.decode_key_at(cursor),
+        compare_index_entry_to_lookup_key,
+        make,
     )
 }
 
 fn lookup_leaf_entries_many_page_bytes_projected<K, E>(
     buf: &[u8],
     keys: &[IndexKey],
+    upper: Option<&[IndexKey]>,
     base: usize,
     exact: bool,
     seen: &mut Option<BtreeDedupSet>,
@@ -21784,24 +21856,23 @@ fn lookup_leaf_entries_many_page_bytes_projected<K, E>(
         while i < hdr.count {
             let mut cursor = hdr.read_slot_offset(i);
             let entry_key = decode(&hdr, &mut cursor)?;
-            match compare(&entry_key, target, exact) {
-                std::cmp::Ordering::Less => {
-                    return Err(error(
-                        crate::error::catalog::ER_GET_ERRNO,
-                        "corrupt index: slot array out of order",
-                    ));
-                }
-                std::cmp::Ordering::Equal => {
-                    let row_id =
-                        decode_row_id_v7_from(hdr.payload, &mut cursor, hdr.page_table_id)?;
-                    if seen.as_mut().is_none_or(|seen| seen.insert(row_id)) {
-                        entries.push(make(base + key_offset, entry_key, row_id));
-                    }
-                }
-                std::cmp::Ordering::Greater => {
-                    saw_greater = true;
-                    break;
-                }
+            let lower_order = compare(&entry_key, target, exact);
+            if lower_order == std::cmp::Ordering::Less {
+                return Err(error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "corrupt index: slot array out of order",
+                ));
+            }
+            let upper_order = upper.map_or(lower_order, |bounds| {
+                compare(&entry_key, &bounds[base + key_offset], exact)
+            });
+            if upper_order == std::cmp::Ordering::Greater {
+                saw_greater = true;
+                break;
+            }
+            let row_id = decode_row_id_v7_from(hdr.payload, &mut cursor, hdr.page_table_id)?;
+            if seen.as_mut().is_none_or(|seen| seen.insert(row_id)) {
+                entries.push(make(base + key_offset, entry_key, row_id));
             }
             i += 1;
         }

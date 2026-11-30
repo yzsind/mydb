@@ -27,6 +27,7 @@ fn validate_expr(scope: &Scope<'_>, expr: &Expression) -> Result<(), String> {
         _ => Err(format!("Invalid type for GQL variable '{name}'")),
     };
     match expr {
+        Expression::CountDistinct(expr) => validate_expr(scope, expr),
         Expression::Count(arg) => arg
             .as_ref()
             .map_or(Ok(()), |expr| validate_expr(scope, expr)),
@@ -36,10 +37,18 @@ fn validate_expr(scope: &Scope<'_>, expr: &Expression) -> Result<(), String> {
             .try_for_each(|(_, value)| validate_expr(scope, value)),
         Expression::Variable(name) => need(name, &[]),
         Expression::Property(name, _) => need(name, &[Kind::Node, Kind::Edge, Kind::Input]),
-        Expression::ElementId(name) => need(name, &[Kind::Node, Kind::Edge]),
+        Expression::HasLabel(name, _) | Expression::ElementId(name) => {
+            need(name, &[Kind::Node, Kind::Edge])
+        }
         Expression::PathLength(name) => need(name, &[Kind::Path]),
         Expression::Cast(expr, _) | Expression::Not(expr) | Expression::IsNull(expr, _) => {
             validate_expr(scope, expr)
+        }
+        Expression::In(value, entries) => {
+            validate_expr(scope, value)?;
+            entries
+                .iter()
+                .try_for_each(|entry| validate_expr(scope, entry))
         }
         Expression::Binary(a, _, b) => {
             validate_expr(scope, a)?;
@@ -162,11 +171,9 @@ pub(super) fn validate(program: &Program) -> Result<(), String> {
             {
                 continue;
             }
-            if projection
-                .items
-                .iter()
-                .any(|(item, _)| matches!(item, Expression::Count(_)))
-                && !projection.items.iter().any(|(item, _)| item == expression)
+            if projection.items.iter().any(|(item, _)| {
+                matches!(item, Expression::Count(_) | Expression::CountDistinct(_))
+            }) && !projection.items.iter().any(|(item, _)| item == expression)
             {
                 return Err("Grouped ORDER BY requires a projected expression or alias".into());
             }

@@ -91,12 +91,35 @@ impl GraphStore<'_> {
                 self.txn,
             )?)
         };
+        // With few anchors, successive ordered candidates rarely match. Build
+        // the endpoint-to-anchor multimap once if the complete fanout fits.
+        let forward = if anchors.len() <= 512 {
+            let direction = match reverse {
+                Direction::In => Direction::Out,
+                Direction::Out => Direction::In,
+                _ => return Ok(None),
+            };
+            let ids = anchors.keys().copied().collect::<Vec<_>>();
+            self.bounded_edges(&ids, direction, edge_label, 98304)?
+                .map(|edges| {
+                    let mut grouped = ah_hash_map::<u64, SmallVec<[(u64, u64); 1]>>();
+                    for (anchor, node, edge) in edges {
+                        grouped.entry(node).or_default().push((anchor, edge));
+                    }
+                    grouped
+                })
+        } else {
+            None
+        };
+        if forward.as_ref().is_some_and(|f| f.is_empty()) {
+            return Ok(Some(Vec::new()));
+        }
         let mut matches = Vec::new();
         let mut boundary = None;
         let mut scanned = 0;
         loop {
             crate::engine::cancel::check_cancelled()?;
-            let (entries, _) = match &mut cursor {
+            let (entries, page_bound) = match &mut cursor {
                 OrderedCursor::Ascending(c) => c.next_leaf_chunk(128)?,
                 OrderedCursor::Descending(c) => c.next_leaf_chunk(128)?,
             };
@@ -105,9 +128,15 @@ impl GraphStore<'_> {
             }
             scanned += entries.len();
             // A sparse anchor set can favor the forward expansion instead.
-            if scanned > 8192 && matches.len() < limit {
+            let cap = if forward.is_some() { 131072 } else { 8192 };
+            if scanned > cap && matches.len() < limit {
                 return Ok(None);
             }
+            // Non-unique property keys end in the immutable node ID. An
+            // all-visible page can supply the complete node reference.
+            let covering = index == NODE_PROPERTY
+                && !self.db.has_pending_index_repairs_for(self.table.id, index)
+                && self.db.index_page_all_visible(page_bound, self.txn);
             let mut nodes = Vec::with_capacity(entries.len());
             let mut reached_boundary = false;
             for (key, row) in entries {
@@ -117,6 +146,20 @@ impl GraphStore<'_> {
                 if boundary.as_ref().is_some_and(|stop| stop != code) {
                     reached_boundary = true;
                     break;
+                }
+                if covering {
+                    let Some(KeyPart::UInt(id)) = key.0.get(1) else {
+                        return Err(invalid("Invalid graph property index suffix"));
+                    };
+                    nodes.push((
+                        ElementRef {
+                            id: *id,
+                            role: NODE,
+                            row,
+                        },
+                        code.clone(),
+                    ));
+                    continue;
                 }
                 let Some(values) = self.db.read_row_columns_at(
                     self.table.id,
@@ -145,14 +188,17 @@ impl GraphStore<'_> {
                 break;
             }
             let ids = nodes.iter().map(|(node, _)| node.id).collect::<Vec<_>>();
-            let neighbors =
-                self.labeled_adjacency(&ids, reverse, edge_label, AdjacencyBounds::default())?;
+            let neighbors = if forward.is_none() {
+                self.labeled_adjacency(&ids, reverse, edge_label, AdjacencyBounds::default())?
+            } else {
+                ah_hash_map()
+            };
             for (node, code) in nodes {
                 if boundary.as_ref().is_some_and(|stop| *stop != code) {
                     return Ok(Some(matches));
                 }
-                for edge in neighbors.get(&node.id).into_iter().flatten() {
-                    if let Some(owners) = anchors.get(&edge.node) {
+                let mut append = |anchor, edge| -> Result<(), QueryError> {
+                    if let Some(owners) = anchors.get(&anchor) {
                         self.charge(
                             owners.len()
                                 * std::mem::size_of::<(usize, ElementRef, ElementRef, u64)>(),
@@ -160,8 +206,18 @@ impl GraphStore<'_> {
                         matches.extend(
                             owners
                                 .iter()
-                                .map(|&(slot, owner)| (slot, owner, node, edge.edge)),
+                                .map(|&(slot, owner)| (slot, owner, node, edge)),
                         );
+                    }
+                    Ok(())
+                };
+                if let Some(grouped) = &forward {
+                    for &(anchor, edge) in grouped.get(&node.id).into_iter().flatten() {
+                        append(anchor, edge)?;
+                    }
+                } else {
+                    for edge in neighbors.get(&node.id).into_iter().flatten() {
+                        append(edge.node, edge.edge)?;
                     }
                 }
                 if matches.len() >= limit && boundary.is_none() {

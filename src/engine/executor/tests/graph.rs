@@ -1164,3 +1164,149 @@ fn graph_one_hop_count_matches_visible_neighbor_bindings() {
         }
     }
 }
+
+#[test]
+fn graph_endpoint_set_and_bound_shortest_are_snapshot_correct() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(
+        &engine,
+        session,
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+    );
+    query(&engine, session, "INSERT (a:N {k:1}), (b:N {k:2}), (c:N {k:3}), (d:N {k:4}), (a)-[:R]->(b), (a)-[:R]->(b), (b)-[:R]->(c)");
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            "MATCH (:N {k:1})-[:R]->(n:N WHERE n.k IN [2,2,NULL]) RETURN COUNT(n)"
+        ),
+        vec![vec![Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            "MATCH (:N {k:1})-[:R]->(n:N WHERE n.k IN []) RETURN COUNT(n)"
+        ),
+        vec![vec![Value::Int(0)]]
+    );
+    let sql = |to, bound| {
+        format!("MATCH (a:N {{k:1}}), (b:N {{k:{to}}}) MATCH p = ANY SHORTEST (a)-[:R]->{{0,{bound}}}(b) RETURN PATH_LENGTH(p)")
+    };
+    assert_eq!(
+        rows(&engine, session, &sql(3, 4)),
+        vec![vec![Value::Int(2)]]
+    );
+    assert!(rows(&engine, session, &sql(3, 1)).is_empty());
+    assert!(rows(&engine, session, &sql(4, 4)).is_empty());
+    assert_eq!(
+        rows(&engine, session, &sql(1, 4)),
+        vec![vec![Value::Int(0)]]
+    );
+    query(&engine, session, "START TRANSACTION");
+    query(
+        &engine,
+        session,
+        "MATCH (a:N {k:1}), (b:N {k:3}) INSERT (a)-[:R]->(b)",
+    );
+    assert_eq!(
+        rows(&engine, session, &sql(3, 4)),
+        vec![vec![Value::Int(1)]]
+    );
+    query(&engine, session, "ROLLBACK");
+    assert_eq!(
+        rows(&engine, session, &sql(3, 4)),
+        vec![vec![Value::Int(2)]]
+    );
+}
+
+#[test]
+fn graph_weighted_group_matches_expanded_rows_with_duplicate_roots_and_labels() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(&engine, session, "INSERT (a:N {k:1,g:'x'}),(b:N {k:2,g:'x'}),(c:T {k:3}), (a)-[:R]->(c),(a)-[:R & S]->(c),(a)-[:R]->(b),(b)-[:R]->(c)");
+    let prefix = "FOR k IN [1,2,1] MATCH (n:N {k:k})-[:R]->(t:T) RETURN CAST(n.g AS STRING), ";
+    assert_eq!(
+        rows(&engine, session, &format!("{prefix}COUNT(t)")),
+        vec![vec![Value::String("x".into()), Value::Int(5)]]
+    );
+    assert_eq!(
+        rows(&engine, session, &format!("{prefix}COUNT(t.k)")),
+        rows(&engine, session, &format!("{prefix}COUNT(*)"))
+    );
+    let result = rows(
+        &engine,
+        session,
+        "MATCH (a:N {k:1}) RETURN a IS LABELED N, a IS NOT LABELED T, a.k IN [NULL,2], a.k IN []",
+    );
+    assert_eq!(
+        result,
+        vec![vec![
+            Value::Int(1),
+            Value::Int(1),
+            Value::Null,
+            Value::Int(0)
+        ]]
+    );
+}
+
+#[test]
+fn graph_bound_tail_keeps_disordered_targets_and_parallel_edges() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(&engine,session,"INSERT (s:N {k:0}), (m:M), (a:N {k:1}), (b:N {k:2}), (s)-[:X]->(m), (s)-[:X]->(m), (m)-[:Y]->(a), (m)-[:Y]->(a), (m)-[:Y]->(b)");
+    let keys = (0..48)
+        .map(|i| if i % 2 == 0 { "2" } else { "1" })
+        .collect::<Vec<_>>()
+        .join(",");
+    let prefix =
+        format!("FOR k IN [{keys}] MATCH (b:N {{k:k}}) MATCH (s:N {{k:0}})-[:X]->(:M)-[:Y]->");
+    let reference = rows(
+        &engine,
+        session,
+        &format!("{prefix}(b WHERE b.k=k) RETURN CAST(b.k AS INT64) AS k, COUNT(*) ORDER BY k"),
+    );
+    assert_eq!(
+        reference,
+        vec![
+            vec![Value::Int(1), Value::Int(96)],
+            vec![Value::Int(2), Value::Int(48)]
+        ]
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            session,
+            &format!("{prefix}(b) RETURN CAST(b.k AS INT64) AS k, COUNT(*) ORDER BY k")
+        ),
+        reference
+    );
+}
+
+#[test]
+fn graph_distinct_walk_and_optional_counts_preserve_bags_and_nulls() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(tmp.path());
+    let session = &mut SessionContext::default();
+    open_graph(&engine, session);
+    query(&engine,session,"INSERT (a:N {k:1}),(b:N {k:2}),(z:Z {k:9}),(m:M {k:7}), (a)-[:X]->(m),(a)-[:X]->(m),(m)-[:Y]->(z),(m)-[:Y]->(z),(a)-[:R]->(b),(b)-[:R]->(a)");
+    let q="FOR k IN [1,2,1,2,1,2,1,2] MATCH (a:N {k:k}), (z:Z {k:9}) OPTIONAL MATCH (a)-[:X]->(m:M)-[:Y]->(z) RETURN CAST(z.k AS INT64), COUNT(m), COUNT(*)";
+    assert_eq!(
+        rows(&engine, session, q),
+        vec![vec![Value::Int(9), Value::Int(16), Value::Int(20)]]
+    );
+    let q="FOR k IN [1,2,1,2,1,2,1,2] MATCH (a:N {k:k}), (z:Z {k:9}) OPTIONAL MATCH (a)-[:X]->(m:M)-[:Y]->(z) RETURN COUNT(DISTINCT m), COUNT(DISTINCT m.k), COUNT(DISTINCT a)";
+    assert_eq!(
+        rows(&engine, session, q),
+        vec![vec![Value::Int(1), Value::Int(1), Value::Int(2)]]
+    );
+    let q = "MATCH (:N {k:1})-[:R]->{2,2}(n:N) RETURN DISTINCT CAST(n.k AS INT64)";
+    assert_eq!(rows(&engine, session, q), vec![vec![Value::Int(1)]]);
+}

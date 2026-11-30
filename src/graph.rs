@@ -189,15 +189,18 @@ pub enum Direction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Expression {
     Count(Option<Box<Expression>>),
+    CountDistinct(Box<Expression>),
     Atom(usize),
     Record(Vec<(String, Expression)>),
     Variable(String),
     Property(String, String),
     ElementId(String),
+    HasLabel(String, String),
     PathLength(String),
     Cast(Box<Expression>, Cast),
     Not(Box<Expression>),
     IsNull(Box<Expression>, bool),
+    In(Box<Expression>, Vec<Expression>),
     Binary(Box<Expression>, Operator, Box<Expression>),
 }
 

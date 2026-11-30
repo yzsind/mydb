@@ -2046,6 +2046,36 @@ impl Database {
         })
     }
 
+    /// Inclusive ranges ordered by their lower keys. The owning snapshot
+    /// falls back to its repair-aware cursor if publication races the batch.
+    pub(crate) fn lookup_ranges_prefetched(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        low: &[IndexKey],
+        high: &[IndexKey],
+        txn: TxnView,
+        cap: usize,
+    ) -> Result<Option<(Vec<(IndexKey, RowId)>, u64)>, QueryError> {
+        self.prefetched_index_read(table, index, txn, |file| {
+            file.lookup_ranges_many(low, high, cap)
+        })
+    }
+
+    pub(crate) fn lookup_ranges_prefetched_unsigned<const N: usize>(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        low: &[IndexKey],
+        high: &[IndexKey],
+        txn: TxnView,
+        cap: usize,
+    ) -> Result<Option<(Vec<([u64; N], RowId)>, u64)>, QueryError> {
+        self.prefetched_index_read(table, index, txn, |file| {
+            file.lookup_bounded_unsigned_many(low, Some(high), cap)
+        })
+    }
+
     pub(crate) fn lookup_exact_rows_prefetched(
         &self,
         table: &TableSchema,

@@ -878,3 +878,54 @@ fn covering_exact_composite_probes_keep_input_slots_and_row_ids() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn prefetched_inclusive_ranges_match_sorted_prefix_oracle() {
+    let key = |a: u64, b: u64| IndexKey::from(vec![KeyPart::UInt(a), KeyPart::UInt(b)]);
+    let keys = (0..20_000)
+        .map(|i| key(i / 4000, i % 4000))
+        .collect::<Vec<_>>();
+    let (_dir, index) = index_fixture(keys.clone());
+    let low = vec![key(0, 100), key(0, 200), key(1, 3999), key(3, 5), key(6, 1)];
+    let high = vec![
+        key(0, 3550),
+        key(0, 500),
+        IndexKey::from(vec![KeyPart::UInt(2)]),
+        key(3, 5),
+        key(6, 9),
+    ];
+    let mut expected = Vec::new();
+    for (lo, hi) in low.iter().zip(&high) {
+        expected.extend(
+            keys.iter()
+                .filter(|k| {
+                    compare_index_entry_to_lookup_key(k, lo, false) != std::cmp::Ordering::Less
+                        && compare_index_entry_to_lookup_key(k, hi, false)
+                            != std::cmp::Ordering::Greater
+                })
+                .cloned(),
+        );
+    }
+    expected.sort();
+    let mut got = index
+        .lookup_ranges_many(&low, &high, 20_000)
+        .unwrap()
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    got.sort();
+    assert_eq!(got, expected);
+    assert!(index.lookup_ranges_many(&low, &high, 4).unwrap().is_none());
+    let mut numeric = index
+        .lookup_bounded_unsigned_many::<2>(&low, Some(&high), 20_000)
+        .unwrap()
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|([a, b], _)| key(a, b))
+        .collect::<Vec<_>>();
+    numeric.sort();
+    assert_eq!(numeric, expected);
+}

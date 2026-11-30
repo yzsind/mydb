@@ -125,3 +125,47 @@ fn graph_import_does_not_publish_incomplete_input() {
     assert!(engine.execute("SESSION SET GRAPH demo").is_err());
     engine.shutdown().unwrap();
 }
+
+#[test]
+fn graph_edge_range_prunes_direction_and_rechecks_visible_property() {
+    let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let manifest = manifest(tmp.path(), "from|to|year\n2|1|1995\n1|2|2025\n2|2|2025\n");
+    let mut spec: Json = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    spec["edges"][0]["undirected"] = Json::Bool(false);
+    spec["edge_ranges"] = serde_json::json!([{"property":"year","direction":"in"}]);
+    std::fs::write(&manifest, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let data = tmp.path().join("store");
+    let report = crate::graph::import_database(&data, &manifest, 2, vec![]).unwrap();
+    assert_eq!(
+        report
+            .indexes
+            .iter()
+            .find(|i| i.name == "g_range_in_0")
+            .unwrap()
+            .keys,
+        3
+    );
+    let engine = StorageQueryEngine::open(&data).unwrap();
+    let mut session = SessionContext::default();
+    let mut run = |sql| engine.execute_with_session(&mut session, sql).unwrap();
+    run("SESSION SET GRAPH demo");
+    let statement =
+        "MATCH (n:Person {id:2})<-[e:KNOWS WHERE e.year > 2000]-(p:Person) RETURN COUNT(e)";
+    let count = |r| match r {
+        QueryResponse::ResultSet(r) => r.rows,
+        _ => panic!("expected a count"),
+    };
+    assert_eq!(count(run(statement)), vec![vec![Value::Int(2)]]);
+    run("START TRANSACTION");
+    run("MATCH (:Person {id:1})-[e:KNOWS]->(:Person {id:2}) SET e.year = 'later'");
+    assert_eq!(count(run(statement)), vec![vec![Value::Int(1)]]);
+    run("ROLLBACK");
+    assert_eq!(count(run(statement)), vec![vec![Value::Int(2)]]);
+    run("MATCH (p:Person {id:1}), (q:Person {id:2}) INSERT (p)-[:OTHER {year:9007199254740994}]->(q)");
+    run("MATCH (:Person {id:1})-[e:KNOWS]->(:Person {id:2}) SET e.year=9007199254740993");
+    let boundary="MATCH (:Person {id:2})<-[e:KNOWS WHERE e.year > 9007199254740992]-(p:Person) RETURN COUNT(e)";
+    assert_eq!(count(run(boundary)), vec![vec![Value::Int(1)]]);
+    run("MATCH (:Person {id:1})-[e:KNOWS]->(:Person {id:2}) SET e.year=9007199254740992");
+    assert_eq!(count(run(boundary)), vec![vec![Value::Int(0)]]);
+    engine.shutdown().unwrap();
+}

@@ -1,4 +1,5 @@
 pub(super) mod bulk;
+mod edge_range;
 mod ordered;
 mod packed;
 use super::super::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
@@ -21,9 +22,17 @@ const MAX_INLINE_EDGES: usize = 128;
 const MAX_ORDERED_ROOTS: usize = 1024;
 
 pub(super) fn create(db: &Database, name: &str) -> Result<(), QueryError> {
+    create_with_ranges(db, name, &[])
+}
+
+fn create_with_ranges(
+    db: &Database,
+    name: &str,
+    ranges: &[edge_range::EdgeRange],
+) -> Result<(), QueryError> {
     // Each graph has one catalog descriptor and one heap. Stable element IDs,
     // adjacency, label membership, and index definitions share its lifetime.
-    let Statement::CreateTable(def) = parse_statement(
+    let Statement::CreateTable(mut def) = parse_statement(
         "CREATE TABLE graph_layout (
             g_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
             g_role TINYINT UNSIGNED NOT NULL,
@@ -47,6 +56,15 @@ pub(super) fn create(db: &Database, name: &str) -> Result<(), QueryError> {
     else {
         unreachable!()
     };
+    for (i, range) in ranges.iter().enumerate() {
+        if ranges[..i]
+            .iter()
+            .any(|r| r.property == range.property && r.direction == range.direction)
+        {
+            return Err(invalid("Duplicate graph edge range index"));
+        }
+        def.indexes.push(edge_range::definition(range, i)?);
+    }
     db.create_table(name, def.columns, def.primary_key, def.indexes)
 }
 
@@ -785,7 +803,7 @@ pub(super) struct GraphStore<'a> {
     table: Arc<TableSchema>,
     name: String,
     pub txn: TxnView,
-    share_read_snapshot: bool,
+    pub(super) share_read_snapshot: bool,
     read_cache: std::sync::OnceLock<Option<Arc<GraphReadCache>>>,
     nodes: AhHashMap<u64, Option<ElementRef>>,
     packed: packed::StatementProjection,
@@ -1052,6 +1070,18 @@ impl<'a> GraphStore<'a> {
 
     pub fn projection_source(&self) -> (&'a Arc<Database>, Arc<TableSchema>) {
         (self.db, self.table.clone())
+    }
+
+    pub(super) fn examined(&self) -> usize {
+        self.edges_examined
+    }
+
+    pub(super) fn add_worker_edges(&mut self, examined: usize) -> Result<(), QueryError> {
+        if examined > MAX_EDGES.saturating_sub(self.edges_examined) {
+            return Err(invalid("GQL adjacency examination limit exceeded"));
+        }
+        self.edges_examined += examined;
+        Ok(())
     }
 
     pub fn into_charge(self) -> super::super::mem_budget::ScopedCharge {
@@ -2348,7 +2378,7 @@ impl<'a> GraphStore<'a> {
         if anchors.len() <= batch_size {
             return collect(anchors);
         }
-        let Some(worker) = try_graph_read_worker(self.txn) else {
+        let Some(worker) = try_graph_read_worker(self.txn, self.share_read_snapshot) else {
             return collect(anchors);
         };
         let split = (anchors.len() / 2).div_ceil(batch_size) * batch_size;
@@ -2447,20 +2477,50 @@ impl<'a> GraphStore<'a> {
                 }
                 Ok(())
             };
-            if let Some((entries, bound)) = self.db.lookup_prefixes_prefetched_unsigned::<5>(
-                &self.table,
-                index,
-                &keys,
-                self.txn,
-                (remaining - examined).min(65_536),
-            )? {
+            let cap = (remaining - examined).min(65536);
+            let (lower, upper) = if let Some((lo, hi)) = bounds.endpoint {
+                let with_end = |key: &IndexKey, end| {
+                    let mut key = key.clone();
+                    key.0.push(KeyPart::UInt(end));
+                    key
+                };
+                (
+                    keys.iter().map(|k| with_end(k, lo)).collect(),
+                    Some(keys.iter().map(|k| with_end(k, hi)).collect::<Vec<_>>()),
+                )
+            } else {
+                (keys, None)
+            };
+            let prefetched = if let Some(high) = &upper {
+                self.db.lookup_ranges_prefetched_unsigned::<5>(
+                    &self.table,
+                    index,
+                    &lower,
+                    high,
+                    self.txn,
+                    cap,
+                )?
+            } else {
+                self.db.lookup_prefixes_prefetched_unsigned::<5>(
+                    &self.table,
+                    index,
+                    &lower,
+                    self.txn,
+                    cap,
+                )?
+            };
+            if let Some((entries, bound)) = prefetched {
                 consume(entries, bound, &mut found, &mut examined)?;
                 continue;
             }
             if inline {
                 return Err(crate::storage::lock_would_block_error());
             }
-            for key in keys {
+            for (offset, key) in lower.into_iter().enumerate() {
+                let high = upper
+                    .as_ref()
+                    .map(|h| h[offset].clone())
+                    .unwrap_or_else(|| key.clone());
                 let bound = Some(IndexBound {
                     key,
                     inclusive: true,
@@ -2468,8 +2528,11 @@ impl<'a> GraphStore<'a> {
                 let mut cursor = self.db.range_index_snapshot_cursor(
                     &self.table,
                     index,
-                    bound.clone(),
                     bound,
+                    Some(IndexBound {
+                        key: high,
+                        inclusive: true,
+                    }),
                     self.txn,
                 )?;
                 loop {
@@ -2500,6 +2563,59 @@ impl<'a> GraphStore<'a> {
             .into_iter()
             .map(|(id, (_, edges))| (id, edges))
             .collect())
+    }
+
+    /// A small build side for a two-ended path join. Decline when a prefix
+    /// is too wide or needs index repair, before committing to this plan.
+    pub(super) fn bounded_edges(
+        &mut self,
+        ids: &[u64],
+        direction: Direction,
+        label: &str,
+        cap: usize,
+    ) -> Result<Option<Vec<(u64, u64, u64)>>, QueryError> {
+        let name = match direction {
+            Direction::Out => ADJ_OUT,
+            Direction::In => ADJ_IN,
+            _ => return Ok(None),
+        };
+        let Some(code) = self.edge_label_code(label)? else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut keys = ids
+            .iter()
+            .map(|&id| {
+                IndexKey(smallvec![
+                    KeyPart::UInt(DIRECTED),
+                    KeyPart::UInt(id),
+                    KeyPart::UInt(code),
+                ])
+            })
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys.dedup();
+        let Some((entries, bound)) = self.db.lookup_prefixes_prefetched_unsigned::<5>(
+            &self.table,
+            self.index(name),
+            &keys,
+            self.txn,
+            cap.min(MAX_EDGES.saturating_sub(self.edges_examined)),
+        )?
+        else {
+            return Ok(None);
+        };
+        let mask = self.index_visibility_mask(name, bound, entries.iter().map(|(_, r)| Ok(*r)))?;
+        self.add_worker_edges(entries.len())?;
+        self.charge(entries.len() * 48)?;
+        let mut matches = Vec::with_capacity(entries.len());
+        for (slot, ([_, end, _, middle, edge], rid)) in entries.into_iter().enumerate() {
+            if mask.as_ref().is_none_or(|m| m[slot])
+                && (mask.is_none() || self.edge_has_label(rid, code)?)
+            {
+                matches.push((end, middle, edge));
+            }
+        }
+        Ok(Some(matches))
     }
 
     pub fn labeled_edge_roots(

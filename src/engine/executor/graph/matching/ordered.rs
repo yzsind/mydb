@@ -58,7 +58,7 @@ pub(super) fn candidates<'p>(
         Direction::Out => Direction::In,
         _ => return Ok(None),
     };
-    if rows.len() < 16
+    if rows.is_empty()
         || !store.has_labeled_adjacency()
         || store.txn.dirty_read
         || root == target

@@ -210,3 +210,17 @@ python scripts/graph_rag_bench.py measure --port 4837
 For first-touch measurements, restart the server between load and measure.
 The repeated pass reuses the same seeds. The operating system can retain file
 pages across a process restart. Pass `--server-pid` to sample resident memory.
+
+For a numeric edge range predicate, an offline import can include
+`"edge_ranges": [{"direction":"in","property":"timestamp"}]`. Use `out` for
+outgoing traversal. Each entry adds a sparse B-tree, maintained on writes,
+over the anchor and the numeric JSON property. The executor checks the
+original value and edge label in the reader's snapshot. Include its build
+time and storage when comparing access paths.
+
+GQL supports `value IN [expression, ...]` and `element IS [NOT] LABELED label`.
+A constant endpoint set on an element ID or unique indexed node property can
+filter a traversal before property materialization. A missing value in a
+nonempty list yields NULL when no comparison is true. An empty list yields
+false. For a single labeled variable-length edge with both endpoints bound,
+`ANY SHORTEST` can search from both ends within the declared hop bounds.
