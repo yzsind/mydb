@@ -25,5 +25,6 @@ assets/*
 !scripts/
 scripts/*
 !scripts/release_licenses.py
+!scripts/release_archive.py
 !docker/
 !docker/**

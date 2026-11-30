@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Verify packaged files, versions, TLS SQL, rollback and crash recovery natively."""
+"""Verify release packages, SQL, crash recovery and offline backup natively."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tarfile
 import time
 import tomllib
 import zipfile
-from release_archive import package_prefix, runtime_files, validate_archive_paths
+from release_archive import backup_executable_sizes, package_prefix, runtime_files, validate_archive_paths
 
 
 def sha256(path):
@@ -22,6 +23,58 @@ def sha256(path):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def verify_backup_entrypoints(binaries, root, env):
+    work = root / 'offline backup \u6d4b\u8bd5'
+    work.mkdir()
+    offline_env = dict(env, MYDB_PORT='invalid', MYDB_DATA_DIR=str(work / 'server-data'))
+    launcher = Path(binaries['mydb-backup'])
+
+    def invoke(command):
+        result = subprocess.run(command, env=offline_env, cwd=work, capture_output=True,
+                                text=True, encoding='utf-8', timeout=90)
+        return result.returncode, result.stdout, result.stderr
+
+    def compare(args, expected_code):
+        actual = invoke([launcher, *args])
+        direct = invoke([binaries['mydb'], 'backup', *args])
+        require(actual == direct and actual[0] == expected_code, (args, actual, direct))
+        return actual
+
+    help_result = compare(['--help'], 0)
+    require('mydb-backup restore' in help_result[1], 'backup help missing restore')
+    if os.name != 'nt':
+        alias = work / 'backup alias'
+        alias.symlink_to(launcher)
+        require(invoke([alias, '--help']) == help_result, 'backup launcher failed through a symlink')
+    error = compare(['unknown-command'], 1)[2]
+    require('unknown/retired backup command' in error and '(HY000)' in error, error)
+    repo = work / 'backup repository'
+    compare(['init', '--repository', repo], 0)
+    require('verified 0 published bases' in compare(['verify', '--repository', repo], 0)[1],
+            'offline verification did not report the empty repository')
+    require(not (work / 'server-data').exists(), 'offline command initialized server data')
+
+    offline_env['PATH'] = str(launcher.parent) + os.pathsep + offline_env.get('PATH', '')
+    orphan = work / launcher.name
+    shutil.copy2(launcher, orphan)
+    code, stdout, stderr = invoke([orphan, '--help'])
+    require(code == 1 and not stdout and 'cannot start companion' in stderr, (code, stdout, stderr))
+
+
+def wait_backup_job(sql, statement):
+    job_id = sql(statement).split('\t', 1)[0]
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        for row in sql('SHOW MYDB BACKUP JOBS').splitlines():
+            fields = row.split('\t')
+            if fields[0] == job_id:
+                if fields[2] == 'COMPLETED':
+                    return fields
+                require(fields[2] == 'RUNNING', f'backup job failed: {row}')
+        time.sleep(.1)
+    raise TimeoutError(f'backup job {job_id}: {statement}')
 
 
 def main():
@@ -56,6 +109,8 @@ def main():
     require(files, 'manifest has no runtime files')
     actual = {p.relative_to(payload).as_posix() for p in payload.rglob('*') if p.is_file()}
     require(actual == set(files) == set(runtime_files(payload, windows=windows)), 'unexpected or missing runtime files')
+    executable_sizes = backup_executable_sizes(payload, windows=windows)
+    require(manifest.get('executable_sizes_bytes', executable_sizes) == executable_sizes, 'executable size mismatch')
     for name, expected in files.items():
         require(sha256(payload / name) == expected, f'runtime SHA-256 mismatch: {name}')
     for name, package, hash_key in [(f'mydb-{version}.Cargo.lock', 'mydb', 'cargo_lock_sha256'),
@@ -67,7 +122,8 @@ def main():
     result = {'version': version, 'package': args.package.name, 'sha256': sha256(args.package),
               'source_sha256': manifest['source_sha256'], 'head': manifest.get('head'),
               'manifest': manifest_path.name, 'manifest_sha256': sha256(manifest_path),
-              'checks': ['top-level-directory', 'slim-layout', 'manifest-sha256', 'lockfile-versions'],
+              'executable_sizes_bytes': executable_sizes,
+              'checks': ['top-level-directory', 'slim-layout', 'backup-launcher-size', 'manifest-sha256', 'lockfile-versions'],
               'status': 'passed'}
     if args.files_only:
         result['execution'] = 'not-run-files-only'
@@ -90,6 +146,7 @@ def main():
     require(versions['mydb-cli'] == f'mydb-cli {version}', versions)
     for binary in binaries.values():
         run([binary, '--help'])
+    verify_backup_entrypoints(binaries, root, env)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
@@ -100,11 +157,12 @@ def main():
 
     process = None
 
-    def start(index):
+    def start(index, data_dir=None):
         nonlocal process
+        server_env = env if data_dir is None else dict(env, MYDB_DATA_DIR=str(data_dir))
         with (root / f'server-{index}.log').open('wb') as log:
             process = subprocess.Popen([binaries['mydb'], '--host', '127.0.0.1', '--port', str(port)],
-                                       cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+                                       cwd=root, env=server_env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             require(process.poll() is None, f'server exited; inspect server-{index}.log')
@@ -131,9 +189,28 @@ def main():
         require(sql(query) == expected, 'committed data or rollback changed after crash recovery')
         require(sql('SELECT id FROM release_smoke FORCE INDEX(amount_idx) WHERE amount=12.3456') == '1',
                 'secondary index lookup failed after recovery')
+        repo = root / 'recovery repository'
+        repo_sql = "'" + repo.as_posix().replace("'", "''") + "'"
+        sql(f'ALTER MYDB BACKUP TO {repo_sql} SET WAL_ARCHIVE=MANUAL')
+        base = wait_backup_job(sql, f'BACKUP DATABASE TO {repo_sql}')
+        sql("""INSERT INTO release_smoke VALUES(2,23.4567,'after base','{"ok":true}')""")
+        archive = wait_backup_job(sql, f'BACKUP WAL TO {repo_sql}')
+        process.kill()
+        process.wait(timeout=30)
+        restored = root / 'restored data'
+        # Recovery also writes diagnostics to stderr; keep stdout available for the JSON report.
+        report = json.loads(subprocess.check_output(
+            [binaries['mydb-backup'], 'restore', '--repository', repo, '--base', base[4],
+             '--target', 'latest', '--data-dir', restored],
+            env=env, cwd=root, text=True, encoding='utf-8', timeout=90))
+        require(report['base_end'] < report['restored_source_lsn'] == int(archive[7]), report)
+        start(3, restored)
+        require(sql('SELECT id FROM release_smoke FORCE INDEX(amount_idx) WHERE amount=23.4567') == '2',
+                'secondary index lookup failed after offline WAL recovery')
         result.update(versions=versions, server_version=server_version, execution='native')
         result['checks'] += ['binary-versions', 'binary-help', 'tls-required', 'sql-types',
-                             'transaction-rollback', 'crash-recovery', 'secondary-index']
+                             'transaction-rollback', 'crash-recovery', 'secondary-index',
+                             'backup-entrypoints', 'offline-wal-recovery']
         (root / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(json.dumps(result))
     finally:

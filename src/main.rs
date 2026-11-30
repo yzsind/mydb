@@ -33,6 +33,21 @@ const MYDB_BANNER: &str = r#"
 "#;
 
 fn main() -> std::io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "backup") {
+        let Ok(args) = args.map(std::ffi::OsString::into_string).collect() else {
+            eprintln!("mydb-backup: arguments must be valid UTF-8");
+            std::process::exit(1);
+        };
+        if let Err(err) = mydb::backup::cli_main(args) {
+            eprintln!("mydb-backup: {} ({})", err.message(), err.sql_state());
+            if let Some(detail) = err.diagnostic_detail() {
+                eprintln!("  {detail}");
+            }
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     mydb::util::system_memory::configure_allocator_page_policy();
     mydb::engine::initialize_server_status_clock();
     // Snapshot argv / exe path up front so a later `RESTART` can re-exec
@@ -454,6 +469,7 @@ impl Config {
 fn print_help() {
     println!(
         "Usage: mydb [OPTIONS]\n\
+         \x20      mydb backup <COMMAND> [OPTIONS]\n\
          \x20      mydb graph-import MANIFEST --data-dir NEW_DIRECTORY [--workers N]\n\
          \nStartup configuration:\n\
          \x20 --config PATH                  Read one explicit MySQL-style option file\n\

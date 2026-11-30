@@ -5,6 +5,23 @@ import shutil
 import tarfile
 import zipfile
 
+BACKUP_LAUNCHER_MAX_BYTES = 2_000_000
+
+
+def check_backup_launcher_size(path):
+    size = path.stat().st_size
+    if size >= BACKUP_LAUNCHER_MAX_BYTES:
+        raise ValueError(f'{path.name} is {size} bytes; expected fewer than {BACKUP_LAUNCHER_MAX_BYTES}')
+    return size
+
+
+def backup_executable_sizes(payload, *, windows=False):
+    suffix = '.exe' if windows else ''
+    server = f'mydb{suffix}'
+    launcher = f'mydb-backup{suffix}'
+    return {server: (payload / server).stat().st_size,
+            launcher: check_backup_launcher_size(payload / launcher)}
+
 
 def write_runtime_readme(payload, version, *, windows=False):
     command = '.\\' if windows else './'
@@ -41,7 +58,8 @@ first startup to choose a different password. TLS is advertised by default.
 
 - `mydb{suffix}`: database server; run `{server} --help` for options.
 - `mydb-cli{suffix}`: SQL client; run `{client} --help` for options.
-- `mydb-backup{suffix}`: backup and restore tool; run `{backup} --help` for options.
+- `mydb-backup{suffix}`: offline backup and restore launcher. Keep it next to
+  `mydb{suffix}`. Run `{backup} --help` or `{server} backup --help`.
 - `LICENSE` and `third-party/`: project and third-party license notices and sources.
 
 ## Documentation and verification

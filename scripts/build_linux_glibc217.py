@@ -17,7 +17,7 @@ import tarfile
 import tomllib
 import urllib.request
 from urllib.parse import urlsplit
-from release_archive import package_prefix, runtime_files, write_archive, write_runtime_readme
+from release_archive import backup_executable_sizes, package_prefix, runtime_files, write_archive, write_runtime_readme
 
 IMAGE = 'quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5'
 RUST = '1.95.0'
@@ -225,6 +225,7 @@ def inside(args):
     shutil.copy2(args.source / 'LICENSE', artifacts / 'LICENSE')
     write_runtime_readme(artifacts, version)
     contents = runtime_files(artifacts)
+    executable_sizes = backup_executable_sizes(artifacts)
     call(['python3', args.source / 'scripts/check_elf_abi.py',
           *[artifacts / binary for binary in binaries], '--output', args.output / 'abi.json'])
     test_artifacts = {}
@@ -253,6 +254,7 @@ def inside(args):
                 'client_cargo_lock_sha256': file_sha256(args.source / 'clients/mydb-cli/Cargo.lock'),
                 'features': ['default', 'tools'], 'profile': 'release', 'build_timezone': 'UTC',
                 'release_binaries': ['mydb', 'mydb-backup', 'mydb-cli'],
+                'executable_sizes_bytes': executable_sizes,
                 'test_artifacts': test_artifacts,
                 'test_build': test_build,
                 'builder_sha256': file_sha256(Path(__file__)),

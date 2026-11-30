@@ -40,6 +40,7 @@ COPY clients/mydb-cli ./clients/mydb-cli
 COPY assets/mysql80 ./assets/mysql80
 COPY assets/third-party-licenses ./assets/third-party-licenses
 COPY scripts/release_licenses.py ./scripts/release_licenses.py
+COPY scripts/release_archive.py ./scripts/release_archive.py
 
 # Bound Cargo and rustc codegen concurrency on memory-limited Docker hosts.
 # Override with --build-arg CARGO_BUILD_JOBS=N when more memory is available.
@@ -57,6 +58,7 @@ RUN --mount=type=cache,id=mydb-cargo-registry,target=/usr/local/cargo/registry,s
     --bin mydb --bin mydb-backup \
     && install -D "target/$(cat /rust-target)/release/mydb" /out/mydb \
     && install -D "target/$(cat /rust-target)/release/mydb-backup" /out/mydb-backup \
+    && python3 -B -c 'from pathlib import Path; from scripts.release_archive import backup_executable_sizes; print(backup_executable_sizes(Path("/out")))' \
     && cargo metadata --locked --features tools --filter-platform "$(cat /rust-target)" --format-version 1 > /out/metadata.json \
     && cargo build --manifest-path clients/mydb-cli/Cargo.toml --jobs "$CARGO_BUILD_JOBS" --release --locked --target "$(cat /rust-target)" --target-dir target \
     && install -D "target/$(cat /rust-target)/release/mydb-cli" /out/mydb-cli \

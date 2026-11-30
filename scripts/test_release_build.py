@@ -253,6 +253,22 @@ class PackageLayoutTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'runtime files'):
                             verify_release_package.main()
 
+    def test_backup_launcher_size_limit_is_strict(self):
+        from release_archive import BACKUP_LAUNCHER_MAX_BYTES, backup_executable_sizes
+        Path('/tmp/mydb').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir='/tmp/mydb') as temporary:
+            payload = Path(temporary)
+            (payload / 'mydb.exe').write_bytes(b'server')
+            launcher = payload / 'mydb-backup.exe'
+            with launcher.open('wb') as stream:
+                stream.truncate(BACKUP_LAUNCHER_MAX_BYTES - 1)
+            sizes = backup_executable_sizes(payload, windows=True)
+            self.assertEqual(sizes, {'mydb.exe': 6, 'mydb-backup.exe': BACKUP_LAUNCHER_MAX_BYTES - 1})
+            with launcher.open('r+b') as stream:
+                stream.truncate(BACKUP_LAUNCHER_MAX_BYTES)
+            with self.assertRaisesRegex(ValueError, 'expected fewer than'):
+                backup_executable_sizes(payload, windows=True)
+
     def test_platform_archives_extract_into_the_named_directory(self):
         import zipfile
         from release_archive import package_prefix, validate_archive_paths, write_archive
