@@ -6669,7 +6669,7 @@ pub(super) fn execute_vector_index_scan(
     // row identity. Widening re-runs the graph search with a larger pool but
     // never re-reads or re-evaluates a row an earlier pass already judged, so
     // `examined` counts distinct heap reads against `max_scan_tuples`.
-    let mut seen: std::collections::HashSet<(u64, RowId)> = std::collections::HashSet::new();
+    let mut seen = crate::util::fast_hash::ah_hash_set();
     let mut examined = 0usize;
     let mut merged_upserts = false;
     let exact_fallback = 'candidate_search: loop {
@@ -6753,17 +6753,8 @@ pub(super) fn execute_vector_index_scan(
         // Sort the merged pool by graph distance so subsequent dedup keeps
         // the closest copy in stale-graph cases.
         candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
-        // An exact pool that fits in LIMIT must be heap-checked in full anyway.
-        // Keep its inline scoring and projection together. A wider initial pool
-        // still benefits from stopping at the first k visible rows. Once a
-        // widening pass has retained heap scores, keep using the same sink.
-        if exact_order && examined == 0 {
-            late_materialize &= candidates.len() <= k
-                && cache_projection
-                && matches!(
-                    table.schema.columns[col_idx].data_type,
-                    crate::storage::schema::DataTypeKind::Vector { dim: Some(_), .. }
-                );
+        if exact_order {
+            late_materialize = false;
         }
         if late_materialize {
             let mut scoring_charge = retained_charge.sibling();
@@ -6867,24 +6858,62 @@ pub(super) fn execute_vector_index_scan(
             }
             let heap = db.cached_heap_handle(sid)?;
             let ids = window.iter().map(|(row, _)| *row).collect::<Vec<_>>();
-            let values = db.read_row_columns_many_with_handle(
-                &heap,
-                &table.schema,
-                &ids,
-                txn,
-                &read_columns,
-            )?;
+            // The exact-order path still needs the authoritative heap score.
+            // Decode a bounded projection from that same page while scoring,
+            // retaining candidate order and the existing early exit.
+            let fused = exact_order
+                && filter.is_none()
+                && cache_projection
+                && matches!(
+                    table.schema.columns[col_idx].data_type,
+                    crate::storage::schema::DataTypeKind::Vector { dim: Some(_), .. }
+                );
             let mut batch_charge = retained_charge.sibling();
+            batch_charge
+                .add_non_spillable(ids.len().saturating_mul(
+                    std::mem::size_of::<(RowId, Option<f64>, Vec<Value>)>() + 32,
+                ))?;
+            let mut values: crate::util::fast_hash::AhHashMap<_, _> = if fused {
+                db.score_vector_rows_many_with_handle(
+                    &heap,
+                    &table.schema,
+                    &ids,
+                    txn,
+                    col_idx,
+                    query_vector,
+                    metric,
+                    Some(&output_columns),
+                )?
+                .into_iter()
+                .map(|(id, score, values)| (id, (Some(score), values)))
+                .collect()
+            } else {
+                db.read_row_columns_many_with_handle(
+                    &heap,
+                    &table.schema,
+                    &ids,
+                    txn,
+                    &read_columns,
+                )?
+                .into_iter()
+                .map(|(id, values)| (id, (None, values)))
+                .collect()
+            };
+            let columns = if fused {
+                &output_columns
+            } else {
+                &read_columns
+            };
             // Values move into PlanFields. Admit their additional headers for
             // this bounded window before allocation, then transfer ownership
             // once per window instead of releasing/recharging every row.
-            let field_headers = read_columns
+            let field_headers = columns
                 .len()
                 .saturating_mul(std::mem::size_of::<PlanField>() + 32)
                 .saturating_add(std::mem::size_of::<PlanRow>() + std::mem::size_of::<f64>());
             batch_charge.add_non_spillable(
                 values
-                    .iter()
+                    .values()
                     .map(|(_, values)| {
                         crate::engine::executor::mem_budget::estimate_row_bytes(values)
                             .saturating_add(field_headers)
@@ -6893,9 +6922,6 @@ pub(super) fn execute_vector_index_scan(
             )?;
             let scored_start = scored.len();
             let mut enough_exact = false;
-            let mut values = values
-                .into_iter()
-                .collect::<crate::util::fast_hash::AhHashMap<_, _>>();
             for (row_id, graph_dist) in window {
                 // (storage_id, row_id) is the partition-disambiguated identity.
                 // A row judged by an earlier, narrower pass keeps its verdict.
@@ -6905,14 +6931,15 @@ pub(super) fn execute_vector_index_scan(
                 examined += 1;
                 // The batch's explicit heap handle already identifies its
                 // partition; restore graph order after page-coalesced reads.
-                let Some(values) = values.remove(&row_id) else {
+                let Some((score, values)) = values.remove(&row_id) else {
                     continue; // invisible / deleted under this snapshot
                 };
                 // Re-rank by the row's *current* heap vector, not the graph copy.
                 // Score directly over the stored little-endian bytes — no per-
                 // candidate `Vec<f32>` decode.
-                let dist = match values.get(vector_position) {
-                    Some(Value::Vector(bytes)) => {
+                let dist = match (score, values.get(vector_position)) {
+                    (Some(score), _) => score,
+                    (_, Some(Value::Vector(bytes))) => {
                         if bytes.dimension != query_vector.dimension {
                             continue; // dimension drift — skip defensively
                         }
@@ -6928,8 +6955,10 @@ pub(super) fn execute_vector_index_scan(
                 {
                     exact_order = false;
                 }
-                let mut row = projected_values_to_plan_row(table, &read_columns, values)?;
-                row.schema = row_schema.clone();
+                let mut row = projected_values_to_plan_row(table, columns, values)?;
+                if columns.len() == read_columns.len() {
+                    row.schema = row_schema.clone();
+                }
                 let keep = match filter {
                     Some(expr) => eval_plan_bool_with_db(db, txn, expr, &row, &mut eval_ctx)?,
                     None => true,
