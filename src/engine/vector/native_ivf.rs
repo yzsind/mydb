@@ -53,6 +53,54 @@ const NO_CODE: u64 = u64::MAX;
 /// `State::scan_words` of a deleted entry. Code locations never reach it.
 const DELETED_WORD: u64 = u64::MAX - 1;
 
+// A persisted location uses only the low 16 bits of its low word. After
+// clustering, the first entry in a contiguous run also records its length.
+const RUN_MASK: u64 = (u16::MAX as u64) << 16;
+fn run_len(word: u64) -> usize {
+    if word >= DELETED_WORD {
+        0
+    } else {
+        ((word & RUN_MASK) >> 16) as usize
+    }
+}
+fn mark_run(words: &mut [u64], start: usize, len: usize) {
+    if len >= 4 {
+        words[start] |= (len as u64) << 16;
+    }
+}
+
+fn clear_runs(words: &mut [u64]) {
+    for word in words {
+        if *word < DELETED_WORD {
+            *word &= !RUN_MASK;
+        }
+    }
+}
+
+// Removing one entry must revoke its participation before the next reader.
+fn split_run(words: &mut [u64], id: usize) {
+    let here = words[id];
+    if here >= DELETED_WORD {
+        return;
+    }
+    let slot = here as u16 as usize;
+    for start in (id.saturating_sub(slot)..=id).rev() {
+        let word = words[start];
+        if word >= DELETED_WORD || word >> 32 != here >> 32 {
+            break;
+        }
+        let len = run_len(word);
+        if len != 0 {
+            if id - start < len {
+                words[start] &= !RUN_MASK;
+                mark_run(words, start, id - start);
+                mark_run(words, id + 1, len - (id - start) - 1);
+            }
+            break;
+        }
+    }
+}
+
 /// What phase one of a coded scan does with an entry.
 enum Coded<'p> {
     Skip,
@@ -170,11 +218,13 @@ impl State {
     }
 
     fn mark_deleted(&mut self, id: usize) {
+        split_run(&mut self.scan_words, id);
         self.entries[id].deleted = true;
         self.scan_words[id] = DELETED_WORD;
     }
 
     fn set_code(&mut self, id: usize, location: u64) {
+        split_run(&mut self.scan_words, id);
         self.entries[id].code = location;
         if !self.entries[id].deleted {
             self.scan_words[id] = location;
@@ -1366,6 +1416,27 @@ impl NativeIvf {
                 destination.swap(i, target);
             }
         }
+        if self.file.is_some() && state.codec.is_some() {
+            clear_runs(&mut state.scan_words);
+            for list in &state.lists {
+                let mut pos = 0;
+                while pos < list.len() {
+                    let id = list[pos];
+                    let base = state.scan_words[id];
+                    let mut count = 1;
+                    if base < DELETED_WORD {
+                        while pos + count < list.len()
+                            && count < u16::MAX as usize
+                            && state.scan_words[id + count] == base + count as u64
+                        {
+                            count += 1;
+                        }
+                        mark_run(&mut state.scan_words, id, count);
+                    }
+                    pos += count;
+                }
+            }
+        }
     }
 
     /// Train the coarse quantizer from a bounded training sample (the build
@@ -1649,6 +1720,7 @@ impl NativeIvf {
         state.install_centers(centers, prepared);
         state.list_pages = (0..lists.len()).map(|_| AtomicU64::new(0)).collect();
         state.code_pages = (0..lists.len()).map(|_| AtomicU64::new(0)).collect();
+        clear_runs(&mut state.scan_words);
         state.lists = lists;
 
         Ok(())
@@ -1949,6 +2021,7 @@ impl NativeIvf {
         query: &VectorValue,
         scan: &ScanQuery,
         best: &mut TopK,
+        mapped: Option<(&crate::storage::MappedVectorNavigation, usize, usize)>,
         mut code: impl FnMut(usize) -> Coded<'p>,
         mut consecutive: impl FnMut(
             &[usize; 4],
@@ -1981,6 +2054,9 @@ impl NativeIvf {
                         survivors: &mut Vec<Scored<usize>>| {
             let bounds = scan.bounds4(records, *threshold);
             for (j, (low, high)) in bounds.into_iter().enumerate().take(live) {
+                if low > *threshold {
+                    continue;
+                }
                 let id = ids[j];
                 if high < *threshold {
                     let upper = Scored { dist: high, id };
@@ -1993,21 +2069,60 @@ impl NativeIvf {
                         *threshold = uppers.peek().map_or(f64::INFINITY, |s| s.dist);
                     }
                 }
-                if low <= *threshold {
-                    survivors.push(Scored { dist: low, id });
-                }
+                survivors.push(Scored { dist: low, id });
             }
         };
         for probe in probes {
             let list = &state.lists[probe.id];
-            for (group, chunk) in list.chunks(4).enumerate() {
-                let position = group * 4;
+            let mut position = 0;
+            while position < list.len() {
+                let mut group_len = (list.len() - position).min(4);
+                if let Some((view, width, first)) = mapped {
+                    let id = list[position];
+                    let word = state.scan_words[id];
+                    let run = run_len(word);
+                    if run != 0 {
+                        debug_assert!(run <= list.len() - position);
+                        debug_assert!(list[position..position + run]
+                            .iter()
+                            .enumerate()
+                            .all(|(i, &member)| member == id + i));
+                        view.visit_ivf_run(
+                            word & !RUN_MASK,
+                            run,
+                            width,
+                            first,
+                            |offset, live, records| {
+                                let ids = std::array::from_fn(|i| id + offset + i);
+                                consider(
+                                    &ids,
+                                    &records,
+                                    live,
+                                    &mut uppers,
+                                    &mut threshold,
+                                    &mut survivors,
+                                );
+                            },
+                        )?;
+                        position += run;
+                        continue;
+                    }
+                    // Stop before the first intact run in this mixed group.
+                    if let Some(next) = list[position + 1..position + group_len]
+                        .iter()
+                        .position(|&id| run_len(state.scan_words[id]) != 0)
+                    {
+                        group_len = next + 1;
+                    }
+                }
+                let chunk = &list[position..position + group_len];
                 if let Some(&ahead) = list.get(position + AHEAD) {
                     prefetch(ahead, false);
                 }
                 if let Some(&ahead) = list.get(position + PAGE_AHEAD) {
                     prefetch(ahead, true);
                 }
+                position += group_len;
                 if let Ok(ids) = <&[usize; 4]>::try_from(chunk) {
                     if let Some(records) = consecutive(ids)? {
                         consider(
@@ -2233,6 +2348,7 @@ impl NativeIvf {
                 query,
                 &scan,
                 &mut best,
+                None,
                 |id| {
                     let entry = &state.entries[id];
                     match entry.code_bytes() {
@@ -2261,6 +2377,7 @@ impl NativeIvf {
                         query,
                         &scan,
                         &mut best,
+                        Some((view, code_len, hint_len)),
                         |id| match state.scan_words[id] {
                             DELETED_WORD => Coded::Skip,
                             NO_CODE => Coded::Exact,
@@ -2553,6 +2670,34 @@ mod tests {
             assert!(graph.state.read().candidate_memo(32).is_none());
         });
         assert_eq!(search(&graph, query, 8, 8), rebuilt);
+    }
+
+    #[test]
+    fn deleting_inside_a_posting_run_preserves_only_live_subranges() {
+        let base = 3u64 << 32;
+        let mut words: Vec<_> = (0..23).map(|i| base + i).collect();
+        mark_run(&mut words, 2, 19);
+        split_run(&mut words, 10);
+        words[10] = DELETED_WORD;
+        assert_eq!(run_len(words[2]), 8);
+        assert_eq!(run_len(words[11]), 10);
+        split_run(&mut words, 11);
+        words[11] = NO_CODE;
+        assert_eq!(run_len(words[12]), 9);
+        split_run(&mut words, 9);
+        words[9] = DELETED_WORD;
+        assert_eq!(run_len(words[2]), 7);
+        clear_runs(&mut words);
+        for (i, &word) in words.iter().enumerate() {
+            assert_eq!(
+                word,
+                match i {
+                    9 | 10 => DELETED_WORD,
+                    11 => NO_CODE,
+                    _ => base + i as u64,
+                }
+            );
+        }
     }
 
     /// Scan codes only decide which rows are scored exactly: a coded index

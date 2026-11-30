@@ -424,6 +424,25 @@ impl VectorIndexFile {
     }
 }
 
+struct IvfPostingPage<'a> {
+    page: &'a [u8],
+    tail: &'a [u8],
+    layout: IvfCodeLayout,
+    count: usize,
+    width: usize,
+}
+impl<'a> IvfPostingPage<'a> {
+    #[inline]
+    fn record(&self, slot: usize) -> (&'a [u8], &'a [u8]) {
+        let (start, suffix) = self.layout.offsets(slot);
+        let first = self.layout.first_len;
+        (
+            &self.page[start + 8..start + 8 + first],
+            &self.tail[suffix..suffix + self.width - first],
+        )
+    }
+}
+
 impl MappedVectorNavigation {
     pub(crate) fn refresh_prefetch(&self) {
         // Native startup scans build adjacency/payload caches in file order.
@@ -737,39 +756,86 @@ impl MappedVectorNavigation {
         Ok(&page[start..start + datatype.payload_len(dimension)])
     }
 
-    /// Sequential posting slots share the same validated page and stride.
-    /// The borrowed page lives only as long as the immutable mapping guard.
+    fn ivf_posting_page(
+        &self,
+        location: u64,
+        width: usize,
+        first: usize,
+    ) -> Result<IvfPostingPage<'_>, QueryError> {
+        let corrupt = crate::engine::vector::persistence::corrupt;
+        let page = self.page(location)?;
+        let count = ivf_posting_count(page, width, first).ok_or_else(corrupt)?;
+        let tag = read_u32(page, IVF_CODE_OFF_TAG);
+        let tail = if tag == IVF_PREFIX_TAG {
+            let peer = u32::try_from(read_u64(page, IVF_PAIR_LINK)).map_err(|_| corrupt())?;
+            let tail = self.page(vid_make(u64::from(peer), 0))?;
+            if read_u32(tail, IVF_CODE_OFF_TAG) != IVF_SUFFIX_TAG
+                || read_u16(tail, NODE_OFF_SLOT_COUNT) != 0
+                || read_u64(tail, IVF_PAIR_LINK) != vid_page(location)
+                || read_u64(tail, IVF_CODE_OFF_LIST) != read_u64(page, IVF_CODE_OFF_LIST)
+                || read_u32(tail, IVF_CODE_OFF_COUNT) as usize != count
+            {
+                return Err(corrupt());
+            }
+            tail
+        } else {
+            page
+        };
+        Ok(IvfPostingPage {
+            page,
+            tail,
+            layout: IvfCodeLayout::new(width, first, tag),
+            count,
+            width,
+        })
+    }
+
+    /// Sequential posting slots share the validated page and its layout.
     pub(crate) fn ivf_codes<'a, const N: usize>(
         &'a self,
         code_len: usize,
         first_len: usize,
     ) -> impl FnMut(u64) -> Result<[(&'a [u8], &'a [u8]); N], QueryError> {
-        let mut current = None;
-        let mut page: &[u8] = &[];
-        let mut count = 0;
-        let mut layout = IvfCodeLayout::new(code_len, first_len, IVF_CODE_TAG);
+        let mut current: Option<(u64, IvfPostingPage<'a>)> = None;
         move |location| {
-            let page_id = vid_page(location);
-            if current != Some(page_id) {
-                let next = self.page(location)?;
-                count = ivf_code_page_count(next, code_len)
-                    .ok_or_else(crate::engine::vector::persistence::corrupt)?;
-                layout = IvfCodeLayout::new(code_len, first_len, read_u32(next, IVF_CODE_OFF_TAG));
-                page = next;
-                current = Some(page_id);
+            let id = vid_page(location);
+            if current.as_ref().is_none_or(|c| c.0 != id) {
+                current = Some((id, self.ivf_posting_page(location, code_len, first_len)?));
             }
+            let page = &current.as_ref().unwrap().1;
             let slot = usize::from(vid_slot(location));
-            if slot + N > count {
+            if slot + N > page.count {
                 return Err(crate::engine::vector::persistence::corrupt());
             }
-            Ok(std::array::from_fn(|i| {
-                let (start, suffix) = layout.offsets(slot + i);
-                (
-                    &page[start + 8..start + 8 + first_len],
-                    &page[suffix..suffix + code_len - first_len],
-                )
-            }))
+            Ok(std::array::from_fn(|i| page.record(slot + i)))
         }
+    }
+
+    pub(crate) fn visit_ivf_run(
+        &self,
+        location: u64,
+        len: usize,
+        width: usize,
+        first: usize,
+        mut visit: impl FnMut(usize, usize, [(&[u8], &[u8]); 4]),
+    ) -> Result<(), QueryError> {
+        let page = self.ivf_posting_page(location, width, first)?;
+        let slot = usize::from(vid_slot(location));
+        if slot + len > page.count {
+            return Err(crate::engine::vector::persistence::corrupt());
+        }
+        let full = len / 4 * 4;
+        for pos in (0..full).step_by(4) {
+            visit(pos, 4, std::array::from_fn(|i| page.record(slot + pos + i)));
+        }
+        if full < len {
+            visit(
+                full,
+                len - full,
+                std::array::from_fn(|i| page.record(slot + (full + i).min(len - 1))),
+            );
+        }
+        Ok(())
     }
 
     /// Hint a code record, or a later code page's header, without dereferencing it.

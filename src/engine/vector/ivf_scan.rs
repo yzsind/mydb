@@ -9,11 +9,26 @@ use crate::types::QueryError;
 // First coordinate followed by (scale, quantization error, tail norm) for each block.
 const HEADER: usize = 7 * 4;
 const VERSION: u8 = 5;
+const BANDED_VERSION: u8 = 7;
+const PREFIX_HEADER: usize = 5 * 4;
+const TAIL_HEADER: usize = 3 * 4;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bands {
+    prefix: usize,
+    head: usize,
+}
+
+impl Bands {
+    fn split(self) -> bool {
+        self.prefix < self.head
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum IvfCodec {
     Affine(ScanCodec),
-    Projected(Projection, usize),
+    Projected(Projection, Bands),
 }
 pub(super) enum IvfQuery {
     Affine(ScanQuery),
@@ -29,7 +44,18 @@ impl IvfCodec {
         #[cfg(target_os = "macos")]
         if metric == Metric::Cosine {
             if let Some((p, first)) = Projection::train(dim, sample.clone()) {
-                return Some(Self::Projected(p, first));
+                let prefix = if first >= 96 {
+                    (first * 3 / 4) / 32 * 32
+                } else {
+                    first
+                };
+                return Some(Self::Projected(
+                    p,
+                    Bands {
+                        prefix,
+                        head: first,
+                    },
+                ));
             }
         }
         ScanCodec::train(dim, metric, sample).map(Self::Affine)
@@ -43,13 +69,21 @@ impl IvfCodec {
     pub(super) fn record_len(&self) -> usize {
         match self {
             Self::Affine(c) => c.record_len(),
-            Self::Projected(p, _) => HEADER + p.rank() + 1,
+            Self::Projected(p, bands) => {
+                let header = if bands.split() {
+                    PREFIX_HEADER + TAIL_HEADER
+                } else {
+                    HEADER
+                };
+                header + p.rank() + 1
+            }
         }
     }
     pub(super) fn first_pass_len(&self) -> usize {
         match self {
             Self::Affine(c) => c.record_len(),
-            Self::Projected(_, first) => HEADER + first,
+            Self::Projected(_, bands) if bands.split() => PREFIX_HEADER + bands.prefix,
+            Self::Projected(_, bands) => HEADER + bands.head,
         }
     }
     pub(super) fn allocated_bytes(&self) -> usize {
@@ -61,28 +95,57 @@ impl IvfCodec {
     pub(super) fn serialize(&self) -> Vec<u8> {
         match self {
             Self::Affine(c) => c.serialize(),
-            Self::Projected(p, first) => {
-                let mut bytes = vec![VERSION];
-                bytes.extend_from_slice(&(*first as u32).to_le_bytes());
+            Self::Projected(p, bands) => {
+                let mut bytes = vec![if bands.split() {
+                    BANDED_VERSION
+                } else {
+                    VERSION
+                }];
+                bytes.extend_from_slice(&(bands.head as u32).to_le_bytes());
+                if bands.split() {
+                    bytes.extend_from_slice(&(bands.prefix as u32).to_le_bytes());
+                }
                 bytes.extend(p.serialize());
                 bytes
             }
         }
     }
     pub(super) fn deserialize(bytes: &[u8]) -> Result<Self, QueryError> {
-        if bytes.first() == Some(&VERSION) {
+        if matches!(bytes.first(), Some(&VERSION | &BANDED_VERSION)) {
             let corrupt = super::persistence::corrupt;
             let first = u32::from_le_bytes(bytes.get(1..5).ok_or_else(corrupt)?.try_into().unwrap())
                 as usize;
-            let p = Projection::deserialize(&bytes[5..])?;
+            let (prefix, matrix) = if bytes[0] == BANDED_VERSION {
+                let n = u32::from_le_bytes(bytes.get(5..9).ok_or_else(corrupt)?.try_into().unwrap())
+                    as usize;
+                if n == 0 || n >= first || n % 32 != 0 {
+                    return Err(corrupt());
+                }
+                (n, &bytes[9..])
+            } else {
+                (first, &bytes[5..])
+            };
+            let p = Projection::deserialize(matrix)?;
             if first == 0 || first > p.rank() || first % 16 != 0 {
                 return Err(corrupt());
             }
-            Ok(Self::Projected(p, first))
+            Ok(Self::Projected(
+                p,
+                Bands {
+                    prefix,
+                    head: first,
+                },
+            ))
         } else if bytes.first() == Some(&4) {
             let p = Projection::deserialize(&bytes[1..])?;
             let first = (p.rank() + 1) / 2;
-            Ok(Self::Projected(p, first))
+            Ok(Self::Projected(
+                p,
+                Bands {
+                    prefix: first,
+                    head: first,
+                },
+            ))
         } else {
             ScanCodec::deserialize(bytes).map(Self::Affine)
         }
@@ -96,10 +159,10 @@ impl IvfCodec {
     pub(super) fn encode(&self, row: &[f32], out: &mut [u8]) -> bool {
         match self {
             Self::Affine(c) => c.encode(row, out),
-            Self::Projected(p, first) => {
+            Self::Projected(p, bands) => {
                 out.len() == self.record_len()
                     && p.lift_batch(&[row]).pop().flatten().is_some_and(|mut v| {
-                        encode_lifted(&mut v, *first, out);
+                        encode_lifted(&mut v, *bands, out);
                         true
                     })
             }
@@ -117,7 +180,7 @@ impl IvfCodec {
         &self,
         values: &[&crate::vector::VectorValue],
     ) -> Option<Vec<Option<Box<[u8]>>>> {
-        let Self::Projected(p, first) = self else {
+        let Self::Projected(p, bands) = self else {
             return None;
         };
         let mut out = Vec::with_capacity(values.len());
@@ -126,7 +189,7 @@ impl IvfCodec {
             out.extend(p.lift_batch(&decoded).into_iter().map(|v| {
                 v.map(|mut v| {
                     let mut record = vec![0; self.record_len()].into_boxed_slice();
-                    encode_lifted(&mut v, *first, &mut record);
+                    encode_lifted(&mut v, *bands, &mut record);
                     record
                 })
             }));
@@ -136,7 +199,7 @@ impl IvfCodec {
     pub(super) fn prepare(&self, query: &[f32]) -> Option<IvfQuery> {
         match self {
             Self::Affine(c) => ScanQuery::new(c, query).map(IvfQuery::Affine),
-            Self::Projected(p, first) => {
+            Self::Projected(p, bands) => {
                 use crate::engine::executor::mem_budget::{
                     ControlledMemoryCategory, ControlledMemoryCharge,
                 };
@@ -151,7 +214,7 @@ impl IvfCodec {
                 Some(IvfQuery::Projected(ProjectedQuery::new(
                     p.lift_batch(&[query]).pop().flatten()?,
                     p.dimension(),
-                    *first,
+                    *bands,
                 )))
             }
         }
@@ -179,10 +242,32 @@ fn quantize(block: &[f32], codes: &mut [u8]) -> (f32, f32) {
         f32_at_least(squared.sqrt() * (1. + 4. * block.len() as f64 * f64::EPSILON)),
     )
 }
-fn encode_lifted(lifted: &mut [f32], split: usize, out: &mut [u8]) {
+fn encode_lifted(lifted: &mut [f32], bands: Bands, out: &mut [u8]) {
+    let split = bands.head;
     let first = std::mem::take(&mut lifted[0]);
     let tail1 = f32_at_least(norm(&lifted[split..]));
     let tail2 = std::mem::take(lifted.last_mut().unwrap());
+    if bands.split() {
+        // The middle bytes share the head scale. Only the final stage needs
+        // the tail scale, error and length, so keep them behind those bytes.
+        let (prefix, rest) = out.split_at_mut(PREFIX_HEADER);
+        let (head, rest) = rest.split_at_mut(split);
+        let (suffix, tail) = rest.split_at_mut(TAIL_HEADER);
+        let (hs, he) = quantize(&lifted[..split], head);
+        let m = signed(&head[bands.prefix..]);
+        let middle_norm = f32_at_least(f64::from(dot_i8(m, m)).sqrt() * f64::from(hs));
+        let (ts, te) = quantize(&lifted[split..], tail);
+        for (dst, v) in prefix
+            .chunks_exact_mut(4)
+            .zip([first, hs, he, tail1, middle_norm])
+        {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        for (dst, v) in suffix.chunks_exact_mut(4).zip([ts, te, tail2]) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        return;
+    }
     let (head, codes) = out.split_at_mut(HEADER);
     let (scale1, err1) = quantize(&lifted[..split], &mut codes[..split]);
     let (scale2, err2) = quantize(&lifted[split..], &mut codes[split..]);
@@ -198,7 +283,7 @@ fn signed(b: &[u8]) -> &[i8] {
     unsafe { std::slice::from_raw_parts(b.as_ptr().cast(), b.len()) }
 }
 #[inline]
-fn field(row: &[u8; HEADER], n: usize) -> f64 {
+fn field<const N: usize>(row: &[u8; N], n: usize) -> f64 {
     f64::from(f32::from_le_bytes(
         row[n * 4..n * 4 + 4].try_into().unwrap(),
     ))
@@ -247,12 +332,15 @@ impl QueryBlock {
 }
 
 pub(super) struct ProjectedQuery {
+    prefix: usize,
+    middle_norm: f64,
     first: f64,
     blocks: [QueryBlock; 2],
     slack: f64,
 }
 impl ProjectedQuery {
-    fn new(mut lifted: Vec<f32>, source_dim: usize, split: usize) -> Self {
+    fn new(mut lifted: Vec<f32>, source_dim: usize, bands: Bands) -> Self {
+        let split = bands.head;
         let first = f64::from(std::mem::take(&mut lifted[0]));
         let tail1 = norm(&lifted[split..]);
         let tail2 = f64::from(std::mem::take(lifted.last_mut().unwrap()));
@@ -263,15 +351,61 @@ impl ProjectedQuery {
         // Covers f32 coordinate conversion, f64 projection and the original
         // scorer's f32 dot/norm reductions in the source dimension.
         let slack = 1e-5 + 2. * (source_dim + 32) as f64 * f64::from(f32::EPSILON);
+        let m = signed(&blocks[0].codes[bands.prefix..]);
+        let middle_norm = f64::from(dot_i8(m, m)).sqrt() * blocks[0].scale;
         Self {
+            prefix: bands.prefix,
+            middle_norm,
             first,
             blocks,
             slack,
         }
     }
 
+    fn banded_bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
+        let [head, tail] = &self.blocks;
+        let (prefix_query, middle_query) = signed(&head.codes).split_at(self.prefix);
+        let prefix = |i: usize| signed(&rows[i].0[PREFIX_HEADER..]);
+        let dots = dot_i8_batch4_ptrs(prefix_query, [prefix(0), prefix(1), prefix(2), prefix(3)]);
+        let mut bounds = [(0., 0.); 4];
+        for (i, dst) in bounds.iter_mut().enumerate() {
+            let (row, suffix) = rows[i];
+            let h: &[u8; PREFIX_HEADER] = row[..PREFIX_HEADER].try_into().unwrap();
+            let alpha = field(h, 0);
+            let scale = head.scale * field(h, 1);
+            let row_tail = field(h, 3);
+            let error = self.slack
+                + head.error * prefix_norm_bound(alpha, row_tail)
+                + head.norm * field(h, 2);
+            let tail_span = error + head.tail * row_tail;
+            let mut d = 1. - self.first * alpha - scale * f64::from(dots[i]);
+            let mut span = tail_span + self.middle_norm * field(h, 4);
+            if d - span <= threshold {
+                let (middle, rest) = suffix.split_at(middle_query.len());
+                d -= scale * f64::from(dot_i8(middle_query, signed(middle)));
+                span = tail_span;
+                if d - span <= threshold {
+                    let (fields, codes) = rest.split_at(TAIL_HEADER);
+                    let t: &[u8; TAIL_HEADER] = fields.try_into().unwrap();
+                    d -= tail.scale
+                        * field(t, 0)
+                        * f64::from(dot_i8(signed(&tail.codes), signed(codes)));
+                    span = error
+                        + tail.error * row_tail
+                        + tail.norm * field(t, 1)
+                        + tail.tail * field(t, 2);
+                }
+            }
+            *dst = (d - span, d + span);
+        }
+        bounds
+    }
+
     fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
         let [a, b] = &self.blocks;
+        if self.prefix < a.codes.len() {
+            return self.banded_bounds4(rows, threshold);
+        }
         let split = HEADER + a.codes.len();
         let prefix = |i: usize| signed(&rows[i].0[HEADER..split]);
         let dots = dot_i8_batch4_ptrs(
@@ -327,7 +461,7 @@ mod tests {
                 definition.extend_from_slice(&(if i == j { 1f32 } else { 0. }).to_le_bytes());
             }
         }
-        let projection = Projection::deserialize(&definition).unwrap();
+
         let mut rows = vec![vec![0.; dim]; 8];
         for (i, x) in rows.iter_mut().enumerate() {
             x[i / 2] = (i / 2) as f32;
@@ -342,29 +476,32 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         }));
-        let book = IvfCodec::Projected(projection, 64);
-        let book = IvfCodec::deserialize(&book.serialize()).unwrap();
-        for q in &rows {
-            let exact = PreparedF32Distance::new(q, Metric::Cosine);
-            let scan = book.prepare(q).unwrap();
-            for xs in rows.chunks_exact(4) {
-                let rs: Vec<_> = xs
-                    .iter()
-                    .map(|x| {
-                        let mut record = vec![0; book.record_len()];
-                        assert!(book.encode(x, &mut record));
-                        record
-                    })
-                    .collect();
-                for t in [f64::NEG_INFINITY, 0.5, f64::INFINITY] {
-                    let bounds = scan.bounds4(
-                        &std::array::from_fn(|j| rs[j].split_at(book.first_pass_len())),
-                        t,
-                    );
-                    for (x, (lo, hi)) in xs.iter().zip(bounds) {
-                        let bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
-                        let score = exact.score_bytes(&bytes);
-                        assert!(lo <= score && score <= hi, "{lo} <= {score} <= {hi}");
+        for prefix in [32, 64] {
+            let projection = Projection::deserialize(&definition).unwrap();
+            let book = IvfCodec::Projected(projection, Bands { prefix, head: 64 });
+            let book = IvfCodec::deserialize(&book.serialize()).unwrap();
+            for q in &rows {
+                let exact = PreparedF32Distance::new(q, Metric::Cosine);
+                let scan = book.prepare(q).unwrap();
+                for xs in rows.chunks_exact(4) {
+                    let rs: Vec<_> = xs
+                        .iter()
+                        .map(|x| {
+                            let mut record = vec![0; book.record_len()];
+                            assert!(book.encode(x, &mut record));
+                            record
+                        })
+                        .collect();
+                    for t in [f64::NEG_INFINITY, 0.5, f64::INFINITY] {
+                        let bounds = scan.bounds4(
+                            &std::array::from_fn(|j| rs[j].split_at(book.first_pass_len())),
+                            t,
+                        );
+                        for (x, (lo, hi)) in xs.iter().zip(bounds) {
+                            let bytes: Vec<_> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+                            let score = exact.score_bytes(&bytes);
+                            assert!(lo <= score && score <= hi, "{lo} <= {score} <= {hi}");
+                        }
                     }
                 }
             }

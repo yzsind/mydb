@@ -738,10 +738,16 @@ fn node_page_append_native(
 //   Interleaved pages store data vid followed by the complete code.
 //   Split pages store data vid and the first-pass segment at the front,
 //   with the refinement segments growing backward from the page end.
+//   Paired pages use [48..56] for a reciprocal page ID. Slot n in the
+//   prefix page and slot n in the suffix page encode one posting.
 // Overflow pages keep [44..48] zero. A code record's location is
 // `vid_make(page_id, index)`.
 const IVF_CODE_TAG: u32 = 0x4356_4931; // "1IVC"
 const IVF_SPLIT_CODE_TAG: u32 = 0x4356_4932; // "2IVC"
+const IVF_PREFIX_TAG: u32 = 0x4356_4933;
+const IVF_SUFFIX_TAG: u32 = 0x4356_4934;
+const IVF_PAIR_LINK: usize = 48;
+const IVF_PAIR_RECORDS: usize = 56;
 const IVF_CODE_OFF_LIST: usize = 32;
 const IVF_CODE_OFF_COUNT: usize = 40;
 const IVF_CODE_OFF_TAG: usize = 44;
@@ -755,22 +761,47 @@ fn ivf_code_capacity(code_len: usize) -> usize {
     ((PAGE_SIZE - IVF_CODE_OFF_RECORDS) / ivf_code_stride(code_len)).min(u16::MAX as usize)
 }
 
+// Each posting occupies the same slot on two separately checksummed pages.
+fn ivf_pair_capacity(code_len: usize, first: usize) -> usize {
+    let width = (8 + first).max(code_len - first);
+    (PAGE_SIZE - IVF_PAIR_RECORDS) / width
+}
+
+fn ivf_posting_count(page: &[u8], code_len: usize, first: usize) -> Option<usize> {
+    if read_u32(page, IVF_CODE_OFF_TAG) != IVF_PREFIX_TAG {
+        return ivf_code_page_count(page, code_len);
+    }
+    let count = read_u32(page, IVF_CODE_OFF_COUNT) as usize;
+    (read_u16(page, NODE_OFF_SLOT_COUNT) == 0 && count <= ivf_pair_capacity(code_len, first))
+        .then_some(count)
+}
+
 /// Prefix records grow from the page head, suffix records from the end.
 /// Their total stride is the same as the original interleaved format.
 #[derive(Clone, Copy)]
 struct IvfCodeLayout {
+    start: usize,
     first_len: usize,
     prefix_stride: usize,
     suffix_stride: usize,
 }
 impl IvfCodeLayout {
     fn new(code_len: usize, first_len: usize, tag: u32) -> Self {
+        if tag == IVF_PREFIX_TAG {
+            return Self {
+                start: IVF_PAIR_RECORDS,
+                first_len,
+                prefix_stride: 8 + first_len,
+                suffix_stride: code_len - first_len,
+            };
+        }
         let suffix_stride = if tag == IVF_SPLIT_CODE_TAG {
             code_len - first_len
         } else {
             0
         };
         Self {
+            start: IVF_CODE_OFF_RECORDS,
             first_len,
             prefix_stride: ivf_code_stride(code_len) - suffix_stride,
             suffix_stride,
@@ -778,7 +809,7 @@ impl IvfCodeLayout {
     }
     #[inline]
     fn offsets(&self, slot: usize) -> (usize, usize) {
-        let start = IVF_CODE_OFF_RECORDS + slot * self.prefix_stride;
+        let start = self.start + slot * self.prefix_stride;
         let suffix = if self.suffix_stride == 0 {
             start + 8 + self.first_len
         } else {
@@ -2393,6 +2424,72 @@ impl VectorIndexFile {
         self.append_native_node_hint(0, row_id, 0, vector, auxiliary, hint)
     }
 
+    // The cold builder owns the unpublished file until finalization. A
+    // failed write invalidates that build; incremental writers use ordinary
+    // single-page records and never publish a half-written pair.
+    fn append_paired_ivf_code(
+        &self,
+        list: u64,
+        data_vid: VecId,
+        code: &[u8],
+        first: usize,
+        hint: &AtomicU64,
+        capacity: usize,
+    ) -> Result<u64, QueryError> {
+        let _alloc = self.append_alloc.lock();
+        let corrupt = crate::engine::vector::persistence::corrupt;
+        let layout = IvfCodeLayout::new(code.len(), first, IVF_PREFIX_TAG);
+        let append_head = |id| {
+            self.rmw_node_page(0, id, |page| {
+                if read_u32(page, IVF_CODE_OFF_TAG) != IVF_PREFIX_TAG {
+                    return Ok((None, false));
+                }
+                if read_u64(page, IVF_CODE_OFF_LIST) != list {
+                    return Err(corrupt());
+                }
+                let n = ivf_posting_count(page, code.len(), first).ok_or_else(corrupt)?;
+                if n == capacity {
+                    return Ok((None, false));
+                }
+                let (start, _) = layout.offsets(n);
+                write_u64(page, start, data_vid);
+                page[start + 8..start + 8 + first].copy_from_slice(&code[..first]);
+                write_u32(page, IVF_CODE_OFF_COUNT, n as u32 + 1);
+                Ok((Some((read_u64(page, IVF_PAIR_LINK), n)), true))
+            })
+        };
+        let mut head = hint.load(Ordering::Acquire);
+        let existing = if head == 0 { None } else { append_head(head)? };
+        let (tail, slot) = if let Some(location) = existing {
+            location
+        } else {
+            head = self.alloc_node_page(0)?;
+            let tail = self.alloc_node_page(0)?;
+            for (id, tag, other) in [(head, IVF_PREFIX_TAG, tail), (tail, IVF_SUFFIX_TAG, head)] {
+                let mut page = vec![0; PAGE_SIZE];
+                format_ivf_code_page(&mut page, list, false);
+                write_u32(&mut page, IVF_CODE_OFF_TAG, tag);
+                write_u64(&mut page, IVF_PAIR_LINK, other);
+                self.write_page(0, id, page)?;
+            }
+            hint.store(head, Ordering::Release);
+            append_head(head)?.ok_or_else(corrupt)?
+        };
+        self.rmw_node_page(0, tail, |page| {
+            if read_u32(page, IVF_CODE_OFF_TAG) != IVF_SUFFIX_TAG
+                || read_u64(page, IVF_PAIR_LINK) != head
+                || read_u32(page, IVF_CODE_OFF_COUNT) as usize != slot
+            {
+                return Err(corrupt());
+            }
+            let (_, off) = layout.offsets(slot);
+            page[off..off + code.len() - first].copy_from_slice(&code[first..]);
+            write_u32(page, IVF_CODE_OFF_COUNT, slot as u32 + 1);
+            Ok(((), true))
+        })?;
+        Ok(vid_make(head, slot as u16))
+    }
+
     /// Append the scan-code record of native IVF entry `data_vid` to `list`'s
     /// current code page (`hint`), allocating a fresh code page when it is
     /// full. Returns the record's stable location.
@@ -2409,6 +2506,15 @@ impl VectorIndexFile {
                 crate::error::catalog::ER_GET_ERRNO,
                 "vector index: IVF scan code exceeds page capacity",
             ));
+        }
+        if self.build_mode.load(Ordering::Acquire) && first_len < code.len() {
+            let single = ivf_code_capacity(code.len());
+            let paired = ivf_pair_capacity(code.len(), first_len);
+            // Pair balanced planes only, with more usable slots per prefix
+            // page and a loss of at most one slot per physical page.
+            if paired > single && paired + 2 >= 2 * single {
+                return self.append_paired_ivf_code(list, data_vid, code, first_len, hint, paired);
+            }
         }
         let push = |page_id: u64| -> Result<Option<u64>, QueryError> {
             let _latch = self.page_latch(page_id);
@@ -2460,7 +2566,7 @@ impl VectorIndexFile {
                     if read_u32(bytes, 0) != VEC_NODE_MAGIC
                         || !matches!(
                             read_u32(bytes, IVF_CODE_OFF_TAG),
-                            IVF_CODE_TAG | IVF_SPLIT_CODE_TAG
+                            IVF_CODE_TAG | IVF_SPLIT_CODE_TAG | IVF_PREFIX_TAG
                         )
                         || read_u16(bytes, NODE_OFF_SLOT_COUNT) != 0
                     {
@@ -2472,7 +2578,7 @@ impl VectorIndexFile {
                             "corrupt vector index page checksum",
                         ));
                     }
-                    let count = ivf_code_page_count(bytes, code_len).ok_or_else(|| {
+                    let count = ivf_posting_count(bytes, code_len, first_len).ok_or_else(|| {
                         error(
                             crate::error::catalog::ER_INDEX_CORRUPT,
                             "corrupt IVF scan-code page",
@@ -4918,6 +5024,74 @@ mod vector_page_tests {
                 }
                 assert!(read(loc[2]).is_err());
             }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bulk_ivf_page_pairs_reopen_beside_incremental_codes() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let vectors = gen_vectors(8, 8, 481);
+        let (graph, _) = build_paged_with_wal_mode(dir.path(), "pair", 8, 0, &vectors, true);
+        let file = graph.file();
+        let hint = AtomicU64::new(0);
+        let (width, first) = (384, 180);
+        let capacity = ivf_pair_capacity(width, first);
+        let codes: Vec<Vec<u8>> = (0..capacity + 5)
+            .map(|row| (0..width).map(|k| (row * 17 + k * 3) as u8).collect())
+            .collect();
+        let mut locs = Vec::new();
+        file.begin_build();
+        for (i, c) in codes[..codes.len() - 1].iter().enumerate() {
+            locs.push(file.append_ivf_code(8, i as u64, c, first, &hint).unwrap());
+        }
+        file.finalize_build(0).unwrap();
+        locs.push(
+            file.append_ivf_code(8, locs.len() as u64, codes.last().unwrap(), first, &hint)
+                .unwrap(),
+        );
+        assert_ne!(vid_page(locs[0]), vid_page(locs[capacity]));
+        assert_ne!(vid_page(locs[capacity]), vid_page(*locs.last().unwrap()));
+        file.flush().unwrap();
+        let path = file.path.clone();
+        drop(graph);
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        let pool = test_pool(&log);
+        let file = VectorIndexFile::open_with_durability(
+            path,
+            log,
+            DurabilityMode::Relaxed,
+            pool,
+            8,
+            0,
+            16,
+            32,
+            200,
+        )
+        .unwrap();
+        let mut found = Vec::new();
+        file.for_each_ivf_code_location(width, first, |loc, id| found.push((loc, id)))
+            .unwrap();
+        assert_eq!(
+            found,
+            locs.iter()
+                .enumerate()
+                .map(|(i, &l)| (l, i as u64))
+                .collect::<Vec<_>>()
+        );
+        assert!(file.prepare_navigation_mapping().unwrap());
+        file.with_navigation_mapping(|view| {
+            assert_eq!(
+                read_u32(view.page(locs[0]).unwrap(), IVF_CODE_OFF_TAG),
+                IVF_PREFIX_TAG
+            );
+            let mut read = view.ivf_codes::<1>(width, first);
+            for (&loc, code) in locs.iter().zip(&codes) {
+                assert_eq!(read(loc).unwrap()[0], code.split_at(first));
+            }
+            assert!(view.ivf_codes::<4>(width, first)(locs[capacity - 3]).is_err());
         })
         .unwrap();
     }
