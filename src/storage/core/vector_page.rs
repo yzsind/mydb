@@ -3575,19 +3575,12 @@ impl VectorIndexFile {
                 self.write_page(txn_id, page_id, bytes)?;
             }
         } else {
-            // Refresh checksums once per allocated node page, then flush the
-            // dirty `.hvec` frames straight to the data file. The page LSN stays
-            // 0: node pages are made durable by the pre-commit flush, not by
-            // redo. The finalized meta page below is the only logged commit
-            // record for the bulk-built graph.
+            // Full-image reads seal deferred checksums under the frame lock and
+            // validate clean pages without publishing another dirty epoch. Pages
+            // already written by the cleaner need only the file durability barrier.
             for page_id in 1..next {
                 self.buffer_pool
-                    .with_raw_page_mut(self.page_key(page_id), 0, |bytes| {
-                        if read_u32(bytes, 0) == VEC_NODE_MAGIC {
-                            refresh_page_checksum(bytes);
-                        }
-                        Ok(())
-                    })?;
+                    .with_raw_page(self.page_key(page_id), |_| Ok(()))?;
             }
             self.buffer_pool.flush_file(&self.file_key)?;
         }
@@ -5159,6 +5152,31 @@ mod vector_page_tests {
             assert!(view.ivf_codes::<4>(width, first)(locs[capacity - 3]).is_err());
         })
         .unwrap();
+    }
+
+    #[test]
+    fn direct_bulk_finalize_keeps_clean_node_epochs() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let vectors = gen_vectors(16, 8, 539);
+        let (graph, vids) =
+            build_paged_with_wal_mode(dir.path(), "clean-finalize", 8, 0, &vectors, true);
+        let file = graph.file();
+        file.begin_build();
+        file.flush().unwrap();
+        let frame = file
+            .buffer_pool
+            .lookup_frame(&file.page_key(vid_page(vids[0])))
+            .unwrap()
+            .unwrap();
+        let epoch = frame.dirty_epoch.load(Ordering::Acquire);
+        file.finalize_build(0).unwrap();
+        if !matches!(
+            std::env::var("MYDB_HNSW_BULK_WAL_FINALIZE").as_deref(),
+            Ok("1" | "true" | "TRUE" | "on" | "ON")
+        ) {
+            assert_eq!(frame.dirty_epoch.load(Ordering::Acquire), epoch);
+        }
+        assert!(file.prepare_navigation_mapping().unwrap());
     }
 
     #[test]
