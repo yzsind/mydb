@@ -773,30 +773,60 @@ fn reserve_binding(store: &mut GraphStore<'_>, row: &Bindings<'_>) -> Result<(),
 /// The adjacency iterator already applies snapshot visibility, collapses extra
 /// label entries and handles self-loops according to traversal direction.
 fn degree_count<'p>(
-    store: &mut GraphStore<'_>, program: &'p Program, inputs: &[Bindings<'p>],
+    store: &mut GraphStore<'_>,
+    program: &'p Program,
+    inputs: &[Bindings<'p>],
 ) -> Result<Option<i64>, QueryError> {
-    let Some(projection) = &program.result else { return Ok(None) };
-    let [(Expression::Count(arg), _)] = projection.items.as_slice() else { return Ok(None) };
+    let Some(projection) = &program.result else {
+        return Ok(None);
+    };
+    let [(Expression::Count(arg), _)] = projection.items.as_slice() else {
+        return Ok(None);
+    };
     let (input, clause) = match program.clauses.as_slice() {
         [clause] => (None, clause),
         [Clause::For(name, _), clause] => (Some(name), clause),
         _ => return Ok(None),
     };
-    let Clause::Match { patterns, optional: false, predicate: None } = clause else { return Ok(None) };
-    let [pattern] = patterns.as_slice() else { return Ok(None) };
-    let [step] = pattern.steps.as_slice() else { return Ok(None) };
+    let Clause::Match {
+        patterns,
+        optional: false,
+        predicate: None,
+    } = clause
+    else {
+        return Ok(None);
+    };
+    let [pattern] = patterns.as_slice() else {
+        return Ok(None);
+    };
+    let [step] = pattern.steps.as_slice() else {
+        return Ok(None);
+    };
     let end = step.node.variable.as_ref();
-    if !projection.order.is_empty() || projection.limit.is_some() || store.txn.dirty_read
-        || store.txn.historical || pattern.shortest || pattern.path.is_some()
-        || pattern.mode != PathMode::Walk || step.quantified || step.edge.variable.is_some()
-        || !step.edge.labels.is_empty() || !step.edge.properties.is_empty() || step.edge.predicate.is_some()
-        || !step.node.labels.is_empty() || !step.node.properties.is_empty() || step.node.predicate.is_some()
-        || end.is_some_and(|name| Some(name) == input || Some(name) == pattern.start.variable.as_ref())
+    if !projection.order.is_empty()
+        || projection.limit.is_some()
+        || store.txn.dirty_read
+        || store.txn.historical
+        || pattern.shortest
+        || pattern.path.is_some()
+        || pattern.mode != PathMode::Walk
+        || step.quantified
+        || step.edge.variable.is_some()
+        || !step.edge.labels.is_empty()
+        || !step.edge.properties.is_empty()
+        || step.edge.predicate.is_some()
+        || !step.node.labels.is_empty()
+        || !step.node.properties.is_empty()
+        || step.node.predicate.is_some()
+        || end.is_some_and(|name| {
+            Some(name) == input || Some(name) == pattern.start.variable.as_ref()
+        })
     {
         return Ok(None);
     }
     if let Some(expr) = arg.as_deref() {
-        if !matches!(expr, Expression::Variable(name) if Some(name) == end || Some(name) == pattern.start.variable.as_ref()) {
+        if !matches!(expr, Expression::Variable(name) if Some(name) == end || Some(name) == pattern.start.variable.as_ref())
+        {
             return Ok(None);
         }
     }
@@ -806,14 +836,29 @@ fn degree_count<'p>(
         for row in window {
             let (nodes, proof) = start_nodes(store, &program.atoms, row, &pattern.start, None)?;
             for node in nodes {
-                if match_element_with_proof(store, &program.atoms, row, &pattern.start, node, proof)?.is_some() {
+                if match_element_with_proof(
+                    store,
+                    &program.atoms,
+                    row,
+                    &pattern.start,
+                    node,
+                    proof,
+                )?
+                .is_some()
+                {
                     anchors.push(node.id);
                 }
             }
         }
         let size = adjacency_batch_size(store.txn);
         for roots in anchors.chunks(ADJACENCY_WINDOW_SIZE) {
-            let batches = store.adjacent_window(roots, step.direction, true, size, AdjacencyBounds::default())?;
+            let batches = store.adjacent_window(
+                roots,
+                step.direction,
+                true,
+                size,
+                AdjacencyBounds::default(),
+            )?;
             for (ids, batch) in roots.chunks(size).zip(batches) {
                 if let Some(batch) = batch {
                     store.account_adjacency_batch(&batch)?;

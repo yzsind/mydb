@@ -356,19 +356,48 @@ fn property_graph_direct_keys_keep_multiple_definitions_and_old_snapshots() {
     reader.connection_id = 2;
     open_graph(&engine, writer);
     query(&engine, reader, "SESSION SET GRAPH kg");
-    query(&engine, writer, "CREATE UNIQUE GRAPH INDEX ids ON kg NODE LABEL N (k INT64)");
-    query(&engine, writer, "CREATE UNIQUE GRAPH INDEX names ON kg NODE LABEL N (name STRING)");
-    query(&engine, writer, "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)");
-    query(&engine, writer, "INSERT (:N {k:1, name:'Ada', group_id:7}), (:N {k:2, name:'Grace', group_id:7})");
-    let err = engine.execute_with_session(writer, "INSERT (:N {k:3, name:'Ada'})").unwrap_err();
-    assert_eq!(err.message(), "Duplicate value for unique graph index 'names'");
+    query(
+        &engine,
+        writer,
+        "CREATE UNIQUE GRAPH INDEX ids ON kg NODE LABEL N (k INT64)",
+    );
+    query(
+        &engine,
+        writer,
+        "CREATE UNIQUE GRAPH INDEX names ON kg NODE LABEL N (name STRING)",
+    );
+    query(
+        &engine,
+        writer,
+        "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)",
+    );
+    query(
+        &engine,
+        writer,
+        "INSERT (:N {k:1, name:'Ada', group_id:7}), (:N {k:2, name:'Grace', group_id:7})",
+    );
+    let err = engine
+        .execute_with_session(writer, "INSERT (:N {k:3, name:'Ada'})")
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "Duplicate value for unique graph index 'names'"
+    );
     let group = "MATCH (n:N {group_id:7}) RETURN CAST(n.k AS INT64) ORDER BY n.k";
     let old_name = "MATCH (n:N {name:'Ada'}) RETURN CAST(n.k AS INT64)";
-    query(&engine, reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    query(
+        &engine,
+        reader,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
     query(&engine, reader, "START TRANSACTION READ ONLY");
     let both = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
     assert_eq!(rows(&engine, reader, group), both);
-    query(&engine, writer, "MATCH (n:N {k:1}) SET n.name = 'Lin', n.group_id = 8");
+    query(
+        &engine,
+        writer,
+        "MATCH (n:N {k:1}) SET n.name = 'Lin', n.group_id = 8",
+    );
     assert_eq!(rows(&engine, reader, old_name), vec![vec![Value::Int(1)]]);
     assert_eq!(rows(&engine, reader, group), both);
     query(&engine, reader, "COMMIT");
@@ -376,9 +405,20 @@ fn property_graph_direct_keys_keep_multiple_definitions_and_old_snapshots() {
     assert_eq!(rows(&engine, reader, group), vec![vec![Value::Int(2)]]);
     query(&engine, writer, "DROP GRAPH INDEX groups ON kg");
     query(&engine, writer, "DROP GRAPH INDEX names ON kg");
-    query(&engine, writer, "INSERT (:N {k:3, name:'Grace', group_id:7})");
-    query(&engine, writer, "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)");
-    assert_eq!(rows(&engine, reader, group), vec![vec![Value::Int(2)], vec![Value::Int(3)]]);
+    query(
+        &engine,
+        writer,
+        "INSERT (:N {k:3, name:'Grace', group_id:7})",
+    );
+    query(
+        &engine,
+        writer,
+        "CREATE GRAPH INDEX groups ON kg NODE LABEL N (group_id INT64)",
+    );
+    assert_eq!(
+        rows(&engine, reader, group),
+        vec![vec![Value::Int(2)], vec![Value::Int(3)]]
+    );
 }
 
 #[test]
@@ -811,12 +851,20 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
         labeled_endpoints(&engine, reader, "(:N {k:0})-[:Blue]-(b)"),
         vec![Value::Int(0), Value::Int(0), Value::Int(2), Value::Int(3)]
     );
-    query(&engine, writer, "MATCH (:N {k:0})-[e:Blue]->(:N {k:2}) REMOVE e:Blue");
+    query(
+        &engine,
+        writer,
+        "MATCH (:N {k:0})-[e:Blue]->(:N {k:2}) REMOVE e:Blue",
+    );
     assert_eq!(
         labeled_endpoints(&engine, reader, "(:N {k:0})-[]->(b)"),
         vec![Value::Int(0), Value::Int(2)],
     );
-    query(&engine, writer, "MATCH (:N {k:0})-[e]->(:N {k:2}) SET e:`青 `");
+    query(
+        &engine,
+        writer,
+        "MATCH (:N {k:0})-[e]->(:N {k:2}) SET e:`青 `",
+    );
     assert_eq!(
         labeled_endpoints(&engine, reader, "(:N {k:0})-[:`青 `]->(b)"),
         vec![Value::Int(2)],
@@ -1066,18 +1114,34 @@ fn graph_ordered_range_join_preserves_boundary_ties_and_duplicate_inputs() {
     let engine = open_strict_test_engine(tmp.path());
     let session = &mut SessionContext::default();
     open_graph(&engine, session);
-    query(&engine, session, "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL Root (k INT64)");
+    query(
+        &engine,
+        session,
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL Root (k INT64)",
+    );
     query(&engine, session, "INSERT (a:Root {k:1}), (b:Root {k:2}), (x:Item {t:-3}), (y:Item {t:4}), (z:Item {t:4}), (a)-[:R]->(x), (a)-[:R]->(y), (a)-[:R]->(y), (b)-[:R]->(z)");
-    let sql = |op, dir| format!("FOR v IN [2,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] MATCH (r:Root {{k:v}})-[:R]->(i:Item WHERE i.t {op} 4) RETURN CAST(r.k AS INT64), CAST(i.t AS INT64) ORDER BY i.t {dir}, r.k LIMIT 3");
+    let sql = |op, dir| {
+        format!("FOR v IN [2,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] MATCH (r:Root {{k:v}})-[:R]->(i:Item WHERE i.t {op} 4) RETURN CAST(r.k AS INT64), CAST(i.t AS INT64) ORDER BY i.t {dir}, r.k LIMIT 3")
+    };
     let samples = [("<=", "DESC"), (">=", "ASC"), ("<", "ASC"), (">", "DESC")];
-    let reference: Vec<_> = samples.iter().map(|&(op, dir)| rows(&engine, session, &sql(op, dir))).collect();
-    query(&engine, session, "CREATE GRAPH INDEX times ON kg NODE LABEL Item (t INT64)");
+    let reference: Vec<_> = samples
+        .iter()
+        .map(|&(op, dir)| rows(&engine, session, &sql(op, dir)))
+        .collect();
+    query(
+        &engine,
+        session,
+        "CREATE GRAPH INDEX times ON kg NODE LABEL Item (t INT64)",
+    );
     for ((op, dir), expected) in samples.into_iter().zip(reference) {
         assert_eq!(rows(&engine, session, &sql(op, dir)), expected);
     }
     query(&engine, session, "START TRANSACTION");
     query(&engine, session, "MATCH (i:Item {t:-3}) SET i.t = 6");
-    assert_eq!(rows(&engine, session, &sql(">", "DESC")), vec![vec![Value::Int(1), Value::Int(6)]]);
+    assert_eq!(
+        rows(&engine, session, &sql(">", "DESC")),
+        vec![vec![Value::Int(1), Value::Int(6)]]
+    );
     query(&engine, session, "ROLLBACK");
     assert!(rows(&engine, session, &sql(">", "DESC")).is_empty());
 }
@@ -1093,7 +1157,10 @@ fn graph_one_hop_count_matches_visible_neighbor_bindings() {
         let prefix = format!("FOR key IN [1,2,1,9] MATCH (:N {{k:key}}){direction}(n)");
         let reference = rows(&engine, session, &format!("{prefix} RETURN COUNT(n.k)"));
         for expr in ["COUNT(*)", "COUNT(n)"] {
-            assert_eq!(rows(&engine, session, &format!("{prefix} RETURN {expr}")), reference);
+            assert_eq!(
+                rows(&engine, session, &format!("{prefix} RETURN {expr}")),
+                reference
+            );
         }
     }
 }

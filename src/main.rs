@@ -156,8 +156,7 @@ fn import_graph(args: &[String]) -> std::io::Result<()> {
     let (manifest, args) = args.split_first().ok_or_else(|| {
         std::io::Error::other("graph-import requires a manifest and a new data directory")
     })?;
-    let mut workers = std::thread::available_parallelism()
-        .map_or(4, |count| count.get().min(16));
+    let mut workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(16));
     let mut startup_args = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {

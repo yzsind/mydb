@@ -157,7 +157,11 @@ impl GraphStore<'_> {
             ])?
             .id;
         let label = token(&spec.label)?;
-        let edge_code = if spec.node { None } else { self.edge_label_code(&spec.label)? };
+        let edge_code = if spec.node {
+            None
+        } else {
+            self.edge_label_code(&spec.label)?
+        };
         let bound = Some(IndexBound {
             key: IndexKey(smallvec![
                 KeyPart::UInt(NODE_LABEL),
@@ -445,12 +449,7 @@ impl GraphStore<'_> {
         if !blocks.is_empty() {
             let keys: Vec<_> = blocks
                 .iter()
-                .map(|id| {
-                    IndexKey(smallvec![
-                        KeyPart::UInt(*owner),
-                        KeyPart::UInt(*id)
-                    ])
-                })
+                .map(|id| IndexKey(smallvec![KeyPart::UInt(*owner), KeyPart::UInt(*id)]))
                 .collect();
             let Some((entries, bound)) = self.db.lookup_prefixes_prefetched(
                 &self.table,
@@ -480,7 +479,8 @@ impl GraphStore<'_> {
                 let [_, KeyPart::UInt(block), KeyPart::UInt(fragment_id)] = key.0.as_slice() else {
                     return Err(invalid("Invalid graph projection key"));
                 };
-                let Some(fragment) = self.read_fragment(*owner, *fragment_id, rid, fields.len())? else {
+                let Some(fragment) = self.read_fragment(*owner, *fragment_id, rid, fields.len())?
+                else {
                     continue;
                 };
                 self.packed

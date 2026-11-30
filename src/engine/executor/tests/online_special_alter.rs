@@ -62,7 +62,9 @@ fn special_alter_default_admits_readers_and_writers_during_copy() {
         session.connection_id = 30101;
         worker.execute_with_session(&mut session, "ALTER TABLE t MODIFY n BIGINT")
     });
-    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 30102;
     writer.sysvars.lock_wait_timeout = Some(0);
@@ -176,7 +178,9 @@ fn special_alter_renames_columns_replays_statistics_savepoints_and_final_tail() 
             "ALTER TABLE t CHANGE body content LONGTEXT, MODIFY n BIGINT, LOCK=NONE",
         )
     });
-    let reached = baseline.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = baseline.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 30302;
     writer.sysvars.lock_wait_timeout = Some(0);
@@ -199,7 +203,9 @@ fn special_alter_renames_columns_replays_statistics_savepoints_and_final_tail() 
     if changes.is_err() {
         publish.release();
     }
-    let publishing = publish.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let publishing = publish.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let tail = engine.execute_with_session(
         &mut writer,
         "UPDATE t SET body='final quartz',g=ST_GeomFromText('POINT(9 9)') WHERE id=6",
@@ -254,7 +260,9 @@ fn special_alter_explicit_lock_modes_match_their_contracts() {
                 &format!("ALTER TABLE t MODIFY n BIGINT, ALGORITHM=COPY, LOCK={lock}"),
             )
         });
-        let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+        let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+            Duration::from_secs(10),
+        ));
         let mut session = SessionContext::default();
         session.connection_id = 30402;
         session.sysvars.lock_wait_timeout = Some(0);
@@ -300,7 +308,9 @@ fn special_alter_failed_tail_conversion_and_cancellation_preserve_source() {
                 "ALTER TABLE t MODIFY body VARCHAR(4), LOCK=NONE",
             )
         });
-        let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+        let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+            Duration::from_secs(10),
+        ));
         let write = engine
             .execute("INSERT INTO t VALUES(2,20,'toolong quartz',ST_GeomFromText('POINT(2 2)'))");
         if cancel {
@@ -389,7 +399,11 @@ fn special_alter_crash_child() {
             .execute_with_session(&mut session, "ALTER TABLE t MODIFY n BIGINT, LOCK=NONE")
             .unwrap();
     });
-    assert!(hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10))));
+    assert!(
+        hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(
+            10
+        )))
+    );
     if phase != "after" && phase != "cleanup" {
         engine.execute("UPDATE t SET n=11,body='committed quartz',g=ST_GeomFromText('POINT(3 3)') WHERE id=1").unwrap();
     }
@@ -479,7 +493,9 @@ fn special_alter_partitioned_spatial_and_fulltext_replay_moves() {
         session.connection_id = 30701;
         worker.execute_with_session(&mut session, "ALTER TABLE t MODIFY n BIGINT, LOCK=NONE")
     });
-    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let write = engine.execute("UPDATE t SET id=7,g=ST_GeomFromText('POINT(7 7)') WHERE id=2");
     hook.release();
     let result = ddl.join().unwrap();
@@ -544,7 +560,9 @@ fn special_alter_charset_conversion_replays_data_and_fences_old_generation_views
             "ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, LOCK=NONE",
         )
     });
-    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let write = engine.execute("UPDATE t SET body='quartz façade' WHERE id=2");
     hook.release();
     let result = ddl.join().unwrap();
@@ -600,7 +618,9 @@ fn special_alter_chases_large_posting_and_spatial_write_bursts() {
         session.connection_id = 31001;
         worker.execute_with_session(&mut session, "ALTER TABLE t MODIFY n BIGINT, LOCK=NONE")
     });
-    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let point = rows(&engine, "SELECT ST_GeomFromText('POINT(8 8)')")[0][0].clone();
     insert_fixture_rows(
         &engine,
@@ -663,7 +683,9 @@ fn special_alter_retires_old_corpora_in_bounded_restartable_batches() {
             .database()
             .maintain_catalog_retirements_until(|| false)
     });
-    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(10)));
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
     let mut writer = SessionContext::default();
     writer.connection_id = 31101;
     writer.sysvars.lock_wait_timeout = Some(0);

@@ -41,9 +41,9 @@ pub(crate) use columnar_finalize::try_merge_columnar_sum_batches;
 mod direct_join;
 use direct_join::DirectJoinState;
 mod exact_series;
-pub(crate) use exact_series::ExactSeries;
 #[cfg(test)]
 use direct_join::JoinAggregateGroups;
+pub(crate) use exact_series::ExactSeries;
 
 #[cfg(test)]
 mod lane_tests;
