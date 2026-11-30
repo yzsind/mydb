@@ -2046,7 +2046,7 @@ impl NativeIvf {
         let exact = dense
             .as_ref()
             .map(|q| super::distance::PreparedF32Distance::new(q, self.metric));
-        let score_group = |chunk: &[Scored<usize>]| -> Result<[f64; 8], QueryError> {
+        let fetch = |chunk: &[Scored<usize>]| -> Result<_, QueryError> {
             let ids = std::array::from_fn(|j| chunk[j.min(chunk.len() - 1)].id);
             let mut values = [&[][..]; 8];
             for (dst, row) in values.iter_mut().zip(chunk) {
@@ -2054,20 +2054,24 @@ impl NativeIvf {
             }
             let first = values[0];
             values[chunk.len()..].fill(first);
-            let mut distances = [0.; 8];
-            let mut out = distances.iter_mut();
-            self.score_rows(
-                state,
-                &ids,
-                &values,
-                chunk.len(),
-                exact.as_ref(),
-                query,
-                None,
-                &mut |_, d| *out.next().unwrap() = d,
-            )?;
-            Ok(distances)
+            Ok((ids, values))
         };
+        let score =
+            |(ids, values): ([usize; 8], [&[u8]; 8]), live| -> Result<[f64; 8], QueryError> {
+                let mut distances = [0.; 8];
+                let mut out = distances.iter_mut();
+                self.score_rows(
+                    state,
+                    &ids,
+                    &values,
+                    live,
+                    exact.as_ref(),
+                    query,
+                    None,
+                    &mut |_, d| *out.next().unwrap() = d,
+                )?;
+                Ok(distances)
+            };
         let mut accepted = ScanCandidates::new(limit, rows);
         let seed_after = probes.len() / 4;
         for (probe_no, probe) in probes.iter().enumerate() {
@@ -2138,24 +2142,28 @@ impl NativeIvf {
                 }
             }
             if probe_no + 1 == seed_after && matches!(scan, ScanQuery::Projected(_)) {
-                accepted.refine_upper_bounds(best, &score_group)?;
+                accepted.refine_upper_bounds(best, |rows| score(fetch(rows)?, rows.len()))?;
             }
             crate::engine::cancel::check_cancelled()?;
         }
         let survivors = accepted.finish();
         let mut chunks = survivors.chunks(8).peekable();
+        let mut prefetched = None;
         while let Some(chunk) = chunks.next() {
             if best.bar().is_some_and(|bar| chunk[0].dist > bar) {
                 break;
             }
-            if let Some(next) = chunks.peek() {
-                for s in *next {
-                    if let Ok(bytes) = payload(&state.entries[s.id]) {
+            let batch = prefetched.take().unwrap_or_else(|| fetch(chunk))?;
+            // Keep the validated mapping slices while their cache lines arrive.
+            // A speculative error is observed only if its group is needed.
+            prefetched = chunks.peek().map(|next| {
+                fetch(next).inspect(|(_, values)| {
+                    for bytes in &values[..next.len()] {
                         prefetch_whole(bytes);
                     }
-                }
-            }
-            for (row, distance) in chunk.iter().zip(score_group(chunk)?) {
+                })
+            });
+            for (row, distance) in chunk.iter().zip(score(batch, chunk.len())?) {
                 best.push(row.id, distance);
             }
         }
