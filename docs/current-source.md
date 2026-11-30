@@ -1,20 +1,18 @@
 # Current Source Changes
 
-This page describes the source checkout as reviewed on November 28, 2026.
-The package version is `1.0.4`; see the [1.0.4 release notes](release-notes-1.0.4.md)
-for changes since `v1.0.3` and migration requirements. A product version string
-alone does not identify compatible physical formats. For release behavior,
-use the documentation at its Git tag. MyDB remains a public preview for
-controlled evaluation.
+This checkout builds MyDB `1.0.5`, a public preview for controlled evaluation.
+A product version string alone does not identify compatible physical formats.
+For the 1.0.4 packages, see the [1.0.4 release notes](release-notes-1.0.4.md)
+and the documentation at the matching Git tag.
 
 ## Physical compatibility
 
-This checkout uses catalog format 75 and WAL format 42. MyDB 1.0.3 uses the
-same catalog version but WAL format 41; 1.0.4 adds transactional private-to-final
-COPY file bindings. A 1.0.3 directory or physical backup cannot be opened as a
-format upgrade. Start an independent fresh directory and transfer reviewed
-logical schema and typed data. Recreate native replicas from the migrated
-primary; matching physical formats are required on both peers.
+This checkout uses catalog format 75 and WAL format 43. MyDB 1.0.4 uses the
+same catalog format and WAL format 42. WAL format 43 adds Zstd frames for
+checkpoint-driven heap full-page images. To move from 1.0.4, start a fresh
+data directory and transfer reviewed logical schema and typed data. Recreate
+native replicas from the migrated primary with matching physical formats on
+both peers.
 
 Keep the original binary, data and keys for recovery, and validate the transfer
 before switching writers. See [changing versions](changing-versions.md) and the
