@@ -498,26 +498,50 @@ pub(super) fn key_into(value: &str, out: &mut Vec<u8>) {
     out.extend(key_bytes(value));
 }
 
-pub(super) fn key_prefix_into(value: &str, max_bytes: usize, out: &mut Vec<u8>) {
-    // Scalar weights have no suffix context. An ASCII window that supplies
-    // the whole requested prefix needs no scan of the remaining UTF-8 input.
+pub(super) fn key_prefix_into(mut value: &str, mut max_bytes: usize, out: &mut Vec<u8>) {
+    if value.is_empty() || max_bytes == 0 {
+        return;
+    }
     let start = out.len();
     let window = &value.as_bytes()[..value.len().min(max_bytes)];
     if window.is_ascii() {
-        out.extend(window.iter().filter_map(|byte| {
-            let key = ASCII_KEYS[*byte as usize];
-            (key != 0).then_some(key)
-        }));
-        if out.len() - start == max_bytes || window.len() == value.len() {
+        // Reuse caller-reserved storage without a Vec growth check for each
+        // emitted byte. Unreserved outputs retain their ordinary allocation
+        // behavior, including entirely ignorable prefixes.
+        if out.capacity() - start >= window.len() {
+            // SAFETY: the nonempty ASCII window fits in spare capacity. Each
+            // input initializes at most one consecutive byte, so the pointer
+            // stays in the allocation or one past it. set_len publishes only
+            // the initialized prefix after every byte has been written.
+            unsafe {
+                let mut target = out.as_mut_ptr().add(start);
+                let mut written = 0;
+                for &byte in window {
+                    let key = ASCII_KEYS[usize::from(byte & 0x7f)];
+                    if key != 0 {
+                        target.write(key);
+                        target = target.add(1);
+                        written += 1;
+                    }
+                }
+                out.set_len(start + written);
+            }
+        } else {
+            out.extend(window.iter().filter_map(|byte| {
+                let key = ASCII_KEYS[*byte as usize];
+                (key != 0).then_some(key)
+            }));
+        }
+        let written = out.len() - start;
+        if written == max_bytes || window.len() == value.len() {
             return;
         }
-        out.truncate(start);
+        // An ASCII window ends on a UTF-8 boundary, and scalar weights have
+        // no suffix context. Preserve its output instead of decoding it again.
+        value = &value[window.len()..];
+        max_bytes -= written;
     }
     if value.is_ascii() {
-        if value.len() <= max_bytes {
-            key_into(value, out);
-            return;
-        }
         out.reserve(value.len().min(max_bytes));
         out.extend(
             value
@@ -543,6 +567,53 @@ pub(super) fn ascii_key_size(value: &str) -> usize {
 #[cfg(test)]
 mod compact_key_tests {
     use super::*;
+
+    #[test]
+    fn prefixes_match_scalar_weights_with_reserved_and_growing_outputs() {
+        let mut cases = vec![
+            String::new(),
+            (0..128u8).map(char::from).collect::<String>(),
+            "\0".repeat(257),
+            "a\0b\0c\0".repeat(67),
+            format!("{}東京é🙂", "x\0".repeat(70)),
+            format!("{}\u{301}東京", "A".repeat(65)),
+            format!("{}\u{fdfa}suffix", "\0".repeat(66)),
+            "é東京🙂\u{fdfa}\u{fdfb}\u{337f}\u{321d}\u{301}한글".repeat(7),
+        ];
+        let alphabet = [
+            '\0', '\t', ' ', 'A', 'z', '\u{7f}', 'é', '\u{301}', '東', '🙂', '\u{fdfa}',
+        ];
+        let mut random = 0x36de_f8a1_c045_927bu64;
+        for length in 0..129 {
+            let mut value = String::new();
+            for _ in 0..length {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                value.push(alphabet[random as usize % alphabet.len()]);
+            }
+            cases.push(value);
+        }
+        for value in cases {
+            for limit in [0, 1, 2, 3, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 1024] {
+                let expected = key_bytes(&value).take(limit).collect::<Vec<_>>();
+                for capacity in [0, 1, 16, 64, 65, 128, 1024] {
+                    for seed in [&[][..], &[0xa1, 0xb2, 0][..]] {
+                        let mut out = Vec::with_capacity(capacity);
+                        out.extend_from_slice(seed);
+                        key_prefix_into(&value, limit, &mut out);
+                        assert_eq!(&out[..seed.len()], seed);
+                        assert_eq!(
+                            &out[seed.len()..],
+                            expected,
+                            "limit={limit}, capacity={capacity}, value={value:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn primary_weight_expansion_bound_covers_the_complete_packed_table() {
         let bound = crate::charset::UCA9_PRIMARY_MAX_EXPANSION;

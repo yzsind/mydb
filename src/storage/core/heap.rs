@@ -834,6 +834,10 @@ impl HeapFile {
         Ok(Self {
             path,
             file,
+            #[cfg(target_os = "linux")]
+            shadow_direct_file: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            shadow_direct_disabled: AtomicBool::new(false),
             table_id,
             durability: std::sync::atomic::AtomicU8::new(durability_to_u8(durability)),
             update_reserve_bytes: update_reserve_bytes.min(MAX_HEAP_UPDATE_RESERVE_BYTES),
@@ -1606,6 +1610,7 @@ impl HeapFile {
     pub(crate) fn shadow_payload_batch_direct_scratch_capacity(payloads: &[&[u8]]) -> usize {
         fresh_heap_batch_page_count(payloads)
             .saturating_mul(PAGE_SIZE)
+            .saturating_add(SHADOW_IO_ALIGNMENT - 1)
             .saturating_add(payloads.len().saturating_mul(std::mem::size_of::<RowId>()))
     }
 
@@ -1628,14 +1633,7 @@ impl HeapFile {
                 "private heap batch exceeds address space",
             )
         })?;
-        let mut encoded_pages = Vec::new();
-        encoded_pages.try_reserve_exact(bytes).map_err(|_| {
-            error(
-                crate::error::catalog::ER_OUTOFMEMORY,
-                "private heap batch allocation failed",
-            )
-        })?;
-        encoded_pages.resize(bytes, 0);
+        let mut encoded_pages = ShadowPageBuffer::new(bytes)?;
         let mut row_ids = Vec::with_capacity(payloads.len());
         if payloads.is_empty() {
             return Ok(ShadowPreparedHeapBatch {
@@ -1759,12 +1757,8 @@ impl HeapFile {
             stamp_page_owner(bytes, &self.file_key.owner, first_page_id + position as u64);
             refresh_page_checksum(bytes);
         }
-        write_all_at(
-            &self.file,
-            &batch.encoded_pages,
-            first_page_id.saturating_mul(PAGE_SIZE as u64),
-        )
-        .map_err(io_err)?;
+        self.write_shadow_pages(&batch.encoded_pages, first_page_id * PAGE_SIZE as u64)
+            .map_err(io_err)?;
         {
             // Serialize allocation-frontier publication with reservations.
             // The first page's LSN also proves this direct-built generation
@@ -1788,6 +1782,38 @@ impl HeapFile {
             .map_err(io_err)?;
         }
         Ok(batch.row_ids)
+    }
+
+    /// Only private-generation writes use this descriptor. The final inode
+    /// fsync also covers metadata created through the buffered handle.
+    /// Bypassing the kernel cache avoids charging a second copy of bulk output
+    /// to a constrained cgroup and contending on ext4 buffered-write locks.
+    fn write_shadow_pages(&self, bytes: &[u8], offset: u64) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.durability() != DurabilityMode::Memory
+            && !self.shadow_direct_disabled.load(Ordering::Relaxed)
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let direct = self.shadow_direct_file.get_or_init(|| {
+                OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_DIRECT)
+                    .open(&self.path)
+                    .ok()
+            });
+            if let Some(file) = direct {
+                match write_all_at(file, bytes, offset) {
+                    Ok(()) => return Ok(()),
+                    Err(err)
+                        if matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) =>
+                    {
+                        self.shadow_direct_disabled.store(true, Ordering::Relaxed);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        write_all_at(&self.file, bytes, offset)
     }
 
     /// Toggle cache bypass for the private shadow-generation file descriptor.
@@ -7933,7 +7959,61 @@ mod raw_heap_mutation_tests {
         }
     }
 }
+// Other platforms retain the original allocation footprint and buffered I/O.
+const SHADOW_IO_ALIGNMENT: usize = if cfg!(target_os = "linux") { 4096 } else { 1 };
+
+// Keep the allocation owned by Vec so deallocation uses its original layout.
+// Only the aligned interior span is exposed to page construction and I/O.
+struct ShadowPageBuffer {
+    allocation: Vec<u8>,
+    start: usize,
+    len: usize,
+}
+
+impl ShadowPageBuffer {
+    fn new(len: usize) -> Result<Self, QueryError> {
+        let capacity = len.checked_add(SHADOW_IO_ALIGNMENT - 1).ok_or_else(|| {
+            error(
+                crate::error::catalog::ER_OUTOFMEMORY,
+                "private heap batch exceeds address space",
+            )
+        })?;
+        let mut allocation = Vec::new();
+        allocation.try_reserve_exact(capacity).map_err(|_| {
+            error(
+                crate::error::catalog::ER_OUTOFMEMORY,
+                "private heap batch allocation failed",
+            )
+        })?;
+        allocation.resize(capacity, 0);
+        let start = allocation.as_ptr().align_offset(SHADOW_IO_ALIGNMENT);
+        Ok(Self {
+            allocation,
+            start,
+            len,
+        })
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.allocation.capacity()
+    }
+}
+
+impl std::ops::Deref for ShadowPageBuffer {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.allocation[self.start..self.start + self.len]
+    }
+}
+
+impl std::ops::DerefMut for ShadowPageBuffer {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.allocation[self.start..self.start + self.len]
+    }
+}
+
 pub(crate) struct ShadowPreparedHeapBatch {
-    encoded_pages: Vec<u8>,
+    encoded_pages: ShadowPageBuffer,
     row_ids: Vec<RowId>,
 }

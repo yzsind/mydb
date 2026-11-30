@@ -4330,6 +4330,85 @@ struct CompiledLoadRowProgram {
     timestamp_converter: Option<crate::engine::expr::SessionLocalTimestampConverter>,
 }
 
+/// Reuse every delimiter match in a SIMD block. The ordinary memchr iterator
+/// starts another search for each field, even when several delimiters share
+/// the same short block. Long fields still use memchr's wider search kernel.
+#[cfg(target_arch = "x86_64")]
+struct LoadFieldDelimiters<'a> {
+    bytes: &'a [u8],
+    byte: u8,
+    position: usize,
+    block_start: usize,
+    matches: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Iterator for LoadFieldDelimiters<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if self.matches != 0 {
+                let bit = self.matches.trailing_zeros();
+                self.matches &= self.matches - 1;
+                return Some(self.block_start + bit as usize);
+            }
+            self.block_start = self.position;
+            if self.bytes.len() - self.position >= 16 {
+                use std::arch::x86_64::{
+                    _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
+                };
+                // SAFETY: SSE2 is mandatory on x86_64, and the full unaligned
+                // 16-byte read is inside this row's initialized byte slice.
+                self.matches = unsafe {
+                    _mm_movemask_epi8(_mm_cmpeq_epi8(
+                        _mm_loadu_si128(self.bytes.as_ptr().add(self.position).cast()),
+                        _mm_set1_epi8(self.byte as i8),
+                    )) as u32
+                };
+                self.position += 16;
+                if self.matches != 0 {
+                    continue;
+                }
+                // Avoid scanning a wide text/blob field in narrow blocks.
+                let found = memchr(self.byte, &self.bytes[self.position..]);
+                if let Some(offset) = found {
+                    self.position += offset + 1;
+                    return Some(self.position - 1);
+                }
+                self.position = self.bytes.len();
+                return None;
+            }
+            while self.position < self.bytes.len() {
+                let position = self.position;
+                self.position += 1;
+                if self.bytes[position] == self.byte {
+                    return Some(position);
+                }
+            }
+            return None;
+        }
+    }
+}
+
+fn load_field_delimiters(byte: u8, bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    #[cfg(target_arch = "x86_64")]
+    {
+        LoadFieldDelimiters {
+            bytes,
+            byte,
+            position: 0,
+            block_start: 0,
+            matches: 0,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        memchr::memchr_iter(byte, bytes)
+    }
+}
+
 struct EscapedLoadFieldScratch {
     bytes: Vec<u8>,
     memory_charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
@@ -4506,7 +4585,7 @@ impl CompiledLoadRowProgram {
             || self
                 .escaped_by
                 .is_none_or(|escape| memchr(escape, line).is_none()))
-        .then(|| memchr::memchr_iter(self.field_terminator, line));
+        .then(|| load_field_delimiters(self.field_terminator, line));
         while field_idx < self.num_fields && start <= line.len() {
             let mut end = start;
             let mut has_escape = false;
@@ -7521,6 +7600,34 @@ mod tests {
         let line = b"hello\\tworld\\n";
         let row = parser.parse_row(line, &plan, 1).unwrap();
         assert_eq!(row[0], Value::String("hello\tworld\n".to_string()));
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn block_delimiters_match_memchr_for_all_bytes_and_boundaries() {
+        for byte in 0..=255u8 {
+            for length in [0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 4099] {
+                for offset in [0, 1, 7, 15] {
+                    for shape in 0..3 {
+                        let mut bytes = vec![byte ^ 1; offset + length];
+                        for (position, value) in bytes[offset..].iter_mut().enumerate() {
+                            *value = match shape {
+                                0 => byte,
+                                1 => (position.wrapping_mul(37) + position / 5) as u8,
+                                _ if position % 127 == 0 => byte,
+                                _ => byte ^ 1,
+                            };
+                        }
+                        let bytes = &bytes[offset..];
+                        let expected = memchr::memchr_iter(byte, bytes).collect::<Vec<_>>();
+                        let mut delimiters = load_field_delimiters(byte, bytes);
+                        assert_eq!(delimiters.by_ref().collect::<Vec<_>>(), expected);
+                        assert_eq!(delimiters.next(), None);
+                        assert_eq!(delimiters.next(), None);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

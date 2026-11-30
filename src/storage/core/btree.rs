@@ -2705,16 +2705,17 @@ impl BulkIndexPageWriter {
     }
 
     fn append_leaf(&mut self, page_id: u64, image: &mut [u8], txn_id: u64, lsn: u64) {
+        debug_assert_eq!(image.len(), PAGE_SIZE);
+        debug_assert_eq!(read_u32(image, 0), INDEX_PAGE_MAGIC);
         // Direct stream builders bypass write_page's writer-bound stamp.
         // Publish the same conservative bound for every encoded leaf layout
-        // before refreshing its checksum, so an active loader cannot appear
-        // all-visible to covering scans. DDL's zero bound stays unchanged.
+        // so an active loader cannot appear all-visible to covering scans.
+        // append stamps ownership and computes the checksum after all header
+        // updates. DDL's zero bound stays unchanged.
         let offset = INDEX_HEADER_BYTES + LEAF_OFF_PAGE_MAX_TRX_ID;
         write_u64(image, offset, read_u64(image, offset).max(txn_id));
         if lsn != 0 {
-            set_page_lsn_if_formatted(image, lsn);
-        } else {
-            refresh_page_checksum(image);
+            set_page_lsn(image, lsn);
         }
         self.append(page_id, image);
     }
@@ -2846,8 +2847,8 @@ impl IndexFile {
             // Crash recovery plans a heap rebuild instead of replaying a long
             // logical-redo tail (`precheck_recovery_index`). Report that as
             // planned so operators do not mistake it for a structural failure.
-            let planned = fs::read(&marker)
-                .is_ok_and(|contents| contents == PLANNED_REBUILD_MARKER);
+            let planned =
+                fs::read(&marker).is_ok_and(|contents| contents == PLANNED_REBUILD_MARKER);
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 if planned {
@@ -2871,9 +2872,7 @@ impl IndexFile {
 
     pub(super) fn persist_planned_rebuild_marker(path: &Path) -> Result<(), QueryError> {
         let mut marker = File::create(path.with_extension("idx.failed")).map_err(io_err)?;
-        marker
-            .write_all(PLANNED_REBUILD_MARKER)
-            .map_err(io_err)?;
+        marker.write_all(PLANNED_REBUILD_MARKER).map_err(io_err)?;
         marker.sync_all().map_err(io_err)?;
         if let Some(parent) = path.parent() {
             crate::platform::fs::sync_path(parent).map_err(io_err)?;
@@ -3842,11 +3841,14 @@ impl IndexFile {
         durability: DurabilityMode,
     ) -> Result<(), QueryError> {
         if durability != DurabilityMode::Memory {
-            if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(io_err)?; }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(io_err)?;
+            }
             let mut marker = File::create(path.with_extension("rtree.failed")).map_err(io_err)?;
             marker.write_all(&u64::MAX.to_le_bytes()).map_err(io_err)?;
             marker.sync_all().map_err(io_err)?;
-            crate::platform::fs::sync_path(path.parent().expect("index directory")).map_err(io_err)?;
+            crate::platform::fs::sync_path(path.parent().expect("index directory"))
+                .map_err(io_err)?;
         }
         Ok(())
     }
@@ -3854,7 +3856,11 @@ impl IndexFile {
     /// A failed rebuild must remain fenced until its complete image is durable.
     fn finish_rebuilt_index(self) -> Result<Self, QueryError> {
         self.flush()?;
-        let extension = if self.spatial.is_some() { "rtree" } else { "idx" };
+        let extension = if self.spatial.is_some() {
+            "rtree"
+        } else {
+            "idx"
+        };
         let mut removed = false;
         for suffix in ["failed", "corrupt"] {
             match fs::remove_file(self.path.with_extension(format!("{extension}.{suffix}"))) {
@@ -3863,7 +3869,10 @@ impl IndexFile {
                 Err(e) => return Err(io_err(e)),
             }
         }
-        if removed { crate::platform::fs::sync_path(self.path.parent().expect("index directory")).map_err(io_err)?; }
+        if removed {
+            crate::platform::fs::sync_path(self.path.parent().expect("index directory"))
+                .map_err(io_err)?;
+        }
         Ok(self)
     }
 
@@ -6933,7 +6942,7 @@ impl IndexFile {
             // Deferred pins prevent writeback until the real record is
             // appended and finalize_deferred publishes its LSN.
             0
-        } else if let Some(lsn)=btree_logical_wal::current() {
+        } else if let Some(lsn) = btree_logical_wal::current() {
             lsn
         } else if self.durability == DurabilityMode::Memory {
             0
@@ -8026,7 +8035,9 @@ impl IndexFile {
             };
             chain.advance(next_leaf)?;
             leaf_id = next_leaf;
-            pinned = self.buffer_pool.pin_page_borrowed_ref(self.page_key_ref(leaf_id))?;
+            pinned = self
+                .buffer_pool
+                .pin_page_borrowed_ref(self.page_key_ref(leaf_id))?;
         }
     }
 
@@ -8496,7 +8507,9 @@ impl IndexFile {
         let mut entries: Vec<E> = Vec::new();
         let mut seen = dedup_row_ids.then(crate::util::fast_hash::ah_hash_set);
         for range in leaf_ranges {
-            let pinned = self.buffer_pool.pin_page_ref(self.page_key_ref(range.leaf_id))?;
+            let pinned = self
+                .buffer_pool
+                .pin_page_ref(self.page_key_ref(range.leaf_id))?;
             let result = pinned.with_index_raw_bytes(|buf| {
                 lookup_leaf_entries_many_page_bytes(
                     buf,
@@ -8512,7 +8525,8 @@ impl IndexFile {
             if let Some(next_leaf) = result.next_leaf {
                 for offset in result.continue_key_offsets {
                     let _page_max_trx_id = self.collect_lookup_entries_from_leaf(
-                        self.buffer_pool.pin_page_ref(self.page_key_ref(next_leaf))?,
+                        self.buffer_pool
+                            .pin_page_ref(self.page_key_ref(next_leaf))?,
                         &keys[range.start + offset],
                         range.start + offset,
                         exact,
@@ -8826,7 +8840,9 @@ impl IndexFile {
         }
         merge_adjacent_leaf_key_ranges(&mut leaf_ranges);
         for range in leaf_ranges {
-            let pinned = self.buffer_pool.pin_page_ref(self.page_key_ref(range.leaf_id))?;
+            let pinned = self
+                .buffer_pool
+                .pin_page_ref(self.page_key_ref(range.leaf_id))?;
             let result = pinned.with_index_raw_bytes(|buf| {
                 keys_first_visible_match_leaf_page(
                     buf,
@@ -8934,7 +8950,9 @@ impl IndexFile {
         let mut entries: Vec<(u32, RowId)> = Vec::new();
         let mut seen = dedup_row_ids.then(crate::util::fast_hash::ah_hash_set);
         for range in leaf_ranges {
-            let pinned = self.buffer_pool.pin_page_ref(self.page_key_ref(range.leaf_id))?;
+            let pinned = self
+                .buffer_pool
+                .pin_page_ref(self.page_key_ref(range.leaf_id))?;
             let native = if exact {
                 pinned.packed_leaf_lookup_many_keyed(
                     &keys[range.start..range.end],
@@ -9027,7 +9045,9 @@ impl IndexFile {
                 return Ok(page_max_trx_id);
             };
             chain.advance(next_leaf)?;
-            pinned = self.buffer_pool.pin_page_ref(self.page_key_ref(next_leaf))?;
+            pinned = self
+                .buffer_pool
+                .pin_page_ref(self.page_key_ref(next_leaf))?;
         }
     }
 
@@ -9914,13 +9934,21 @@ impl IndexFile {
         }
     }
 
-    fn flush(&self) -> Result<(), QueryError> { self.flush_with_sync(true) }
+    fn flush(&self) -> Result<(), QueryError> {
+        self.flush_with_sync(true)
+    }
 
-    fn flush_without_sync(&self) -> Result<(), QueryError> { self.flush_with_sync(false) }
+    fn flush_without_sync(&self) -> Result<(), QueryError> {
+        self.flush_with_sync(false)
+    }
 
     fn flush_with_sync(&self, sync: bool) -> Result<(), QueryError> {
         if let Some(spatial) = &self.spatial {
-            return if sync { spatial.flush() } else { spatial.flush_without_sync() };
+            return if sync {
+                spatial.flush()
+            } else {
+                spatial.flush_without_sync()
+            };
         }
         #[cfg(test)]
         INDEX_FLUSH_TEST_HOOK.with(|hook| {
@@ -9965,7 +9993,9 @@ impl IndexFile {
         file.flush().map_err(io_err)?;
         if sync {
             self.buffer_pool.sync_cached_and_direct_file(
-                &self.file_key, file, self.durability == DurabilityMode::Strict,
+                &self.file_key,
+                file,
+                self.durability == DurabilityMode::Strict,
             )?;
         }
         self.dirty_meta.store(false, Ordering::Release);
@@ -13803,6 +13833,86 @@ fn encode_single_int_leaf_page(
 #[cfg(test)]
 mod fixed_leaf_stream_encoding_tests {
     use super::*;
+
+    #[test]
+    fn bulk_leaf_writer_preserves_final_bytes_and_visibility_stamps() {
+        let root = std::path::Path::new("/tmp/mydb");
+        std::fs::create_dir_all(root).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("bulk-leaf-stamps-")
+            .tempdir_in(root)
+            .unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(&dir.path().join("wal")).unwrap(),
+        ));
+        let pool = BufferPool::new(
+            256,
+            log.clone(),
+            DurabilityMode::Strict,
+            Duration::from_millis(DEFAULT_LOCK_WAIT_MS),
+        );
+        let path = dir.path().join("bulk.idx");
+        let index =
+            IndexFile::open_with_durability(path.clone(), log, DurabilityMode::Strict, pool)
+                .unwrap();
+        let mut writer = BulkIndexPageWriter::new(&index, "test bulk index is closed").unwrap();
+        let layouts = [
+            vec![KeyPart::Int(7)],
+            vec![KeyPart::Int(i64::MIN), KeyPart::Int(i64::MAX)],
+            vec![KeyPart::String("évent-東京".into())],
+        ];
+        let mut page_id = 2;
+        for parts in layouts {
+            for bound in [0, 700] {
+                for txn_id in [0, 31, 900] {
+                    for existing_lsn in [0, 71] {
+                        for lsn in [0, 1234] {
+                            let mut leaf = IndexLeafPage::new(
+                                vec![IndexEntry {
+                                    key: IndexKey::from(parts.clone()),
+                                    row_id: RowId {
+                                        page_id: 5,
+                                        slot_id: 9,
+                                    },
+                                }],
+                                Some(99),
+                            );
+                            leaf.raise_page_max_trx_id(bound);
+                            let mut image = encode_index_tree_page(&IndexPage::Leaf(leaf)).unwrap();
+                            set_page_lsn_if_formatted(&mut image, existing_lsn);
+                            // The original sequence finalized the temporary
+                            // image before copying and stamping its identity.
+                            let mut expected = image.clone();
+                            let offset = INDEX_HEADER_BYTES + LEAF_OFF_PAGE_MAX_TRX_ID;
+                            write_u64(&mut expected, offset, bound.max(txn_id));
+                            if lsn != 0 {
+                                set_page_lsn_if_formatted(&mut expected, lsn);
+                            } else {
+                                refresh_page_checksum(&mut expected);
+                            }
+                            stamp_page_owner(&mut expected, &writer.owner, page_id);
+                            refresh_page_checksum(&mut expected);
+                            writer.append_leaf(page_id, &mut image, txn_id, lsn);
+                            assert_eq!(writer.images, expected);
+                            assert!(backup_page_valid(&writer.images));
+                            validate_page_owner(&writer.images, &writer.owner, page_id).unwrap();
+                            writer.flush().unwrap();
+                            let mut file = File::open(&path).unwrap();
+                            std::io::Seek::seek(
+                                &mut file,
+                                std::io::SeekFrom::Start(page_id * PAGE_SIZE as u64),
+                            )
+                            .unwrap();
+                            let mut persisted = vec![0; PAGE_SIZE];
+                            std::io::Read::read_exact(&mut file, &mut persisted).unwrap();
+                            assert_eq!(persisted, expected);
+                            page_id += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn fixed_leaf_batches_match_general_page_encoder() {
@@ -19689,7 +19799,8 @@ impl IndexRangeReverseCursor {
         let (leaf_id, generation) = {
             let index = self.index.read();
             let _structure = index.structure_lock.read_recursive();
-            let leaf = index.find_leaf_for_reverse_range_start(self.low.as_ref(), high.as_ref(), None)?;
+            let leaf =
+                index.find_leaf_for_reverse_range_start(self.low.as_ref(), high.as_ref(), None)?;
             (leaf, index.mutation_generation.load(Ordering::Acquire))
         };
         self.high = high;
@@ -22519,12 +22630,24 @@ fn validate_index_tree(
                     ));
                 }
                 let bound_bytes = page.keys.iter().fold(0usize, |total, entry| {
-                    entry.key.0.iter().fold(total.saturating_add(
-                        entry.key.0.capacity().saturating_mul(std::mem::size_of::<KeyPart>())
-                    ), |bytes, part| bytes.saturating_add(range_order_key_part_capacity_bytes(part)))
+                    entry.key.0.iter().fold(
+                        total.saturating_add(
+                            entry
+                                .key
+                                .0
+                                .capacity()
+                                .saturating_mul(std::mem::size_of::<KeyPart>()),
+                        ),
+                        |bytes, part| {
+                            bytes.saturating_add(range_order_key_part_capacity_bytes(part))
+                        },
+                    )
                 });
-                charge.try_grow(bound_bytes.saturating_mul(4)
-                    .saturating_add(page.children.len().saturating_mul(256)))?;
+                charge.try_grow(
+                    bound_bytes
+                        .saturating_mul(4)
+                        .saturating_add(page.children.len().saturating_mul(256)),
+                )?;
                 for (ordinal, child) in page.children.into_iter().enumerate() {
                     let child_low = ordinal
                         .checked_sub(1)

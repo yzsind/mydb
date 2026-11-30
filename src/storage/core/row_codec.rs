@@ -309,7 +309,7 @@ pub(crate) struct DirectRowPayloadBuilder<'a> {
 }
 
 impl DirectRowPayloadBuilder<'_> {
-    #[inline]
+    #[inline(always)]
     fn next_fixed_slot(&mut self) -> Result<(&ColumnKind, &mut [u8]), QueryError> {
         let idx = self.next_column;
         let column = self.program.layout.columns.get(idx).ok_or_else(|| {
@@ -424,7 +424,7 @@ impl DirectRowPayloadBuilder<'_> {
         write_signed_le_width(stored, out)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn push_string_bytes(&mut self, value: &[u8]) -> Result<(), QueryError> {
         let idx = self.next_column;
         let column = self.program.layout.columns.get(idx).ok_or_else(|| {
