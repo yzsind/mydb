@@ -14,6 +14,7 @@ pub(super) struct Projection {
     dim: usize,
     axes: Vec<f64>,
     shrink: f64,
+    pub(super) prefix_scales: Vec<f32>,
 }
 
 #[cfg(target_os = "macos")]
@@ -56,7 +57,7 @@ impl Projection {
         self.axes.len() / self.dim
     }
     pub(super) fn allocated_bytes(&self) -> usize {
-        self.axes.capacity() * 8
+        self.axes.capacity() * 8 + self.prefix_scales.capacity() * 4
     }
 
     #[cfg(target_os = "macos")]
@@ -160,7 +161,17 @@ impl Projection {
             .unwrap_or(rank - 1)
             + 1;
         let prefix = prefix.next_multiple_of(32).clamp(32, rank + 1 - 32);
-        Some((Self::validated(dim, axes).ok()?, prefix))
+        let mut projection = Self::validated(dim, axes).ok()?;
+        // Normalize axis magnitudes before fitting the per-row four-bit scales.
+        // Flooring also keeps queries outside the training subspace representable.
+        let strongest = eig[dim - 2].max(f64::EPSILON);
+        projection.prefix_scales = eig
+            .iter()
+            .rev()
+            .take(prefix)
+            .map(|&v| (v / strongest).clamp(1. / 256., 1.).sqrt() as f32)
+            .collect();
+        Some((projection, prefix))
     }
 
     fn validated(dim: usize, axes: Vec<f64>) -> Result<Self, QueryError> {
@@ -196,7 +207,12 @@ impl Projection {
         // Store the serialized basis unscaled. Reapply the same certified
         // shrink factor to projected coordinates after every matrix product.
         let shrink = 1.0 / (bound.max(1.0).sqrt() * 1.00001);
-        Ok(Self { dim, axes, shrink })
+        Ok(Self {
+            dim,
+            axes,
+            shrink,
+            prefix_scales: Vec::new(),
+        })
     }
 
     pub(super) fn serialize(&self) -> Vec<u8> {
