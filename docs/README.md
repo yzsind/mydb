@@ -3,9 +3,9 @@
 Public product, SQL, deployment, and operations documentation. Start with the
 [project README](../README.md) for downloads and a first query.
 
-These guides describe the current source checkout, including changes after
-the 1.0.3 release. Product version strings alone do not identify compatible
-physical formats. Read [current source changes](current-source.md) before
+These guides describe the current source checkout. Product version strings
+alone do not identify compatible physical formats. Read
+[current source changes](current-source.md) before
 using a release data directory with a source build; use the matching tag's
 documentation for release packages. Dated release notes and benchmark reports
 retain their original scope and measurements.
@@ -15,6 +15,7 @@ retain their original scope and measurements.
 | Document | Contents |
 | --- | --- |
 | [Project README](../README.md) | Downloads, quick start, building, and client examples |
+| [MyDB 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |
 | [MyDB 1.0.4 Release Notes](release-notes-1.0.4.md) | Property graphs, image embeddings, online DDL, query and replication fixes, and required logical migration |
 | [MyDB 1.0.3 Release Notes](release-notes-1.0.3.md) | Partial indexes, transactional full-text statistics, SQL and recovery fixes, and required logical migration |
 | [MyDB 1.0.2 Release Notes](release-notes-1.0.2.md) | Public preview, changes since 1.0.1, and the required logical migration |
