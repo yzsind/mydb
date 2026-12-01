@@ -33,13 +33,13 @@ See the [1.0.5 release notes](docs/release-notes-1.0.5.md) for changes and migra
 
 | Core advantage | What it gives you |
 | --- | --- |
-| **Built for AI agents** | Native vectors, hybrid retrieval, SQL model calls, and REST/MCP access connect agents with business data. |
+| **Built for AI agents** | Native vectors, RRF hybrid retrieval, SQL model calls, and REST/MCP access connect agents with business data. |
 | **High-performance HTAP** | Transactional reads and writes alongside analytical queries on one dataset, with parallel execution, vectorization, and automatic Zone Maps. |
 | **MySQL compatible** | Reuse MySQL clients, JDBC drivers, common SQL, and ROW/FULL binlog integration. |
 
 Read [Why MyDB](docs/why-mydb.md) for the application benefits, design choices,
-and published evidence behind these advantages. RRF is a technical preview;
-the linked references describe each capability's supported scope.
+and published evidence behind these advantages. The linked references describe
+each capability's supported scope.
 
 ## Performance evaluation
 
@@ -352,8 +352,8 @@ filters inside each retrieval branch before its candidate limit, then join the
 fused IDs back to source text and business records. All branches share the
 statement's transaction view. The [hybrid search guide](docs/hybrid-search.md)
 includes Python retrieval examples, optional external reranking, and a
-[LangChain adapter](examples/python/hybrid_langchain.py). RRF is a technical
-preview; retrieval quality depends on the data, models, and candidate windows.
+[LangChain adapter](examples/python/hybrid_langchain.py). Retrieval quality
+depends on the data, models, and candidate windows.
 
 ### Governed model access and observable calls
 

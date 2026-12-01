@@ -3829,6 +3829,7 @@ fn prepared_limit_offset_and_dml_order_limit_execute() {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }],
         values: None,
         json_table: None,

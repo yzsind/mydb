@@ -269,6 +269,29 @@ fn render_from(
 }
 
 fn render_table_ref(default_database: &str, t: &TableRef, out: &mut String) {
+    if let Some(graph) = &t.graph_table {
+        let name = graph.name.bind(default_database);
+        out.push_str("graph_table (");
+        out.push_str(&q(name.database));
+        out.push('.');
+        out.push_str(&q(name.object));
+        out.push(' ');
+        out.push_str(&graph.body_sql);
+        out.push_str("\n) as ");
+        out.push_str(&q(t.optimizer_hint_name()));
+        if !t.column_aliases.is_empty() {
+            out.push_str(" (");
+            out.push_str(
+                &t.column_aliases
+                    .iter()
+                    .map(|name| q(name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            out.push(')');
+        }
+        return;
+    }
     out.push_str(&qualified_relation(default_database, &t.name));
     if let Some(alias) = &t.alias {
         let (_db, tbl) = split_table_name(default_database, &t.name);

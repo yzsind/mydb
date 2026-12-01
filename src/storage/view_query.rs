@@ -40,6 +40,9 @@ struct QueryData {
     // snapshots. Admission lives as long as its actual allocation capacity.
     _encoded_charge: ControlledMemoryCharge,
 }
+// The serialized query tree is a catalog contract. Changes to serde fields,
+// tags or semantics require reviewing VIEW_QUERY_VERSION and the fixed corpus.
+// Runtime-only parser and executor state must be skipped by the wire types.
 #[derive(Serialize)]
 struct WireRef<'a> {
     format_version: u16,
@@ -53,7 +56,7 @@ struct Wire {
 }
 
 impl ViewQuery {
-    pub const FORMAT_VERSION: u16 = 2;
+    pub const FORMAT_VERSION: u16 = super::format_versions::VIEW_QUERY_VERSION;
 
     /// Validate and encode before any catalog mutation can publish the query.
     pub fn new(select: Select) -> Result<Self, QueryError> {
@@ -441,6 +444,30 @@ mod tests {
         match parse_statement(sql).unwrap() {
             Statement::Select(select) => select,
             other => panic!("expected SELECT: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn release_format_golden_semantic_views() {
+        use crate::storage::format_golden::golden;
+
+        let ordinary = ViewQuery::new(select(
+            "SELECT ROW_NUMBER() OVER(ORDER BY c.id) AS n, t.id \
+             FROM (SELECT 1 AS id UNION ALL SELECT 2) AS c \
+             JOIN test.t AS t ON t.id = c.id WHERE t.id > 0",
+        ))
+        .unwrap();
+        golden!("view-query", ordinary.encoded().as_bytes());
+        let mut graph = select(
+            "SELECT g.id FROM GRAPH_TABLE (test.kg MATCH (n:N) \
+             COLUMNS (CAST(n.id AS INT64) AS id)) AS g",
+        );
+        graph.from[0].graph_table.as_mut().unwrap().bound_graph_id = Some(17);
+        let graph = ViewQuery::new(graph).unwrap();
+        golden!("view-graph-query", graph.encoded().as_bytes());
+        for query in [ordinary, graph] {
+            let decoded = ViewQuery::decode(query.encoded()).unwrap();
+            assert_eq!(decoded.select(), query.select());
         }
     }
 

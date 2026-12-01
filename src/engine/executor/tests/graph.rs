@@ -1310,3 +1310,569 @@ fn graph_distinct_walk_and_optional_counts_preserve_bags_and_nulls() {
     let q = "MATCH (:N {k:1})-[:R]->{2,2}(n:N) RETURN DISTINCT CAST(n.k AS INT64)";
     assert_eq!(rows(&engine, session, q), vec![vec![Value::Int(1)]]);
 }
+
+fn sql_graph_rows(
+    engine: &StorageQueryEngine,
+    session: &mut SessionContext,
+    sql: &str,
+) -> ResultSet {
+    let QueryResponse::ResultSet(result) = query(engine, session, sql)
+        .materialize()
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    else {
+        panic!("expected rows from {sql}");
+    };
+    result
+}
+
+#[test]
+fn graph_table_matches_gql_and_exposes_a_sql_relation() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(
+        &engine,
+        &mut session,
+        "INSERT (a:N {id:1}), (b:N {id:2}), (c:N {id:3}),
+         (a)-[:E]->(b), (a)-[:E]->(b), (b)-[:E]->(b), (b)-[:E]->(c)",
+    );
+    let gql = "MATCH p = TRAIL (a IS N {id:1})-[IS E]->{1,3}(b IS N)
+               RETURN CAST(b.id AS INT64) AS id, PATH_LENGTH(p) AS hops ORDER BY hops, id";
+    let expected = sql_graph_rows(&engine, &mut session, gql);
+    query(&engine, &mut session, "SESSION RESET GRAPH");
+    let source = "GRAPH_TABLE (test.kg
+                   MATCH p = TRAIL (a IS N {id:1})-[IS E]->{1,3}(b IS N)
+                   COLUMNS (CAST(b.id AS INT64) AS id, PATH_LENGTH(p) AS hops))";
+    let answer = sql_graph_rows(
+        &engine,
+        &mut session,
+        &format!("SELECT g.* FROM {source} g ORDER BY hops,id"),
+    );
+    assert_eq!(answer.rows, expected.rows);
+    assert_eq!(
+        answer
+            .columns
+            .iter()
+            .map(|col| (&col.name, &col.column_type))
+            .collect::<Vec<_>>(),
+        expected
+            .columns
+            .iter()
+            .map(|col| (&col.name, &col.column_type))
+            .collect::<Vec<_>>(),
+    );
+
+    query(
+        &engine,
+        &mut session,
+        "CREATE TABLE doc (id BIGINT PRIMARY KEY)",
+    );
+    query(&engine, &mut session, "INSERT INTO doc VALUES (2),(3),(4)");
+    for join in [
+        format!("doc d LEFT JOIN {source} g ON g.id=d.id"),
+        format!("{source} g RIGHT JOIN doc d ON g.id=d.id"),
+    ] {
+        assert_eq!(
+            sql_graph_rows(
+                &engine,
+                &mut session,
+                &format!(
+                    "SELECT d.id, MIN(g.hops) AS hops FROM {join} GROUP BY d.id ORDER BY d.id"
+                )
+            )
+            .rows,
+            vec![
+                vec![Value::Int(2), Value::Int(1)],
+                vec![Value::Int(3), Value::Int(2)],
+                vec![Value::Int(4), Value::Null],
+            ],
+        );
+    }
+    let ids = vec![vec![Value::Int(2)], vec![Value::Int(3)]];
+    for sql in [
+        format!("WITH hits AS (SELECT DISTINCT id FROM {source}) SELECT id FROM hits ORDER BY id"),
+        format!("SELECT id FROM (SELECT DISTINCT id FROM {source}) hits ORDER BY id"),
+        format!("SELECT DISTINCT g.doc_id AS id FROM {source} AS g(doc_id, depth) ORDER BY id"),
+    ] {
+        assert_eq!(
+            sql_graph_rows(&engine, &mut session, &sql).rows,
+            ids,
+            "{sql}"
+        );
+    }
+    query(
+        &engine,
+        &mut session,
+        &format!("CREATE TABLE graph_copy AS SELECT DISTINCT id FROM {source}"),
+    );
+    query(
+        &engine,
+        &mut session,
+        "CREATE TABLE graph_copy2 (id BIGINT)",
+    );
+    query(
+        &engine,
+        &mut session,
+        &format!("INSERT INTO graph_copy2 SELECT DISTINCT id FROM {source}"),
+    );
+    for table in ["graph_copy", "graph_copy2"] {
+        assert_eq!(
+            sql_graph_rows(
+                &engine,
+                &mut session,
+                &format!("SELECT id FROM {table} ORDER BY id")
+            )
+            .rows,
+            ids
+        );
+    }
+    assert_eq!(
+        sql_graph_rows(
+            &engine,
+            &mut session,
+            "SELECT * FROM GRAPH_TABLE (kg MATCH (n:N {id:3})
+             OPTIONAL MATCH (n)-[:E]->(o)
+             RETURN CAST(o.id AS INT64) AS id, COUNT(o) AS edges)"
+        )
+        .rows,
+        vec![vec![Value::Null, Value::Int(0)]],
+    );
+    let write_target =
+        format!("UPDATE {source} doc JOIN graph_copy2 d ON d.id=doc.id SET doc.id=9");
+    assert!(engine
+        .execute_with_session(&mut session, &write_target)
+        .is_err());
+    assert_eq!(
+        sql_graph_rows(&engine, &mut session, "SELECT id FROM doc ORDER BY id").rows,
+        vec![
+            vec![Value::Int(2)],
+            vec![Value::Int(3)],
+            vec![Value::Int(4)]
+        ]
+    );
+    for sql in [
+        "SELECT * FROM GRAPH_TABLE (kg INSERT (:N {id:9}) RETURN 1)",
+        "SELECT * FROM GRAPH_TABLE (kg MATCH (n where n.id = outside.id) RETURN n)",
+        "SELECT * FROM LATERAL GRAPH_TABLE (kg MATCH (n) RETURN n) g",
+        "SELECT * FROM GRAPH_TABLE (kg MATCH (n) COLUMNS (n.id AS x,n.id AS X))",
+        "SELECT * FROM GRAPH_TABLE (kg MATCH (n) COLUMNS (CAST(n.id AS INT64)))",
+    ] {
+        assert!(
+            engine
+                .execute_with_session(&mut session, sql)
+                .and_then(QueryResponse::materialize)
+                .is_err(),
+            "{sql}"
+        );
+    }
+    let locking = engine.execute_with_session(
+        &mut session,
+        "SELECT * FROM GRAPH_TABLE (kg MATCH (n) RETURN n) FOR UPDATE",
+    );
+    assert!(
+        matches!(locking, Err(error) if error.is(crate::error::catalog::ER_NOT_SUPPORTED_YET)
+        && error.message().contains("GRAPH_TABLE"))
+    );
+}
+
+#[test]
+fn graph_table_fusion_matches_materialized_gql_and_prepares_mixed_parameters() {
+    use crate::engine::api::QueryEngine;
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(
+        &engine,
+        &mut session,
+        "INSERT (r:Root {k:'seed',bad:'text'}),
+                (a:Passage {tenant:7,id:2}), (b:Passage {tenant:7,id:3}),
+                (d:Passage {tenant:7,id:4}), (x:Passage {tenant:8,id:2}),
+                (r)-[:E]->(a), (r)-[:E]->(a), (a)-[:E]->(b),
+                (r)-[:E]->(d), (r)-[:E]->(x)",
+    );
+    query(&engine, &mut session,
+        "CREATE TABLE graph_docs(tenant BIGINT, id BIGINT, body TEXT, embedding VECTOR(2) NOT NULL,
+          deleted INT NOT NULL, priority INT NOT NULL, PRIMARY KEY(tenant,id), FULLTEXT KEY ft(body))");
+    query(
+        &engine,
+        &mut session,
+        "INSERT INTO graph_docs VALUES
+           (7,1,'database query planner','[0,1]',0,10),
+           (7,2,'database execution','[1,0]',0,5),
+           (7,3,'snapshot visibility','[0,1]',0,50),
+           (7,4,'database database','[1,0]',1,100),
+           (8,2,'database database','[1,0]',0,100)",
+    );
+    let pattern = "MATCH p = TRAIL (r:Root {k:'seed'})-[:E]->{1,3}(n:Passage)
+                   RETURN CAST(n.tenant AS INT64) AS tenant, CAST(n.id AS INT64) AS id,
+                          PATH_LENGTH(p) AS hops";
+    let hits = sql_graph_rows(&engine, &mut session, pattern);
+    let json: Vec<_> = hits
+        .rows
+        .iter()
+        .map(|values| {
+            let [Value::Int(tenant), Value::Int(id), Value::Int(hops)] = values.as_slice() else {
+                panic!("expected integer graph projection: {values:?}");
+            };
+            serde_json::json!({"tenant":tenant,"id":id,"hops":hops})
+        })
+        .collect();
+    let literal = format!("GRAPH_TABLE (kg {pattern})");
+    let materialized = format!("JSON_TABLE('{}', '$[*]' COLUMNS (
+                                  tenant BIGINT PATH '$.tenant', id BIGINT PATH '$.id', hops INT PATH '$.hops'))",
+                               serde_json::to_string(&json).unwrap());
+    let fusion = |source: &str| {
+        format!("SELECT h.tenant,h.id,rrf_score,best_rank,match_count,rrf_details FROM (
+      (SELECT tenant,id FROM graph_docs WHERE tenant=7 AND deleted=0 AND MATCH(body) AGAINST('database')
+       ORDER BY MATCH(body) AGAINST('database') DESC,id LIMIT 10) AS bm25 RRF
+      (SELECT /*+ NO_VECTOR_INDEX */ tenant,id FROM graph_docs WHERE tenant=7 AND deleted=0
+       ORDER BY L2_DISTANCE(embedding,TO_VECTOR('[1,0]')),id LIMIT 10) AS dense RRF
+      (SELECT d.tenant,d.id FROM {source} AS g JOIN graph_docs d ON d.tenant=g.tenant AND d.id=g.id
+       WHERE d.tenant=7 AND d.deleted=0 GROUP BY d.tenant,d.id ORDER BY MIN(g.hops),d.id LIMIT 2) AS graph_hits RRF
+      (SELECT tenant,id FROM graph_docs WHERE tenant=7 AND deleted=0 ORDER BY priority DESC,id LIMIT 3) AS scalar_rank
+      WITH (WEIGHTS=(1,1,0.8,0.3), SCORE_DETAILS=TRUE)
+      ) h ORDER BY rrf_score DESC,best_rank,tenant,id LIMIT 10")
+    };
+    let expected = sql_graph_rows(&engine, &mut session, &fusion(&materialized));
+    let sql = fusion(&literal);
+    let actual = sql_graph_rows(&engine, &mut session, &sql);
+    assert_eq!(actual.rows, expected.rows);
+    assert_eq!(actual.rows[0][1], Value::Int(2));
+    assert_eq!(actual.rows[0][4], Value::UInt(4));
+    let explain = format!("EXPLAIN ANALYZE FORMAT=TREE {sql}");
+    let tree = sql_graph_rows(&engine, &mut session, &explain).rows[0][0].to_display_string();
+    assert!(
+        tree.contains("GraphTableScan") && tree.contains("RRF"),
+        "{tree}"
+    );
+    let json_explain = sql_graph_rows(&engine, &mut session, &format!("EXPLAIN FORMAT=JSON {sql}"));
+    assert!(json_explain.rows[0][0]
+        .to_display_string()
+        .contains("graph_table_scan"));
+
+    let mixed = "SELECT ?, h.id FROM (
+      (SELECT id FROM graph_docs WHERE tenant=? AND deleted=0 ORDER BY id LIMIT ?) RRF
+      (SELECT g.id FROM GRAPH_TABLE (kg FOR seed IN [?] MATCH (:Root {k:seed})-[:E]->(n:Passage)
+        // comment ? ; ) with Unicode 字
+        RETURN DISTINCT CAST(n.id AS INT64) AS id ORDER BY id LIMIT ?) AS g ORDER BY id LIMIT ?)
+      WITH (WEIGHTS=(?,?))) h ORDER BY rrf_score DESC, best_rank, id LIMIT ?";
+    let handle = engine.prepare_cached(&mut session, mixed, 9).unwrap();
+    for (seed, expected) in [("seed", Some(2)), ("missing", None)] {
+        let args = vec![
+            Value::Int(99),
+            Value::Int(7),
+            Value::Int(2),
+            Value::String(seed.into()),
+            Value::Int(3),
+            Value::Int(2),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(1),
+        ];
+        let response = crate::engine::params::with_params(args, || {
+            engine
+                .execute_prepared_statement(&mut session, mixed, (*handle).clone())
+                .unwrap()
+                .unwrap()
+                .materialize()
+                .unwrap()
+        });
+        let QueryResponse::ResultSet(result) = response else {
+            panic!("expected fused rows");
+        };
+        assert_eq!(
+            result.rows,
+            expected
+                .map(|id| vec![vec![Value::Int(99), Value::Int(id)]])
+                .unwrap_or_default()
+        );
+    }
+    let invalid_graph = "SELECT id FROM (
+      (SELECT id FROM graph_docs WHERE tenant=7 AND deleted=0 ORDER BY id LIMIT 1) RRF
+      (SELECT g.id FROM GRAPH_TABLE (kg MATCH (r:Root)
+       COLUMNS (CAST(r.bad AS INT64) AS id)) g ORDER BY id LIMIT 1)
+      WITH (WEIGHTS=(1,0))) h";
+    assert_eq!(
+        sql_graph_rows(&engine, &mut session, invalid_graph).rows,
+        vec![vec![Value::Int(1)]]
+    );
+    assert!(engine
+        .execute_with_session(&mut session, &invalid_graph.replace("(1,0)", "(1,1)"))
+        .and_then(QueryResponse::materialize)
+        .is_err());
+}
+
+#[test]
+fn graph_table_authorization_and_view_dependencies_are_graph_scoped() {
+    use crate::engine::auth::AccountKey;
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut admin = SessionContext::default();
+    query(&engine, &mut admin, "CREATE DATABASE graph_private");
+    query(&engine, &mut admin, "USE graph_private");
+    open_graph(&engine, &mut admin);
+    query(&engine, &mut admin, "INSERT (:N {id:1})");
+    query(&engine, &mut admin, "USE test");
+    query(
+        &engine,
+        &mut admin,
+        "CREATE TABLE permitted(id BIGINT PRIMARY KEY)",
+    );
+    query(&engine, &mut admin, "INSERT INTO permitted VALUES(1)");
+    let graph_sql = "GRAPH_TABLE (graph_private.kg MATCH (n:N)
+                     COLUMNS (CAST(n.id AS INT64) AS id))";
+    query(
+        &engine,
+        &mut admin,
+        &format!("CREATE SQL SECURITY DEFINER VIEW graph_def AS SELECT * FROM {graph_sql}"),
+    );
+    query(
+        &engine,
+        &mut admin,
+        &format!("CREATE SQL SECURITY INVOKER VIEW graph_inv AS SELECT * FROM {graph_sql}"),
+    );
+    let show = sql_graph_rows(&engine, &mut admin, "SHOW CREATE VIEW graph_def");
+    let text = show.rows[0][1].to_display_string().to_ascii_lowercase();
+    assert!(
+        text.contains("graph_table") && text.contains("graph_private"),
+        "{text}"
+    );
+    query(
+        &engine,
+        &mut admin,
+        "CREATE USER 'graph_reader'@'%' IDENTIFIED BY 'pw'",
+    );
+    for table in ["permitted", "graph_def", "graph_inv"] {
+        query(
+            &engine,
+            &mut admin,
+            &format!("GRANT SELECT ON test.{table} TO 'graph_reader'@'%'"),
+        );
+    }
+    let mut reader = SessionContext::default();
+    reader.user = "graph_reader".into();
+    reader.login_user = "graph_reader".into();
+    reader.authenticated_as = AccountKey::new("graph_reader", "%");
+    reader.auth_epoch = engine.db.auth_catalog().epoch;
+    let expected = vec![vec![Value::Int(1)]];
+    assert_eq!(
+        sql_graph_rows(&engine, &mut reader, "SELECT id FROM graph_def").rows,
+        expected
+    );
+    for sql in [
+        format!("SELECT g.id FROM permitted p JOIN {graph_sql} g ON p.id=g.id"),
+        format!("SELECT v.id FROM graph_def v JOIN {graph_sql} g ON v.id=g.id"),
+        "SELECT id FROM graph_inv".to_owned(),
+        format!(
+            "SELECT id FROM (
+           (SELECT id FROM permitted ORDER BY id LIMIT 1) RRF
+           (SELECT id FROM {graph_sql} ORDER BY id LIMIT 1) WITH (WEIGHTS=(1,0))) h"
+        ),
+    ] {
+        assert!(
+            engine
+                .execute_with_session(&mut reader, &sql)
+                .and_then(QueryResponse::materialize)
+                .is_err(),
+            "{sql}"
+        );
+    }
+    query(
+        &engine,
+        &mut admin,
+        "GRANT SELECT ON graph_private.* TO 'graph_reader'@'%'",
+    );
+    assert_eq!(
+        sql_graph_rows(&engine, &mut reader, "SELECT id FROM graph_inv").rows,
+        expected
+    );
+    query(
+        &engine,
+        &mut admin,
+        "REVOKE SELECT ON graph_private.* FROM 'graph_reader'@'%'",
+    );
+    assert!(engine
+        .execute_with_session(&mut reader, "SELECT id FROM graph_inv")
+        .is_err());
+    query(&engine, &mut admin, "USE graph_private");
+    query(&engine, &mut admin, "DROP GRAPH kg");
+    query(&engine, &mut admin, "CREATE GRAPH kg ANY PROPERTY GRAPH");
+    query(&engine, &mut admin, "USE test");
+    let result = engine.execute_with_session(&mut admin, "SELECT id FROM graph_def");
+    assert!(matches!(result, Err(error) if error.is(crate::error::catalog::ER_VIEW_INVALID)));
+}
+
+#[test]
+fn graph_table_fusion_shares_read_committed_and_transaction_snapshots() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut reader = SessionContext::default();
+    let mut writer = SessionContext::default();
+    open_graph(&engine, &mut writer);
+    query(
+        &engine,
+        &mut writer,
+        "INSERT (a:Root {id:0})-[:E]->(:N {id:1})",
+    );
+    query(
+        &engine,
+        &mut reader,
+        "CREATE TABLE graph_snapshot(id BIGINT PRIMARY KEY)",
+    );
+    query(
+        &engine,
+        &mut reader,
+        "INSERT INTO graph_snapshot VALUES(1),(2),(3),(4)",
+    );
+    let sql = "SELECT id,match_count FROM (
+        (SELECT id FROM graph_snapshot ORDER BY id LIMIT 10) RRF
+        (SELECT id FROM GRAPH_TABLE(kg MATCH (:Root {id:0})-[:E]->(n:N)
+          COLUMNS(CAST(n.id AS INT64) AS id)) ORDER BY id LIMIT 10)
+        ) h ORDER BY id";
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let resume = std::sync::Mutex::new(resume_rx);
+    let hook: crate::engine::executor::select::hybrid::BranchHook = Arc::new(move |branch| {
+        if branch == 0 {
+            ready_tx.send(()).unwrap();
+            resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        let writer_engine = &engine;
+        let writer_session = &mut writer;
+        let pending = scope.spawn(move || {
+            ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            query(
+                writer_engine,
+                writer_session,
+                "MATCH (a:Root {id:0}) INSERT (a)-[:E]->(:N {id:2})",
+            );
+            resume_tx.send(()).unwrap();
+        });
+        let _hook = crate::engine::executor::select::hybrid::enter_branch_hook(Some(hook));
+        let rows = sql_graph_rows(&engine, &mut reader, sql).rows;
+        assert_eq!(rows[0][1], Value::UInt(2));
+        assert_eq!(rows[1][1], Value::UInt(1));
+        pending.join().unwrap();
+    });
+    assert_eq!(
+        sql_graph_rows(&engine, &mut reader, sql).rows[1][1],
+        Value::UInt(2)
+    );
+
+    query(&engine, &mut reader, "SESSION SET GRAPH kg");
+    query(
+        &engine,
+        &mut reader,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    query(&engine, &mut reader, "BEGIN");
+    let before = sql_graph_rows(&engine, &mut reader, sql).rows;
+    query(
+        &engine,
+        &mut writer,
+        "MATCH (a:Root {id:0}) INSERT (a)-[:E]->(:N {id:3})",
+    );
+    query(
+        &engine,
+        &mut reader,
+        "MATCH (a:Root {id:0}) INSERT (a)-[:E]->(:N {id:4})",
+    );
+    let during = sql_graph_rows(&engine, &mut reader, sql).rows;
+    assert_eq!(during[2][1], before[2][1]);
+    assert_eq!(during[3][1], Value::UInt(2));
+    query(&engine, &mut reader, "ROLLBACK");
+    let after = sql_graph_rows(&engine, &mut reader, sql).rows;
+    assert_eq!(after[2][1], Value::UInt(2));
+    assert_eq!(after[3][1], before[3][1]);
+}
+
+#[test]
+fn graph_table_memory_failure_releases_shared_query_budget() {
+    use crate::engine::executor::mem_budget::{with_query_budget, MemBudget};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    let values = (1..=256)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    query(
+        &engine,
+        &mut session,
+        &format!("FOR id IN [{values}] INSERT (:N {{id:id}})"),
+    );
+    let sql = format!(
+        "SELECT id FROM GRAPH_TABLE (kg FOR n IN [{values}]
+                       MATCH (p:N) COLUMNS (CAST(p.id AS INT64) AS id))"
+    );
+    let budget = Arc::new(MemBudget::new(128 * 1024));
+    let result = with_query_budget(budget.clone(), || {
+        engine
+            .execute_with_session(&mut session, &sql)
+            .and_then(QueryResponse::materialize)
+    });
+    assert!(
+        matches!(result, Err(ref error) if error.code() == 1037),
+        "{result:?}"
+    );
+    assert_eq!(budget.used(), 0);
+    assert_eq!(
+        sql_graph_rows(&engine, &mut session, "SELECT 1").rows,
+        vec![vec![Value::Int(1)]]
+    );
+}
+
+#[test]
+fn graph_table_zero_rrf_window_keeps_branch_inactive_until_rebound() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_strict_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(
+        &engine,
+        &mut session,
+        "INSERT (:Node {bad:'not an integer'})",
+    );
+    let graph = "SELECT id FROM GRAPH_TABLE (kg MATCH (n:Node)
+                  COLUMNS (CAST(n.bad AS INT64) AS id)) g";
+    let expected = vec![vec![Value::Int(1), Value::UInt(1)]];
+    for branch in [
+        graph.to_owned(),
+        format!("SELECT id FROM ({graph}) g"),
+        format!("WITH hits AS ({graph}) SELECT id FROM hits"),
+    ] {
+        let fusion = format!(
+            "SELECT id,match_count FROM (
+           (SELECT CAST(1 AS SIGNED) AS id ORDER BY id LIMIT 1)
+           RRF ({branch} ORDER BY id LIMIT ?)) h"
+        );
+        query(&engine, &mut session, &format!("PREPARE q FROM '{fusion}'"));
+        query(&engine, &mut session, "SET @limit = 0");
+        assert_eq!(
+            sql_graph_rows(&engine, &mut session, "EXECUTE q USING @limit").rows,
+            expected,
+        );
+        let explain = format!("EXPLAIN ANALYZE FORMAT=TREE {}", fusion.replace('?', "0"));
+        let tree = sql_graph_rows(&engine, &mut session, &explain).rows[0][0].to_display_string();
+        assert!(tree.contains("never executed"), "{tree}");
+        query(&engine, &mut session, "SET @limit = 1");
+        let result = engine
+            .execute_with_session(&mut session, "EXECUTE q USING @limit")
+            .and_then(QueryResponse::materialize);
+        assert!(
+            matches!(result, Err(ref err) if err.message().contains("Cannot cast GQL value")),
+            "{result:?}"
+        );
+        query(&engine, &mut session, "DEALLOCATE PREPARE q");
+    }
+}

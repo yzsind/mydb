@@ -51,6 +51,7 @@ macro_rules! define_children {
                 PhysicalPlan::IndexInLookup { subquery_plan, .. } => out.push(subquery_plan),
                 PhysicalPlan::ValuesScan { .. }
                 | PhysicalPlan::JsonTableScan { .. }
+                | PhysicalPlan::GraphTableScan { .. }
                 | PhysicalPlan::SystemScan { .. }
                 | PhysicalPlan::SeqScan { .. }
                   | PhysicalPlan::SampleScan { .. }

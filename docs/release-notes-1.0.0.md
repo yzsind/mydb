@@ -19,10 +19,10 @@ to remain backward compatible between previews.
   B-tree indexes, MVCC, WAL recovery, cost-based optimization, parallel hash
   joins, vectorized execution, and automatic Zone Maps support mixed workloads.
 - **Native retrieval and AI access.** Store vectors and query HNSW/IVF indexes,
-  combine full-text and vector retrieval, and call configured external models
-  for generation and embeddings from SQL. Optional REST SQL and MCP interfaces
-  share database accounts and permissions. RRF hybrid retrieval remains a
-  technical preview; model inference runs outside MyDB.
+  combine full-text and vector retrieval with SQL RRF, and call configured
+  external models for generation and embeddings from SQL. Model inference runs
+  outside MyDB. Optional REST SQL and MCP interfaces share database accounts
+  and permissions.
 - **Online schema evolution.** Supported index, primary-key, constraint, and
   column changes allow concurrent access during their online build phases.
   Preparation and publication still require barriers; supported lock modes

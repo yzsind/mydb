@@ -745,16 +745,7 @@ fn execute_statement_inner(
         let _fulltext_scoring = select::fulltext_context::enter_fusion(has_fusion);
         if has_fusion {
             crate::parser::rrf::validate_statement(&statement, &|name| {
-                [
-                    crate::parser::USER_VAR_ASSIGN_FUNCTION,
-                    "NEXTVAL",
-                    "SETVAL",
-                    "GET_LOCK",
-                    "RELEASE_LOCK",
-                    "RELEASE_ALL_LOCKS",
-                ]
-                .iter()
-                .any(|function| name.eq_ignore_ascii_case(function))
+                crate::parser::rrf::forbidden_builtin(name)
                     || (db.has_stored_functions()
                         && (name.contains('.')
                             || !crate::engine::cbo::function_cost::is_known_builtin_function(name))
@@ -4539,6 +4530,7 @@ pub(super) fn authorize_prepared_statement_with_epoch(
             return Err(fail_stop);
         }
     }
+    super::graph::authorize_tables(db, session, statement)?;
     // Global SQL privileges never grant ownership of another session's table.
     // Apply this before root/internal-user privilege shortcuts and bound recipes.
     for required in required_privileges {
@@ -5011,6 +5003,7 @@ fn authorization_table_ref(name: &str, alias: Option<&str>) -> TableRef {
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     }
 }
 

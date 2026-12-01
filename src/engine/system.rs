@@ -188,7 +188,7 @@ pub(crate) fn normalize_sql_with_mode(sql: &str, mode: crate::sql_lex::SqlLexMod
                 pending_space = false;
                 out.extend_from_slice(bytes);
             }
-            SqlSegmentKind::Quoted { .. } => {
+            SqlSegmentKind::Quoted { .. } | SqlSegmentKind::GraphTable { .. } => {
                 if pending_space && !out.is_empty() && out.last() != Some(&b' ') {
                     out.push(b' ');
                 }

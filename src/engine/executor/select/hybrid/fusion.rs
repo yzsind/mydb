@@ -32,6 +32,7 @@ pub(in crate::engine::executor::select) fn open_plan(
     let PhysicalPlan::RrfFusion {
         inputs,
         spec,
+        collect_score_details,
         output_window,
         columns,
         ..
@@ -43,7 +44,7 @@ pub(in crate::engine::executor::select) fn open_plan(
     // Every FULLTEXT branch reads corpus statistics at this same TxnView;
     // no live row-count estimate needs to be frozen ahead of branch startup.
     let width = columns.len() - 3 - usize::from(spec.score_details);
-    let rankers = spec.score_details.then(|| {
+    let rankers = collect_score_details.then(|| {
         spec.branches
             .iter()
             .map(|branch| ranker(db, &branch.query))
@@ -64,7 +65,9 @@ pub(in crate::engine::executor::select) fn open_plan(
     let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
     for (branch_index, input) in inputs.iter().enumerate() {
         crate::engine::cancel::check_cancelled()?;
-        if weights[branch_index] == 0.0 {
+        if weights[branch_index] == 0.0
+            || !super::sources::branch_has_rows(&spec.branches[branch_index].query)?
+        {
             continue;
         }
         with_branch_scope(db, txn, &spec.branches[branch_index].query, |select| {
@@ -91,7 +94,7 @@ pub(in crate::engine::executor::select) fn open_plan(
             // Each input stream has a stable row schema. Compile once, retaining
             // the shared projection evaluator's aggregate and scalar fallbacks.
             let mut identity_program = None;
-            let order_projection = spec.score_details.then(|| {
+            let order_projection = collect_score_details.then(|| {
                 select
                     .order_by
                     .iter()
@@ -146,7 +149,7 @@ pub(in crate::engine::executor::select) fn open_plan(
                         .saturating_add(payload)
                         .saturating_add(key_capacity)
                         .saturating_add(representation.capacity())
-                        .saturating_add(if spec.score_details {
+                        .saturating_add(if *collect_score_details {
                             inputs.len() * 64
                         } else {
                             0
@@ -174,7 +177,7 @@ pub(in crate::engine::executor::select) fn open_plan(
                             best: u64::MAX,
                             matches: 0,
                             ranks: [0; 8],
-                            ordered: spec.score_details.then(|| vec![None; inputs.len()]),
+                            ordered: collect_score_details.then(|| vec![None; inputs.len()]),
                         })
                     }
                     hashbrown::hash_map::Entry::Occupied(occupied) => {
@@ -308,7 +311,7 @@ pub(in crate::engine::executor::select) fn open_plan(
         values.push(Value::Double(entry.score));
         values.push(Value::UInt(entry.best));
         values.push(Value::UInt(entry.matches));
-        if spec.score_details {
+        if *collect_score_details {
             let details=spec.branches.iter().enumerate().map(|(i,branch)| {
                 let rank=entry.ranks[i];
                 let order_values=entry.ordered.as_ref().and_then(|ordered|ordered[i].as_ref()).map(|values|values.iter().map(ordered_json).collect::<Vec<_>>());
@@ -317,6 +320,10 @@ pub(in crate::engine::executor::select) fn open_plan(
             let bytes = crate::engine::json::from_serde(&serde_json::Value::Array(details));
             charge.add_non_spillable(bytes.capacity())?;
             values.push(Value::Json(bytes));
+        } else if spec.score_details {
+            // Preserve the internal schema for the derived relation. The
+            // enclosing projection has proved it cannot observe this slot.
+            values.push(Value::Null);
         }
         rows.push(PlanRow::from_fields(
             values

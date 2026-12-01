@@ -2420,6 +2420,7 @@ impl QueryExpr {
                     index_hints: Vec::new(),
                     partitions: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                     column_aliases: Vec::new(),
                 }],
                 derived: Some(Self::Rrf(rrf)),
@@ -2718,8 +2719,31 @@ pub struct TableRef {
     /// catalog lookup. See `GenerateSeriesSpec` and
     /// `docs/generate-series-design.md`.
     pub generate_series: Option<Box<GenerateSeriesSpec>>,
+    /// A read-only property graph relation rather than a catalog table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_table: Option<Box<GraphTableSource>>,
     /// Derived output aliases whose width is known only after binding.
     pub column_aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphTableSource {
+    pub name: QualifiedName,
+    pub program: crate::graph::Program,
+    /// Original graph program, used only for SQL presentation.
+    pub body_sql: String,
+    /// A stored view keeps the identity of its referenced graph generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_graph_id: Option<u64>,
+    #[serde(skip)]
+    pub view_security: Option<std::sync::Arc<crate::engine::auth::AuthorizationContext>>,
+}
+
+impl TableRef {
+    pub(crate) fn has_table_function(&self) -> bool {
+        self.generate_series.is_some() || self.graph_table.is_some()
+    }
 }
 
 impl TableRef {

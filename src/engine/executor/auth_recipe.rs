@@ -150,6 +150,7 @@ impl BoundAccessRecipe {
             partitions: Vec::new(),
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         };
         let mut bindings = vec![binder.binding(&primary, None)?];
         for join in &joins {
@@ -502,6 +503,19 @@ impl Binder<'_> {
             reference.name.to_ascii_lowercase(),
             format!("{database}.{table}").to_ascii_lowercase(),
         ];
+        if reference.graph_table.is_some() {
+            let columns: BTreeSet<_> = super::graph::table_columns(reference)
+                .ok()?
+                .into_iter()
+                .map(|column| column.name.to_ascii_lowercase())
+                .collect();
+            return Some(Binding {
+                object: None,
+                names,
+                visible: columns.clone(),
+                columns,
+            });
+        }
         if let Some(derived) = derived {
             let columns = match derived {
                 SubQuery::Select(s) => self.select_output_names(s)?,

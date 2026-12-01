@@ -1197,6 +1197,7 @@ mod tests {
                 partitions: vec![],
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             }],
             joins: vec![],
             selection: None,
@@ -1248,6 +1249,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(gt(qid("v", "a"), lit(10)));
@@ -1281,6 +1283,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(gt(qid("v", "missing"), lit(10)));
@@ -1309,6 +1312,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(gt(qid("v", "a"), lit(10)));
@@ -1339,6 +1343,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(gt(qid("v", "n"), lit(10)));
@@ -1364,6 +1369,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(and(
@@ -1395,6 +1401,7 @@ mod tests {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }];
         outer.derived = Some(SubQuery::Select(Box::new(inner)));
         outer.selection = Some(gt(qid("v", "x"), lit(10)));

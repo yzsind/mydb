@@ -308,6 +308,7 @@ pub(super) fn mark_covering_index_recursive_with_extra(
         }
         PhysicalPlan::ValuesScan { .. }
         | PhysicalPlan::JsonTableScan { .. }
+        | PhysicalPlan::GraphTableScan { .. }
         | PhysicalPlan::SystemScan { .. }
         | PhysicalPlan::SeqScan { .. }
         | PhysicalPlan::SampleScan { .. }
@@ -974,6 +975,7 @@ impl ColumnPruningRefs {
             | PhysicalPlan::GenerateSeries { filter, .. }
             | PhysicalPlan::ValuesScan { filter, .. }
             | PhysicalPlan::JsonTableScan { filter, .. }
+            | PhysicalPlan::GraphTableScan { filter, .. }
             | PhysicalPlan::SystemScan { filter, .. }
             | PhysicalPlan::IndexLookup { filter, .. }
             | PhysicalPlan::IndexMerge { filter, .. }

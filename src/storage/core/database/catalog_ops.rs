@@ -920,34 +920,10 @@ impl Database {
         database: &str,
         target_name: &str,
     ) -> Result<Vec<String>, QueryError> {
-        let mut invalidated = Vec::new();
-        let database_key = crate::storage::naming::normalize_name(database);
-        let target_key = crate::storage::naming::normalize_name(target_name);
-        {
+        let invalidated = {
             let mut catalog = self.catalog_write()?;
-            let mut targets = std::collections::HashSet::from([(database_key, target_key)]);
-            loop {
-                let mut changed = false;
-                for view in catalog.views.values_mut() {
-                    let key = (normalize_name(&view.database), normalize_name(&view.name));
-                    if targets.contains(&key) {
-                        continue;
-                    }
-                    if view.dependencies.iter().any(|dep| {
-                        targets
-                            .contains(&(normalize_name(&dep.database), normalize_name(&dep.name)))
-                    }) {
-                        view.invalid = true;
-                        targets.insert(key);
-                        invalidated.push(format!("{}.{}", view.database, view.name));
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    break;
-                }
-            }
-        }
+            Self::mark_dependent_views_invalid(&mut catalog, database, target_name)
+        };
         if !invalidated.is_empty() {
             for name in &invalidated {
                 let (schema, view) = split_table_name(database, name);
@@ -956,6 +932,39 @@ impl Database {
             self.commit_ddl_catalog_txn()?;
         }
         Ok(invalidated)
+    }
+
+    pub(super) fn mark_dependent_views_invalid(
+        catalog: &mut Catalog,
+        database: &str,
+        target_name: &str,
+    ) -> Vec<String> {
+        let mut invalidated = Vec::new();
+        let mut targets = std::collections::HashSet::from([(
+            normalize_name(database),
+            normalize_name(target_name),
+        )]);
+        loop {
+            let mut changed = false;
+            for view in catalog.views.values_mut() {
+                let key = (normalize_name(&view.database), normalize_name(&view.name));
+                if targets.contains(&key) {
+                    continue;
+                }
+                if view.dependencies.iter().any(|dep| {
+                    targets.contains(&(normalize_name(&dep.database), normalize_name(&dep.name)))
+                }) {
+                    view.invalid = true;
+                    targets.insert(key);
+                    invalidated.push(format!("{}.{}", view.database, view.name));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        invalidated
     }
 
     pub fn drop_view(

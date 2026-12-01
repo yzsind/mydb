@@ -182,6 +182,7 @@ fn build_context(
                     partitions: Vec::new(),
                     column_aliases: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                 }],
                 projection: vec![crate::parser::SelectItem::Wildcard],
                 ..crate::parser::Select::default()
@@ -1002,6 +1003,7 @@ fn flip_lone_right_join_parts(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     };
     *table = std::mem::take(&mut join.table.name);
     *primary_alias = join.table.alias.take();
@@ -1158,6 +1160,7 @@ pub(super) fn execute_multi_update(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     };
     normalize_natural_using_joins(
         db,
@@ -1621,6 +1624,7 @@ pub(super) fn execute_multi_delete(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     };
     normalize_natural_using_joins(db, &base_ref, &mut stmt.joins, &mut stmt.selection, &mut [])?;
     validate_join_shape(&stmt.joins, "DELETE")?;

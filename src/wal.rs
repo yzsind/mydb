@@ -9317,6 +9317,68 @@ mod tests {
     }
 
     #[test]
+    fn release_format_golden_recovery_wal_records() {
+        use crate::storage::format_golden::golden;
+
+        let before = vec![0; crate::storage::PAGE_SIZE];
+        let mut after = before.clone();
+        after[128..132].copy_from_slice(b"zone");
+        let delta =
+            WalPayload::page_delta("objects/tables/1/1.zm".into(), 6, 17, &before, &after).unwrap();
+        let compressed = heap_fpi::compress(&after).unwrap();
+        let fpi = WalPayload::FullPageImageCompressed {
+            path: "objects/tables/1/1.heap".into(),
+            page_id: 6,
+            compressed_after: compressed,
+        };
+        let publish = WalPayload::FilePublish {
+            source: "ddl/copy/private.heap".into(),
+            target: "objects/tables/1/2.heap".into(),
+        };
+        let prepare = WalPayload::PrepareTxn {
+            xid: crate::xa::Xid::new(42, b"format-xa".to_vec(), b"branch".to_vec()).unwrap(),
+            prepare_scn: 250,
+            binlog: Some(PreparedBinlogRef {
+                chunks: 2,
+                bytes: 640,
+                crc32: 1234,
+            }),
+            locks: vec![PreparedLockEntry::Row {
+                table_id: 5,
+                page_id: 7,
+                slot_id: 13,
+                mode: 1,
+            }],
+            mdl_locks: vec![PreparedMdlEntry {
+                object_type: 2,
+                schema: Some("test".into()),
+                name: Some("t".into()),
+                lock_type: 1,
+            }],
+        };
+        let encode = |payload: WalPayload| {
+            let kind = payload.record_type();
+            let bytes = encode_record(&WalRecord {
+                source_time_us: 19,
+                lsn: 21,
+                prev_txn_lsn: 0,
+                txn_id: 0,
+                payload,
+            })
+            .unwrap();
+            let decoded = decode_payload(kind, &bytes[WAL_FRAME_HEADER_LEN..]).unwrap();
+            if kind == WalRecordType::FullPageImageCompressed {
+                assert_eq!(wal_full_page_image_after(&decoded).unwrap(), after);
+            }
+            bytes
+        };
+        golden!("wal-page-delta", &encode(delta));
+        golden!("wal-heap-fpi-zstd", &encode(fpi));
+        golden!("wal-file-publish", &encode(publish));
+        golden!("wal-xa-prepare", &encode(prepare));
+    }
+
+    #[test]
     fn release_format_intact_unsupported_wal_frames_are_never_tail_trimmed() {
         for offset in [8usize, 32, 34, WAL_FRAME_HEADER_LEN] {
             let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();

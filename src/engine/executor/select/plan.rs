@@ -21,6 +21,7 @@ pub(in crate::engine::executor) use window::WINDOW_RANK_PREFILTER_REJECTED;
 pub(super) use window::*;
 mod fulltext_source;
 mod fulltext_stream;
+mod graph_source;
 pub(super) use fulltext_stream::FULLTEXT_BATCH_ROWS;
 mod filtered_vector;
 #[cfg(test)]
@@ -2364,6 +2365,15 @@ pub(super) fn execute_plan_rows_inner(
             }
             Ok(out)
         }
+        PhysicalPlan::GraphTableScan { .. } => {
+            let mut stream = graph_source::open(db, txn, plan)?;
+            let mut rows = Vec::new();
+            while let Some(row) = stream.next()? {
+                charge_transient_materialization(estimate_row_bytes(&row) as usize)?;
+                rows.push(row);
+            }
+            Ok(rows)
+        }
         PhysicalPlan::JsonTableScan {
             source,
             relation,
@@ -4420,6 +4430,7 @@ fn execute_plan_stream_inner(
             ..
         } => open_spatial_scan(db, txn, table, index, query_probe, filter),
         PhysicalPlan::FulltextScan { .. } => fulltext_stream::open(db, txn, plan),
+        PhysicalPlan::GraphTableScan { .. } => Ok(Box::new(graph_source::open(db, txn, plan)?)),
         PhysicalPlan::RrfFusion { .. } => super::hybrid::open_plan(db, txn, plan),
         PhysicalPlan::CteScan { .. } => open_cte_scan_stream(plan),
         PhysicalPlan::ParallelSeqScan {

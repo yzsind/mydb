@@ -1,6 +1,6 @@
 //! Versioned JSON envelopes for small state files and relay-log lines.
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 pub(crate) const PROGRESS: u16 = 1;
 pub(crate) const SLOT: u16 = 2;
@@ -8,6 +8,7 @@ pub(crate) const CHANNEL: u16 = 3;
 pub(crate) const RELAY: u16 = 4;
 pub(crate) const UNDO_MANIFEST: u16 = 5;
 pub(crate) const ROLE: u16 = 6;
+pub(crate) const CTAS_INTENT: u16 = 7;
 fn limit(kind: u16) -> usize {
     // A 1 GiB MySQL row event can expand under JSON byte-array escaping.
     if kind == RELAY || kind == UNDO_MANIFEST {
@@ -118,6 +119,18 @@ pub(crate) fn decode<T: DeserializeOwned>(
         return Err(invalid());
     }
     serde_json::from_str(envelope.payload.get())
+}
+
+pub(crate) fn read_file<T: DeserializeOwned>(
+    path: &std::path::Path,
+    kind: u16,
+    version: u16,
+) -> Result<T, serde_json::Error> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit(kind) as u64 + 257).read_to_end(&mut bytes))
+        .map_err(serde_json::Error::io)?;
+    decode(kind, version, &bytes)
 }
 
 #[cfg(test)]

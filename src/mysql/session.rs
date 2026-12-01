@@ -5294,7 +5294,8 @@ where
                 || matches!(statement, Statement::Select(select) if select.derived.is_some())
         });
         let needs_async_progress = parsed.as_deref().is_some_and(|statement| {
-            statement_contains_fusion(statement) || statement_contains_blocking_function(statement)
+            statement_contains_graph_or_fusion(statement)
+                || statement_contains_blocking_function(statement)
         });
         let mut prepared = PreparedStatement {
             numeric_context,
@@ -8035,7 +8036,7 @@ where
         let engine = Arc::clone(&self.engine);
         // Fusion and blocking functions need independent transport progress.
         // Retain ordinary request-worker scheduling for other SELECTs.
-        let needs_async_progress = statement_contains_fusion(statement.as_ref())
+        let needs_async_progress = statement_contains_graph_or_fusion(statement.as_ref())
             || statement_contains_blocking_function(statement.as_ref());
         let mut context = self.park_context();
         let work = move || {
@@ -11290,13 +11291,18 @@ fn ddl_cache_scope(sql: &str, mode: crate::sql_lex::SqlLexMode) -> DdlCacheScope
     }
 }
 
-fn statement_contains_fusion<'q>(statement: impl Into<crate::parser::QueryRef<'q>>) -> bool {
+fn statement_contains_graph_or_fusion<'q>(
+    statement: impl Into<crate::parser::QueryRef<'q>>,
+) -> bool {
     match statement.into() {
         crate::parser::QueryRef::Select(select) => {
-            struct Fusion(bool);
-            impl crate::parser::visit::AstVisitor for Fusion {
+            struct BlockingSource(bool);
+            impl crate::parser::visit::AstVisitor for BlockingSource {
                 fn enter_query(&mut self, query: &crate::parser::QueryExpr) {
                     self.0 |= matches!(query, crate::parser::QueryExpr::Rrf(_));
+                }
+                fn enter_table_ref(&mut self, table: &crate::parser::TableRef) {
+                    self.0 |= table.graph_table.is_some();
                 }
                 fn walk_query_children(&self, _: &crate::parser::QueryExpr) -> bool {
                     !self.0
@@ -11305,31 +11311,32 @@ fn statement_contains_fusion<'q>(statement: impl Into<crate::parser::QueryRef<'q
                     !self.0
                 }
             }
-            let mut fusion = Fusion(false);
-            crate::parser::visit::visit_select(&mut fusion, select);
-            fusion.0
+            let mut source = BlockingSource(false);
+            crate::parser::visit::visit_select(&mut source, select);
+            source.0
         }
         crate::parser::QueryRef::Rrf(_) => true,
         crate::parser::QueryRef::WithCte(with) => {
-            statement_contains_fusion(&with.body)
+            statement_contains_graph_or_fusion(&with.body)
                 || with
                     .ctes
                     .iter()
-                    .any(|cte| statement_contains_fusion(&cte.query))
+                    .any(|cte| statement_contains_graph_or_fusion(&cte.query))
         }
         crate::parser::QueryRef::SetOperation(set) => {
-            statement_contains_fusion(&set.left) || statement_contains_fusion(&set.right)
+            statement_contains_graph_or_fusion(&set.left)
+                || statement_contains_graph_or_fusion(&set.right)
         }
         crate::parser::QueryRef::Other(Statement::Explain {
             target, analyze, ..
-        }) => *analyze && statement_contains_fusion(target),
+        }) => *analyze && statement_contains_graph_or_fusion(target),
         _ => false,
     }
 }
 
 fn statement_has_computed_ordering<'q>(statement: impl Into<crate::parser::QueryRef<'q>>) -> bool {
     let statement = statement.into();
-    if statement_contains_fusion(statement) {
+    if statement_contains_graph_or_fusion(statement) {
         return true;
     }
     match statement {

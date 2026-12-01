@@ -2570,6 +2570,7 @@ fn convert_set_expr_checked(
                 partitions: Vec::new(),
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             };
             let mut select = Select {
                 rls_security_context: None,
@@ -6754,6 +6755,9 @@ enum DmlKind {
 /// Both DML forms share the supported join shapes and validation order.
 /// RIGHT and NATURAL/USING normalization remains in the executor.
 fn unsupported_dml_join(kind: DmlKind, target: &TableRef, joins: &[Join]) -> Option<&'static str> {
+    if target.graph_table.is_some() || joins.iter().any(|join| join.table.graph_table.is_some()) {
+        return Some("GRAPH_TABLE is a read-only SELECT source");
+    }
     let (temporal, derived, unsupported) = match kind {
         DmlKind::Update => (
             "FOR SYSTEM_TIME AS OF on an UPDATE target or source",
@@ -7038,6 +7042,7 @@ fn convert_table_factor(
                     partitions: vec![],
                     column_aliases: Vec::new(),
                     generate_series: Some(Box::new(spec)),
+                    graph_table: None,
                 },
                 None,
                 false,
@@ -7056,6 +7061,71 @@ fn convert_table_factor(
             index_hints,
         } if args.is_none() && with_hints.is_empty() => {
             validate_plain_table_modifiers(*with_ordinality, json_path.is_some(), false)?;
+            let object = object_name_to_string(name)?;
+            if let Some(fragment) = extensions::bind_graph_table(&object) {
+                if version.is_some()
+                    || sample.is_some()
+                    || !partitions.is_empty()
+                    || !index_hints.is_empty()
+                {
+                    return Err("GRAPH_TABLE does not support base-table modifiers"
+                        .to_owned()
+                        .into());
+                }
+                let (name, mut program, body_start) = crate::graph::parse_table(&fragment.body)
+                    .map_err(|mut error| {
+                        if let Some(rebased) = with_parser_source(|sql| {
+                            super::source::SourceMap::slice(
+                                sql,
+                                fragment.offset..fragment.offset + fragment.body.len(),
+                            )
+                            .error(sql, error.clone())
+                        }) {
+                            error = rebased;
+                        }
+                        error
+                    })?;
+                for atom in &mut program.atoms {
+                    if let Expr::Placeholder(index) = atom {
+                        *index += fragment.first_parameter;
+                    }
+                }
+                let relation = alias
+                    .as_ref()
+                    .map(table_alias_name)
+                    .unwrap_or_else(|| name.object().to_owned());
+                let column_aliases = table_alias_columns(alias.as_ref());
+                if !column_aliases.is_empty() {
+                    let result = program.result.as_ref().expect("validated graph projection");
+                    if column_aliases.len() != result.items.len() {
+                        return Err(parse_error_at_zero(
+                            "GRAPH_TABLE column alias count does not match its projection",
+                        )
+                        .into());
+                    }
+                }
+                return Ok((
+                    TableRef {
+                        name: relation.clone(),
+                        alias: Some(relation),
+                        system_time: None,
+                        sample: None,
+                        index_hints: vec![],
+                        partitions: vec![],
+                        column_aliases,
+                        generate_series: None,
+                        graph_table: Some(Box::new(GraphTableSource {
+                            name,
+                            program,
+                            body_sql: fragment.body[body_start..].to_owned(),
+                            bound_graph_id: None,
+                            view_security: None,
+                        })),
+                    },
+                    None,
+                    false,
+                ));
+            }
             let system_time = match version {
                 None => None,
                 Some(sqlparser::ast::TableVersion::ForSystemTimeAsOf(expr)) => {
@@ -7080,6 +7150,7 @@ fn convert_table_factor(
                     partitions: partitions.iter().map(|i| i.value.clone()).collect(),
                     column_aliases: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                 },
                 None,
                 false,
@@ -7161,6 +7232,7 @@ fn convert_table_factor(
                     partitions: vec![],
                     column_aliases: deferred_aliases,
                     generate_series: None,
+                    graph_table: None,
                 },
                 Some(subquery),
                 *lateral,
@@ -7198,6 +7270,7 @@ fn convert_table_factor(
                     partitions: vec![],
                     column_aliases: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                 },
                 Some(SubQuery::Select(Box::new(select))),
                 // JSON_TABLE is implicitly lateral in MySQL 8.0: a table to
@@ -7254,6 +7327,7 @@ fn convert_table_factor(
                     partitions: Vec::new(),
                     column_aliases: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                 },
                 Some(SubQuery::Select(Box::new(nested))),
                 false,
@@ -8644,6 +8718,7 @@ fn apply_tail_modifiers(
                 partitions: Vec::new(),
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             }],
             derived: Some(query),
             no_merge: true,

@@ -126,6 +126,28 @@ fn validate_branch_qualifiers(query: &QueryExpr) -> Result<(), ParseError> {
     }
 }
 
+/// SQL built-ins that must not run as part of a retrieval input.
+pub(crate) fn forbidden_builtin(name: &str) -> bool {
+    crate::engine::http::is_function(name)
+        || crate::engine::ai::is_function(name)
+        || [
+            USER_VAR_ASSIGN_FUNCTION,
+            "NEXTVAL",
+            "SETVAL",
+            "GET_LOCK",
+            "RELEASE_LOCK",
+            "RELEASE_ALL_LOCKS",
+            "LAST_INSERT_ID",
+            "LOAD_FILE",
+        ]
+        .iter()
+        .any(|effect| name.eq_ignore_ascii_case(effect))
+        || name
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"KEYRING_"))
+}
+
 pub(crate) fn validate_branch(query: &QueryExpr) -> Result<(), ParseError> {
     use visit::{visit_query, AstVisitor};
     struct Check {
@@ -150,8 +172,7 @@ pub(crate) fn validate_branch(query: &QueryExpr) -> Result<(), ParseError> {
             }
         }
         fn enter_expr(&mut self, expr: &Expr) {
-            if matches!(expr, Expr::Function { name, .. } if [USER_VAR_ASSIGN_FUNCTION,"NEXTVAL","SETVAL","GET_LOCK","RELEASE_LOCK","RELEASE_ALL_LOCKS","LAST_INSERT_ID"].iter().any(|function|name.eq_ignore_ascii_case(function)))
-            {
+            if matches!(expr, Expr::Function { name, .. } if forbidden_builtin(name)) {
                 self.invalid = Some("RRF: side effects are not supported");
             }
         }
@@ -245,9 +266,11 @@ pub(crate) fn validate_statement<F: Fn(&str) -> bool>(
     fn references(select: &Select, scope: &Scope) -> bool {
         select.from.iter().enumerate().any(|(i, table)| {
             (i != 0 || select.derived.is_none())
+                && table.graph_table.is_none()
                 && scope.get(&table.name.to_ascii_lowercase()) == Some(&true)
         }) || select.joins.iter().any(|join| {
             join.derived.is_none()
+                && join.table.graph_table.is_none()
                 && scope.get(&join.table.name.to_ascii_lowercase()) == Some(&true)
         })
     }

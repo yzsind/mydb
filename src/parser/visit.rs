@@ -234,6 +234,7 @@ pub(crate) trait AstVisitorMut {
     fn enter_cte(&mut self, _cte: &mut CteDef) {}
     fn exit_cte(&mut self, _cte: &mut CteDef) {}
     fn enter_select(&mut self, _select: &mut Select) {}
+    fn enter_table_ref(&mut self, _table: &mut TableRef) {}
     fn exit_select(&mut self, _select: &mut Select) {}
     /// A scope-aware consumer may handle this query itself and skip its children.
     fn walk_select_children(&self, _select: &Select) -> bool {
@@ -298,6 +299,7 @@ pub(crate) trait AstVisitor {
     fn enter_cte(&mut self, _cte: &CteDef) {}
     fn exit_cte(&mut self, _cte: &CteDef) {}
     fn enter_select(&mut self, _select: &Select) {}
+    fn enter_table_ref(&mut self, _table: &TableRef) {}
     fn exit_select(&mut self, _select: &Select) {}
     /// A scope-aware consumer may handle this query itself and skip its children.
     fn walk_select_children(&self, _select: &Select) -> bool {

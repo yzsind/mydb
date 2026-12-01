@@ -869,3 +869,65 @@ fn hybrid_rrf_audit_analyze_marks_fused_scans_and_skipped_branches() {
         .to_display_string();
     assert!(text.contains("never executed"), "{text}");
 }
+
+#[test]
+fn hybrid_rrf_rejects_external_effects_through_cte_and_view_dependencies() {
+    let (_dir, engine) = table_engine();
+    let effect = "SELECT id FROM rrft WHERE HTTP_POST(NULL, 'test') IS NULL";
+    let plain = "SELECT id FROM rrft ORDER BY id LIMIT 1";
+    let fuse =
+        |branch: &str| format!("SELECT id FROM (({plain}) RRF ({branch}) WITH (WEIGHTS=(1,0))) h");
+    engine
+        .execute(&format!("CREATE VIEW rrf_external AS {effect}"))
+        .unwrap();
+    for sql in [
+        fuse(&format!("{effect} ORDER BY id LIMIT 1")),
+        format!(
+            "WITH external AS ({effect}), nested AS (SELECT id FROM external) {}",
+            fuse("SELECT id FROM nested ORDER BY id LIMIT 1")
+        ),
+        fuse("SELECT id FROM rrf_external ORDER BY id LIMIT 1"),
+        fuse("SELECT id FROM rrft WHERE AI_EMBED('model', 'text') IS NULL ORDER BY id LIMIT 1"),
+        fuse("SELECT id FROM rrft WHERE LOAD_FILE(NULL) IS NULL ORDER BY id LIMIT 1"),
+    ] {
+        let result = engine.execute(&sql).and_then(QueryResponse::materialize);
+        assert!(
+            matches!(result, Err(ref err) if err.code() == 1235 && err.message().contains("side effect") || err.code() == 1235 && err.message().contains("side-effect")),
+            "{sql}: {result:?}"
+        );
+    }
+    // External operations outside the ranked input keep their normal SQL semantics.
+    assert_eq!(
+        query(
+            &engine,
+            &format!("SELECT HTTP_GET(NULL) AS probe FROM ({}) q", fuse(plain))
+        )
+        .rows,
+        vec![vec![Value::Null]],
+    );
+}
+
+#[test]
+fn hybrid_rrf_prunes_unreferenced_score_details_without_changing_metadata() {
+    let (_dir, engine) = table_engine();
+    let from = "FROM ((SELECT id FROM rrft ORDER BY id LIMIT 3)
+                       RRF (SELECT id FROM rrft ORDER BY id DESC LIMIT 2)
+                       WITH(SCORE_DETAILS=TRUE)) h ORDER BY rrf_score DESC,best_rank,id";
+    for (columns, required) in [("id", false), ("id,rrf_details", true), ("*", true)] {
+        let sql = format!("SELECT {columns} {from} LIMIT 2");
+        let result = query(&engine, &sql);
+        assert_eq!(result.rows.len(), 2);
+        if required {
+            assert!(result
+                .rows
+                .iter()
+                .all(|row| matches!(row.last(), Some(Value::Json(_)))));
+        }
+        let explain = query(&engine, &format!("EXPLAIN ANALYZE FORMAT=TREE {sql}"));
+        let tree = explain.rows[0][0].to_display_string();
+        assert!(
+            tree.contains(&format!("score_details_materialized={required}")),
+            "{tree}"
+        );
+    }
+}
