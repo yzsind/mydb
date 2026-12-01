@@ -146,8 +146,10 @@ async fn text_shape_select_respects_session_zone_map_switch() {
     let sql = "SELECT COUNT(*) FROM zm_shape WHERE region_id=7 AND channel_id=2";
 
     for (setting, enabled) in [("on", true), ("off", false), ("on", true)] {
-        h.query(&format!("SET SESSION optimizer_switch='zone_map={setting}'"))
-            .await;
+        h.query(&format!(
+            "SET SESSION optimizer_switch='zone_map={setting}'"
+        ))
+        .await;
         h.ok(1, 0, 0, false).await;
         for _ in 0..2 {
             h.query(sql).await;
