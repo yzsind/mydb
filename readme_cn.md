@@ -246,7 +246,7 @@ docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 
 ## 架构
 
-![MyDB 产品架构：MySQL、可选 REST SQL 和 MCP 访问；支持在线 DDL、混合检索和外部 AI 模型调用的共享 SQL 引擎；原生堆存储、Zone Maps、HNSW 和 IVF；MVCC 事务与时间旅行；统一内存、会话、安全和元数据；可查询备份、原生 WAL 复制和 MySQL ROW/FULL binlog 集成](assets/mydb-architecture.svg)
+![MyDB 中文产品架构：MySQL、REST SQL 与 MCP 接入；SQL 与 GQL 引擎、混合检索、AI 模型调用和属性图；原生存储、事务与统一内存管理；备份恢复及复制](assets/mydb-architecture-zh.svg)
 
 ## REST SQL
 
