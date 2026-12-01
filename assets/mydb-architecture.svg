@@ -119,7 +119,7 @@
     <text class="small" x="312" y="463">Concurrent index builds · Schema versions</text>
     <rect class="feature" x="296" y="490" width="294" height="76" rx="8"/>
     <text class="subhead accent" x="312" y="516">Hybrid retrieval</text>
-    <text class="small" x="312" y="545">Text + vector · RRF (preview)</text>
+    <text class="small" x="312" y="545">Text + vector · RRF</text>
     <rect class="feature" x="606" y="490" width="298" height="76" rx="8"/>
     <text class="subhead accent" x="622" y="516">AI model calls</text>
     <text class="small" x="622" y="545">Text · Embeddings · External calls</text>

@@ -568,6 +568,7 @@ pub(super) fn build_sip_subquery(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     }];
 
     // INNER JOIN each intermediate hop (steps 0 .. len-2) — the last hop
@@ -586,6 +587,7 @@ pub(super) fn build_sip_subquery(
                 partitions: Vec::new(),
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             },
             join_type: JoinType::Inner,
             condition: Some(Expr::Binary {

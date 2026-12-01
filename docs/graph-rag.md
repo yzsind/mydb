@@ -102,6 +102,44 @@ as other transactional data.
 Each path pattern can examine up to 16 hops. A statement fails when it exceeds
 one million adjacency entries, its query memory allowance, or its deadline.
 
+## Use a graph as a SQL table
+
+`GRAPH_TABLE` brings the existing read-only graph language into a MySQL
+`FROM` or `JOIN` clause. The explicit graph name can be qualified as
+`database.graph` and does not change the session's GQL graph selection.
+
+```sql
+SELECT g.passage_key, MIN(g.hops) AS hops
+FROM GRAPH_TABLE (
+  knowledge
+  MATCH p = TRAIL (a IS Entity WHERE a.key = 'p1')
+              -[IS CITES]->{1,3}(b IS Passage)
+  COLUMNS (CAST(b.key AS STRING) AS passage_key, PATH_LENGTH(p) AS hops)
+) AS g
+GROUP BY g.passage_key
+ORDER BY hops, g.passage_key
+LIMIT 20;
+```
+
+`COLUMNS (...)` names the projection. A simple property reference takes its
+property name by default. Other expressions require an `AS` alias. You
+can also use the GQL `RETURN [DISTINCT] ... [ORDER BY ...] [LIMIT ...]`
+projection. The table alias defaults to the graph name. Scalar casts expose
+typed SQL columns. Dynamic properties and graph values are returned as JSON.
+
+Use SQL joins, CTEs or derived tables to combine graph results with relational
+data. The source uses the outer statement's transaction view and requires
+`SELECT` on the graph's database. Existing graph traversal limits apply to
+each graph source. The enclosing SQL statement shares its query memory budget
+and deadline with those sources. Bind `?` markers in textual order across
+the whole SQL statement. Graph seeds can come from literal values and
+parameters. Graph writes and references to outer SQL columns inside the
+graph program are unsupported. `EXPLAIN FORMAT=TREE` or `JSON` reports
+the graph scan and `EXPLAIN ANALYZE` runs it.
+
+See the [four-branch RRF example](hybrid-search.md#fuse-a-live-graph-branch)
+for a single statement that also searches text and vectors.
+
 ## Retrieve passages in one snapshot
 
 Start mydb against a fresh local data directory. Install

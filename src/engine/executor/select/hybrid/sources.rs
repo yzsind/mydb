@@ -1,6 +1,29 @@
 //! Scoped CTE/derived preparation and analyzed source ownership.
 use super::*;
 
+/// Resolve every branch window before opening any input or building a spool.
+pub(super) fn branch_has_rows(query: &QueryExpr) -> Result<bool, QueryError> {
+    let select = query
+        .leftmost_select()
+        .ok_or_else(|| invalid("expected ordered SELECT"))?;
+    if super::super::limit_value_or_zero(select.offset.as_ref())? != 0 {
+        return Err(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET.error("RRF branch OFFSET must be zero")
+        );
+    }
+    Ok(super::super::limit_value_or_zero(select.limit.as_ref())? != 0)
+}
+
+fn active_branches(spec: &RrfFusion, weights: &[f64]) -> Result<Vec<bool>, QueryError> {
+    spec.branches
+        .iter()
+        .zip(weights)
+        .map(|(branch, weight)| {
+            branch_has_rows(&branch.query).map(|has_rows| has_rows && *weight > 0.0)
+        })
+        .collect()
+}
+
 pub(in crate::engine::executor) fn execute_response(
     db: &Arc<Database>,
     txn: TxnView,
@@ -15,6 +38,7 @@ pub(in crate::engine::executor) fn execute_response(
     }
     let output_columns = describe_columns(db, rrf)?;
     let (_, weights) = bind_options(rrf)?;
+    let active = active_branches(rrf, &weights)?;
     if current_output_window().is_some_and(|window| {
         super::super::limit_value_or_zero(Some(&window.limit)).is_ok_and(|limit| limit == 0)
     }) {
@@ -34,7 +58,7 @@ pub(in crate::engine::executor) fn execute_response(
                 &mut branch.query,
                 _registry,
                 &mut spools,
-                weights[i] > 0.0,
+                active[i],
             )
         })?;
     }
@@ -112,6 +136,9 @@ fn rename_cte_inputs(query: &mut QueryExpr, names: &std::collections::HashMap<St
         }
         fn enter_select(&mut self, select: &mut Select) {
             let rename = |table: &mut crate::parser::TableRef| {
+                if table.graph_table.is_some() {
+                    return;
+                }
                 let key = table.name.to_ascii_lowercase();
                 if self
                     .shadows
@@ -319,18 +346,12 @@ pub(in crate::engine::executor::select) fn with_analyzed_sources<R>(
 ) -> Result<R, QueryError> {
     let _scoring = super::super::fulltext_context::ensure();
     let (_, weights) = bind_options(original)?;
+    let active = active_branches(original, &weights)?;
     let mut spec = original.clone();
     let mut spools = Spools::new();
     for (i, branch) in spec.branches.iter_mut().enumerate() {
         crate::engine::executor::cte::with_cte_registry_extended(spools.clone(), || {
-            prepare_source(
-                db,
-                txn,
-                &mut branch.query,
-                registry,
-                &mut spools,
-                weights[i] > 0.0,
-            )
+            prepare_source(db, txn, &mut branch.query, registry, &mut spools, active[i])
         })?;
     }
     let mut display = None;

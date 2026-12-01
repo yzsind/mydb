@@ -338,9 +338,33 @@ pub(super) fn qualify_select_tables(
             .iter()
             .any(|join| qualified_source(&join.table, join.derived.as_ref()))
     }
+    let locking_read = stmt.for_update || stmt.lock_clause.is_some();
+    for table in stmt
+        .from
+        .iter_mut()
+        .chain(stmt.joins.iter_mut().map(|join| &mut join.table))
+    {
+        if let Some(graph) = table.graph_table.as_mut() {
+            if locking_read {
+                return Err(crate::mysql::errors::unsupported(
+                    "locking reads on GRAPH_TABLE",
+                ));
+            }
+            if graph.name.database().is_none() {
+                if session.current_database.is_empty() {
+                    return Err(crate::error::catalog::ER_NO_DB_ERROR.error("No database selected"));
+                }
+                graph.name = crate::parser::QualifiedName::new(
+                    Some(session.current_database.clone()),
+                    graph.name.object().to_owned(),
+                )
+                .map_err(|message| crate::error::catalog::ER_WRONG_TABLE_NAME.error(message))?;
+            }
+        }
+    }
     let check_bound_names = qualified_block(stmt);
     for table in &mut stmt.from {
-        if stmt.derived.is_some() {
+        if table.graph_table.is_some() || stmt.derived.is_some() {
             continue;
         }
         if db.is_system_table_name(&session.current_database, &table.name) {
@@ -357,6 +381,9 @@ pub(super) fn qualify_select_tables(
         table.name = qualify_table_name(session, &table.name);
     }
     for join in &mut stmt.joins {
+        if join.table.graph_table.is_some() {
+            continue;
+        }
         if join.table.sample.is_some() && super::cte::has_cte(&join.table.name) {
             return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
                 .error("TABLESAMPLE requires a user base table"));

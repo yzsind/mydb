@@ -248,6 +248,19 @@ impl Database {
         Self::open_impl(data_dir.to_path_buf(), config, context, None)
     }
 
+    pub(crate) fn validate_recovery_metadata(
+        data_dir: &Path,
+        read_only: bool,
+    ) -> Result<(), QueryError> {
+        crate::binlog::validate_persisted_format(data_dir)?;
+        crate::repl::role::load(data_dir).map_err(io_err)?;
+        crate::repl::replica::progress::load_progress(data_dir).map_err(io_err)?;
+        if !read_only {
+            Self::validate_ctas_intents(data_dir)?;
+        }
+        Ok(())
+    }
+
     fn open_impl(
         mut data_dir: PathBuf,
         mut config: StorageConfig,
@@ -356,13 +369,28 @@ impl Database {
             // logic uses to distinguish an in-progress new layout from a
             // legacy snapshot.
             reject_legacy_storage(&data_dir)?;
-            // Global service directories: WAL, undo, replication, scratch tmp.
+            fs::create_dir_all(crate::storage::naming::system_dir(&data_dir)).map_err(io_err)?;
+        }
+        // Hold the directory lock across admission, WAL recovery and normal service.
+        let dir_lock = crate::storage::dir_lock::DataDirLock::acquire(&data_dir)?;
+        let control = crate::storage::control::Control::validate_existing(&data_dir)?;
+        if snapshot_read_only && control.is_none() {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "image storage control is missing",
+            ));
+        }
+        Self::validate_recovery_metadata(&data_dir, snapshot_read_only)?;
+        let capture = crate::storage::capture::CaptureState::open(&data_dir, snapshot_read_only)?;
+        if !snapshot_read_only {
+            if control.is_none() {
+                crate::storage::control::Control::admit(&data_dir)?;
+            }
             fs::create_dir_all(crate::storage::naming::system_wal_dir(&data_dir))
                 .map_err(io_err)?;
             fs::create_dir_all(crate::storage::naming::system_undo_dir(&data_dir))
                 .map_err(io_err)?;
-            // This directory also contains MySQL source credentials. Start
-            // private rather than relying on a later channel writer to chmod it.
+            // MySQL channel credentials are created under a private directory.
             let mut replication_directory = fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -374,13 +402,7 @@ impl Database {
                 .map_err(io_err)?;
             fs::create_dir_all(crate::storage::naming::system_tmp_dir(&data_dir))
                 .map_err(io_err)?;
-            // Take the exclusive data-directory lock before touching the WAL:
-            // a second process (e.g. a restart racing the previous process's
-            // final-checkpoint WAL collapse) must not run recovery against a
-            // directory another live mydb is still mutating. Released when the
-            // `Database` drops (or the process exits / re-execs).
         }
-        let dir_lock = crate::storage::dir_lock::DataDirLock::acquire(&data_dir)?;
         let disk_pressure = if context.mode == DatabaseOpenMode::ReadWrite
             && !snapshot_read_only
             && config.durability != DurabilityMode::Memory
@@ -389,19 +411,6 @@ impl Database {
         } else {
             None
         };
-        if snapshot_read_only {
-            crate::storage::control::Control::load(&data_dir)?.ok_or_else(|| {
-                error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    "image storage control is missing",
-                )
-            })?;
-        } else {
-            crate::storage::control::Control::admit(&data_dir)?;
-        }
-        crate::binlog::validate_persisted_format(&data_dir)?;
-        crate::repl::role::load(&data_dir).map_err(io_err)?;
-        crate::repl::replica::progress::load_progress(&data_dir).map_err(io_err)?;
         if !snapshot_read_only {
             crate::storage::image::cleanup_abandoned_staging(&data_dir)?;
             crate::repl::base_backup::cleanup_abandoned_snapshots(&data_dir)?;
@@ -446,7 +455,6 @@ impl Database {
         if config.durability != DurabilityMode::Memory {
             validate_heap_file_lengths(&data_dir)?;
         }
-        let capture = crate::storage::capture::CaptureState::open(&data_dir, snapshot_read_only)?;
         if capture.floor().is_some() && config.durability == DurabilityMode::Memory {
             return Err(error(
                 crate::error::catalog::MYDB_ER_BACKUP_FAILED,

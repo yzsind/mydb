@@ -1195,6 +1195,7 @@ pub(in crate::engine::executor) fn execute_windowed_select(
             partitions: Vec::new(),
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         });
     }
     let run = move || {

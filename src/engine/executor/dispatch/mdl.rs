@@ -179,10 +179,12 @@ fn collect_view_definer_overrides(
             if let Some(nested) = db.view_definition(&dep.database, &dep.name) {
                 collect_view_definer_overrides(db, &security, &nested, out, trail)?;
             }
-        } else if !out.iter().any(|existing| {
-            existing.database.eq_ignore_ascii_case(&dep.database)
-                && existing.table.eq_ignore_ascii_case(&dep.name)
-        }) {
+        } else if !dep.is_graph
+            && !out.iter().any(|existing| {
+                existing.database.eq_ignore_ascii_case(&dep.database)
+                    && existing.table.eq_ignore_ascii_case(&dep.name)
+            })
+        {
             out.push(crate::engine::api::ViewSecurityOverride {
                 database: dep.database.clone(),
                 table: dep.name.clone(),
@@ -586,6 +588,7 @@ fn mdl_requests_for_statement(
             });
         }
     }
+    crate::engine::executor::graph::add_table_mdl(session, statement, &mut requests);
     add_non_table_mdl_targets(db, session, statement, &mut requests);
     add_account_mdl_targets(session, statement, &mut requests);
     if is_ddl_statement(statement) {
@@ -1820,6 +1823,7 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
         // alias as a storage dependency made MDL acquisition fail with 1146
         // before a set-operation branch could be lowered to CteScan.
         if select.derived.is_none()
+            && table.graph_table.is_none()
             && !cte_names.contains(&table.name.to_ascii_lowercase())
             && crate::engine::executor::cte::lookup_cte(&table.name).is_none()
         {
@@ -1832,6 +1836,7 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
     }
     for join in &select.joins {
         if join.derived.is_none()
+            && join.table.graph_table.is_none()
             && !cte_names.contains(&join.table.name.to_ascii_lowercase())
             && crate::engine::executor::cte::lookup_cte(&join.table.name).is_none()
         {

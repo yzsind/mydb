@@ -283,6 +283,7 @@ fn build_in_subquery_semi_join(
                     partitions: Vec::new(),
                     column_aliases: Vec::new(),
                     generate_series: None,
+                    graph_table: None,
                 },
                 join_type,
                 condition: Some(Expr::Binary {
@@ -736,6 +737,7 @@ fn build_exists_semi_join_derived(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     };
     let join = crate::parser::Join {
         table,
@@ -903,6 +905,7 @@ fn build_or_exists_union_join(
             partitions: Vec::new(),
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         },
         join_type: JoinType::Inner,
         condition: combine_conjuncts(cond_parts),

@@ -1140,7 +1140,12 @@ fn materialize_join_source_with_derived(
         });
     }
     // 2) JOIN cte_name
-    if let Some(cte) = super::cte::lookup_cte(&table_ref.name) {
+    if let Some(cte) = table_ref
+        .graph_table
+        .is_none()
+        .then(|| super::cte::lookup_cte(&table_ref.name))
+        .flatten()
+    {
         // A large CTE may have spilled its rows to disk; read them back
         // (transient, flows into the JOIN which has its own spill path).
         // An in-memory CTE borrows its shared `Arc<CteResult>` rows instead
@@ -1163,10 +1168,9 @@ fn materialize_join_source_with_derived(
             rows,
         });
     }
-    // 2.5) JOIN generate_series(...): materialise via the single-source path
-    // by selecting the series on its own (the dispatch detects the
-    // `generate_series` spec on FROM[0] and emits a `GenerateSeries` leaf).
-    if table_ref.generate_series.is_some() {
+    // A table function uses its dedicated physical source even when this join
+    // falls back to materializing its inputs as SQL relations.
+    if table_ref.has_table_function() {
         let star = Select {
             rls_security_context: None,
             rls_expression_settings: None,
@@ -1179,7 +1183,7 @@ fn materialize_join_source_with_derived(
         let QueryResponse::ResultSet(rs) = response else {
             return Err(error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("could not materialise generate_series JOIN '{}'", alias),
+                format!("could not materialise table-function JOIN '{}'", alias),
             ));
         };
         return Ok(MaterializedSource {
@@ -2939,11 +2943,7 @@ pub(super) fn warn_prepared_select_temporal_constants(db: &Database, stmt: &Sele
     if !stmt.joins.is_empty() || stmt.derived.is_some() {
         return;
     }
-    let Some(base) = stmt
-        .from
-        .first()
-        .filter(|base| base.generate_series.is_none())
-    else {
+    let Some(base) = stmt.from.first().filter(|base| !base.has_table_function()) else {
         return;
     };
     let Ok(table) = db.table(&base.name) else {
@@ -3239,11 +3239,7 @@ fn warn_group_by_resolution_diagnostics(db: &Database, stmt: &Select) {
     if stmt.group_by.is_empty() || !stmt.joins.is_empty() || stmt.derived.is_some() {
         return;
     }
-    let Some(base) = stmt
-        .from
-        .first()
-        .filter(|base| base.generate_series.is_none())
-    else {
+    let Some(base) = stmt.from.first().filter(|base| !base.has_table_function()) else {
         return;
     };
     let Ok(table) = db.table(&base.name) else {
@@ -3299,11 +3295,7 @@ pub(super) fn validate_cached_temporal_literals(
     if !stmt.joins.is_empty() || stmt.derived.is_some() {
         return validate_scoped_temporal_literals(db, stmt);
     }
-    let Some(base) = stmt
-        .from
-        .first()
-        .filter(|base| base.generate_series.is_none())
-    else {
+    let Some(base) = stmt.from.first().filter(|base| !base.has_table_function()) else {
         return Ok(());
     };
     if super::cte::has_cte(&base.name) {
@@ -3322,11 +3314,7 @@ fn validate_single_base_select_exprs(db: &Database, stmt: &Select) -> Result<(),
     if !stmt.joins.is_empty() || stmt.derived.is_some() {
         return validate_scoped_temporal_literals(db, stmt);
     }
-    let Some(base) = stmt
-        .from
-        .first()
-        .filter(|base| base.generate_series.is_none())
-    else {
+    let Some(base) = stmt.from.first().filter(|base| !base.has_table_function()) else {
         return Ok(());
     };
     if super::cte::has_cte(&base.name) {
@@ -3598,7 +3586,7 @@ pub(crate) fn check_primary_definition_for_select(
                     .map(|join| &join.table),
             )
         {
-            if source.generate_series.is_some() || super::cte::lookup_cte(&source.name).is_some() {
+            if source.has_table_function() || super::cte::lookup_cte(&source.name).is_some() {
                 continue;
             }
             if let Ok(table) = db.table(&source.name) {
@@ -3808,7 +3796,7 @@ fn execute_select_inner(
         && stmt
             .from
             .first()
-            .map(|t| t.generate_series.is_some())
+            .map(|t| t.has_table_function())
             .unwrap_or(false)
     {
         let physical = planner::plan_prepared_physical_select(db, &stmt)?;
@@ -3861,6 +3849,15 @@ fn execute_select_inner(
     }
     if !stmt.joins.is_empty() && super::cte::select_has_join_derived(&stmt) {
         return execute_select_with_cte_joins(db, txn, stmt, registry);
+    }
+    if stmt
+        .from
+        .iter()
+        .chain(stmt.joins.iter().map(|join| &join.table))
+        .any(|source| source.graph_table.is_some())
+    {
+        let physical = planner::plan_prepared_physical_select(db, &stmt)?;
+        return execute_physical_select(db, txn, &stmt, &physical);
     }
     // COUNT(*) over a single system table can be answered from the resident
     // catalog headers. Route it through the dedicated aggregate pushdown
@@ -5345,6 +5342,7 @@ pub(super) fn describe_select_columns(
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         });
         crate::planner::apply_derived_column_aliases(
             &table_ref,
@@ -5421,7 +5419,7 @@ pub(super) fn describe_select_columns(
         return system_result_columns(stmt, &fields);
     }
     if stmt.joins.is_empty() && stmt.from.len() == 1 {
-        if stmt.from[0].generate_series.is_some() {
+        if stmt.from[0].has_table_function() {
             // Table functions have no catalog schema. Use the same typed
             // source plan for derived/CTE and prepared-result metadata.
             let plan = planner::plan_prepared_physical_select(db, stmt)?;
@@ -5456,7 +5454,7 @@ pub(super) fn describe_select_columns(
         let mut supported = true;
         for source in sources {
             if source.system_time.is_some()
-                || source.generate_series.is_some()
+                || source.has_table_function()
                 || crate::engine::executor::cte::lookup_cte(&source.name).is_some()
                 || is_system_table_query(&source.name)
             {
@@ -6723,6 +6721,7 @@ fn execute_derived_select(
             partitions: Vec::new(),
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         });
     }
     stmt.table = Some(alias.clone());

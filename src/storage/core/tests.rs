@@ -14588,6 +14588,69 @@ fn ddl_audit_stale_truncate_cleanup_cannot_remove_new_rows() {
 }
 
 #[test]
+fn release_format_ctas_intent_rejection_precedes_wal_recovery() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let root = dir.path();
+    let path;
+    {
+        let db = Database::open_with_durability(root, DurabilityMode::Strict).unwrap();
+        let defer = CatalogTxnBatchGuard::new();
+        simple_pk_table(&db, "ctas_format");
+        let txn = db.begin_txn().unwrap();
+        path = db
+            .write_ctas_intent("test.ctas_format", txn.txn_id)
+            .unwrap()
+            .unwrap();
+        drop(db);
+        drop(defer);
+    }
+    let wal_dir = crate::storage::naming::system_wal_dir(root);
+    let wal_before = std::fs::read_dir(&wal_dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let content = std::fs::read(&path).unwrap();
+            (path, content)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert!(!wal_before.is_empty());
+
+    let original = std::fs::read(&path).unwrap();
+    let mut invalid: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    for (field, value, expected) in [
+        (
+            "version",
+            serde_json::json!(999),
+            "unsupported persistent metadata",
+        ),
+        ("checksum", serde_json::json!(0), "checksum mismatch"),
+    ] {
+        invalid[field] = value;
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let err = Database::open_with_durability(root, DurabilityMode::Strict)
+            .err()
+            .expect("unsupported intent must block startup");
+        assert!(err.message().contains(expected), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let wal_after = std::fs::read_dir(&wal_dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let content = std::fs::read(&path).unwrap();
+                (path, content)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(wal_before, wal_after);
+        invalid = serde_json::from_slice(&original).unwrap();
+    }
+    std::fs::write(&path, original).unwrap();
+    let db = Database::open_with_durability(root, DurabilityMode::Strict).unwrap();
+    assert!(db.table("test.ctas_format").is_err());
+    assert!(!path.exists());
+}
+
+#[test]
 fn ctas_intent_recovery_removes_uncommitted_load() {
     let dir = tempfile::tempdir().unwrap();
     {

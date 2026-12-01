@@ -26,8 +26,14 @@ pub(in crate::parser) fn parse_sql(
         masked[span.clone()].fill(b' ');
     }
     let masked = String::from_utf8(masked).expect("ASCII operator masking preserves UTF-8");
-    let mut tokens = super::literals::tokenize(dialect, &masked)
-        .map_err(|error| ParserError::TokenizerError(error.to_string()))?;
+    let graph = super::graph_table::mask(&masked, current_lex_mode())?;
+    let mut tokens = super::literals::tokenize(
+        dialect,
+        graph
+            .as_ref()
+            .map_or(masked.as_str(), |mask| mask.sql.as_str()),
+    )
+    .map_err(|error| ParserError::TokenizerError(error.to_string()))?;
     let mut ranges = operators.into_iter().peekable();
     let mut position = SourcePosition::start();
     let mut consumed = 0usize;
@@ -58,7 +64,11 @@ pub(in crate::parser) fn parse_sql(
     validate_complexity(&tokens)?;
     super::table_groups::lower(&mut tokens);
     super::locks::expand_lists(&mut tokens);
-    super::parameters::assign(&mut tokens)?;
+    if let Some(graph) = graph {
+        graph.assign_parameters(sql, &mut tokens)?;
+    } else {
+        super::parameters::assign(&mut tokens)?;
+    }
     super::sampling::lower(dialect, sql, &mut tokens)?;
     super::rrf::lower(dialect, sql, &mut tokens)?;
     Parser::new(dialect)
@@ -72,9 +82,15 @@ fn parse_ordinary_sql(
     sql: &str,
 ) -> Result<Vec<sqlparser::ast::Statement>, ParserError> {
     let bit_literals = super::literals::may_contain(sql);
-    let mut tokens = super::literals::tokenize(dialect, sql)
-        .map_err(|err| ParserError::TokenizerError(err.to_string()))?;
-    super::super::token_output::observe(sql, &tokens);
+    let graph = super::graph_table::mask(sql, current_lex_mode())?;
+    let mut tokens = super::literals::tokenize(
+        dialect,
+        graph.as_ref().map_or(sql, |mask| mask.sql.as_str()),
+    )
+    .map_err(|err| ParserError::TokenizerError(err.to_string()))?;
+    if graph.is_none() {
+        super::super::token_output::observe(sql, &tokens);
+    }
     if bit_literals {
         super::literals::normalize(&mut tokens);
     }
@@ -82,7 +98,11 @@ fn parse_ordinary_sql(
     validate_complexity(&tokens)?;
     super::table_groups::lower(&mut tokens);
     super::locks::expand_lists(&mut tokens);
-    super::parameters::assign(&mut tokens)?;
+    if let Some(graph) = graph {
+        graph.assign_parameters(sql, &mut tokens)?;
+    } else {
+        super::parameters::assign(&mut tokens)?;
+    }
     super::sampling::lower(dialect, sql, &mut tokens)?;
     super::rrf::lower(dialect, sql, &mut tokens)?;
     Parser::new(dialect)
@@ -91,8 +111,12 @@ fn parse_ordinary_sql(
         .parse_statements()
 }
 
+fn current_lex_mode() -> SqlLexMode {
+    SqlLexMode::from_parser_bits(current_parser_sql_mode_bits())
+}
+
 fn operator_ranges(sql: &str) -> Result<Vec<Range<usize>>, ParserError> {
-    let mode = SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
+    let mode = current_lex_mode();
     let mut ranges = Vec::new();
     for segment in segments(sql, mode, MYSQL_VERSION_ID) {
         let segment = segment.map_err(|error| ParserError::TokenizerError(error.to_string()))?;

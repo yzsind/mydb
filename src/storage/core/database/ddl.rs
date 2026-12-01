@@ -3575,6 +3575,12 @@ impl Database {
                 if let Some(table) = catalog.tables.remove(key) {
                     let db = normalize_name(&table.database);
                     let name = normalize_name(&table.name);
+                    if table.table_type == crate::graph::STORAGE_TYPE && !catalog.views.is_empty() {
+                        for view in Self::mark_dependent_views_invalid(&mut catalog, &db, &name) {
+                            let (schema, view) = split_table_name(&db, &view);
+                            self.note_catalog_view(&schema, &view);
+                        }
+                    }
                     catalog.triggers.retain(|_, trigger| {
                         let keep = normalize_name(&trigger.table_database) != db
                             || normalize_name(&trigger.table_name) != name;

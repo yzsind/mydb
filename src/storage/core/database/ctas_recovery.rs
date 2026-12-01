@@ -9,6 +9,7 @@
 const CTAS_INTENT_DIR: &str = "ddl/ctas";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CtasIntent {
     txn_id: u64,
     load_committed: bool,
@@ -43,7 +44,12 @@ impl Database {
     }
 
     fn write_ctas_intent_file(path: &Path, intent: &CtasIntent) -> Result<(), QueryError> {
-        let bytes = serde_json::to_vec(intent).map_err(|e| {
+        let bytes = crate::storage::metadata::encode(
+            crate::storage::metadata::CTAS_INTENT,
+            crate::storage::format_versions::CTAS_INTENT_VERSION,
+            intent,
+        )
+        .map_err(|e| {
             error(
                 crate::error::catalog::ER_UNKNOWN_ERROR,
                 format!("serialize CTAS intent: {e}"),
@@ -58,13 +64,7 @@ impl Database {
         path: Option<&PathBuf>,
     ) -> Result<(), QueryError> {
         let Some(path) = path else { return Ok(()) };
-        let bytes = std::fs::read(path).map_err(io_err)?;
-        let mut intent: CtasIntent = serde_json::from_slice(&bytes).map_err(|e| {
-            error(
-                crate::error::catalog::ER_UNKNOWN_ERROR,
-                format!("read CTAS intent: {e}"),
-            )
-        })?;
+        let mut intent = Self::read_ctas_intent(path)?;
         intent.load_committed = true;
         Self::write_ctas_intent_file(path, &intent)
     }
@@ -75,30 +75,61 @@ impl Database {
         }
     }
 
-    fn read_ctas_intents(&self) -> Result<Vec<(PathBuf, CtasIntent)>, QueryError> {
-        let dir = self.data_dir.join(CTAS_INTENT_DIR);
-        let entries = match std::fs::read_dir(&dir) {
+    fn read_ctas_intent(path: &Path) -> Result<CtasIntent, QueryError> {
+        let intent: CtasIntent = crate::storage::metadata::read_file(
+            path,
+            crate::storage::metadata::CTAS_INTENT,
+            crate::storage::format_versions::CTAS_INTENT_VERSION,
+        )
+        .map_err(|err| {
+            error(
+                crate::error::catalog::ER_GET_ERRNO,
+                format!("invalid CTAS intent '{}': {err}", path.display()),
+            )
+        })?;
+        if path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse().ok())
+            != Some(intent.table.id)
+        {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                format!("CTAS intent '{}' does not match its table identity", path.display()),
+            ));
+        }
+        Ok(intent)
+    }
+
+    fn ctas_intent_paths(data_dir: &Path) -> Result<Vec<PathBuf>, QueryError> {
+        let entries = match std::fs::read_dir(data_dir.join(CTAS_INTENT_DIR)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_err(e)),
         };
-        let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
+        let mut paths = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(io_err)?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                paths.push(path);
             }
-            let bytes = std::fs::read(&path).map_err(io_err)?;
-            let intent = serde_json::from_slice(&bytes).map_err(|e| {
-                error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    format!("invalid CTAS intent '{}': {e}", path.display()),
-                )
-            })?;
-            out.push((path, intent));
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        paths.sort();
+        Ok(paths)
+    }
+
+    pub(super) fn validate_ctas_intents(data_dir: &Path) -> Result<(), QueryError> {
+        for path in Self::ctas_intent_paths(data_dir)? {
+            Self::read_ctas_intent(&path)?;
+        }
+        Ok(())
+    }
+
+    fn read_ctas_intents(&self) -> Result<Vec<(PathBuf, CtasIntent)>, QueryError> {
+        Self::ctas_intent_paths(&self.data_dir)?
+            .into_iter()
+            .map(|path| {
+                let intent = Self::read_ctas_intent(&path)?;
+                Ok((path, intent))
+            })
+            .collect()
     }
 
     /// Publish intent schemas in memory before incomplete-transaction undo.

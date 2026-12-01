@@ -4485,12 +4485,12 @@ fn select_references_cte(select: &Select, name: &str) -> bool {
         }
     }
     for table in &select.from {
-        if table.name.eq_ignore_ascii_case(name) {
+        if table.graph_table.is_none() && table.name.eq_ignore_ascii_case(name) {
             return true;
         }
     }
     for join in &select.joins {
-        if join.table.name.eq_ignore_ascii_case(name) {
+        if join.table.graph_table.is_none() && join.table.name.eq_ignore_ascii_case(name) {
             return true;
         }
         if join
@@ -4552,8 +4552,14 @@ pub(crate) fn select_references_active_cte(stmt: &Select) -> bool {
 /// registry.
 pub(crate) fn select_uses_cte_in_joins(stmt: &Select) -> bool {
     if !stmt.joins.is_empty() {
-        let from_is_cte = stmt.from.first().map(|t| has_cte(&t.name)).unwrap_or(false);
-        let join_has_cte = stmt.joins.iter().any(|j| has_cte(&j.table.name));
+        let from_is_cte = stmt
+            .from
+            .first()
+            .is_some_and(|t| t.graph_table.is_none() && has_cte(&t.name));
+        let join_has_cte = stmt
+            .joins
+            .iter()
+            .any(|j| j.table.graph_table.is_none() && has_cte(&j.table.name));
         if from_is_cte || join_has_cte {
             return true;
         }
@@ -8739,6 +8745,7 @@ fn placeholder_table_ref(alias: String) -> TableRef {
         partitions: vec![],
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     }
 }
 

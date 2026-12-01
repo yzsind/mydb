@@ -53,6 +53,9 @@ fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<'_, Select>
     let Statement::Select(select) = statement else {
         return None;
     };
+    if super::graph::statement_has_table(statement) {
+        return None;
+    }
     // A derived table that execution would merge into its outer query is
     // compiled in merged form, so semantic preparation and planning happen
     // once per handle instead of on every EXECUTE.

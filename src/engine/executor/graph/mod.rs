@@ -85,7 +85,7 @@ fn missing_graph() -> QueryError {
     crate::error::catalog::ER_NO_SUCH_TABLE.error("Selected property graph does not exist")
 }
 
-fn internal_name(graph: &str) -> String {
+pub(super) fn internal_name(graph: &str) -> String {
     format!(
         "{}{}",
         crate::graph::TABLE_PREFIX,
@@ -242,6 +242,185 @@ fn program_columns(program: &Program) -> Vec<Column> {
         .collect()
 }
 
+struct SqlTableVisitor<F>(F);
+
+impl<F: FnMut(&crate::parser::GraphTableSource)> crate::parser::visit::AstVisitor
+    for SqlTableVisitor<F>
+{
+    fn enter_table_ref(&mut self, table: &crate::parser::TableRef) {
+        if let Some(source) = table.graph_table.as_deref() {
+            (self.0)(source);
+        }
+    }
+}
+
+pub(super) fn statement_has_table(statement: &crate::parser::Statement) -> bool {
+    let mut found = false;
+    crate::parser::visit::visit_statement(
+        &mut SqlTableVisitor(|_: &crate::parser::GraphTableSource| found = true),
+        statement,
+    );
+    found
+}
+
+pub(super) fn visit_select_tables(
+    select: &crate::parser::Select,
+    visit: impl FnMut(&crate::parser::GraphTableSource),
+) {
+    crate::parser::visit::visit_select(&mut SqlTableVisitor(visit), select);
+}
+
+pub(super) fn authorize_tables(
+    db: &Database,
+    session: &SessionContext,
+    statement: &crate::parser::Statement,
+) -> Result<(), QueryError> {
+    let mut result = Ok(());
+    let mut context = None;
+    crate::parser::visit::visit_statement(
+        &mut SqlTableVisitor(|source: &crate::parser::GraphTableSource| {
+            if result.is_err() {
+                return;
+            }
+            if session.has_explicit_table_locks() {
+                result = Err(crate::mysql::errors::unsupported(
+                    "GRAPH_TABLE with LOCK TABLES",
+                ));
+                return;
+            }
+            let name = source.name.bind(&session.current_database);
+            if name.database.is_empty() {
+                result = Err(crate::error::catalog::ER_NO_DB_ERROR.error("No database selected"));
+                return;
+            }
+            let required = RequiredPrivilege {
+                privilege: Privilege::Select,
+                scope: PrivilegeScope::Database {
+                    database: name.database.to_owned(),
+                },
+            };
+            let context = source
+                .view_security
+                .as_deref()
+                .unwrap_or_else(|| context.get_or_insert_with(|| session.authorization_context()));
+            result = db
+                .with_auth_catalog(|auth| auth.account_has_privilege(context, &required, false))
+                .and_then(|allowed| {
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err(crate::engine::auth::privilege_denied(
+                            &required.privilege,
+                            &required.scope,
+                        ))
+                    }
+                });
+        }),
+        statement,
+    );
+    result
+}
+
+pub(super) fn add_table_mdl(
+    session: &SessionContext,
+    statement: &crate::parser::Statement,
+    requests: &mut Vec<MdlRequest>,
+) {
+    crate::parser::visit::visit_statement(
+        &mut SqlTableVisitor(|source: &crate::parser::GraphTableSource| {
+            let name = source.name.bind(&session.current_database);
+            requests.push(MdlRequest {
+                key: MdlObjectKey::table(name.database, &internal_name(name.object)),
+                lock_type: MdlLockType::SharedRead,
+            });
+        }),
+        statement,
+    );
+}
+
+pub(crate) fn table_columns(
+    reference: &crate::parser::TableRef,
+) -> Result<Vec<Column>, QueryError> {
+    let source = reference
+        .graph_table
+        .as_ref()
+        .expect("graph table reference");
+    let mut columns = program_columns(&source.program);
+    crate::planner::apply_derived_column_aliases(
+        reference,
+        columns.iter_mut().map(|col| &mut col.name),
+    )?;
+    Ok(columns)
+}
+
+pub(crate) fn table_descriptor(
+    db: &Database,
+    source: &crate::parser::GraphTableSource,
+) -> Result<Arc<crate::storage::TableSchema>, QueryError> {
+    let name = source.name.bind(crate::storage::DEFAULT_DATABASE);
+    let descriptor = db
+        .graph_descriptor(&table_key(name.database, &internal_name(name.object)))
+        .map_err(|err| {
+            if err.is(crate::error::catalog::ER_NO_SUCH_TABLE) {
+                let message = format!("Unknown property graph '{}.{}'", name.database, name.object);
+                if source.bound_graph_id.is_some() {
+                    crate::error::catalog::ER_VIEW_INVALID.error(message)
+                } else {
+                    err.with_message(message)
+                }
+            } else {
+                err
+            }
+        })?;
+    if source.bound_graph_id.is_some_and(|id| id != descriptor.id) {
+        return Err(crate::error::catalog::ER_VIEW_INVALID.error(format!(
+            "View references a retired graph '{}.{}'",
+            name.database, name.object
+        )));
+    }
+    Ok(descriptor)
+}
+
+pub(in crate::engine::executor) fn read_table(
+    db: &Arc<Database>,
+    descriptor: &Arc<crate::storage::TableSchema>,
+    program: &Program,
+    txn: TxnView,
+) -> Result<(Vec<Vec<Value>>, super::mem_budget::ScopedCharge), QueryError> {
+    if program.writes() || program.result.is_none() {
+        return Err(crate::mysql::errors::unsupported(
+            "GRAPH_TABLE requires a read-only graph projection",
+        ));
+    }
+    if txn.isolation == IsolationLevel::ReadUncommitted {
+        return Err(crate::mysql::errors::unsupported(
+            "GRAPH_TABLE at READ UNCOMMITTED isolation",
+        ));
+    }
+    if txn.isolation == IsolationLevel::Serializable && txn.txn_id != 0 {
+        db.acquire_table_shared(txn.txn_id, descriptor.id)?;
+    }
+    let mut store = storage::GraphStore::new(db, descriptor.clone(), txn)?;
+    let _activity = GraphReadActivity::enter();
+    let QueryResponse::ResultSet(result) = matching::execute(&mut store, program)? else {
+        unreachable!("read-only graph with a projection always returns rows");
+    };
+    let mut charge = store.into_charge();
+    // Traversal workspace is gone. Transfer only the retained graph rows to
+    // the SQL source so joins and RRF account for both input and output.
+    let header = std::mem::size_of::<Vec<Value>>();
+    let bytes = result.rows.iter().fold(
+        result.rows.capacity().saturating_mul(header),
+        |bytes, row| {
+            bytes.saturating_add(super::mem_budget::estimate_row_bytes(row).saturating_sub(header))
+        },
+    );
+    let retained = charge.charged();
+    charge.release_bytes(retained.saturating_sub(bytes));
+    charge.add(bytes.saturating_sub(retained))?;
+    Ok((result.rows, charge))
+}
+
 pub(super) fn validate_session(
     session: &SessionContext,
     command: &Command,
@@ -356,7 +535,7 @@ pub(super) fn execute(
                 match command {
                     Command::Program(program) => {
                         let _activity = (!writes).then(GraphReadActivity::enter);
-                        matching::execute(&mut store, program)
+                        matching::execute(&mut store, &program)
                     }
                     Command::CreateProjection { name, spec, .. } => {
                         store.create_projection(&name, spec)?;

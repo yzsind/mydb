@@ -41,7 +41,7 @@ store.
 | SQL RRF and weighted RRF | Combine independently ranked retrieval branches and inspect their score contributions |
 | `AI_GENERATE` and `AI_EMBED` | Call external generation and embedding services from SQL; embeddings return a native vector |
 
-The RRF extension is a technical preview. It supports two to eight ordered
+SQL RRF supports two to eight ordered
 branches, weights, composite identities, prepared parameters, and relational
 consumers. An application can fuse keyword and vector candidates, then join
 the resulting identities to document metadata in the same SQL statement.

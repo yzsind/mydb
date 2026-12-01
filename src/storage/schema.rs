@@ -385,6 +385,8 @@ pub struct ViewDependency {
     /// True if the referenced object is itself a view (vs a base table).
     #[serde(default)]
     pub is_view: bool,
+    #[serde(default)]
+    pub is_graph: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

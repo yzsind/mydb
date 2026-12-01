@@ -153,6 +153,14 @@ jobs:
       - run: python scripts/test_release_security.py --binary target/debug/mydb --output /tmp/mydb/release-security-ci
       - run: python scripts/test_release_storage.py --binary target/debug/mydb --output /tmp/mydb/release-storage-ci
       - run: python scripts/test_crash_recovery.py --binary target/debug/mydb --output /tmp/mydb/crash-recovery-ci --rows 200 --rounds 1
+      - name: Check physical compatibility between independently built binaries
+        run: |
+          cp target/debug/mydb /tmp/mydb/storage-format-baseline-mydb
+          cargo build --locked --no-default-features --features tls,zstd-compression,tools --bin mydb
+          python scripts/test_storage_format_compatibility.py \
+            --baseline /tmp/mydb/storage-format-baseline-mydb \
+            --candidate target/debug/mydb \
+            --output /tmp/mydb/storage-format-compatibility-ci
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -166,6 +174,8 @@ jobs:
             /tmp/mydb/release-security-ci
             /tmp/mydb/release-storage-ci
             /tmp/mydb/crash-recovery-ci
+            /tmp/mydb/storage-format-compatibility-ci/*.log
+            /tmp/mydb/storage-format-compatibility-ci/*.json
 
   feature-matrix:
     name: Compile feature surface (${{ matrix.name }})

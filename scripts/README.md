@@ -43,6 +43,7 @@ archive; native execution checks remain enabled by default.
 | Ubuntu development environment | `setup_ubuntu.sh` |
 | Build and runtime-matrix command regressions | `test_release_build.py`, `test_linux_compat.py`, `test_elf_abi.py` |
 | Native replication recovery and binary protocol | `test_native_readiness.py --binary target/debug/mydb` |
+| Cross-build physical open, backup and replication | `test_storage_format_compatibility.py --baseline PATH --candidate PATH --output /tmp/mydb/format-compatibility` |
 | Acknowledged-state and interrupted-DDL crash recovery | `test_crash_recovery.py --binary target/release/mydb --output /tmp/mydb/crash-recovery --rounds 10`; requires PyMySQL and retains an independent typed-row oracle |
 | Physical backup and WAL recovery | `test_backup_recovery.py --profile debug --rows 1000 --pairs 1`; add `--encrypted` for encrypted backups |
 | Security, storage failure, atomic publication, and promotion | `test_release_security.py`, `test_release_storage.py`, `test_release_publication.py`, `test_release_promotion.py`; instrumentation sources remain in `fixtures/` |

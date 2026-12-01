@@ -762,12 +762,12 @@ fn value_rows_into_batches(schema: Arc<BatchSchema>, rows: Vec<Vec<Value>>) -> V
     let width = schema.fields().len();
     let mut out = Vec::with_capacity(rows.len().div_ceil(DEFAULT_BATCH_ROWS));
     let mut rows = rows.into_iter();
-    loop {
-        let mut columns: Vec<Vec<Value>> = (0..width)
-            .map(|_| Vec::with_capacity(DEFAULT_BATCH_ROWS))
-            .collect();
+    while !rows.as_slice().is_empty() {
+        let batch_rows = rows.len().min(DEFAULT_BATCH_ROWS);
+        let mut columns: Vec<Vec<Value>> =
+            (0..width).map(|_| Vec::with_capacity(batch_rows)).collect();
         let mut row_count = 0usize;
-        for _ in 0..DEFAULT_BATCH_ROWS {
+        for _ in 0..batch_rows {
             let Some(row) = rows.next() else {
                 break;
             };
@@ -776,9 +776,6 @@ fn value_rows_into_batches(schema: Arc<BatchSchema>, rows: Vec<Vec<Value>>) -> V
                 column.push(value);
             }
             row_count += 1;
-        }
-        if row_count == 0 {
-            break;
         }
         out.push(Batch::with_row_count(
             schema.clone(),
@@ -2331,6 +2328,7 @@ pub(crate) fn should_route_result_to_batch(plan: &PhysicalPlan, projection: &[Se
             | PhysicalPlan::GenerateSeries { .. }
             | PhysicalPlan::ValuesScan { .. }
             | PhysicalPlan::JsonTableScan { .. }
+            | PhysicalPlan::GraphTableScan { .. }
             | PhysicalPlan::SystemScan { .. }
             | PhysicalPlan::CteScan { .. }
             | PhysicalPlan::FulltextScan { .. }
@@ -2509,6 +2507,7 @@ impl NativeVecCompiler {
             PhysicalPlan::GenerateSeries { .. } => try_build_generate_series_batch(plan)?,
             PhysicalPlan::ValuesScan { .. } => try_build_values_batch(db, txn, plan)?,
             PhysicalPlan::JsonTableScan { .. } => try_build_json_table_batch(plan)?,
+            PhysicalPlan::GraphTableScan { .. } => try_build_graph_table_batch(db, txn, plan)?,
             PhysicalPlan::SystemScan { .. } => try_build_system_batch(db, plan)?,
             PhysicalPlan::IndexMerge { .. } => try_build_direct_index_merge_batch(db, txn, plan)?,
             PhysicalPlan::RrfFusion { .. }

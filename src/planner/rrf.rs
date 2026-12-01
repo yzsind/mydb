@@ -131,6 +131,8 @@ pub(super) fn build(db: &Database, rrf: &RrfFusion) -> Result<PhysicalPlan, Quer
         .max(rows * (128.0 + columns.len() as f64 * 32.0));
     Ok(PhysicalPlan::RrfFusion {
         inputs,
+        collect_score_details: spec.score_details
+            && crate::engine::executor::select::hybrid::score_details_required(),
         spec: Arc::new(spec),
         output_window: crate::engine::executor::select::hybrid::current_output_window(),
         columns,

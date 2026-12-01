@@ -324,6 +324,7 @@ fn build_decorrelation(
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         },
         join_type: JoinType::Left,
         condition: Some(join_condition),
@@ -447,6 +448,7 @@ fn add_outer_key_domain(
             partitions: Vec::new(),
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         },
         join_type: if outer_key_domain_is_unique(source, &schema, pairs) {
             JoinType::Inner
@@ -1071,6 +1073,7 @@ mod tests {
                 partitions: vec![],
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             }],
             joins: vec![],
             selection: None,

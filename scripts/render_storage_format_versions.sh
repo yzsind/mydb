@@ -44,7 +44,9 @@ The current development format is incompatible with earlier versions. If version
 | Format | Version |
 | --- | --- |
 | storage control / owner-transfer proof | $(version STORAGE_CONTROL_VERSION) / $(version PAGE_OWNER_PROOF_VERSION) |
+| semantic view / graph storage / partial-index predicate | $(version VIEW_QUERY_VERSION) / $(version GRAPH_STORAGE_VERSION) / $(version INDEX_PREDICATE_VERSION) |
 | row codec specification | $(version ROW_CODEC_SPEC_VERSION) |
+| collation key semantics | $(version COLLATION_KEY_VERSION) |
 | catalog / WAL | $(version CATALOG_VERSION) / $(version WAL_VERSION) |
 | heap page / MVCC row | $(version HEAP_PAGE_VERSION) / $(version MVCC_ROW_VERSION) |
 | B-tree index file / page | $(version INDEX_VERSION) / $(version INDEX_PAGE_VERSION) |
@@ -61,14 +63,21 @@ The current development format is incompatible with earlier versions. If version
 | replica progress / replication slot | $(version REPLICA_PROGRESS_VERSION) / $(version REPLICATION_SLOT_VERSION) |
 | MySQL channel / relay record | $(version MYSQL_CHANNEL_VERSION) / $(version MYSQL_RELAY_VERSION) |
 | WAL retention / persisted variables / AI keyring | $(version WAL_RETENTION_VERSION) / $(version PERSISTED_SYSVARS_VERSION) / $(version AI_KEYRING_VERSION) |
-| native replication metadata | $(version NATIVE_REPLICATION_METADATA_VERSION) |
+| CTAS intent / native base-backup install journal | $(version CTAS_INTENT_VERSION) / $(version BASE_BACKUP_INSTALL_VERSION) |
+| native replication metadata / protocol | $(version NATIVE_REPLICATION_METADATA_VERSION) / $(version NATIVE_REPLICATION_PROTOCOL_VERSION) |
 | commit clock watermark | $(version COMMIT_CLOCK_VERSION) |
 | native backup image / mode pointer | $(version NATIVE_IMAGE_VERSION) / $(version IMAGE_MODE_VERSION) |
 | backup repository | $(text_format BACKUP_REPOSITORY_FORMAT) |
 | backup bundle | $(version BACKUP_BUNDLE_VERSION) |
 | backup catalog checkpoint / packed lineage | $(version BACKUP_CHECKPOINT_VERSION) / $(version BACKUP_LINEAGE_VERSION) |
 
-All required formats participate in the data-directory admission fingerprint. Unsupported versions or required features are rejected before writable recovery.
+The directory fingerprint covers the core physical and semantic formats,
+including the bytes needed to replay WAL. Native replication additionally
+checks the wire protocol version. Physical backup
+checks the core formats plus the persisted variables and XA binlog data it
+can carry. Node-local files and backup containers have their own version
+checks. The directory's control version, required features and checksum
+are checked before writable recovery.
 EOF
 
 case "${1:---check}" in
@@ -81,6 +90,27 @@ case "${1:---check}" in
       echo "storage format version documentation is stale; run $0 --write" >&2
       exit 1
     fi
+    python3 - <<'PY'
+import hashlib
+from pathlib import Path
+
+root = Path("tests/fixtures/storage-format-v1")
+expected = {}
+for line in (root / "SHA256SUMS").read_text().splitlines():
+    digest, name = line.split()
+    if name in expected:
+        raise SystemExit(f"duplicate persistent-format fixture: {name}")
+    expected[name] = digest
+actual = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+          for path in root.glob("*.bin")}
+empty = sorted(path.name for path in root.glob("*.bin") if path.stat().st_size == 0)
+if empty:
+    raise SystemExit(f"empty persistent-format fixtures: {empty}")
+if actual != expected:
+    changed = sorted(name for name in actual.keys() | expected.keys()
+                     if actual.get(name) != expected.get(name))
+    raise SystemExit(f"persistent-format fixture checksum mismatch: {changed}")
+PY
     ;;
   *)
     echo "usage: $0 [--check|--write]" >&2

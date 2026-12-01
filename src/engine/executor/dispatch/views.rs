@@ -213,6 +213,18 @@ fn expand_view_body(
     let security = effective_view_security_account(db, session, view, None)?;
     context.authenticated_as = security.authenticated_as;
     context.active_roles = security.active_roles;
+    struct BindGraphSecurity(Option<Arc<crate::engine::auth::AuthorizationContext>>);
+    impl crate::parser::visit::AstVisitorMut for BindGraphSecurity {
+        fn enter_table_ref(&mut self, table: &mut TableRef) {
+            if let Some(graph) = table.graph_table.as_mut() {
+                graph.view_security = self.0.clone();
+            }
+        }
+    }
+    crate::parser::visit::visit_select_mut(
+        &mut BindGraphSecurity(Some(Arc::new(context.authorization_context()))),
+        &mut expanded,
+    );
     super::super::routines::bind_view_stored_functions(db, &context, &mut expanded)?;
     expand_views_in_select(db, &context, &mut expanded, depth + 1, trail)?;
     // Keep identity local to this reference: a table-wide override would also
@@ -271,7 +283,12 @@ fn expand_views_in_select(
     }
     // Lock a simple updatable view using exactly the base-row DML mapping.
     // Returning an unlocked derived result would violate FOR UPDATE/SHARE.
-    if stmt.for_update && stmt.derived.is_none() && stmt.from.len() == 1 && stmt.joins.is_empty() {
+    if stmt.for_update
+        && stmt.derived.is_none()
+        && stmt.from.len() == 1
+        && stmt.from[0].graph_table.is_none()
+        && stmt.joins.is_empty()
+    {
         let plan = match resolve_updatable_view(db, session, &stmt.from[0].name) {
             Ok(plan) => plan,
             // DML updatability is stricter than locking-read eligibility.
@@ -401,7 +418,11 @@ fn expand_views_in_select(
     // `FROM t1, t2, ...` for tables).
     if !stmt.from.is_empty() && stmt.derived.is_none() {
         let primary = stmt.from[0].clone();
-        if let Some(view) = lookup_view_definition(db, session, &primary.name)? {
+        if let Some(view) = (primary.graph_table.is_none())
+            .then(|| lookup_view_definition(db, session, &primary.name))
+            .transpose()?
+            .flatten()
+        {
             if primary.system_time.is_some() {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -422,6 +443,7 @@ fn expand_views_in_select(
                 partitions: vec![],
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             };
             if stmt.derived.is_some() {
                 return Err(error(
@@ -439,7 +461,11 @@ fn expand_views_in_select(
         if stmt.from.len() > 1 {
             let extras: Vec<TableRef> = stmt.from.drain(1..).collect();
             for extra in extras {
-                if let Some(view) = lookup_view_definition(db, session, &extra.name)? {
+                if let Some(view) = (extra.graph_table.is_none())
+                    .then(|| lookup_view_definition(db, session, &extra.name))
+                    .transpose()?
+                    .flatten()
+                {
                     if extra.system_time.is_some() {
                         return Err(error(
                             crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -460,6 +486,7 @@ fn expand_views_in_select(
                                 partitions: vec![],
                                 column_aliases: Vec::new(),
                                 generate_series: None,
+                                graph_table: None,
                             },
                             join_type: JoinType::Cross,
                             condition: None,
@@ -502,7 +529,11 @@ fn expand_views_in_select(
             }
             continue;
         }
-        if let Some(view) = lookup_view_definition(db, session, &join.table.name)? {
+        if let Some(view) = (join.table.graph_table.is_none())
+            .then(|| lookup_view_definition(db, session, &join.table.name))
+            .transpose()?
+            .flatten()
+        {
             if join.table.system_time.is_some() {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -524,6 +555,7 @@ fn expand_views_in_select(
                 partitions: vec![],
                 column_aliases: Vec::new(),
                 generate_series: None,
+                graph_table: None,
             };
             join.derived = Some(SubQuery::Select(Box::new(expanded)));
         }
@@ -796,6 +828,7 @@ fn wrap_view_query(query: crate::parser::QueryExpr) -> Select {
             partitions: vec![],
             column_aliases: Vec::new(),
             generate_series: None,
+            graph_table: None,
         }],
         derived: Some(query),
         ..Select::default()
@@ -1085,6 +1118,24 @@ pub(super) fn validate_view_definition(
         &mut original_select,
     )?;
 
+    struct BindGraphIdentity<'a> {
+        db: &'a Database,
+        result: Result<(), QueryError>,
+    }
+    impl crate::parser::visit::AstVisitorMut for BindGraphIdentity<'_> {
+        fn enter_table_ref(&mut self, table: &mut TableRef) {
+            if let Some(graph) = table.graph_table.as_mut() {
+                if self.result.is_ok() {
+                    self.result = super::super::graph::table_descriptor(self.db, graph)
+                        .map(|descriptor| graph.bound_graph_id = Some(descriptor.id));
+                }
+            }
+        }
+    }
+    let mut graph_identity = BindGraphIdentity { db, result: Ok(()) };
+    crate::parser::visit::visit_select_mut(&mut graph_identity, &mut original_select);
+    graph_identity.result?;
+
     // 3) Collect dependencies (base tables and views referenced by the
     //    expanded body). After expansion, view references in FROM/joins
     //    have been rewritten into derived subqueries, so the surviving
@@ -1109,12 +1160,36 @@ pub(super) fn validate_view_definition(
                 database: dep_db.clone(),
                 name: dep_name.clone(),
                 is_view: true,
+                is_graph: false,
             });
         }
     }
 
+    let mut graph_validation = Ok(());
+    super::super::graph::visit_select_tables(&select, |source| {
+        if graph_validation.is_err() {
+            return;
+        }
+        match super::super::graph::table_descriptor(db, source) {
+            Ok(table) => {
+                if !deps.iter().any(|dep| {
+                    dep.is_graph && dep.database == table.database && dep.name == table.name
+                }) {
+                    deps.push(ViewDependency {
+                        database: table.database.clone(),
+                        name: table.name.clone(),
+                        is_view: false,
+                        is_graph: true,
+                    });
+                }
+            }
+            Err(error) => graph_validation = Err(error),
+        }
+    });
+    graph_validation?;
+
     // 4) Verify each non-view dependency points to a real base table.
-    for dep in deps.iter().filter(|d| !d.is_view) {
+    for dep in deps.iter().filter(|d| !d.is_view && !d.is_graph) {
         let qualified = format!("{}.{}", dep.database, dep.name);
         if !is_reserved_system_table_name(&qualified)
             && db
@@ -1158,9 +1233,10 @@ pub(super) fn validate_view_definition(
     let simple_updatable = !algorithm.eq_ignore_ascii_case("TEMPTABLE")
         && simple_updatable_view_shape(db, &session.current_database, &original_select, &columns)
             .is_ok();
-    let is_updatable = simple_updatable
-        || (!algorithm.eq_ignore_ascii_case("TEMPTABLE")
-            && mergeable_join_view_shape(db, &session.current_database, &original_select));
+    let is_updatable = !deps.iter().any(|dep| dep.is_graph)
+        && (simple_updatable
+            || (!algorithm.eq_ignore_ascii_case("TEMPTABLE")
+                && mergeable_join_view_shape(db, &session.current_database, &original_select)));
     // CHECK OPTION currently uses the single-table post-image evaluator. An
     // outer simple projection must not hide a join deeper in its source chain.
     let mut supports_check_option = simple_updatable;
@@ -1229,6 +1305,7 @@ fn collect_select_dependencies(
         }) {
             out.push(ViewDependency {
                 is_view: db.view_definition(&database, &name).is_some(),
+                is_graph: false,
                 database,
                 name,
             });
@@ -1254,6 +1331,7 @@ fn collect_direct_view_dependencies(
                     database: view.database,
                     name: view.name,
                     is_view: true,
+                    is_graph: false,
                 });
             }
         }
@@ -1381,6 +1459,9 @@ fn simple_updatable_view_shape(
     if !select.joins.is_empty() || select.from.len() != 1 {
         return Err("view body must reference exactly one table");
     }
+    if select.from[0].graph_table.is_some() {
+        return Err("GRAPH_TABLE is read-only");
+    }
     if !select.group_by.is_empty() || select.having.is_some() {
         return Err("GROUP BY/HAVING");
     }
@@ -1467,6 +1548,9 @@ fn mergeable_join_view_shape(db: &Arc<Database>, database: &str, body: &Select) 
             .iter()
             .chain(body.joins.iter().map(|j| &j.table))
             .all(|source| {
+                if source.graph_table.is_some() {
+                    return false;
+                }
                 db.is_base_table(database, &source.name)
                     || db.view_definition(database, &source.name).is_some_and(|v| {
                         v.is_updatable
@@ -1549,10 +1633,11 @@ fn derive_view_output_columns_inner(
             .iter()
             .chain(select.joins.iter().map(|j| &j.table))
             .any(|t| {
-                is_reserved_system_table_name(&qualify_table_name_in_database(
-                    current_database,
-                    &t.name,
-                ))
+                t.graph_table.is_some()
+                    || is_reserved_system_table_name(&qualify_table_name_in_database(
+                        current_database,
+                        &t.name,
+                    ))
             })
     {
         let mut context = SessionContext::default();

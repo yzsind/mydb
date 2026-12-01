@@ -3971,6 +3971,7 @@ fn format_plan_tree_nodes(
         planner::PhysicalPlan::RrfFusion {
             inputs,
             spec,
+            collect_score_details,
             columns,
             output_window,
             ..
@@ -3985,6 +3986,9 @@ fn format_plan_tree_nodes(
             out.push_str(&format!(
                 " output_window={}",
                 super::hybrid::window_json(output_window)
+            ));
+            out.push_str(&format!(
+                " score_details_materialized={collect_score_details}"
             ));
             out.push_str(&format!(
                 " metadata={}",
@@ -4041,11 +4045,17 @@ fn format_plan_tree_nodes(
         }
         planner::PhysicalPlan::ValuesScan { filter, .. }
         | planner::PhysicalPlan::JsonTableScan { filter, .. }
+        | planner::PhysicalPlan::GraphTableScan { filter, .. }
         | planner::PhysicalPlan::SystemScan { filter, .. } => {
             let label = match plan {
-                planner::PhysicalPlan::ValuesScan { .. } => "Values scan",
-                planner::PhysicalPlan::JsonTableScan { .. } => "JSON_TABLE scan",
-                _ => "System table scan",
+                planner::PhysicalPlan::ValuesScan { .. } => "Values scan".into(),
+                planner::PhysicalPlan::JsonTableScan { .. } => "JSON_TABLE scan".into(),
+                planner::PhysicalPlan::GraphTableScan {
+                    source, relation, ..
+                } => {
+                    format!("GraphTableScan on {} as {relation}", source.name)
+                }
+                _ => "System table scan".into(),
             };
             let mut line =
                 format!("{indent}{arrow}{label} (cost={cost:.2} rows={estimated_rows:.0})");
@@ -5647,6 +5657,7 @@ fn format_plan_json_node(
         planner::PhysicalPlan::RrfFusion {
             inputs,
             spec,
+            collect_score_details,
             columns,
             output_window,
             ..
@@ -5659,6 +5670,9 @@ fn format_plan_json_node(
             out.push_str(&format!(
                 "{indent}  \"output_window\": {},\n",
                 super::hybrid::window_json(output_window)
+            ));
+            out.push_str(&format!(
+                "{indent}  \"score_details_materialized\": {collect_score_details},\n"
             ));
             json_string_field(
                 out,
@@ -5753,13 +5767,22 @@ fn format_plan_json_node(
         }
         planner::PhysicalPlan::ValuesScan { filter, .. }
         | planner::PhysicalPlan::JsonTableScan { filter, .. }
+        | planner::PhysicalPlan::GraphTableScan { filter, .. }
         | planner::PhysicalPlan::SystemScan { filter, .. } => {
             let kind = match plan {
                 planner::PhysicalPlan::ValuesScan { .. } => "values_scan",
                 planner::PhysicalPlan::JsonTableScan { .. } => "json_table_scan",
+                planner::PhysicalPlan::GraphTableScan { .. } => "graph_table_scan",
                 _ => "system_scan",
             };
             out.push_str(&format!("{indent}\"{kind}\": {{\n"));
+            if let planner::PhysicalPlan::GraphTableScan {
+                source, relation, ..
+            } = plan
+            {
+                json_string_field(out, &indent, "graph", &source.name.to_string());
+                json_string_field(out, &indent, "table_name", relation);
+            }
             out.push_str(&format!(
                 "{indent}  \"rows_produced_per_join\": {},\n",
                 estimated_rows.ceil() as u64
@@ -7933,6 +7956,7 @@ fn dml_to_explain_select(
         partitions: Vec::new(),
         column_aliases: Vec::new(),
         generate_series: None,
+        graph_table: None,
     };
     let mut select = Select {
         rls_security_context: None,

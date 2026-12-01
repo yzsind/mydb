@@ -1,5 +1,6 @@
 //! sqlparser integration points. Extension tokens keep source coordinates;
 //! grammar and conversion do not depend on patched SQL presentation text.
+pub(in crate::parser) mod graph_table;
 mod operators;
 pub(in crate::parser) mod rrf;
 #[cfg(test)]

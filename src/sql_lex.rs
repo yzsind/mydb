@@ -30,6 +30,9 @@ pub(crate) enum SqlSegmentKind {
     Quoted {
         quote: u8,
     },
+    GraphTable {
+        body: Range<usize>,
+    },
     LineComment,
     BlockComment,
     OptimizerHint,
@@ -125,6 +128,150 @@ fn parse_gate(body: &[u8]) -> (Option<u32>, usize) {
     (Some(version), 5)
 }
 
+// A GRAPH_TABLE body follows GQL's quoting and comment rules. Keep it
+// indivisible for SQL statement splitting, masking and structural searches.
+fn graph_table_body_start(bytes: &[u8], start: usize) -> Option<usize> {
+    if !matches!(bytes[start], b'g' | b'G')
+        || start
+            .checked_sub(1)
+            .is_some_and(|i| is_word_continue(bytes[i]))
+        || !bytes
+            .get(start..start + 11)?
+            .eq_ignore_ascii_case(b"GRAPH_TABLE")
+    {
+        return None;
+    }
+
+    fn trivia(bytes: &[u8], mut pos: usize) -> Option<usize> {
+        loop {
+            while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+                pos += 1;
+            }
+            if bytes.get(pos..pos + 2) == Some(b"/*") {
+                pos += memchr::memmem::find(&bytes[pos + 2..], b"*/")? + 4;
+            } else if matches!(bytes.get(pos..pos + 2), Some(b"//"))
+                || dash_starts_comment(bytes, pos)
+                || hash_starts_comment(bytes, pos)
+            {
+                pos += memchr::memchr(b'\n', &bytes[pos..])? + 1;
+            } else {
+                return Some(pos);
+            }
+        }
+    }
+
+    fn name_end(bytes: &[u8], pos: usize) -> Option<usize> {
+        let end = match *bytes.get(pos)? {
+            quote @ (b'`' | b'"') => graph_quoted_end(bytes, pos, quote)?,
+            byte if byte.is_ascii_alphabetic() || byte == b'_' || !byte.is_ascii() => {
+                pos + bytes[pos..]
+                    .iter()
+                    .take_while(|&&b| is_word_continue(b))
+                    .count()
+            }
+            _ => return None,
+        };
+        trivia(bytes, end)
+    }
+
+    let open = trivia(bytes, start + 11)?;
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let body = trivia(bytes, open + 1)?;
+    let mut clause = name_end(bytes, body)?;
+    if bytes.get(clause) == Some(&b'.') {
+        clause = name_end(bytes, trivia(bytes, clause + 1)?)?;
+    }
+    // Preserve an ordinary scalar function or identifier of the same name.
+    let len = bytes[clause..]
+        .iter()
+        .take_while(|&&b| is_word_continue(b))
+        .count();
+    let word = &bytes[clause..clause + len];
+    const STARTERS: &[&[u8]] = &[
+        b"MATCH",
+        b"OPTIONAL",
+        b"FOR",
+        b"COLUMNS",
+        b"RETURN",
+        b"FINISH",
+        b"INSERT",
+        b"SET",
+        b"REMOVE",
+        b"DELETE",
+        b"DETACH",
+        b"NODETACH",
+    ];
+    STARTERS
+        .iter()
+        .any(|starter| word.eq_ignore_ascii_case(starter))
+        .then_some(open + 1)
+}
+
+fn graph_quoted_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let mut pos = start + 1;
+    loop {
+        pos += memchr::memchr(quote, &bytes[pos..])? + 1;
+        if bytes.get(pos) != Some(&quote) {
+            return Some(pos);
+        }
+        pos += 1;
+    }
+}
+
+fn scan_graph_table(
+    bytes: &[u8],
+    start: usize,
+    mut parameter: impl FnMut(),
+) -> Result<usize, SqlLexError> {
+    let mut depth = 1usize;
+    let mut pos = start;
+    while let Some(&byte) = bytes.get(pos) {
+        match byte {
+            b'\'' | b'"' | b'`' => {
+                pos = graph_quoted_end(bytes, pos, byte).ok_or(SqlLexError {
+                    offset: pos,
+                    message: "unterminated quoted GRAPH_TABLE token",
+                })?;
+                continue;
+            }
+            b'/' if bytes.get(pos + 1) == Some(&b'/') => {
+                pos = memchr::memchr(b'\n', &bytes[pos + 2..])
+                    .map_or(bytes.len(), |offset| pos + 2 + offset);
+                continue;
+            }
+            b'/' if bytes.get(pos + 1) == Some(&b'*') => {
+                pos += memchr::memmem::find(&bytes[pos + 2..], b"*/").ok_or(SqlLexError {
+                    offset: pos,
+                    message: "unterminated GRAPH_TABLE comment",
+                })? + 4;
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(pos);
+                }
+            }
+            b'?' => parameter(),
+            _ => {}
+        }
+        pos += 1;
+    }
+    Err(SqlLexError {
+        offset: start,
+        message: "unclosed GRAPH_TABLE",
+    })
+}
+
+pub(crate) fn graph_table_parameter_count(sql: &str, start: usize) -> Result<usize, SqlLexError> {
+    let mut count = 0;
+    scan_graph_table(sql.as_bytes(), start, || count += 1)?;
+    Ok(count)
+}
+
 impl Iterator for SqlSegments<'_> {
     type Item = Result<SqlSegment, SqlLexError>;
 
@@ -134,6 +281,24 @@ impl Iterator for SqlSegments<'_> {
         }
         let start = self.pos;
         let b = self.bytes[start];
+
+        if let Some(body_start) = graph_table_body_start(self.bytes, start) {
+            return Some(match scan_graph_table(self.bytes, body_start, || {}) {
+                Ok(close) => {
+                    self.pos = close + 1;
+                    Ok(SqlSegment {
+                        range: start..self.pos,
+                        kind: SqlSegmentKind::GraphTable {
+                            body: body_start..close,
+                        },
+                    })
+                }
+                Err(error) => {
+                    self.pos = self.bytes.len();
+                    Err(error)
+                }
+            });
+        }
 
         if matches!(b, b'\'' | b'"' | b'`') {
             let quote = b;
@@ -303,6 +468,8 @@ impl Iterator for SqlSegments<'_> {
                 || hash_starts_comment(self.bytes, self.pos)
                 || dash_starts_comment(self.bytes, self.pos)
                 || (current == b'/' && self.bytes.get(self.pos + 1) == Some(&b'*'))
+                || (matches!(current, b'g' | b'G')
+                    && graph_table_body_start(self.bytes, self.pos).is_some())
             {
                 break;
             }
@@ -505,6 +672,10 @@ pub(crate) fn count_code_byte(
                 .iter()
                 .filter(|byte| **byte == needle)
                 .count();
+        } else if let SqlSegmentKind::GraphTable { body } = segment.kind {
+            if needle == b'?' {
+                count += graph_table_parameter_count(sql, body.start)?;
+            }
         }
     }
     Ok(count)
@@ -528,7 +699,9 @@ pub(crate) fn effective_is_empty(
                     return Ok(false);
                 }
             }
-            SqlSegmentKind::Quoted { .. } | SqlSegmentKind::ExecutableComment { .. } => {
+            SqlSegmentKind::Quoted { .. }
+            | SqlSegmentKind::ExecutableComment { .. }
+            | SqlSegmentKind::GraphTable { .. } => {
                 return Ok(false);
             }
             SqlSegmentKind::LineComment
@@ -558,7 +731,9 @@ pub(crate) fn leading_keyword_ranges(
             SqlSegmentKind::LineComment
             | SqlSegmentKind::BlockComment
             | SqlSegmentKind::OptimizerHint => continue,
-            SqlSegmentKind::Quoted { .. } | SqlSegmentKind::ExecutableComment { .. } => break,
+            SqlSegmentKind::Quoted { .. }
+            | SqlSegmentKind::ExecutableComment { .. }
+            | SqlSegmentKind::GraphTable { .. } => break,
             SqlSegmentKind::Code => {
                 let bytes = effective.as_bytes();
                 let mut pos = segment.range.start;

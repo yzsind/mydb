@@ -371,7 +371,7 @@ impl Staging {
                     end_commit_unix_us: 0,
                     history_retention_ms: 0,
                     storage_compatibility:
-                        crate::storage::format_versions::native_replication_compatibility(),
+                        crate::storage::format_versions::physical_backup_compatibility(),
                     files: Vec::new(),
                 },
             },
