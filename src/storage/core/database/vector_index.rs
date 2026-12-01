@@ -1235,13 +1235,21 @@ impl Database {
             let data = q.serialize(index.vector.as_ref())?;
             file.write_quantization_model(&data, txn.snapshot_scn.max(1))?;
         }
-        let mut count = 0usize;
-        self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, |_, values| {
-            if matches!(values.first(), Some(Value::Vector(_))) {
-                count += 1;
-            }
-            Ok(false)
-        })?;
+        // Quantizer training just counted the same non-NULL vectors under
+        // this build snapshot. Reuse that exact count instead of rescanning
+        // the heap; pending (untrained) indexes still take the regular pass.
+        let count = if let Some(model) = &quantizer {
+            model.trained_rows()
+        } else {
+            let mut count = 0usize;
+            self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, |_, values| {
+                if matches!(values.first(), Some(Value::Vector(_))) {
+                    count += 1;
+                }
+                Ok(false)
+            })?;
+            count
+        };
         phase("count");
         if count > 0 {
             let params = ivf_params_from_meta(&meta);
