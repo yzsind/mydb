@@ -2,7 +2,8 @@
 //! Generated from https://www.unicode.org/Public/UCA/9.0.0/allkeys.txt.
 //! Copyright 2016 Unicode, Inc.; Unicode data license: https://www.unicode.org/license.txt.
 //! Packed index (code point, weight offset, count), followed by little-endian u16 weights.
-const DATA: &[u8] = include_bytes!("charset_uca9_primary.bin");
+static DATA: [u8; include_bytes!("charset_uca9_primary.bin").len()] =
+    *include_bytes!("charset_uca9_primary.bin");
 const COUNT: usize = 29809;
 pub(super) const PRIMARY_EXPANSION_EXCEPTIONS: &[(char, usize)] = &[
     ('\u{fdfa}', 24),

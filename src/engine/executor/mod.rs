@@ -4943,6 +4943,11 @@ impl QueryEngine for StorageQueryEngine {
         {
             return None;
         }
+        // Auto-parameterized COM_QUERY and COM_STMT_EXECUTE bypass the
+        // ordinary statement dispatcher when this path compiles or runs a plan.
+        let _zone_map_scope = crate::storage::schema::ZoneMapOptimizerScope::install(
+            !session.sysvars.optimizer_switch.contains("zone_map=off"),
+        );
         self.attach_expression_registry(session);
         let _trace = crate::engine::cbo::trace::statement(
             session.connection_id,

@@ -123,6 +123,59 @@ async fn multi_query_counts_and_warm_cache() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn text_shape_select_respects_session_zone_map_switch() {
+    use crate::engine::api::PreparedSelectMemoState;
+    use crate::planner::PhysicalPlan;
+
+    let _env = crate::util::env::scoped_vars(&[
+        ("MYDB_AUTO_PARAMETERIZE", Some("select")),
+        ("MYDB_PLAN_CACHE", Some("on")),
+    ]);
+    let mut h = Harness::new(0).await;
+    h.setup(
+        "CREATE TABLE zm_shape (region_id INT, channel_id INT, pad VARCHAR(700)) \
+         ZONE_MAP=ON ZONE_SIZE=64K",
+    );
+    h.setup(
+        "INSERT INTO zm_shape SELECT (n-1) DIV 100, MOD(n,10), REPEAT('x',600) \
+         FROM generate_series(1, 2000) AS gs(n)",
+    );
+    h.setup("ANALYZE TABLE zm_shape");
+    h.setup("SET SESSION mydb_parallel_degree=1");
+    let sql = "SELECT COUNT(*) FROM zm_shape WHERE region_id=7 AND channel_id=2";
+
+    for (setting, enabled) in [("on", true), ("off", false), ("on", true)] {
+        h.query(&format!("SET SESSION optimizer_switch='zone_map={setting}'"))
+            .await;
+        h.ok(1, 0, 0, false).await;
+        for _ in 0..2 {
+            h.query(sql).await;
+            h.scalar(1, "10", false).await;
+        }
+        let shape = h.session.text_statement_l0.as_ref().unwrap();
+        let cache = h.session.text_shape_memos.as_ref().unwrap();
+        let plan = cache
+            .slots
+            .iter()
+            .flatten()
+            .find_map(|entry| match &entry.state {
+                PreparedSelectMemoState::Ready(memo) if entry.shape_sql == shape.shape_sql => {
+                    Some(&memo.compiled.physical)
+                }
+                _ => None,
+            })
+            .expect("repeated COM_QUERY must use the compiled text shape");
+        let zone_scan = plan.any(|node| matches!(node, PhysicalPlan::ZoneMapScan { .. }));
+        let table_scan = plan.any(|node| matches!(node, PhysicalPlan::SeqScan { .. }));
+        assert_eq!(
+            (zone_scan, table_scan),
+            (enabled, !enabled),
+            "compiled COM_QUERY under zone_map={setting}",
+        );
+    }
+}
+
 #[tokio::test]
 async fn multi_query_error_preserves_prefix_and_stops_suffix() {
     let mut h = Harness::new(0).await;

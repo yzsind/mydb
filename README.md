@@ -269,7 +269,7 @@ verification details, Windows limitations, and distribution scope.
 
 ## Architecture
 
-![MyDB product architecture: MySQL, optional REST SQL and MCP access; shared SQL engine with online DDL, hybrid retrieval and external AI model calls; native heap storage, Zone Maps, HNSW and IVF; MVCC transactions and time travel; unified memory, sessions, security and metadata; queryable backups, native WAL replication and MySQL ROW/FULL binlog integration](assets/mydb-architecture.svg)
+![MyDB product architecture: MySQL, optional REST SQL and MCP access; shared SQL and GQL engine with online DDL, hybrid retrieval, external AI model calls, property graphs and transactional GraphRAG; native heap storage, graph adjacency indexes, Zone Maps, HNSW and IVF; MVCC transactions and time travel; unified memory, sessions, security and metadata; queryable backups, native WAL replication and MySQL ROW/FULL binlog integration](assets/mydb-architecture.svg)
 
 ## REST SQL
 

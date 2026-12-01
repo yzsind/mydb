@@ -5899,8 +5899,13 @@ pub(crate) fn json_unquote_value(value: &Value) -> Result<Value, QueryError> {
 
 /// Geometry is a binary string in ordinary string functions; WKT is explicit.
 pub(crate) fn uses_binary_geometry_arguments(name: &str) -> bool {
+    let upper_name = crate::engine::sys_schema::NormalizedFuncName::new(name);
+    uses_binary_geometry_arguments_upper(upper_name.as_str())
+}
+
+fn uses_binary_geometry_arguments_upper(upper: &str) -> bool {
     matches!(
-        crate::engine::sys_schema::NormalizedFuncName::new(name).as_str(),
+        upper,
         "LENGTH"
             | "OCTET_LENGTH"
             | "BIT_LENGTH"
@@ -5944,7 +5949,11 @@ pub(crate) fn uses_binary_geometry_arguments(name: &str) -> bool {
     )
 }
 
-pub(crate) fn eval_function<F>(name: &str, args: &[Expr], eval_arg: F) -> Result<Value, QueryError>
+pub(crate) fn eval_function<F>(
+    name: &str,
+    args: &[Expr],
+    mut eval_arg: F,
+) -> Result<Value, QueryError>
 where
     F: FnMut(&Expr) -> Result<Value, QueryError>,
 {
@@ -5981,16 +5990,20 @@ where
             let operands: Vec<_> = args.iter().collect();
             let resolved = aggregate_static_expr_collations(&operands, "field")?;
             let collation = COMPARE_COLLATION_ID.with(Cell::get).or(resolved);
-            return with_compare_collation(collation, || eval_function_inner(name, args, eval_arg));
+            return with_compare_collation(collation, || {
+                eval_function_inner(name, args, &mut eval_arg)
+            });
         }
     }
     if is_regexp_function(name) {
         let operands: Vec<_> = args.iter().take(2).collect();
         let resolved = aggregate_static_expr_collations(&operands, "regexp")?;
         let collation = COMPARE_COLLATION_ID.with(Cell::get).or(resolved);
-        return with_compare_collation(collation, || eval_function_inner(name, args, eval_arg));
+        return with_compare_collation(collation, || {
+            eval_function_inner(name, args, &mut eval_arg)
+        });
     }
-    eval_function_inner(name, args, eval_arg)
+    eval_function_inner(name, args, &mut eval_arg)
 }
 
 pub(crate) fn function_uses_numeric_hex_literals(name: &str) -> bool {
@@ -6254,11 +6267,15 @@ pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Resul
     }
 }
 
-fn eval_function_inner<F>(name: &str, args: &[Expr], mut eval_arg: F) -> Result<Value, QueryError>
-where
-    F: FnMut(&Expr) -> Result<Value, QueryError>,
-{
-    let binary_geometry = uses_binary_geometry_arguments(name);
+// Share function dispatch across expression evaluators and evaluate arguments on demand.
+fn eval_function_inner(
+    name: &str,
+    args: &[Expr],
+    eval_arg: &mut dyn FnMut(&Expr) -> Result<Value, QueryError>,
+) -> Result<Value, QueryError> {
+    let upper_name = crate::engine::sys_schema::NormalizedFuncName::new(name);
+    let upper = upper_name.as_str();
+    let binary_geometry = uses_binary_geometry_arguments_upper(upper);
     let numeric_hex_literals = function_uses_numeric_hex_literals(name);
     let mut eval_arg = |arg: &Expr| {
         eval_arg(arg).map(|value| match value {
@@ -6280,8 +6297,6 @@ where
     if xml::is_xml(name) {
         return xml::call(name, args, eval_arg);
     }
-    let upper_name = crate::engine::sys_schema::NormalizedFuncName::new(name);
-    let upper = upper_name.as_str();
     if let Some(function) = math::MathFunction::from_name(upper) {
         function.check_arity(name, args)?;
         let mut values = smallvec::SmallVec::<[Value; 2]>::new();
