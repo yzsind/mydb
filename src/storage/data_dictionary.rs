@@ -3390,14 +3390,15 @@ mod tests {
             },
         )
         .unwrap();
-        let bad_version =
-            query
-                .encoded()
-                .replacen("\"format_version\":2", "\"format_version\":999", 1);
-        for payload in [
-            Value::String("{}".into()),
-            Value::String(bad_version),
-            Value::Int(42),
+        let mut bad_version: serde_json::Value = serde_json::from_str(query.encoded()).unwrap();
+        bad_version["format_version"] = serde_json::json!(u16::MAX);
+        for (payload, reason) in [
+            (sv("{}"), "missing field `format_version`"),
+            (
+                sv(&bad_version.to_string()),
+                "unsupported semantic query format version",
+            ),
+            (Value::Int(42), "semantic query metadata must be JSON text"),
         ] {
             let mut row = vec![Value::Null; 18];
             row[0] = Value::String("test".into());
@@ -3416,6 +3417,7 @@ mod tests {
                 let error = decoded.unwrap_err();
                 assert_eq!(error.code(), 1356);
                 assert!(error.message().contains("View 'test.corrupt'"));
+                assert!(error.message().contains(reason), "{error}");
             }
         }
     }
