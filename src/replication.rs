@@ -9522,7 +9522,7 @@ mod tests {
             source_host: "source.example".into(),
             source_log_file: "mysql-bin.000001".into(),
             source_log_pos: 17,
-            server_id: 1,
+            server_id: 9001,
             ..Default::default()
         };
         let mut status = ReplicationStatus::from_config(&config, Path::new("fixture"));
