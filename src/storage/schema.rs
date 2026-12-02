@@ -204,6 +204,16 @@ impl Catalog {
 /// enforcement simply finds no parent index and the child-side check
 /// short-circuits on unresolved indices).
 pub fn build_fk_runtime(catalog: &mut Catalog) {
+    // Resolve child bindings before publishing reverse edges. Rebuilding only
+    // the edges would copy the retired index identity back onto every parent.
+    for table in catalog.tables.values_mut() {
+        if !table.foreign_keys.is_empty() {
+            let table = Arc::make_mut(table);
+            if table.rebind_foreign_key_indexes() {
+                table.bump_schema_version();
+            }
+        }
+    }
     // Read pass: resolve indices and collect inbound edges without
     // holding a mutable borrow.
     let mut inbound: HashMap<String, Vec<InboundFk>> = HashMap::new();
@@ -1440,6 +1450,48 @@ impl TableSchema {
         }
     }
 
+    /// Retain a usable physical binding, or select a full-column replacement
+    /// after index DDL. Prefix, partial and non-scalar indexes cannot back FKs.
+    fn rebind_foreign_key_indexes(&mut self) -> bool {
+        let mut changed = false;
+        for fk in &mut self.foreign_keys {
+            let replacement = self
+                .indexes
+                .iter()
+                .filter(|index| {
+                    index.state == IndexState::Public
+                        && index.predicate.is_none()
+                        && !index.is_fulltext()
+                        && !index.has_expression_parts()
+                        && !index.has_multi_valued_parts()
+                        && index.columns.len() >= fk.columns.len()
+                        && fk.columns.iter().zip(&index.columns).enumerate().all(
+                            |(position, (column, indexed))| {
+                                column.eq_ignore_ascii_case(indexed)
+                                    && index.column_prefix_len(position).is_none()
+                            },
+                        )
+                })
+                .min_by_key(|index| {
+                    if fk.backing_index_id != 0 && index.index_id == fk.backing_index_id {
+                        0
+                    } else if index.name.eq_ignore_ascii_case(&fk.backing_index) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            if let Some(index) = replacement {
+                if fk.backing_index_id != index.index_id || fk.backing_index != index.name {
+                    fk.backing_index.clone_from(&index.name);
+                    fk.backing_index_id = index.index_id;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Rebuild the per-table lookup maps and migrate legacy column metadata
     /// (`column_id` / `physical_pos` / `logical_pos` / `next_column_id`)
     /// for catalogs written before stable column identity was introduced.
@@ -1548,30 +1600,7 @@ impl TableSchema {
         }
         self.next_index_id = next_index_id;
         self.assign_fulltext_corpora();
-        for fk in &mut self.foreign_keys {
-            if let Some(index) = self
-                .indexes
-                .iter()
-                .find(|index| index.name.eq_ignore_ascii_case(&fk.backing_index))
-                .or_else(|| {
-                    self.indexes.iter().find(|index| {
-                        index.state == IndexState::Public
-                            && index.predicate.is_none()
-                            && !index.is_fulltext()
-                            && index.columns.len() >= fk.columns.len()
-                            && fk.columns.iter().zip(&index.columns).enumerate().all(
-                                |(pos, (a, b))| {
-                                    a.eq_ignore_ascii_case(b)
-                                        && index.column_prefix_len(pos).is_none()
-                                },
-                            )
-                    })
-                })
-            {
-                fk.backing_index = index.name.clone();
-                fk.backing_index_id = index.index_id;
-            }
-        }
+        self.rebind_foreign_key_indexes();
         let mut visible_order = self
             .columns
             .iter()

@@ -853,6 +853,7 @@ pub(crate) struct PreparedStatementTexts(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SqlTextTraits {
     pub(crate) sequence_fn: bool,
+    pub(crate) user_var_assign: bool,
     pub(crate) may_have_ai: bool,
     pub(crate) http_mentions: bool,
 }
@@ -861,6 +862,7 @@ impl SqlTextTraits {
     pub(crate) fn of(sql: &str) -> Self {
         Self {
             sequence_fn: crate::planner::sql_mentions_sequence_fn(sql),
+            user_var_assign: crate::planner::sql_mentions_user_var_assign(sql),
             may_have_ai: crate::engine::ai::sql::sql_may_have_ai(sql),
             http_mentions: crate::engine::http::mentions(sql),
         }

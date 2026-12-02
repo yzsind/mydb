@@ -6755,6 +6755,9 @@ enum DmlKind {
 /// Both DML forms share the supported join shapes and validation order.
 /// RIGHT and NATURAL/USING normalization remains in the executor.
 fn unsupported_dml_join(kind: DmlKind, target: &TableRef, joins: &[Join]) -> Option<&'static str> {
+    if target.sample.is_some() || joins.iter().any(|join| join.table.sample.is_some()) {
+        return Some("TABLESAMPLE on a DML target or source");
+    }
     if target.graph_table.is_some() || joins.iter().any(|join| join.table.graph_table.is_some()) {
         return Some("GRAPH_TABLE is a read-only SELECT source");
     }
@@ -7195,27 +7198,17 @@ fn convert_table_factor(
                         if inner
                             .projection
                             .iter()
-                            .any(|it| !matches!(it, SelectItem::Expr { .. }))
+                            .all(|item| matches!(item, SelectItem::Expr { .. }))
+                            && alias_columns.len() != inner.projection.len()
                         {
-                            deferred_aliases = alias_columns.clone();
+                            return Err(format!(
+                                "derived table has {} columns but {} column aliases",
+                                inner.projection.len(),
+                                alias_columns.len()
+                            )
+                            .into());
                         }
-                        if deferred_aliases.is_empty() {
-                            let width = inner.projection.len();
-                            if alias_columns.len() != width {
-                                return Err(format!(
-                                    "derived table has {width} columns but {} column aliases",
-                                    alias_columns.len()
-                                )
-                                .into());
-                            }
-                            for (item, new_name) in
-                                inner.projection.iter_mut().zip(alias_columns.into_iter())
-                            {
-                                if let SelectItem::Expr { alias, .. } = item {
-                                    *alias = Some(new_name);
-                                }
-                            }
-                        }
+                        deferred_aliases = alias_columns;
                     }
                     None => {
                         deferred_aliases = alias_columns;

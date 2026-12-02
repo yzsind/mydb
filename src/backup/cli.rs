@@ -332,7 +332,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
                             if !dead_bases.contains(&entry.id)
                                 && base.is_none_or(|id| entry.id == id) =>
                         {
-                            repo.base(&entry.id)?;
+                            repo.verify_base(&entry)?;
                             count += 1;
                         }
                         Publication::Range { range } if !dead_ranges.contains(&range.id) => {

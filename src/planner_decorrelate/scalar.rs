@@ -43,6 +43,18 @@ use super::sublink::{
 /// nothing to do (the LEFT JOIN's derived no longer contains an
 /// `Expr::Subquery`).
 pub fn decorrelate_scalar_subqueries(db: &Database, select: &mut Select) -> usize {
+    if select.projection.iter().any(|item| {
+        matches!(
+            item,
+            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_)
+        )
+    }) {
+        let mut original = select.clone();
+        if crate::planner::freeze_select_wildcards(db, &mut original).is_err() {
+            return 0;
+        }
+        *select = original;
+    }
     if select.group_by_modifier != crate::parser::GroupByModifier::None
         || !select.grouping_sets.is_empty()
     {

@@ -233,7 +233,7 @@ pub(crate) fn register(reg: &mut Registry) {
             Ok(())
         },
     ));
-    reg.register(SysVar::settable(
+    reg.register(SysVar::runtime_read_only(
         SysVarDef::new(
             "secure_file_priv",
             Scope::Global,
@@ -241,14 +241,7 @@ pub(crate) fn register(reg: &mut Registry) {
         )
         .with_access(Access::SuperReadWrite)
         .with_doc("Directory restriction for server-side import and export; default NULL disables server file access."),
-        |_ctx| SysVarValue::String(global_secure_file_priv()),
-        |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            *GLOBAL_SECURE_FILE_PRIV
-                .get_or_init(|| RwLock::new("NULL".to_string()))
-                .write()
-                .unwrap() = v.to_display_string();
-            Ok(())
-        },
+        || SysVarValue::String(global_secure_file_priv()),
     ));
 
     // sql_mode — GLOBAL supplies the default for subsequently created

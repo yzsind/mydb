@@ -1155,6 +1155,10 @@ pub(super) fn xa_start(
     session: &mut SessionContext,
     xid: Xid,
 ) -> Result<(), QueryError> {
+    if session.has_explicit_table_locks() {
+        return Err(crate::error::catalog::ER_LOCK_OR_ACTIVE_TRANSACTION
+            .error("Cannot start XA while holding explicit table locks"));
+    }
     if !session.redo_enabled {
         return Err(error(
             crate::error::catalog::ER_INNODB_REDO_DISABLED,

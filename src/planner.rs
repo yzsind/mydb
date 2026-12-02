@@ -1763,7 +1763,12 @@ fn plan_query_physical_checked(
         crate::parser::QueryRef::Select(select) => {
             // Native plans currently carry no row-lock operator. Preserve the
             // locking executor for every leaf of a set operation.
-            if select.for_update || select.lock_clause.is_some() {
+            // Correlated LATERAL sources need the owning row's bindings;
+            // the native graph has no lateral-join operator yet.
+            if select.for_update
+                || select.lock_clause.is_some()
+                || select.joins.iter().any(|join| join.lateral)
+            {
                 return Ok(None);
             }
             if has_window_in_projection(&select.projection)
@@ -7795,7 +7800,7 @@ fn finish_plan(
             .from
             .iter()
             .chain(select.joins.iter().map(|j| &j.table))
-            .any(|t| t.sample.is_some())
+            .any(|t| t.sample.is_some() || t.system_time.is_some())
     {
         if let Some(pushed) = try_covering_index_aggregate_pushdown(ctx, select, &plan) {
             plan = pushed;
@@ -26882,8 +26887,8 @@ struct SipStep {
 }
 
 struct SipTable {
+    reference: TableRef,
     alias: String,
-    table_name: String,
     columns: HashSet<String>,
     row_count: u64,
     schema: Arc<TableSchema>,

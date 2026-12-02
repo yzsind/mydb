@@ -147,7 +147,7 @@ pub(super) fn lock_select_rows_for_update(
     }
     if fulltext.is_empty() && stmt.from[0].sample.is_none() {
         if let Some(row_ids) = ordered_select_for_update_candidates(db, txn, &table, stmt)? {
-            return apply_lock_clause(db, txn, &table, &row_ids, lock_clause).map(Some);
+            return Ok(Some(row_ids));
         }
     }
     let mut sampled = stmt.from[0]
@@ -222,13 +222,42 @@ pub(super) fn lock_select_rows_for_update(
         });
         matched = ranked.into_iter().map(|(row, _)| row).collect();
     }
-    let offset = select_offset(stmt)?.min(matched.len());
-    let end = select_limit(stmt)?
-        .map(|limit| offset.saturating_add(limit).min(matched.len()))
-        .unwrap_or(matched.len());
-    let matched = matched[offset..end].to_vec();
-    let candidate_refs = matched.iter().map(|row| row.row_ref).collect::<Vec<_>>();
-    let locked = apply_lock_clause(db, txn, &table, &candidate_refs, lock_clause)?;
+    let offset = select_offset(stmt)?;
+    let limit = select_limit(stmt)?.unwrap_or(usize::MAX);
+    let mut locked = Vec::new();
+    let mut matched_count = 0usize;
+    for row in matched {
+        if locked.len() >= limit {
+            break;
+        }
+        let row_ref = row.row_ref;
+        let held = db.txn_holds_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
+        if apply_lock_clause(db, txn, &table, &[row_ref], lock_clause.clone())?.is_empty() {
+            continue;
+        }
+        let current = db.dml_candidate_row_at_for_write(&table, row_ref, txn)?;
+        let matches = if let Some(current) = current {
+            let _rowid = crate::storage::rowid::RowScope::enter(&table, row_ref)?;
+            let _scores = fulltext.enter(row_ref);
+            stmt.selection
+                .as_ref()
+                .map(|expr| eval_bool(expr, &table, &current.values))
+                .transpose()?
+                .unwrap_or(true)
+        } else {
+            false
+        };
+        if !matches {
+            if !held {
+                db.release_new_point_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
+            }
+            continue;
+        }
+        if matched_count >= offset {
+            locked.push(row_ref);
+        }
+        matched_count += 1;
+    }
     Ok(Some(locked))
 }
 
@@ -308,7 +337,15 @@ pub(super) fn ordered_select_for_update_candidates(
     let fetch = limit
         .map(|limit| offset.saturating_add(limit))
         .unwrap_or(usize::MAX);
-    let candidates = ordered_index_limited_dml_candidates(
+    let clause = stmt
+        .lock_clause
+        .clone()
+        .unwrap_or(crate::parser::LockClause {
+            mode: crate::parser::LockClauseMode::ForUpdate,
+            wait: crate::parser::LockWaitMode::Default,
+            targets: Vec::new(),
+        });
+    let candidates = ordered_index_limited_dml_candidates_with_lock(
         db,
         txn,
         table,
@@ -316,6 +353,7 @@ pub(super) fn ordered_select_for_update_candidates(
         &stmt.order_by,
         Some(fetch),
         None,
+        Some(clause),
     )?;
     let Some(mut candidates) = candidates else {
         return Ok(None);
@@ -667,7 +705,16 @@ pub(super) fn execute_update(
     };
     let validate_view_check = |values: &[Value]| -> Result<(), QueryError> {
         if let Some(predicate) = &view_check_predicate {
-            if !eval_view_check(db, txn, predicate, &table, values, outer_alias.as_deref())? {
+            let mut generated = values.to_vec();
+            db.materialize_generated_columns_for_insert(&table, &mut generated)?;
+            if !eval_view_check(
+                db,
+                txn,
+                predicate,
+                &table,
+                &generated,
+                outer_alias.as_deref(),
+            )? {
                 return Err(error(
                     crate::error::catalog::ER_VIEW_CHECK_FAILED,
                     "CHECK OPTION failed for view",
@@ -2602,6 +2649,29 @@ pub(super) fn ordered_index_limited_dml_candidates(
     limit: Option<usize>,
     storage_id_override: Option<u64>,
 ) -> Result<Option<Vec<crate::storage::DmlRowRef>>, QueryError> {
+    ordered_index_limited_dml_candidates_with_lock(
+        db,
+        txn,
+        table,
+        selection,
+        order_by,
+        limit,
+        storage_id_override,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ordered_index_limited_dml_candidates_with_lock(
+    db: &Arc<Database>,
+    txn: TxnView,
+    table: &TableSchema,
+    selection: Option<&Expr>,
+    order_by: &[OrderBy],
+    limit: Option<usize>,
+    storage_id_override: Option<u64>,
+    clause: Option<crate::parser::LockClause>,
+) -> Result<Option<Vec<crate::storage::DmlRowRef>>, QueryError> {
     if order_by.is_empty()
         || (table.is_partitioned() && storage_id_override.is_none())
         || db.has_active_write_txns()
@@ -2650,6 +2720,33 @@ pub(super) fn ordered_index_limited_dml_candidates(
                     continue;
                 }
             };
+            if let Some(clause) = &clause {
+                let held = db.txn_holds_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
+                if apply_lock_clause(db, txn, table, &[row_ref], clause.clone())?.is_empty() {
+                    continue;
+                }
+                let current = db.dml_candidate_row_at_for_write(table, row_ref, txn)?;
+                let matches = current
+                    .as_ref()
+                    .map(|row| {
+                        selection
+                            .map(|filter| eval_bool(filter, table, &row.values))
+                            .transpose()
+                            .map(|value| value.unwrap_or(true))
+                    })
+                    .transpose()?
+                    .unwrap_or(false);
+                if !matches {
+                    if !held {
+                        db.release_new_point_row_lock(
+                            txn.txn_id,
+                            row_ref.storage_id,
+                            row_ref.row_id,
+                        );
+                    }
+                    continue;
+                }
+            }
             rows.push(row.row_ref);
             if rows.len() >= max_rows {
                 return Ok(Some(rows));

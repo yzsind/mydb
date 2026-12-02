@@ -2632,9 +2632,39 @@ where
                 continue;
             }
 
+            crate::engine::cursor_registry::global().evict_idle();
+            for entry in self.prepared.values_mut() {
+                if entry
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| cursor._registry_handle.is_expired())
+                {
+                    entry.cursor = None;
+                }
+            }
             let command = packet.payload[0];
             if let Some(kind) = crate::engine::status_counters::classify_protocol_com(command) {
                 crate::engine::status_counters::record_session_com(&self.context, kind);
+            }
+            if self.context.auth_sandbox
+                && !matches!(
+                    command,
+                    COM_QUIT
+                        | COM_QUERY
+                        | COM_PING
+                        | COM_STMT_PREPARE
+                        | COM_STMT_EXECUTE
+                        | COM_STMT_CLOSE
+                        | COM_STMT_RESET
+                        | COM_STMT_SEND_LONG_DATA
+                )
+            {
+                let err = crate::error::catalog::ER_MUST_CHANGE_PASSWORD.error(
+                    "You must reset your password using ALTER USER statement before executing this statement.",
+                );
+                self.write_error_packet(self.command_response_sequence, &err)
+                    .await?;
+                continue;
             }
             match command {
                 COM_QUIT => {
@@ -10432,6 +10462,9 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::UInt(value) => Literal::UInt(*value),
         StmtParamValue::Float(value) => Literal::Float(*value as f64),
         StmtParamValue::Double(value) => Literal::Float(*value),
+        StmtParamValue::Binary(value) => {
+            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())))
+        }
         StmtParamValue::Bytes(value) => {
             Literal::String(String::from_utf8_lossy(value).into_owned())
         }
@@ -10480,6 +10513,7 @@ fn stmt_param_to_value(
         StmtParamValue::UInt(v) => Value::UInt(*v),
         StmtParamValue::Float(v) => Value::Float(*v),
         StmtParamValue::Double(v) => Value::Double(*v),
+        StmtParamValue::Binary(v) => Value::Bytes(v.clone()),
         StmtParamValue::Bytes(v) => {
             // Binary-protocol byte params are normally text in the connection
             // charset. Raw binary (e.g. a `VECTOR` sent as little-endian f32

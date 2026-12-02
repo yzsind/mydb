@@ -3350,6 +3350,7 @@ fn materialize_setop_inline_derived<'q>(
 
     match statement {
         crate::parser::QueryMut::Select(select) => {
+            crate::planner::normalize_select_predicates(db, select);
             if let Some(derived) = select.derived.take() {
                 let alias = select
                     .from

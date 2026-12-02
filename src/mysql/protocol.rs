@@ -1987,6 +1987,7 @@ pub enum StmtParamValue {
     Float(f32),
     Double(f64),
     Bytes(Vec<u8>),
+    Binary(Vec<u8>),
     String(String),
     /// Pre-parsed `DECIMAL` parameter. JDBC sends `setBigDecimal` as
     /// `MYSQL_TYPE_NEWDECIMAL`, which arrives on the wire as ASCII.
@@ -2187,20 +2188,20 @@ match $ty {
             MYSQL_TYPE_VARCHAR
             | MYSQL_TYPE_VAR_STRING
             | MYSQL_TYPE_STRING
-            | MYSQL_TYPE_TINY_BLOB
+            | MYSQL_TYPE_ENUM
+            | MYSQL_TYPE_SET
+            | MYSQL_TYPE_JSON => StmtParamValue::Bytes($cursor.read_lenenc_bytes()?.to_vec()),
+            MYSQL_TYPE_TINY_BLOB
             | MYSQL_TYPE_MEDIUM_BLOB
             | MYSQL_TYPE_LONG_BLOB
             | MYSQL_TYPE_BLOB
-            | MYSQL_TYPE_ENUM
-            | MYSQL_TYPE_SET
-            | MYSQL_TYPE_JSON
             | MYSQL_TYPE_GEOMETRY
             | MYSQL_TYPE_VECTOR
             // BIT parameters arrive as a length-encoded big-endian byte
             // string; the BIT column coercion (`constraints`) reads
             // `Value::Bytes` as the big-endian bit value, so passing the raw
             // bytes through is correct.
-            | MYSQL_TYPE_BIT => StmtParamValue::Bytes($cursor.read_lenenc_bytes()?.to_vec()),
+            | MYSQL_TYPE_BIT => StmtParamValue::Binary($cursor.read_lenenc_bytes()?.to_vec()),
             other => {
                 return Err(format!(
                     "unsupported {} parameter type: 0x{other:02x}", $context
@@ -2355,7 +2356,20 @@ pub fn parse_stmt_execute_params(
             .and_then(|items| items.get(idx))
             .and_then(|item| item.as_ref())
         {
-            let value = StmtParamValue::Bytes(bytes.clone());
+            let value = if matches!(
+                ty,
+                MYSQL_TYPE_BIT
+                    | MYSQL_TYPE_TINY_BLOB
+                    | MYSQL_TYPE_MEDIUM_BLOB
+                    | MYSQL_TYPE_LONG_BLOB
+                    | MYSQL_TYPE_BLOB
+                    | MYSQL_TYPE_GEOMETRY
+                    | MYSQL_TYPE_VECTOR
+            ) {
+                StmtParamValue::Binary(bytes.clone())
+            } else {
+                StmtParamValue::Bytes(bytes.clone())
+            };
             if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
                 query_attributes.push((name.clone(), value.clone()));
             }
@@ -2564,6 +2578,16 @@ pub fn stmt_param_to_sql(value: &StmtParamValue, no_backslash_escapes: bool) -> 
         StmtParamValue::Double(value) => {
             let mut buf = ryu::Buffer::new();
             crate::types::ryu_to_mysql_text(buf.format(*value), || value.to_string()).into_owned()
+        }
+        StmtParamValue::Binary(value) => {
+            let mut out = String::with_capacity(value.len() * 2 + 3);
+            out.push_str("X'");
+            for byte in value {
+                use std::fmt::Write;
+                write!(&mut out, "{byte:02X}").unwrap();
+            }
+            out.push('\'');
+            out
         }
         StmtParamValue::Bytes(value) => match std::str::from_utf8(value) {
             Ok(text) => quote_sql_string(text, no_backslash_escapes),

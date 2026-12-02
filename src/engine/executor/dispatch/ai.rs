@@ -733,25 +733,6 @@ pub(super) fn project(
             return Err(fail("explicit projection columns required"));
         };
         crate::parser::visit::try_rewrite_value_expr(expr, |node| {
-            if !expr_has_ai(node)
-                && !matches!(
-                    node,
-                    Expr::UserVariable(_)
-                        | Expr::SystemVariable { .. }
-                        | Expr::Placeholder(_)
-                        | Expr::Literal(_)
-                )
-            {
-                let index = inputs
-                    .iter()
-                    .position(|input| input == node)
-                    .unwrap_or_else(|| {
-                        inputs.push(node.clone());
-                        inputs.len() - 1
-                    });
-                *node = Expr::Identifier(format!("__ai_input_{index}"));
-                return Ok(false);
-            }
             match node {
                 Expr::UserVariable(name) => {
                     let bytes = session.user_variable(name).map_or(0, Value::heap_capacity);

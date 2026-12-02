@@ -393,8 +393,8 @@ pub(super) fn sip_table_from_ref(db: &Database, table: &TableRef) -> Option<SipT
         .map(|(_, c)| c.name.to_ascii_lowercase())
         .collect();
     Some(SipTable {
+        reference: table.clone(),
         alias,
-        table_name: table.name.clone(),
         columns,
         row_count: schema.stats.row_count,
         schema,
@@ -544,14 +544,12 @@ pub(super) fn build_sip_subquery(
         return None;
     }
 
-    let lookup_table = |alias: &str| -> Option<String> {
-        tables
-            .iter()
-            .find(|t| t.alias == alias)
-            .map(|t| t.table_name.clone())
+    let lookup_table = |alias: &str| -> Option<TableRef> {
+        let mut reference = tables.iter().find(|t| t.alias == alias)?.reference.clone();
+        reference.alias = Some(alias.to_string());
+        Some(reference)
     };
-
-    let source_name = lookup_table(source_alias)?;
+    let source_ref = lookup_table(source_alias)?;
     // The last hop projects the column that the OUTER fact-table predicate
     // will compare against. `last_step.from_alias` is the table just BEFORE
     // the target; `last_step.from_col` is the column on that table that
@@ -559,17 +557,7 @@ pub(super) fn build_sip_subquery(
     let last_step = path.last().unwrap();
 
     let mut subq = sip_empty_select();
-    subq.from = vec![TableRef {
-        name: source_name,
-        alias: Some(source_alias.to_string()),
-        system_time: None,
-        sample: None,
-        index_hints: Vec::new(),
-        partitions: Vec::new(),
-        column_aliases: Vec::new(),
-        generate_series: None,
-        graph_table: None,
-    }];
+    subq.from = vec![source_ref];
 
     // INNER JOIN each intermediate hop (steps 0 .. len-2) — the last hop
     // would join the TARGET, which we don't want inside the subquery.
@@ -578,17 +566,7 @@ pub(super) fn build_sip_subquery(
         let next_alias = path[i + 1].from_alias.clone();
         let next_table = lookup_table(&next_alias)?;
         subq.joins.push(crate::parser::Join {
-            table: TableRef {
-                name: next_table,
-                alias: Some(next_alias.clone()),
-                system_time: None,
-                sample: None,
-                index_hints: Vec::new(),
-                partitions: Vec::new(),
-                column_aliases: Vec::new(),
-                generate_series: None,
-                graph_table: None,
-            },
+            table: next_table,
             join_type: JoinType::Inner,
             condition: Some(Expr::Binary {
                 left: Box::new(Expr::CompoundIdentifier(vec![

@@ -5958,6 +5958,7 @@ impl Database {
             table.primary_key.clear();
             table.stats.indexes.remove("primary");
             table.bump_schema_version();
+            build_fk_runtime(&mut catalog);
         }
         self.note_catalog_table_key(&key)?;
         self.commit_ddl_catalog_txn()?;
@@ -8190,6 +8191,7 @@ impl Database {
                     .get_mut(&key)
                     .ok_or_else(|| ddl_table_not_found(&table_name))?;
                 *Arc::make_mut(table_arc) = candidate.clone();
+                build_fk_runtime(&mut catalog);
             }
             self.note_catalog_table(candidate.id);
             self.commit_ddl_catalog_txn()?;
@@ -8887,6 +8889,7 @@ impl Database {
                     .get_mut(&key)
                     .ok_or_else(|| ddl_table_not_found(&table_name))?;
                 *Arc::make_mut(table_arc) = candidate.clone();
+                build_fk_runtime(&mut catalog);
             }
             self.note_catalog_table(candidate.id);
             // The old and private pathnames must never be reconstructed from
@@ -8925,6 +8928,7 @@ impl Database {
                     if let Some(table_arc) = catalog.tables.get_mut(&key) {
                         *Arc::make_mut(table_arc) = old_table.as_ref().clone();
                     }
+                    build_fk_runtime(&mut catalog);
                 }
                 if let Err(rollback) = self.rollback_shadow_generation_file_swap(&file_swap) {
                     self.quarantine_mvcc(format!(
@@ -9114,14 +9118,16 @@ impl Database {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let key = table_key(&target.database, &target.name);
-        self.catalog_write()?
-            .tables
-            .insert(key.clone(), Arc::new(target.clone()));
+        {
+            let mut catalog = self.catalog_write()?;
+            catalog.tables.insert(key.clone(), Arc::new(target.clone()));
+            build_fk_runtime(&mut catalog);
+        }
         self.note_catalog_table(target.id);
         if let Err(err) = self.commit_catalog_txn_existing(txn) {
-            self.catalog_write()?
-                .tables
-                .insert(key, Arc::new(source.clone()));
+            let mut catalog = self.catalog_write()?;
+            catalog.tables.insert(key, Arc::new(source.clone()));
+            build_fk_runtime(&mut catalog);
             return Err(err);
         }
         // Statement MDL and the storage X lock exclude observers throughout
@@ -15859,6 +15865,7 @@ fn move_column_in_candidate(
     for (logical, idx) in indices.into_iter().enumerate() {
         table.columns[idx].logical_pos = logical as u32;
     }
+    validate_and_prepare_generated_columns(table)?;
     Ok(())
 }
 

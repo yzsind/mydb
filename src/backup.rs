@@ -112,7 +112,7 @@ pub(crate) fn ddl_admission<'a>(
     db: &'a Database,
     statement: &Statement,
 ) -> Result<Option<Admission<'a>>, QueryError> {
-    if !crate::statement_effects::is_ddl_or_maintenance(statement)
+    if !crate::statement_effects::requires_capture_exclusion(statement)
         && !changes_source_lineage(statement)
     {
         return Ok(None);
@@ -150,7 +150,7 @@ pub fn wait_for_write_gate(
         ));
     }
     if db.capture.active.load(Ordering::Acquire)
-        && crate::statement_effects::is_ddl_or_maintenance(statement)
+        && crate::statement_effects::requires_capture_exclusion(statement)
     {
         return Err(backup_err(
             "DDL/maintenance is blocked during physical capture",
@@ -212,7 +212,11 @@ fn capture_database(
     let initial_freeze_started = Instant::now();
     let initial_freeze = db.capture.freeze();
     let drain_started = Instant::now();
-    drain_backup_conflicts(db, Duration::from_secs(30), cancelled)?;
+    drain_backup_conflicts(
+        db,
+        Duration::from_millis(resources::limits()?.freeze_budget_ms),
+        cancelled,
+    )?;
     capture_stats.insert("initial_drain_us".into(), micros(drain_started.elapsed()));
     if db.physical_replica_mode() {
         return Err(backup_err(
@@ -592,6 +596,7 @@ fn collect_files<'a>(
         "system/commit-ledger.v1",
         "system/mysqld-auto.cnf",
         "system/commit-clock.v1",
+        "system/sys_config.json",
         "system/storage.control",
         "system/history-index.v1",
         "system/tablespaces.json",

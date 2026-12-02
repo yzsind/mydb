@@ -1208,23 +1208,23 @@ pub fn compare_value(a: &Value, b: &Value) -> std::cmp::Ordering {
         // arrive as `Value::Int(2020)`. Convert both sides to the full
         // year number and compare there.
         (Value::Year(y), Value::Int(x)) => {
-            let year_full = 1900i64 + (*y as i64);
+            let year_full = if *y == 0 { 0 } else { 1900i64 + (*y as i64) };
             year_full.cmp(x)
         }
         (Value::Int(x), Value::Year(y)) => {
-            let year_full = 1900i64 + (*y as i64);
+            let year_full = if *y == 0 { 0 } else { 1900i64 + (*y as i64) };
             x.cmp(&year_full)
         }
         // A5: Year vs 4-digit-year String literal ('2020').
         (Value::Year(y), Value::String(s)) => {
-            let year_full = 1900i64 + (*y as i64);
+            let year_full = if *y == 0 { 0 } else { 1900i64 + (*y as i64) };
             match s.trim().parse::<i64>() {
                 Ok(x) => year_full.cmp(&x),
                 Err(_) => Ordering::Equal,
             }
         }
         (Value::String(s), Value::Year(y)) => {
-            let year_full = 1900i64 + (*y as i64);
+            let year_full = if *y == 0 { 0 } else { 1900i64 + (*y as i64) };
             match s.trim().parse::<i64>() {
                 Ok(x) => x.cmp(&year_full),
                 Err(_) => Ordering::Equal,
@@ -1319,7 +1319,7 @@ pub fn coerce_literal_for_column_type(
         (K::Timestamp { .. }, Value::String(s)) => {
             parse_timestamp_value(s).unwrap_or_else(|| value.clone())
         }
-        (K::Year, Value::Int(v)) if *v >= 1900 => Value::Year((*v - 1900) as u8),
+        (K::Year, Value::Int(v)) if (1901..=2155).contains(v) => Value::Year((*v - 1900) as u8),
         _ => value.clone(),
     };
     PartitionLiteral::Value(coerced)

@@ -539,7 +539,7 @@ pub(super) fn enum_set_cmp_replacement(
     // lookups on the column still apply. 0 is the empty error value.
     if !entry.is_set && matches!(op, BinaryOp::Eq | BinaryOp::NullSafeEq | BinaryOp::NotEq) {
         if let Some(ordinal) = integer_literal(operand_expr) {
-            let substituted = if ordinal == 0 {
+            let substituted = if ordinal == 0 && !entry.values.iter().any(String::is_empty) {
                 Some(String::new())
             } else if ordinal >= 1 && (ordinal as usize) <= entry.values.len() {
                 Some(entry.values[ordinal as usize - 1].clone())

@@ -2153,25 +2153,34 @@ pub(crate) fn handle_admin_sql_for_database(
         });
     }
     require_manager()?;
-    let _mutation = db.imported_gtids.mutation.lock();
-    let _apply = import_apply_lease(db)?;
-    let previous = db.imported_gtid_set()?;
-    // Clear the durable baseline before resetting the source manifest. Until
-    // reset succeeds, the source still owns the complete prior executed set.
-    db.persist_imported_gtids("")?;
-    let result = handle_admin_sql_scoped(sql, session, db.global_read_lock_scope(), || {
-        db.reset_binlog_wal_cutoff()
-    });
-    if result.is_err() {
-        if let Err(err) = db.persist_imported_gtids(&previous) {
-            db.quarantine_mvcc(format!(
-                "failed to restore GTID history after RESET MASTER failure: {}",
-                err.message()
-            ));
-            return Err(err);
+    let reset = || {
+        let _mutation = db.imported_gtids.mutation.lock();
+        let _apply = import_apply_lease(db)?;
+        let previous = db.imported_gtid_set()?;
+        // Clear the durable baseline before resetting the source manifest. Until
+        // reset succeeds, the source still owns the complete prior executed set.
+        db.persist_imported_gtids("")?;
+        let result = handle_admin_sql_scoped(sql, session, db.global_read_lock_scope(), || {
+            db.reset_binlog_wal_cutoff()
+        });
+        if result.is_err() {
+            if let Err(err) = db.persist_imported_gtids(&previous) {
+                db.quarantine_mvcc(format!(
+                    "failed to restore GTID history after RESET MASTER failure: {}",
+                    err.message()
+                ));
+                return Err(err);
+            }
         }
+        result
+    };
+    if let Some(manager) = crate::replication::global_manager() {
+        manager.with_gtid_reset(db, reset)
+    } else {
+        let response = reset()?;
+        db.set_replication_property("mysql-replication-executed-gtids", None)?;
+        Ok(response)
     }
-    result
 }
 
 /// Serialize explicit rotation with commit reservation and publication.
@@ -3843,7 +3852,12 @@ impl BinlogSourceManager {
     }
 
     pub fn active_file_for_empty_request(&self) -> String {
-        self.state.lock().active_file.clone()
+        let state = self.state.lock();
+        state
+            .files
+            .first()
+            .map(|file| file.name.clone())
+            .unwrap_or_else(|| state.active_file.clone())
     }
 
     pub fn wait_for_new_events(&self) -> tokio::sync::futures::Notified<'_> {

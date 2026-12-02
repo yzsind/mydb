@@ -1106,7 +1106,7 @@ impl MydbReplManager {
             ));
         }
         let mut next = state.clone();
-        if next.role == Role::Standalone || next.master_endpoint != endpoint {
+        if next.role == Role::Standalone {
             // A standalone may have accepted local writes. Its existing pages
             // cannot safely be continued with another source's physical WAL.
             replica::progress::write_resync_marker(

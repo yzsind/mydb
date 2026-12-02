@@ -21,6 +21,18 @@ use super::*;
 // ============================================================
 
 pub(super) fn rewrite_subqueries_to_semi_anti(db: &Database, select: &mut Select) {
+    if select.projection.iter().any(|item| {
+        matches!(
+            item,
+            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_)
+        )
+    }) {
+        let mut original = select.clone();
+        if crate::planner::freeze_select_wildcards(db, &mut original).is_err() {
+            return;
+        }
+        *select = original;
+    }
     // MySQL excludes both STRAIGHT_JOIN forms from semijoin conversion in
     // this query block. A lifted table would also alter the ordered source set.
     if select.straight_join || select.joins.iter().any(|join| join.straight) {

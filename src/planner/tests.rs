@@ -2471,7 +2471,7 @@ fn sip_pushes_one_hop_dimension_filter_through_comma_join() {
     assert_eq!(
         sip_tables
             .iter()
-            .map(|t| (t.alias.as_str(), t.table_name.as_str()))
+            .map(|t| (t.alias.as_str(), t.reference.name.as_str()))
             .collect::<Vec<_>>(),
         vec![("f", "fact_sales"), ("d", "date_dim")]
     );

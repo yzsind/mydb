@@ -2433,7 +2433,17 @@ pub(super) fn execute_parallel_rollup_aggregate(
                                     .collect::<Result<Vec<_>, _>>()?;
                                 let slot_inputs = super::plan::rollup_slot_inputs(slots_ref, row)?;
                                 let key = CachedRollupKey::new(
-                                    full_values.iter().map(ValueKey::from).collect(),
+                                    full_values
+                                        .iter()
+                                        .zip(group_by_ref)
+                                        .map(|(value, expr)| {
+                                            ValueKey::from_with_collation(
+                                                value,
+                                                super::eval::plan_expr_collation(expr, row)
+                                                    .map(|info| info.id),
+                                            )
+                                        })
+                                        .collect(),
                                     hasher_ref,
                                 );
                                 match finer.entry(key) {
@@ -2891,8 +2901,30 @@ impl<'a> WorkerDistinctTopK<'a> {
 
         let mut values = Vec::with_capacity(self.projection.len());
         for item in self.projection {
-            for value in super::eval::project_item(&row, item) {
-                values.push(ValueKey::from(&value?));
+            match item {
+                crate::parser::SelectItem::Expr { expr, .. } => {
+                    let collation =
+                        super::eval::plan_expr_collation(expr, &row).map(|info| info.id);
+                    for value in super::eval::project_item(&row, item) {
+                        values.push(ValueKey::from_with_collation(&value?, collation));
+                    }
+                }
+                _ => {
+                    for field in row.fields.iter().filter(|field| {
+                        !field.invisible
+                            && match item {
+                                crate::parser::SelectItem::QualifiedWildcard(q) => {
+                                    super::row_schema::field_matches_qualifier(field, q)
+                                }
+                                _ => true,
+                            }
+                    }) {
+                        values.push(ValueKey::from_with_collation(
+                            &field.value,
+                            field.meta.source.collation_id,
+                        ));
+                    }
+                }
             }
         }
         let key: Arc<[ValueKey]> = values.into();

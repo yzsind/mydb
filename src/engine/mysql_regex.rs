@@ -206,6 +206,17 @@ impl Regex {
             }
         }
     }
+    pub(crate) fn find_iter_at<'r, 'a>(&'r self, s: &'a str, at: usize) -> Matches<'r, 'a> {
+        if at == 0 {
+            return self.find_iter(s);
+        }
+        Matches::Slow {
+            re: self,
+            s,
+            next: Some(at),
+            previous_end: None,
+        }
+    }
     fn slow_captures(&self, s: &str, start: usize) -> Option<SmallVec<[Option<usize>; 8]>> {
         let program = self
             .lines

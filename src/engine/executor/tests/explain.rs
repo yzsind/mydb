@@ -2021,10 +2021,7 @@ fn explain_eq_ref_for_join_on_primary_key() {
     assert_eq!(customer_row[4], Value::String("eq_ref".into()));
 }
 
-#[test]
-fn where_join_predicate_on_cross_join_participates_in_join_planning() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_test_engine(dir.path());
+fn prepare_join_predicate_tables(engine: &StorageQueryEngine) {
     engine
         .execute("CREATE TABLE a (id INT PRIMARY KEY, k INT)")
         .unwrap();
@@ -2039,23 +2036,18 @@ fn where_join_predicate_on_cross_join_participates_in_join_planning() {
         .unwrap();
     engine.execute("ANALYZE TABLE a").unwrap();
     engine.execute("ANALYZE TABLE b").unwrap();
+}
 
-    let QueryResponse::ResultSet(explain) = engine
-        .execute("EXPLAIN SELECT a.id, b.id FROM a CROSS JOIN b WHERE a.k = b.k")
-        .unwrap()
-    else {
-        panic!("expected result set");
-    };
-    let text = explain
-        .rows
-        .iter()
-        .flat_map(|row| row.iter())
-        .filter_map(|value| match value {
-            Value::String(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+#[test]
+fn where_join_predicate_on_cross_join_participates_in_join_planning() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    prepare_join_predicate_tables(&engine);
+
+    let text = explain_tree_text(
+        &engine,
+        "EXPLAIN SELECT a.id, b.id FROM a CROSS JOIN b WHERE a.k = b.k",
+    );
     assert!(
         text.contains("Hash join") || text.contains("Index nested loop"),
         "WHERE join predicate should drive a join algorithm, got: {text}"
@@ -2064,39 +2056,14 @@ fn where_join_predicate_on_cross_join_participates_in_join_planning() {
 
 #[test]
 fn where_join_predicate_with_trivial_on_participates_in_join_planning() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
-    engine
-        .execute("CREATE TABLE a (id INT PRIMARY KEY, k INT)")
-        .unwrap();
-    engine
-        .execute("CREATE TABLE b (id INT PRIMARY KEY, k INT, INDEX k_idx (k))")
-        .unwrap();
-    engine
-        .execute("INSERT INTO a VALUES (1, 10), (2, 20), (3, 30)")
-        .unwrap();
-    engine
-        .execute("INSERT INTO b VALUES (10, 10), (20, 20), (40, 40)")
-        .unwrap();
-    engine.execute("ANALYZE TABLE a").unwrap();
-    engine.execute("ANALYZE TABLE b").unwrap();
+    prepare_join_predicate_tables(&engine);
 
-    let QueryResponse::ResultSet(explain) = engine
-        .execute("EXPLAIN SELECT a.id, b.id FROM a JOIN b ON 1 = 1 WHERE a.k = b.k")
-        .unwrap()
-    else {
-        panic!("expected result set");
-    };
-    let text = explain
-        .rows
-        .iter()
-        .flat_map(|row| row.iter())
-        .filter_map(|value| match value {
-            Value::String(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = explain_tree_text(
+        &engine,
+        "EXPLAIN SELECT a.id, b.id FROM a JOIN b ON 1 = 1 WHERE a.k = b.k",
+    );
     assert!(
         text.contains("Hash join") || text.contains("Index nested loop"),
         "WHERE join predicate should not remain only as a top filter, got: {text}"
@@ -4150,17 +4117,31 @@ fn index_in_lookup_keeps_outer_driven_inlj_alternative() {
     assert_eq!(result.rows, vec![vec![Value::Int(20)]]);
 }
 
+fn enable_fused_stream_probe() -> EnvRestore {
+    let key = "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE";
+    let restore = restore_env(key, std::env::var(key).ok());
+    std::env::remove_var(key);
+    restore
+}
+
+fn assert_executed_hash_join(text: &str) {
+    assert!(text.contains("Hash join"), "expected hash join: {text}");
+    assert!(
+        !text.contains("(never executed)"),
+        "hash join and scans should report actual stats: {text}"
+    );
+    assert!(
+        text.matches("actual time=").count() >= 4,
+        "expected aggregate, join, and both scans to report actual stats: {text}"
+    );
+}
+
 #[test]
 fn explain_analyze_filtered_fused_count_hash_join_reports_actual_stats() {
     let _guard = super::test_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
-    let _restore_stream_disable = restore_env(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
-        prior_stream_disable,
-    );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _restore_stream_disable = enable_fused_stream_probe();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE a (id INT PRIMARY KEY, k INT)")
@@ -4186,31 +4167,15 @@ fn explain_analyze_filtered_fused_count_hash_join_reports_actual_stats() {
          FROM a JOIN b ON a.k = b.k \
          WHERE b.flag > 0",
     );
-    assert!(
-        text.contains("Hash join"),
-        "expected hash join in plan text: {text}"
-    );
-    assert!(
-        !text.contains("(never executed)"),
-        "filtered fused hash join and probe scan should report actual stats: {text}"
-    );
-    assert!(
-        text.matches("actual time=").count() >= 4,
-        "expected aggregate, join, and both scans to report actual stats: {text}"
-    );
+    assert_executed_hash_join(&text);
 }
 
 #[test]
 fn explain_analyze_filtered_fused_grouped_hash_join_reports_actual_stats() {
     let _guard = super::test_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
-    let _restore_stream_disable = restore_env(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
-        prior_stream_disable,
-    );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _restore_stream_disable = enable_fused_stream_probe();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE a (id INT PRIMARY KEY, k INT, priority INT)")
@@ -4241,18 +4206,7 @@ fn explain_analyze_filtered_fused_grouped_hash_join_reports_actual_stats() {
          ORDER BY revenue DESC \
          LIMIT 2",
     );
-    assert!(
-        text.contains("Hash join"),
-        "expected hash join in plan text: {text}"
-    );
-    assert!(
-        !text.contains("(never executed)"),
-        "filtered fused grouped hash join and probe scan should report actual stats: {text}"
-    );
-    assert!(
-        text.matches("actual time=").count() >= 4,
-        "expected aggregate, join, and scans to report actual stats: {text}"
-    );
+    assert_executed_hash_join(&text);
 }
 
 #[test]

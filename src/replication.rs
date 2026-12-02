@@ -42,7 +42,6 @@ use private_metadata::ChannelDirectory;
 const SOURCE_RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CHANNEL: &str = "default";
 const DEFAULT_REPL_PORT: u16 = 3306;
-const DEFAULT_REPL_SERVER_ID: u32 = 9001;
 const DEFAULT_CONNECT_RETRY_MS: u64 = 1000;
 const DEFAULT_RELAY_SYNC_TXNS: u64 = 32;
 const DEFAULT_RELAY_SYNC_INTERVAL_MS: u64 = 100;
@@ -83,7 +82,7 @@ impl Default for ReplicationChannelConfig {
             source_port: DEFAULT_REPL_PORT,
             source_user: "root".to_string(),
             source_password: String::new(),
-            server_id: DEFAULT_REPL_SERVER_ID,
+            server_id: crate::binlog::server_id(),
             source_log_file: String::new(),
             source_log_pos: 4,
             auto_position: false,
@@ -113,7 +112,7 @@ impl ReplicationChannelConfig {
             source_user: crate::util::env::var("MYDB_REPL_USER")
                 .unwrap_or_else(|_| "root".to_string()),
             source_password: crate::util::env::var("MYDB_REPL_PASSWORD").unwrap_or_default(),
-            server_id: env_parse("MYDB_REPL_SERVER_ID", DEFAULT_REPL_SERVER_ID),
+            server_id: env_parse("MYDB_REPL_SERVER_ID", crate::binlog::server_id()),
             source_log_file: crate::util::env::var("MYDB_REPL_SOURCE_LOG_FILE").unwrap_or_default(),
             source_log_pos: env_parse("MYDB_REPL_SOURCE_LOG_POS", 4),
             auto_position: env_bool("MYDB_REPL_AUTO_POSITION"),
@@ -432,6 +431,9 @@ fn ddl_state_default_bool_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RelayOp {
     Noop,
+    // A durable source coordinate between transactions, including an idle
+    // rotated file that contains no subsequent transaction boundary yet.
+    Rotate,
     RowsWithForeignKeyChecks {
         enabled: bool,
         op: Box<RelayOp>,
@@ -793,6 +795,50 @@ fn skip_replica_start() -> bool {
 }
 
 impl ReplicationManager {
+    pub(crate) fn with_gtid_reset(
+        &self,
+        db: &Database,
+        reset: impl FnOnce() -> Result<QueryResponse, QueryError>,
+    ) -> Result<QueryResponse, QueryError> {
+        if !std::ptr::eq(self.engine.database_for_replication().as_ref(), db) {
+            return reset();
+        }
+        let channels = self.channels.lock().map_err(|_| relay_lock_error())?;
+        for runtime in channels.values() {
+            let io = runtime.io_join.lock().map_err(|_| relay_lock_error())?;
+            let sql = runtime.sql_join.lock().map_err(|_| relay_lock_error())?;
+            if io.as_ref().is_some_and(|thread| !thread.is_finished())
+                || sql.as_ref().is_some_and(|thread| !thread.is_finished())
+            {
+                return Err(crate::error::catalog::ER_REPLICA_CHANNEL_MUST_STOP
+                    .error("Stop all replica threads before resetting GTID history"));
+            }
+        }
+        let response = reset()?;
+        let clear = (|| {
+            db.set_replication_property("mysql-replication-executed-gtids", None)?;
+            *self.retired_gtids.lock().map_err(|_| relay_lock_error())? = Some(String::new());
+            for runtime in channels.values() {
+                runtime
+                    .status
+                    .lock()
+                    .map_err(|_| relay_lock_error())?
+                    .executed_gtid_set
+                    .clear();
+                self.persist_runtime(runtime)?;
+            }
+            Ok::<_, QueryError>(())
+        })();
+        if let Err(err) = clear {
+            db.quarantine_mvcc(format!(
+                "GTID reset could not persist all replica history: {}",
+                err.message()
+            ));
+            return Err(err);
+        }
+        Ok(response)
+    }
+
     fn retired_gtid_set(&self) -> Result<String, QueryError> {
         let mut cached = self.retired_gtids.lock().map_err(|_| relay_lock_error())?;
         if cached.is_none() {
@@ -2227,7 +2273,8 @@ impl ChannelRunner {
             )?;
             let boundary = matches!(
                 &record.op,
-                RelayOp::TxnCommit { .. }
+                RelayOp::Rotate
+                    | RelayOp::TxnCommit { .. }
                     | RelayOp::XaPrepare { .. }
                     | RelayOp::XaFinish { .. }
                     | RelayOp::Ddl {
@@ -2273,13 +2320,41 @@ impl ChannelRunner {
         txn_bytes: u64,
     ) -> Result<(), QueryError> {
         match &record.op {
+            RelayOp::Rotate => {
+                self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
+                if !txn_records.is_empty() {
+                    return Err(error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        "relay rotation encountered inside an unfinished transaction",
+                    ));
+                }
+                if self.until_should_stop_before(&record.source_file, record.source_pos, None) {
+                    self.stop_on_until();
+                    return Ok(());
+                }
+                self.advance_applied(
+                    path,
+                    next_offset,
+                    &record.source_file,
+                    record.source_pos,
+                    None,
+                    true,
+                )?;
+                if self.until_should_stop_after(&record.source_file, record.source_pos, None) {
+                    self.stop_on_until();
+                }
+            }
             RelayOp::XaPrepare { xid, source_ts } | RelayOp::XaFinish { xid, source_ts, .. } => {
                 let gtid = record
                     .gtid
                     .clone()
                     .or_else(|| txn_records.iter().find_map(|r| r.gtid.clone()));
                 self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
-                if self.until_should_stop_before(gtid.as_deref()) {
+                if self.until_should_stop_before(
+                    &record.source_file,
+                    record.source_pos,
+                    gtid.as_deref(),
+                ) {
                     self.stop_on_until();
                     return Ok(());
                 }
@@ -2352,7 +2427,11 @@ impl ChannelRunner {
                     .clone()
                     .or_else(|| txn_records.iter().find_map(|r| r.gtid.clone()));
                 // Pre-commit UNTIL (SqlBeforeGtids) stops before applying.
-                if self.until_should_stop_before(gtid.as_deref()) {
+                if self.until_should_stop_before(
+                    &record.source_file,
+                    record.source_pos,
+                    gtid.as_deref(),
+                ) {
                     self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
                     self.stop_on_until();
                     return Ok(());
@@ -2447,7 +2526,11 @@ impl ChannelRunner {
                     ));
                 }
                 let gtid = record.gtid.clone();
-                if self.until_should_stop_before(gtid.as_deref()) {
+                if self.until_should_stop_before(
+                    &record.source_file,
+                    record.source_pos,
+                    gtid.as_deref(),
+                ) {
                     self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
                     self.stop_on_until();
                     return Ok(());
@@ -2995,6 +3078,17 @@ impl ChannelRunner {
             EventData::RotateEvent(ev) => {
                 *current_file = decode_binlog_file_name(ev.name_raw())?;
                 if !ev.is_fake() {
+                    if txn.active || txn.event_count != 0 || txn.gtid.is_some() {
+                        return Err(error(
+                            crate::error::catalog::ER_BINLOG_FATAL_ERROR,
+                            "source rotated inside an unfinished transaction",
+                        ));
+                    }
+                    // This barrier flushes preceding commits and the new
+                    // coordinate together. Recovery reconstructs both from
+                    // the relay tail, even if the rotated file stays idle.
+                    self.append_relay(current_file, ev.position(), None, &RelayOp::Rotate)?;
+                    self.persist_io_progress(current_file, ev.position(), None);
                     table_maps.clear();
                     table_maps.shrink_to(64);
                     self.update_status(|status| {
@@ -3640,11 +3734,21 @@ impl ChannelRunner {
         !self.sql_should_stop()
     }
 
-    fn until_should_stop_before(&self, gtid: Option<&str>) -> bool {
+    fn until_should_stop_before(&self, file: &str, pos: u64, gtid: Option<&str>) -> bool {
         let Some(until) = self.runtime.until.lock().ok().and_then(|s| s.clone()) else {
             return false;
         };
         match until {
+            UntilCondition::Position {
+                file: target,
+                pos: limit,
+            } => {
+                // Equality is an admissible transaction boundary. Refuse any
+                // transaction whose end would pass the requested position.
+                !file.is_empty()
+                    && (file != target || pos != limit)
+                    && crate::binlog::binlog_pos_ge((file, pos), (&target, limit))
+            }
             UntilCondition::SqlBeforeGtids(set) => {
                 if let Some(g) = gtid {
                     gtid_set_contains(&set, g)
@@ -3745,7 +3849,8 @@ impl ChannelRunner {
         let durable_boundary = force_sync_override != Some(false)
             && matches!(
                 &record.op,
-                RelayOp::TxnCommit { .. }
+                RelayOp::Rotate
+                    | RelayOp::TxnCommit { .. }
                     | RelayOp::Ddl { .. }
                     | RelayOp::XaPrepare { .. }
                     | RelayOp::XaFinish { .. }
@@ -3753,7 +3858,10 @@ impl ChannelRunner {
         let ddl_barrier = force_sync_override != Some(false)
             && matches!(
                 &record.op,
-                RelayOp::Ddl { .. } | RelayOp::XaPrepare { .. } | RelayOp::XaFinish { .. }
+                RelayOp::Rotate
+                    | RelayOp::Ddl { .. }
+                    | RelayOp::XaPrepare { .. }
+                    | RelayOp::XaFinish { .. }
             );
         let mut slot = self
             .runtime
@@ -4302,8 +4410,8 @@ fn apply_ops_to_storage(
                 ))
             }
             RelayOp::Noop | RelayOp::TxnCommit { .. } | RelayOp::Ddl { .. } => {}
-            RelayOp::XaPrepare { .. } | RelayOp::XaFinish { .. } => {
-                return Err(xa_relay_error("XA boundary reached ordinary row apply"))
+            RelayOp::Rotate | RelayOp::XaPrepare { .. } | RelayOp::XaFinish { .. } => {
+                return Err(xa_relay_error("relay boundary reached ordinary row apply"))
             }
             RelayOp::WriteRows {
                 database,
@@ -6076,7 +6184,7 @@ fn parse_change_source_onto(
                 cfg.ssl_cipher = (!value.is_empty()).then(|| value);
             }
             "SOURCE_SSL_VERIFY_SERVER_CERT" | "MASTER_SSL_VERIFY_SERVER_CERT" => {
-                let verify = matches!(value.as_str(), "1" | "ON" | "on" | "TRUE" | "true");
+                let verify = parse_replication_bool(&value, &key)?;
                 if verify
                     && matches!(
                         cfg.ssl_mode,
@@ -6084,6 +6192,13 @@ fn parse_change_source_onto(
                     )
                 {
                     cfg.ssl_mode = ReplicationSslMode::VerifyIdentity;
+                } else if !verify
+                    && matches!(
+                        cfg.ssl_mode,
+                        ReplicationSslMode::VerifyCa | ReplicationSslMode::VerifyIdentity
+                    )
+                {
+                    cfg.ssl_mode = ReplicationSslMode::Required;
                 }
             }
             "REPLICATE_DO_DB" | "DO_DB" => {
@@ -6190,7 +6305,13 @@ fn parse_change_source_onto(
             // mydb only ever applies row-based events, so REQUIRE_ROW_FORMAT is
             // already satisfied — accept it as a silent success (its intent
             // holds), not a warning.
-            "REQUIRE_ROW_FORMAT" => {}
+            "REQUIRE_ROW_FORMAT" => {
+                if !parse_replication_bool(&value, &key)? {
+                    return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET.error(
+                        "REQUIRE_ROW_FORMAT=0 is not supported; mydb requires row-based replication",
+                    ));
+                }
+            }
             other => {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -6244,6 +6365,7 @@ fn split_top_level_commas(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
+    let mut depth = 0usize;
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         if let Some(q) = quote {
@@ -6262,7 +6384,15 @@ fn split_top_level_commas(input: &str) -> Vec<String> {
                 quote = Some(ch);
                 cur.push(ch);
             }
-            ',' => {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
                 if !cur.trim().is_empty() {
                     out.push(cur.trim().to_string());
                 }
@@ -7010,6 +7140,26 @@ fn extract_ddl_target_tables(sql: &str, default_db: &str) -> Vec<(String, String
 }
 
 fn extract_ddl_target_table(sql: &str, default_db: &str) -> Option<(String, String)> {
+    if let Ok(statement) = crate::parser::parse_statement(sql) {
+        match statement {
+            Statement::CreateDatabase { .. }
+            | Statement::AlterDatabase { .. }
+            | Statement::DropDatabase { .. }
+            | Statement::CreateRoutine(_)
+            | Statement::AlterRoutine { .. }
+            | Statement::DropRoutine { .. }
+            | Statement::CreateEvent(_)
+            | Statement::AlterEvent(_)
+            | Statement::DropEvent { .. } => return None,
+            Statement::CreateView { name, .. } | Statement::AlterView { name, .. } => {
+                return Some(split_qualified(&name.to_string(), default_db))
+            }
+            Statement::CreateTrigger(trigger) => {
+                return Some(split_qualified(&trigger.table, default_db))
+            }
+            _ => {}
+        }
+    }
     let sql = strip_leading_sql_comments(sql);
     let owned_tokens = ddl_filter_tokens(&sql);
     let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
@@ -7339,7 +7489,7 @@ fn relay_op_event_type(op: &RelayOp, gtid: &Option<String>) -> &'static str {
     match op {
         RelayOp::RowsWithForeignKeyChecks { op, .. } => relay_op_event_type(op, gtid),
         RelayOp::RawRows { .. } => "Rows_log_event",
-        RelayOp::Noop => "Rotate_log_event",
+        RelayOp::Noop | RelayOp::Rotate => "Rotate_log_event",
         RelayOp::TxnCommit { .. } => "Xid_log_event",
         RelayOp::XaPrepare { .. } => "XA_prepare_log_event",
         RelayOp::XaFinish { .. } => "Query_log_event",
@@ -7359,7 +7509,7 @@ fn relay_op_info(op: &RelayOp, gtid: &Option<String>) -> String {
     match op {
         RelayOp::RowsWithForeignKeyChecks { op, .. } => relay_op_info(op, gtid),
         RelayOp::RawRows { event_type, .. } => format!("source rows event type {event_type}"),
-        RelayOp::Noop => String::new(),
+        RelayOp::Noop | RelayOp::Rotate => String::new(),
         RelayOp::TxnCommit { event_count, .. } => format!("COMMIT /* events={event_count} */"),
         RelayOp::XaPrepare { xid, .. } => format!("XA PREPARE {}", xid.render_data(true)),
         RelayOp::XaFinish { xid, commit, .. } => format!(
@@ -7654,7 +7804,8 @@ fn recover_relay_boundary(path: &Path) -> Result<(u64, Option<RelayRecord>), Que
             Ok(record) => {
                 if matches!(
                     record.op,
-                    RelayOp::TxnCommit { .. }
+                    RelayOp::Rotate
+                        | RelayOp::TxnCommit { .. }
                         | RelayOp::XaPrepare { .. }
                         | RelayOp::XaFinish { .. }
                         | RelayOp::Ddl {
@@ -9371,6 +9522,7 @@ mod tests {
             source_host: "source.example".into(),
             source_log_file: "mysql-bin.000001".into(),
             source_log_pos: 17,
+            server_id: 1,
             ..Default::default()
         };
         let mut status = ReplicationStatus::from_config(&config, Path::new("fixture"));
@@ -9398,6 +9550,83 @@ mod tests {
         let decoded: RelayRecord =
             metadata::decode(metadata::RELAY, versions::MYSQL_RELAY_VERSION, &bytes).unwrap();
         assert_eq!(decoded.source_pos, 19);
+    }
+
+    #[test]
+    fn release1202_channel_default_uses_instance_server_id() {
+        assert_eq!(
+            ReplicationChannelConfig::default().server_id,
+            crate::binlog::server_id()
+        );
+    }
+
+    #[test]
+    fn release1202_idle_rotation_is_a_recoverable_relay_boundary() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner_with_policy(
+            dir.path(),
+            engine,
+            ReplicationFlushPolicy {
+                relay_sync_txns: 32,
+                relay_sync_interval: Duration::from_secs(3600),
+                ..Default::default()
+            },
+        );
+        runner
+            .append_relay(
+                "bin.000001",
+                120,
+                None,
+                &RelayOp::TxnCommit {
+                    event_count: 0,
+                    commit_ts: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, 0);
+        let bytes = initial_rotate_bytes(b"bin.000002", BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF);
+        let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+        let event = reader.read(bytes.as_slice()).unwrap().unwrap();
+        runner
+            .handle_source_event(
+                &event,
+                &mut "bin.000001".to_string(),
+                0,
+                &mut HashMap::new(),
+                &mut TxnBuffer::default(),
+            )
+            .unwrap();
+        runner.finish_io_attempt().unwrap();
+        let path = relay_log_path(dir.path(), DEFAULT_CHANNEL);
+        let durable = runtime.relay_gate.lock().unwrap().durable_offset;
+        // A crash may leave bytes after the rotation, but recovery must retain
+        // the fsynced new-file coordinate even without a following transaction.
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"torn record")
+            .unwrap();
+        let (offset, boundary) = recover_relay_boundary(&path).unwrap();
+        assert_eq!(offset, durable);
+        let boundary = boundary.unwrap();
+        assert!(matches!(boundary.op, RelayOp::Rotate));
+        assert_eq!(
+            (boundary.source_file.as_str(), boundary.source_pos),
+            ("bin.000002", 4)
+        );
+        runner.sql_apply_available(durable).unwrap();
+        let status = runtime.status.lock().unwrap();
+        assert_eq!(
+            (
+                status.exec_source_log_file.as_str(),
+                status.exec_source_log_pos
+            ),
+            ("bin.000002", 4)
+        );
+        assert!(status.executed_gtid_set.is_empty());
+        assert_eq!(status.applied_events, 0);
     }
 
     #[test]

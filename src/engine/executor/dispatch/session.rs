@@ -696,12 +696,12 @@ pub(super) fn execute_reset_persist(
     match var {
         None => {
             store
-                .clear()
+                .clear_with_database(Some(db))
                 .map_err(|e| crate::engine::sysvar::errors::persist_write_failed("(all)", e))?;
         }
         Some(name) => {
             let removed = store
-                .remove(name)
+                .remove_with_database(name, Some(db))
                 .map_err(|e| crate::engine::sysvar::errors::persist_write_failed(name, e))?;
             if !removed && !if_exists {
                 return Err(error(crate::error::catalog::ER_VAR_DOES_NOT_EXIST,

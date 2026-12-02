@@ -1540,9 +1540,7 @@ fn expand_labeled_vertices<'p>(
             )?;
         }
     }
-    if node_field.is_some() {
-        store.clear_projection();
-    }
+    store.clear_projection();
     Ok(out)
 }
 

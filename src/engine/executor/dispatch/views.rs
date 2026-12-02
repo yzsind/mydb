@@ -3248,7 +3248,23 @@ fn rewrite_view_update_delete(
                     s.joins[index - 1].table.name = plan.base_qualified;
                     s.joins[index - 1].table.alias = Some(alias);
                 }
-                s.selection = and_where(s.selection.take(), plan.view_predicate);
+                let nullable_at =
+                    if index > 0 && matches!(s.joins[index - 1].join_type, JoinType::Left) {
+                        Some(index - 1)
+                    } else {
+                        s.joins
+                            .iter()
+                            .enumerate()
+                            .skip(index)
+                            .find(|(_, join)| matches!(join.join_type, JoinType::Right))
+                            .map(|(position, _)| position)
+                    };
+                if let Some(position) = nullable_at {
+                    let join = &mut s.joins[position];
+                    join.condition = and_where(join.condition.take(), plan.view_predicate);
+                } else {
+                    s.selection = and_where(s.selection.take(), plan.view_predicate);
+                }
                 if writes {
                     s.view_check_predicate =
                         and_where(s.view_check_predicate.take(), plan.check_predicate);
@@ -3292,7 +3308,23 @@ fn rewrite_view_update_delete(
                     s.joins[index - 1].table.name = plan.base_qualified;
                     s.joins[index - 1].table.alias = Some(alias);
                 }
-                s.selection = and_where(s.selection.take(), plan.view_predicate);
+                let nullable_at =
+                    if index > 0 && matches!(s.joins[index - 1].join_type, JoinType::Left) {
+                        Some(index - 1)
+                    } else {
+                        s.joins
+                            .iter()
+                            .enumerate()
+                            .skip(index)
+                            .find(|(_, join)| matches!(join.join_type, JoinType::Right))
+                            .map(|(position, _)| position)
+                    };
+                if let Some(position) = nullable_at {
+                    let join = &mut s.joins[position];
+                    join.condition = and_where(join.condition.take(), plan.view_predicate);
+                } else {
+                    s.selection = and_where(s.selection.take(), plan.view_predicate);
+                }
             }
             _ => unreachable!(),
         }
