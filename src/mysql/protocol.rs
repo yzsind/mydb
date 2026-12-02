@@ -4190,11 +4190,19 @@ mod tests {
                 let long_data = vec![Some(bytes.clone())];
                 let parsed =
                     parse_stmt_execute_params(&payload, 1, None, Some(&long_data), false).unwrap();
-                assert_eq!(parsed.params, vec![expected.clone()], "long data type {ty}");
+                assert_eq!(
+                    parsed.params.as_slice(),
+                    std::slice::from_ref(&expected),
+                    "long data type {ty}"
+                );
                 payload.push(bytes.len() as u8);
                 payload.extend_from_slice(&bytes);
                 let parsed = parse_stmt_execute_params(&payload, 1, None, None, false).unwrap();
-                assert_eq!(parsed.params, vec![expected.clone()], "inline type {ty}");
+                assert_eq!(
+                    parsed.params.as_slice(),
+                    std::slice::from_ref(&expected),
+                    "inline type {ty}"
+                );
                 if binary {
                     for no_backslash_escapes in [false, true] {
                         assert_eq!(
