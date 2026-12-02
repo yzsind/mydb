@@ -4788,7 +4788,10 @@ impl QueryEngine for StorageQueryEngine {
             }
             // SAFETY: db/session outlive this statement, including the constant
             // SELECT lane that bypasses dispatch. Sequence calls remain serial.
-            let sequence_dependent = crate::planner::sql_mentions_sequence_fn(sql);
+            let traits = crate::engine::perf_events::prepared_sql_traits(sql)
+                .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
+            let sequence_dependent = traits.sequence_fn;
+            let user_var_dependent = traits.user_var_assign;
             let _sequence_ctx = unsafe {
                 crate::engine::expr::install_sequence_eval_context(
                     std::ptr::NonNull::from(self.db.as_ref()),
@@ -4803,6 +4806,7 @@ impl QueryEngine for StorageQueryEngine {
             };
             let http_dependent = crate::engine::http::may_call(&self.db, sql);
             let _force_serial = (sequence_dependent
+                || user_var_dependent
                 || crate::planner::sql_mentions_load_file_fn(sql)
                 || http_dependent)
                 .then(crate::planner::force_serial_scope);
@@ -4810,7 +4814,8 @@ impl QueryEngine for StorageQueryEngine {
             // where L8 quota enforcement normally runs). Charge the per-account
             // budget here so sqlx / Connector/J prepared-binding apps don't sneak
             // past the limit.
-            let full_dispatch = matches!(statement, Statement::Call(_))
+            let full_dispatch = user_var_dependent
+                || matches!(statement, Statement::Call(_))
                 || routines::statement_references_stored_function(&self.db, session, &statement);
             // The full dispatcher charges the account itself.
             if !session.internal_system_session && !full_dispatch {
@@ -4880,7 +4885,7 @@ impl QueryEngine for StorageQueryEngine {
             };
             // Sequence state belongs to the live connection. A deferred cursor
             // must not outlive that state or evaluate on a worker's copied session.
-            let result = if sequence_dependent {
+            let result = if sequence_dependent || user_var_dependent {
                 result.and_then(QueryResponse::materialize)
             } else {
                 result
@@ -4915,7 +4920,10 @@ impl QueryEngine for StorageQueryEngine {
         // and keep the read-only prepared fast path unchanged.
         let traits = crate::engine::perf_events::prepared_sql_traits(sql)
             .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
-        if traits.sequence_fn || traits.may_have_ai || crate::engine::http::may_call(&self.db, sql)
+        if traits.sequence_fn
+            || traits.user_var_assign
+            || traits.may_have_ai
+            || crate::engine::http::may_call(&self.db, sql)
         {
             return None;
         }
@@ -6988,7 +6996,13 @@ impl StorageQueryEngine {
                     &session.authenticated_as,
                 )
             });
-        let already_qualified = !matches!(statement, Statement::Graph(_))
+        // Session assignments need the full dispatcher to install the owning
+        // session context and drain the result before that context is dropped.
+        let user_var_dependent = crate::engine::perf_events::prepared_sql_traits(sql)
+            .map(|traits| traits.user_var_assign)
+            .unwrap_or_else(|| crate::planner::sql_mentions_user_var_assign(sql));
+        let already_qualified = !user_var_dependent
+            && !matches!(statement, Statement::Graph(_))
             && !statement_refs_temp_table(session, &statement);
         let (result, wait_stats) =
             self.execute_statement_with_lock_wait_mode(session, statement, already_qualified, None);

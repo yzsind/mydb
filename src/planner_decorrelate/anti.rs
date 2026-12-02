@@ -44,12 +44,11 @@ pub fn rewrite_not_in_to_anti(db: &Database, select: &mut Select) -> usize {
     split_conjuncts(predicate, &mut conjuncts);
 
     let mut keep = Vec::new();
-    let mut new_joins = Vec::new();
     let mut rewrote = 0;
     for conj in conjuncts {
         match try_rewrite_one(db, select, conj) {
             Ok((join, extra)) => {
-                new_joins.push(join);
+                select.joins.push(join);
                 if let Some(e) = extra {
                     keep.push(e);
                 }
@@ -59,7 +58,6 @@ pub fn rewrite_not_in_to_anti(db: &Database, select: &mut Select) -> usize {
         }
     }
     select.selection = combine_conjuncts(keep);
-    select.joins.extend(new_joins);
     rewrote
 }
 

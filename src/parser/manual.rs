@@ -3102,22 +3102,7 @@ pub(super) fn parse_manual_show_index_statement(
         table = format!("{database}.{object}");
         idx = after_db;
     }
-    let mut filter = None;
-    if let Some(next) = consume_keyword_at(sql, idx, "WHERE") {
-        let expr_sql = sql[next..].trim();
-        if expr_sql.is_empty() {
-            return Err(parse_error_at_zero(
-                "SHOW INDEX WHERE requires an expression",
-            ));
-        }
-        filter = Some(ShowFilter::Where(parse_expr_fragment(expr_sql)?));
-        idx = sql.len();
-    }
-    if !sql[idx..].trim().is_empty() {
-        return Err(parse_error_at_zero(
-            "unexpected trailing tokens in SHOW INDEX",
-        ));
-    }
+    let filter = parse_optional_show_filter(sql, idx, "SHOW INDEX", None)?;
     Ok(Some(Statement::ShowIndex { table, filter }))
 }
 
@@ -3137,14 +3122,7 @@ pub(super) fn parse_manual_metadata_show_statement(
     };
     idx = next;
 
-    let mut database = None;
-    if let Some(next) =
-        consume_keyword_at(sql, idx, "FROM").or_else(|| consume_keyword_at(sql, idx, "IN"))
-    {
-        let (db_name, after_db) = parse_routine_object_name(sql, next)?;
-        database = Some(db_name);
-        idx = after_db;
-    }
+    let database = parse_optional_show_database(sql, &mut idx)?;
 
     let filter = parse_optional_show_like_or_where(sql, idx, "SHOW TABLE STATUS")?;
 
@@ -3187,16 +3165,37 @@ pub(super) fn parse_manual_show_scope_statement(
     Ok(None)
 }
 
+fn parse_optional_show_database(sql: &str, idx: &mut usize) -> Result<Option<String>, ParseError> {
+    let Some(next) =
+        consume_keyword_at(sql, *idx, "FROM").or_else(|| consume_keyword_at(sql, *idx, "IN"))
+    else {
+        return Ok(None);
+    };
+    let (database, after) = parse_routine_object_name(sql, next)?;
+    *idx = after;
+    Ok(Some(database))
+}
+
 fn parse_optional_show_like_or_where(
+    sql: &str,
+    idx: usize,
+    label: &'static str,
+) -> Result<Option<ShowFilter>, ParseError> {
+    parse_optional_show_filter(sql, idx, label, Some("string literal"))
+}
+
+fn parse_optional_show_filter(
     sql: &str,
     mut idx: usize,
     label: &'static str,
+    like_literal: Option<&'static str>,
 ) -> Result<Option<ShowFilter>, ParseError> {
     let mut filter = None;
-    if let Some(next) = consume_keyword_at(sql, idx, "LIKE") {
-        let (lit, after) = parse_sql_string_literal_at(sql, next).ok_or_else(|| {
-            parse_error_at_zero(&format!("{label} LIKE requires a string literal"))
-        })?;
+    if let Some((next, literal)) = like_literal
+        .and_then(|literal| consume_keyword_at(sql, idx, "LIKE").map(|next| (next, literal)))
+    {
+        let (lit, after) = parse_sql_string_literal_at(sql, next)
+            .ok_or_else(|| parse_error_at_zero(&format!("{label} LIKE requires a {literal}")))?;
         filter = Some(ShowFilter::Like(lit));
         idx = after;
     } else if let Some(next) = consume_keyword_at(sql, idx, "WHERE") {
@@ -3233,14 +3232,7 @@ pub(super) fn parse_manual_show_open_tables_statement(
     };
     idx = next;
 
-    let mut database = None;
-    if let Some(next) =
-        consume_keyword_at(sql, idx, "FROM").or_else(|| consume_keyword_at(sql, idx, "IN"))
-    {
-        let (db_name, after_db) = parse_routine_object_name(sql, next)?;
-        database = Some(db_name);
-        idx = after_db;
-    }
+    let database = parse_optional_show_database(sql, &mut idx)?;
 
     let filter = parse_optional_show_like_or_where(sql, idx, "SHOW OPEN TABLES")?;
 
@@ -4352,31 +4344,11 @@ fn parse_show_routine_statement(sql: &str) -> Result<Option<Statement>, ParseErr
         return Ok(None);
     };
     idx = next;
-    if consume_keyword_at(sql, idx, "STATUS").is_none() {
+    let Some(next) = consume_keyword_at(sql, idx, "STATUS") else {
         return Ok(None);
-    }
-    idx = consume_keyword_at(sql, idx, "STATUS").unwrap();
-    let mut filter = None;
-    if let Some(next) = consume_keyword_at(sql, idx, "LIKE") {
-        let (lit, after) = parse_sql_string_literal_at(sql, next)
-            .ok_or_else(|| parse_error_at_zero("SHOW ROUTINE STATUS LIKE requires a string"))?;
-        filter = Some(ShowFilter::Like(lit));
-        idx = after;
-    } else if let Some(next) = consume_keyword_at(sql, idx, "WHERE") {
-        let expr_sql = sql[next..].trim();
-        if expr_sql.is_empty() {
-            return Err(parse_error_at_zero(
-                "SHOW ROUTINE STATUS WHERE requires an expression",
-            ));
-        }
-        filter = Some(ShowFilter::Where(parse_expr_fragment(expr_sql)?));
-        idx = sql.len();
-    }
-    if !sql[idx..].trim().is_empty() {
-        return Err(parse_error_at_zero(
-            "unexpected trailing tokens in SHOW ROUTINE STATUS",
-        ));
-    }
+    };
+    idx = next;
+    let filter = parse_optional_show_filter(sql, idx, "SHOW ROUTINE STATUS", Some("string"))?;
     Ok(Some(Statement::ShowRoutineStatus { kind, filter }))
 }
 
@@ -4398,35 +4370,8 @@ fn parse_show_trigger_statement(sql: &str) -> Result<Option<Statement>, ParseErr
         return Ok(None);
     };
     idx = next;
-    let mut database = None;
-    if let Some(next) =
-        consume_keyword_at(sql, idx, "FROM").or_else(|| consume_keyword_at(sql, idx, "IN"))
-    {
-        let (db_name, after_db) = parse_routine_object_name(sql, next)?;
-        database = Some(db_name);
-        idx = after_db;
-    }
-    let mut filter = None;
-    if let Some(next) = consume_keyword_at(sql, idx, "LIKE") {
-        let (lit, after) = parse_sql_string_literal_at(sql, next)
-            .ok_or_else(|| parse_error_at_zero("SHOW TRIGGERS LIKE requires a string"))?;
-        filter = Some(ShowFilter::Like(lit));
-        idx = after;
-    } else if let Some(next) = consume_keyword_at(sql, idx, "WHERE") {
-        let expr_sql = sql[next..].trim();
-        if expr_sql.is_empty() {
-            return Err(parse_error_at_zero(
-                "SHOW TRIGGERS WHERE requires an expression",
-            ));
-        }
-        filter = Some(ShowFilter::Where(parse_expr_fragment(expr_sql)?));
-        idx = sql.len();
-    }
-    if !sql[idx..].trim().is_empty() {
-        return Err(parse_error_at_zero(
-            "unexpected trailing tokens in SHOW TRIGGERS",
-        ));
-    }
+    let database = parse_optional_show_database(sql, &mut idx)?;
+    let filter = parse_optional_show_filter(sql, idx, "SHOW TRIGGERS", Some("string"))?;
     Ok(Some(Statement::ShowTriggers { database, filter }))
 }
 
@@ -4682,35 +4627,8 @@ fn parse_show_event_statement(sql: &str) -> Result<Option<Statement>, ParseError
         return Ok(None);
     };
     idx = next;
-    let mut database = None;
-    if let Some(next) =
-        consume_keyword_at(sql, idx, "FROM").or_else(|| consume_keyword_at(sql, idx, "IN"))
-    {
-        let (db_name, after_db) = parse_routine_object_name(sql, next)?;
-        database = Some(db_name);
-        idx = after_db;
-    }
-    let mut filter = None;
-    if let Some(next) = consume_keyword_at(sql, idx, "LIKE") {
-        let (lit, after) = parse_sql_string_literal_at(sql, next)
-            .ok_or_else(|| parse_error_at_zero("SHOW EVENTS LIKE requires a string"))?;
-        filter = Some(ShowFilter::Like(lit));
-        idx = after;
-    } else if let Some(next) = consume_keyword_at(sql, idx, "WHERE") {
-        let expr_sql = sql[next..].trim();
-        if expr_sql.is_empty() {
-            return Err(parse_error_at_zero(
-                "SHOW EVENTS WHERE requires an expression",
-            ));
-        }
-        filter = Some(ShowFilter::Where(parse_expr_fragment(expr_sql)?));
-        idx = sql.len();
-    }
-    if !sql[idx..].trim().is_empty() {
-        return Err(parse_error_at_zero(
-            "unexpected trailing tokens in SHOW EVENTS",
-        ));
-    }
+    let database = parse_optional_show_database(sql, &mut idx)?;
+    let filter = parse_optional_show_filter(sql, idx, "SHOW EVENTS", Some("string"))?;
     Ok(Some(Statement::ShowEvents { database, filter }))
 }
 
@@ -5069,7 +4987,11 @@ fn parse_routine_stmt_inner(sql: &str) -> Result<RoutineStmt, ParseError> {
             "a nonempty label may only introduce BEGIN, LOOP, WHILE or REPEAT",
         ));
     }
-    if starts_with_keyword(body, "BEGIN") {
+    if starts_with_keyword(body, "BEGIN")
+        && !body
+            .get(5..)
+            .is_some_and(|tail| starts_with_keyword(tail.trim_start(), "WORK"))
+    {
         let inner = strip_compound_tail(
             consume_keyword_at(body, 0, "BEGIN").unwrap_or(0),
             body,
@@ -6313,6 +6235,7 @@ fn scan_routine_boundaries<'a>(
     let mut alter_statement = false;
     let mut routine_ddl_body_pending = false;
     let mut trigger_header_pending = false;
+    let mut xa_statement = false;
     // On a malformed final token, keep its original tail in the last part.
     // Protocol multi-statement execution must retain successfully split prefixes.
     while let Ok(Some(token)) = tokens.next() {
@@ -6333,6 +6256,7 @@ fn scan_routine_boundaries<'a>(
                 alter_statement = false;
                 routine_ddl_body_pending = false;
                 trigger_header_pending = false;
+                xa_statement = false;
             }
             SqlTokenKind::Word if paren_depth == 0 => {
                 let word_start = idx;
@@ -6356,7 +6280,10 @@ fn scan_routine_boundaries<'a>(
                     }
                 }
 
-                if word == "END" {
+                if statement_start && word == "XA" {
+                    xa_statement = true;
+                }
+                if word == "END" && !xa_statement {
                     if expression_case_depth > 0 {
                         expression_case_depth -= 1;
                         statement_start = false;

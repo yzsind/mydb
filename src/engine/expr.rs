@@ -7415,18 +7415,18 @@ fn eval_function_inner(
                 if binary {
                     let s = value_bytes(&values[0]);
                     let pad = value_bytes(&values[2]);
-                    return Ok(eval_pad_bytes_core(s, target_len, pad, pad_left));
+                    return eval_pad_bytes_core(s, target_len, pad, pad_left);
                 }
                 let s = string_value_for_connection(&values[0])?;
                 let pad = string_value_for_connection(&values[2])?;
-                Ok(eval_pad_core(s, target_len, pad, pad_left))
+                eval_pad_core(s, target_len, pad, pad_left)
             })
         }
         "REPEAT" => {
             expect_arg_count(name, args, 2)?;
             let values = eval_args(args, &mut eval_arg)?;
             null_if_any(values, |values| {
-                Ok(eval_repeat_core(&values[0], string_extent_arg(&values[1])))
+                eval_repeat_core(&values[0], string_extent_arg(&values[1]))
             })
         }
         "SPACE" => {
@@ -7448,7 +7448,7 @@ fn eval_function_inner(
                         crate::engine::api::push_sql_warning(warning);
                     }
                 }
-                Ok(eval_space_core(extent))
+                eval_space_core(extent)
             })
         }
         // P2-B1 — MySQL 8.0 Enterprise data masking functions.
@@ -9598,6 +9598,8 @@ where
                 }
                 let start_byte = regexp_start_byte(&expr, pos)?;
                 let mut seen = 0;
+                // MySQL INSTR searches a suffix, while SUBSTR keeps the
+                // complete subject when applying the start position.
                 for mat in re.find_iter(&expr[start_byte..]) {
                     seen += 1;
                     if seen == occurrence {
@@ -9643,7 +9645,7 @@ where
                     .unwrap_or(1)
                     .max(1);
                 let start_byte = regexp_start_byte_allow_end(&expr, pos)?;
-                for (idx, mat) in re.find_iter(&expr[start_byte..]).enumerate() {
+                for (idx, mat) in re.find_iter_at(&expr, start_byte).enumerate() {
                     if idx as i64 + 1 == occurrence {
                         return Ok(Value::String(mat.as_str().to_string()));
                     }
@@ -12925,7 +12927,11 @@ fn sleep_with_cancel(duration: Duration) -> Result<(), QueryError> {
     let _sleeping = crate::engine::cancel::enter_process_stage(
         crate::engine::session_registry::ProcessState::UserSleep,
     );
-    let deadline = std::time::Instant::now() + duration;
+    let deadline = std::time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| {
+            crate::error::catalog::ER_WRONG_ARGUMENTS.error("Incorrect arguments to sleep.")
+        })?;
     loop {
         crate::engine::cancel::check_cancelled()?;
         let now = std::time::Instant::now();
@@ -13227,101 +13233,144 @@ pub(crate) fn default_strings_equal(left: &str, right: &str) -> bool {
 /// text kernel's edge cases: negative `target_len` → NULL, truncation to
 /// `target_len` bytes when input is already long enough, empty pad →
 /// empty string when padding is needed.
+fn append_repeated_bytes(
+    out: &mut Vec<u8>,
+    pattern: &[u8],
+    bytes: usize,
+) -> Result<(), QueryError> {
+    if bytes == 0 || pattern.is_empty() {
+        return Ok(());
+    }
+    let start = out.len();
+    out.extend_from_slice(&pattern[..pattern.len().min(bytes)]);
+    while out.len() - start < bytes {
+        crate::engine::cancel::check_cancelled()?;
+        let count = (out.len() - start)
+            .min(bytes - (out.len() - start))
+            .min(64 * 1024);
+        out.extend_from_within(start..start + count);
+    }
+    Ok(())
+}
+
+fn string_allocation(
+    bytes: usize,
+) -> Result<crate::engine::executor::mem_budget::ControlledMemoryCharge, QueryError> {
+    crate::engine::cancel::check_cancelled()?;
+    crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
+        crate::engine::executor::mem_budget::ControlledMemoryCategory::Executor,
+        bytes,
+    )
+}
+
 pub(crate) fn eval_pad_bytes_core(
     s: Vec<u8>,
     target_len: i64,
     pad: Vec<u8>,
     pad_left: bool,
-) -> Value {
+) -> Result<Value, QueryError> {
     if target_len < 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    let target_len = target_len as usize;
-    if s.len() >= target_len {
-        return Value::Bytes(s[..target_len].to_vec());
+    let target = target_len as usize;
+    if s.len() >= target {
+        return Ok(Value::Bytes(s[..target].to_vec()));
     }
     if pad.is_empty() {
-        return Value::Bytes(Vec::new());
+        return Ok(Value::Bytes(Vec::new()));
     }
-    let need = target_len - s.len();
-    let fill_bytes = need as u64;
     let func = if pad_left { "lpad" } else { "rpad" };
-    if string_result_exceeds_packet(func, s.len() as u64 + fill_bytes) {
-        return Value::Null;
+    if string_result_exceeds_packet(func, target as u64) {
+        return Ok(Value::Null);
     }
-    let mut filler = Vec::with_capacity(need);
-    for i in 0..need {
-        filler.push(pad[i % pad.len()]);
+    let _memory = string_allocation(target)?;
+    let mut out = Vec::with_capacity(target);
+    if !pad_left {
+        out.extend_from_slice(&s);
     }
-    let mut out = Vec::with_capacity(s.len() + filler.len());
+    append_repeated_bytes(&mut out, &pad, target - s.len())?;
     if pad_left {
-        out.extend_from_slice(&filler);
         out.extend_from_slice(&s);
-    } else {
-        out.extend_from_slice(&s);
-        out.extend_from_slice(&filler);
     }
-    Value::Bytes(out)
+    Ok(Value::Bytes(out))
 }
 
-pub(crate) fn eval_pad_core(s: String, target_len: i64, pad: String, pad_left: bool) -> Value {
+pub(crate) fn eval_pad_core(
+    s: String,
+    target_len: i64,
+    pad: String,
+    pad_left: bool,
+) -> Result<Value, QueryError> {
     if target_len < 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    let target_len = target_len as usize;
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() >= target_len {
-        return Value::String(chars[..target_len].iter().collect());
+    let target = target_len as usize;
+    let count = s.chars().count();
+    if count >= target {
+        let end = s
+            .char_indices()
+            .nth(target)
+            .map_or(s.len(), |(index, _)| index);
+        return Ok(Value::String(s[..end].to_string()));
     }
     if pad.is_empty() {
-        return Value::String(String::new());
+        return Ok(Value::String(String::new()));
     }
-    let need = target_len - chars.len();
-    let pad_chars: Vec<char> = pad.chars().collect();
-    // Exact filler byte length without building it: whole pad cycles
-    // plus the leading chars of a partial cycle.
-    let rem = need % pad_chars.len();
-    let rem_bytes: usize = pad_chars[..rem].iter().map(|c| c.len_utf8()).sum();
-    let fill_bytes = (need / pad_chars.len()) as u64 * pad.len() as u64 + rem_bytes as u64;
+    let need = target - count;
+    let pad_chars = pad.chars().count();
+    let rem_bytes: usize = pad.chars().take(need % pad_chars).map(char::len_utf8).sum();
+    let total = ((need / pad_chars) as u64)
+        .checked_mul(pad.len() as u64)
+        .and_then(|n| n.checked_add(rem_bytes as u64))
+        .and_then(|n| n.checked_add(s.len() as u64));
     let func = if pad_left { "lpad" } else { "rpad" };
-    if string_result_exceeds_packet(func, s.len() as u64 + fill_bytes) {
-        return Value::Null;
+    let total = total.unwrap_or(u64::MAX);
+    if string_result_exceeds_packet(func, total) {
+        return Ok(Value::Null);
     }
-    let mut filler = String::with_capacity(fill_bytes as usize);
-    for i in 0..need {
-        filler.push(pad_chars[i % pad_chars.len()]);
+    let total = usize::try_from(total)
+        .map_err(|_| crate::error::catalog::ER_OUTOFMEMORY.error("String result is too large"))?;
+    let _memory = string_allocation(total)?;
+    let mut out = Vec::with_capacity(total);
+    if !pad_left {
+        out.extend_from_slice(s.as_bytes());
     }
-    Value::String(if pad_left { filler + &s } else { s + &filler })
+    append_repeated_bytes(&mut out, pad.as_bytes(), total - s.len())?;
+    if pad_left {
+        out.extend_from_slice(s.as_bytes());
+    }
+    Ok(Value::String(
+        String::from_utf8(out).expect("padding ends at a character boundary"),
+    ))
 }
 
-/// Core of REPEAT: negative count → empty string, over-cap result →
-/// NULL + warning 1301, size checked (incl. u64 overflow) before the
-/// buffer is built.
-pub(crate) fn eval_repeat_core(value: &Value, n: i64) -> Value {
-    let n = n.max(0) as usize;
-    let size_allowed = |len: usize| match (len as u64).checked_mul(n as u64) {
-        Some(total) => !string_result_exceeds_packet("repeat", total),
-        None => {
-            string_result_exceeds_packet("repeat", u64::MAX);
-            false
-        }
-    };
-    // Keep binary operands byte-exact. Converting them to String before
-    // repetition both corrupts invalid UTF-8 and loses the binary descriptor
-    // when constant folding feeds a derived table or CTAS.
-    if let Value::Bytes(bytes) = value {
-        return if size_allowed(bytes.len()) {
-            Value::Bytes(bytes.repeat(n))
-        } else {
-            Value::Null
-        };
-    }
-    let text = string_value(value);
-    if size_allowed(text.len()) {
-        Value::String(text.repeat(n))
+/// Checked sizing and bounded cancellable copies are shared by text/binary
+/// REPEAT and SPACE. The reservation exists for the complete construction.
+pub(crate) fn eval_repeat_core(value: &Value, n: i64) -> Result<Value, QueryError> {
+    let count = n.max(0) as u64;
+    let text;
+    let pattern = if let Value::Bytes(bytes) = value {
+        bytes.as_slice()
     } else {
-        Value::Null
+        text = string_value(value);
+        text.as_bytes()
+    };
+    let bytes = (pattern.len() as u64)
+        .checked_mul(count)
+        .unwrap_or(u64::MAX);
+    if string_result_exceeds_packet("repeat", bytes) {
+        return Ok(Value::Null);
     }
+    let bytes = usize::try_from(bytes)
+        .map_err(|_| crate::error::catalog::ER_OUTOFMEMORY.error("String result is too large"))?;
+    let _memory = string_allocation(bytes)?;
+    let mut out = Vec::with_capacity(bytes);
+    append_repeated_bytes(&mut out, pattern, bytes)?;
+    Ok(if matches!(value, Value::Bytes(_)) {
+        Value::Bytes(out)
+    } else {
+        Value::String(String::from_utf8(out).expect("repeated text is UTF-8"))
+    })
 }
 
 /// P2-B1 — mask_inner(str, m, n[, c]): mask the inner characters of
@@ -13401,12 +13450,17 @@ pub(crate) fn mask_ssn_core(s: &str) -> String {
 
 /// Core of SPACE: negative count → empty string, over-cap → NULL +
 /// warning 1301.
-pub(crate) fn eval_space_core(n: i64) -> Value {
-    let n = n.max(0) as usize;
-    if string_result_exceeds_packet("space", n as u64) {
-        return Value::Null;
+pub(crate) fn eval_space_core(n: i64) -> Result<Value, QueryError> {
+    let bytes = n.max(0) as usize;
+    if string_result_exceeds_packet("space", bytes as u64) {
+        return Ok(Value::Null);
     }
-    Value::String(" ".repeat(n))
+    let _memory = string_allocation(bytes)?;
+    let mut out = Vec::with_capacity(bytes);
+    append_repeated_bytes(&mut out, b" ", bytes)?;
+    Ok(Value::String(
+        String::from_utf8(out).expect("spaces are UTF-8"),
+    ))
 }
 
 /// LOCATE/INSTR/POSITION core over evaluated operands. The expression-aware
@@ -17191,9 +17245,6 @@ fn regexp_replace_all_bounded(
     if base == output.len() && !replacement.contains('$') && regexp_replace_has_single_match(re) {
         return regexp_replace_single_into(re, input, replacement, output);
     }
-    if input.is_empty() {
-        return true;
-    }
     let mut last = 0usize;
     let mut search = 0;
     while let Some(captures) = re.captures_at(input, search) {
@@ -17323,9 +17374,6 @@ pub(crate) fn regexp_replace_single_into(
     output: &mut Vec<u8>,
 ) -> bool {
     let base = output.len();
-    if input.is_empty() {
-        return true;
-    }
     if !input.chars().any(|c| {
         matches!(
             c,
@@ -17381,9 +17429,6 @@ pub(crate) fn eval_regexp_replace_values(values: Vec<Value>) -> Result<Value, Qu
         let re = mysql_regex_for_operand(&pat, values.get(5), binary)?;
         let _memory = re.search_scope(&expr)?;
         let start_byte = regexp_start_byte_allow_end(&expr, pos)?;
-        if expr.is_empty() {
-            return Ok(Value::String(expr));
-        }
         let mut parsed_replacement = None;
         let mut bytes = Vec::new();
         let mut copied = 0;
@@ -32082,14 +32127,21 @@ where
     };
     let connection_id = current_connection_id_for_lock()?;
 
-    let (mutex, cv) = user_lock_state();
-    let mut state = mutex.lock().unwrap();
-
+    if !timeout_secs.is_finite() {
+        return Err(
+            crate::error::catalog::ER_WRONG_ARGUMENTS.error("Incorrect arguments to get_lock.")
+        );
+    }
+    // Bound the wait before acquiring the process-wide lock. Negative values
+    // retain the indefinite, cancellable wait semantics.
     let deadline = if timeout_secs.is_sign_negative() {
         None
     } else {
-        Some(std::time::Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.0)))
+        std::time::Instant::now()
+            .checked_add(Duration::from_secs_f64(timeout_secs.min(u32::MAX as f64)))
     };
+    let (mutex, cv) = user_lock_state();
+    let mut state = mutex.lock().unwrap();
     let mut waiting_stage = None;
 
     loop {

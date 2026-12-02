@@ -311,6 +311,7 @@ const BACKUP_FILES: &[&str] = &[
     "system/vector-purges.v1",
     "system/vector-maintenance.jobs",
     "system/commit-clock.v1",
+    "system/sys_config.json",
     "system/storage.control",
 ];
 

@@ -2012,24 +2012,31 @@ fn exchange_partition_with_validation_rejects_mismatched_rows() {
 // tables disagree on column shape; mydb mirrors that across these
 // dimensions:
 
-#[test]
-fn exchange_partition_rejects_column_name_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
+fn exchange_partition_metadata_error(
+    partitioned_columns: &str,
+    staging_columns: &str,
+) -> crate::types::QueryError {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_partition_test_engine(dir.path());
     engine
-        .execute(
-            "CREATE TABLE part_tbl (id INT, y INT) PARTITION BY RANGE (y) (\
-                PARTITION p0 VALUES LESS THAN (10), \
-                PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
+        .execute(&format!(
+            "CREATE TABLE part_tbl ({partitioned_columns}) PARTITION BY RANGE (y) (\
+             PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)"
+        ))
         .unwrap();
     engine
-        .execute("CREATE TABLE staging (id INT, z INT)")
+        .execute(&format!("CREATE TABLE staging ({staging_columns})"))
         .unwrap();
     let err = engine
         .execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging")
         .unwrap_err();
     assert_eq!(err.code(), 1736);
+    err
+}
+
+#[test]
+fn exchange_partition_rejects_column_name_mismatch() {
+    let err = exchange_partition_metadata_error("id INT, y INT", "id INT, z INT");
     assert!(
         err.message().contains("name mismatch"),
         "got: {}",
@@ -2039,22 +2046,7 @@ fn exchange_partition_rejects_column_name_mismatch() {
 
 #[test]
 fn exchange_partition_rejects_column_type_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_partition_test_engine(dir.path());
-    engine
-        .execute(
-            "CREATE TABLE part_tbl (id INT, y INT) PARTITION BY RANGE (y) (\
-                PARTITION p0 VALUES LESS THAN (10), \
-                PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
-        .unwrap();
-    engine
-        .execute("CREATE TABLE staging (id INT, y BIGINT)")
-        .unwrap();
-    let err = engine
-        .execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging")
-        .unwrap_err();
-    assert_eq!(err.code(), 1736);
+    let err = exchange_partition_metadata_error("id INT, y INT", "id INT, y BIGINT");
     assert!(
         err.message().contains("data type"),
         "got: {}",
@@ -2064,27 +2056,12 @@ fn exchange_partition_rejects_column_type_mismatch() {
 
 #[test]
 fn exchange_partition_rejects_index_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_partition_test_engine(dir.path());
-    engine
-        .execute(
-            "CREATE TABLE part_tbl (id INT, y INT) PARTITION BY RANGE (y) (\
-                PARTITION p0 VALUES LESS THAN (10), \
-                PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
-        .unwrap();
     // Identical columns + PK, but staging carries a secondary index the
     // partitioned table lacks. EXCHANGE swaps physical storage and pairs
     // cache invalidation / index-file renames by index name — a mismatched
     // index set would strand a stale cache entry and orphan a `.idx` file,
     // so mydb must reject with ER_TABLES_DIFFERENT_METADATA (1736).
-    engine
-        .execute("CREATE TABLE staging (id INT, y INT, KEY ky (y))")
-        .unwrap();
-    let err = engine
-        .execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging")
-        .unwrap_err();
-    assert_eq!(err.code(), 1736);
+    let err = exchange_partition_metadata_error("id INT, y INT", "id INT, y INT, KEY ky (y)");
     assert!(
         err.message().contains("index"),
         "expected index-mismatch 1736, got: {}",
@@ -2094,22 +2071,7 @@ fn exchange_partition_rejects_index_mismatch() {
 
 #[test]
 fn exchange_partition_rejects_nullability_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_partition_test_engine(dir.path());
-    engine
-        .execute(
-            "CREATE TABLE part_tbl (id INT NOT NULL, y INT) PARTITION BY RANGE (y) (\
-                PARTITION p0 VALUES LESS THAN (10), \
-                PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
-        .unwrap();
-    engine
-        .execute("CREATE TABLE staging (id INT, y INT)")
-        .unwrap();
-    let err = engine
-        .execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging")
-        .unwrap_err();
-    assert_eq!(err.code(), 1736);
+    let err = exchange_partition_metadata_error("id INT NOT NULL, y INT", "id INT, y INT");
     assert!(
         err.message().to_lowercase().contains("nullability") || err.message().contains("unsigned"),
         "got: {}",
@@ -2119,26 +2081,13 @@ fn exchange_partition_rejects_nullability_mismatch() {
 
 #[test]
 fn exchange_partition_rejects_primary_key_mismatch() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_partition_test_engine(dir.path());
-    engine
-        .execute(
-            "CREATE TABLE part_tbl (id INT NOT NULL, y INT NOT NULL, PRIMARY KEY (id, y)) \
-             PARTITION BY RANGE (y) (\
-                PARTITION p0 VALUES LESS THAN (10), \
-                PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
-        .unwrap();
     // staging declares (id) as PK, different shape from part_tbl's (id, y).
     // NOT NULL on both columns so the column-type / nullability check
     // doesn't fire first.
-    engine
-        .execute("CREATE TABLE staging (id INT NOT NULL PRIMARY KEY, y INT NOT NULL)")
-        .unwrap();
-    let err = engine
-        .execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging")
-        .unwrap_err();
-    assert_eq!(err.code(), 1736);
+    let err = exchange_partition_metadata_error(
+        "id INT NOT NULL, y INT NOT NULL, PRIMARY KEY (id, y)",
+        "id INT NOT NULL PRIMARY KEY, y INT NOT NULL",
+    );
     assert!(
         err.message().contains("primary key") || err.message().contains("PRIMARY KEY"),
         "got: {}",
@@ -4921,9 +4870,8 @@ fn audit_repro_partitioned_select_for_update_really_locks_row() {
         .unwrap();
 }
 
-#[test]
-fn audit_repro_partitioned_secondary_update_rollback_restores_index() {
-    let dir = tempfile::tempdir().unwrap();
+fn assert_partitioned_secondary_rollback(mutation: &str) {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
     engine
@@ -4936,9 +4884,7 @@ fn audit_repro_partitioned_secondary_update_rollback_restores_index() {
         .execute_with_session(&mut session, "INSERT INTO t VALUES (1, 1, 10)")
         .unwrap();
     engine.execute_with_session(&mut session, "BEGIN").unwrap();
-    engine
-        .execute_with_session(&mut session, "UPDATE t SET k=11 WHERE id=1 AND y=1")
-        .unwrap();
+    engine.execute_with_session(&mut session, mutation).unwrap();
     engine
         .execute_with_session(&mut session, "ROLLBACK")
         .unwrap();
@@ -4958,40 +4904,13 @@ fn audit_repro_partitioned_secondary_update_rollback_restores_index() {
 }
 
 #[test]
-fn partitioned_secondary_delete_rollback_restores_local_index() {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = open_test_engine(dir.path());
-    let mut session = SessionContext::default();
-    engine
-        .execute_with_session(
-            &mut session,
-            "CREATE TABLE t (id INT, y INT, k INT, PRIMARY KEY(id,y), KEY k_idx(k)) PARTITION BY RANGE (y) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
-        )
-        .unwrap();
-    engine
-        .execute_with_session(&mut session, "INSERT INTO t VALUES (1, 1, 10)")
-        .unwrap();
-    engine.execute_with_session(&mut session, "BEGIN").unwrap();
-    engine
-        .execute_with_session(&mut session, "DELETE FROM t WHERE id=1 AND y=1")
-        .unwrap();
-    engine
-        .execute_with_session(&mut session, "ROLLBACK")
-        .unwrap();
+fn audit_repro_partitioned_secondary_update_rollback_restores_index() {
+    assert_partitioned_secondary_rollback("UPDATE t SET k=11 WHERE id=1 AND y=1");
+}
 
-    let QueryResponse::ResultSet(result) = engine
-        .execute_with_session(
-            &mut session,
-            "SELECT id,y,k FROM t FORCE INDEX(k_idx) WHERE k=10",
-        )
-        .unwrap()
-    else {
-        panic!("expected result set");
-    };
-    assert_eq!(
-        result.rows,
-        vec![vec![Value::Int(1), Value::Int(1), Value::Int(10)]]
-    );
+#[test]
+fn partitioned_secondary_delete_rollback_restores_local_index() {
+    assert_partitioned_secondary_rollback("DELETE FROM t WHERE id=1 AND y=1");
 }
 
 #[test]

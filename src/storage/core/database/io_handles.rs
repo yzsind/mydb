@@ -921,6 +921,28 @@ impl Database {
         )
     }
 
+    pub(crate) fn log_persisted_system_file(&self, path: &Path, bytes: &[u8]) -> Result<(), QueryError> {
+        let before = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(io_err(err)),
+        };
+        let txn = self.begin_txn()?;
+        let write = (|| {
+            if let Some(before) = before {
+                self.append_wal(txn.txn_id, WalPayload::FileDelete { path: self.relative_path(path), before })?;
+            }
+            self.append_wal(txn.txn_id, WalPayload::FileCreate {
+                path: self.relative_path(path), after: bytes.to_vec(),
+            })
+        })();
+        if let Err(err) = write {
+            let _ = self.rollback_txn(txn.txn_id);
+            return Err(err);
+        }
+        self.commit_txn(txn.txn_id).map(|_| ())
+    }
+
     fn create_logged_file(
         &self,
         txn_id: u64,

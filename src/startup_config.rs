@@ -98,6 +98,12 @@ struct OptionSpec {
 }
 
 macro_rules! spec {
+    (cli, $name:literal, $env:literal, $kind:expr) => {
+        OptionSpec {
+            cli: true,
+            ..spec!($name, $env, $kind)
+        }
+    };
     ($name:literal, $env:literal, $kind:expr) => {
         OptionSpec {
             name: $name,
@@ -114,238 +120,155 @@ macro_rules! spec {
 // it a supported option-file setting.  Registered GLOBAL sysvars are handled
 // separately below, using their registry metadata as the whitelist.
 static OPTION_SPECS: &[OptionSpec] = &[
-    OptionSpec {
-        name: "mcp_enabled",
-        env: "MYDB_MCP_ENABLED",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "mcp_max_inflight",
-        env: "MYDB_MCP_MAX_INFLIGHT",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "mcp_max_result_rows",
-        env: "MYDB_MCP_MAX_RESULT_ROWS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "mcp_max_result_bytes",
-        env: "MYDB_MCP_MAX_RESULT_BYTES",
-        kind: OptionKind::U64Range(8192, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "mcp_allowed_origins",
-        env: "MYDB_MCP_ALLOWED_ORIGINS",
-        kind: OptionKind::String,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_enabled",
-        env: "MYDB_REST_ENABLED",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_host",
-        env: "MYDB_REST_HOST",
-        kind: OptionKind::IpAddr,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_port",
-        env: "MYDB_REST_PORT",
-        kind: OptionKind::U16,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_tls_mode",
-        env: "MYDB_REST_TLS_MODE",
-        kind: OptionKind::Enum(&["required", "disabled"]),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_loopback_http_addr",
-        env: "MYDB_REST_LOOPBACK_HTTP_ADDR",
-        kind: OptionKind::SocketAddr,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_ssl_cert",
-        env: "MYDB_REST_SSL_CERT",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_ssl_key",
-        env: "MYDB_REST_SSL_KEY",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_previous_keys_file",
-        env: "MYDB_REST_PREVIOUS_KEYS_FILE",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_connections",
-        env: "MYDB_REST_MAX_CONNECTIONS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_sessions",
-        env: "MYDB_REST_MAX_SESSIONS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_inflight",
-        env: "MYDB_REST_MAX_INFLIGHT",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_request_bytes",
-        env: "MYDB_REST_MAX_REQUEST_BYTES",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_header_bytes",
-        env: "MYDB_REST_MAX_HEADER_BYTES",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_json_response_bytes",
-        env: "MYDB_REST_MAX_JSON_RESPONSE_BYTES",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_memory_limit_mb",
-        env: "MYDB_REST_MEMORY_LIMIT_MB",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_default_timeout_ms",
-        env: "MYDB_REST_DEFAULT_TIMEOUT_MS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_max_timeout_ms",
-        env: "MYDB_REST_MAX_TIMEOUT_MS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_session_idle_timeout_ms",
-        env: "MYDB_REST_SESSION_IDLE_TIMEOUT_MS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "rest_transaction_idle_timeout_ms",
-        env: "MYDB_REST_TRANSACTION_IDLE_TIMEOUT_MS",
-        kind: OptionKind::U64Range(1, 1073741824),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "http_enabled",
-        env: "MYDB_HTTP_ENABLED",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "http_local_config",
-        env: "MYDB_HTTP_LOCAL_CONFIG",
-        kind: OptionKind::String,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "http_max_inflight",
-        env: "MYDB_HTTP_MAX_INFLIGHT",
-        kind: OptionKind::U64Range(1, 256),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "http_max_queue",
-        env: "MYDB_HTTP_MAX_QUEUE",
-        kind: OptionKind::U64Range(1, 4096),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "http_memory_limit_mb",
-        env: "MYDB_HTTP_MEMORY_LIMIT_MB",
-        kind: OptionKind::U64Range(1, 65536),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+    spec!(cli, "mcp_enabled", "MYDB_MCP_ENABLED", OptionKind::Bool),
+    spec!(
+        cli,
+        "mcp_max_inflight",
+        "MYDB_MCP_MAX_INFLIGHT",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "mcp_max_result_rows",
+        "MYDB_MCP_MAX_RESULT_ROWS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "mcp_max_result_bytes",
+        "MYDB_MCP_MAX_RESULT_BYTES",
+        OptionKind::U64Range(8192, 1073741824)
+    ),
+    spec!(
+        cli,
+        "mcp_allowed_origins",
+        "MYDB_MCP_ALLOWED_ORIGINS",
+        OptionKind::String
+    ),
+    spec!(cli, "rest_enabled", "MYDB_REST_ENABLED", OptionKind::Bool),
+    spec!(cli, "rest_host", "MYDB_REST_HOST", OptionKind::IpAddr),
+    spec!(cli, "rest_port", "MYDB_REST_PORT", OptionKind::U16),
+    spec!(
+        cli,
+        "rest_tls_mode",
+        "MYDB_REST_TLS_MODE",
+        OptionKind::Enum(&["required", "disabled"])
+    ),
+    spec!(
+        cli,
+        "rest_loopback_http_addr",
+        "MYDB_REST_LOOPBACK_HTTP_ADDR",
+        OptionKind::SocketAddr
+    ),
+    spec!(
+        cli,
+        "rest_ssl_cert",
+        "MYDB_REST_SSL_CERT",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        cli,
+        "rest_ssl_key",
+        "MYDB_REST_SSL_KEY",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        cli,
+        "rest_previous_keys_file",
+        "MYDB_REST_PREVIOUS_KEYS_FILE",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        cli,
+        "rest_max_connections",
+        "MYDB_REST_MAX_CONNECTIONS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_sessions",
+        "MYDB_REST_MAX_SESSIONS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_inflight",
+        "MYDB_REST_MAX_INFLIGHT",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_request_bytes",
+        "MYDB_REST_MAX_REQUEST_BYTES",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_header_bytes",
+        "MYDB_REST_MAX_HEADER_BYTES",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_json_response_bytes",
+        "MYDB_REST_MAX_JSON_RESPONSE_BYTES",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_memory_limit_mb",
+        "MYDB_REST_MEMORY_LIMIT_MB",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_default_timeout_ms",
+        "MYDB_REST_DEFAULT_TIMEOUT_MS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_max_timeout_ms",
+        "MYDB_REST_MAX_TIMEOUT_MS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_session_idle_timeout_ms",
+        "MYDB_REST_SESSION_IDLE_TIMEOUT_MS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
+        "rest_transaction_idle_timeout_ms",
+        "MYDB_REST_TRANSACTION_IDLE_TIMEOUT_MS",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(cli, "http_enabled", "MYDB_HTTP_ENABLED", OptionKind::Bool),
+    spec!(
+        cli,
+        "http_local_config",
+        "MYDB_HTTP_LOCAL_CONFIG",
+        OptionKind::String
+    ),
+    spec!(
+        cli,
+        "http_max_inflight",
+        "MYDB_HTTP_MAX_INFLIGHT",
+        OptionKind::U64Range(1, 256)
+    ),
+    spec!(
+        cli,
+        "http_max_queue",
+        "MYDB_HTTP_MAX_QUEUE",
+        OptionKind::U64Range(1, 4096)
+    ),
+    spec!(
+        cli,
+        "http_memory_limit_mb",
+        "MYDB_HTTP_MEMORY_LIMIT_MB",
+        OptionKind::U64Range(1, 65536)
+    ),
     spec!(
         "http_max_request_bytes",
         "MYDB_HTTP_MAX_REQUEST_BYTES",
@@ -387,14 +310,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
         "MYDB_AI_MEMORY_LIMIT_MB",
         OptionKind::U64Range(1, 65536)
     ),
-    OptionSpec {
-        name: "init_connect",
-        env: "MYDB_INIT_CONNECT",
-        kind: OptionKind::String,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+    spec!(cli, "init_connect", "MYDB_INIT_CONNECT", OptionKind::String),
     OptionSpec {
         name: "host",
         env: "MYDB_HOST",
@@ -403,14 +319,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
         cli: true,
         sensitive: false,
     },
-    OptionSpec {
-        name: "port",
-        env: "MYDB_PORT",
-        kind: OptionKind::U16,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+    spec!(cli, "port", "MYDB_PORT", OptionKind::U16),
     OptionSpec {
         name: "data_dir",
         env: "MYDB_DATA_DIR",
@@ -419,14 +328,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
         cli: true,
         sensitive: false,
     },
-    OptionSpec {
-        name: "slow_sql_ms",
-        env: "MYDB_SLOW_SQL_MS",
-        kind: OptionKind::U64,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+    spec!(cli, "slow_sql_ms", "MYDB_SLOW_SQL_MS", OptionKind::U64),
     OptionSpec {
         name: "ssl_cert",
         env: "MYDB_SSL_CERT",
@@ -444,192 +346,111 @@ static OPTION_SPECS: &[OptionSpec] = &[
         sensitive: true,
     },
     spec!("ssl_ca", "MYDB_SSL_CA", OptionKind::NonEmpty),
-    OptionSpec {
-        name: "ssl_mode",
-        env: "MYDB_SSL_MODE",
-        kind: OptionKind::Enum(&[
+    spec!(
+        cli,
+        "ssl_mode",
+        "MYDB_SSL_MODE",
+        OptionKind::Enum(&[
             "auto", "on", "enabled", "enable", "disabled", "disable", "off", "0", "false",
-        ]),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "general_log",
-        env: "MYDB_GENERAL_LOG",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "general_log_file",
-        env: "MYDB_GENERAL_LOG_FILE",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "slow_query_log",
-        env: "MYDB_SLOW_QUERY_LOG",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "slow_query_log_file",
-        env: "MYDB_SLOW_QUERY_LOG_FILE",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_output",
-        env: "MYDB_LOG_OUTPUT",
-        kind: OptionKind::LogOutput,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "long_query_time",
-        env: "MYDB_LONG_QUERY_TIME",
-        kind: OptionKind::NonNegativeFloat,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "min_examined_row_limit",
-        env: "MYDB_MIN_EXAMINED_ROW_LIMIT",
-        kind: OptionKind::U64,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_slow_admin_statements",
-        env: "MYDB_LOG_SLOW_ADMIN_STATEMENTS",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_queries_not_using_indexes",
-        env: "MYDB_LOG_QUERIES_NOT_USING_INDEXES",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_error",
-        env: "MYDB_LOG_ERROR",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_error_verbosity",
-        env: "MYDB_LOG_ERROR_VERBOSITY",
-        kind: OptionKind::U64Range(1, 3),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_timestamps",
-        env: "MYDB_LOG_TIMESTAMPS",
-        kind: OptionKind::Enum(&["UTC", "SYSTEM"]),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_bin",
-        env: "MYDB_LOG_BIN",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "server_id",
-        env: "MYDB_SERVER_ID",
-        kind: OptionKind::U32,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "server_uuid",
-        env: "MYDB_SERVER_UUID",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "binlog_base_name",
-        env: "MYDB_BINLOG_BASE_NAME",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "binlog_checksum",
-        env: "MYDB_BINLOG_CHECKSUM",
-        kind: OptionKind::Enum(&["CRC32", "NONE", "OFF"]),
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "binlog_retention_hours",
-        env: "MYDB_BINLOG_RETENTION_HOURS",
-        kind: OptionKind::U64,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "binlog_retention_bytes",
-        env: "MYDB_BINLOG_RETENTION_BYTES",
-        kind: OptionKind::Bytes,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "log_replica_updates",
-        env: "MYDB_LOG_REPLICA_UPDATES",
-        kind: OptionKind::Bool,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "sync_binlog",
-        env: "MYDB_SYNC_BINLOG",
-        kind: OptionKind::U64,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "binlog_rotate_bytes",
-        env: "MYDB_BINLOG_ROTATE_BYTES",
-        kind: OptionKind::Bytes,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+        ])
+    ),
+    spec!(cli, "general_log", "MYDB_GENERAL_LOG", OptionKind::Bool),
+    spec!(
+        cli,
+        "general_log_file",
+        "MYDB_GENERAL_LOG_FILE",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        cli,
+        "slow_query_log",
+        "MYDB_SLOW_QUERY_LOG",
+        OptionKind::Bool
+    ),
+    spec!(
+        cli,
+        "slow_query_log_file",
+        "MYDB_SLOW_QUERY_LOG_FILE",
+        OptionKind::NonEmpty
+    ),
+    spec!(cli, "log_output", "MYDB_LOG_OUTPUT", OptionKind::LogOutput),
+    spec!(
+        cli,
+        "long_query_time",
+        "MYDB_LONG_QUERY_TIME",
+        OptionKind::NonNegativeFloat
+    ),
+    spec!(
+        cli,
+        "min_examined_row_limit",
+        "MYDB_MIN_EXAMINED_ROW_LIMIT",
+        OptionKind::U64
+    ),
+    spec!(
+        cli,
+        "log_slow_admin_statements",
+        "MYDB_LOG_SLOW_ADMIN_STATEMENTS",
+        OptionKind::Bool
+    ),
+    spec!(
+        cli,
+        "log_queries_not_using_indexes",
+        "MYDB_LOG_QUERIES_NOT_USING_INDEXES",
+        OptionKind::Bool
+    ),
+    spec!(cli, "log_error", "MYDB_LOG_ERROR", OptionKind::NonEmpty),
+    spec!(
+        cli,
+        "log_error_verbosity",
+        "MYDB_LOG_ERROR_VERBOSITY",
+        OptionKind::U64Range(1, 3)
+    ),
+    spec!(
+        cli,
+        "log_timestamps",
+        "MYDB_LOG_TIMESTAMPS",
+        OptionKind::Enum(&["UTC", "SYSTEM"])
+    ),
+    spec!(cli, "log_bin", "MYDB_LOG_BIN", OptionKind::Bool),
+    spec!(cli, "server_id", "MYDB_SERVER_ID", OptionKind::U32),
+    spec!(cli, "server_uuid", "MYDB_SERVER_UUID", OptionKind::NonEmpty),
+    spec!(
+        cli,
+        "binlog_base_name",
+        "MYDB_BINLOG_BASE_NAME",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        cli,
+        "binlog_checksum",
+        "MYDB_BINLOG_CHECKSUM",
+        OptionKind::Enum(&["CRC32", "NONE", "OFF"])
+    ),
+    spec!(
+        cli,
+        "binlog_retention_hours",
+        "MYDB_BINLOG_RETENTION_HOURS",
+        OptionKind::U64
+    ),
+    spec!(
+        cli,
+        "binlog_retention_bytes",
+        "MYDB_BINLOG_RETENTION_BYTES",
+        OptionKind::Bytes
+    ),
+    spec!(
+        cli,
+        "log_replica_updates",
+        "MYDB_LOG_REPLICA_UPDATES",
+        OptionKind::Bool
+    ),
+    spec!(cli, "sync_binlog", "MYDB_SYNC_BINLOG", OptionKind::U64),
+    spec!(
+        cli,
+        "binlog_rotate_bytes",
+        "MYDB_BINLOG_ROTATE_BYTES",
+        OptionKind::Bytes
+    ),
     OptionSpec {
         name: "tokio_workers",
         env: "MYDB_TOKIO_WORKERS",
@@ -1312,30 +1133,19 @@ static OPTION_SPECS: &[OptionSpec] = &[
         "MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT",
         OptionKind::U64
     ),
-    OptionSpec {
-        name: "backup_repository",
-        env: "MYDB_BACKUP_REPOSITORY",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "base",
-        env: "MYDB_BACKUP_BASE",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
-    OptionSpec {
-        name: "runtime_dir",
-        env: "MYDB_BACKUP_RUNTIME_DIR",
-        kind: OptionKind::NonEmpty,
-        aliases: &[],
-        cli: true,
-        sensitive: false,
-    },
+    spec!(
+        cli,
+        "backup_repository",
+        "MYDB_BACKUP_REPOSITORY",
+        OptionKind::NonEmpty
+    ),
+    spec!(cli, "base", "MYDB_BACKUP_BASE", OptionKind::NonEmpty),
+    spec!(
+        cli,
+        "runtime_dir",
+        "MYDB_BACKUP_RUNTIME_DIR",
+        OptionKind::NonEmpty
+    ),
     spec!(
         "backup_workers",
         "MYDB_BACKUP_WORKERS",

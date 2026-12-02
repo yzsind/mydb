@@ -362,10 +362,12 @@ fn materialize_generated_columns(
     // VIRTUAL generated columns must still be (re)computed on the replica —
     // they are not in the row image and mydb's schema keeps a slot for them.
     let replica_authoritative_stored = crate::replication::replication_applier_active();
-    for (idx, column) in table.columns.iter().enumerate() {
-        if column.generated_expr.is_none() {
-            continue;
-        }
+    let mut generated: smallvec::SmallVec<[(u32, usize); 8]> = table.columns.iter().enumerate()
+        .filter(|(_, column)| column.generated_expr.is_some())
+        .map(|(idx, column)| (column.logical_pos, idx)).collect();
+    generated.sort_unstable();
+    for (_, idx) in generated {
+        let column = &table.columns[idx];
         if replica_authoritative_stored && column.generated_stored {
             continue;
         }
@@ -873,7 +875,8 @@ fn collect_generated_expr_column(
             ),
         ));
     }
-    if table.columns[idx].generated_expr.is_some() && idx > generated_idx {
+    if table.columns[idx].generated_expr.is_some()
+        && table.columns[idx].logical_pos > table.columns[generated_idx].logical_pos {
         return Err(error(
             crate::error::catalog::ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
             "generated column expression cannot refer to a generated column defined later",

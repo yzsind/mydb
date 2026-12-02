@@ -23,7 +23,7 @@
 //! removes the entry; we never rely on an explicit `close` path. See
 //! `src/mysql/session.rs::PreparedCursor` for the integration site.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -149,6 +149,7 @@ pub struct CursorSnapshot {
 
 #[derive(Debug)]
 struct CursorEntry {
+    expired: AtomicBool,
     sql: Arc<str>,
     columns: u32,
     rows_fetched: AtomicU64,
@@ -243,26 +244,18 @@ impl CursorRegistry {
             return Vec::new();
         }
         let now = now_unix_ms();
-        let mut map = self.map.lock();
+        let map = self.map.lock();
         let mut evicted = Vec::new();
-        map.retain(|key, entry| {
+        for (key, entry) in map.iter() {
             let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
             let idle = now.saturating_sub(last).max(0) as u64;
-            if idle >= max_idle {
+            if idle >= max_idle && !entry.expired.swap(true, Ordering::Relaxed) {
                 evicted.push(*key);
-                false
-            } else {
-                true
             }
-        });
-        if !evicted.is_empty() {
-            self.stats
-                .evicted_idle_total
-                .fetch_add(evicted.len() as u64, Ordering::Relaxed);
-            self.stats
-                .closed_total
-                .fetch_add(evicted.len() as u64, Ordering::Relaxed);
         }
+        self.stats
+            .evicted_idle_total
+            .fetch_add(evicted.len() as u64, Ordering::Relaxed);
         evicted
     }
 
@@ -303,6 +296,7 @@ impl CursorRegistry {
             });
         }
         let entry = Arc::new(CursorEntry {
+            expired: AtomicBool::new(false),
             sql,
             columns,
             rows_fetched: AtomicU64::new(0),
@@ -378,6 +372,11 @@ pub struct CursorHandle {
 }
 
 impl CursorHandle {
+    pub(crate) fn is_expired(&self) -> bool {
+        self.entry
+            .as_ref()
+            .is_none_or(|entry| entry.expired.load(Ordering::Relaxed))
+    }
     pub fn key(&self) -> CursorKey {
         self.key
     }
@@ -506,8 +505,9 @@ mod tests {
         thread::sleep(Duration::from_millis(80));
         let evicted = r.evict_idle();
         assert_eq!(evicted, vec![key]);
-        // The drop of `_h` will then run `unregister`, but it's a no-op
-        // because the entry is already gone.
+        assert!(_h.is_expired());
+        assert_eq!(r.active_count(), 1);
+        drop(_h);
         assert_eq!(r.active_count(), 0);
         assert_eq!(r.stats.evicted_idle_total.load(Ordering::Relaxed), 1);
         set_max_idle_ms(DEFAULT_MAX_IDLE_MS).unwrap();

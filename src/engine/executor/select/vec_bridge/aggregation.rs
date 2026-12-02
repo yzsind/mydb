@@ -226,6 +226,7 @@ pub(super) fn compile_aggregate_final_filter(
     };
     Some(vec_hash_agg::AggregateFinalFilter {
         aggregate_index: aggregate,
+        collation_id: None,
         comparison,
         decimal_literal: literal.exact_decimal().and_then(|decimal| match decimal {
             crate::util::decimal::ExactDecimal::I64(value, scale) => {
@@ -278,7 +279,14 @@ fn prepare_hash_agg_output(
         return Ok(None);
     };
     preflight.having_program = having_program;
-    let final_filter = compile_aggregate_final_filter(effective_having, aggregates);
+    let mut final_filter = compile_aggregate_final_filter(effective_having, aggregates);
+    if let Some(filter) = &mut final_filter {
+        filter.collation_id = preflight
+            .output_schema
+            .fields()
+            .get(preflight.group_count + filter.aggregate_index)
+            .and_then(|field| field.source.collation_id);
+    }
     Ok(Some((preflight, final_filter)))
 }
 

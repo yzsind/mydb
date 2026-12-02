@@ -560,3 +560,22 @@ mod tests {
         assert!(is_read_only_transaction_forbidden(&mixed));
     }
 }
+
+/// Persistent sidecars and manually dispatched catalog mutations share the
+/// backup DDL gate without changing their ordinary transaction semantics.
+pub(crate) fn requires_capture_exclusion(statement: &Statement) -> bool {
+    is_ddl_or_maintenance(statement)
+        || match statement {
+            Statement::CreateTableAsSelect { .. } | Statement::ResetPersist { .. } => true,
+            Statement::RecycleBin(command) => {
+                !matches!(command, crate::recyclebin::Command::Show { .. })
+            }
+            Statement::Set(assignments) => assignments.iter().any(|assignment| {
+                matches!(
+                    assignment.scope,
+                    Some(SetScope::Persist | SetScope::PersistOnly)
+                )
+            }),
+            _ => false,
+        }
+}

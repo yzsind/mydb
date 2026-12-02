@@ -58,7 +58,7 @@ pub(super) fn recoverability(
             Publication::Base { base } => {
                 memory.try_grow(1024)?;
                 if verify {
-                    pin.repo.base(&base.id)?;
+                    pin.repo.verify_base(&base)?;
                 } else {
                     pin.repo.base_for_open(&base.id)?;
                 }

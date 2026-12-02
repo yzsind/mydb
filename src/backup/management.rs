@@ -30,7 +30,7 @@ fn prune_impl(
     verify_payloads: bool,
 ) -> Result<(), QueryError> {
     let mut repo = Repository::open(path, key_file)?;
-    if verify_payloads {
+    if verify_payloads || apply {
         repo.require_key(key_file)?;
     }
     if stream.is_some() && window.is_none() {
@@ -47,7 +47,7 @@ fn prune_impl(
         match event {
             Publication::Base { base } => {
                 if verify_payloads {
-                    repo.base(&base.id)?;
+                    repo.verify_base(&base)?;
                 }
                 if bases.len() >= 100_000 {
                     return Err(backup_err("base GC metadata budget exceeded"));

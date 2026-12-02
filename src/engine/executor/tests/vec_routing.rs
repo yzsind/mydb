@@ -1365,9 +1365,19 @@ fn vec_hash_agg_preserves_exact_result_types_and_metadata() {
     ));
 }
 
+fn assert_topn_matches_legacy(engine: &StorageQueryEngine, sql: &str) -> Vec<Vec<Value>> {
+    let legacy = query_rows(engine, sql);
+    let vectorized = with_vec_mode(VecMode::On, || query_rows(engine, sql));
+    assert_eq!(
+        legacy, vectorized,
+        "vec Top-N must equal legacy sort+limit: {sql}"
+    );
+    legacy
+}
+
 #[test]
 fn vec_topn_matches_legacy_for_order_by_limit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -1383,23 +1393,16 @@ fn vec_topn_matches_legacy_for_order_by_limit() {
     }
     engine.execute(&vals).unwrap();
 
-    let legacy = query_rows(
+    let rows = assert_topn_matches_legacy(
         &engine,
         "SELECT id, v FROM t ORDER BY v ASC, id ASC LIMIT 10",
     );
-    let vec_rows = with_vec_mode(VecMode::On, || {
-        query_rows(
-            &engine,
-            "SELECT id, v FROM t ORDER BY v ASC, id ASC LIMIT 10",
-        )
-    });
-    assert_eq!(legacy, vec_rows, "vec Top-N must equal legacy sort+limit");
-    assert_eq!(legacy.len(), 10);
+    assert_eq!(rows.len(), 10);
 }
 
 #[test]
 fn vec_topn_offset_matches_legacy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -1413,16 +1416,12 @@ fn vec_topn_offset_matches_legacy() {
     }
     engine.execute(&vals).unwrap();
 
-    let legacy = query_rows(&engine, "SELECT id FROM t ORDER BY v ASC LIMIT 5 OFFSET 10");
-    let vec_rows = with_vec_mode(VecMode::On, || {
-        query_rows(&engine, "SELECT id FROM t ORDER BY v ASC LIMIT 5 OFFSET 10")
-    });
-    assert_eq!(legacy, vec_rows);
+    assert_topn_matches_legacy(&engine, "SELECT id FROM t ORDER BY v ASC LIMIT 5 OFFSET 10");
 }
 
 #[test]
 fn vec_topn_desc_matches_legacy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -1431,16 +1430,12 @@ fn vec_topn_desc_matches_legacy() {
         .execute("INSERT INTO t VALUES (1, 30), (2, 10), (3, 50), (4, 40), (5, 20)")
         .unwrap();
 
-    let legacy = query_rows(&engine, "SELECT id FROM t ORDER BY v DESC LIMIT 3");
-    let vec_rows = with_vec_mode(VecMode::On, || {
-        query_rows(&engine, "SELECT id FROM t ORDER BY v DESC LIMIT 3")
-    });
-    assert_eq!(legacy, vec_rows);
+    assert_topn_matches_legacy(&engine, "SELECT id FROM t ORDER BY v DESC LIMIT 3");
 }
 
 #[test]
 fn vec_topn_with_nulls_matches_legacy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, v INT)")
@@ -1449,11 +1444,7 @@ fn vec_topn_with_nulls_matches_legacy() {
         .execute("INSERT INTO t VALUES (1, 5), (2, NULL), (3, 1), (4, NULL), (5, 3)")
         .unwrap();
 
-    let legacy = query_rows(&engine, "SELECT id FROM t ORDER BY v ASC, id ASC LIMIT 4");
-    let vec_rows = with_vec_mode(VecMode::On, || {
-        query_rows(&engine, "SELECT id FROM t ORDER BY v ASC, id ASC LIMIT 4")
-    });
-    assert_eq!(legacy, vec_rows);
+    assert_topn_matches_legacy(&engine, "SELECT id FROM t ORDER BY v ASC, id ASC LIMIT 4");
 }
 
 #[test]

@@ -416,6 +416,7 @@ pub(crate) fn validate_restore_path(relative: &str) -> Result<(), QueryError> {
             "system/commit-ledger.v1"
                 | "system/mysqld-auto.cnf"
                 | "system/commit-clock.v1"
+                | "system/sys_config.json"
                 | "system/storage.control"
                 | "system/history-index.v1"
                 | "system/tablespaces.json"

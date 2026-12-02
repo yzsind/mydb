@@ -785,13 +785,18 @@ fn execute_statement_inner(
         let sequence_dependent = crate::parser::collect_statement_function_names(&statement)
             .iter()
             .any(|name| crate::storage::sequence::is_sequence_function(name));
+        let user_var_dependent = crate::parser::collect_statement_function_names(&statement)
+            .iter()
+            .any(|name| name == crate::parser::USER_VAR_ASSIGN_FUNCTION);
         let http_dependent = crate::engine::http::statement_has_http(&statement);
         if http_dependent {
             crate::engine::http::activate();
         }
-        let _serial_guard =
-            (function_resolution.needs_serial || sequence_dependent || http_dependent)
-                .then(crate::planner::force_serial_scope);
+        let _serial_guard = (function_resolution.needs_serial
+            || sequence_dependent
+            || user_var_dependent
+            || http_dependent)
+            .then(crate::planner::force_serial_scope);
         // Even a read-only stored function may execute nested DO/SELECT
         // statements. Hold their transaction finalization until the owning
         // statement boundary; otherwise an inner autocommit statement can
@@ -821,7 +826,7 @@ fn execute_statement_inner(
                 &function_resolution.tables,
             )
         };
-        if sequence_dependent {
+        if sequence_dependent || user_var_dependent {
             response.and_then(QueryResponse::materialize)
         } else if http_dependent {
             response.map(crate::engine::http::wrap_response)
@@ -11207,6 +11212,10 @@ fn try_vec_window_fast_path(
         None
     };
     let arg_pos = arg_expr.and_then(|arg| expr_column_position(arg, columns));
+    let collation_schema = synthetic_set_op_schema(columns);
+    let arg_collation = arg_expr
+        .and_then(|expr| crate::engine::expr::expr_collation(expr, &collation_schema))
+        .map(|info| info.collation_id);
     let order_positions: Vec<Option<usize>> =
         if matches!(win_fn, WindowFn::Rank | WindowFn::DenseRank) && !order_by.is_empty() {
             order_by
@@ -11293,21 +11302,22 @@ fn try_vec_window_fast_path(
             } else {
                 Vec::new()
             };
-        let order_collations: Vec<Option<u16>> = order_positions
+        let order_collations: Vec<Option<u16>> = order_by
             .iter()
-            .map(|position| {
-                position
-                    .and_then(|position| columns.get(position))
-                    .and_then(|column| column.source.collation_id)
+            .map(|order| {
+                crate::engine::expr::expr_collation(&order.expr, &collation_schema)
+                    .map(|info| info.collation_id)
             })
             .collect();
-        let part_out = crate::engine::executor::vec::window::run_window_partition_with_collations(
-            win_fn,
-            rows_frame,
-            &column_values,
-            &order_keys,
-            &order_collations,
-        )?;
+        let part_out = crate::engine::expr::with_compare_collation(arg_collation, || {
+            crate::engine::executor::vec::window::run_window_partition_with_collations(
+                win_fn,
+                rows_frame,
+                &column_values,
+                &order_keys,
+                &order_collations,
+            )
+        })?;
         Ok(Some(part_out))
     };
 

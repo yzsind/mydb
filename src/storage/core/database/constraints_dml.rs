@@ -834,7 +834,7 @@ impl Database {
                 Some(TxnStatus::Active | TxnStatus::Prepared)
                     if latest.header.last_txn_id != txn.txn_id =>
                 {
-                    self.check_row_lock_nonblocking(txn.txn_id, table.id, row_id)?;
+                    self.check_row_lock_nonblocking(txn.txn_id, storage_id, row_id)?;
                     return Err(crate::storage::core::lock_wait_pending_error());
                 }
                 Some(TxnStatus::Committed) | None

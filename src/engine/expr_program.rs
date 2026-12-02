@@ -8795,9 +8795,7 @@ impl FunctionKernel {
                         .get(2)
                         .map(crate::engine::expr::value_bytes)
                         .unwrap_or_else(|| vec![b' ']);
-                    return Ok(crate::engine::expr::eval_pad_bytes_core(
-                        s, target_len, pad, pad_left,
-                    ));
+                    return crate::engine::expr::eval_pad_bytes_core(s, target_len, pad, pad_left);
                 }
                 let s = crate::engine::expr::string_value_for_connection(&values[0])?;
                 let pad = values
@@ -8805,9 +8803,7 @@ impl FunctionKernel {
                     .map(crate::engine::expr::string_value_for_connection)
                     .transpose()?
                     .unwrap_or_else(|| " ".to_string());
-                Ok(crate::engine::expr::eval_pad_core(
-                    s, target_len, pad, pad_left,
-                ))
+                crate::engine::expr::eval_pad_core(s, target_len, pad, pad_left)
             }
             FunctionKernel::Repeat => {
                 expect_len("REPEAT", args, 2)?;
@@ -8816,13 +8812,13 @@ impl FunctionKernel {
                 if matches!(s, Value::Null) || matches!(n, Value::Null) {
                     return Ok(Value::Null);
                 }
-                Ok(crate::engine::expr::eval_repeat_core(&s, int_value(&n)?))
+                crate::engine::expr::eval_repeat_core(&s, int_value(&n)?)
             }
             FunctionKernel::Space => {
                 expect_len("SPACE", args, 1)?;
                 let value = args[0].eval(row, scratch)?;
                 null_or(value, |value| {
-                    Ok(crate::engine::expr::eval_space_core(int_value(&value)?))
+                    crate::engine::expr::eval_space_core(int_value(&value)?)
                 })
             }
             FunctionKernel::Reverse => {
