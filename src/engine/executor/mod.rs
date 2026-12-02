@@ -5162,6 +5162,12 @@ impl QueryEngine for StorageQueryEngine {
         session: &SessionContext,
         sql: &str,
     ) -> Option<(Arc<Statement>, Vec<Value>, Arc<str>)> {
+        // Large DML cannot use the parameterized shape cache, and the
+        // exact-text fallback only accepts SELECT. Avoid scanning, hashing
+        // and copying the payload for a lookup that cannot hit.
+        if sql.len() > TEXT_DML_SHAPE_MAX_BYTES && bulk_dml_keyword_prefix(sql) {
+            return None;
+        }
         let mode = crate::engine::auto_param::AutoParameterizeMode::from_env();
         if matches!(mode, crate::engine::auto_param::AutoParameterizeMode::Off) {
             return None;

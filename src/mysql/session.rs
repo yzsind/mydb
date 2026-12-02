@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
-use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf};
+use tokio::io::{self, AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::rustls::ProtocolVersion;
 use tokio_rustls::server::TlsStream;
@@ -252,6 +252,9 @@ pub struct Session<E: QueryEngine> {
     /// std SipHash-1-3 on the `u32` key so every prepared-heavy client
     /// (sysbench, JDBC, ORM) takes a small but free win here.
     prepared: PreparedMap,
+    /// Set when a binary-protocol cursor is installed. It may stay set
+    /// until the next command after the last cursor closes.
+    has_prepared_cursors: bool,
     /// Incrementally maintained total for the memory retained by `prepared`.
     /// `performance_schema` reads this through the session registry, so the
     /// command hot path must not rescan every prepared handle after each
@@ -967,11 +970,10 @@ impl TextResultMetadata {
 /// at EXECUTE time; if the stream is already exhausted we never even
 /// install the cursor on the prepared entry.
 ///
-/// `_registry_handle` ties this cursor's lifetime to the process-wide
+/// `registry_handle` ties this cursor's lifetime to the process-wide
 /// `cursor_registry`: dropping the cursor (FETCH exhausts, RESET, CLOSE,
 /// session disconnect, idle eviction) removes the entry from the
-/// registry and bumps the corresponding stats. The handle itself is
-/// never read directly — it just rides along as an RAII token.
+/// registry and bumps the corresponding stats.
 #[derive(Debug)]
 struct PreparedCursor {
     columns: Vec<Column>,
@@ -979,7 +981,7 @@ struct PreparedCursor {
     lookahead: Option<Vec<crate::types::Value>>,
     exhausted: bool,
     cancel: crate::engine::cancel::QueryCancelToken,
-    _registry_handle: crate::engine::cursor_registry::CursorHandle,
+    registry_handle: crate::engine::cursor_registry::CursorHandle,
 }
 
 impl PreparedCursor {
@@ -1002,7 +1004,7 @@ impl PreparedCursor {
     }
 
     fn record_fetch(&self, rows: u64) {
-        self._registry_handle.record_fetch(rows);
+        self.registry_handle.record_fetch(rows);
     }
 }
 
@@ -1193,6 +1195,7 @@ where
         }
         let live = self.prepared.len() as i64;
         self.prepared.clear();
+        self.has_prepared_cursors = false;
         self.prepared_memory_bytes = 0;
         crate::engine::status_counters::adjust_prepared_stmt_count(-live);
         self.publish_prepared_memory();
@@ -1594,6 +1597,7 @@ where
             text_result_metadata: None,
             text_shape_memos: TextShapeMemoCache::try_new(),
             prepared: PreparedMap::default(),
+            has_prepared_cursors: false,
             prepared_memory_bytes: 0,
             connection_attrs_charge_bytes: 0,
             prepared_execute_failed: false,
@@ -2473,7 +2477,7 @@ where
                 "connection is not in plaintext state",
             ));
         };
-        match tls_acceptor.accept(stream).await {
+        match tls_acceptor.accept(TlsTransport::new(stream)).await {
             Ok(tls_stream) => {
                 let (_, connection) = tls_stream.get_ref();
                 self.context.ssl_cipher = connection
@@ -2653,14 +2657,17 @@ where
                 continue;
             }
 
-            crate::engine::cursor_registry::global().evict_idle();
-            for entry in self.prepared.values_mut() {
-                if entry
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|cursor| cursor._registry_handle.is_expired())
-                {
-                    entry.cursor = None;
+            if self.has_prepared_cursors {
+                let check = crate::engine::cursor_registry::CursorIdleCheck::now();
+                self.has_prepared_cursors = false;
+                for entry in self.prepared.values_mut() {
+                    if let Some(cursor) = &entry.cursor {
+                        if cursor.registry_handle.expire_if_idle(&check) {
+                            entry.cursor = None;
+                        } else {
+                            self.has_prepared_cursors = true;
+                        }
+                    }
                 }
             }
             let command = packet.payload[0];
@@ -3038,10 +3045,10 @@ where
         idle_timer: &mut CommandIdleTimer,
     ) -> io::Result<Option<Packet>> {
         let Some(handle) = self.handle.as_ref().map(Arc::clone) else {
-            return self.codec.read_packet(&mut self.stream).await;
+            return self.codec.read_buffered_command(&mut self.stream).await;
         };
         let timed_out = {
-            let read = self.codec.read_packet(&mut self.stream);
+            let read = self.codec.read_buffered_command(&mut self.stream);
             tokio::pin!(read);
             let first = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(std::future::Future::poll(read.as_mut(), cx))
@@ -3059,9 +3066,15 @@ where
                 tokio::select! {
                     result = &mut read => return result,
                     _ = cursor_sweep.tick(), if self.prepared.values().any(|p| p.cursor.is_some()) => {
+                        let check = crate::engine::cursor_registry::CursorIdleCheck::now();
+                        self.has_prepared_cursors = false;
                         for entry in self.prepared.values_mut() {
-                            if entry.cursor.as_ref().is_some_and(|c| c._registry_handle.expire_if_idle()) {
-                                entry.cursor = None;
+                            if let Some(cursor) = &entry.cursor {
+                                if cursor.registry_handle.expire_if_idle(&check) {
+                                    entry.cursor = None;
+                                } else {
+                                    self.has_prepared_cursors = true;
+                                }
                             }
                         }
                     },
@@ -6597,6 +6610,10 @@ where
         .map_err(|err| io::Error::new(io::ErrorKind::OutOfMemory, err.message()))?;
         let result_charset =
             crate::charset::resolve_result_charset(self.context.character_set_results.as_deref());
+        let native_string = matches!(metadata.columns.as_ref(), [column]
+            if column.column_type == ColumnType::VarString && !column.source.round_decimal_result
+                && crate::mysql::protocol::result_charset_for_column(result_charset, Some(column))
+                    .is_none_or(|cs| matches!(cs.name, "binary" | "utf8mb4")));
         let row_payload = std::mem::take(&mut self.binary_row_scratch);
         let server_status = self.server_status();
         let client_capabilities = self.client_capabilities();
@@ -6640,6 +6657,16 @@ where
             for row in chunk {
                 if let Some(err) = self.context.cancelled_error() {
                     return finish_error_result_set(batch, sequence_id, &err).await;
+                }
+                if native_string {
+                    if let [value] = row.as_slice() {
+                        if let Some(next) = crate::types::value_str(value).and_then(|text| {
+                            batch.try_buffer_binary_short_string(sequence_id, text.as_bytes())
+                        }) {
+                            sequence_id = next;
+                            continue;
+                        }
+                    }
                 }
                 crate::mysql::protocol::binary_row_packet_into_with_charset(
                     &metadata.columns,
@@ -7380,8 +7407,9 @@ where
                         .current_cancel_token()
                         .cloned()
                         .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop),
-                    _registry_handle: registry_handle,
+                    registry_handle,
                 });
+                self.has_prepared_cursors = true;
             }
             // If the prepared entry vanished between EXECUTE start and
             // now (very unlikely — single-threaded session loop), the
@@ -7548,7 +7576,7 @@ where
                 .await?;
             return Ok(());
         };
-        let Some(_activity) = prepared_cursor._registry_handle.begin_fetch() else {
+        let Some(_activity) = prepared_cursor.registry_handle.begin_fetch() else {
             let err =
                 crate::error::catalog::ER_UNKNOWN_STMT_HANDLER.error("server-side cursor expired");
             self.write_error_packet(self.command_response_sequence, &err)
@@ -10733,23 +10761,91 @@ fn stmt_param_to_limit(value: &StmtParamValue) -> Result<usize, String> {
 
 /// Plain TCP stream is wrapped in a `BufReader` so MySQL packet
 /// reads (4-byte header + N-byte payload, two `read_exact` calls per
-/// packet) coalesce into a single `read()` syscall. The 8 KiB default
+/// packet) coalesce into a single `read()` syscall. The configured
 /// buffer comfortably holds an entire `COM_QUERY` / `COM_STMT_EXECUTE`
 /// for the OLTP-style traffic this matters for. Writes pass through
 /// to the underlying `TcpStream` unchanged; `BufReader` does not add
 /// write buffering.
-///
-/// On a TLS upgrade we hand the `BufReader<TcpStream>` directly to
-/// `tokio_rustls::TlsAcceptor::accept`. This is critical: the MySQL
-/// client sends the SSLRequest packet immediately followed by the
-/// TLS ClientHello, often inside a single TCP segment, so by the
-/// time we read the SSLRequest the `BufReader` has typically already
-/// pulled the ClientHello bytes into its internal buffer. Letting the
-/// TLS layer read *through* that same `BufReader` preserves those
-/// bytes; calling `into_inner()` would discard them and the TLS
-/// handshake would silently stall.
 type PlainStream = BufReader<TcpStream>;
-type SecureStream = TlsStream<PlainStream>;
+type SecureStream = TlsStream<TlsTransport>;
+
+/// Preserve bytes prefetched during the SSLRequest. Receive small records
+/// directly into the TLS deframer and retain read-ahead for sustained input.
+struct TlsTransport {
+    stream: PlainStream,
+    read_ahead: bool,
+}
+
+impl TlsTransport {
+    fn new(stream: PlainStream) -> Self {
+        Self {
+            stream,
+            read_ahead: false,
+        }
+    }
+}
+
+impl AsyncRead for TlsTransport {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let transport = self.get_mut();
+        let stream = &mut transport.stream;
+        if !stream.buffer().is_empty() {
+            return Pin::new(stream).poll_read(cx, buf);
+        }
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let result = if transport.read_ahead {
+            Pin::new(stream).poll_read(cx, buf)
+        } else {
+            Pin::new(stream.get_mut()).poll_read(cx, buf)
+        };
+        if matches!(&result, Poll::Ready(Ok(()))) {
+            transport.read_ahead = buf.remaining() == 0;
+        }
+        result
+    }
+}
+
+impl AsyncWrite for TlsTransport {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let socket = Pin::new(self.get_mut().stream.get_mut());
+        // rustls presents even a single ciphertext chunk as an iovec.
+        if let [buf] = bufs {
+            socket.poll_write(cx, buf)
+        } else {
+            socket.poll_write_vectored(cx, bufs)
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.get_ref().is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_shutdown(cx)
+    }
+}
 
 enum MysqlStream {
     Plain(PlainStream),
@@ -10763,7 +10859,7 @@ impl MysqlStream {
     fn tcp_stream(&self) -> io::Result<&TcpStream> {
         match self {
             Self::Plain(stream) => Ok(stream.get_ref()),
-            Self::Tls(stream) => Ok(stream.get_ref().0.get_ref()),
+            Self::Tls(stream) => Ok(stream.get_ref().0.stream.get_ref()),
             Self::Upgrading => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "TLS upgrade in progress",
@@ -10785,6 +10881,27 @@ impl AsyncRead for MysqlStream {
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
+        }
+    }
+}
+
+impl AsyncBufRead for MysqlStream {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_fill_buf(cx),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_fill_buf(cx),
+            Self::Upgrading => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "connection is upgrading to TLS",
+            ))),
+        }
+    }
+
+    fn consume(self: Pin<&mut Self>, amount: usize) {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).consume(amount),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).consume(amount),
+            Self::Upgrading => unreachable!("no buffered data during TLS upgrade"),
         }
     }
 }
@@ -11749,6 +11866,47 @@ mod prepared_explain_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tls_transport_drains_prefetched_bytes_before_direct_reads() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::with_capacity(64, server);
+        client.write_all(b"a").await.unwrap();
+        assert_eq!(
+            tokio::io::AsyncBufReadExt::fill_buf(&mut stream)
+                .await
+                .unwrap(),
+            b"a"
+        );
+
+        let mut transport = TlsTransport::new(stream);
+        client.write_all(b"bc").await.unwrap();
+        let mut bytes = [0; 64];
+        assert_eq!(transport.read(&mut bytes).await.unwrap(), 1);
+        assert_eq!(bytes[0], b'a');
+
+        let mut received = Vec::new();
+        while received.len() < 2 {
+            let len = transport.read(&mut bytes).await.unwrap();
+            assert!(len > 0);
+            received.extend_from_slice(&bytes[..len]);
+            assert!(transport.stream.buffer().is_empty());
+        }
+        assert_eq!(received, b"bc");
+        assert!(!transport.read_ahead);
+
+        client.write_all(&[42; 64]).await.unwrap();
+        transport.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, [42; 64]);
+        assert!(transport.read_ahead);
+    }
 
     #[test]
     fn audit_five_ok_info_drains_inline_state_and_honors_empty_trailer() {

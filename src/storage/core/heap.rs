@@ -1054,19 +1054,11 @@ impl HeapFile {
         &self,
         txn_id: u64,
         header: RowHeader,
-        values: &[Value],
-        external: &[Option<LobRef>],
+        payload: &mut Vec<u8>,
     ) -> Result<Option<RowId>, QueryError> {
         const MAX_PROBES: usize = 4;
         if self.free_pages.is_empty() {
             return Ok(None);
-        }
-        let payload = encode_mvcc_row(header, values, &self.codec, external)?;
-        if payload.len() + PAGE_HEADER_SIZE + SLOT_SIZE > PAGE_SIZE {
-            return Err(error(
-                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
-                "row size is larger than one heap page",
-            ));
         }
         for _ in 0..MAX_PROBES {
             let Some(page_id) = self.free_pages.take() else {
@@ -1092,7 +1084,9 @@ impl HeapFile {
                 page_id: page_id as u32,
                 slot_id: plan.slot_id,
             };
-            self.write_heap_insert_raw_logged(txn_id, row_id, payload, plan, header.undo_ptr)?;
+            self.write_heap_insert_raw_logged(
+                txn_id, row_id, std::mem::take(payload), plan, header.undo_ptr,
+            )?;
             // More reclaimed slots may remain; a later probe that finds the
             // page full drops it.
             self.free_pages.offer(row_id.page_id);
@@ -1108,6 +1102,17 @@ impl HeapFile {
         rows: &[Vec<Value>],
         externals: &[Vec<Option<LobRef>>],
     ) -> Result<Vec<RowId>, QueryError> {
+        self.insert_mvcc_batch_with_hint(txn_id, headers, rows, externals, None)
+    }
+
+    fn insert_mvcc_batch_with_hint(
+        &self,
+        txn_id: u64,
+        headers: &[RowHeader],
+        rows: &[Vec<Value>],
+        externals: &[Vec<Option<LobRef>>],
+        retired: Option<RowId>,
+    ) -> Result<Vec<RowId>, QueryError> {
         if headers.len() != rows.len() {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -1120,21 +1125,56 @@ impl HeapFile {
         let mut single_payload = None;
         if rows.len() == 1 && !crate::storage::data_dictionary::is_dd_table_id(self.table_id) {
             let external = externals.first().map(Vec::as_slice).unwrap_or(&[]);
-            if let Some(row_id) =
-                self.try_insert_into_free_page(txn_id, headers[0], &rows[0], external)?
-            {
-                return Ok(vec![row_id]);
-            }
             // A fitting tail insert needs only its page latch. Taking the
             // file-extension latch here serialized unrelated appenders and
             // rebuilt an owned 16 KiB Page for one small row. Full/new pages
             // retain the ordinary extension path below.
-            let payload = encode_mvcc_row(headers[0], &rows[0], &self.codec, external)?;
+            let mut payload = encode_mvcc_row(headers[0], &rows[0], &self.codec, external)?;
             if payload.len() + PAGE_HEADER_SIZE + SLOT_SIZE > PAGE_SIZE {
                 return Err(error(
                     crate::error::catalog::ER_TOO_BIG_ROWSIZE,
                     "row size is larger than one heap page",
                 ));
+            }
+            if let Some(old) = retired {
+                // Keep nearby keys on nearby heap pages. The tombstone retains
+                // its own slot and undo chain until ordinary MVCC purge.
+                let page_id = u64::from(old.page_id);
+                let _guard = self.page_latch(page_id).lock().map_err(|_| {
+                    error(crate::error::catalog::ER_GET_ERRNO, "page latch poisoned")
+                })?;
+                let plan = self.with_page(page_id, |page| {
+                    let Some(before) = page.payload(old.slot_id as usize)? else {
+                        return Ok(None);
+                    };
+                    if before.first() != Some(&MVCC_ROW_VERSION) {
+                        return Ok(None);
+                    }
+                    let (header, _, _) = read_mvcc_header(before)?;
+                    if !header.is_deleted() || header.last_txn_id != txn_id {
+                        return Ok(None);
+                    }
+                    // A same-size replacement only borrows space until purge.
+                    // Preserve ordinary update headroom for growing rows.
+                    let reserve = if payload.len() <= before.len() {
+                        0
+                    } else {
+                        self.update_reserve_bytes
+                    };
+                    HeapPageMut::plan_insert(page.bytes, payload.len(), reserve)
+                })?;
+                if let Some(plan) = plan {
+                    let row_id = RowId::new(old.page_id, plan.slot_id);
+                    self.write_heap_insert_raw_logged(
+                        txn_id, row_id, payload, plan, headers[0].undo_ptr,
+                    )?;
+                    return Ok(vec![row_id]);
+                }
+            }
+            if let Some(row_id) =
+                self.try_insert_into_free_page(txn_id, headers[0], &mut payload)?
+            {
+                return Ok(vec![row_id]);
             }
             // Rows larger than half a page usually extend on every call.
             // Keep their encoded payload for the existing batch path instead
@@ -2226,14 +2266,20 @@ impl HeapFile {
         if (row_id.page_id as u64) >= self.page_count()? {
             return Ok(None);
         }
-        let payload =
-            self.buffer_pool
-                .with_raw_page(self.page_key(row_id.page_id as u64), |page| {
-                    let Some(payload) = read_page_payload(page, row_id)? else {
-                        return Ok(None);
-                    };
-                    decode_heap_payload_columns_with_plan(payload, plan, &self.codec).map(Some)
-                })?;
+        let payload = {
+            let pinned = self.buffer_pool.pin_page_borrowed_ref(
+                self.page_key_ref(u64::from(row_id.page_id)),
+            )?;
+            pinned.with_heap_raw_bytes_cached(self.verified_direct_checksums.as_ref(), |page| {
+                let Some(page) = page else {
+                    return Ok(None);
+                };
+                let Some(payload) = page.payload(row_id.slot_id as usize)? else {
+                    return Ok(None);
+                };
+                decode_heap_payload_columns_with_plan(payload, plan, &self.codec).map(Some)
+            })?
+        };
         let Some(payload) = payload else {
             return Ok(None);
         };
@@ -2419,10 +2465,32 @@ impl HeapFile {
         plan: Option<&RowDecodePlan>,
         out: &mut Vec<(RowId, RowHeader, Vec<Value>, usize)>,
     ) -> Result<bool, QueryError> {
-        if row_ids.len() < 8
-            || self.page_count()? <= self.buffer_pool.capacity_pages().saturating_mul(4)
-        {
+        if row_ids.len() < 8 {
             return Ok(false);
+        }
+        let capacity = self.buffer_pool.capacity_pages();
+        if self.page_count()? <= capacity.saturating_mul(4) {
+            // Other heaps compete for the same pool. A sorted batch of cache
+            // misses can be sparse even when this file alone would fit.
+            // Contiguous batches still benefit from ordered vector reads.
+            let first = row_ids[0].page_id;
+            let last = row_ids[row_ids.len() - 1].page_id;
+            let span = u64::from(last.saturating_sub(first));
+            let used = self.buffer_pool.used_pages.load(Ordering::Relaxed);
+            if span <= (row_ids.len() as u64).saturating_mul(2)
+                || used < capacity.saturating_mul(95) / 100
+            {
+                return Ok(false);
+            }
+            // Eight different pages are required by the sparse reader.
+            if row_ids
+                .windows(2)
+                .filter(|ids| ids[0].page_id != ids[1].page_id)
+                .nth(6)
+                .is_none()
+            {
+                return Ok(false);
+            }
         }
         let base = out.len();
         let owned_plan;
@@ -2664,7 +2732,7 @@ impl HeapFile {
                 |page| consume_page(&row_ids[start..end], page),
             )?;
             if cached.is_none() {
-                if page_group >= loaded_through {
+                if unique_pages.len() > 1 && page_group >= loaded_through {
                     let target = (page_group + load_window).min(unique_pages.len());
                     if ordered_mrr {
                         loaded_from = page_group;
@@ -2685,7 +2753,7 @@ impl HeapFile {
             }
             start = end;
             page_group += 1;
-            if ordered_mrr && page_group == loaded_through {
+            if ordered_mrr && unique_pages.len() > 2 && page_group == loaded_through {
                 self.demote_ordered_probe_pages(&unique_pages[loaded_from..loaded_through])?;
             }
         }
