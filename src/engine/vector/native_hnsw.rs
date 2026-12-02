@@ -165,6 +165,50 @@ enum NativePayloads {
         bytes: super::spill_rows::MappedSpillBytes,
     },
 }
+
+// Place the nine-byte quantized header before an aligned code vector. Every
+// private row advances by a multiple of 16; persistent records remain packed.
+const NATIVE_PAYLOAD_PREFIX: usize = 16 - 9;
+
+fn native_payload_bytes(width: usize, rows: usize) -> usize {
+    if width == 0 {
+        0
+    } else {
+        rows.saturating_mul(width.next_multiple_of(16))
+            .saturating_add(NATIVE_PAYLOAD_PREFIX)
+    }
+}
+
+fn native_prefetch_step() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *STEP.get_or_init(|| {
+            let mut value = 0u64;
+            let mut size = std::mem::size_of_val(&value);
+            // SAFETY: sysctl receives writable buffers of the declared sizes;
+            // the static name is NUL-terminated and no value is being set.
+            let ok = unsafe {
+                libc::sysctlbyname(
+                    c"hw.cachelinesize".as_ptr(),
+                    (&mut value as *mut u64).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                ) == 0
+            };
+            if ok && value.is_power_of_two() && (64..=256).contains(&value) {
+                value as usize
+            } else {
+                64
+            }
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        64
+    }
+}
 impl std::ops::Deref for NativePayloads {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -239,7 +283,76 @@ struct NativeCsr {
     upper: NativeUpper,
     payloads: Option<NativePayloads>,
     payload_stride: usize,
+    payload_width: usize,
     _charge: ControlledMemoryCharge,
+}
+
+struct NativeOrdinalMap {
+    slots: usize,
+    values: Vec<u32>,
+    _charge: ControlledMemoryCharge,
+}
+impl NativeOrdinalMap {
+    fn index(slots: usize, vid: u64) -> Option<usize> {
+        if vid & 0xffff_0000 != 0 {
+            return None;
+        }
+        let slot = usize::from(vid as u16);
+        (slot < slots).then_some(())?;
+        usize::try_from(vid >> 32)
+            .ok()?
+            .checked_mul(slots)?
+            .checked_add(slot)
+    }
+    fn try_new(file: &VectorIndexFile, nodes: &[Node]) -> Result<Option<Self>, QueryError> {
+        let Some((slots, capacity)) = file
+            .with_navigation_mapping(|view| view.navigation_slot_geometry())
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        // Sparse historical files retain the existing hash lookup rather
+        // than allocate a directory proportional to their high-water mark.
+        if capacity > nodes.len().saturating_mul(4) {
+            return Ok(None);
+        }
+        let Some(bytes) = capacity.checked_mul(4) else {
+            return Ok(None);
+        };
+        let Some(charge) = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::StorageScratch,
+            bytes,
+        ) else {
+            return Ok(None);
+        };
+        let mut values = Vec::new();
+        if values.try_reserve_exact(capacity).is_err() {
+            return Ok(None);
+        }
+        values.resize(capacity, u32::MAX);
+        for (id, node) in nodes.iter().enumerate() {
+            if id % 256 == 0 {
+                crate::engine::cancel::check_cancelled()?;
+            }
+            let index = Self::index(slots, node.vid).ok_or_else(super::persistence::corrupt)?;
+            let entry = values
+                .get_mut(index)
+                .ok_or_else(super::persistence::corrupt)?;
+            if *entry != u32::MAX {
+                return Err(super::persistence::corrupt());
+            }
+            *entry = u32::try_from(id).map_err(|_| super::persistence::corrupt())?;
+        }
+        Ok(Some(Self {
+            slots,
+            values,
+            _charge: charge,
+        }))
+    }
+    fn get(&self, vid: u64) -> Option<usize> {
+        let value = *self.values.get(Self::index(self.slots, vid)?)?;
+        (value != u32::MAX).then_some(value as usize)
+    }
 }
 impl NativeCsr {
     fn neighbors(&self, id: usize) -> impl ExactSizeIterator<Item = usize> + '_ {
@@ -302,6 +415,7 @@ impl NativeSearchScratch {
         })
     }
 
+    #[inline]
     fn visit(&mut self, id: usize) -> Result<bool, QueryError> {
         let word = self
             .visited
@@ -332,6 +446,7 @@ impl NativeSearchScratch {
         Ok(())
     }
 
+    #[inline]
     fn consider(
         &mut self,
         score: Scored<usize>,
@@ -353,6 +468,7 @@ impl NativeSearchScratch {
         Ok(())
     }
 
+    #[inline]
     fn push(&mut self, score: Scored<usize>, ef: usize, admit: bool) -> Result<(), QueryError> {
         if self.todo.len() == self.todo.capacity() {
             let extra = self.todo.capacity().max(64);
@@ -375,9 +491,12 @@ impl NativeSearchScratch {
             return Ok(());
         }
         if self.best.len() == ef {
-            self.best.pop();
+            // Replace the known worst result with one sift instead of
+            // removing it and bubbling the new admission up separately.
+            *self.best.peek_mut().unwrap() = score;
+        } else {
+            self.best.push(score);
         }
-        self.best.push(score);
         Ok(())
     }
 }
@@ -1211,20 +1330,48 @@ impl NativeHnsw {
         topology: &super::bulk_hnsw::BulkHnsw,
         vids: Vec<u64>,
     ) -> Result<(), QueryError> {
-        if vids.len() != topology.len() || self.file.is_none() {
+        self.import_materialized_layout(
+            topology.len(),
+            topology.entry(),
+            |id| (topology.row(id), topology.level(id)),
+            vids,
+        )
+    }
+
+    pub(crate) fn import_resident_layout(
+        &self,
+        topology: &super::hnsw::HnswIndex,
+        vids: Vec<u64>,
+    ) -> Result<(), QueryError> {
+        self.import_materialized_layout(
+            topology.build_node_count(),
+            topology.build_entry(),
+            |id| (topology.build_row(id), topology.build_node_top_layer(id)),
+            vids,
+        )
+    }
+
+    fn import_materialized_layout(
+        &self,
+        rows: usize,
+        entry: Option<(u32, usize)>,
+        node: impl Fn(usize) -> (RowId, usize),
+        vids: Vec<u64>,
+    ) -> Result<(), QueryError> {
+        if vids.len() != rows || self.file.is_none() {
             return Err(super::persistence::corrupt());
         }
         let mut state = self.state.write();
         state.cursor_epoch = state.cursor_epoch.wrapping_add(1);
-        self.reserve_paged_metadata(&mut state, topology.len())?;
+        self.reserve_paged_metadata(&mut state, rows)?;
         for (id, vid) in vids.into_iter().enumerate() {
-            let row = topology.row(id);
+            let (row, level) = node(id);
             state.nodes.push(Node {
                 complete: true,
                 exception: false,
                 row,
                 group: id,
-                level: topology.level(id),
+                level,
                 deleted: false,
                 vid,
                 value: None,
@@ -1238,7 +1385,7 @@ impl NativeHnsw {
             state.rows.insert(row, id);
             state.by_vid.insert(vid, id);
         }
-        state.entry = topology.entry().map(|(id, _)| id as usize);
+        state.entry = entry.map(|(id, _)| id as usize);
         if self.quantizer().is_none() {
             self.restore_coordinate_heads(&mut state)?;
         }
@@ -1437,8 +1584,9 @@ impl NativeHnsw {
             .saturating_add(packed_upper)
             .saturating_add(std::mem::size_of::<NativeCsr>());
         let limit = super::hnsw_paged::PagedHnsw::query_navigation_limit_bytes();
-        let stride = self.quantizer().map_or(0, |quant| quant.record_len());
-        let payload_bytes = state.nodes.len().saturating_mul(stride);
+        let width = self.quantizer().map_or(0, |quant| quant.record_len());
+        let stride = width.next_multiple_of(16);
+        let payload_bytes = native_payload_bytes(width, state.nodes.len());
         let combined = bytes.saturating_add(payload_bytes);
         let headroom = (crate::engine::executor::mem_budget::memory_target_bytes() / 32)
             .clamp(4 * 1024 * 1024, 32 * 1024 * 1024);
@@ -1491,6 +1639,7 @@ impl NativeHnsw {
                     "native HNSW payload cache allocation failed",
                 )
             })?;
+            payloads.resize(NATIVE_PAYLOAD_PREFIX, 0);
             Some(payloads)
         } else {
             None
@@ -1541,6 +1690,36 @@ impl NativeHnsw {
             .map_err(reserve_error)?;
         upper.offsets.push(0);
         offsets.push(0);
+        let ordinals = self
+            .file
+            .as_ref()
+            .map(|file| NativeOrdinalMap::try_new(file, &state.nodes))
+            .transpose()?
+            .flatten();
+        let mut neighbors = Vec::new();
+        let mut append_edges =
+            |id: usize, level: usize, edges: &mut NativeEdges| -> Result<(), QueryError> {
+                let node = &state.nodes[id];
+                if state.groups[node.group].representative != id || level > node.level {
+                    return Ok(());
+                }
+                if let Some(file) = &self.file {
+                    file.read_neighbors_into(node.vid, level, &mut neighbors)?;
+                    for &vid in &neighbors {
+                        let ordinal = match &ordinals {
+                            Some(map) => map.get(vid),
+                            None => state.by_vid.get(&vid).copied(),
+                        }
+                        .ok_or_else(|| codec::vector_err("native HNSW edge has no node"))?;
+                        edges.push(ordinal)?;
+                    }
+                } else {
+                    for &edge in &node.links[level] {
+                        edges.push(edge)?;
+                    }
+                }
+                Ok(())
+            };
         for id in 0..state.nodes.len() {
             crate::engine::cancel::check_cancelled()?;
             if id % 64 == 0 {
@@ -1550,23 +1729,24 @@ impl NativeHnsw {
                 upper.bits[id / 64] |= 1u64 << (id % 64);
                 upper.starts.push(upper.offsets.len() - 1);
                 for level in 1..=state.nodes[id].level {
-                    for edge in self.links(&state, id, level)? {
-                        upper.edges.push(edge)?;
-                    }
+                    append_edges(id, level, &mut upper.edges)?;
                     upper.offsets.push(upper.edges.len);
                 }
             }
-            for edge in self.links(&state, id, 0)? {
-                edges.push(edge)?;
-            }
+            append_edges(id, 0, &mut edges)?;
             offsets.push(edges.len);
             if let Some(payloads) = &mut payloads {
                 let node = &state.nodes[id];
                 let mut append = |bytes: &[u8]| {
-                    if bytes.len() != stride {
+                    if bytes.len() != width {
                         return Err(super::persistence::corrupt());
                     }
+                    let begin = payloads.len();
                     payloads.extend_from_slice(bytes);
+                    if let Some(quant) = self.quantizer() {
+                        quant.cache_navigation_norm(&mut payloads[begin..]);
+                    }
+                    payloads.resize(begin + stride, 0);
                     Ok(())
                 };
                 if let Some(value) = &node.value {
@@ -1582,12 +1762,8 @@ impl NativeHnsw {
         let mut payload_cache = payloads.map(NativePayloads::Resident);
         if payload_cache.is_none() && stride != 0 && payload_bytes <= limit {
             if let Some(file) = &self.file {
-                payload_cache = self.map_compact_payloads(
-                    file.spill_data_dir(),
-                    &state,
-                    stride,
-                    payload_bytes,
-                )?;
+                payload_cache =
+                    self.map_compact_payloads(file.spill_data_dir(), &state, width, payload_bytes)?;
             }
         }
         let actual = (offsets.capacity() * std::mem::size_of::<usize>()
@@ -1609,6 +1785,7 @@ impl NativeHnsw {
             upper,
             payloads: payload_cache,
             payload_stride: stride,
+            payload_width: width,
             _charge: charge,
         });
         if state
@@ -1622,13 +1799,13 @@ impl NativeHnsw {
         }
         Ok(())
     }
-    /// A private immutable copy keeps the original code bytes while removing
-    /// page headers, adjacency and padding from the random-I/O working set.
+    /// A private immutable copy keeps code bytes while removing page headers,
+    /// adjacency and padding. Cosine auxiliary words cache reciprocal norms.
     fn map_compact_payloads(
         &self,
         data_dir: &std::path::Path,
         state: &State,
-        stride: usize,
+        width: usize,
         expected: usize,
     ) -> Result<Option<NativePayloads>, QueryError> {
         use crate::engine::executor::{
@@ -1642,14 +1819,44 @@ impl NativeHnsw {
         let Ok(mut writer) = TrackedSpillWriter::create_new(&path, tmp.charger(), 64 * 1024) else {
             return Ok(None);
         };
+        let stride = width.next_multiple_of(16);
+        if writer.write_all(&[0; NATIVE_PAYLOAD_PREFIX]).is_err() {
+            return Ok(None);
+        }
+        let normalize = self.quantizer().filter(|_| self.metric == Metric::Cosine);
+        let _scratch = if normalize.is_some() {
+            let Some(charge) = ControlledMemoryCharge::try_new_optional(
+                ControlledMemoryCategory::StorageScratch,
+                width,
+            ) else {
+                return Ok(None);
+            };
+            Some(charge)
+        } else {
+            None
+        };
+        let mut normalized = Vec::new();
+        if normalize.is_some() && normalized.try_reserve_exact(width).is_err() {
+            return Ok(None);
+        }
         for node in &state.nodes {
             crate::engine::cancel::check_cancelled()?;
             let mut write_failed = false;
             let mut append = |bytes: &[u8]| {
-                if bytes.len() != stride {
+                if bytes.len() != width {
                     return Err(super::persistence::corrupt());
                 }
-                if writer.write_all(bytes).is_err() {
+                let output = if let Some(quant) = normalize {
+                    normalized.clear();
+                    normalized.extend_from_slice(bytes);
+                    quant.cache_navigation_norm(&mut normalized);
+                    normalized.as_slice()
+                } else {
+                    bytes
+                };
+                if writer.write_all(output).is_err()
+                    || writer.write_all(&[0; 15][..stride - width]).is_err()
+                {
                     write_failed = true;
                 }
                 Ok(())
@@ -1696,9 +1903,9 @@ impl NativeHnsw {
             let node = &state.nodes[id];
             if let Some(csr) = &state.csr {
                 if let Some(payloads) = &csr.payloads {
-                    let begin = id * csr.payload_stride;
-                    return quant.score_payload(
-                        &payloads[begin..begin + csr.payload_stride],
+                    let begin = NATIVE_PAYLOAD_PREFIX + id * csr.payload_stride;
+                    return quant.navigation_score_payload(
+                        &payloads[begin..begin + csr.payload_width],
                         self.file.as_ref(),
                         query,
                         query_code,
@@ -1706,14 +1913,24 @@ impl NativeHnsw {
                 }
             }
             if let Some(value) = &node.value {
-                return quant.score_payload(&value.payload, self.file.as_ref(), query, query_code);
+                return quant.navigation_score_payload(
+                    &value.payload,
+                    self.file.as_ref(),
+                    query,
+                    query_code,
+                );
             }
             return self
                 .file
                 .as_ref()
                 .unwrap()
                 .with_native_vector(node.vid, |value| {
-                    quant.score_payload(value.payload, self.file.as_ref(), query, query_code)
+                    quant.navigation_score_payload(
+                        value.payload,
+                        self.file.as_ref(),
+                        query,
+                        query_code,
+                    )
                 });
         }
         self.score(state, id, query, exact)
@@ -1729,10 +1946,10 @@ impl NativeHnsw {
         if let (Some(quant), Some(csr)) = (self.quantizer(), &state.csr) {
             if let Some(payloads) = &csr.payloads {
                 let rows = ids.map(|id| {
-                    let begin = id * csr.payload_stride;
-                    &payloads[begin..begin + csr.payload_stride]
+                    let begin = NATIVE_PAYLOAD_PREFIX + id * csr.payload_stride;
+                    &payloads[begin..begin + csr.payload_width]
                 });
-                return quant.score_payloads4(rows, self.file.as_ref(), query, query_code);
+                return quant.navigation_scores4(rows, self.file.as_ref(), query, query_code);
             }
         }
         Ok([
@@ -1743,15 +1960,28 @@ impl NativeHnsw {
         ])
     }
 
-    fn prefetch_candidate(state: &State, id: usize) {
+    fn prefetch_candidate(state: &State, id: usize, full: bool, step: usize) {
         if let Some(csr) = &state.csr {
             if let Some(payloads) = &csr.payloads {
-                if let Some(begin) = id.checked_mul(csr.payload_stride) {
-                    if let Some(row) = payloads.get(begin..begin.saturating_add(csr.payload_stride))
+                if let Some(begin) = id
+                    .checked_mul(csr.payload_stride)
+                    .and_then(|v| v.checked_add(NATIVE_PAYLOAD_PREFIX))
+                {
+                    if let Some(row) = payloads.get(begin..begin.saturating_add(csr.payload_width))
                     {
-                        super::distance::prefetch_read(row.as_ptr().cast());
-                        if let Some(second) = row.get(64..) {
-                            super::distance::prefetch_read(second.as_ptr().cast());
+                        // First touch all neighbors, then bring a bounded
+                        // four-row window into the fill buffers. Fetching only
+                        // two lines leaves wide SQ rows stalled mid-score.
+                        let limit = row.len().min(if full { 1024 } else { 1 });
+                        // All neighbors received their first touch before the
+                        // full lookahead; avoid requesting that line twice.
+                        for line in row[..limit].chunks(step).skip(usize::from(full)) {
+                            super::distance::prefetch_read(line.as_ptr().cast());
+                        }
+                        if full && row.len() <= 1024 {
+                            if let Some(last) = row.last() {
+                                super::distance::prefetch_read((last as *const u8).cast());
+                            }
                         }
                     }
                 }
@@ -2008,6 +2238,11 @@ impl NativeHnsw {
             return Ok(Vec::new());
         }
         let batch_navigation = self.quantizer().is_some();
+        let prefetch_step = if batch_navigation {
+            native_prefetch_step()
+        } else {
+            64
+        };
         NATIVE_SEARCH_SCRATCH.with(|pool| {
             let mut cached = pool.borrow_mut();
             let mut scratch = match cached
@@ -2073,18 +2308,21 @@ impl NativeHnsw {
                             }
                         }
                     }
-                    for &id in scratch.unseen.iter().take(8) {
-                        Self::prefetch_candidate(state, id);
+                    for &id in &scratch.unseen {
+                        Self::prefetch_candidate(state, id, false, prefetch_step);
                     }
-                    prefetch_nodes(&scratch.unseen[..scratch.unseen.len().min(8)]);
+                    for &id in scratch.unseen.iter().take(4) {
+                        Self::prefetch_candidate(state, id, true, prefetch_step);
+                    }
+                    prefetch_nodes(&scratch.unseen[..scratch.unseen.len().min(4)]);
                     let mut position = 0;
                     while position + 4 <= scratch.unseen.len() {
-                        let ahead = (position + 8).min(scratch.unseen.len());
+                        let ahead = (position + 4).min(scratch.unseen.len());
                         prefetch_nodes(
                             &scratch.unseen[ahead..(ahead + 4).min(scratch.unseen.len())],
                         );
-                        for &id in scratch.unseen.iter().skip(position + 8).take(4) {
-                            Self::prefetch_candidate(state, id);
+                        for &id in scratch.unseen.iter().skip(position + 4).take(4) {
+                            Self::prefetch_candidate(state, id, true, prefetch_step);
                         }
                         let ids = [
                             scratch.unseen[position],
@@ -2784,7 +3022,15 @@ impl NativeHnsw {
                 }
             }
         }
-        let query_code = self.quantizer().map(|q| q.prepare(query)).transpose()?;
+        let query_code = self
+            .quantizer()
+            .map(|q| {
+                q.prepare_navigation(
+                    query,
+                    state.csr.as_ref().is_some_and(|csr| csr.payloads.is_some()),
+                )
+            })
+            .transpose()?;
         // Full exploration budgets score every navigation group directly.
         // This avoids heap/edge traversal overhead and covers components that
         // heuristic neighbor pruning may disconnect after incremental writes.
@@ -2804,7 +3050,7 @@ impl NativeHnsw {
                 file.with_navigation_mapping(|view| {
                     view.refresh_prefetch();
                     let score_node = |id: usize| {
-                        quant.score_payload(
+                        quant.navigation_score_payload(
                             view.native_payload(state.nodes[id].vid)?,
                             self.file.as_ref(),
                             query,
@@ -2828,7 +3074,7 @@ impl NativeHnsw {
                                 view.native_payload(state.nodes[ids[2]].vid)?,
                                 view.native_payload(state.nodes[ids[3]].vid)?,
                             ];
-                            quant.score_payloads4(
+                            quant.navigation_scores4(
                                 rows,
                                 self.file.as_ref(),
                                 query,
@@ -3129,6 +3375,19 @@ mod duplicate_regressions {
 
     #[test]
     fn resident_payload_navigation_matches_row_scoring_and_invalidates_on_insert() {
+        fn assert_same(actual: &[(RowId, f64)], expected: &[(RowId, f64)], metric: Metric) {
+            assert_eq!(actual.len(), expected.len());
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert_eq!(actual.0, expected.0);
+                if metric == Metric::Cosine {
+                    // Cached reciprocal norms only reorder f64 normalization;
+                    // candidate identities and their order must remain exact.
+                    assert!((actual.1 - expected.1).abs() <= 1e-12);
+                } else {
+                    assert_eq!(actual.1, expected.1);
+                }
+            }
+        }
         for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
             for config in [
                 crate::storage::vector_config::QuantizationConfig::Sq4,
@@ -3182,7 +3441,11 @@ mod duplicate_regressions {
                 assert!(graph.state.read().csr.as_ref().unwrap().payloads.is_some());
                 graph.state.write().query_cache = None;
                 for (row, want) in rows[..8].iter().zip(&expected) {
-                    assert_eq!(graph.search(row, request).unwrap().candidates, *want);
+                    assert_same(
+                        &graph.search(row, request).unwrap().candidates,
+                        want,
+                        metric,
+                    );
                 }
                 let full = VectorSearchRequest {
                     candidate_limit: rows.len(),
@@ -3213,11 +3476,15 @@ mod duplicate_regressions {
                             tmp.path(),
                             &state,
                             stride,
-                            stride * state.nodes.len(),
+                            native_payload_bytes(stride, state.nodes.len()),
                         )
                         .unwrap()
                         .unwrap()
                 };
+                assert_eq!(
+                    (mapped.as_ptr() as usize + NATIVE_PAYLOAD_PREFIX + 9) % 16,
+                    0
+                );
                 {
                     let mut state = graph.state.write();
                     let nodes = state.nodes.len();
@@ -3244,7 +3511,11 @@ mod duplicate_regressions {
                     state.query_cache = None;
                 }
                 for (row, want) in rows[..8].iter().zip(&expected) {
-                    assert_eq!(graph.search(row, request).unwrap().candidates, *want);
+                    assert_same(
+                        &graph.search(row, request).unwrap().candidates,
+                        want,
+                        metric,
+                    );
                 }
                 assert_eq!(
                     graph.search(&rows[11], full).unwrap().candidates,
@@ -3309,6 +3580,42 @@ mod duplicate_regressions {
                         * std::mem::size_of::<Scored<usize>>()
         );
         assert!(scratch.charge.bytes() < 256 * 1024);
+    }
+
+    #[test]
+    fn result_heap_replacement_preserves_priority_bits_and_ties() {
+        for ef in [1usize, 2, 17, 200] {
+            let mut scratch = NativeSearchScratch::new(64, ef).unwrap();
+            let mut reference = BinaryHeap::with_capacity(ef);
+            let mut random = 0x91ab_3456_7123u64;
+            for id in 0..2048 {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                let dist = match id % 17 {
+                    0 => -0.,
+                    1 => 0.,
+                    2 => f64::INFINITY,
+                    3 => f64::NEG_INFINITY,
+                    4 => f64::from_bits(0x7ff8_0000_0000_1234),
+                    _ => (random % 127) as f64 - 63.,
+                };
+                let score = Scored { dist, id };
+                if reference.len() == ef {
+                    reference.pop();
+                }
+                reference.push(score);
+                scratch.push(score, ef, true).unwrap();
+                let ordered = |heap: &BinaryHeap<Scored<usize>>| {
+                    heap.clone()
+                        .into_sorted_vec()
+                        .into_iter()
+                        .map(|s| (s.dist.to_bits(), s.id))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(ordered(&scratch.best), ordered(&reference));
+            }
+        }
     }
     #[test]
     fn native_memo_capacity_stays_within_its_memory_slice() {

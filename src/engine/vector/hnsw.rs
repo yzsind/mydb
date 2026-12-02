@@ -1715,6 +1715,17 @@ impl HnswIndex {
         self.nodes.len()
     }
 
+    pub(crate) fn build_row(&self, id: usize) -> RowId {
+        self.nodes.get(id as u32).row_id
+    }
+
+    pub(crate) fn copy_build_vector_into(&self, id: usize, vector: &mut Vec<f32>) -> RowId {
+        let node = self.nodes.get(id as u32);
+        vector.clear();
+        vector.extend_from_slice(&node.vector.read());
+        node.row_id
+    }
+
     /// Final entry point in dense in-memory node-id space.
     pub(crate) fn build_entry(&self) -> Option<(u32, usize)> {
         let _g = self.structural.read();

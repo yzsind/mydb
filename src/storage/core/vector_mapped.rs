@@ -215,6 +215,22 @@ impl VectorIndexFile {
         self.mapped_navigation.read().as_ref().map(read)
     }
 
+    /// Query probes are random even when startup consumed the image in order.
+    /// Apply the oversized mapping's read policy under the same guard as the
+    /// actual read, so revocation cannot leave a replacement view unprepared.
+    pub(crate) fn with_query_navigation_mapping<T>(
+        &self,
+        read: impl FnOnce(&MappedVectorNavigation) -> T,
+    ) -> Option<T> {
+        self.with_navigation_mapping(|view| {
+            view.begin_random_navigation();
+            if view.bounded_streaming {
+                view.refresh_prefetch();
+            }
+            read(view)
+        })
+    }
+
     pub(crate) fn prepare_navigation_mapping(&self) -> Result<bool, QueryError> {
         self.prepare_navigation_mapping_for_target(
             crate::engine::executor::mem_budget::memory_target_bytes(),
@@ -444,7 +460,7 @@ impl<'a> IvfPostingPage<'a> {
 }
 
 impl MappedVectorNavigation {
-    pub(crate) fn refresh_prefetch(&self) {
+    fn begin_random_navigation(&self) {
         // Native startup scans build adjacency/payload caches in file order.
         // Retain normal readahead until actual random graph probes begin.
         if self.bounded_streaming
@@ -456,6 +472,10 @@ impl MappedVectorNavigation {
         {
             self._mapping.advise_random();
         }
+    }
+
+    pub(crate) fn refresh_prefetch(&self) {
+        self.begin_random_navigation();
         if let Some(prefetch) = &self.prefetch {
             prefetch.refresh_view(&self._mapping);
         }
@@ -468,6 +488,23 @@ impl MappedVectorNavigation {
                 let (offset, bytes) = self.prefetch_record_range(vid);
                 prefetch.prefetch_view(&self._mapping, offset, bytes);
             }
+        }
+    }
+
+    /// Queue only the requested posting page; oversized IVF scans retain
+    /// random demand reads without the kernel's unbounded sequential readahead.
+    pub(crate) fn prefetch_ivf_page(&self, location: u64) {
+        let page = vid_page(location) as usize;
+        if self.bounded_streaming && page != 0 && page < self.len / PAGE_SIZE {
+            if let Some(prefetch) = &self.prefetch {
+                prefetch.prefetch_view(&self._mapping, page * PAGE_SIZE, PAGE_SIZE);
+            }
+        }
+    }
+
+    pub(crate) fn prefetch_ivf_payload(&self, vid: VecId) {
+        if self.bounded_streaming {
+            self.prefetch_record(vid);
         }
     }
 

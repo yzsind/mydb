@@ -766,8 +766,8 @@ fn check_quantized_hnsw_parallel_paged_image_survives_restart_and_dml(datatype: 
             if quant == "bq" && metric != "DOT" {
                 assert_eq!(
                     crate::storage::Database::vector_build_heap_scans_for_test() - scans,
-                    4,
-                    "BQ must use bounded construction: {datatype} {metric}"
+                    (if datatype == "FLOAT32" { 3 } else { 4 }) - u64::from(metric == "COSINE"),
+                    "resident publication reuses build rows; nonzero cosine models reuse training statistics: {datatype} {metric}"
                 );
             }
             let order =

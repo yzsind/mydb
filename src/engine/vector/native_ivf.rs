@@ -1644,13 +1644,9 @@ impl NativeIvf {
         drop(seen);
         let requested = nlist.max(1).min(sample.len());
         let nlist = distinct_payloads_up_to(&sample, requested).max(1);
-        let centers = {
-            let _scratch = ControlledMemoryCharge::try_new_recoverable(
-                ControlledMemoryCategory::StorageScratch,
-                (self.dimension as usize).saturating_mul(16),
-            )?;
-            self.train_centers(&sample, nlist)?
-        };
+        // Fit scan metadata before consuming the native sample. The coarse
+        // quantizer normalizes its decoded rows, while this codec fits the
+        // original values. Both retain the established sample order.
         let codec = if self.codes_eligible() && self.quantizer().is_some() {
             // Fit the query space, not quantization noise. The contractive
             // basis is valid for any row; row codes bound reconstructions.
@@ -1664,7 +1660,18 @@ impl NativeIvf {
         } else {
             None
         };
-        drop(sample);
+        let codec_scratch = ControlledMemoryCharge::try_new_recoverable(
+            ControlledMemoryCategory::StorageScratch,
+            codec.as_ref().map_or(0, ScanCodec::allocated_bytes),
+        )?;
+        let centers = {
+            let _scratch = ControlledMemoryCharge::try_new_recoverable(
+                ControlledMemoryCategory::StorageScratch,
+                (self.dimension as usize).saturating_mul(16),
+            )?;
+            self.train_centers(sample, nlist)?
+        };
+        drop(codec_scratch);
         self.install_training(centers, codec)
     }
 
@@ -1692,26 +1699,39 @@ impl NativeIvf {
     }
     fn train_centers(
         &self,
-        sample: &[VectorValue],
+        sample: Vec<VectorValue>,
         nlist: usize,
     ) -> Result<Vec<VectorValue>, QueryError> {
         if self.datatype != VectorDataType::Binary {
             let dim = self.dimension as usize;
-            // Decode only the bounded training sample. Row entries remain native payloads.
+            // The caller reserves the native sample until training returns.
+            // Consume each payload as it is decoded, so only the wider numeric
+            // representation and k-means metadata need additional admission.
+            // In particular FLOAT32 never retains two complete samples.
             let _scratch = ControlledMemoryCharge::try_new_recoverable(
                 ControlledMemoryCategory::StorageScratch,
                 sample
                     .len()
-                    .saturating_mul(dim.saturating_mul(4).saturating_add(32))
-                    .saturating_add(nlist.saturating_mul(dim).saturating_mul(16)),
+                    .saturating_mul(
+                        dim.saturating_mul(4)
+                            .saturating_sub(self.datatype.payload_len(self.dimension))
+                            .saturating_add(64),
+                    )
+                    .saturating_add(PreparedCentroids::bytes_for(nlist, dim))
+                    .saturating_add(nlist.saturating_mul(dim).saturating_mul(12))
+                    .saturating_add(dim.saturating_mul(16)),
             )?;
-            let mut dense: Vec<Vec<f32>> = sample.iter().map(codec::to_f32).collect();
             let cosine = self.metric == Metric::Cosine;
-            if cosine {
-                for value in &mut dense {
-                    super::distance::normalize_in_place(value);
-                }
-            }
+            let dense: Vec<Vec<f32>> = sample
+                .into_iter()
+                .map(|value| {
+                    let mut decoded = codec::to_f32(&value);
+                    if cosine {
+                        super::distance::normalize_in_place(&mut decoded);
+                    }
+                    decoded
+                })
+                .collect();
             // Match the established numeric IVF coarse quantizer: DOT trains with L2.
             let mut flat = super::ivf::kmeans(&dense, nlist, dim, self.params.kmeans_iters, cosine);
             if cosine {
@@ -1860,7 +1880,11 @@ impl NativeIvf {
         let _scratch = ControlledMemoryCharge::try_new_recoverable(
             ControlledMemoryCategory::StorageScratch,
             count
-                .saturating_mul(self.datatype.payload_len(self.dimension).saturating_mul(2) + 64)
+                .saturating_mul(if self.datatype == VectorDataType::Binary {
+                    self.datatype.payload_len(self.dimension).saturating_mul(2) + 64
+                } else {
+                    self.datatype.payload_len(self.dimension).saturating_add(96)
+                })
                 .saturating_add(self.dimension as usize * 16),
         )?;
         let sample = training_sample(live.len(), count)
@@ -1868,8 +1892,7 @@ impl NativeIvf {
             .map(|i| self.value(&state, live[i]))
             .collect::<Result<Vec<_>, _>>()?;
         let nlist = distinct_payloads_up_to(&sample, requested).max(1);
-        let centers = self.train_centers(&sample, nlist)?;
-        drop(sample);
+        let centers = self.train_centers(sample, nlist)?;
         state
             .charge
             .try_grow_recoverable(centers.iter().map(|v| v.len() + 64).sum())?;
@@ -2459,12 +2482,28 @@ impl NativeIvf {
         };
         let mut accepted = ScanCandidates::new(limit, rows);
         let seed_after = probes.len() / 4;
+        if let Some((view, _, _)) = mapped {
+            for probe in probes {
+                if let Some(&id) = state.lists[probe.id].first() {
+                    let word = state.scan_words[id];
+                    if word < DELETED_WORD {
+                        view.prefetch_ivf_page(word & !RUN_MASK);
+                    }
+                }
+            }
+        }
         for (probe_no, probe) in probes.iter().enumerate() {
             let list = &state.lists[probe.id];
             let mut position = 0;
             while position < list.len() {
                 let mut group_len = (list.len() - position).min(4);
                 if let Some((view, width, first)) = mapped {
+                    if let Some(&ahead) = list.get(position + 64) {
+                        let word = state.scan_words[ahead];
+                        if word < DELETED_WORD {
+                            view.prefetch_ivf_page(word & !RUN_MASK);
+                        }
+                    }
                     let id = list[position];
                     let word = state.scan_words[id];
                     let run = run_len(word);
@@ -2532,22 +2571,43 @@ impl NativeIvf {
             crate::engine::cancel::check_cancelled()?;
         }
         let survivors = accepted.finish();
-        let mut chunks = survivors.chunks(8).peekable();
+        // Queue disk reads without touching payloads, far enough ahead that
+        // the existing CPU-cache pipeline need not fault one batch at a time.
+        const WINDOW: usize = 64;
+        let hint = |rows: &[Scored<usize>], bar: Option<f64>| {
+            if let Some((view, _, _)) = mapped {
+                for row in rows {
+                    if bar.is_some_and(|bar| row.dist > bar) {
+                        break;
+                    }
+                    view.prefetch_ivf_payload(state.entries[row.id].vid);
+                }
+            }
+        };
+        hint(&survivors[..survivors.len().min(WINDOW)], best.bar());
         let mut prefetched = None;
-        while let Some(chunk) = chunks.next() {
+        for (batch_no, chunk) in survivors.chunks(8).enumerate() {
             if best.bar().is_some_and(|bar| chunk[0].dist > bar) {
                 break;
             }
+            let ahead = (batch_no * 8 + WINDOW).min(survivors.len());
+            hint(
+                &survivors[ahead..(ahead + 8).min(survivors.len())],
+                best.bar(),
+            );
             let batch = prefetched.take().unwrap_or_else(|| fetch(chunk))?;
-            // Keep the validated mapping slices while their cache lines arrive.
-            // A speculative error is observed only if its group is needed.
-            prefetched = chunks.peek().map(|next| {
-                fetch(next).inspect(|(_, values)| {
-                    for bytes in &values[..next.len()] {
-                        prefetch_whole(bytes);
-                    }
-                })
-            });
+            let next = (batch_no + 1) * 8;
+            prefetched = survivors
+                .get(next..)
+                .filter(|rows| !rows.is_empty())
+                .map(|rows| {
+                    let rows = &rows[..rows.len().min(8)];
+                    fetch(rows).inspect(|(_, values)| {
+                        for bytes in &values[..rows.len()] {
+                            prefetch_whole(bytes);
+                        }
+                    })
+                });
             for (row, distance) in chunk.iter().zip(score(batch, chunk.len(), best.bar())?) {
                 best.push(row.id, distance);
             }
@@ -2725,7 +2785,7 @@ impl NativeIvf {
                 },
             )),
             (Some(file), None) if mapped && lookup.is_some() => {
-                file.with_navigation_mapping(|view| {
+                file.with_query_navigation_mapping(|view| {
                     self.scan_lookup(
                         &state,
                         &probes,
@@ -2765,7 +2825,7 @@ impl NativeIvf {
             (Some(file), Some((codec, scan))) => {
                 let code_len = codec.record_len();
                 let hint_len = codec.first_pass_len();
-                file.with_navigation_mapping(|view| {
+                file.with_query_navigation_mapping(|view| {
                     let mut codes = view.ivf_codes::<1>(code_len, hint_len);
                     let mut groups = view.ivf_codes::<4>(code_len, hint_len);
                     self.scan_coded(
@@ -2819,7 +2879,7 @@ impl NativeIvf {
                 },
                 |_| {},
             )),
-            (Some(file), None) if mapped && sq8 => file.with_navigation_mapping(|view| {
+            (Some(file), None) if mapped && sq8 => file.with_query_navigation_mapping(|view| {
                 self.scan_sq8(
                     &state,
                     &probes,
@@ -2842,7 +2902,7 @@ impl NativeIvf {
                         .ok_or_else(super::persistence::corrupt)
                 },
             )),
-            (Some(file), None) if mapped => file.with_navigation_mapping(|view| {
+            (Some(file), None) if mapped => file.with_query_navigation_mapping(|view| {
                 self.scan_lists(
                     &state,
                     &probes,
@@ -3145,6 +3205,94 @@ mod tests {
                 .collect::<Vec<_>>(),
             [5, 0]
         );
+    }
+
+    #[test]
+    fn owned_numeric_training_preserves_centers_and_scan_codec() {
+        for datatype in [
+            VectorDataType::Float32,
+            VectorDataType::Float16,
+            VectorDataType::BFloat16,
+            VectorDataType::Int8,
+        ] {
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                for dim in [5, 33, 256] {
+                    let graph = index(datatype, dim, metric, 7);
+                    let mut data = clustered(96, dim, 173);
+                    if datatype == VectorDataType::Int8 {
+                        for row in &mut data {
+                            for value in row {
+                                *value = value.round();
+                            }
+                        }
+                    }
+                    // Exercise duplicate payloads, zero norms and native conversion.
+                    data[0].fill(0.0);
+                    data[1] = data[2].clone();
+                    if metric == Metric::Cosine {
+                        let err = graph
+                            .initialize_from_sample(rows(&data, datatype), 7)
+                            .unwrap_err();
+                        assert!(err.message().contains("reject zero vectors"));
+                        data[0][0] = 1.0;
+                    }
+                    let sample: Vec<_> = rows(&data, datatype)
+                        .into_iter()
+                        .map(|(_, value)| value)
+                        .collect();
+                    let nlist = distinct_payloads_up_to(&sample, 7).max(1);
+                    let cosine = metric == Metric::Cosine;
+                    // The previous borrowed training path is the differential oracle.
+                    let mut dense: Vec<_> = sample.iter().map(codec::to_f32).collect();
+                    if cosine {
+                        for row in &mut dense {
+                            super::super::distance::normalize_in_place(row);
+                        }
+                    }
+                    let mut flat = super::super::ivf::kmeans(
+                        &dense,
+                        nlist,
+                        dim,
+                        graph.params.kmeans_iters,
+                        cosine,
+                    );
+                    if cosine {
+                        for center in flat.chunks_exact_mut(dim) {
+                            super::super::distance::normalize_in_place(center);
+                        }
+                    }
+                    let expected: Vec<_> = flat
+                        .chunks_exact(dim)
+                        .enumerate()
+                        .map(|(i, center)| {
+                            codec::from_f32(if cosine && center.iter().all(|&x| x == 0.0) {
+                                &dense[i % dense.len()]
+                            } else {
+                                center
+                            })
+                        })
+                        .collect();
+                    let actual = graph.train_centers(sample.clone(), nlist).unwrap();
+                    assert_eq!(actual, expected, "{datatype:?} {metric:?} {dim}");
+                    let expected_codec = if graph.codes_eligible() {
+                        ScanCodec::train(dim, metric, sample.iter().map(codec::to_f32))
+                            .map(|codec| codec.serialize())
+                    } else {
+                        None
+                    };
+                    let mut all = rows(&data, datatype);
+                    // Duplicate row ids must still retain the first occurrence.
+                    all.push(all[3].clone());
+                    graph.initialize_from_sample(all, 7).unwrap();
+                    let state = graph.state.read();
+                    assert_eq!(state.centers, expected, "{datatype:?} {metric:?} {dim}");
+                    assert_eq!(
+                        state.codec.as_ref().map(|codec| codec.serialize()),
+                        expected_codec
+                    );
+                }
+            }
+        }
     }
 
     #[test]

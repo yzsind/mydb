@@ -56,7 +56,11 @@ impl ByteDot {
         let dimension = weights.len();
         let levels = ((1usize << bits) - 1) as f64;
         let mut order: Vec<_> = (0..dimension).collect();
-        order.sort_unstable_by(|&a, &b| weights[b].abs().total_cmp(&weights[a].abs()));
+        // Only the eight possible outliers and their successor are needed.
+        // Partition the remaining coordinates instead of sorting every query.
+        let compare = |&a: &usize, &b: &usize| weights[b].abs().total_cmp(&weights[a].abs());
+        order.select_nth_unstable_by(8, compare);
+        order[..9].sort_unstable_by(compare);
         let mut mass = weights.iter().map(|w| w.abs()).sum::<f64>();
         let magnitude = mass * levels;
         let mut count = 0;
@@ -145,7 +149,22 @@ impl ByteDot {
         } else {
             self.dots16_scalar(rows)
         };
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        let integers = if self.dimension >= 64
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512vnni")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512bw")
+        {
+            // SAFETY: dispatch checks the ISA; complete rows were checked above.
+            unsafe { self.dots16_vnni(rows) }
+        } else if (self.bits == 8 || self.dimension >= 32) && std::is_x86_feature_detected!("avx2")
+        {
+            unsafe { self.dots16_avx2(rows) }
+        } else {
+            self.dots16_scalar(rows)
+        };
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         let integers = self.dots16_scalar(rows);
         let mut out = integers.map(|n| self.shift + self.scale * f64::from(n));
         for &(i, w) in &self.outliers {
@@ -169,6 +188,105 @@ impl ByteDot {
         for start in (0..16).step_by(4) {
             let group = std::array::from_fn(|j| rows[start + j]);
             out[start..start + 4].copy_from_slice(&self.dots_scalar(group));
+        }
+        out
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+    unsafe fn dots16_vnni(&self, rows: [&[u8]; 16]) -> [i32; 16] {
+        use std::arch::x86_64::*;
+        let mut i = 0;
+        let mut out;
+        if self.bits == 8 {
+            let mut sums = [_mm512_setzero_si512(); 16];
+            while i + 64 <= self.dimension {
+                let weights = _mm512_loadu_si512(self.weights.as_ptr().add(i).cast());
+                for j in 0..16 {
+                    let code = _mm512_loadu_si512(rows[j].as_ptr().add(i).cast());
+                    sums[j] = _mm512_dpbusd_epi32(sums[j], code, weights);
+                }
+                i += 64;
+            }
+            out = sums.map(|sum| _mm512_reduce_add_epi32(sum));
+        } else {
+            out = [0; 16];
+            let mut sums = [_mm256_setzero_si256(); 16];
+            while i + 32 <= self.dimension {
+                let weights = _mm256_loadu_si256(self.weights.as_ptr().add(i).cast());
+                for j in 0..16 {
+                    let packed = _mm_loadu_si128(rows[j].as_ptr().add(i / 2).cast());
+                    let lo = _mm_and_si128(packed, _mm_set1_epi8(15));
+                    let hi = _mm_and_si128(_mm_srli_epi16::<4>(packed), _mm_set1_epi8(15));
+                    let code = _mm256_set_m128i(hi, lo);
+                    sums[j] = _mm256_dpbusd_epi32(sums[j], code, weights);
+                }
+                i += 32;
+            }
+            for j in 0..16 {
+                let sum = _mm_add_epi32(
+                    _mm256_castsi256_si128(sums[j]),
+                    _mm256_extracti128_si256::<1>(sums[j]),
+                );
+                let sum = _mm_hadd_epi32(sum, sum);
+                out[j] = _mm_cvtsi128_si32(_mm_hadd_epi32(sum, sum));
+            }
+        }
+        // At most 1024 * 255 * 127 fits i32, including all partial sums.
+        for j in 0..16 {
+            for p in i..self.dimension {
+                out[j] += i32::from(self.code(rows[j], p)) * i32::from(self.coefficient(p));
+            }
+        }
+        out
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn dots16_avx2(&self, rows: [&[u8]; 16]) -> [i32; 16] {
+        use std::arch::x86_64::*;
+        let mut out = [0; 16];
+        for start in (0..16).step_by(4) {
+            let mut sums = [_mm256_setzero_si256(); 4];
+            let mut i = 0;
+            let width = if self.bits == 4 { 32 } else { 16 };
+            while i + width <= self.dimension {
+                if self.bits == 4 {
+                    let weights = _mm256_loadu_si256(self.weights.as_ptr().add(i).cast());
+                    for j in 0..4 {
+                        let packed = _mm_loadu_si128(rows[start + j].as_ptr().add(i / 2).cast());
+                        let lo = _mm_and_si128(packed, _mm_set1_epi8(15));
+                        let hi = _mm_and_si128(_mm_srli_epi16::<4>(packed), _mm_set1_epi8(15));
+                        let pairs = _mm256_maddubs_epi16(_mm256_set_m128i(hi, lo), weights);
+                        // Nibbles keep the saturating intermediate within +/-3810.
+                        sums[j] = _mm256_add_epi32(
+                            sums[j],
+                            _mm256_madd_epi16(pairs, _mm256_set1_epi16(1)),
+                        );
+                    }
+                } else {
+                    let weights =
+                        _mm256_cvtepi8_epi16(_mm_loadu_si128(self.weights.as_ptr().add(i).cast()));
+                    for j in 0..4 {
+                        // Widen u8 before multiplying: maddubs would saturate on SQ8.
+                        let code = _mm256_cvtepu8_epi16(_mm_loadu_si128(
+                            rows[start + j].as_ptr().add(i).cast(),
+                        ));
+                        sums[j] = _mm256_add_epi32(sums[j], _mm256_madd_epi16(code, weights));
+                    }
+                }
+                i += width;
+            }
+            for j in 0..4 {
+                let sum = _mm_add_epi32(
+                    _mm256_castsi256_si128(sums[j]),
+                    _mm256_extracti128_si256::<1>(sums[j]),
+                );
+                let sum = _mm_hadd_epi32(sum, sum);
+                out[start + j] = _mm_cvtsi128_si32(_mm_hadd_epi32(sum, sum));
+                for p in i..self.dimension {
+                    out[start + j] +=
+                        i32::from(self.code(rows[start + j], p)) * i32::from(self.coefficient(p));
+                }
+            }
         }
         out
     }
@@ -334,6 +452,44 @@ impl ByteDot {
     }
 }
 
+/// Transpose a checked tile, padding only the final short code fragment.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn transpose16(
+    rows: [&[u8]; 16],
+    offset: usize,
+    count: usize,
+) -> [std::arch::x86_64::__m128i; 16] {
+    use std::arch::x86_64::*;
+    let mut cols: [__m128i; 16] = if count == 16 {
+        std::array::from_fn(|j| _mm_loadu_si128(rows[j].as_ptr().add(offset).cast()))
+    } else {
+        let mut tail = [[0u8; 16]; 16];
+        for (dst, row) in tail.iter_mut().zip(rows) {
+            dst[..count].copy_from_slice(&row[offset..offset + count]);
+        }
+        std::array::from_fn(|j| _mm_loadu_si128(tail[j].as_ptr().cast()))
+    };
+    macro_rules! stage {
+        ($stride:expr, $lo:ident, $hi:ident) => {
+            for base in (0..16).step_by(2 * $stride) {
+                for i in 0..$stride {
+                    let a = cols[base + i];
+                    let b = cols[base + i + $stride];
+                    cols[base + i] = $lo(a, b);
+                    cols[base + i + $stride] = $hi(a, b);
+                }
+            }
+        };
+    }
+    stage!(1, _mm_unpacklo_epi8, _mm_unpackhi_epi8);
+    stage!(2, _mm_unpacklo_epi16, _mm_unpackhi_epi16);
+    stage!(4, _mm_unpacklo_epi32, _mm_unpackhi_epi32);
+    stage!(8, _mm_unpacklo_epi64, _mm_unpackhi_epi64);
+    // The unpack butterfly leaves column indices bit-reversed.
+    std::array::from_fn(|j| cols[(j as u8).reverse_bits() as usize >> 4])
+}
+
 #[derive(Debug)]
 pub(super) struct FastLut {
     blocks: usize,
@@ -427,7 +583,24 @@ impl FastLut {
                 self.sums_neon::<8>(rows)
             }
         };
-        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+        #[cfg(target_arch = "x86_64")]
+        let sums = if self.bits == 8
+            && bytes >= 16
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512bw")
+            && std::is_x86_feature_detected!("avx512vbmi")
+        {
+            unsafe { self.sums_vbmi(rows) }
+        } else if bytes >= 16 && std::is_x86_feature_detected!("avx2") {
+            // SAFETY: complete codes are checked above; short tiles are padded.
+            unsafe { self.sums_avx2(rows) }
+        } else {
+            self.sums_scalar(rows)
+        };
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
         let sums = self.sums_scalar(rows);
         sums.map(|n| self.base + self.step * f64::from(n))
     }
@@ -445,6 +618,121 @@ impl FastLut {
                 })
                 .sum()
         })
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+    unsafe fn sums_vbmi(&self, rows: [&[u8]; 16]) -> [u32; 16] {
+        use std::arch::x86_64::*;
+        debug_assert_eq!(self.bits, 8);
+        let mut total = _mm512_setzero_si512();
+        for offset in (0..self.blocks).step_by(16) {
+            let count = (self.blocks - offset).min(16);
+            let cols = transpose16(rows, offset, count);
+            for (j, column) in cols.into_iter().take(count).enumerate() {
+                let b = offset + j;
+                let table = self.table.as_ptr().add(b * 256);
+                let index = _mm512_zextsi128_si512(column);
+                // Two register lookups cover 256 bytes. Bit seven selects the
+                // half; permutex2var uses only the low seven index bits.
+                let low = _mm512_permutex2var_epi8(
+                    _mm512_loadu_si512(table.cast()),
+                    index,
+                    _mm512_loadu_si512(table.add(64).cast()),
+                );
+                let high = _mm512_permutex2var_epi8(
+                    _mm512_loadu_si512(table.add(128).cast()),
+                    index,
+                    _mm512_loadu_si512(table.add(192).cast()),
+                );
+                let found = _mm512_mask_blend_epi8(_mm512_movepi8_mask(index), low, high);
+                let values = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(found));
+                total = _mm512_add_epi32(
+                    total,
+                    _mm512_mullo_epi32(values, _mm512_set1_epi32(i32::from(self.weights[b / 4]))),
+                );
+            }
+        }
+        let mut out = [0; 16];
+        _mm512_storeu_si512(out.as_mut_ptr().cast(), total);
+        out
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn sums_avx2(&self, rows: [&[u8]; 16]) -> [u32; 16] {
+        use std::arch::x86_64::*;
+        let bytes = if self.bits == 4 {
+            self.blocks.div_ceil(2)
+        } else {
+            self.blocks
+        };
+        let mut totals = [_mm256_setzero_si256(); 2];
+        for offset in (0..bytes).step_by(16) {
+            let count = (bytes - offset).min(16);
+            let cols = transpose16(rows, offset, count);
+            for j in 0..count {
+                let column = cols[j];
+                for half in 0..if self.bits == 4 { 2 } else { 1 } {
+                    let b = (offset + j) * if self.bits == 4 { 2 } else { 1 } + half;
+                    if b >= self.blocks {
+                        break;
+                    }
+                    let table = self.table.as_ptr().add(b << self.bits);
+                    let indices = if self.bits == 4 {
+                        _mm_and_si128(
+                            if half == 0 {
+                                column
+                            } else {
+                                _mm_srli_epi16::<4>(column)
+                            },
+                            _mm_set1_epi8(15),
+                        )
+                    } else {
+                        column
+                    };
+                    let found = if self.bits == 4 {
+                        _mm_shuffle_epi8(_mm_loadu_si128(table.cast()), indices)
+                    } else {
+                        indices
+                    };
+                    for (group, total) in totals.iter_mut().enumerate() {
+                        let mut values = _mm256_cvtepu8_epi32(if group == 0 {
+                            found
+                        } else {
+                            _mm_srli_si128::<8>(found)
+                        });
+                        if self.bits == 8 {
+                            // Gather an aligned four-byte group inside this 256-byte
+                            // table, then select its requested byte. Never overread
+                            // the final table, even for code 255.
+                            let packed = _mm256_i32gather_epi32::<1>(
+                                table.cast(),
+                                _mm256_and_si256(values, _mm256_set1_epi32(-4)),
+                            );
+                            let shift = _mm256_slli_epi32::<3>(_mm256_and_si256(
+                                values,
+                                _mm256_set1_epi32(3),
+                            ));
+                            values = _mm256_and_si256(
+                                _mm256_srlv_epi32(packed, shift),
+                                _mm256_set1_epi32(255),
+                            );
+                        }
+                        *total = _mm256_add_epi32(
+                            *total,
+                            _mm256_mullo_epi32(
+                                values,
+                                _mm256_set1_epi32(i32::from(self.weights[b / 4])),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        let mut out = [0; 16];
+        for (i, total) in totals.into_iter().enumerate() {
+            _mm256_storeu_si256(out.as_mut_ptr().add(i * 8).cast(), total);
+        }
+        out
     }
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     unsafe fn sums_neon<const BITS: usize>(&self, rows: [&[u8]; 16]) -> [u32; 16] {
@@ -558,9 +846,49 @@ impl FastLut {
 mod tests {
     use super::*;
     #[test]
+    fn byte_dot_extreme_unsigned_codes_do_not_saturate_signed_products() {
+        for bits in [4, 8] {
+            for dimension in [16usize, 33, 64, 65, 768, 1024] {
+                for sign in [-1., 1.] {
+                    let dot = ByteDot::new(&vec![sign; dimension], bits).unwrap();
+                    let bytes = if bits == 4 {
+                        dimension.div_ceil(2)
+                    } else {
+                        dimension
+                    };
+                    let data = vec![255; bytes];
+                    let rows = [data.as_slice(); 16];
+                    let want =
+                        [dimension as i32 * 127 * if bits == 4 { 15 } else { 255 } * sign as i32;
+                            16];
+                    assert_eq!(dot.dots16_scalar(rows), want);
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        if std::is_x86_feature_detected!("avx2") {
+                            assert_eq!(unsafe { dot.dots16_avx2(rows) }, want);
+                        }
+                        if std::is_x86_feature_detected!("avx512vnni")
+                            && std::is_x86_feature_detected!("avx512vl")
+                            && std::is_x86_feature_detected!("avx512bw")
+                        {
+                            assert_eq!(unsafe { dot.dots16_vnni(rows) }, want);
+                        }
+                    }
+                    let exact = sign * dimension as f64 * if bits == 4 { 15. } else { 255. };
+                    assert!(dot
+                        .dots(rows)
+                        .iter()
+                        .all(|&got| (got - exact).abs() <= dot.error));
+                }
+            }
+        }
+    }
+    #[test]
     fn byte_dot_matches_integer_oracle_and_bounds_weight_rounding() {
         for bits in [4, 8] {
-            for dimension in [16usize, 17, 31, 32, 33, 255, 256, 768, 769, 1024] {
+            for dimension in [
+                16usize, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 768, 769, 1024,
+            ] {
                 let bytes = if bits == 4 {
                     dimension.div_ceil(2)
                 } else {
@@ -583,6 +911,19 @@ mod tests {
                         .collect();
                     let dot = ByteDot::new(&weights, bits).unwrap();
                     assert!(dot.outliers.len() <= 8);
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        let want = dot.dots16_scalar(rows);
+                        if std::is_x86_feature_detected!("avx2") {
+                            assert_eq!(unsafe { dot.dots16_avx2(rows) }, want);
+                        }
+                        if std::is_x86_feature_detected!("avx512vnni")
+                            && std::is_x86_feature_detected!("avx512vl")
+                            && std::is_x86_feature_detected!("avx512bw")
+                        {
+                            assert_eq!(unsafe { dot.dots16_vnni(rows) }, want);
+                        }
+                    }
                     #[cfg(target_arch = "aarch64")]
                     if std::arch::is_aarch64_feature_detected!("dotprod") {
                         assert_eq!(unsafe { dot.dots16_neon(rows) }, dot.dots16_scalar(rows));
@@ -597,7 +938,8 @@ mod tests {
                         .collect();
                     let (offset, residual) = dot.norm_bound(&weights, &low, &scales).unwrap();
                     for start in (0..16).step_by(4) {
-                        let group = std::array::from_fn(|j| rows[start + j]);
+                        #[cfg(target_arch = "aarch64")]
+                        let group: [&[u8]; 4] = std::array::from_fn(|j| rows[start + j]);
                         #[cfg(target_arch = "aarch64")]
                         if std::arch::is_aarch64_feature_detected!("dotprod") {
                             assert_eq!(unsafe { dot.dots_neon(group) }, dot.dots_scalar(group));
@@ -639,7 +981,8 @@ mod tests {
     fn lookup_transpose_sums_and_error_bounds_match_scalar() {
         for bits in [4, 8] {
             for blocks in [
-                1usize, 3, 15, 16, 17, 31, 96, 192, 255, 256, 257, 768, 769, 1024,
+                1usize, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 96, 192, 255, 256, 257, 768, 769,
+                1024,
             ] {
                 let bytes = if bits == 4 {
                     blocks.div_ceil(2)
@@ -656,6 +999,22 @@ mod tests {
                     };
                     let lut = FastLut::new(blocks, bits, value).unwrap();
                     let want = lut.sums_scalar(rows);
+                    #[cfg(target_arch = "x86_64")]
+                    if bits == 8
+                        && std::is_x86_feature_detected!("avx512f")
+                        && std::is_x86_feature_detected!("avx512bw")
+                        && std::is_x86_feature_detected!("avx512vbmi")
+                    {
+                        assert_eq!(unsafe { lut.sums_vbmi(rows) }, want, "blocks={blocks}");
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if std::is_x86_feature_detected!("avx2") {
+                        assert_eq!(
+                            unsafe { lut.sums_avx2(rows) },
+                            want,
+                            "bits={bits} blocks={blocks}"
+                        );
+                    }
                     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
                     assert_eq!(
                         unsafe {
@@ -689,12 +1048,24 @@ mod tests {
                 let lut = FastLut::new(blocks, bits, |_, c| c as f64).unwrap();
                 let saturated = vec![255; bytes];
                 let rows = [saturated.as_slice(); 16];
+                #[cfg(target_arch = "x86_64")]
+                if bits == 8
+                    && std::is_x86_feature_detected!("avx512f")
+                    && std::is_x86_feature_detected!("avx512bw")
+                    && std::is_x86_feature_detected!("avx512vbmi")
+                {
+                    assert_eq!(unsafe { lut.sums_vbmi(rows) }, lut.sums_scalar(rows));
+                }
                 assert_eq!(
                     lut.sums_scalar(rows),
                     [(0..blocks)
                         .map(|b| u32::from(lut.weights[b / 4]) * 255)
                         .sum::<u32>(); 16]
                 );
+                #[cfg(target_arch = "x86_64")]
+                if std::is_x86_feature_detected!("avx2") {
+                    assert_eq!(unsafe { lut.sums_avx2(rows) }, lut.sums_scalar(rows));
+                }
                 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
                 assert_eq!(
                     unsafe {

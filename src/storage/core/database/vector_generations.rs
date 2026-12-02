@@ -330,7 +330,20 @@ impl Database {
                 Result<crate::wal::PreEncodedRecord, QueryError>,
             >(QUEUED);
             let (file, relative) = (&file, &relative);
+            // The encoder allocates governed WAL frames on a fresh thread.
+            // Retain the caller's reclaim owner so admission can evict clean
+            // build buffers instead of refusing while reclaimable pages remain.
+            let reclaim_database = crate::engine::executor::mem_budget::current_reclaim_database();
             let producer = scope.spawn(move || {
+                let _reclaim_scope = reclaim_database
+                    .as_ref()
+                    .map(crate::engine::executor::mem_budget::ReclaimDatabaseScope::enter);
+                if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+                    eprintln!(
+                        "[paged] wal encoder reclaim_context={}",
+                        reclaim_database.is_some()
+                    );
+                }
                 let mut offset = 0u64;
                 while offset < total {
                     let count = (total - offset).min(CHUNK as u64) as usize;
