@@ -89,8 +89,12 @@ def preflight_source(args, conn):
         problems.append(f"binlog_format={vars_['fmt']}: run SET GLOBAL binlog_format=ROW on the source")
     if vars_["img"] != "FULL":
         problems.append(f"binlog_row_image={vars_['img']}: run SET GLOBAL binlog_row_image=FULL on the source")
-    if str(vars_["vo"] or "") != "":
-        problems.append(f"binlog_row_value_options={vars_['vo']}: run SET GLOBAL binlog_row_value_options='' on the source")
+    vo = str(vars_["vo"] or "").strip()
+    if vo and vo.lower() != "partial_json":
+        problems.append(
+            f"binlog_row_value_options={vars_['vo']}: expected '' or 'PARTIAL_JSON'; "
+            "run SET GLOBAL binlog_row_value_options='' on the source"
+        )
     if problems:
         die("source preflight failed:\n  - " + "\n  - ".join(problems))
     if vars_["sid"] == args.replica_server_id:
