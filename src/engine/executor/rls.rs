@@ -330,7 +330,21 @@ pub(super) fn enforce_statement(
                 }
             }
         }
-        Statement::DropTable { names, .. } => dropped.extend(names.iter().map(String::as_str)),
+        Statement::DropTable {
+            names, temporary, ..
+        } => {
+            if !temporary {
+                for name in names {
+                    if session.resolve_temp_table_name(name).is_none() {
+                        whole_table.push(name.as_str());
+                        dropped.push(name.as_str());
+                    }
+                }
+            }
+        }
+        Statement::RenameTables { pairs } => {
+            whole_table.extend(pairs.iter().map(|(name, _)| name.as_str()))
+        }
         _ => return Ok(()),
     }
     if !whole_table.is_empty() {

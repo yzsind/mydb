@@ -103,7 +103,8 @@ impl SpatialFunctionSpec {
             SpatialResultClass::Geometry => ColumnType::Geometry,
             SpatialResultClass::Double => ColumnType::Double,
             SpatialResultClass::Integer => ColumnType::LongLong,
-            SpatialResultClass::Blob | SpatialResultClass::Text => ColumnType::Blob,
+            SpatialResultClass::Blob => ColumnType::Blob,
+            SpatialResultClass::Text => ColumnType::VarString,
             SpatialResultClass::Json => ColumnType::Json,
             SpatialResultClass::String => ColumnType::VarString,
             SpatialResultClass::XAccessor => {
@@ -478,7 +479,7 @@ fn eval_checked(upper: &str, name: &str, values: &[Value]) -> Result<Value, Quer
             require_planar(name, &g)?;
             match algo::envelope(&g.geom) {
                 Some(geom) => geom_to_value(Geometry::new(g.srid, geom)),
-                None => Ok(Value::Null),
+                None => geom_to_value(Geometry::new(g.srid, Geom::GeometryCollection(Vec::new()))),
             }
         }
         "ST_CONVEXHULL" => {
@@ -1696,7 +1697,10 @@ fn simplify_geometry(name: &str, values: &[Value]) -> Result<Value, QueryError> 
         if dx == 0.0 && dy == 0.0 {
             return coord_distance(point, start);
         }
-        ((dy * point.x - dx * point.y + end.x * start.y - end.y * start.x).abs()) / dx.hypot(dy)
+        let length = dx.hypot(dy);
+        let (ux, uy) = (dx / length, dy / length);
+        let along = ((point.x - start.x) * ux + (point.y - start.y) * uy).clamp(0.0, length);
+        ((point.x - start.x) - along * ux).hypot((point.y - start.y) - along * uy)
     }
     fn simplify_line(points: &[Coord], tolerance: f64) -> Result<Vec<Coord>, QueryError> {
         if points.len() <= 2 {
@@ -2015,6 +2019,9 @@ fn ring_is_simple(ring: &[Coord]) -> bool {
 /// A line is simple if no pair of non-adjacent segments intersects (a closed
 /// ring is allowed to meet only at its shared endpoint).
 fn line_is_simple(cs: &[Coord]) -> bool {
+    if cs.len() >= 2 && cs.iter().all(|point| *point == cs[0]) {
+        return false;
+    }
     if cs.len() < 3 {
         return true;
     }
@@ -2105,7 +2112,7 @@ mod registry_contract_tests {
         assert_eq!(eval("ST_X", "ST_X", &[Value::Null]).unwrap(), Value::Null);
         let empty = eval("GEOMETRYCOLLECTION", "GEOMETRYCOLLECTION", &[]).unwrap();
         assert!(!matches!(empty, Value::Null));
-        assert_eq!(result_type("ST_ASWKT", 1), Some(ColumnType::Blob));
+        assert_eq!(result_type("ST_ASWKT", 1), Some(ColumnType::VarString));
         assert_eq!(result_type("ST_ASWKB", 1), Some(ColumnType::Blob));
     }
 }

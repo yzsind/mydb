@@ -3802,15 +3802,6 @@ fn execute_select_inner(
         let physical = planner::plan_prepared_physical_select(db, &stmt)?;
         return execute_physical_select(db, txn, &stmt, &physical);
     }
-    if stmt.from.iter().any(|table| table.system_time.is_some())
-        || stmt
-            .joins
-            .iter()
-            .any(|join| join.table.system_time.is_some())
-    {
-        let physical = planner::plan_prepared_physical_select(db, &stmt)?;
-        return execute_physical_select(db, txn, &stmt, &physical);
-    }
     // Correlated LATERAL / anonymous parenthesised derived JOIN targets still
     // route to the scope-preserving path. Ordinary table/CTE/GenerateSeries
     // joins, including FULL joins, are regular
@@ -3849,6 +3840,15 @@ fn execute_select_inner(
     }
     if !stmt.joins.is_empty() && super::cte::select_has_join_derived(&stmt) {
         return execute_select_with_cte_joins(db, txn, stmt, registry);
+    }
+    if stmt.from.iter().any(|table| table.system_time.is_some())
+        || stmt
+            .joins
+            .iter()
+            .any(|join| join.table.system_time.is_some())
+    {
+        let physical = planner::plan_prepared_physical_select(db, &stmt)?;
+        return execute_physical_select(db, txn, &stmt, &physical);
     }
     if stmt
         .from
@@ -5850,6 +5850,14 @@ fn json_table_jsonb_to_value(
     }
     let scalar = match node.json_type() {
         JsonType::Null => return Ok(Value::Null),
+        JsonType::Boolean
+            if matches!(
+                data_type,
+                DataType::Char(_) | DataType::VarChar(_) | DataType::Text(_)
+            ) =>
+        {
+            Value::String(node.as_bool().unwrap_or(false).to_string())
+        }
         JsonType::Boolean => Value::Int(i64::from(node.as_bool().unwrap_or(false))),
         JsonType::Integer => Value::Int(node.as_i64().unwrap_or_default()),
         JsonType::UnsignedInteger => Value::UInt(
@@ -5937,11 +5945,17 @@ fn json_table_jsonb_to_value(
         DataType::DateTime { fsp } | DataType::Timestamp { fsp } => json_table_require_conversion(
             crate::engine::expr::cast_value_to_datetime(&scalar, *fsp),
         ),
-        DataType::Char(_)
-        | DataType::VarChar(_)
-        | DataType::Text(_)
-        | DataType::Enum(_)
-        | DataType::Set(_) => Ok(Value::String(crate::engine::expr::string_value(&scalar))),
+        DataType::Char(length) | DataType::VarChar(length) => {
+            let text = crate::engine::expr::string_value(&scalar);
+            if length.is_some_and(|length| text.chars().count() > length) {
+                return Err(crate::error::catalog::ER_JT_VALUE_OUT_OF_RANGE
+                    .error("JSON_TABLE string exceeds its declared length"));
+            }
+            Ok(Value::String(text))
+        }
+        DataType::Text(_) | DataType::Enum(_) | DataType::Set(_) => {
+            Ok(Value::String(crate::engine::expr::string_value(&scalar)))
+        }
         DataType::Binary(_) | DataType::VarBinary(_) | DataType::Blob(_) => Ok(Value::Bytes(
             crate::engine::expr::string_value(&scalar).into_bytes(),
         )),
@@ -7109,6 +7123,8 @@ pub(crate) fn const_operator_supported(stmt: &Select) -> bool {
         && stmt.selection.is_none()
         && stmt.order_by.is_empty()
         && !stmt.distinct
+        && !stmt.sql_calc_found_rows
+        && !crate::engine::executor::dispatch::select_has_window_functions(stmt)
         && !stmt.for_update
         && stmt.lock_clause.is_none()
         && stmt.projection.iter().all(|item| match item {

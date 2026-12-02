@@ -5243,6 +5243,24 @@ fn eval_expr_legacy_inner(
                     }
                 }
             }
+            if name.eq_ignore_ascii_case("ORD") && args.len() == 1 {
+                let value = eval_expr_legacy(&args[0], table, values)?;
+                if !matches!(value, Value::Null | Value::Bytes(_)) {
+                    let charset =
+                        expr_collation(&args[0], table).map_or(connection_charset(), |c| c.charset);
+                    let text = string_value(&value);
+                    let first = text
+                        .chars()
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
+                    let bytes = crate::charset::encode_string(charset, &first)?;
+                    return Ok(Value::Int(
+                        bytes.iter().fold(0i64, |n, b| (n << 8) | i64::from(*b)),
+                    ));
+                }
+                return eval_ord_value(value);
+            }
             let bound_args;
             let args = if name.eq_ignore_ascii_case("WEIGHT_STRING")
                 || name.eq_ignore_ascii_case("WEIGHT_STRING_TYPED")
@@ -5262,6 +5280,10 @@ fn eval_expr_legacy_inner(
             } else {
                 args
             };
+            let binary_conversion = matches!(
+                name.to_ascii_uppercase().as_str(),
+                "CAST" | "CONVERT_USING"
+            ) && matches!(args.get(1),Some(Expr::Literal(Literal::String(target))) if target.eq_ignore_ascii_case("BINARY"));
             let evaluate = || {
                 with_compare_collation(function_collation, || {
                     eval_function(name, args, |arg| {
@@ -5277,7 +5299,15 @@ fn eval_expr_legacy_inner(
                             value,
                             |arg| crate::engine::expr_type::infer_expr_type_in_table(arg, table),
                         )?;
-                        function_arg_with_table_octets(name, arg, table, value)
+                        if binary_conversion
+                            && args.first().is_some_and(|first| std::ptr::eq(first, arg))
+                        {
+                            let charset = expr_collation(arg, table)
+                                .map_or(connection_charset(), |info| info.charset);
+                            value_in_charset_octets(value, charset)
+                        } else {
+                            function_arg_with_table_octets(name, arg, table, value)
+                        }
                     })
                 })
             };
@@ -5525,7 +5555,12 @@ pub(crate) fn bind_column_defaults(
                 }
             })
             .is_err();
-            if depends_on_row {
+            if depends_on_row
+                || crate::parser::visit::any_expr(
+                    &ast,
+                    |node| matches!(node,Expr::Function{name,..} if crate::storage::sequence::is_sequence_function(name)),
+                )
+            {
                 return Ok(Some(ast));
             }
         }
@@ -7038,7 +7073,7 @@ fn eval_function_inner(
                     cast_to_integer(&value, true)
                 }
                 "CHAR" => {
-                    let s = if matches!(value, Value::Geometry(_)) {
+                    let s = if matches!(value, Value::Geometry(_) | Value::Bytes(_)) {
                         match string_value_for_connection(&value) {
                             Ok(text) => text,
                             Err(err) => {
@@ -7334,6 +7369,7 @@ fn eval_function_inner(
             }
             let charset_name = string_value(&eval_arg(&args[1])?);
             let charset = crate::charset::resolve_charset(&charset_name)?;
+            crate::charset::resolve_collation(charset.default_collation)?;
             let value = eval_arg(&args[0])?;
             if matches!(value, Value::Null) {
                 return Ok(Value::Null);
@@ -7834,11 +7870,7 @@ fn eval_function_inner(
                         if binary {
                             s == needle
                         } else {
-                            compare_strings_with_collation(
-                                s,
-                                &needle,
-                                current_compare_collation_id(),
-                            ) == Ordering::Equal
+                            find_in_set_strings_equal(s, &needle, current_compare_collation_id())
                         }
                     })
                     .map(|p| p + 1)
@@ -7942,7 +7974,17 @@ fn eval_function_inner(
             if idx < 1 || idx >= values.len() as u64 {
                 Ok(Value::Null)
             } else {
-                Ok(values[idx as usize].clone())
+                let value = &values[idx as usize];
+                Ok(if matches!(value, Value::Null) {
+                    Value::Null
+                } else if values[1..]
+                    .iter()
+                    .any(|value| matches!(value, Value::Bytes(_)))
+                {
+                    Value::Bytes(value_bytes(value))
+                } else {
+                    Value::String(string_value(value))
+                })
             }
         }
         "FORMAT" => {
@@ -9442,7 +9484,7 @@ where
                     .as_bytes()
                     .iter()
                     .copied()
-                    .filter(|&b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+                    .filter(|&b| !b.is_ascii_whitespace() && b != 0x0b)
                     .collect();
                 let config = base64::engine::general_purpose::GeneralPurposeConfig::new()
                     .with_decode_allow_trailing_bits(true);
@@ -13254,6 +13296,15 @@ pub(crate) fn mysql_case_char(c: char, upper: bool) -> char {
 /// Full-string equality under the default collation, for the
 /// set-membership functions (`FIND_IN_SET` / `FIELD`). Binary-string
 /// operands must stay on byte equality at the call site.
+pub(crate) fn find_in_set_strings_equal(left: &str, right: &str, collation: Option<u16>) -> bool {
+    let mut info = *collation
+        .and_then(crate::charset::resolve_collation_id)
+        .unwrap_or_else(crate::charset::default_collation_info);
+    info.pad_space = false;
+    info.pad_attribute = "NO PAD";
+    crate::charset::compare_strings_for_info(&info, left, right).is_eq()
+}
+
 pub(crate) fn default_strings_equal(left: &str, right: &str) -> bool {
     crate::charset::default_compare_strings(left, right) == Ordering::Equal
 }
@@ -20986,6 +21037,17 @@ fn expr_collation_checked(
                 charset: info.charset,
                 collation_id: info.id,
                 coercibility: ty.coercibility,
+            });
+        }
+        if matches!(
+            name.to_ascii_uppercase().as_str(),
+            "ST_ASTEXT" | "ST_ASWKT" | "ST_GEOMETRYTYPE" | "ST_GEOHASH"
+        ) {
+            let info = connection_collation_info();
+            return Some(ExprCollation {
+                charset: info.charset,
+                collation_id: info.id,
+                coercibility: 4,
             });
         }
         if name.eq_ignore_ascii_case("TO_BASE64") {
@@ -30503,15 +30565,23 @@ where
     expect_arg_count(name, args, 2)?;
     let candidate_val = eval_arg(&args[0])?;
     let array_val = eval_arg(&args[1])?;
+    eval_json_member_of_values(&candidate_val, &array_val, expr_is_boolean_typed(&args[0]))
+}
+
+pub(crate) fn eval_json_member_of_values(
+    candidate_val: &Value,
+    array_val: &Value,
+    boolean_candidate: bool,
+) -> Result<Value, QueryError> {
     if matches!(candidate_val, Value::Null) || matches!(array_val, Value::Null) {
         return Ok(Value::Null);
     }
     // Binary path: iterate the array in place, encode the candidate once,
     // compare node-to-node (no per-element DOM re-encode). The candidate is
     // a scalar SQL value → JSON scalar (a string stays a JSON string).
-    let array_bytes = json_doc_bytes(&array_val, 2, "member of")?;
+    let array_bytes = json_doc_bytes(array_val, 2, "member of")?;
     let root = crate::engine::json::JsonbRef::new(&array_bytes)?;
-    let candidate_jsonb = value_to_jsonb_typed(&candidate_val, expr_is_boolean_typed(&args[0]));
+    let candidate_jsonb = value_to_jsonb_typed(candidate_val, boolean_candidate);
     let cand_ref = crate::engine::json::JsonbRef::new(&candidate_jsonb)?;
     let found = if root.is_array() {
         root.array_iter().any(|item| {
@@ -33286,6 +33356,7 @@ pub(crate) fn is_charset_octet_function(name: &str) -> bool {
         "HEX",
         "LENGTH",
         "OCTET_LENGTH",
+        "BIT_LENGTH",
         "CRC32",
         "TO_BASE64",
         "ORD",

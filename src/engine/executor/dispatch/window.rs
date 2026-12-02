@@ -591,6 +591,7 @@ fn prepare_window_execution(
     db: &Arc<Database>,
     mut stmt: Select,
 ) -> Result<WindowExecutionPlan, QueryError> {
+    crate::planner::rewrite_enum_set_numeric_semantics(db, &mut stmt);
     // Describing/preflighting the same window may precede actual lowering.
     // Borrow its bound for this plan, and hide it from nested query blocks;
     // consuming the TLS hint here made the execution plan lose Top-K after
@@ -3660,6 +3661,11 @@ fn evaluate_window_per_partition_inner(
     )? {
         return Ok(out);
     }
+    let mut result_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    result_charge.add_non_spillable(rows.len().saturating_mul(std::mem::size_of::<Value>()))?;
+    let mut value_payload_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    use crate::engine::executor::memory_footprint::AllocatedBytes;
+
     let mut result = vec![Value::Null; rows.len()];
     let peer_fields = window_sort_fields(columns, order_by);
     // Functions that ignore the frame entirely (per MySQL semantics).
@@ -3929,17 +3935,24 @@ fn evaluate_window_per_partition_inner(
                 })?;
                 let typed_arg =
                     crate::engine::executor::select::aggregate::json_aggregate_value_expr(arg);
+                let mut input_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                 let vals: Vec<Vec<u8>> = partition
                     .iter()
                     .map(|&i| -> Result<_, QueryError> {
                         let value = eval_expr_against_columns(&typed_arg, columns, &rows[i])?;
-                        Ok(match value {
+                        let bytes = match value {
                             Value::Json(bytes) => bytes,
                             value => crate::engine::expr::value_to_jsonb_typed(
                                 &value,
                                 crate::engine::expr::expr_is_boolean_typed(arg),
                             ),
-                        })
+                        };
+                        input_charge.add(
+                            bytes
+                                .capacity()
+                                .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                        )?;
+                        Ok(bytes)
                     })
                     .collect::<Result<_, QueryError>>()?;
                 for (pos, &row_idx) in partition.iter().enumerate() {
@@ -3947,6 +3960,7 @@ fn evaluate_window_per_partition_inner(
                         crate::engine::cancel::check_cancelled()?;
                     }
                     let range = frame_ranges[pos];
+                    let mut scratch = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                     let mut arr = Vec::new();
                     if range.end >= range.start {
                         for frame_pos in range.start..=range.end {
@@ -3956,16 +3970,25 @@ fn evaluate_window_per_partition_inner(
                             if frame_position_excluded(&range, frame_pos) {
                                 continue;
                             }
+                            scratch.add(
+                                vals[frame_pos]
+                                    .len()
+                                    .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                            )?;
                             arr.push(vals[frame_pos].clone());
                         }
                     }
-                    result[row_idx] = if arr.is_empty() {
+                    let value = if arr.is_empty() {
                         Value::Null
                     } else {
                         crate::engine::expr::checked_json_value(crate::engine::json::build_array(
                             &arr,
                         ))?
                     };
+                    result_charge.add(
+                        crate::engine::executor::mem_budget::estimate_value_bytes(&value),
+                    )?;
+                    result[row_idx] = value;
                 }
             }
             "JSON_OBJECTAGG" => {
@@ -3977,6 +4000,7 @@ fn evaluate_window_per_partition_inner(
                 }
                 let key_expr =
                     crate::engine::executor::select::aggregate::json_objectagg_key_expr(&args[0]);
+                let mut input_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                 let pairs: Vec<(Value, Vec<u8>)> = partition
                     .iter()
                     .map(|&i| -> Result<_, QueryError> {
@@ -3985,6 +4009,11 @@ fn evaluate_window_per_partition_inner(
                             &eval_expr_against_columns(&args[1], columns, &rows[i])?,
                             crate::engine::expr::expr_is_boolean_typed(&args[1]),
                         );
+                        input_charge.add(
+                            crate::engine::executor::mem_budget::estimate_value_bytes(&key)
+                                .saturating_add(val.capacity())
+                                .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                        )?;
                         Ok((key, val))
                     })
                     .collect::<Result<_, QueryError>>()?;
@@ -3993,6 +4022,7 @@ fn evaluate_window_per_partition_inner(
                         crate::engine::cancel::check_cancelled()?;
                     }
                     let range = frame_ranges[pos];
+                    let mut scratch = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                     let mut map = std::collections::BTreeMap::new();
                     if range.end >= range.start {
                         for frame_pos in range.start..=range.end {
@@ -4009,17 +4039,26 @@ fn evaluate_window_per_partition_inner(
                                     "JSON documents may not contain NULL member names",
                                 ));
                             }
-                            map.insert(value_to_string(key), val.clone());
+                            let key = value_to_string(key);
+                            if !map.contains_key(&key) {
+                                scratch
+                                    .add(key.len().saturating_add(val.len()).saturating_add(96))?;
+                            }
+                            map.insert(key, val.clone());
                         }
                     }
                     let pairs = map.into_iter().collect::<Vec<_>>();
-                    result[row_idx] = if pairs.is_empty() {
+                    let value = if pairs.is_empty() {
                         Value::Null
                     } else {
                         crate::engine::expr::checked_json_value(crate::engine::json::build_object(
                             &pairs,
                         ))?
                     };
+                    result_charge.add(
+                        crate::engine::executor::mem_budget::estimate_value_bytes(&value),
+                    )?;
+                    result[row_idx] = value;
                 }
             }
             "NTILE" => {
@@ -4082,6 +4121,7 @@ fn evaluate_window_per_partition_inner(
                         continue;
                     };
                     let v = eval_expr_against_columns(arg, columns, &rows[partition[first_pos]])?;
+                    value_payload_charge.add_with_workspace(v.allocated_bytes())?;
                     result[row_idx] = v;
                 }
             }
@@ -4105,6 +4145,7 @@ fn evaluate_window_per_partition_inner(
                         continue;
                     };
                     let v = eval_expr_against_columns(arg, columns, &rows[partition[last_pos]])?;
+                    value_payload_charge.add_with_workspace(v.allocated_bytes())?;
                     result[row_idx] = v;
                 }
             }
@@ -4161,6 +4202,7 @@ fn evaluate_window_per_partition_inner(
                             break;
                         }
                     }
+                    value_payload_charge.add_with_workspace(value.allocated_bytes())?;
                     result[row_idx] = value;
                 }
             }
@@ -4279,6 +4321,7 @@ fn evaluate_window_per_partition_inner(
                             None => Value::Null,
                         }
                     };
+                    value_payload_charge.add_with_workspace(value.allocated_bytes())?;
                     result[row_idx] = value;
                 }
             }

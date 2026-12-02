@@ -1496,12 +1496,14 @@ fn runtime_filter_on_optional_probe_keeps_unmatched_preserved_build_rows() {
                 operator.build_plan = Some(&build_plan);
                 let mut keys = ExactIntKeySetBuilder::with_capacity(1).unwrap();
                 keys.insert(1);
-                assert!(operator.install_runtime_filter(RuntimeFilter::ExactIntKey {
-                    keys: vec![Expr::CompoundIdentifier(vec!["p".into(), "k".into()])],
-                    null_safe: vec![false],
-                    filter: Arc::new(keys.finish().unwrap()),
-                    rejected: Arc::new(std::sync::OnceLock::new()),
-                }));
+                assert!(
+                    !operator.install_runtime_filter(RuntimeFilter::ExactIntKey {
+                        keys: vec![Expr::CompoundIdentifier(vec!["p".into(), "k".into()])],
+                        null_safe: vec![false],
+                        filter: Arc::new(keys.finish().unwrap()),
+                        rejected: Arc::new(std::sync::OnceLock::new()),
+                    })
+                );
                 let reduction_was_requested = operator.reduce_build_from_probe;
                 // Also defend initialization against an incorrectly retained
                 // reduction request after a build-side change.

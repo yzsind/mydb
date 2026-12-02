@@ -2205,6 +2205,17 @@ pub trait QueryEngine: Send + Sync + 'static {
         self.execute(session, sql)
     }
 
+    /// Authorize before the protocol asks a client to disclose a local file.
+    fn preflight_load_data_local(
+        &self,
+        _session: &mut SessionContext,
+        _load: &crate::parser::LoadData,
+    ) -> Result<(), QueryError> {
+        Err(mysql_errors::unsupported(
+            "LOAD DATA LOCAL preflight by this engine",
+        ))
+    }
+
     fn execute_load_data_statement(
         &self,
         _session: &mut SessionContext,
@@ -3992,6 +4003,25 @@ impl SessionContext {
         }
     }
 
+    pub(crate) fn track_sql_prepared_result(
+        &mut self,
+        name: &str,
+        response: &mut QueryResponse,
+        before: u64,
+    ) {
+        if let Some(prepared) = self
+            .sql_prepared_statements
+            .statements
+            .get(&name.to_ascii_lowercase())
+        {
+            prepared.pfs.counters.rows_examined.fetch_add(
+                super::prepared_counters::examined(self.status.as_ref()).saturating_sub(before),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            prepared.pfs.counters.observe(response, self.status.clone());
+        }
+    }
+
     pub(crate) fn record_sql_prepared_execute(
         &mut self,
         name: &str,
@@ -4006,6 +4036,11 @@ impl SessionContext {
             return;
         };
         let stat = &mut prepared.pfs;
+        let warnings = statement_warnings_snapshot();
+        stat.counters.warnings.fetch_add(
+            warnings.total_len().saturating_sub(warnings.error_count()) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let timer = u64::try_from(elapsed.as_nanos().saturating_mul(1_000)).unwrap_or(u64::MAX);
         stat.count_execute = stat.count_execute.saturating_add(1);
         stat.sum_timer_execute = stat.sum_timer_execute.saturating_add(timer);

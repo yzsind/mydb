@@ -4195,6 +4195,8 @@ fn exec_stmt(
                 .into());
             };
             let execute_started = std::time::Instant::now();
+            let examined_before =
+                crate::engine::prepared_counters::examined(session.status.as_ref());
             let params = using
                 .iter()
                 .map(|target| read_target(session, &frame.locals, target))
@@ -4232,7 +4234,7 @@ fn exec_stmt(
                     &mut retry_statement,
                 )
             };
-            let response = match overflow_context {
+            let mut response = match overflow_context {
                 Some(context) => {
                     crate::engine::expr::with_integer_overflow_context(context, execute)
                 }
@@ -4241,6 +4243,9 @@ fn exec_stmt(
             session.current_database = saved_database;
             session.xml_parameter_types = saved_xml_types;
             session.xml_parameter_binding = saved_xml_binding;
+            if let Ok(response) = &mut response {
+                session.track_sql_prepared_result(name, response, examined_before);
+            }
             session.record_sql_prepared_execute(name, execute_started.elapsed(), response.is_err());
             let response = response?;
             collect_routine_response(session, frame, response)?;

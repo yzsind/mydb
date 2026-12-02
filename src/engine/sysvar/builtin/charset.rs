@@ -19,6 +19,9 @@ pub(crate) fn server_charset_defaults() -> (&'static str, &'static str) {
     *SERVER_CHARSET.read().unwrap()
 }
 
+static CONNECTION_CHARSET: std::sync::RwLock<Option<(&'static str, &'static str)>> =
+    std::sync::RwLock::new(None);
+
 fn global_block_encryption_mode_cell() -> &'static std::sync::RwLock<String> {
     static VALUE: std::sync::OnceLock<std::sync::RwLock<String>> = std::sync::OnceLock::new();
     VALUE.get_or_init(|| std::sync::RwLock::new("aes-128-ecb".to_string()))
@@ -119,34 +122,83 @@ pub(crate) fn register(reg: &mut Registry) {
             Ok(())
         },
     ));
-    reg.register(SysVar::session_backed(
-        SysVarDef::new(
-            "character_set_connection",
-            Scope::Both,
-            DataType::String { max_len: Some(64) },
+    for (name, charset_variable) in [
+        ("character_set_connection", true),
+        ("collation_connection", false),
+    ] {
+        let mut variable = SysVar::settable(
+            SysVarDef::new(name, Scope::Both, DataType::String { max_len: Some(64) })
+                .with_doc("Connection encoding; charset and collation are updated together."),
+            move |ctx| {
+                let value = if ctx.scope == Scope::Session {
+                    ctx.session.map(|session| {
+                        if charset_variable {
+                            session.character_set_connection.clone()
+                        } else {
+                            session.collation_connection.clone()
+                        }
+                    })
+                } else {
+                    None
+                }
+                .unwrap_or_else(|| {
+                    let pair = CONNECTION_CHARSET.read().unwrap().unwrap_or((
+                        crate::charset::DEFAULT_CHARSET,
+                        crate::charset::DEFAULT_COLLATION,
+                    ));
+                    if charset_variable { pair.0 } else { pair.1 }.into()
+                });
+                SysVarValue::String(value)
+            },
+            move |ctx, value| {
+                let raw = value.to_display_string();
+                let pair = if charset_variable {
+                    let charset = crate::charset::resolve_charset(&raw)?;
+                    let collation = if charset.name == "utf8mb4" {
+                        ctx.session.sysvars.default_collation_for_utf8mb4
+                    } else {
+                        crate::charset::default_collation_for_charset(charset.name)?
+                    };
+                    (
+                        charset.name,
+                        crate::charset::resolve_collation(collation)?.name,
+                    )
+                } else {
+                    let collation = crate::charset::resolve_collation(&raw)?;
+                    (collation.charset, collation.name)
+                };
+                if ctx.is_global() {
+                    *CONNECTION_CHARSET.write().unwrap() = Some(pair);
+                } else {
+                    ctx.session.character_set_connection = pair.0.into();
+                    ctx.session.collation_connection = pair.1.into();
+                }
+                Ok(())
+            },
         )
-        .with_doc("Charset used for literal comparison."),
-        |ctx| match ctx.session {
-            Some(s) => SysVarValue::String(s.character_set_connection.clone()),
-            None => SysVarValue::String(crate::charset::DEFAULT_CHARSET.to_string()),
-        },
-        |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            let raw = v.to_display_string();
-            // The connection repertoire includes server-side Unicode
-            // charsets (utf16/utf32) that are intentionally not legal as a
-            // client protocol encoding.
-            let cs = crate::charset::resolve_charset(&raw)?;
-            warn_deprecated_charset(cs.name);
-            ctx.session.character_set_connection = cs.name.to_string();
-            ctx.session.collation_connection = if cs.name == "utf8mb4" {
-                ctx.session.sysvars.default_collation_for_utf8mb4
+        .with_validation(move |_, value| {
+            let raw = value.to_display_string();
+            if charset_variable {
+                let charset = crate::charset::resolve_charset(&raw)?;
+                crate::charset::resolve_collation(crate::charset::default_collation_for_charset(
+                    charset.name,
+                )?)?;
             } else {
-                crate::charset::default_collation_for_charset(cs.name)?
+                crate::charset::resolve_collation(&raw)?;
             }
-            .to_string();
             Ok(())
-        },
-    ));
+        });
+        if charset_variable {
+            variable.inherit = Some(std::sync::Arc::new(|ctx, _| {
+                if let Some((charset, collation)) = *CONNECTION_CHARSET.read().unwrap() {
+                    ctx.session.character_set_connection = charset.into();
+                    ctx.session.collation_connection = collation.into();
+                }
+                Ok(())
+            }));
+        }
+        reg.register(variable);
+    }
     reg.register(SysVar::session_backed(
         SysVarDef::new(
             "character_set_results",
@@ -177,27 +229,7 @@ pub(crate) fn register(reg: &mut Registry) {
             Ok(())
         },
     ));
-    reg.register(SysVar::session_backed(
-        SysVarDef::new(
-            "collation_connection",
-            Scope::Both,
-            DataType::String { max_len: Some(64) },
-        )
-        .with_doc("Collation used for literal comparison."),
-        |ctx| match ctx.session {
-            Some(s) => SysVarValue::String(s.collation_connection.clone()),
-            None => SysVarValue::String(crate::charset::DEFAULT_COLLATION.to_string()),
-        },
-        |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            let raw = v.to_display_string();
-            let col = crate::charset::resolve_collation(&raw)?;
-            crate::charset::resolve_charset(col.charset)?;
-            warn_deprecated_collation(col.charset);
-            ctx.session.collation_connection = col.name.to_string();
-            ctx.session.character_set_connection = col.charset.to_string();
-            Ok(())
-        },
-    ));
+
     // These variables describe one default encoding, so updates keep the
     // charset/collation pair coherent in both scopes.
     for (name, charset_variable) in [("character_set_server", true), ("collation_server", false)] {
@@ -292,6 +324,8 @@ pub(crate) fn register(reg: &mut Registry) {
             let cs = crate::charset::resolve_client_charset(&raw)?;
             warn_deprecated_charset(cs.name);
             ctx.session.sysvars.character_set_database = Some(cs.name.to_string());
+            ctx.session.sysvars.collation_database =
+                Some(crate::charset::default_collation_for_charset(cs.name)?.into());
             Ok(())
         },
     ));
@@ -322,6 +356,7 @@ pub(crate) fn register(reg: &mut Registry) {
             let col = crate::charset::resolve_collation(&raw)?;
             warn_deprecated_collation(col.charset);
             ctx.session.sysvars.collation_database = Some(col.name.to_string());
+            ctx.session.sysvars.character_set_database = Some(col.charset.into());
             Ok(())
         },
     ));

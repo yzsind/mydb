@@ -42,6 +42,8 @@ impl std::error::Error for ConfigError {}
 pub struct StartupSysVarAssignment {
     pub name: String,
     pub value: SysVarValue,
+    pub source_path: Option<PathBuf>,
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1278,8 +1280,15 @@ pub fn bootstrap(args: &[String]) -> Result<StartupConfig, ConfigError> {
         .set(startup_environment(std::env::vars_os(), &resolved))
         .map_err(|_| ConfigError::new("startup configuration was initialized more than once"))?;
 
-    let (sysvars, warnings) =
+    let (mut sysvars, warnings) =
         resolve_sysvar_entries(&entries, &resolved, &env, config_path.as_deref())?;
+    let cli_names = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("--"))
+        .filter_map(|arg| find_spec(arg.split('=').next().unwrap_or(arg)))
+        .map(|(spec, _)| spec.name)
+        .collect::<std::collections::HashSet<_>>();
+    sysvars.retain(|assignment| assignment.apply || !cli_names.contains(assignment.name.as_str()));
     Ok(StartupConfig {
         config_path,
         warnings,
@@ -1626,10 +1635,24 @@ fn resolve_sysvar_entries(
 ) -> Result<(Vec<StartupSysVarAssignment>, Vec<String>), ConfigError> {
     let registry = crate::engine::sysvar::registry();
     let mut selected: HashMap<String, (&Entry, SysVarValue)> = HashMap::new();
+    let mut provenance = HashMap::new();
     let mut warnings = Vec::new();
     for wanted_group in [Group::Mysqld, Group::Mydb] {
         for entry in entries.iter().filter(|entry| entry.group == wanted_group) {
-            if find_spec(&entry.key).is_some() {
+            if let Some((spec, _)) = find_spec(&entry.key) {
+                if !env.contains_key(spec.env) {
+                    if let Some(var) = registry.get(spec.name) {
+                        provenance.insert(
+                            var.def.name.to_string(),
+                            StartupSysVarAssignment {
+                                name: var.def.name.into(),
+                                value: SysVarValue::String(entry.value.clone()),
+                                source_path: path.map(Path::to_path_buf),
+                                apply: false,
+                            },
+                        );
+                    }
+                }
                 continue;
             }
             // A registered `mydb_foo` variable may be written either by its
@@ -1701,8 +1724,14 @@ fn resolve_sysvar_entries(
                 continue;
             }
         }
-        assignments.push(StartupSysVarAssignment { name, value });
+        assignments.push(StartupSysVarAssignment {
+            name,
+            value,
+            source_path: path.map(Path::to_path_buf),
+            apply: true,
+        });
     }
+    assignments.extend(provenance.into_values());
     assignments.sort_by(|a, b| a.name.cmp(&b.name));
     Ok((assignments, warnings))
 }

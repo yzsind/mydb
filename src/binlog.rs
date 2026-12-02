@@ -4012,7 +4012,8 @@ impl BinlogSourceManager {
         state.active_pos = size;
         state.gtid_executed.clear();
         state.gtid_purged.clear();
-        state.next_gno = 1;
+        // Keep this server UUID's allocation watermark. Reusing a GTID
+        // after RESET makes disconnected replicas silently skip new commits.
         state.sequence_number = 0;
         *self.semi_sync.degraded_at.lock().unwrap() = None;
         for entry in self.dump_registry.lock().entries.values_mut() {

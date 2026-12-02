@@ -6161,12 +6161,16 @@ fn parse_change_source_onto(
             }
             "SOURCE_PORT" | "MASTER_PORT" => {
                 endpoint_specified = true;
-                cfg.source_port = value.parse().map_err(|_| {
-                    error(
-                        crate::error::catalog::ER_PARSE_ERROR,
-                        format!("invalid source port '{value}'"),
-                    )
-                })?
+                cfg.source_port = value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| {
+                        error(
+                            crate::error::catalog::ER_PARSE_ERROR,
+                            format!("invalid source port '{value}'"),
+                        )
+                    })?
             }
             "SOURCE_USER" | "MASTER_USER" => cfg.source_user = value,
             "SOURCE_PASSWORD" | "MASTER_PASSWORD" => cfg.source_password = value,
@@ -6365,6 +6369,11 @@ fn parse_change_source_onto(
                 ))
             }
         }
+    }
+    if cfg.auto_position && (file_specified || pos_specified) {
+        return Err(crate::error::catalog::ER_WRONG_ARGUMENTS.error(
+            "SOURCE_AUTO_POSITION=1 cannot be combined with SOURCE_LOG_FILE or SOURCE_LOG_POS",
+        ));
     }
     validate_channel_name(&cfg.channel)?;
     // Explicit endpoint changes discard coordinates from the previous source,
@@ -7511,7 +7520,9 @@ fn replication_dir(data_dir: &Path) -> PathBuf {
 
 /// Native bootstrap can create this shared directory before Database::open.
 /// Use the same no-follow, server-owner and private-mode policy as channels.
-pub(crate) fn prepare_private_metadata_directory(data_dir: &Path) -> std::io::Result<()> {
+/// Writable process startup calls this under the data-directory lock before
+/// recovery, so unsupported filesystem permissions fail before expensive I/O.
+pub fn prepare_private_metadata_directory(data_dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(data_dir)?;
     private_metadata::ChannelDirectory::prepare_replication(data_dir)
 }

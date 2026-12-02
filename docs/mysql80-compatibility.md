@@ -319,6 +319,14 @@ for syntax and operational limits.
 
 The UCA 9.0 collations implemented for SQL use are `utf8mb4_0900_ai_ci` and `utf8mb4_0900_bin`. Other registered `utf8mb4_*0900*` variants, including accent-sensitive and locale-tailored variants, return error 1235 when selected by name or handshake ID and are not marked compiled in collation metadata. They do not silently fall back to approximate Unicode comparisons.
 
+UCA 5.2 (`*_unicode_520_ci`), unimplemented locale-tailored legacy UCA
+variants, `gbk_chinese_ci`, `gb18030_chinese_ci`, and `latin1_general_cs`
+are also rejected with 1235 instead of using approximate weights. Use an
+implemented Unicode collation or an explicitly selected binary collation
+such as `gbk_bin` when only byte ordering is required. A conversion or
+introducer that selects an unimplemented default collation is also rejected;
+charset encoding support alone does not imply locale comparison support.
+
 BOOLEAN is a TINYINT-compatible alias. mydb does not implement the physical
 row formats of the MySQL storage engines; `ENGINE=InnoDB` is a compatibility
 alias for the native mydb engine.
@@ -814,8 +822,13 @@ MEMBER OF distinguishes a JSON DATE from a JSON string with the same text,
 consistently whether using a multi-valued index or a scan;
 it does not follow MySQL's plan-dependent behavior where a DATE multi-valued
 index conflates the two.
-JSON integers beyond the unsigned 64-bit range retain exact decimal precision and
-may report `JSON_TYPE=DECIMAL`, where MySQL uses DOUBLE. Failed writes may consume
+JSON integers beyond the unsigned 64-bit range retain exact decimal precision
+through 65 digits and may report `JSON_TYPE=DECIMAL`, where MySQL uses DOUBLE.
+Wider integers use a finite DOUBLE so JSON storage accounting and binary JSON
+binlog encoding remain available. Non-finite numeric overflow is rejected.
+MVI arrays reject JSON null, nested containers, and strings exceeding the index
+CAST target length before publishing an index or row change; SQL NULL remains
+an unindexed SQL value. Failed writes may consume
 auto-increment reservations; sequence gaps do not imply committed rows.
 Writing to JSON columns requires valid text, explicit JSON, or SQL NULL; numbers
 and temporals should be explicitly `CAST(... AS JSON)`.

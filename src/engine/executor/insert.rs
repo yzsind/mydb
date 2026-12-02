@@ -389,6 +389,14 @@ pub(super) fn execute_insert(
     // Take ownership of `source` separately so the rest of `stmt`
     // (table name, columns, conflict flags) stays available to the
     // per-chunk dispatch helper below.
+    if txn.isolation == IsolationLevel::Serializable {
+        acquire_serializable_select_table_locks(
+            db,
+            session,
+            txn,
+            &Statement::Insert(stmt.clone()),
+        )?;
+    }
     let source = std::mem::replace(&mut stmt.source, InsertSource::Values(Vec::new()));
     match source {
         InsertSource::Values(mut rows) => {
@@ -399,6 +407,13 @@ pub(super) fn execute_insert(
                     }
                 }
             }
+            let _rewrite_charge = bind_insert_default_inputs(
+                db,
+                &stmt.table,
+                &mut stmt.columns,
+                &mut rows,
+                stmt.insert_alias.as_mut(),
+            )?;
             let mut rows = eval_insert_value_rows(db, &stmt.table, stmt.columns.as_deref(), rows)?;
             coerce_legacy_timestamp_nulls(db, &stmt.table, stmt.columns.as_deref(), &mut rows)?;
             if rows.len() > 1 && !stmt.ignore {
@@ -459,6 +474,23 @@ pub(super) fn execute_insert_borrowed(
     // The compiled target and its trigger eligibility have been revalidated
     // under statement MDL. Multi-row non-strict NULL repair still needs the
     // ordinary column-aware evaluator.
+    if let (Some(columns), InsertSource::Values(rows)) = (&stmt.columns, &stmt.source) {
+        if let Some((before, after)) = insert_default_inputs(db, &stmt.table, columns, rows)? {
+            let _rewrite_charge = insert_default_input_charge(rows, &before, &after, Some(stmt))?;
+            let mut bound = stmt.clone();
+            let InsertSource::Values(rows) = &mut bound.source else {
+                unreachable!()
+            };
+            apply_insert_default_inputs(
+                &mut bound.columns,
+                rows,
+                before,
+                after,
+                bound.insert_alias.as_mut(),
+            );
+            return execute_insert_borrowed(db, session, txn, &bound, None, registry);
+        }
+    }
     if let Some(binding) =
         parameter_insert.filter(|binding| binding.row_count == 1 || insert_strict_mode())
     {
@@ -637,6 +669,38 @@ fn dispatch_insert_chunk(
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
     let _ignore_coercion = crate::storage::DmlIgnoreCoercionGuard::new(stmt.ignore);
+    // INSERT SELECT has already evaluated its source values. Resolve omitted
+    // sequence defaults before any check consumes an image of the new row.
+    if !rows.is_empty() {
+        if let Some(columns) = stmt.columns.as_deref() {
+            if let Some((before, after)) = insert_default_inputs(db, &stmt.table, columns, &[])? {
+                let _rewrite_charge =
+                    insert_default_input_charge(&rows, &before, &after, Some(stmt))?;
+                let mut bound = stmt.clone();
+                let mut expressions = rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(Expr::BoundValue).collect())
+                    .collect::<Vec<Vec<Expr>>>();
+                apply_insert_default_inputs(
+                    &mut bound.columns,
+                    &mut expressions,
+                    before,
+                    after,
+                    bound.insert_alias.as_mut(),
+                );
+                let values = eval_insert_value_rows(
+                    db,
+                    &bound.table,
+                    bound.columns.as_deref(),
+                    expressions,
+                )?;
+                let bound_ctx = InsertChunkCtx::compute(db, session, &bound);
+                return dispatch_insert_chunk(
+                    db, session, txn, &bound, &bound_ctx, values, registry,
+                );
+            }
+        }
+    }
     if let Some(predicate) = stmt
         .view_check_predicate
         .as_ref()
@@ -1817,7 +1881,14 @@ fn validate_insert_view_check(
         let mut values = table
             .columns
             .iter()
-            .map(resolve_column_default)
+            .enumerate()
+            .map(|(index, column)| {
+                if column.default_expr.is_some() && column_indexes.contains(&index) {
+                    Value::Null
+                } else {
+                    resolve_column_default(column)
+                }
+            })
             .collect::<Vec<_>>();
         for (idx, value) in column_indexes.iter().copied().zip(row.iter()) {
             values[idx] = value.clone();
@@ -1831,6 +1902,222 @@ fn validate_insert_view_check(
         }
     }
     Ok(())
+}
+
+type InsertDefaultInputs = Vec<(String, Expr)>;
+
+// Independent defaults referenced by VALUES must be the same values stored in
+// the row. Sequence defaults also become explicit inputs so checks, conflict
+// handling and triggers cannot consume the same default a second time.
+
+fn insert_default_inputs(
+    db: &Arc<Database>,
+    table_name: &str,
+    columns: &[String],
+    rows: &[Vec<Expr>],
+) -> Result<Option<(InsertDefaultInputs, InsertDefaultInputs)>, QueryError> {
+    let table = db.table(table_name)?;
+    if !table
+        .columns
+        .iter()
+        .any(|column| column.default_expr.is_some())
+    {
+        return Ok(None);
+    }
+    let mut referenced = std::collections::HashSet::new();
+    for row in rows {
+        for expr in row {
+            crate::parser::visit::try_for_each_expr(expr, |node| -> Result<bool, QueryError> {
+                match node {
+                    Expr::Identifier(name) => {
+                        referenced.insert(name.to_ascii_lowercase());
+                    }
+                    Expr::CompoundIdentifier(parts) => {
+                        if let Some(name) = parts.last() {
+                            referenced.insert(name.to_ascii_lowercase());
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(true)
+            })?;
+        }
+    }
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for column in &table.columns {
+        if column.state == crate::storage::ColumnState::Dropped
+            || column.generated_expr.is_some()
+            || columns
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&column.name))
+        {
+            continue;
+        }
+        let Some(sql) = column.default_expr.as_deref() else {
+            continue;
+        };
+        let referenced_column = referenced.contains(&column.name.to_ascii_lowercase());
+        if !referenced_column
+            && !sql
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(crate::storage::sequence::is_sequence_function)
+        {
+            continue;
+        }
+        let mut parse_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+        parse_charge.add(sql.len().saturating_mul(8))?;
+        let ast = crate::parser::parse_catalog_expr(sql)
+            .map_err(|err| error(crate::error::catalog::ER_PARSE_ERROR, err.to_string()))?;
+        let sequence = crate::parser::visit::any_expr(
+            &ast,
+            |node| matches!(node,Expr::Function{name,..} if crate::storage::sequence::is_sequence_function(name)),
+        );
+        let dependent = crate::parser::visit::any_expr(&ast, |node| {
+            matches!(node, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+        });
+        if sequence {
+            if dependent {
+                after.push((column.name.clone(), ast));
+            } else {
+                before.push((column.name.clone(), ast));
+            }
+        } else if !dependent && referenced.contains(&column.name.to_ascii_lowercase()) {
+            before.push((
+                column.name.clone(),
+                Expr::Default(Some(column.name.clone())),
+            ));
+        }
+    }
+    Ok((!before.is_empty() || !after.is_empty()).then_some((before, after)))
+}
+
+fn apply_insert_default_inputs(
+    columns: &mut Option<Vec<String>>,
+    rows: &mut [Vec<Expr>],
+    before: InsertDefaultInputs,
+    after: InsertDefaultInputs,
+    alias: Option<&mut crate::parser::InsertAlias>,
+) {
+    if let Some(alias) = alias.filter(|alias| !alias.column_aliases.is_empty()) {
+        let old = std::mem::take(&mut alias.column_aliases);
+        alias.column_aliases = (0..before.len())
+            .map(|index| format!("\0default_{index}"))
+            .chain(old)
+            .chain(
+                (before.len()..before.len() + after.len())
+                    .map(|index| format!("\0default_{index}")),
+            )
+            .collect();
+    }
+    let old = columns.take().expect("explicit insert projection");
+    *columns = Some(
+        before
+            .iter()
+            .map(|(name, _)| name.clone())
+            .chain(old)
+            .chain(after.iter().map(|(name, _)| name.clone()))
+            .collect(),
+    );
+    for row in rows {
+        let old = std::mem::take(row);
+        *row = before
+            .iter()
+            .map(|(_, expr)| expr.clone())
+            .chain(old)
+            .chain(after.iter().map(|(_, expr)| expr.clone()))
+            .collect();
+    }
+}
+
+/// Reserve the copied input and default expressions before rewriting a cached plan.
+fn insert_default_input_charge<T, R: AsRef<[T]>>(
+    rows: &[R],
+    before: &InsertDefaultInputs,
+    after: &InsertDefaultInputs,
+    copied: Option<&Insert>,
+) -> Result<crate::engine::executor::mem_budget::ScopedCharge, QueryError> {
+    #[derive(Default)]
+    struct Bytes(usize);
+    impl crate::parser::visit::AstVisitor for Bytes {
+        fn enter_expr(&mut self, expr: &Expr) {
+            use crate::engine::executor::memory_footprint::AllocatedBytes;
+            self.0 = self.0.saturating_add(2 * std::mem::size_of::<Expr>());
+            self.0 = self.0.saturating_add(match expr {
+                Expr::Literal(Literal::String(value) | Literal::Decimal(value)) => value.capacity(),
+                Expr::Literal(Literal::HexBytes(value) | Literal::BitBytes(value)) => {
+                    value.capacity()
+                }
+                Expr::BoundValue(value) => value.allocated_bytes(),
+                Expr::Identifier(name) | Expr::UserVariable(name) => name.capacity(),
+                Expr::CompoundIdentifier(parts) => parts
+                    .iter()
+                    .map(|part| part.capacity() + std::mem::size_of::<String>())
+                    .sum(),
+                Expr::Function { name, .. } | Expr::WindowFunction { name, .. } => name.capacity(),
+                _ => 0,
+            });
+        }
+    }
+    let mut bytes = Bytes::default();
+    if let Some(stmt) = copied {
+        crate::parser::visit::visit_insert(&mut bytes, stmt);
+        bytes.0 = bytes.0.saturating_add(4096).saturating_add(
+            stmt.hint_warnings
+                .iter()
+                .map(|text| text.capacity())
+                .sum::<usize>(),
+        );
+        if let Some(columns) = &stmt.columns {
+            bytes.0 = bytes.0.saturating_add(
+                columns
+                    .iter()
+                    .map(|name| name.capacity() + std::mem::size_of::<String>())
+                    .sum::<usize>(),
+            );
+        }
+    }
+    let mut defaults = Bytes::default();
+    for (name, expr) in before.iter().chain(after) {
+        defaults.0 = defaults
+            .0
+            .saturating_add(name.capacity() + std::mem::size_of::<String>());
+        crate::parser::visit::visit_expr(&mut defaults, expr);
+    }
+    let row_slots = rows.iter().fold(0usize, |total, row| {
+        total.saturating_add(
+            row.as_ref()
+                .len()
+                .saturating_add(before.len())
+                .saturating_add(after.len())
+                .saturating_mul(std::mem::size_of::<Expr>()),
+        )
+    });
+    let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    charge.add(
+        bytes
+            .0
+            .saturating_add(row_slots)
+            .saturating_add(defaults.0.saturating_mul(rows.len().saturating_add(1))),
+    )?;
+    Ok(charge)
+}
+
+fn bind_insert_default_inputs(
+    db: &Arc<Database>,
+    table_name: &str,
+    columns: &mut Option<Vec<String>>,
+    rows: &mut [Vec<Expr>],
+    alias: Option<&mut crate::parser::InsertAlias>,
+) -> Result<crate::engine::executor::mem_budget::ScopedCharge, QueryError> {
+    let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    if let Some(names) = columns.as_deref() {
+        if let Some((before, after)) = insert_default_inputs(db, table_name, names, rows)? {
+            charge = insert_default_input_charge(rows, &before, &after, None)?;
+            apply_insert_default_inputs(columns, rows, before, after, alias);
+        }
+    }
+    Ok(charge)
 }
 
 fn eval_insert_value_rows(
@@ -2020,14 +2307,14 @@ where
         if !simple && !reads_row {
             ROW_INDEPENDENT_INSERT_VALUE_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let mut current = if simple {
-            Vec::new()
-        } else {
+        let mut current = if reads_row {
             table
                 .columns
                 .iter()
-                .map(crate::engine::expr::resolve_column_default_value)
+                .map(|column| column.default.clone().unwrap_or(Value::Null))
                 .collect::<Vec<_>>()
+        } else {
+            Vec::new()
         };
         // Collect directly from the owned expression iterator. Its allocation
         // can become the value vector, avoiding a second per-row buffer. The
@@ -2353,7 +2640,14 @@ fn execute_batch_odku(
         let mut values = table
             .columns
             .iter()
-            .map(resolve_column_default)
+            .enumerate()
+            .map(|(index, column)| {
+                if column.default_expr.is_some() && column_indexes.contains(&index) {
+                    Value::Null
+                } else {
+                    resolve_column_default(column)
+                }
+            })
             .collect::<Vec<_>>();
         for (idx, value) in column_indexes.iter().copied().zip(row) {
             values[idx] = value;
@@ -2754,8 +3048,11 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
             let mut values = table
                 .columns
                 .iter()
-                .map(|column| {
-                    if column.state == crate::storage::ColumnState::Dropped {
+                .enumerate()
+                .map(|(index, column)| {
+                    if column.state == crate::storage::ColumnState::Dropped
+                        || (column.default_expr.is_some() && column_indexes.contains(&index))
+                    {
                         Value::Null
                     } else {
                         resolve_column_default(column)
@@ -3620,8 +3917,11 @@ pub(super) fn execute_insert_values(
         let mut values: Vec<Value> = table
             .columns
             .iter()
-            .map(|column| {
-                if column.state == crate::storage::ColumnState::Dropped {
+            .enumerate()
+            .map(|(index, column)| {
+                if column.state == crate::storage::ColumnState::Dropped
+                    || (column.default_expr.is_some() && column_indexes.contains(&index))
+                {
                     Value::Null
                 } else {
                     resolve_column_default(column)

@@ -1906,18 +1906,66 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
     }
 }
 
-pub(in crate::engine::executor) fn acquire_serializable_select_table_locks(
+pub(in crate::engine::executor) fn acquire_serializable_select_table_locks<'q>(
     db: &Arc<Database>,
     session: &SessionContext,
     txn: TxnView,
-    select: &Select,
+    select: impl Into<crate::parser::QueryRef<'q>>,
 ) -> Result<(), QueryError> {
-    if txn.txn_id == 0 {
+    if txn.txn_id == 0 || txn.isolation != IsolationLevel::Serializable {
         return Ok(());
     }
     let mut uses = Vec::new();
     let cte_names = std::collections::HashSet::new();
-    collect_statement_table_uses_scoped(select, &cte_names, &mut uses);
+    let query = select.into();
+    collect_statement_table_uses_scoped(query, &cte_names, &mut uses);
+    struct Unlocked(Vec<StatementTableUse>);
+    impl crate::parser::visit::AstVisitor for Unlocked {
+        fn enter_select(&mut self, select: &Select) {
+            if !select.for_update {
+                return;
+            }
+            for table in select
+                .from
+                .iter()
+                .chain(select.joins.iter().map(|join| &join.table))
+            {
+                let locked = select
+                    .lock_clause
+                    .as_ref()
+                    .map_or(true, |clause| clause.for_reference(table).is_some());
+                if !locked {
+                    self.0.push(StatementTableUse {
+                        table: table.name.clone(),
+                        alias: table.alias.clone(),
+                        write: false,
+                    });
+                }
+            }
+        }
+    }
+    let mut extra = Unlocked(Vec::new());
+    fn inspect(visitor: &mut Unlocked, query: crate::parser::QueryRef<'_>) {
+        use crate::parser::QueryRef as Q;
+        match query {
+            Q::Select(select) => crate::parser::visit::visit_select(visitor, select),
+            Q::SetOperation(set) => crate::parser::visit::visit_set_operation(visitor, set),
+            Q::Other(statement) => crate::parser::visit::visit_statement(visitor, statement),
+            Q::Rrf(rrf) => {
+                for branch in &rrf.branches {
+                    crate::parser::visit::visit_query(visitor, &branch.query);
+                }
+            }
+            Q::WithCte(with) => {
+                for cte in with.ctes {
+                    crate::parser::visit::visit_query(visitor, &cte.query);
+                }
+                inspect(visitor, with.body.as_ref());
+            }
+        }
+    }
+    inspect(&mut extra, query);
+    uses.extend(extra.0);
     let mut locked = std::collections::BTreeSet::new();
     for table_use in uses {
         if table_use.write || is_session_temp_table_ref(session, &table_use.table) {

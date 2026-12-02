@@ -62,9 +62,11 @@ removed attached objects. Restoring does not relax existing DROP/TRUNCATE foreig
 key guards. Surviving foreign keys in other tables that reference the destination
 remain effective: restore validates the target definition and rebuilds derived
 reverse dependencies without adding constraints or rescanning child data.
-CHECK names are restored and must be available in the destination schema.
-For a truncated table whose constraints still exist, restore into another schema
-or remove the conflicting constraints explicitly. RESTORE and PURGE require
+Restoring to the original table name retains CHECK names, which must be available
+in the destination schema. Restoring to a different table name regenerates CHECK
+names for that destination, preserving the expressions and enforcement. This lets
+a truncated table be restored under a new name beside its live replacement.
+RESTORE and PURGE require
 `UNLOCK TABLES` first; SHOW RECYCLEBIN remains available while tables are locked.
 
 Default and generated expressions are not silently rewritten. Restore rejects

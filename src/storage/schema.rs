@@ -5921,6 +5921,21 @@ impl KeyPart {
     /// different `Value` forms (e.g. a `KeyPart::Decimal` may be returned
     /// as `Value::DecimalCompact` or `Value::Decimal` depending on
     /// magnitude).
+    /// Decode a physical covering key, rejecting malformed typed envelopes.
+    pub fn try_to_value(&self, data_type: &DataTypeKind) -> Result<Value, QueryError> {
+        if let (Self::Bytes(bytes), DataTypeKind::Vector { dim, datatype }) = (self, data_type) {
+            let vector = crate::vector::VectorValue::decode(bytes)
+                .filter(|v| {
+                    v.datatype == *datatype && dim.is_none_or(|dim| v.dimension == dim as u32)
+                })
+                .ok_or_else(|| {
+                    crate::error::catalog::ER_GET_ERRNO.error("corrupt VECTOR index key")
+                })?;
+            return Ok(Value::Vector(vector));
+        }
+        Ok(self.to_value(data_type))
+    }
+
     pub fn to_value(&self, data_type: &DataTypeKind) -> Value {
         match self {
             KeyPart::Null => Value::Null,
@@ -5943,7 +5958,12 @@ impl KeyPart {
                     scale: *scale,
                 }))
             }
-            KeyPart::Bytes(b) => Value::Bytes(b.clone()),
+            KeyPart::Bytes(b) => match data_type {
+                DataTypeKind::Vector { .. } => crate::vector::VectorValue::decode(b)
+                    .map(Value::Vector)
+                    .unwrap_or_else(|| Value::Bytes(b.clone())),
+                _ => Value::Bytes(b.clone()),
+            },
             KeyPart::String(s) => match data_type {
                 DataTypeKind::Decimal { .. } => Value::Decimal(s.clone()),
                 DataTypeKind::Char { len } => {
@@ -6018,14 +6038,28 @@ fn multi_valued_index_elements(value: &Value) -> Result<Vec<Value>, QueryError> 
     };
     let root = crate::engine::json::JsonbRef::new(&bytes)?;
     if root.is_array() {
+        if root.array_iter().any(|node| node.is_null()) {
+            return Err(mvi_cast_error("ARRAY"));
+        }
+        if root
+            .array_iter()
+            .any(|node| node.is_array() || node.is_object())
+        {
+            return Err(error(
+                crate::error::catalog::ER_WRONG_MVI_VALUE,
+                "Nested JSON containers cannot be indexed by a multi-valued index",
+            ));
+        }
         return Ok(root
             .array_iter()
-            .filter(|node| !node.is_null())
             .map(|node| Value::Json(node.to_owned_bytes()))
             .collect());
     }
     if root.is_null() {
-        return Ok(Vec::new());
+        return Err(error(
+            crate::error::catalog::ER_INVALID_JSON_VALUE_FOR_FUNC_INDEX,
+            "Invalid JSON null or nested container in multi-valued index",
+        ));
     }
     if root.is_object() {
         return Err(error(
@@ -6044,10 +6078,23 @@ fn cast_multi_valued_index_element(value: Value, target: &str) -> Result<Value, 
     match base {
         "SIGNED" => cast_mvi_int(&value, false),
         "UNSIGNED" => cast_mvi_int(&value, true),
-        "CHAR" => Ok(Value::String(match value {
-            Value::Json(bytes) => crate::engine::json::unquote_text(&bytes),
-            other => other.to_display_string(),
-        })),
+        "CHAR" => {
+            let text = match value {
+                Value::Json(bytes) => crate::engine::json::unquote_text(&bytes),
+                other => other.to_display_string(),
+            };
+            let length = target
+                .split_once('(')
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+                .and_then(|text| text.trim().parse::<usize>().ok());
+            if length.is_some_and(|length| text.chars().count() > length) {
+                return Err(error(
+                    crate::error::catalog::ER_FUNCTIONAL_INDEX_DATA_IS_TOO_LONG,
+                    "Data too long for functional index",
+                ));
+            }
+            Ok(Value::String(text))
+        }
         "BINARY" => Ok(Value::Bytes(match value {
             Value::Bytes(bytes) => bytes,
             Value::Json(bytes) => crate::engine::json::unquote_text(&bytes).into_bytes(),

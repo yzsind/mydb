@@ -962,7 +962,26 @@ where
     // Session cache keys currently encode same-level dependencies only.
     // An enclosing working table can change every recursive iteration.
     let cte_cache_allowed = outer.is_empty() && cte_result_cache_allowed(session, body);
-    let mut pending: Vec<usize> = (0..ctes.len()).collect();
+    let mut reachable: HashSet<String> = ctes
+        .iter()
+        .zip(&cte_keys)
+        .filter(|(cte, _)| statement_references_cte(body, &cte.name))
+        .map(|(_, key)| key.clone())
+        .collect();
+    loop {
+        let before = reachable.len();
+        for (index, key) in cte_keys.iter().enumerate() {
+            if reachable.contains(key) {
+                reachable.extend(dependencies[index].iter().cloned());
+            }
+        }
+        if reachable.len() == before {
+            break;
+        }
+    }
+    let mut pending: Vec<usize> = (0..ctes.len())
+        .filter(|index| reachable.contains(&cte_keys[*index]))
+        .collect();
     while !pending.is_empty() {
         let mut ready = Vec::new();
         for &idx in &pending {
@@ -1375,7 +1394,9 @@ fn cte_statement_view(db: &Arc<Database>, session: &SessionContext) -> TxnView {
     let mut txn = db.session_statement_view(
         session.current_txn.unwrap_or(0),
         isolation,
-        super::tx::session_read_only_snapshot(session),
+        session
+            .txn_snapshot_scn
+            .or_else(|| super::tx::session_read_only_snapshot(session)),
     );
     txn.connection_id = session.connection_id;
     txn.dirty_read = isolation == IsolationLevel::ReadUncommitted;
@@ -4534,7 +4555,36 @@ pub(crate) fn statement_references_cte<'q>(
                     || statement_references_cte(&w.body, name)
             }
         }
-        _ => false,
+        crate::parser::QueryRef::Other(Statement::Explain { target, .. }) => {
+            statement_references_cte(target, name)
+        }
+        crate::parser::QueryRef::Other(statement) => {
+            struct References<'a> {
+                name: &'a str,
+                found: bool,
+            }
+            impl crate::parser::visit::AstVisitor for References<'_> {
+                fn enter_select(&mut self, select: &Select) {
+                    self.found |= select_references_cte(select, self.name);
+                }
+                fn walk_select_children(&self, _: &Select) -> bool {
+                    false
+                }
+                fn enter_query(&mut self, query: &crate::parser::QueryExpr) {
+                    self.found |= statement_references_cte(query, self.name);
+                }
+                fn walk_query_children(&self, _: &crate::parser::QueryExpr) -> bool {
+                    false
+                }
+                fn enter_table_ref(&mut self, table: &crate::parser::TableRef) {
+                    self.found |=
+                        table.graph_table.is_none() && table.name.eq_ignore_ascii_case(self.name);
+                }
+            }
+            let mut references = References { name, found: false };
+            crate::parser::visit::visit_statement(&mut references, statement);
+            references.found
+        }
     }
 }
 

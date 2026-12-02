@@ -119,9 +119,9 @@ Expanded read views retain a separate security identity for each reference.
 DEFINER uses the defining account and its effective roles; INVOKER inherits
 the invoking identity. Both inherit tenant context from the original connection.
 A non-merge boundary is retained around RLS view bodies: views that reference
-RLS tables are executed rather than merged into the outer query. Locking reads
-apply SELECT and UPDATE policies to locked
-references before user predicates and expressions. Multi-table DML filters
+RLS tables are executed rather than merged into the outer query. FOR UPDATE
+applies SELECT and UPDATE policies to locked references; FOR SHARE applies
+SELECT policies. These checks run before user predicates and expressions. Multi-table DML filters
 each source and target reference before evaluating joins, WHERE or SET, then
 rechecks protected targets after locking.
 
@@ -150,8 +150,9 @@ RETURNING, and FK cascades participate in statement rollback. Referential
 integrity probes still see the full table; unauthorized cascaded modifications
 fail rather than silently skipping child rows.
 
-Whole-table changes to an enabled table require SUPER or BYPASS_RLS together
-with the normal DDL privileges. This also applies, conservatively, to
+Whole-table changes to an enabled table, including DROP, RENAME and TRUNCATE,
+require SUPER or BYPASS_RLS together with the normal DDL privileges. CHECKSUM TABLE
+uses only the rows visible under the caller's SELECT policies. This also applies, conservatively, to
 structural ALTER actions; index-only actions
 and column comments retain their ordinary privilege checks.
 

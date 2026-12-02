@@ -46,6 +46,16 @@ MYDB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_LONG_SIZE=20000
   governor.
 - Logs, keyring, and replication: their respective runtime registries/snapshots.
 
+Prepared statement execution counts, timings, errors, warnings, affected rows,
+sent rows, and examined rows use runtime measurements for both SQL PREPARE and
+binary-protocol prepared statements. Sent rows follow cursor consumption rather
+than forcing materialization. The remaining MySQL-specific selection, sort,
+temporary-table, lock-time, and CPU summary fields in this table are reserved
+compatibility fields and currently remain zero; zero in those fields is not
+proof that an execution did no such work. Use session status, statement/wait
+events, and EXPLAIN for the corresponding diagnostics. Configuration-file
+assignments retain their file path in `variables_info.VARIABLE_PATH`.
+
 Subsystems that mydb does not have — Group Replication, InnoDB redo, clone, firewall,
 NDB, and the enterprise thread pool — keep their exact structure and are explicitly
 empty.

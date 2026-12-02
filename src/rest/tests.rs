@@ -318,12 +318,17 @@ async fn availability_http_shutdown_rejects_racing_session_admission() {
     closing.await.unwrap();
     assert!(create_session(state.clone(), identity, None).await.is_err());
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !state.registry.snapshot().is_empty() {
+        // Registration and capacity are released in separate cleanup steps.
+        // Wait for the complete lifecycle outcome before checking either one.
+        while !state.registry.snapshot().is_empty()
+            || !state.sessions.lock().is_empty()
+            || state.slots.available_permits() != state.config.max_sessions
+        {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("late admission leaked its authenticated connection");
+    .expect("late admission leaked its authenticated connection or capacity");
     assert!(state.sessions.lock().is_empty());
     assert_eq!(state.slots.available_permits(), state.config.max_sessions);
 }

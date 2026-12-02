@@ -65,7 +65,21 @@ pub(super) fn execute_filtered_vector_topk(
     };
     let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
     let (k, _) = binding.resolve_k_offset(*k, *baked_offset);
-    let query = resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?;
+    let Some(query) =
+        resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?
+    else {
+        return super::scan::execute_ordered_vector_fallback(
+            db,
+            txn,
+            table,
+            filter,
+            order_by,
+            k,
+            projected_columns
+                .as_deref()
+                .map(|columns| columns.as_slice()),
+        );
+    };
     let metric = crate::engine::vector::Metric::parse(metric).unwrap_or_default();
     validate_knn_query_vector(&query, metric)?;
     let null_score = if order_by[0].nulls_first_effective() {

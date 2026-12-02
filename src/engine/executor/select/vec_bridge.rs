@@ -1278,10 +1278,12 @@ fn try_build_row_storage_batch<'a>(
                 query_vector,
                 query_vector_expr,
             )?;
-            super::plan::validate_knn_query_vector(
-                &query,
-                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-            )?;
+            if let Some(query) = query {
+                super::plan::validate_knn_query_vector(
+                    &query,
+                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                )?;
+            }
         }
         PhysicalPlan::VectorBruteScan {
             table,
@@ -1305,10 +1307,12 @@ fn try_build_row_storage_batch<'a>(
                 query_vector,
                 query_vector_expr,
             )?;
-            super::plan::validate_knn_query_vector(
-                &query,
-                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-            )?;
+            if let Some(query) = query {
+                super::plan::validate_knn_query_vector(
+                    &query,
+                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                )?;
+            }
         }
         _ => {}
     }
@@ -1363,10 +1367,14 @@ pub(super) fn preflight_runtime_parameters(plan: &PhysicalPlan) -> Result<(), Qu
                     )
                 })
                 .and_then(|query| {
-                    super::plan::validate_knn_query_vector(
-                        &query,
-                        crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-                    )
+                    query
+                        .map(|query| {
+                            super::plan::validate_knn_query_vector(
+                                &query,
+                                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                            )
+                        })
+                        .unwrap_or(Ok(()))
                 }),
             PhysicalPlan::VectorBruteScan {
                 table,
@@ -1390,10 +1398,14 @@ pub(super) fn preflight_runtime_parameters(plan: &PhysicalPlan) -> Result<(), Qu
                 query_vector_expr,
             )
             .and_then(|query| {
-                super::plan::validate_knn_query_vector(
-                    &query,
-                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-                )
+                query
+                    .map(|query| {
+                        super::plan::validate_knn_query_vector(
+                            &query,
+                            crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                        )
+                    })
+                    .unwrap_or(Ok(()))
             }),
             _ => Ok(()),
         };

@@ -1476,10 +1476,18 @@ pub(super) fn execute_select_in_transaction(
 ) -> Result<QueryResponse, QueryError> {
     let _row_lock_timeout = select_lock_wait_timeout_guard(session, &stmt);
     execute_in_transaction_with_session(db, session, |db, session, txn| {
-        if !stmt.for_update && txn.isolation == IsolationLevel::Serializable {
+        if txn.isolation == IsolationLevel::Serializable {
             acquire_serializable_select_table_locks(db, session, txn, &stmt)?;
         }
-        if let Some(response) = super::locking_join::execute(db, txn, &stmt, registry)? {
+        let locking_view = TxnView {
+            snapshot_scn: if txn.isolation.uses_repeatable_snapshot() {
+                session.txn_snapshot_scn.unwrap_or(txn.snapshot_scn)
+            } else {
+                txn.snapshot_scn
+            },
+            ..txn
+        };
+        if let Some(response) = super::locking_join::execute(db, locking_view, &stmt, registry)? {
             return Ok(response);
         }
         let locked_row_ids = lock_select_rows_for_update(db, txn, &stmt)?;
@@ -1523,10 +1531,18 @@ pub(super) fn execute_select_in_transaction_borrowed(
 ) -> Result<QueryResponse, QueryError> {
     let _row_lock_timeout = select_lock_wait_timeout_guard(session, &stmt);
     execute_in_transaction_with_session(db, session, |db, session, txn| {
-        if !stmt.for_update && txn.isolation == IsolationLevel::Serializable {
+        if txn.isolation == IsolationLevel::Serializable {
             acquire_serializable_select_table_locks(db, session, txn, stmt)?;
         }
-        if let Some(response) = super::locking_join::execute(db, txn, stmt, registry)? {
+        let locking_view = TxnView {
+            snapshot_scn: if txn.isolation.uses_repeatable_snapshot() {
+                session.txn_snapshot_scn.unwrap_or(txn.snapshot_scn)
+            } else {
+                txn.snapshot_scn
+            },
+            ..txn
+        };
+        if let Some(response) = super::locking_join::execute(db, locking_view, stmt, registry)? {
             return Ok(response);
         }
         let locked_row_ids = lock_select_rows_for_update(db, txn, stmt)?;

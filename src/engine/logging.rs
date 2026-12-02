@@ -1063,6 +1063,7 @@ pub(crate) fn is_credential_statement(sql: &str) -> bool {
             || password
             || word.eq_ignore_ascii_case("SOURCE_PASSWORD")
             || word.eq_ignore_ascii_case("MASTER_PASSWORD")
+            || word.eq_ignore_ascii_case("KEYRING_KEY_STORE")
             || (word.eq_ignore_ascii_case("USER")
                 && (previous.eq_ignore_ascii_case("CREATE")
                     || previous.eq_ignore_ascii_case("ALTER")))

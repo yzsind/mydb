@@ -27,6 +27,7 @@ pub(super) struct JsonRead {
     column: usize,
     paths: SmallVec<[Arc<Governed<JsonPath>>; 2]>,
     output: Output,
+    keys_path: Option<usize>,
     probes: SmallVec<[Arc<Governed<JsonPath>>; 2]>,
     all: bool,
     rhs: Option<Vec<u8>>,
@@ -45,6 +46,7 @@ impl JsonRead {
                     column: *column,
                     paths: SmallVec::new(),
                     output: Output::Binary,
+                    keys_path: None,
                     probes: SmallVec::new(),
                     all: false,
                     rhs: None,
@@ -204,6 +206,9 @@ impl JsonRead {
                     return None;
                 }
                 if let Some(path) = args.get(1) {
+                    if output == Output::Keys {
+                        input.keys_path = Some(input.paths.len());
+                    }
                     input.push_path(path)?;
                 }
                 input.output = output;
@@ -269,8 +274,8 @@ impl JsonRead {
         };
         let raw = data.get(offsets[row] as usize..offsets[row + 1] as usize)?;
         let mut value = JsonbRef::new(raw).ok()?;
-        for path in &self.paths {
-            let selected = if matches!(self.output, Output::Keys) {
+        for (index, path) in self.paths.iter().enumerate() {
+            let selected = if self.keys_path == Some(index) {
                 path.eval_one_without_auto_wrap(value)
             } else {
                 path.eval_one(value)

@@ -156,6 +156,10 @@ chmod +x ./mydb
 ./mydb --data-dir ./data
 ```
 
+On WSL, prefer a data directory in the distribution's Linux filesystem, such
+as `--data-dir "$HOME/mydb-data"`. Windows-mounted drives such as `/mnt/c`
+require enforceable Linux permissions; see the [WSL guide](docs/wsl.md).
+
 On Windows, run the equivalent command in PowerShell:
 
 ```powershell

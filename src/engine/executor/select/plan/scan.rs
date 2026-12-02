@@ -1737,7 +1737,7 @@ impl IndexConditionPushdown {
         key: &IndexKey,
         eval_ctx: &mut EvalQueryContext,
     ) -> Result<bool, QueryError> {
-        let row = self.projector.project(key);
+        let row = self.projector.project(key)?;
         eval_plan_bool_with_db(db, txn, &self.condition, &row, eval_ctx)
     }
 }
@@ -3706,7 +3706,7 @@ impl CoveringStreamingState {
                 .group_inputs
                 .iter()
                 .map(|input| covering_input_value(input, key))
-                .collect();
+                .collect::<Result<_, _>>()?;
             let group_key: Vec<ValueKey> = key_values.iter().map(ValueKey::from).collect();
 
             if self.streaming {
@@ -3834,7 +3834,7 @@ pub(super) fn update_covering_state(
                     // Variable-width, temporal and wide-decimal index parts
                     // retain the established Value oracle.
                     Some(_) => {
-                        let value = covering_input_value(input, key);
+                        let value = covering_input_value(input, key)?;
                         acc.update_ref(&value)?;
                     }
                 }
@@ -3975,15 +3975,19 @@ pub(in crate::engine::executor::select) fn scan_covering_index_aggregate_page_ra
     Ok(state.finish(spec))
 }
 
-pub(super) fn covering_input_value(input: &CoveringAggInput, key: &IndexKey) -> Value {
-    match input {
+pub(super) fn covering_input_value(
+    input: &CoveringAggInput,
+    key: &IndexKey,
+) -> Result<Value, QueryError> {
+    Ok(match input {
         CoveringAggInput::CountStar | CoveringAggInput::Null => Value::Null,
         CoveringAggInput::Column { key_pos, data_type } => key
             .0
             .get(*key_pos)
-            .map(|part| part.to_value(data_type))
+            .map(|part| part.try_to_value(data_type))
+            .transpose()?
             .unwrap_or(Value::Null),
-    }
+    })
 }
 
 pub(in crate::engine::executor::select) fn finalize_covering_index_aggregate_partials(
@@ -4215,7 +4219,7 @@ pub(super) fn index_min_max_value(
                     key
                 };
                 if let Some(part) = key.0.get(col_idx) {
-                    let v = part.to_value(&table_col.data_type);
+                    let v = part.try_to_value(&table_col.data_type)?;
                     if !matches!(v, Value::Null) {
                         return Ok(v);
                     }
@@ -4251,7 +4255,7 @@ pub(super) fn index_min_max_value(
                     &key
                 };
                 if let Some(part) = key.0.get(col_idx) {
-                    let v = part.to_value(&table_col.data_type);
+                    let v = part.try_to_value(&table_col.data_type)?;
                     if !matches!(v, Value::Null) {
                         return Ok(v);
                     }
@@ -4645,13 +4649,13 @@ impl IndexEntryProjector {
         batch: Option<&IndexFloatRestoreBatch>,
     ) -> Result<Option<PlanRow>, QueryError> {
         if !self.float_restorer.needs_restore(key) {
-            return Ok(Some(self.project(key)));
+            return self.project(key).map(Some);
         }
         let key = match batch {
             Some(batch) => self.float_restorer.key_for_batch_row(row_id, key, batch),
             None => self.float_restorer.key_for_row(db, txn, row_id, key)?,
         };
-        Ok(key.map(|key| self.project(&key)))
+        key.map(|key| self.project(&key)).transpose()
     }
 
     pub(crate) fn append_visible_to_accumulators(
@@ -4664,7 +4668,7 @@ impl IndexEntryProjector {
         accumulators: &mut [crate::engine::executor::vec::batch::ColumnAccumulator],
     ) -> Result<bool, QueryError> {
         if !self.float_restorer.needs_restore(key) {
-            self.append_to_accumulators(key, accumulators);
+            self.append_to_accumulators(key, accumulators)?;
             return Ok(true);
         }
         let key = match batch {
@@ -4674,11 +4678,14 @@ impl IndexEntryProjector {
         let Some(key) = key else {
             return Ok(false);
         };
-        self.append_to_accumulators(&key, accumulators);
+        self.append_to_accumulators(&key, accumulators)?;
         Ok(true)
     }
 
-    pub(in crate::engine::executor::select) fn project(&self, key: &IndexKey) -> PlanRow {
+    pub(in crate::engine::executor::select) fn project(
+        &self,
+        key: &IndexKey,
+    ) -> Result<PlanRow, QueryError> {
         let mut fields = Vec::with_capacity(self.metas.len());
         for ((meta, key_pos), data_type) in self
             .metas
@@ -4688,19 +4695,20 @@ impl IndexEntryProjector {
         {
             let value = key_pos
                 .and_then(|pos| key.0.get(pos))
-                .map(|part| part.to_value(data_type))
+                .map(|part| part.try_to_value(data_type))
+                .transpose()?
                 .unwrap_or(Value::Null);
             fields.push(PlanField {
                 meta: meta.clone(),
                 value,
             });
         }
-        PlanRow {
+        Ok(PlanRow {
             fields,
             group: None,
             agg_values: None,
             schema: PlanRow::empty_schema(),
-        }
+        })
     }
 
     /// Append one covering-index key straight into native column builders.
@@ -4711,7 +4719,7 @@ impl IndexEntryProjector {
         &self,
         key: &IndexKey,
         accumulators: &mut [crate::engine::executor::vec::batch::ColumnAccumulator],
-    ) {
+    ) -> Result<(), QueryError> {
         use crate::engine::executor::vec::batch::ColumnAccumulator;
         for ((key_pos, data_type), accumulator) in self
             .key_positions
@@ -4763,10 +4771,12 @@ impl IndexEntryProjector {
                 }
             }
             let value = part
-                .map(|part| part.to_value(data_type))
+                .map(|part| part.try_to_value(data_type))
+                .transpose()?
                 .unwrap_or(Value::Null);
             accumulator.push(&value);
         }
+        Ok(())
     }
 }
 
@@ -6365,7 +6375,7 @@ pub(in crate::engine::executor::select) fn resolve_knn_query_vector(
     column_index: usize,
     baked: &crate::vector::VectorValue,
     expr: &Option<Expr>,
-) -> Result<crate::vector::VectorValue, QueryError> {
+) -> Result<Option<crate::vector::VectorValue>, QueryError> {
     let binary = matches!(
         table.schema.columns[column_index].data_type,
         crate::storage::DataTypeKind::Vector {
@@ -6375,6 +6385,9 @@ pub(in crate::engine::executor::select) fn resolve_knn_query_vector(
     );
     let bytes = if let Some(expr) = expr {
         let value = crate::engine::expr::eval_expr_legacy(expr, &table.schema, &[])?;
+        if matches!(value, Value::Null) {
+            return Ok(None);
+        }
         (if binary && !matches!(value, Value::Vector(_)) {
             crate::engine::vector::codec::coerce_value(
                 value,
@@ -6408,7 +6421,7 @@ pub(in crate::engine::executor::select) fn resolve_knn_query_vector(
             ));
         }
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 pub(in crate::engine::executor::select) fn validate_knn_query_vector(
@@ -6720,7 +6733,7 @@ pub(super) fn execute_vector_index_scan(
             exact_order &= part_result.exact_order;
             let saturated = part_result.candidates.len() >= candidate_want;
             pool_saturated |= saturated;
-            if is_ivf && part_result.exact_order && saturated {
+            if part_result.exact_order && saturated {
                 if let Some(&(_, distance)) = part_result.candidates.last() {
                     unseen_bound = unseen_bound.min(distance);
                 }
@@ -7245,7 +7258,7 @@ pub(super) fn project_vector_scan_output(
 
 /// Exact completion for a distance order with SQL tie-break columns.
 #[allow(clippy::too_many_arguments)]
-fn execute_ordered_vector_fallback(
+pub(super) fn execute_ordered_vector_fallback(
     db: &Arc<Database>,
     txn: TxnView,
     table: &PlanTable,

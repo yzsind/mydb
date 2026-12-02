@@ -67,6 +67,13 @@ channel files, and refuses to load files readable by other users. Protect
 backups and copies of these files with the same permissions. Channel passwords
 are not encrypted at rest.
 
+Writable startup verifies metadata directory permissions before recovery.
+Server-owned data-root and `system` directories have group/other write bits
+removed; private replication directories are secured to `0700`. Permission
+changes must actually take effect. Wrong ownership and unsafe credential files
+remain errors. See [Running MyDB on WSL](wsl.md) for Windows-mounted drives,
+DrvFS `metadata`, and troubleshooting.
+
 ## Connection Reactors
 
 `tokio_workers` (`MYDB_TOKIO_WORKERS`) sets the number of connection reactors

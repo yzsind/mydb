@@ -777,6 +777,9 @@ impl Database {
         }
         self.check_dml_allowed(txn)?;
         self.check_disk_write()?;
+        if self.cached_persistent_dml_prepared(txn.txn_id).is_none() {
+            self.enable_txn_wal_buffering_for_write(txn.txn_id)?;
+        }
         Ok(())
     }
 

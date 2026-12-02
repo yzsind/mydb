@@ -3,6 +3,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IntrinsicFunction {
     Cast,
+    CharUsing,
+    WeightStringTyped,
     Collate,
     ConvertUsing,
     Extract,
@@ -52,6 +54,8 @@ impl IntrinsicFunction {
             ("__COLLATION_SORT_KEY", IntrinsicFunction::CollationSortKey),
             ("__COLLATED_CONST", IntrinsicFunction::CollatedValue),
             ("CAST", IntrinsicFunction::Cast),
+            ("CHAR_USING", IntrinsicFunction::CharUsing),
+            ("WEIGHT_STRING_TYPED", IntrinsicFunction::WeightStringTyped),
             ("COLLATE", IntrinsicFunction::Collate),
             ("CONVERT_USING", IntrinsicFunction::ConvertUsing),
             ("EXTRACT", IntrinsicFunction::Extract),

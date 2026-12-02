@@ -1321,7 +1321,7 @@ fn perform<E: QueryEngine>(
         *failed_at = index;
         if index > 0 && !atomic {
             for param in &item.params {
-                codec::param(param, ctx)?;
+                codec::validate_param(param, ctx)?;
             }
             continue;
         }

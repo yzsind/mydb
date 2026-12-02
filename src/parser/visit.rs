@@ -277,6 +277,7 @@ walk::define_walk!(mutable, AstVisitorMut, [mut], iter_mut, from_mut);
 walk::define_walk!(immutable, AstVisitor, [], iter, from_ref);
 pub(crate) use immutable::walk_delete as visit_delete;
 pub(crate) use immutable::walk_expr as visit_expr;
+pub(crate) use immutable::walk_insert as visit_insert;
 pub(crate) use immutable::walk_query as visit_query;
 pub(crate) use immutable::walk_routine_statements as visit_routine_statements;
 pub(crate) use immutable::walk_select as visit_select;

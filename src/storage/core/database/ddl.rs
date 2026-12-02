@@ -2908,6 +2908,7 @@ impl Database {
         self.reject_policy_dependency_column_ddl(&snapshot)?;
         reject_column_referenced_by_check(&snapshot, column_name)?;
         reject_column_referenced_by_generated(&snapshot, column_name)?;
+        reject_column_referenced_by_default(&snapshot, column_name)?;
         let (drop_indexes, rebuild_indexes) =
             plan_index_cascade_for_drop_column(&snapshot, column_name)?;
         if snapshot.primary_key.iter().any(|name| name.eq_ignore_ascii_case(column_name)) {
@@ -3897,6 +3898,7 @@ impl Database {
                     candidate.column_index(column_name).map_err(|_| error(crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY, format!("Can't DROP '{column_name}'; check that column/key exists")))?;
                     reject_column_referenced_by_check(&candidate, column_name)?;
                     reject_column_referenced_by_generated(&candidate, column_name)?;
+                    reject_column_referenced_by_default(&candidate, column_name)?;
                     // P0-8 — same partition-column guard as the single-action
                     // DROP COLUMN path (see drop_column) so multi-action ALTER
                     // TABLE fails early before any physical work is scheduled.
@@ -5379,6 +5381,7 @@ impl Database {
         self.reject_policy_dependency_column_ddl(&snapshot)?;
         reject_column_referenced_by_check(&snapshot, column_name)?;
         reject_column_referenced_by_generated(&snapshot, column_name)?;
+        reject_column_referenced_by_default(&snapshot, column_name)?;
         // P0-8 — a column referenced by the table's PARTITION BY /
         // SUBPARTITION BY clause cannot be dropped without desynchronizing
         // the partition definition. Reject cleanly before any physical
@@ -6987,6 +6990,7 @@ impl Database {
                     }
                     reject_column_referenced_by_check(&candidate, column_name)?;
                     reject_column_referenced_by_generated(&candidate, column_name)?;
+                    reject_column_referenced_by_default(&candidate, column_name)?;
                     reject_column_referenced_by_partitioning(&candidate, column_name)?;
                     self.fk_reject_column_referenced(&candidate, column_name)?;
                     let (drop_names, rebuilt) =
@@ -7283,7 +7287,7 @@ impl Database {
         let pos = table
             .columns
             .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&new_schema.name))
+            .position(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
             .ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_BAD_FIELD_ERROR,
@@ -7342,7 +7346,7 @@ impl Database {
             && table
                 .columns
                 .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&new_schema.name))
+                .any(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
         {
             return Err(error(
                 crate::error::catalog::ER_DUP_FIELDNAME,

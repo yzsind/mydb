@@ -1275,6 +1275,25 @@ impl Database {
     /// Arm the same bounded WAL buffer used by write-first transactions,
     /// retaining every earlier buffered record when this is called again.
     pub(crate) fn enable_txn_wal_buffering_for_write(&self, txn_id: u64) -> Result<(), QueryError> {
+        // A temporary-table statement may have allocated this slot without
+        // WAL. Serialize promotion with undo appends, including parallel DML.
+        let head = self.undo_head_for_statement(txn_id)?;
+        let _append = head.lock_append();
+        let promote = {
+            let txns = self.txns_read()?;
+            let slot = txns.active_slot(txn_id)?;
+            !slot.read_only && !slot.wal_logged
+        };
+        if promote {
+            let view = {
+                let mut txns = self.txns_write()?;
+                txns.mark_writer(txn_id)?;
+                txns.mark_wal_logged(txn_id)?;
+                self.active_write_txns_atomic.store(txns.active_write_count, Ordering::SeqCst);
+                txns.active_slot(txn_id)?.start_scn
+            };
+            self.begin_txn_wal(TxnView { txn_id, snapshot_scn: view, ..TxnView::read_only(view, IsolationLevel::ReadCommitted) }, true)?;
+        }
         if self.config.durability == DurabilityMode::Memory || !txn_wal_buffer_feature_enabled() {
             return Ok(());
         }

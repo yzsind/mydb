@@ -134,7 +134,7 @@ FROM events PARTITION (p0)
 TABLESAMPLE SYSTEM (10 PERCENT) REPEATABLE (42);
 ```
 
-Direct sampling of views, CTE references, derived tables, table functions, and system tables is rejected. Base tables inside those query bodies can use TABLESAMPLE. Sampling cannot qualify an UPDATE/DELETE target. Index hints on sampled sources and forced index/Zone Map access hints are rejected. Unsupported `SAMPLE`, `SEED`, bucket, and sampling-offset forms also produce explicit errors.
+Direct sampling of views, CTE references, derived tables, table functions, and system tables is rejected. Base tables inside those query bodies can use TABLESAMPLE. Sampling cannot qualify an UPDATE/DELETE target. Views containing sampled sources, including nested views, are read-only and reject locking reads, UPDATE and DELETE. Index hints on sampled sources and forced index/Zone Map access hints are rejected. Unsupported `SAMPLE`, `SEED`, bucket, and sampling-offset forms also produce explicit errors.
 
 The method names and REPEATABLE clause follow SQL-standard sampling conventions. Exact `ROWS` sampling, method aliases, and omitted-method defaults are mydb extensions. MySQL 8.0 does not provide this TABLESAMPLE syntax.
 

@@ -146,25 +146,25 @@ const MYSQL_TYPE_LONG: u8 = 0x03;
 const MYSQL_TYPE_FLOAT: u8 = 0x04;
 const MYSQL_TYPE_DOUBLE: u8 = 0x05;
 const MYSQL_TYPE_NULL: u8 = 0x06;
-const MYSQL_TYPE_TIMESTAMP: u8 = 0x07;
+pub(crate) const MYSQL_TYPE_TIMESTAMP: u8 = 0x07;
 const MYSQL_TYPE_LONGLONG: u8 = 0x08;
 /// 3-byte signed integer (MEDIUMINT). MySQL puts the value in 4 bytes
 /// LE on the wire, but advertises the column with the INT24 type byte
 /// so clients/JDBC pick the right column metadata width.
 const MYSQL_TYPE_INT24: u8 = 0x09;
-const MYSQL_TYPE_DATE: u8 = 0x0a;
-const MYSQL_TYPE_TIME: u8 = 0x0b;
+pub(crate) const MYSQL_TYPE_DATE: u8 = 0x0a;
+pub(crate) const MYSQL_TYPE_TIME: u8 = 0x0b;
 const MYSQL_TYPE_DATETIME: u8 = 0x0c;
 /// 2-byte unsigned integer (YEAR), advertised as MYSQL_TYPE_YEAR so
 /// JDBC's ResultSetMetaData reports the correct column type — the
 /// previous code borrowed MYSQL_TYPE_TINY, making clients interpret
 /// `YEAR` as `TINYINT`.
 const MYSQL_TYPE_YEAR: u8 = 0x0d;
-const MYSQL_TYPE_NEWDATE: u8 = 0x0e;
+pub(crate) const MYSQL_TYPE_NEWDATE: u8 = 0x0e;
 const MYSQL_TYPE_VARCHAR: u8 = 0x0f;
-const MYSQL_TYPE_TIMESTAMP2: u8 = 0x11;
+pub(crate) const MYSQL_TYPE_TIMESTAMP2: u8 = 0x11;
 const MYSQL_TYPE_DATETIME2: u8 = 0x12;
-const MYSQL_TYPE_TIME2: u8 = 0x13;
+pub(crate) const MYSQL_TYPE_TIME2: u8 = 0x13;
 const MYSQL_TYPE_SHORT: u8 = 0x02;
 const MYSQL_TYPE_TINY: u8 = 0x01;
 /// `MYSQL_TYPE_BIT` — the wire type for `BIT(M)` columns. The value is
@@ -1989,6 +1989,10 @@ pub enum StmtParamValue {
     Bytes(Vec<u8>),
     Binary(Vec<u8>),
     String(String),
+    Temporal {
+        kind: u8,
+        text: String,
+    },
     /// Pre-parsed `DECIMAL` parameter. JDBC sends `setBigDecimal` as
     /// `MYSQL_TYPE_NEWDECIMAL`, which arrives on the wire as ASCII.
     /// Parsing it once here (rather than once per arithmetic / codec
@@ -2165,10 +2169,10 @@ match $ty {
             | MYSQL_TYPE_TIMESTAMP
             | MYSQL_TYPE_TIMESTAMP2
             | MYSQL_TYPE_DATETIME2 => {
-                StmtParamValue::String(parse_binary_temporal($temporal_cursor)?)
+                StmtParamValue::Temporal { kind: $ty, text: parse_binary_temporal($temporal_cursor)? }
             }
             MYSQL_TYPE_TIME | MYSQL_TYPE_TIME2 => {
-                StmtParamValue::String(parse_binary_time($temporal_cursor)?)
+                StmtParamValue::Temporal { kind: $ty, text: parse_binary_time($temporal_cursor)? }
             }
             MYSQL_TYPE_NULL => StmtParamValue::Null,
             MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL => {
@@ -2625,6 +2629,17 @@ pub fn stmt_param_to_sql(value: &StmtParamValue, no_backslash_escapes: bool) -> 
                 out
             }
         },
+        StmtParamValue::Temporal { kind, text } => {
+            let target = match *kind {
+                MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => "DATE",
+                MYSQL_TYPE_TIME | MYSQL_TYPE_TIME2 => "TIME(6)",
+                _ => "DATETIME(6)",
+            };
+            format!(
+                "CAST({} AS {target})",
+                quote_sql_string(text, no_backslash_escapes)
+            )
+        }
         StmtParamValue::String(value) => quote_sql_string(value, no_backslash_escapes),
         // SQL literal-rewriting path only used for unrecognised
         // statements (rare). Emit the canonical decimal form.
@@ -4281,7 +4296,7 @@ mod tests {
         let source = crate::types::ColumnSource::default();
         for (collation, text, expected) in [
             ("latin1_swedish_ci", "ä", vec![0xe4]),
-            ("gbk_chinese_ci", "列", vec![0xc1, 0xd0]),
+            ("gbk_bin", "列", vec![0xc1, 0xd0]),
             ("utf8mb4_0900_ai_ci", "ä", vec![0xc3, 0xa4]),
         ] {
             let payload = column_definition_packet_full_with_fallback(

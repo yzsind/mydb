@@ -177,20 +177,14 @@ pub(crate) fn eval(upper: &str, name: &str, values: &[Value]) -> Result<Value, Q
             let binary = explicit_binary
                 || matches!(&values[0], Value::Vector(v) if v.datatype == VectorDataType::Binary)
                 || matches!(&values[1], Value::Vector(v) if v.datatype == VectorDataType::Binary);
-            let context = values[..2]
-                .iter()
-                .find_map(|v| match v {
-                    Value::Vector(v) => Some((v.datatype, Some(v.dimension))),
-                    _ => None,
-                })
-                .unwrap_or((
-                    if binary {
-                        VectorDataType::Binary
-                    } else {
-                        VectorDataType::Float32
-                    },
-                    None,
-                ));
+            let context = (
+                if binary {
+                    VectorDataType::Binary
+                } else {
+                    VectorDataType::Float32
+                },
+                None,
+            );
             let a = vector_operand(&values[0], name, context.0, context.1)?;
             let b = vector_operand(&values[1], name, context.0, context.1)?;
             let metric = match upper {

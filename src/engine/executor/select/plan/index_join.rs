@@ -2457,7 +2457,7 @@ pub(super) fn execute_batched_inlj_covering(
         for (left_idx, left_row) in left_rows.iter().enumerate() {
             match row_key[left_idx] {
                 Some(key_idx) => {
-                    let right_row = projector.project(&lookup_keys[key_idx]);
+                    let right_row = projector.project(&lookup_keys[key_idx])?;
                     out.push(join_rows_with_owned_right(left_row, right_row, &join_lk));
                 }
                 None if is_left_join => {
@@ -3268,6 +3268,23 @@ pub(super) fn compile_fused_semi_anti_neq_spec(
         }
     }
     let (left_idx, right_idx) = neq?;
+    // The summary uses ValueKey's integral equality domain. String
+    // collations and ENUM/SET ordinal coercions require the row oracle.
+    let integral = |meta: &ColMeta| {
+        meta.source.flags & (crate::mysql::protocol::ENUM_FLAG | crate::mysql::protocol::SET_FLAG)
+            == 0
+            && matches!(
+                meta.column_type,
+                ColumnType::Tiny
+                    | ColumnType::Short
+                    | ColumnType::MediumInt
+                    | ColumnType::Long
+                    | ColumnType::LongLong
+            )
+    };
+    if !integral(left_metas.get(left_idx)?) || !integral(right_metas.get(right_idx)?) {
+        return None;
+    }
     let mut projected_schema = projected_inlj_schema(right_table, projection);
     if let Some(alias) = aliased_right.alias.as_ref() {
         projected_schema.name = alias.clone();

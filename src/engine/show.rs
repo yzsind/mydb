@@ -2220,6 +2220,45 @@ fn column_charset_collate_sql(
     out
 }
 
+pub(crate) fn unquote_show_create_sql(sql: &str) -> String {
+    use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    let mut cursor =
+        SqlTokenCursor::new(sql, SqlLexMode::default(), crate::parser::MYSQL_VERSION_ID);
+    let mut edits = Vec::new();
+    loop {
+        match cursor.next() {
+            Ok(Some(token)) if token.kind == SqlTokenKind::QuotedIdentifier => {
+                let Some(name) = cursor.decoded_quoted_text(&token) else {
+                    return sql.into();
+                };
+                if !name.is_empty()
+                    && !name.as_bytes()[0].is_ascii_digit()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+                    && sqlparser::keywords::ALL_KEYWORDS
+                        .binary_search(&name.to_ascii_uppercase().as_str())
+                        .is_err()
+                {
+                    edits.push((token.span, name));
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => return sql.into(),
+        }
+    }
+    let mut result = String::with_capacity(sql.len());
+    let mut end = 0;
+    for (span, name) in edits {
+        result.push_str(&sql[end..span.start]);
+        result.push_str(&name);
+        end = span.end;
+    }
+    result.push_str(&sql[end..]);
+    result
+}
+
 fn portable_ddl_expr(expr: &Expr) -> String {
     struct Escape;
     impl crate::parser::visit::AstVisitorMut for Escape {
@@ -2242,7 +2281,9 @@ fn portable_ddl_expr(expr: &Expr) -> String {
     }
     let mut expr = expr.clone();
     crate::parser::visit::visit_expr_mut(&mut Escape, &mut expr);
-    crate::parser::expr_to_sql(&expr)
+    // Schema expressions were validated when published. Retain display
+    // support for legacy metadata containing unsupported expression nodes.
+    crate::parser::try_expr_to_sql(&expr).unwrap_or_else(|_| crate::parser::expr_to_sql(&expr))
 }
 
 /// Canonical `CREATE TABLE` text for a resolved schema, with no runtime

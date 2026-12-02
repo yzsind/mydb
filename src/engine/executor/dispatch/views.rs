@@ -143,6 +143,13 @@ fn bind_view_samples(select: &mut Select) {
                 .iter_mut()
                 .chain(select.joins.iter_mut().map(|j| &mut j.table))
             {
+                if let Some(binding) = &mut table.system_time {
+                    binding.binding_id = VIEW_SAMPLE_BINDING.with(|slot| {
+                        let id = slot.get();
+                        slot.set(id + 1);
+                        id
+                    });
+                }
                 if let Some(sample) = &mut table.sample {
                     sample.binding_id = VIEW_SAMPLE_BINDING.with(|slot| {
                         let id = slot.get();
@@ -258,6 +265,25 @@ fn expand_view_body(
     Ok(expanded)
 }
 
+fn reject_snapshot_view_lock(body: &Select) -> Result<(), QueryError> {
+    struct Historical(bool);
+    impl crate::parser::visit::AstVisitor for Historical {
+        fn enter_table_ref(&mut self, table: &TableRef) {
+            self.0 |= table.system_time.is_some() || table.sample.is_some();
+        }
+    }
+    let mut historical = Historical(false);
+    crate::parser::visit::visit_select(&mut historical, body);
+    if historical.0 {
+        Err(error(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET,
+            "Locking reads cannot target historical or sampled views",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn expand_views_in_select(
     db: &Arc<Database>,
     session: &SessionContext,
@@ -281,6 +307,7 @@ fn expand_views_in_select(
             "view expansion exceeded maximum nesting depth",
         ));
     }
+    let locking = stmt.for_update || stmt.lock_clause.is_some();
     // Lock a simple updatable view using exactly the base-row DML mapping.
     // Returning an unlocked derived result would violate FOR UPDATE/SHARE.
     if stmt.for_update
@@ -431,6 +458,9 @@ fn expand_views_in_select(
             }
             let alias = primary.alias.clone().unwrap_or_else(|| view.name.clone());
             let expanded = expand_view_body(db, session, &view, &primary.name, depth, trail)?;
+            if locking {
+                reject_snapshot_view_lock(&expanded)?;
+            }
             // Replace primary FROM with a placeholder TableRef whose name
             // is the alias the outer query expects, and stash the inner
             // SELECT as `derived` for the planner.
@@ -474,6 +504,9 @@ fn expand_views_in_select(
                     }
                     let alias = extra.alias.clone().unwrap_or_else(|| view.name.clone());
                     let expanded = expand_view_body(db, session, &view, &extra.name, depth, trail)?;
+                    if locking {
+                        reject_snapshot_view_lock(&expanded)?;
+                    }
                     stmt.joins.insert(
                         0,
                         Join {
@@ -546,6 +579,9 @@ fn expand_views_in_select(
                 .clone()
                 .unwrap_or_else(|| view.name.clone());
             let expanded = expand_view_body(db, session, &view, &join.table.name, depth, trail)?;
+            if locking {
+                reject_snapshot_view_lock(&expanded)?;
+            }
             join.table = TableRef {
                 name: alias.clone(),
                 alias: Some(alias),
@@ -1461,6 +1497,9 @@ fn simple_updatable_view_shape(
     }
     if select.from[0].graph_table.is_some() {
         return Err("GRAPH_TABLE is read-only");
+    }
+    if select.from[0].system_time.is_some() || select.from[0].sample.is_some() {
+        return Err("historical and sampled sources are read-only");
     }
     if !select.group_by.is_empty() || select.having.is_some() {
         return Err("GROUP BY/HAVING");

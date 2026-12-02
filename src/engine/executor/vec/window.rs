@@ -176,7 +176,9 @@ pub fn run_window_partition_with_collations(
                     }
                     let v = &column_values[prev_lo];
                     if !matches!(v, Value::Null) {
-                        subtract_numeric_state(&mut state, v)?;
+                        if func != WindowFn::Count {
+                            subtract_numeric_state(&mut state, v)?;
+                        }
                         count -= 1;
                     }
                     prev_lo += 1;
@@ -196,7 +198,9 @@ pub fn run_window_partition_with_collations(
                     }
                     let v = &column_values[add_from];
                     if !matches!(v, Value::Null) {
-                        accumulate_numeric_state(&mut state, v)?;
+                        if func != WindowFn::Count {
+                            accumulate_numeric_state(&mut state, v)?;
+                        }
                         count += 1;
                     }
                     add_from += 1;

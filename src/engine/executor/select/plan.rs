@@ -2749,8 +2749,21 @@ pub(super) fn execute_plan_rows_inner(
                 }
             };
             let vector_col = table.schema.column_index(&index.columns[0])?;
-            let query_vector =
-                resolve_knn_query_vector(table, vector_col, query_vector, query_vector_expr)?;
+            let Some(query_vector) =
+                resolve_knn_query_vector(table, vector_col, query_vector, query_vector_expr)?
+            else {
+                return scan::execute_ordered_vector_fallback(
+                    db,
+                    txn,
+                    table,
+                    filter,
+                    order_by,
+                    k,
+                    projected_columns
+                        .as_deref()
+                        .map(|columns| columns.as_slice()),
+                );
+            };
             let metric = crate::engine::vector::Metric::parse(metric).unwrap_or_default();
             validate_knn_query_vector(&query_vector, metric)?;
             execute_vector_index_scan(
@@ -2789,12 +2802,18 @@ pub(super) fn execute_plan_rows_inner(
             k,
             baked_offset,
             binding,
+            order_by,
             ..
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
             let (k, _) = binding.resolve_k_offset(*k, *baked_offset);
-            let query_vector =
-                resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?;
+            let Some(query_vector) =
+                resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?
+            else {
+                return scan::execute_ordered_vector_fallback(
+                    db, txn, table, &None, order_by, k, None,
+                );
+            };
             let metric = crate::engine::vector::Metric::parse(metric).unwrap_or_default();
             validate_knn_query_vector(&query_vector, metric)?;
             execute_vector_brute_scan(db, txn, table, *column_index, &query_vector, metric, k)

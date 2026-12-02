@@ -6534,6 +6534,27 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             high,
             negated,
         } => {
+            if matches!(
+                input_expr_result_type(expr, schema),
+                ColumnType::DateTime | ColumnType::Timestamp
+            ) && [low.as_ref(), high.as_ref()].iter().any(|bound| {
+                !matches!(
+                    bound,
+                    Expr::Literal(_) | Expr::BoundValue(_) | Expr::Placeholder(_)
+                ) && matches!(
+                    input_expr_result_type(bound, schema),
+                    ColumnType::Tiny
+                        | ColumnType::Short
+                        | ColumnType::MediumInt
+                        | ColumnType::Long
+                        | ColumnType::LongLong
+                        | ColumnType::Float
+                        | ColumnType::Double
+                        | ColumnType::Decimal { .. }
+                )
+            }) {
+                return Err(CompileError::Unsupported);
+            }
             let collation_id = comparison_input_collation(
                 &[(**expr).clone(), (**low).clone(), (**high).clone()],
                 schema,
@@ -6991,7 +7012,9 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             {
                 return Err(CompileError::Unsupported);
             }
-            if crate::engine::expr::is_charset_octet_function(name)
+            if (crate::engine::expr::is_charset_octet_function(name)
+                || (matches!(name.to_ascii_uppercase().as_str(), "CAST" | "CONVERT_USING")
+                    && matches!(args.get(1),Some(Expr::Literal(Literal::String(target))) if target.eq_ignore_ascii_case("BINARY"))))
                 && args
                     .first()
                     .and_then(|a| input_expr_type(a, schema).collation_id)
@@ -7066,6 +7089,18 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 _ => None,
             };
             if let Some(known_name) = delegated_name {
+                if known_name.eq_ignore_ascii_case("__MEMBER_OF") {
+                    kernel = FunctionKernel::MemberOf(
+                        args.first()
+                            .is_some_and(crate::engine::expr::expr_is_boolean_typed),
+                    );
+                }
+                if known_name.eq_ignore_ascii_case("WEIGHT_STRING_TYPED") {
+                    kernel = FunctionKernel::WeightStringTyped(
+                        args.first()
+                            .and_then(|arg| input_expr_type(arg, schema).collation_id),
+                    );
+                }
                 if crate::engine::geo::sql::is_geometry_collection_constructor(known_name) {
                     kernel = FunctionKernel::GeometryConstructor(
                         known_name,
@@ -8496,6 +8531,19 @@ impl FunctionKernel {
         scratch: &mut EvalScratch,
     ) -> Result<Value, QueryError> {
         match self {
+            FunctionKernel::MemberOf(boolean) => {
+                expect_len("__MEMBER_OF", args, 2)?;
+                let candidate = args[0].eval_ref(row, scratch)?;
+                let array = args[1].eval_ref(row, scratch)?;
+                crate::engine::expr::eval_json_member_of_values(
+                    candidate.as_value(),
+                    array.as_value(),
+                    boolean,
+                )
+            }
+            FunctionKernel::WeightStringTyped(collation) => {
+                eval_legacy_by_name("WEIGHT_STRING_TYPED", args, row, scratch, collation)
+            }
             FunctionKernel::JsonScalar(source) => {
                 Ok(Value::Json(source.encode(args[0].eval(row, scratch)?)))
             }
@@ -9040,7 +9088,7 @@ impl FunctionKernel {
                 crate::engine::expr::json_unquote_value(value.as_value())
             }
             FunctionKernel::LegacyDeterministic(name) => {
-                eval_legacy_by_name(name, args, row, scratch)
+                eval_legacy_by_name(name, args, row, scratch, None)
             }
             FunctionKernel::GeometryConstructor(name, geometry_arguments) => {
                 let values = args
@@ -9053,7 +9101,9 @@ impl FunctionKernel {
                     geometry_arguments,
                 )
             }
-            FunctionKernel::LegacySession(name) => eval_legacy_by_name(name, args, row, scratch),
+            FunctionKernel::LegacySession(name) => {
+                eval_legacy_by_name(name, args, row, scratch, None)
+            }
             FunctionKernel::RegexpLike => eval_regexp_like(args, row, scratch),
             FunctionKernel::RegexpReplace => eval_regexp_replace(args, row, scratch),
             FunctionKernel::Trim => {
@@ -9642,13 +9692,34 @@ fn eval_legacy_by_name(
     args: &[ExprNode],
     row: &dyn RowSource,
     scratch: &mut EvalScratch,
+    source_collation: Option<u16>,
 ) -> Result<Value, QueryError> {
     let mut bound_args = smallvec::SmallVec::<[Expr; 4]>::with_capacity(args.len());
-    for arg in args {
-        bound_args.push(Expr::BoundValue(arg.eval(row, scratch)?));
+    for (index, arg) in args.iter().enumerate() {
+        let value = Expr::BoundValue(arg.eval(row, scratch)?);
+        if index == 0 {
+            if let Some(collation) = source_collation.and_then(crate::charset::resolve_collation_id)
+            {
+                bound_args.push(Expr::Function {
+                    name: "__COLLATED_CONST".into(),
+                    args: vec![
+                        value,
+                        Expr::Literal(Literal::String(collation.name.into())),
+                        Expr::Literal(Literal::Int(2)),
+                    ],
+                    distinct: false,
+                });
+                continue;
+            }
+        }
+        bound_args.push(value);
     }
     crate::engine::expr::eval_function(name, &bound_args, |arg| match arg {
         Expr::BoundValue(value) => Ok(value.clone()),
+        Expr::Function { name, args, .. } if name == "__COLLATED_CONST" => match &args[0] {
+            Expr::BoundValue(value) => Ok(value.clone()),
+            _ => unreachable!(),
+        },
         _ => unreachable!(),
     })
 }

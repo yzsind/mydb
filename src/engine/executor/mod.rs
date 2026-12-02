@@ -3356,8 +3356,8 @@ pub(crate) fn enforce_tls_requirement(
                 Ok(())
             } else {
                 Err(crate::mysql::errors::error(
-                    crate::mysql::errors::ER_SECURE_TRANSPORT_REQUIRED,
-                    "Connections using insecure transport are prohibited while account requires SSL",
+                    crate::mysql::errors::ER_ACCESS_DENIED_ERROR,
+                    "Access denied: account requires SSL",
                 ))
             }
         }
@@ -4215,8 +4215,6 @@ impl QueryEngine for StorageQueryEngine {
         let login = login::LoginAccount::load(&self.db, username, host)?;
         let account = &login.account;
 
-        enforce_tls_requirement(&account.ssl_type, request)?;
-
         let primary_ok = verify_plaintext_auth_string(
             &account.plugin,
             &account.authentication_string,
@@ -4244,6 +4242,7 @@ impl QueryEngine for StorageQueryEngine {
             }
             return Err(access_denied(username, host));
         }
+        enforce_tls_requirement(&account.ssl_type, request)?;
         let effective_expired = login.validate_verified(username, request)?;
         // Successful full auth populates the auth cache so the *next*
         // connection from this account hits the fast path.
@@ -4265,7 +4264,7 @@ impl QueryEngine for StorageQueryEngine {
     fn is_in_auth_cache(&self, username: &str, peer_host: &str) -> bool {
         self.db
             .with_auth_catalog(|c| {
-                crate::engine::auth::auth_cache_contains_for(c, username, peer_host)
+                crate::engine::auth::auth_cache_complete_for(c, username, peer_host)
             })
             .unwrap_or(false)
     }
@@ -4284,7 +4283,6 @@ impl QueryEngine for StorageQueryEngine {
         let login = login::LoginAccount::load(&self.db, request.username, request.host)?;
         let account = &login.account;
 
-        enforce_tls_requirement(&account.ssl_type, &request)?;
         let plugin = request.auth_plugin.unwrap_or(account.plugin.as_str());
         if plugin != account.plugin {
             return Err(access_denied(request.username, request.host));
@@ -4296,18 +4294,21 @@ impl QueryEngine for StorageQueryEngine {
         let sha256_negotiation = account.plugin == "sha256_password"
             && (request.auth_response == [1]
                 || (!request.tls_established && !matches!(request.auth_response, [] | [0])));
+        let fast_cache_complete = account.plugin != "caching_sha2_password"
+            || self.is_in_auth_cache(request.username, request.host);
         let primary_ok = if sha256_negotiation {
             false
         } else if empty_caching_sha2 {
             account.authentication_string.is_empty()
                 || verify_plaintext_auth_string(&account.plugin, &account.authentication_string, "")
         } else if account.plugin == "caching_sha2_password" {
-            verify_cached_caching_sha2(
-                &account.key,
-                &account.authentication_string,
-                request.auth_response,
-                request.nonce,
-            )
+            fast_cache_complete
+                && verify_cached_caching_sha2(
+                    &account.key,
+                    &account.authentication_string,
+                    request.auth_response,
+                    request.nonce,
+                )
         } else {
             verify_auth_response(
                 &account.plugin,
@@ -4330,12 +4331,13 @@ impl QueryEngine for StorageQueryEngine {
                         secondary.is_empty()
                             || verify_plaintext_auth_string(&account.plugin, secondary, "")
                     } else if account.plugin == "caching_sha2_password" {
-                        verify_cached_caching_sha2(
-                            &account.key,
-                            secondary,
-                            request.auth_response,
-                            request.nonce,
-                        )
+                        fast_cache_complete
+                            && verify_cached_caching_sha2(
+                                &account.key,
+                                secondary,
+                                request.auth_response,
+                                request.nonce,
+                            )
                     } else {
                         verify_auth_response(
                             &account.plugin,
@@ -4353,6 +4355,8 @@ impl QueryEngine for StorageQueryEngine {
                 account.plugin.as_str(),
                 "caching_sha2_password" | "sha256_password"
             ) || empty_caching_sha2
+                || (account.plugin == "caching_sha2_password"
+                    && self.is_in_auth_cache(request.username, request.host))
             {
                 crate::engine::auth::failed_login_record(
                     &account.key,
@@ -4370,6 +4374,7 @@ impl QueryEngine for StorageQueryEngine {
             }
             return Err(access_denied(request.username, request.host));
         }
+        enforce_tls_requirement(&account.ssl_type, &request)?;
         let effective_expired = login.validate_verified(request.username, &request)?;
         login.finish(effective_expired, request.replacing_account)
     }
@@ -4418,6 +4423,16 @@ impl QueryEngine for StorageQueryEngine {
         }
         session.current_database = db_name;
         session.mark_pfs_variables_dirty();
+        Ok(())
+    }
+
+    fn preflight_load_data_local(
+        &self,
+        session: &mut SessionContext,
+        load: &crate::parser::LoadData,
+    ) -> Result<(), QueryError> {
+        authorize_statement(&self.db, session, &Statement::LoadData(load.clone()))?;
+        self.db.table(&qualify_table_name(session, &load.table))?;
         Ok(())
     }
 
@@ -4616,6 +4631,7 @@ impl QueryEngine for StorageQueryEngine {
         let (result, metadata) = match statement.as_ref() {
             Statement::Select(select)
                 if !crate::engine::ai::sql::sql_may_have_ai(sql)
+                    && session.sysvars.sql_select_limit == u64::MAX
                     && crate::engine::executor::select::const_operator_supported(select)
                     && !routines::select_references_stored_function(
                         &self.db,
@@ -7237,16 +7253,7 @@ impl StorageQueryEngine {
             || (is_transaction_rollback_error(err)
                 && (session.current_txn.is_some() || session.explicit_txn || !session.autocommit))
         {
-            let keep_explicit = is_transaction_rollback_error(err)
-                && session.explicit_txn
-                && session.xa_branch.is_none();
             rollback_session_txn(&self.db, session)?;
-            if keep_explicit {
-                // MySQL keeps OPTION_BEGIN across this implicit rollback:
-                // later statements run in a new transaction that the client
-                // still ends with COMMIT/ROLLBACK instead of autocommitting.
-                tx::begin_explicit_txn(&self.db, session)?;
-            }
         }
         Ok(())
     }
@@ -7670,6 +7677,9 @@ fn wait_for_lock_signal_or_cancel(
     stats: &mut LockWaitStats,
 ) -> Result<(), QueryError> {
     session.check_cancelled()?;
+    if crate::storage::lock_waits_nonblocking() {
+        return Err(crate::storage::lock_would_block_error());
+    }
     let metadata_wait_state = db
         .metadata_lock_snapshot()
         .into_iter()

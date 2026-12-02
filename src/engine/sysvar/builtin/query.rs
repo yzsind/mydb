@@ -253,64 +253,77 @@ pub(crate) fn register(reg: &mut Registry) {
 
     // sql_mode — GLOBAL supplies the default for subsequently created
     // sessions; existing sessions retain their own value.
-    reg.register(SysVar::settable(
-        SysVarDef::new(
-            "sql_mode",
-            Scope::Both,
-            DataType::SetType {
-                values: &[
-                    "ALLOW_INVALID_DATES",
-                    "ANSI",
-                    "ANSI_QUOTES",
-                    "ERROR_FOR_DIVISION_BY_ZERO",
-                    "HIGH_NOT_PRECEDENCE",
-                    "IGNORE_SPACE",
-                    "NO_AUTO_VALUE_ON_ZERO",
-                    "NO_BACKSLASH_ESCAPES",
-                    "NO_DIR_IN_CREATE",
-                    "NO_ENGINE_SUBSTITUTION",
-                    "NO_UNSIGNED_SUBTRACTION",
-                    "NO_ZERO_DATE",
-                    "NO_ZERO_IN_DATE",
-                    "ONLY_FULL_GROUP_BY",
-                    "PAD_CHAR_TO_FULL_LENGTH",
-                    "PIPES_AS_CONCAT",
-                    "REAL_AS_FLOAT",
-                    "STRICT_ALL_TABLES",
-                    "STRICT_TRANS_TABLES",
-                    "TIME_TRUNCATE_FRACTIONAL",
-                    "TRADITIONAL",
-                ],
+    reg.register(
+        SysVar::settable(
+            SysVarDef::new(
+                "sql_mode",
+                Scope::Both,
+                DataType::SetType {
+                    values: &[
+                        "ALLOW_INVALID_DATES",
+                        "ANSI",
+                        "ANSI_QUOTES",
+                        "ERROR_FOR_DIVISION_BY_ZERO",
+                        "HIGH_NOT_PRECEDENCE",
+                        "IGNORE_SPACE",
+                        "NO_AUTO_VALUE_ON_ZERO",
+                        "NO_BACKSLASH_ESCAPES",
+                        "NO_DIR_IN_CREATE",
+                        "NO_ENGINE_SUBSTITUTION",
+                        "NO_UNSIGNED_SUBTRACTION",
+                        "NO_ZERO_DATE",
+                        "NO_ZERO_IN_DATE",
+                        "ONLY_FULL_GROUP_BY",
+                        "PAD_CHAR_TO_FULL_LENGTH",
+                        "PIPES_AS_CONCAT",
+                        "REAL_AS_FLOAT",
+                        "STRICT_ALL_TABLES",
+                        "STRICT_TRANS_TABLES",
+                        "TIME_TRUNCATE_FRACTIONAL",
+                        "TRADITIONAL",
+                    ],
+                },
+            )
+            .with_doc("SQL mode flags; comma-separated string."),
+            |ctx| match ctx.scope {
+                Scope::Global => SysVarValue::String(global_sql_mode()),
+                _ => ctx
+                    .session
+                    .map(|s| SysVarValue::String(s.sql_mode.clone()))
+                    .unwrap_or_else(|| SysVarValue::String(global_sql_mode())),
+            },
+            |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
+                let value = v.to_display_string();
+                if value
+                    .split(',')
+                    .any(|mode| mode.trim().eq_ignore_ascii_case("PAD_CHAR_TO_FULL_LENGTH"))
+                {
+                    return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                        .error("PAD_CHAR_TO_FULL_LENGTH sql_mode is not supported"));
+                }
+                if ctx.is_global() {
+                    *global_sql_mode_cell().write().unwrap() = value;
+                } else {
+                    ctx.session.sql_mode = value;
+                    ctx.session.temporal_sql_mode_bits =
+                        crate::engine::api::parse_temporal_sql_mode_bits(&ctx.session.sql_mode)
+                            | crate::engine::api::TEMPORAL_MODE_EXPLICIT;
+                }
+                Ok(())
             },
         )
-        .with_doc("SQL mode flags; comma-separated string."),
-        |ctx| match ctx.scope {
-            Scope::Global => SysVarValue::String(global_sql_mode()),
-            _ => ctx
-                .session
-                .map(|s| SysVarValue::String(s.sql_mode.clone()))
-                .unwrap_or_else(|| SysVarValue::String(global_sql_mode())),
-        },
-        |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            let value = v.to_display_string();
+        .with_validation(|_, value| {
             if value
+                .to_display_string()
                 .split(',')
                 .any(|mode| mode.trim().eq_ignore_ascii_case("PAD_CHAR_TO_FULL_LENGTH"))
             {
                 return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
                     .error("PAD_CHAR_TO_FULL_LENGTH sql_mode is not supported"));
             }
-            if ctx.is_global() {
-                *global_sql_mode_cell().write().unwrap() = value;
-            } else {
-                ctx.session.sql_mode = value;
-                ctx.session.temporal_sql_mode_bits =
-                    crate::engine::api::parse_temporal_sql_mode_bits(&ctx.session.sql_mode)
-                        | crate::engine::api::TEMPORAL_MODE_EXPLICIT;
-            }
             Ok(())
-        },
-    ));
+        }),
+    );
 
     // group_concat_max_len — independent global default and session limit.
     reg.register(SysVar::session_backed(

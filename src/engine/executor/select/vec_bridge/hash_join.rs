@@ -2296,7 +2296,19 @@ impl BatchOperator for HashJoinBatchOperator<'_> {
             | crate::planner::RuntimeFilter::KeySet { keys, .. } => keys.len() > 1,
             _ => false,
         };
-        if self.probe.install_runtime_filter(filter.clone()) {
+        let probe_preserved = match self.join_type {
+            crate::parser::JoinType::Left => !self.build_is_left,
+            crate::parser::JoinType::Right => self.build_is_left,
+            crate::parser::JoinType::Full => false,
+            _ => true,
+        };
+        let build_preserved = match self.join_type {
+            crate::parser::JoinType::Left => self.build_is_left,
+            crate::parser::JoinType::Right => !self.build_is_left,
+            crate::parser::JoinType::Full => false,
+            _ => true,
+        };
+        if probe_preserved && self.probe.install_runtime_filter(filter.clone()) {
             if tuple_domain
                 && matches!(
                     self.join_type,
@@ -2322,7 +2334,7 @@ impl BatchOperator for HashJoinBatchOperator<'_> {
             }
             true
         } else {
-            self.build.install_runtime_filter(filter)
+            build_preserved && self.build.install_runtime_filter(filter)
         }
     }
 

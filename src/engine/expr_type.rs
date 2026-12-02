@@ -2326,7 +2326,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         input
                     }
                 }
-                "CONVERT_USING" if matches!(args.len(), 2 | 3) => {
+                "CONVERT_USING" | "CHAR_USING" if matches!(args.len(), 2 | 3) => {
                     // Octet consumers must bind the target encoding before
                     // constant folding erases the conversion's syntax.
                     let mut descriptor = ExprType::from_column_type(
@@ -2503,7 +2503,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     result.collation_id = Some(crate::charset::BINARY_COLLATION_ID);
                     result
                 }
-                "ST_ASTEXT" | "ST_ASWKT" => {
+                "ST_ASTEXT" | "ST_ASWKT" | "ST_GEOHASH" | "ST_GEOMETRYTYPE" => {
                     let mut result = ExprType::new(
                         String {
                             kind: StringKind::Text,

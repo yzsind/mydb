@@ -596,7 +596,7 @@ fn add_uca_family(out: &mut Vec<CollationInfo>, charset: &'static str, first_id:
             charset,
             id,
             is_default: false,
-            is_compiled: true,
+            is_compiled: matches!(*suffix, "unicode_ci" | "german2_ci"),
             sort_len: 8,
             pad_attribute: "PAD SPACE",
             case_sensitive: false,
@@ -618,7 +618,13 @@ fn seed_to_collation(seed: CollationSeed) -> CollationInfo {
         charset: seed.charset,
         id: seed.id,
         is_default: default_collation_name(seed.charset) == Some(seed.name),
-        is_compiled: true,
+        is_compiled: !matches!(
+            seed.name,
+            "gbk_chinese_ci"
+                | "gb18030_chinese_ci"
+                | "gb18030_unicode_520_ci"
+                | "latin1_general_cs"
+        ),
         sort_len: match seed.name {
             "latin2_czech_cs" | "tis620_thai_ci" => 4,
             "latin1_german2_ci" | "cp1250_czech_cs" | "gb18030_chinese_ci" => 2,

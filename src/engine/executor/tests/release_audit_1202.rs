@@ -426,20 +426,17 @@ fn release1202_recycle_restore_preserves_documented_check_name_contract() {
     let entries = e.db_handle().recyclebin_entries().unwrap();
     let entry = entries.iter().find(|e| e.origin_table == "t").unwrap();
     let name = entry.name();
-    assert_eq!(
-        e.execute(&format!("RESTORE TABLE {name} TO t_old"))
-            .unwrap_err()
-            .code(),
-        3822
-    );
-    e.execute("CREATE DATABASE recovered").unwrap();
-    e.execute(&format!("RESTORE TABLE {name} TO recovered.t_old"))
+    e.execute(&format!("RESTORE TABLE {name} TO t_old"))
         .unwrap();
-    assert_eq!(rows(&e, "SELECT * FROM recovered.t_old"), vec![vec!["1"]]);
+    assert_eq!(rows(&e, "SELECT * FROM t_old"), vec![vec!["1"]]);
     assert_eq!(
-        e.execute("INSERT INTO recovered.t_old VALUES(-1)")
+        e.execute("INSERT INTO t_old VALUES(-1)")
             .unwrap_err()
             .code(),
+        3819
+    );
+    assert_eq!(
+        e.execute("INSERT INTO t VALUES(-1)").unwrap_err().code(),
         3819
     );
 }

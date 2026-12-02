@@ -421,12 +421,13 @@ fn audit_text_charsets_cover_char_varchar_and_text_without_changing_binary() {
             let mut schema = super::tests::test_table();
             schema.columns[1].data_type = data_type;
             schema.columns[1].charset = Some(charset.into());
-            schema.columns[1].collation = Some(
-                crate::charset::resolve_charset(charset)
-                    .unwrap()
-                    .default_collation
-                    .into(),
-            );
+            let default = crate::charset::resolve_charset(charset)
+                .unwrap()
+                .default_collation;
+            let collation = crate::charset::resolve_collation(default)
+                .or_else(|_| crate::charset::resolve_collation(&format!("{charset}_bin")))
+                .unwrap();
+            schema.columns[1].collation = Some(collation.name.into());
             let table = binlog_table_from_schema(&schema).unwrap();
             let column = &table.columns[1];
             let mut encoded = Vec::new();

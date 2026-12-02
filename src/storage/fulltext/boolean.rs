@@ -132,7 +132,7 @@ pub fn parse_boolean_query(
             } else {
                 Matcher::Phrase(tokens.clone())
             };
-            if !tokens.is_empty() {
+            if !tokens.is_empty() || occur == Occur::Must {
                 clauses.push(BoolClause { occur, matcher });
             }
             continue;
@@ -184,7 +184,7 @@ pub fn parse_boolean_query(
             continue;
         }
         let tokens = tokenizer.tokenize(&word);
-        if !tokens.is_empty() {
+        if !tokens.is_empty() || occur == Occur::Must {
             clauses.push(BoolClause {
                 occur,
                 matcher: if tokenizer.parser_name() == "ngram" && tokens.len() > 1 {

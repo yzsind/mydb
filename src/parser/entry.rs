@@ -811,6 +811,7 @@ fn sql_after_leading_trivia(
 pub(crate) struct MydbDialect {
     inner: MySqlDialect,
     column_option_active: std::cell::Cell<bool>,
+    column_option_parsing: std::cell::Cell<bool>,
 }
 
 thread_local! {
@@ -943,6 +944,15 @@ impl Dialect for MydbDialect {
         &self,
         parser: &mut SqlParser,
     ) -> Option<Result<sqlparser::ast::Expr, ParserError>> {
+        if self.column_option_active.get() && parser.peek_token_ref().token == Token::LParen {
+            let _scope = super::adapter::ColumnOptionScope::suspend(&self.column_option_active);
+            parser.next_token();
+            return Some((|| {
+                let expr = parser.parse_expr()?;
+                parser.expect_token(&Token::RParen)?;
+                Ok(SqlExpr::Nested(Box::new(expr)))
+            })());
+        }
         if parser.peek_token_ref().token == Token::LParen
             && matches!(parser.peek_nth_token_ref(1).token, Token::Word(ref w) if w.keyword == Keyword::VALUES)
         {
@@ -1029,7 +1039,7 @@ impl Dialect for MydbDialect {
         &self,
         parser: &mut SqlParser,
     ) -> Result<Option<Result<Option<ColumnOption>, ParserError>>, ParserError> {
-        if self.column_option_active.get() {
+        if self.column_option_parsing.get() {
             return Ok(None);
         }
         if let Some(suffix) = super::adapter::parse_column_type_suffix(parser) {
@@ -1088,7 +1098,13 @@ impl Dialect for MydbDialect {
         }
         // The recursive callback returns None above, entering the upstream
         // column-option parser exactly once. The scope remains parser-local.
-        let _scope = super::adapter::ColumnOptionScope::enter(&self.column_option_active);
+        let _parsing = super::adapter::ColumnOptionScope::enter(&self.column_option_parsing);
+        let expression = matches!(&parser.peek_token_ref().token,Token::Word(word) if matches!(word.keyword,Keyword::AS|Keyword::GENERATED|Keyword::CHECK));
+        let _scope = if expression {
+            super::adapter::ColumnOptionScope::suspend(&self.column_option_active)
+        } else {
+            super::adapter::ColumnOptionScope::enter(&self.column_option_active)
+        };
         Ok(Some(parser.parse_optional_column_option()))
     }
 

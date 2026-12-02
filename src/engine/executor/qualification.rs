@@ -372,6 +372,10 @@ pub(super) fn qualify_select_tables(
             continue;
         }
         if super::cte::has_cte(&table.name) {
+            if table.system_time.is_some() {
+                return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                    .error("FOR SYSTEM_TIME AS OF requires a persistent user base table"));
+            }
             if table.sample.is_some() {
                 return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
                     .error("TABLESAMPLE requires a user base table"));
@@ -383,6 +387,10 @@ pub(super) fn qualify_select_tables(
     for join in &mut stmt.joins {
         if join.table.graph_table.is_some() {
             continue;
+        }
+        if join.table.system_time.is_some() && super::cte::has_cte(&join.table.name) {
+            return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                .error("FOR SYSTEM_TIME AS OF requires a persistent user base table"));
         }
         if join.table.sample.is_some() && super::cte::has_cte(&join.table.name) {
             return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET

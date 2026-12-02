@@ -1027,10 +1027,20 @@ pub(crate) fn coerce_value(
             if let Some(body) = bytes.strip_prefix(VECTOR_BINLOG_MAGIC) {
                 return convert_value(&decode_value(body)?, datatype, dimension);
             }
+            if let Some(dim) =
+                dimension.filter(|dim| *dim != 0 && bytes.len() == datatype.payload_len(*dim))
+            {
+                let value = VectorValue::new(datatype, dim, bytes);
+                validate_internal(&value)?;
+                return Ok(value);
+            }
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 if text.trim_start().starts_with('[') {
-                    let value = parse_typed_text(text, datatype)?;
-                    return convert_value(&value, datatype, dimension);
+                    if let Ok(value) = parse_typed_text(text, datatype) {
+                        if dimension.is_none_or(|dim| dim == value.dimension) {
+                            return convert_value(&value, datatype, dimension);
+                        }
+                    }
                 }
             }
             let raw_dimension = dimension.unwrap_or_else(|| match datatype {
@@ -1114,7 +1124,7 @@ mod tests {
             VectorDataType::Int8,
         ] {
             let value = coerce_value(
-                crate::types::Value::Bytes(b"[10, 20, 30]".to_vec()),
+                crate::types::Value::Bytes(b"[10,20,30]".to_vec()),
                 datatype,
                 Some(3),
             )

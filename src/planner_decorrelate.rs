@@ -58,9 +58,10 @@ pub(crate) fn select_scope(
         )
     {
         let schema = source_schema(db, &table.name);
-        scope.add_table(&table.name);
         if let Some(alias) = &table.alias {
             scope.add_table(alias);
+        } else {
+            scope.add_table(&table.name);
         }
         if let Some(derived) = derived {
             if !table.column_aliases.is_empty() {
@@ -76,7 +77,7 @@ pub(crate) fn select_scope(
             }
         } else if let Some(schema) = schema {
             if let Some(bare) = table.name.rsplit('.').next() {
-                if bare != table.name {
+                if table.alias.is_none() && bare != table.name {
                     scope.add_table(bare);
                 }
             }

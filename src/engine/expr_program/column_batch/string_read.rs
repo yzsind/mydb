@@ -123,6 +123,7 @@ pub(super) enum StringRead<'a> {
         column: usize,
         coercibility: Option<i64>,
         binary: bool,
+        charset: Option<&'static str>,
     },
     Search {
         column: usize,
@@ -177,6 +178,7 @@ impl<'a> StringRead<'a> {
                         column,
                         coercibility: None,
                         binary: false,
+                        ..
                     } => Some(column),
                     _ => None,
                 };
@@ -297,10 +299,23 @@ impl<'a> StringRead<'a> {
                         matches!(charset, "binary" | "utf8mb4").then_some(charset == "binary")
                     })?
                 };
+                let charset = if binary {
+                    field
+                        .source
+                        .collation_id
+                        .and_then(crate::charset::resolve_collation_id)
+                        .map(|collation| collation.charset)
+                        .filter(|charset| {
+                            !matches!(*charset, "binary" | "utf8mb4" | "utf8mb3" | "utf8")
+                        })
+                } else {
+                    None
+                };
                 return Some(Self::Column {
                     column,
                     coercibility,
                     binary,
+                    charset,
                 });
             }
             let instr = name.eq_ignore_ascii_case("INSTR");
@@ -448,10 +463,23 @@ impl<'a> StringRead<'a> {
                         matches!(charset, "binary" | "utf8mb4").then_some(charset == "binary")
                     })?
                 };
+                let charset = if binary {
+                    field
+                        .source
+                        .collation_id
+                        .and_then(crate::charset::resolve_collation_id)
+                        .map(|collation| collation.charset)
+                        .filter(|charset| {
+                            !matches!(*charset, "binary" | "utf8mb4" | "utf8mb3" | "utf8")
+                        })
+                } else {
+                    None
+                };
                 return Some(Self::Column {
                     column: *column,
                     coercibility: None,
                     binary,
+                    charset,
                 });
             }
         }
@@ -637,12 +665,17 @@ impl<'a> StringRead<'a> {
             Self::Column {
                 column,
                 coercibility,
+                charset,
                 ..
             } => {
                 let bytes = if coercibility.is_some() {
                     rows.checked_mul(16)?
                 } else {
-                    batch.columns().get(*column)?.memory_bytes()
+                    batch
+                        .columns()
+                        .get(*column)?
+                        .memory_bytes()
+                        .checked_mul(if charset.is_some() { 4 } else { 1 })?
                 };
                 Some((bytes, bytes.checked_mul(2)?.checked_add(512)?))
             }
@@ -838,14 +871,9 @@ impl<'a> StringRead<'a> {
                             haystack
                                 .split(',')
                                 .position(|part| {
-                                    crate::charset::compare_strings_by_id(
-                                        collation.unwrap_or_else(|| {
-                                            crate::charset::default_collation_info().id
-                                        }),
-                                        part,
-                                        needle,
+                                    crate::engine::expr::find_in_set_strings_equal(
+                                        part, needle, *collation,
                                     )
-                                    .is_eq()
                                 })
                                 .map_or(0, |i| i + 1)
                         }
@@ -960,6 +988,7 @@ impl<'a> StringRead<'a> {
                 column,
                 coercibility,
                 binary,
+                charset,
             } => {
                 let input = batch.columns().get(*column)?;
                 if !matches!(input, ColumnVector::Utf8 { .. } | ColumnVector::Null { .. }) {
@@ -969,6 +998,40 @@ impl<'a> StringRead<'a> {
                     return Some(ColumnVector::I64 {
                         data: vec![(*coercibility)?; batch.num_rows()],
                         nulls: None,
+                    });
+                }
+                if let Some(charset) = charset {
+                    let mut offsets = Vec::with_capacity(batch.num_rows() + 1);
+                    let mut data = Vec::new();
+                    offsets.push(0);
+                    for row in 0..batch.num_rows() {
+                        if row & 63 == 0 {
+                            crate::engine::cancel::check_cancelled().ok()?;
+                        }
+                        if !input.is_null(row) {
+                            let ColumnVector::Utf8 {
+                                offsets: source_offsets,
+                                data: source,
+                                ..
+                            } = input
+                            else {
+                                return None;
+                            };
+                            let value = std::str::from_utf8(
+                                &source[source_offsets[row] as usize
+                                    ..source_offsets[row + 1] as usize],
+                            )
+                            .ok()?;
+                            data.extend_from_slice(
+                                &crate::charset::encode_string(charset, value).ok()?,
+                            );
+                        }
+                        offsets.push(u32::try_from(data.len()).ok()?);
+                    }
+                    return Some(ColumnVector::Bytes {
+                        offsets,
+                        data,
+                        nulls: validity(input),
                     });
                 }
                 match input {

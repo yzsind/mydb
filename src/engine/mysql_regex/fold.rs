@@ -40,7 +40,7 @@ pub(super) fn pattern_expanding(pattern: &str) -> bool {
     if expanding(pattern) {
         return true;
     }
-    if !pattern.contains("\\x") && !pattern.contains("\\u") {
+    if !pattern.contains("\\x") && !pattern.contains("\\u") && !pattern.contains("\\U") {
         return false;
     }
     fn visit(ast: &Ast) -> bool {

@@ -56,6 +56,9 @@ limits, so capacity defaults inside containers and systemd units follow the
 configured limit rather than host RAM. CPU parallelism defaults follow the
 process's available CPUs (affinity-aware).
 
+For Linux binaries running under WSL, see [Running MyDB on WSL](wsl.md),
+especially the data-directory and Windows-mounted filesystem requirements.
+
 ### macOS
 
 Both Apple Silicon and Intel Macs are supported for development and evaluation.

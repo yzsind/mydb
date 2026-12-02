@@ -357,7 +357,7 @@ fn mvi_insert_negative_into_unsigned_reports_3904() {
 }
 
 #[test]
-fn mvi_insert_nested_element_reports_3903() {
+fn mvi_insert_nested_element_reports_3908() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
@@ -372,13 +372,14 @@ fn mvi_insert_nested_element_reports_3903() {
     )
     .unwrap();
     // A nested array element has no scalar cast — previously coerce_i64
-    // returned 0 → wrong index key.
+    // returned 0 → wrong index key. MySQL reports ER_WRONG_MVI_VALUE (3908),
+    // independently verified for both SIGNED and CHAR arrays on 2026-12-02.
     let e = err(
         &engine,
         &mut session,
         r#"INSERT INTO mv VALUES (3, '{"tags":[[1,2]]}')"#,
     );
-    assert_code("MVI nested→signed 3903", 3903, &e);
+    assert_code("MVI nested→signed 3908", 3908, &e);
 }
 
 #[test]

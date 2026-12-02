@@ -617,14 +617,23 @@ pub fn apply_option_file_on_startup(
 ) -> Result<(), QueryError> {
     let mut sys = SessionContext::system_default();
     for assignment in assignments {
-        registry().write(
+        if assignment.apply {
+            registry().write(
+                &assignment.name,
+                SetScope::Global,
+                &mut sys,
+                Some(db),
+                assignment.value.clone(),
+            )?;
+        }
+        registry().startup_provenance(
             &assignment.name,
-            SetScope::Global,
-            &mut sys,
-            Some(db),
-            assignment.value.clone(),
-        )?;
-        registry().startup_provenance(&assignment.name, "GLOBAL", None);
+            "GLOBAL",
+            assignment
+                .source_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        );
     }
     Ok(())
 }

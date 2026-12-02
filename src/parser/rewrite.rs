@@ -949,7 +949,17 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         let is_convert = words.first().is_some_and(|word| {
             word.0.kind == SqlTokenKind::Word && word.1.eq_ignore_ascii_case("CONVERT")
         });
-        has_manual |= is_check || is_convert;
+        let rename_index = words.len() >= 2
+            && words[0].1.eq_ignore_ascii_case("RENAME")
+            && words[1].1.eq_ignore_ascii_case("INDEX");
+        let visibility = words
+            .first()
+            .is_some_and(|word| word.1.eq_ignore_ascii_case("ALTER"))
+            && words.iter().any(|word| word.1.eq_ignore_ascii_case("SET"))
+            && words.last().is_some_and(|word| {
+                word.1.eq_ignore_ascii_case("VISIBLE") || word.1.eq_ignore_ascii_case("INVISIBLE")
+            });
+        has_manual |= is_check || is_convert || rename_index || visibility;
         parts.push((words, is_check, is_convert));
     }
     if !has_manual {
@@ -974,7 +984,39 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
     let mut seen_algorithm = false;
     let mut seen_lock = false;
     for (clause, (words, is_check, is_convert)) in clauses.iter().zip(parts) {
-        if is_convert {
+        if words.len() == 5
+            && words[0].1.eq_ignore_ascii_case("RENAME")
+            && words[1].1.eq_ignore_ascii_case("INDEX")
+            && words[3].1.eq_ignore_ascii_case("TO")
+        {
+            result.actions.push(AlterAction::RenameIndex {
+                old_name: words[2].1.clone(),
+                new_name: words[4].1.clone(),
+            });
+        } else if words
+            .first()
+            .is_some_and(|word| word.1.eq_ignore_ascii_case("ALTER"))
+            && words.iter().any(|word| word.1.eq_ignore_ascii_case("SET"))
+            && words.last().is_some_and(|word| {
+                word.1.eq_ignore_ascii_case("VISIBLE") || word.1.eq_ignore_ascii_case("INVISIBLE")
+            })
+        {
+            let column = usize::from(
+                words
+                    .get(1)
+                    .is_some_and(|word| word.1.eq_ignore_ascii_case("COLUMN")),
+            ) + 1;
+            if words.len() != column + 3 || !words[column + 1].1.eq_ignore_ascii_case("SET") {
+                return Err(parse_error_full_span(
+                    sql,
+                    "ALTER [COLUMN] expects column SET VISIBLE or INVISIBLE",
+                ));
+            }
+            result.actions.push(AlterAction::SetColumnVisibility {
+                column: words[column].1.clone(),
+                invisible: words[column + 2].1.eq_ignore_ascii_case("INVISIBLE"),
+            });
+        } else if is_convert {
             let keyword = |position: usize, value: &str| {
                 words.get(position).is_some_and(|word| {
                     word.0.kind == SqlTokenKind::Word && word.1.eq_ignore_ascii_case(value)
@@ -2369,6 +2411,7 @@ pub(super) fn rewrite_alter_parenthesized_add(sql: &str) -> Cow<'_, str> {
         return Cow::Borrowed(sql);
     }
     let bytes = sql.as_bytes();
+    let mut edits = Vec::new();
     let mut i = sql.len() - trimmed.len();
     let mut depth = 0i32;
     while i < bytes.len() {
@@ -2434,13 +2477,9 @@ pub(super) fn rewrite_alter_parenthesized_add(sql: &str) -> Cow<'_, str> {
                             .map(|part| format!("ADD COLUMN {part}"))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        let mut out = String::with_capacity(
-                            sql.len().saturating_sub(close + 1 - i) + replacement.len(),
-                        );
-                        out.push_str(&sql[..i]);
-                        out.push_str(&replacement);
-                        out.push_str(&sql[close + 1..]);
-                        return Cow::Owned(out);
+                        edits.push((i, close + 1, replacement));
+                        i = close + 1;
+                        continue;
                     }
                 }
                 i = end;
@@ -2448,7 +2487,18 @@ pub(super) fn rewrite_alter_parenthesized_add(sql: &str) -> Cow<'_, str> {
             _ => i += 1,
         }
     }
-    Cow::Borrowed(sql)
+    if edits.is_empty() {
+        return Cow::Borrowed(sql);
+    }
+    let mut output = String::with_capacity(sql.len());
+    let mut cursor = 0;
+    for (start, end, replacement) in edits {
+        output.push_str(&sql[cursor..start]);
+        output.push_str(&replacement);
+        cursor = end;
+    }
+    output.push_str(&sql[cursor..]);
+    Cow::Owned(output)
 }
 
 pub(super) fn rewrite_ctas_conflict_policy(

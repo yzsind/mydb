@@ -289,6 +289,7 @@ async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
         None
     };
     let _startup_retention_guard = if !snapshot {
+        mydb::replication::prepare_private_metadata_directory(&data_dir)?;
         // Reject corrupt role metadata before recovery can mistake a physical
         // replica for a standalone database and undo its in-flight source work.
         mydb::repl::role::load(&data_dir)?;
