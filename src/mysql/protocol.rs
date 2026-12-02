@@ -4136,17 +4136,75 @@ mod tests {
         assert_eq!(parsed.flags, 0);
         assert_eq!(
             parsed.params.as_slice(),
-            &[StmtParamValue::Bytes(b"hello world".to_vec())]
+            &[StmtParamValue::Binary(b"hello world".to_vec())]
         );
         assert!(parsed.param_types.is_some());
         payload[9] = 1;
         let parsed = parse_stmt_execute_params(&payload, 1, None, Some(&long_data), false).unwrap();
         assert_eq!(
             parsed.params.as_slice(),
-            &[StmtParamValue::Bytes(b"hello world".to_vec())]
+            &[StmtParamValue::Binary(b"hello world".to_vec())]
         );
         let parsed = parse_stmt_execute_params(&payload, 1, None, None, false).unwrap();
         assert_eq!(parsed.params.as_slice(), &[StmtParamValue::Null]);
+    }
+
+    #[test]
+    fn stmt_execute_preserves_text_and_binary_parameter_types() {
+        for (types, binary) in [
+            (
+                &[
+                    MYSQL_TYPE_VARCHAR,
+                    MYSQL_TYPE_VAR_STRING,
+                    MYSQL_TYPE_STRING,
+                    MYSQL_TYPE_ENUM,
+                    MYSQL_TYPE_SET,
+                    MYSQL_TYPE_JSON,
+                ][..],
+                false,
+            ),
+            (
+                &[
+                    MYSQL_TYPE_TINY_BLOB,
+                    MYSQL_TYPE_MEDIUM_BLOB,
+                    MYSQL_TYPE_LONG_BLOB,
+                    MYSQL_TYPE_BLOB,
+                    MYSQL_TYPE_GEOMETRY,
+                    MYSQL_TYPE_VECTOR,
+                    MYSQL_TYPE_BIT,
+                ][..],
+                true,
+            ),
+        ] {
+            for &ty in types {
+                let bytes = b"A\0'\\".to_vec();
+                let expected = if binary {
+                    StmtParamValue::Binary(bytes.clone())
+                } else {
+                    StmtParamValue::Bytes(bytes.clone())
+                };
+                let mut payload = 7_u32.to_le_bytes().to_vec();
+                payload.push(0);
+                payload.extend_from_slice(&1_u32.to_le_bytes());
+                payload.extend_from_slice(&[0, 1, ty, 0]);
+                let long_data = vec![Some(bytes.clone())];
+                let parsed =
+                    parse_stmt_execute_params(&payload, 1, None, Some(&long_data), false).unwrap();
+                assert_eq!(parsed.params, vec![expected.clone()], "long data type {ty}");
+                payload.push(bytes.len() as u8);
+                payload.extend_from_slice(&bytes);
+                let parsed = parse_stmt_execute_params(&payload, 1, None, None, false).unwrap();
+                assert_eq!(parsed.params, vec![expected.clone()], "inline type {ty}");
+                if binary {
+                    for no_backslash_escapes in [false, true] {
+                        assert_eq!(
+                            stmt_param_to_sql(&expected, no_backslash_escapes),
+                            "X'4100275C'"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -13552,6 +13552,24 @@ mod tests {
     }
 
     #[test]
+    fn stmt_binary_params_remain_bytes_in_both_binding_paths() {
+        use crate::types::Value;
+        for bytes in [b"[1,2,3]".to_vec(), vec![0xff, 0, 0xfe, 39, 92]] {
+            let param = StmtParamValue::Binary(bytes.clone());
+            for charset in ["utf8mb4", "latin1", "binary"] {
+                assert_eq!(
+                    stmt_param_to_value(&param, charset).unwrap(),
+                    Value::Bytes(bytes.clone())
+                );
+            }
+            assert!(matches!(
+                stmt_param_to_expr(&param).unwrap(),
+                Expr::BoundValue(Value::Bytes(value)) if value == bytes
+            ));
+        }
+    }
+
+    #[test]
     fn ddl_cache_scope_classifies_by_object() {
         use DdlCacheScope::*;
         let mode = crate::sql_lex::SqlLexMode::default();
