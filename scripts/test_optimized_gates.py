@@ -11,6 +11,15 @@ GATES = ['auth_protocol_gate.py', 'storage_oracle.py', 'protocol_helpers.py',
 
 
 class OptimizedGateTests(unittest.TestCase):
+    def test_auth_gate_scramble_matches_real_client_for_each_server_nonce(self):
+        import auth_protocol_gate as auth
+        from pymysql._auth import scramble_caching_sha2
+        for password in ['', 'gate-correct', '密碼', 'x' * 256]:
+            for seed in [b'0123456789abcdefghij', b'jihgfedcba9876543210']:
+                with self.subTest(password_length=len(password), seed=seed):
+                    self.assertEqual(auth.caching_sha2_response(password, seed),
+                                     scramble_caching_sha2(password.encode(), seed))
+
     def test_runtime_gates_have_no_optimization_sensitive_assertions(self):
         for name in GATES:
             with self.subTest(name=name):

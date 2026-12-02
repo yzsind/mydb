@@ -6040,14 +6040,30 @@ where
                 };
                 let (dml_state, dml_result) = if let Some(arc) = parsed_arc {
                     if self.admit_inline_autocommit_dml(arc.as_ref()).await {
-                        self.try_execute_prepared_dml_inline(
+                        let (state, result) = self.try_execute_prepared_dml_inline(
                             &sql,
                             &arc,
                             static_has_http,
                             dml_state,
                             &values,
                             &perf_texts,
-                        )
+                        );
+                        if matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
+                        {
+                            let (state, result, returned_values) = self
+                                .try_execute_prepared_dml_blocking(
+                                    sql.clone(),
+                                    arc,
+                                    state,
+                                    values,
+                                    perf_texts.clone(),
+                                )
+                                .await;
+                            values = returned_values;
+                            (state, result)
+                        } else {
+                            (state, result)
+                        }
                     } else if dml_inline_retry && prepared_dml_retry_context_allowed(&self.context)
                     {
                         // Explicit / autocommit-off transaction: attempt
@@ -8342,7 +8358,15 @@ where
         Option<Result<QueryResponse, QueryError>>,
     ) {
         if self.admit_inline_autocommit_dml(parsed.as_ref()).await {
-            return self.run_text_dml_shape_inline(sql, parsed, dml_state, params, shape_sql);
+            let (state, result) =
+                self.run_text_dml_shape_inline(sql, parsed, dml_state, params, shape_sql);
+            if !matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
+            {
+                return (state, result);
+            }
+            return self
+                .run_text_dml_shape_blocking(sql, parsed, state, params, shape_sql)
+                .await;
         }
         if prepared_dml_transactional_inline_retry_allowed(parsed.as_ref())
             && prepared_dml_retry_context_allowed(&self.context)
@@ -8401,12 +8425,6 @@ where
         )
         .map(|result| result.and_then(QueryResponse::materialize));
 
-        let result = if matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
-        {
-            None
-        } else {
-            result
-        };
         (dml_state, result)
     }
 
@@ -9089,12 +9107,6 @@ where
             })
         });
 
-        let result = if matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
-        {
-            None
-        } else {
-            result
-        };
         (dml_state, result)
     }
 

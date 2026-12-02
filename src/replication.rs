@@ -3077,7 +3077,16 @@ impl ChannelRunner {
             EventData::FormatDescriptionEvent(_) | EventData::PreviousGtidsEvent(_) => {}
             EventData::RotateEvent(ev) => {
                 *current_file = decode_binlog_file_name(ev.name_raw())?;
-                if !ev.is_fake() {
+                // MySQL's synthetic dump/reconnect Rotate carries the target
+                // position (often 4) in its body. The library's is_fake()
+                // checks only that body position, so inspect the header too.
+                let header = event.header();
+                let synthetic = ev.is_fake()
+                    || header
+                        .flags()
+                        .contains(mysql_common::binlog::consts::EventFlags::LOG_EVENT_ARTIFICIAL_F)
+                    || (header.timestamp() == 0 && header.log_pos() == 0);
+                if !synthetic {
                     if txn.active || txn.event_count != 0 || txn.gtid.is_some() {
                         return Err(error(
                             crate::error::catalog::ER_BINLOG_FATAL_ERROR,
@@ -8922,7 +8931,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(file, name);
                 let status = runtime.status.lock().unwrap();
-                assert_eq!(status.source_log_file, name);
+                assert!(status.source_log_file.is_empty());
                 assert_eq!(status.source_log_pos, 4);
             }
         }
@@ -9662,7 +9671,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, 0);
-        let bytes = initial_rotate_bytes(b"bin.000002", BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF);
+        let mut bytes =
+            initial_rotate_bytes(b"bin.000002", BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF);
+        // A persisted source rotation has a real timestamp and no artificial flag.
+        bytes[..4].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[17..19].copy_from_slice(&0_u16.to_le_bytes());
         let mut reader = EventStreamReader::new(BinlogVersion::Version4);
         let event = reader.read(bytes.as_slice()).unwrap().unwrap();
         runner
@@ -9704,6 +9717,51 @@ mod tests {
         );
         assert!(status.executed_gtid_set.is_empty());
         assert_eq!(status.applied_events, 0);
+    }
+
+    #[test]
+    fn synthetic_reconnect_rotation_cannot_rewind_durable_progress() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine);
+        runner
+            .append_relay(
+                "bin.000002",
+                1285068,
+                None,
+                &RelayOp::TxnCommit {
+                    event_count: 0,
+                    commit_ts: 0,
+                },
+            )
+            .unwrap();
+        runner.finish_io_attempt().unwrap();
+        let durable = runtime.relay_gate.lock().unwrap().durable_offset;
+        runner.sql_apply_available(durable).unwrap();
+        for checksum in [
+            BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF,
+            BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_CRC32,
+        ] {
+            let bytes = initial_rotate_bytes(b"bin.000002", checksum);
+            let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+            reader.set_checksum_alg(checksum);
+            let event = reader.read(bytes.as_slice()).unwrap().unwrap();
+            runner
+                .handle_source_event(
+                    &event,
+                    &mut "bin.000001".to_string(),
+                    0,
+                    &mut HashMap::new(),
+                    &mut TxnBuffer::default(),
+                )
+                .unwrap();
+            runner.finish_io_attempt().unwrap();
+            assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, durable);
+            runner.sql_apply_available(durable).unwrap();
+            let status = runtime.status.lock().unwrap();
+            assert_eq!(status.exec_source_log_file, "bin.000002");
+            assert_eq!(status.exec_source_log_pos, 1285068);
+        }
     }
 
     #[test]

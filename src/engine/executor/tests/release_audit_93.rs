@@ -27,6 +27,52 @@ fn rows(e: &StorageQueryEngine, s: &mut SessionContext, sql: &str) -> Vec<Vec<St
 }
 
 #[test]
+fn prepared_ast_fallback_honors_row_timeout_and_retains_prior_writes() {
+    let (_dir, e) = fixture();
+    let mut holder = SessionContext::default();
+    let mut waiter = SessionContext::default();
+    run(
+        &e,
+        &mut holder,
+        "CREATE TABLE lock_fallback(id INT PRIMARY KEY,v INT)",
+    );
+    run(
+        &e,
+        &mut holder,
+        "INSERT INTO lock_fallback VALUES(1,10),(2,20)",
+    );
+    run(&e, &mut holder, "BEGIN");
+    rows(
+        &e,
+        &mut holder,
+        "SELECT * FROM lock_fallback WHERE id=1 FOR UPDATE",
+    );
+    run(&e, &mut waiter, "BEGIN");
+    run(&e, &mut waiter, "UPDATE lock_fallback SET v=21 WHERE id=2");
+    run(&e, &mut waiter, "SAVEPOINT before_wait");
+    run(&e, &mut waiter, "SET innodb_lock_wait_timeout=1");
+    let sql = "UPDATE lock_fallback SET v=99 WHERE id=1";
+    let started = std::time::Instant::now();
+    let err = e
+        .execute_prepared_statement(&mut waiter, sql, parse_statement(sql).unwrap())
+        .expect("AST fallback accepts UPDATE")
+        .unwrap_err();
+    assert_eq!(err.code(), 1205);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        rows(&e, &mut waiter, "SELECT v FROM lock_fallback ORDER BY id"),
+        vec![vec!["10"], vec!["21"]]
+    );
+    run(&e, &mut waiter, "ROLLBACK TO before_wait");
+    run(&e, &mut waiter, "COMMIT");
+    run(&e, &mut holder, "ROLLBACK");
+    assert_eq!(
+        rows(&e, &mut holder, "SELECT v FROM lock_fallback ORDER BY id"),
+        vec![vec!["10"], vec!["21"]]
+    );
+}
+
+#[test]
 fn audit93_temp_first_persistent_writes_keep_repeatable_snapshot_and_rollback() {
     let (_dir, e) = fixture();
     let mut writer = SessionContext::default();

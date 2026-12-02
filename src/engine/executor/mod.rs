@@ -4786,6 +4786,14 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         statement: Statement,
     ) -> Option<Result<QueryResponse, QueryError>> {
+        // The AST-bound fallback bypasses the text entry point. Preserve the
+        // session's row-lock timeout while executing and retrying this path.
+        let _lock_wait_guard = crate::storage::LockWaitTimeoutGuard::new(Some(
+            session
+                .sysvars
+                .innodb_lock_wait_timeout
+                .unwrap_or_else(crate::engine::api::global_innodb_lock_wait_timeout),
+        ));
         // Deferred CTE/system scans capture their execution context after the
         // inner dispatcher returns. Keep the registry installed through result
         // wrapping so direct API executions have the same context as the wire.
