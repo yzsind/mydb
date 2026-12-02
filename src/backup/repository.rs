@@ -243,8 +243,7 @@ impl Repository {
         let header = Header {
             format: FORMAT.into(),
             id: random_uuid(),
-            storage_fingerprint: crate::storage::format_versions::native_replication_compatibility(
-            ),
+            storage_fingerprint: crate::storage::format_versions::physical_backup_compatibility(),
             wal_key_id: key_id.map(str::to_owned),
             key_fingerprint: key.as_ref().map(|k| sha256_hex(&k.bytes)),
             wal_encoding: encoding.into(),
@@ -266,7 +265,7 @@ impl Repository {
         let header: Header = read_json(&root.join("repository.json"))?;
         if header.format != FORMAT
             || header.storage_fingerprint
-                != crate::storage::format_versions::native_replication_compatibility()
+                != crate::storage::format_versions::physical_backup_compatibility()
         {
             return Err(backup_err(
                 "unsupported repository/storage format; legacy repositories are not upgraded",

@@ -458,13 +458,21 @@ pub(super) fn collect_explain_rows(
             estimated_rows,
             filter,
             ..
+        }
+        | PhysicalPlan::GraphTableScan {
+            estimated_rows,
+            filter,
+            ..
         } => rows.push(explain_operator_row(
             rows.len() + 1,
             "SIMPLE".to_string(),
             if matches!(plan, PhysicalPlan::ValuesScan { .. }) {
                 "<values>".to_string()
             } else {
-                "<json_table>".to_string()
+                match plan {
+                    PhysicalPlan::GraphTableScan { relation, .. } => relation.clone(),
+                    _ => "<json_table>".to_string(),
+                }
             },
             estimated_rows.round() as usize,
             if filter.is_some() { 10.0 } else { 100.0 },

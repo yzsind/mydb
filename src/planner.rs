@@ -357,6 +357,16 @@ pub enum PhysicalPlan {
         estimated_rows: f64,
         cost: crate::engine::cbo::Cost,
     },
+    /// Read an explicitly named graph in the enclosing SQL transaction view.
+    GraphTableScan {
+        source: Arc<crate::parser::GraphTableSource>,
+        descriptor: Arc<TableSchema>,
+        relation: String,
+        columns: Vec<crate::types::Column>,
+        filter: Option<Expr>,
+        estimated_rows: f64,
+        cost: crate::engine::cbo::Cost,
+    },
     /// Lazy information/performance/mysql/sys relation. Catalog row
     /// production starts from the BatchOperator source only after the whole
     /// pipeline has been lowered; upper joins/aggregates/sorts are ordinary
@@ -385,6 +395,7 @@ pub enum PhysicalPlan {
     RrfFusion {
         inputs: Vec<PhysicalPlan>,
         spec: Arc<crate::parser::RrfFusion>,
+        collect_score_details: bool,
         output_window: Option<crate::engine::executor::select::hybrid::OutputWindow>,
         columns: Vec<crate::types::Column>,
         estimated_rows: f64,
@@ -1572,6 +1583,9 @@ impl PlanTable {
 }
 
 fn plan_table_for_ref_if_resolved(db: &Database, table_ref: &TableRef) -> Option<PlanTable> {
+    if table_ref.graph_table.is_some() {
+        return graph_plan_table(table_ref).ok();
+    }
     if let Some(PhysicalPlan::CteScan { columns, .. }) = try_plan_cte_scan(table_ref) {
         let schema = TableSchema::synthetic_for_planning(&table_ref.name, &columns);
         return Some(PlanTable::new(0, Arc::new(schema), table_ref.alias.clone()));
@@ -2494,6 +2508,7 @@ fn lower_remaining_subquery_filters_to_apply(plan: &mut PhysicalPlan) {
     let scan_predicate = match plan {
         PhysicalPlan::ValuesScan { filter, .. }
         | PhysicalPlan::JsonTableScan { filter, .. }
+        | PhysicalPlan::GraphTableScan { filter, .. }
         | PhysicalPlan::SystemScan { filter, .. }
         | PhysicalPlan::SeqScan { filter, .. }
         | PhysicalPlan::ZoneMapScan { filter, .. }
@@ -4442,6 +4457,7 @@ pub(crate) fn is_parallel_operator(plan: &PhysicalPlan) -> bool {
         | PhysicalPlan::IndexInLookup { .. }
         | PhysicalPlan::ValuesScan { .. }
         | PhysicalPlan::JsonTableScan { .. }
+        | PhysicalPlan::GraphTableScan { .. }
         | PhysicalPlan::SystemScan { .. }
         | PhysicalPlan::SeqScan { .. }
         | PhysicalPlan::SampleScan { .. }
@@ -5499,6 +5515,19 @@ fn scope_table_for_ref(
             visible,
         });
     }
+    if table.graph_table.is_some() {
+        let metadata = crate::engine::executor::graph::table_columns(table)?;
+        let columns: Vec<_> = metadata.iter().map(|column| column.name.clone()).collect();
+        return Ok(ScopeTable {
+            base_schema: None,
+            canonical_metadata_names: MetadataNamePolicy::from_columns(&metadata),
+            name: table.name.clone(),
+            alias: table.alias.clone(),
+            wildcard_columns: columns.clone(),
+            columns,
+            visible,
+        });
+    }
     if let Some(spec) = table.generate_series.as_deref() {
         let columns = generate_series_column_names(spec);
         return Ok(ScopeTable {
@@ -6045,7 +6074,8 @@ pub(crate) fn plan_output_width(plan: &PhysicalPlan) -> f64 {
         PhysicalPlan::CteScan { columns, .. }
         | PhysicalPlan::GenerateSeries { columns, .. }
         | PhysicalPlan::ValuesScan { columns, .. }
-        | PhysicalPlan::JsonTableScan { columns, .. } => 16.0 + (columns.len() as f64) * 32.0,
+        | PhysicalPlan::JsonTableScan { columns, .. }
+        | PhysicalPlan::GraphTableScan { columns, .. } => 16.0 + (columns.len() as f64) * 32.0,
     }
 }
 
@@ -6121,6 +6151,7 @@ define_plan_metadata! {
     NullExtend,
     ValuesScan,
     JsonTableScan,
+    GraphTableScan,
     SystemScan,
     RrfFusion,
     SetOp,
@@ -6280,7 +6311,22 @@ fn build_physical_plan(db: &Database, select: &Select) -> Result<PhysicalPlan, Q
     if base.sample.is_some() {
         plan_table(db, base)?;
     }
+    if select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(|join| &join.table))
+        .any(|table| table.graph_table.is_some())
+        && (select.for_update || select.lock_clause.is_some())
+    {
+        return Err(crate::mysql::errors::unsupported(
+            "locking reads on GRAPH_TABLE",
+        ));
+    }
     if select.joins.is_empty() {
+        if base.graph_table.is_some() {
+            let scan = plan_graph_table(db, base, select.selection.clone())?;
+            return finish_plan(db, &cbo_ctx, select, scan);
+        }
         if let Some(spec) = base.generate_series.as_deref() {
             let mut scan = plan_generate_series(base, spec)?;
             if let Some(predicate) = &select.selection {
@@ -10383,6 +10429,9 @@ fn validate_table_index_hints(table: &TableRef, schema: &TableSchema) -> Result<
 }
 
 fn plan_table(db: &Database, table: &TableRef) -> Result<PlanTable, QueryError> {
+    if table.graph_table.is_some() {
+        return graph_plan_table(table);
+    }
     if table.sample.is_some()
         && (table.generate_series.is_some()
             || try_plan_cte_scan(table).is_some()
@@ -10463,6 +10512,9 @@ fn plan_table(db: &Database, table: &TableRef) -> Result<PlanTable, QueryError> 
 /// registry, otherwise `None`. Used by the planner's leaf-table builder to
 /// emit a `CteScan` plan node instead of attempting catalog lookup.
 pub(crate) fn try_plan_cte_scan(table: &TableRef) -> Option<PhysicalPlan> {
+    if table.graph_table.is_some() {
+        return None;
+    }
     let cte = crate::engine::executor::cte::lookup_cte(&table.name)?;
     // For a materialised CTE this is exactly `rows.len()`; during EXPLAIN (no
     // materialisation) it carries the CTE body plan's estimated row count so
@@ -12371,6 +12423,112 @@ fn vector_brute_scan_enabled() -> bool {
     resolve()
 }
 
+fn graph_plan_table(table: &TableRef) -> Result<PlanTable, QueryError> {
+    let columns = crate::engine::executor::graph::table_columns(table)?;
+    let mut schema = TableSchema::synthetic_for_planning(&table.name, &columns);
+    schema.stats.row_count = graph_table_estimates(table).0 as u64;
+    schema.stats.analyzed_at_unix_ms = Some(0);
+    Ok(PlanTable::new(0, Arc::new(schema), table.alias.clone()))
+}
+
+fn graph_table_estimates(table: &TableRef) -> (f64, f64) {
+    use crate::graph::{Clause, Direction, Expression};
+    // Open property graphs do not yet publish degree histograms. Scale the
+    // fallback by the visible traversal shape without reading graph data at plan time.
+    const FALLBACK_NODE_SCAN: f64 = 100.0;
+    const FALLBACK_DEGREE: f64 = 2.0;
+    const ESTIMATE_CAP: f64 = 1_000_000.0;
+    let source = table.graph_table.as_ref().expect("graph table reference");
+    let mut rows = 1.0_f64;
+    let mut work = 0.0_f64;
+    let mut bound = std::collections::HashSet::new();
+    for clause in &source.program.clauses {
+        match clause {
+            Clause::For(_, values) => {
+                rows = (rows * values.len() as f64).min(ESTIMATE_CAP);
+                work += rows;
+            }
+            Clause::Match {
+                optional, patterns, ..
+            } => {
+                let input = rows;
+                for pattern in patterns {
+                    let anchored = !pattern.start.properties.is_empty()
+                        || pattern
+                            .start
+                            .variable
+                            .as_ref()
+                            .is_some_and(|name| bound.contains(name));
+                    if !anchored {
+                        rows = (rows * FALLBACK_NODE_SCAN).min(ESTIMATE_CAP);
+                    }
+                    work += rows;
+                    bound.extend(pattern.start.variable.iter());
+                    for step in &pattern.steps {
+                        let degree = match step.direction {
+                            Direction::Either => 2.0 * FALLBACK_DEGREE,
+                            Direction::Out | Direction::In | Direction::Undirected => {
+                                FALLBACK_DEGREE
+                            }
+                        };
+                        let expansion = (step.lower..=step.upper)
+                            .map(|hops| degree.powi(i32::from(hops)))
+                            .sum::<f64>();
+                        rows = (rows * expansion).min(ESTIMATE_CAP);
+                        work += rows;
+                        bound.extend(step.node.variable.iter());
+                    }
+                }
+                if *optional {
+                    rows = rows.max(input);
+                }
+            }
+            _ => {}
+        }
+    }
+    let limit = source
+        .program
+        .result
+        .as_ref()
+        .and_then(|projection| projection.limit.as_ref());
+    let limit = match limit {
+        Some(Expression::Atom(index)) => match source.program.atoms.get(*index) {
+            Some(Expr::Literal(crate::parser::Literal::UInt(n))) => Some(*n as f64),
+            Some(Expr::Literal(crate::parser::Literal::Int(n))) if *n >= 0 => Some(*n as f64),
+            Some(Expr::Placeholder(index)) => {
+                crate::engine::params::current_param_usize(*index).map(|n| n as f64)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    // A grouped graph projection can still publish a COUNT of zero.
+    (
+        rows.max(1.0).min(limit.unwrap_or(ESTIMATE_CAP)),
+        work.clamp(1.0, ESTIMATE_CAP),
+    )
+}
+
+fn plan_graph_table(
+    db: &Database,
+    table: &TableRef,
+    filter: Option<Expr>,
+) -> Result<PhysicalPlan, QueryError> {
+    let source = table.graph_table.as_ref().expect("graph table reference");
+    let descriptor = crate::engine::executor::graph::table_descriptor(db, source)?;
+    let columns = crate::engine::executor::graph::table_columns(table)?;
+    let (estimated_rows, estimated_work) = graph_table_estimates(table);
+    Ok(PhysicalPlan::GraphTableScan {
+        source: Arc::new((**source).clone()),
+        descriptor,
+        relation: table.optimizer_hint_name().to_owned(),
+        columns,
+        filter,
+        estimated_rows,
+        cost: crate::engine::cbo::Cost::scalar(estimated_work),
+    })
+}
+
 fn choose_scan_for_source(
     db: &Database,
     source: &TableRef,
@@ -12378,6 +12536,9 @@ fn choose_scan_for_source(
     filter: Option<Expr>,
     hints: &ScanHints<'_>,
 ) -> Result<PhysicalPlan, QueryError> {
+    if source.graph_table.is_some() {
+        return plan_graph_table(db, source, filter);
+    }
     if let Some(spec) = source.generate_series.as_deref() {
         let mut scan = plan_generate_series(source, spec)?;
         if let PhysicalPlan::GenerateSeries {
@@ -21860,6 +22021,9 @@ fn collect_physical_plan_tables_into(plan: &PhysicalPlan, tables: &mut Vec<PlanT
         PhysicalPlan::JsonTableScan {
             relation, columns, ..
         }
+        | PhysicalPlan::GraphTableScan {
+            relation, columns, ..
+        }
         | PhysicalPlan::GenerateSeries {
             relation, columns, ..
         } => {
@@ -23401,6 +23565,9 @@ fn count_plan_column_matches(
             }
         }
         PhysicalPlan::JsonTableScan {
+            relation, columns, ..
+        }
+        | PhysicalPlan::GraphTableScan {
             relation, columns, ..
         } => {
             let table_match =

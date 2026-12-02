@@ -484,7 +484,7 @@ fn capture_database(
         end_lsn,
         end_commit_unix_us,
         history_retention_ms: db.undo_retention_ms(),
-        storage_compatibility: crate::storage::format_versions::native_replication_compatibility(),
+        storage_compatibility: crate::storage::format_versions::physical_backup_compatibility(),
         files,
     };
     crate::wal::persist_source_clock(db.data_dir(), manifest.end_commit_unix_us)?;
@@ -1825,12 +1825,14 @@ pub fn lock_data_directory(root: &Path) -> Result<BackupStartupGuard, QueryError
 
 pub fn prepare_archive_retention(root: &Path) -> Result<BackupStartupGuard, QueryError> {
     let guard = lock_data_directory(root)?;
+    crate::storage::control::Control::validate_existing(root)?;
+    Database::validate_recovery_metadata(root, false)?;
+    let state = coordinator::read_control(root)?;
+    let capture = crate::storage::capture::CaptureState::open(root, false)?;
     DirectoryOperation::cleanup(
         &root.join("system/backup-generation-pins"),
         "generation-pins",
     )?;
-    let state = coordinator::read_control(root)?;
-    let capture = crate::storage::capture::CaptureState::open(root, false)?;
     let leases = capture.leases();
     if state.is_none() && leases.contains_key("archive") {
         return Err(backup_err(

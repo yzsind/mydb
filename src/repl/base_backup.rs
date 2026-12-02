@@ -28,6 +28,7 @@
 //! normal receiver loop for ongoing WAL streaming.
 
 use crate::platform::file::{File, OpenOptions};
+use crate::storage::format_versions::{directory_compatibility, BASE_BACKUP_INSTALL_VERSION};
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
@@ -1069,6 +1070,7 @@ pub(crate) async fn perform_base_backup_into_with_config(
         crate::engine::executor::mem_budget::ControlledMemoryCategory::NativeReplicationTransient,
         CHUNK_BYTES.saturating_mul(2),
     )?;
+    crate::storage::control::Control::load(data_dir)?;
     recover_interrupted_install(data_dir)?;
     let staging = backup_staging_path(data_dir, replica_uuid)?;
     remove_path(&staging).map_err(io_err)?;
@@ -1303,6 +1305,14 @@ pub(crate) async fn perform_base_backup_into_with_config(
         }
     }
 
+    if !crate::storage::control::Control::load(&staging)?.is_some_and(|control| control.initialized)
+    {
+        return Err(error(
+            crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+            "base backup is missing an initialized storage control file",
+        ));
+    }
+
     // Persist progress.last_applied_lsn = backup_lsn so the steady
     // state receiver resumes at backup_lsn + 1.
     let master_uuid = crate::repl::role::uuid_bytes_to_string(&ack.master_uuid);
@@ -1353,10 +1363,6 @@ pub(crate) async fn perform_base_backup_into_with_config(
     Ok(backup_lsn)
 }
 
-/// Best-effort wipe of the directories the base backup will rewrite.
-/// Retires source-owned slot state along with the authoritative storage
-/// generation. Recovery on the next `Database::open` reconciles
-/// the freshly-installed pages with the empty WAL.
 const INSTALL_JOURNAL: &str = "system/replication/base_backup_install.json";
 const PREVIOUS_ROOT: &str = ".native-repl-previous";
 const INSTALL_TARGETS: &[&str] = &[
@@ -1495,6 +1501,22 @@ pub(crate) fn recover_interrupted_install(data_dir: &Path) -> Result<(), QueryEr
                 format!("invalid base backup install journal: {err}"),
             )
         })?;
+    let version = journal_value
+        .get("version")
+        .and_then(|value| value.as_u64());
+    let compatibility = journal_value
+        .get("directory_format")
+        .and_then(|value| value.as_str());
+    let state = journal_value.get("state").and_then(|value| value.as_str());
+    if version != Some(u64::from(BASE_BACKUP_INSTALL_VERSION))
+        || compatibility != Some(directory_compatibility().as_str())
+        || !matches!(state, Some("installing" | "completed"))
+    {
+        return Err(error(
+            crate::error::catalog::ER_GET_ERRNO,
+            "unsupported base backup install journal format",
+        ));
+    }
     let staging = journal_value
         .get("staging")
         .and_then(|value| value.as_str())
@@ -1506,7 +1528,7 @@ pub(crate) fn recover_interrupted_install(data_dir: &Path) -> Result<(), QueryEr
             )
         })?;
     let previous_root = data_dir.join(PREVIOUS_ROOT);
-    if journal_value.get("state").and_then(|v| v.as_str()) == Some("completed") {
+    if state == Some("completed") {
         // The commit record is durable before any old subtree is deleted.
         // A crash during cleanup must roll forward, never mix old/new trees.
         remove_path(&previous_root).map_err(io_err)?;
@@ -1556,6 +1578,8 @@ fn install_staged_backup(data_dir: &Path, staging: &Path) -> Result<(), QueryErr
     fs::create_dir_all(&previous_root).map_err(io_err)?;
     sync_parent(&previous_root)?;
     let mut journal_value = serde_json::json!({
+        "version": BASE_BACKUP_INSTALL_VERSION,
+        "directory_format": directory_compatibility(),
         "state": "installing",
         "staging": staging.to_string_lossy(),
         "original_targets": INSTALL_TARGETS.iter().filter(|relative| data_dir.join(relative).exists()).collect::<Vec<_>>(),
@@ -1656,6 +1680,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_format_install_rejection_preserves_both_generations() {
+        let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let data = root.path();
+        let previous = data.join(PREVIOUS_ROOT).join("schemas/test/value");
+        let current = data.join("schemas/test/value");
+        let staging = data.join("stage");
+        for path in [&previous, &current] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        fs::write(&previous, b"old generation").unwrap();
+        fs::write(&current, b"new generation").unwrap();
+        let journal = journal_path(data);
+        fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        for (version, format, state) in [
+            (
+                BASE_BACKUP_INSTALL_VERSION + 1,
+                directory_compatibility(),
+                "installing",
+            ),
+            (
+                BASE_BACKUP_INSTALL_VERSION,
+                "future-directory".into(),
+                "completed",
+            ),
+            (
+                BASE_BACKUP_INSTALL_VERSION,
+                directory_compatibility(),
+                "unknown",
+            ),
+        ] {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "version": version, "directory_format": format, "state": state,
+                "staging": staging, "original_targets": ["schemas"],
+            }))
+            .unwrap();
+            fs::write(&journal, &bytes).unwrap();
+            assert!(recover_interrupted_install(data).is_err());
+            assert_eq!(fs::read(&journal).unwrap(), bytes);
+            assert_eq!(fs::read(&previous).unwrap(), b"old generation");
+            assert_eq!(fs::read(&current).unwrap(), b"new generation");
+        }
+    }
+
+    #[test]
     fn audit_completed_install_preserves_new_tree_after_partial_cleanup() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
@@ -1668,6 +1736,8 @@ mod tests {
         fs::write(
             &journal,
             serde_json::to_vec(&serde_json::json!({
+                "version": BASE_BACKUP_INSTALL_VERSION,
+                "directory_format": directory_compatibility(),
                 "state": "completed", "staging": staging, "original_targets": ["schemas"]
             }))
             .unwrap(),
@@ -1692,6 +1762,8 @@ mod tests {
         fs::write(
             &journal,
             serde_json::to_vec(&serde_json::json!({
+                "version": BASE_BACKUP_INSTALL_VERSION,
+                "directory_format": directory_compatibility(),
                 "state": "installing", "staging": staging, "original_targets": ["schemas"]
             }))
             .unwrap(),
@@ -1759,6 +1831,8 @@ mod tests {
             fs::write(
                 &journal,
                 serde_json::to_vec(&serde_json::json!({
+                    "version": BASE_BACKUP_INSTALL_VERSION,
+                    "directory_format": directory_compatibility(),
                     "state": "installing", "staging": staging, "original_targets": originals
                 }))
                 .unwrap(),
@@ -1898,6 +1972,8 @@ mod tests {
         let journal = journal_path(&data);
         fs::create_dir_all(journal.parent().unwrap()).unwrap();
         let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": BASE_BACKUP_INSTALL_VERSION,
+            "directory_format": directory_compatibility(),
             "state": "installing",
             "staging": staging,
         }))

@@ -49,6 +49,37 @@ pub(crate) fn parse(sql: &str, head: Option<&[u8]>) -> Option<Result<Command>> {
     }
 }
 
+/// Parse the graph name and read program inside a GRAPH_TABLE table factor.
+pub(crate) fn parse_table(sql: &str) -> Result<(crate::parser::QualifiedName, Program, usize)> {
+    let mut parser = Parser::new(sql)?;
+    let first = parser.name()?;
+    let (database, graph) = if parser.symbol('.') {
+        (Some(first), parser.name()?)
+    } else {
+        (None, first)
+    };
+    let name = crate::parser::QualifiedName::new(database, graph)
+        .map_err(|message| parse_error(sql, 0, message))?;
+    if name.object().len() > 51
+        || !name
+            .object()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(parse_error(
+            sql,
+            0,
+            "Graph names must be ASCII identifiers of at most 51 bytes",
+        ));
+    }
+    let body_start = parser.tokens[parser.pos].0;
+    let program = parser.program(true)?;
+    if parser.token() != &Token::End {
+        return parser.err("Unexpected GRAPH_TABLE clause");
+    }
+    Ok((name, program, body_start))
+}
+
 fn parse_error(sql: &str, offset: usize, message: impl Into<String>) -> ParseError {
     let before = &sql[..offset];
     ParseError {
@@ -290,7 +321,7 @@ impl<'s> Parser<'s> {
                 Command::ResetGraph
             }
         } else {
-            Command::Program(self.program()?)
+            Command::Program(self.program(false)?)
         };
         self.symbol(';');
         if self.token() != &Token::End {
@@ -310,9 +341,16 @@ impl<'s> Parser<'s> {
         Ok(true)
     }
 
-    fn program(&mut self) -> Result<Program> {
+    fn program(&mut self, embedded: bool) -> Result<Program> {
         let mut clauses = Vec::new();
         loop {
+            if embedded
+                && ["INSERT", "SET", "REMOVE", "DELETE", "DETACH", "NODETACH"]
+                    .iter()
+                    .any(|word| self.at(word))
+            {
+                return self.err("GRAPH_TABLE accepts read-only GQL");
+            }
             let optional = self.eat("OPTIONAL");
             if optional || self.at("MATCH") {
                 self.require("MATCH")?;
@@ -358,9 +396,13 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        let result = if self.eat("RETURN") {
-            let distinct = self.eat("DISTINCT");
-            if !distinct {
+        let columns = embedded && self.eat("COLUMNS");
+        let result = if columns || self.eat("RETURN") {
+            if columns {
+                self.require_symbol('(')?;
+            }
+            let distinct = !columns && self.eat("DISTINCT");
+            if !columns && !distinct {
                 self.eat("ALL");
             }
             let items = self.list(|p| {
@@ -389,12 +431,24 @@ impl<'s> Parser<'s> {
                 };
                 let alias = if p.eat("AS") {
                     p.name()?
+                } else if columns {
+                    match &expression {
+                        Expression::Property(_, property) => property.clone(),
+                        _ => {
+                            return p.err(
+                                "GRAPH_TABLE COLUMNS requires AS for non-property expressions",
+                            )
+                        }
+                    }
                 } else {
                     p.sql[start..p.tokens[p.pos].0].trim().into()
                 };
                 Ok((expression, alias))
             })?;
-            let order = if self.eat("ORDER") {
+            if columns {
+                self.require_symbol(')')?;
+            }
+            let order = if !columns && self.eat("ORDER") {
                 self.require("BY")?;
                 self.list(|p| {
                     let expr = p.expression(0)?;
@@ -407,7 +461,7 @@ impl<'s> Parser<'s> {
             } else {
                 Vec::new()
             };
-            let limit = if self.eat("LIMIT") {
+            let limit = if !columns && self.eat("LIMIT") {
                 Some(self.expression(0)?)
             } else {
                 None
@@ -427,6 +481,26 @@ impl<'s> Parser<'s> {
             result,
             atoms: std::mem::take(&mut self.atoms),
         };
+        if embedded {
+            if program.writes() {
+                return self.err("GRAPH_TABLE accepts read-only GQL");
+            }
+            let Some(result) = &program.result else {
+                return self.err("GRAPH_TABLE requires COLUMNS or RETURN");
+            };
+            let mut names = std::collections::HashSet::new();
+            for (_, name) in &result.items {
+                if !names.insert(name.to_ascii_lowercase()) {
+                    let mut error = parse_error(
+                        self.sql,
+                        self.tokens[self.pos].0,
+                        format!("Duplicate GRAPH_TABLE column '{name}'"),
+                    );
+                    error.spec = crate::error::catalog::ER_DUP_FIELDNAME;
+                    return Err(error);
+                }
+            }
+        }
         if program.clauses.is_empty() || (!program.writes() && program.result.is_none()) {
             return self.err("GQL query requires clauses and a RETURN projection");
         }

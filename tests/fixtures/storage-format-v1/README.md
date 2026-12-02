@@ -7,8 +7,9 @@ source-tree access at runtime.
 
 The corpus covers root admission, classic heap/index/LOB pages, all ten B-tree
 leaf and internal key layouts, spatial/vector/Zone Map pages, row values and
-codec descriptors, WAL and undo segment/frame envelopes, vector state and
-checked metadata. The existing decoder, DDL, crash-recovery, backup and
+codec descriptors, WAL and undo segment/frame envelopes, vector state, checked
+metadata and persisted SQL/graph views. WAL records include COPY file
+publication, a dictionary page delta, a Zstd full-page image and XA PREPARE. The existing decoder, DDL, crash-recovery, backup and
 replication regression suites exercise the associated semantic contracts and
 error paths.
 

@@ -897,7 +897,7 @@ impl Database {
             dimension,
             index.vector_meta_for_table(table).metric_enum(),
         )?;
-        self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, |_, values| {
+        self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, &mut |_, values| {
             if let Some(Value::Vector(v)) = values.first() {
                 trainer.observe(v)?;
                 if let Some(stats) = build_stats.as_deref_mut() {
@@ -1032,7 +1032,7 @@ impl Database {
                         &[col],
                         0,
                         u64::MAX,
-                        |_, values| {
+                        &mut |_, values| {
                             if let Some(Value::Vector(value)) = values.first() {
                                 if !trained_stats {
                                     stats.observe(&vector::to_f32(value));
@@ -1197,7 +1197,7 @@ impl Database {
                 &[col],
                 0,
                 u64::MAX,
-                |row, values| {
+                &mut |row, values| {
                     if let Some(Value::Vector(value)) = values.first() {
                         graph.insert(row, value.clone())?;
                     }
@@ -1322,7 +1322,7 @@ impl Database {
             model.trained_rows()
         } else {
             let mut count = 0usize;
-            self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, |_, values| {
+            self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, &mut |_, values| {
                 if matches!(values.first(), Some(Value::Vector(_))) {
                     count += 1;
                 }
@@ -1358,7 +1358,7 @@ impl Database {
                 &[col],
                 0,
                 u64::MAX,
-                |row, values| {
+                &mut |row, values| {
                     if let Some(Value::Vector(value)) = values.first() {
                         if ordinals.peek() == Some(&ordinal) {
                             rows.push((row, value.clone()));
@@ -1400,7 +1400,7 @@ impl Database {
                 &[col],
                 0,
                 u64::MAX,
-                |row, values| {
+                &mut |row, values| {
                     if let Some(Value::Vector(value)) = values.first() {
                         batch.push((row, value.clone()));
                         if batch.len() == vector::native_ivf::BULK_INSERT_BATCH {
@@ -1782,7 +1782,7 @@ impl Database {
             &[col],
             0,
             u64::MAX,
-            |row, values| {
+            &mut |row, values| {
                 if let Some(Value::Vector(value)) = values.first() {
                     graph.push(row, &vector::to_f32(value))?;
                 }
@@ -1989,7 +1989,7 @@ impl Database {
                         &[col],
                         0,
                         u64::MAX,
-                        |row, values| {
+                        &mut |row, values| {
                             if let Some(Value::Vector(value)) = values.first() {
                                 return send(row, value.clone());
                             }
@@ -2441,7 +2441,7 @@ impl Database {
                     cols,
                     0,
                     u64::MAX,
-                    |row_id, values| {
+                    &mut |row_id, values| {
                         if let Some(Value::Vector(bytes)) = values.first() {
                             let values = vector::to_f32(bytes);
                             builder.push(row_id, &values).map_err(|message| {
@@ -2531,7 +2531,7 @@ impl Database {
                     cols,
                     0,
                     u64::MAX,
-                    |row_id, values| {
+                    &mut |row_id, values| {
                         if let Some(Value::Vector(bytes)) = values.first() {
                             if sender.send((row_id, vector::to_f32(bytes))).is_err() {
                                 return Ok(true);
@@ -2696,7 +2696,7 @@ impl Database {
             cols,
             0,
             u64::MAX,
-            |row_id, values| {
+            &mut |row_id, values| {
                 if let Some(Value::Vector(bytes)) = values.first() {
                     rows.push((row_id, vector::to_f32(bytes)));
                     if rows.len() >= chunk_rows {
@@ -2749,6 +2749,7 @@ impl Database {
     }
 
     /// All build passes resolve the same committed snapshot, including undo.
+    /// Each pass supplies its own visitor to the shared scan.
     #[allow(clippy::too_many_arguments)]
     fn scan_hnsw_build_rows(
         &self,
@@ -2758,7 +2759,7 @@ impl Database {
         columns: &[usize],
         lo: u64,
         hi: u64,
-        mut visit: impl FnMut(RowId, &[Value]) -> Result<bool, QueryError>,
+        visit: &mut dyn FnMut(RowId, &[Value]) -> Result<bool, QueryError>,
     ) -> Result<(), QueryError> {
         #[cfg(test)]
         VECTOR_BUILD_HEAP_SCANS.fetch_add(1, Ordering::Relaxed);
@@ -2900,7 +2901,7 @@ impl Database {
                 cols,
                 0,
                 u64::MAX,
-                |row_id, values| {
+                &mut |row_id, values| {
                     visit(&mut state, row_id, values)?;
                     Ok(false)
                 },
@@ -2929,7 +2930,7 @@ impl Database {
                         cols,
                         lo,
                         hi,
-                        |row_id, values| {
+                        &mut |row_id, values| {
                             visit(&mut state, row_id, values)?;
                             Ok(false)
                         },
@@ -3000,17 +3001,25 @@ impl Database {
         let max_by_pages = (page_count / min_pages).max(1) as usize;
         let effective = threads.min(max_by_pages).max(1);
         let scan_range = |lo: u64, hi: u64| -> Result<(), QueryError> {
-            self.scan_hnsw_build_rows(table, storage_id, txn, cols, lo, hi, |row_id, values| {
-                if let Some(Value::Vector(bytes)) = values.first() {
-                    graph.reconcile_heap_vector_marked(
-                        row_id,
-                        vector::to_f32(bytes),
-                        Some(marks),
-                    )?;
-                }
+            self.scan_hnsw_build_rows(
+                table,
+                storage_id,
+                txn,
+                cols,
+                lo,
+                hi,
+                &mut |row_id, values| {
+                    if let Some(Value::Vector(bytes)) = values.first() {
+                        graph.reconcile_heap_vector_marked(
+                            row_id,
+                            vector::to_f32(bytes),
+                            Some(marks),
+                        )?;
+                    }
 
-                Ok(false)
-            })
+                    Ok(false)
+                },
+            )
         };
         if effective <= 1 {
             // Unbounded upper page: rows appended during the scan are still

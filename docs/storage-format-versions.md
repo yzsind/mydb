@@ -8,8 +8,10 @@ The current development format is incompatible with earlier versions. If version
 
 | Format | Version |
 | --- | --- |
-| storage control / owner-transfer proof | 1 / 1 |
+| storage control / owner-transfer proof | 2 / 1 |
+| semantic view / graph storage / partial-index predicate | 3 / 1 / 1 |
 | row codec specification | 1 |
+| collation key semantics | 3 |
 | catalog / WAL | 75 / 43 |
 | heap page / MVCC row | 15 / 9 |
 | B-tree index file / page | 26 / 18 |
@@ -26,11 +28,18 @@ The current development format is incompatible with earlier versions. If version
 | replica progress / replication slot | 1 / 1 |
 | MySQL channel / relay record | 1 / 2 |
 | WAL retention / persisted variables / AI keyring | 1 / 1 / 1 |
-| native replication metadata | 3 |
+| CTAS intent / native base-backup install journal | 1 / 1 |
+| native replication metadata / protocol | 3 / 4 |
 | commit clock watermark | 2 |
-| native backup image / mode pointer | 5 / 2 |
-| backup repository | MYDB_BACKUP_REPOSITORY/2 |
+| native backup image / mode pointer | 6 / 2 |
+| backup repository | MYDB_BACKUP_REPOSITORY/3 |
 | backup bundle | 3 |
 | backup catalog checkpoint / packed lineage | 1 / 1 |
 
-All required formats participate in the data-directory admission fingerprint. Unsupported versions or required features are rejected before writable recovery.
+The directory fingerprint covers the core physical and semantic formats,
+including the bytes needed to replay WAL. Native replication additionally
+checks the wire protocol version. Physical backup
+checks the core formats plus the persisted variables and XA binlog data it
+can carry. Node-local files and backup containers have their own version
+checks. The directory's control version, required features and checksum
+are checked before writable recovery.

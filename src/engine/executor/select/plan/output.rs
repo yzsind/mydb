@@ -848,6 +848,9 @@ pub(in crate::engine::executor::select) fn collect_plan_fields(
         }
         PhysicalPlan::JsonTableScan {
             relation, columns, ..
+        }
+        | PhysicalPlan::GraphTableScan {
+            relation, columns, ..
         } => {
             out.extend(columns.iter().map(|column| ColMeta {
                 invisible: false,

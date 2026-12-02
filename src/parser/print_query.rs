@@ -32,7 +32,7 @@ pub(super) fn validate_select(select: &Select) -> Result<(), SqlEncodeError> {
         .chain(select.joins.iter().map(|join| &join.table))
     {
         if reference.sample.is_some()
-            || reference.generate_series.is_some()
+            || reference.has_table_function()
             || !reference.index_hints.is_empty()
         {
             return Err(SqlEncodeError(

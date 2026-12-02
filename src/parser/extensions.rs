@@ -13,6 +13,7 @@ pub(super) enum Extension {
     SampleSeed(Box<SqlExpr>),
     EmptyRow,
     Rrf(std::sync::Arc<adapter::rrf::ParsedRrf>),
+    GraphTable(std::sync::Arc<adapter::graph_table::Fragment>),
     QueryTail,
     EmptyGroupingSet,
     ReturningOld(String),
@@ -32,6 +33,7 @@ struct State {
     names: Option<HashSet<usize>>,
     generated: HashMap<String, Extension>,
     next: usize,
+    unbound_graph_tables: usize,
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
@@ -117,6 +119,8 @@ pub(super) fn register(sql: &str, extension: Extension) -> String {
             state.next += 1;
             if !state.names.as_ref().unwrap().contains(&index) {
                 let name = format!("__mydb_extension_{index}");
+                state.unbound_graph_tables +=
+                    usize::from(matches!(extension, Extension::GraphTable(_)));
                 state.generated.insert(name.clone(), extension);
                 return name;
             }
@@ -126,4 +130,24 @@ pub(super) fn register(sql: &str, extension: Extension) -> String {
 
 pub(super) fn get(name: &str) -> Option<Extension> {
     STATE.with(|state| state.borrow().generated.get(name).cloned())
+}
+
+pub(super) fn bind_graph_table(
+    name: &str,
+) -> Option<std::sync::Arc<adapter::graph_table::Fragment>> {
+    STATE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        if !matches!(state.generated.get(name), Some(Extension::GraphTable(_))) {
+            return None;
+        }
+        let Some(Extension::GraphTable(fragment)) = state.generated.remove(name) else {
+            unreachable!();
+        };
+        state.unbound_graph_tables -= 1;
+        Some(fragment)
+    })
+}
+
+pub(super) fn has_unbound_graph_tables() -> bool {
+    STATE.with(|slot| slot.borrow().unbound_graph_tables != 0)
 }

@@ -187,7 +187,7 @@ pub fn inspect(path: &Path) -> Result<Option<Snapshot>, QueryError> {
     if snapshot.version != VERSION
         || snapshot.manifest.backup_format_version != BACKUP_FORMAT_VERSION
         || snapshot.manifest.storage_compatibility
-            != crate::storage::format_versions::native_replication_compatibility()
+            != crate::storage::format_versions::physical_backup_compatibility()
     {
         return Err(backup_err("native snapshot storage format mismatch"));
     }

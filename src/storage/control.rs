@@ -16,6 +16,11 @@ pub(crate) const PATH: &str = "system/storage.control";
 const SIZE: usize = 128;
 const MAGIC: &[u8; 8] = b"MYDBCTL2";
 
+fn format_digest() -> &'static [u8; 32] {
+    static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
+    DIGEST.get_or_init(|| Sha256::digest(versions::directory_compatibility()).into())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Control {
     pub uuid: [u8; 16],
@@ -46,19 +51,13 @@ impl Control {
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8..12].copy_from_slice(&versions::STORAGE_CONTROL_VERSION.to_le_bytes());
         bytes[12..16].copy_from_slice(&(SIZE as u32).to_le_bytes());
-        bytes[16..20].copy_from_slice(&16384u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&(super::PAGE_SIZE as u32).to_le_bytes());
         bytes[20..24].copy_from_slice(&u32::from(self.initialized).to_le_bytes());
         // Reader/writer required-feature masks at 24..40 are initially zero.
         bytes[40..56].copy_from_slice(&self.uuid);
-        // The compatibility vector contains only compiled format versions.
-        // Reuse its digest while validating every control file's actual bytes.
-        static FORMAT_DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
-        bytes[56..88].copy_from_slice(
-            FORMAT_DIGEST.get_or_init(|| {
-                Sha256::digest(versions::native_replication_compatibility()).into()
-            }),
-        );
+        bytes[56..88].copy_from_slice(format_digest());
         bytes[88..92].copy_from_slice(&versions::CATALOG_VERSION.to_le_bytes());
+        bytes[92..94].copy_from_slice(&versions::VIEW_QUERY_VERSION.to_le_bytes());
         let checksum = crc32fast::hash(&bytes[..124]);
         bytes[124..].copy_from_slice(&checksum.to_le_bytes());
         bytes
@@ -81,17 +80,43 @@ impl Control {
         if bytes.len() != SIZE || &bytes[..8] != MAGIC {
             return Err(corrupt("invalid length or magic"));
         }
-        let uuid: [u8; 16] = bytes[40..56].try_into().unwrap();
-        let value = Self {
-            uuid,
-            initialized: bytes[20] == 1,
-        };
-        if uuid == [0; 16] || value.encode().as_slice() != bytes {
-            return Err(corrupt(
-                "unsupported format/features or invalid checksum; rebuild development data",
-            ));
+        let field = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        if crc32fast::hash(&bytes[..124]) != field(124) {
+            return Err(corrupt("checksum mismatch"));
         }
-        Ok(value)
+        let version = field(8);
+        if version != versions::STORAGE_CONTROL_VERSION {
+            return Err(corrupt(format!(
+                "unsupported control version {version}; expected {}",
+                versions::STORAGE_CONTROL_VERSION
+            )));
+        }
+        if field(12) != SIZE as u32 || field(16) != super::PAGE_SIZE as u32 {
+            return Err(corrupt("unsupported control layout or page size"));
+        }
+        if bytes[24..40] != [0; 16] {
+            return Err(corrupt("unsupported required reader/writer features"));
+        }
+        let catalog = field(88);
+        let view = u16::from_le_bytes(bytes[92..94].try_into().unwrap());
+        if catalog != versions::CATALOG_VERSION || view != versions::VIEW_QUERY_VERSION {
+            return Err(corrupt(format!(
+                "unsupported catalog/view format {catalog}/{view}; expected {}/{}",
+                versions::CATALOG_VERSION,
+                versions::VIEW_QUERY_VERSION,
+            )));
+        }
+        let uuid = bytes[40..56].try_into().unwrap();
+        if uuid == [0; 16] || field(20) > 1 || bytes[94..124] != [0; 30] {
+            return Err(corrupt("invalid identity, flags or reserved bytes"));
+        }
+        if &bytes[56..88] != format_digest() {
+            return Err(corrupt("incompatible data-directory format fingerprint"));
+        }
+        Ok(Self {
+            uuid,
+            initialized: field(20) == 1,
+        })
     }
 
     fn persist(self, root: &Path) -> Result<(), QueryError> {
@@ -113,9 +138,9 @@ impl Control {
         Ok(())
     }
 
-    pub(crate) fn admit(root: &Path) -> Result<Self, QueryError> {
+    pub(crate) fn validate_existing(root: &Path) -> Result<Option<Self>, QueryError> {
         if let Some(value) = Self::load(root)? {
-            return Ok(value);
+            return Ok(Some(value));
         }
         // Empty service directories and node-local replication configuration
         // can precede initial storage creation. Existing database bytes cannot.
@@ -139,6 +164,13 @@ impl Control {
                     "missing control file with existing temporal metadata",
                 ));
             }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn admit(root: &Path) -> Result<Self, QueryError> {
+        if let Some(value) = Self::validate_existing(root)? {
+            return Ok(value);
         }
         let mut uuid = [0; 16];
         rand::rngs::OsRng.fill_bytes(&mut uuid);
@@ -187,6 +219,40 @@ mod tests {
         }
         .encode();
         crate::storage::format_golden::golden!("control", &bytes);
+    }
+
+    #[test]
+    fn release_format_startup_rejection_preserves_existing_recovery_files() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let root = dir.path();
+        let control = Control::admit(root).unwrap();
+        let reserve = root.join("system/disk-recovery.reserve");
+        let wal = root.join("system/wal/wal-fixture.log");
+        fs::create_dir_all(wal.parent().unwrap()).unwrap();
+        fs::write(&reserve, b"recovery reserve").unwrap();
+        fs::write(&wal, b"existing WAL").unwrap();
+        for (offset, expected) in [
+            (8, "unsupported control version"),
+            (24, "unsupported required reader/writer features"),
+            (56, "incompatible data-directory format fingerprint"),
+            (92, "unsupported catalog/view format"),
+            (124, "checksum mismatch"),
+        ] {
+            let mut bytes = control.encode();
+            bytes[offset] ^= 1;
+            if offset != 124 {
+                let checksum = crc32fast::hash(&bytes[..124]);
+                bytes[124..].copy_from_slice(&checksum.to_le_bytes());
+            }
+            fs::write(root.join(PATH), bytes).unwrap();
+            let error = crate::storage::Database::open(root)
+                .err()
+                .expect("incompatible storage should fail to open");
+            assert!(error.message().contains(expected), "{error}");
+            assert_eq!(fs::read(root.join(PATH)).unwrap(), bytes);
+            assert_eq!(fs::read(&reserve).unwrap(), b"recovery reserve");
+            assert_eq!(fs::read(&wal).unwrap(), b"existing WAL");
+        }
     }
 
     #[test]

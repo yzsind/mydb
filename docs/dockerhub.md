@@ -50,7 +50,7 @@ and on-disk formats are not guaranteed to be backward compatible.
 AI inference runs outside MyDB. Model calls support configured Ollama, OpenAI
 Responses, Chat Completions-compatible, and Embeddings-compatible services.
 Calls require autocommit outside explicit transactions and cannot run in DML,
-predicates, or persistent schema expressions. RRF is a technical preview.
+predicates, or persistent schema expressions.
 
 ## Performance overview
 

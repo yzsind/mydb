@@ -16,9 +16,9 @@ use std::borrow::Cow;
 
 pub(super) fn execute(
     store: &mut GraphStore<'_>,
-    program: Program,
+    program: &Program,
 ) -> Result<QueryResponse, QueryError> {
-    let columns = program_columns(&program);
+    let columns = program_columns(program);
     let mut rows = vec![Bindings::new()];
     let mut weights = None;
     let mut affected = 0u64;
@@ -61,22 +61,22 @@ pub(super) fn execute(
                         continue;
                     }
                 }
-                if let Some(count) = degree_count(store, &program, &rows)? {
+                if let Some(count) = degree_count(store, program, &rows)? {
                     return Ok(QueryResponse::ResultSet(ResultSet {
                         columns,
                         rows: vec![vec![Value::Int(count)]],
                     }));
                 }
-                if let Some((groups, counts)) = aggregate::weighted_roots(store, &program, &rows)? {
+                if let Some((groups, counts)) = aggregate::weighted_roots(store, program, &rows)? {
                     rows = groups;
                     weights = Some(counts);
                     continue;
                 }
-                if let Some(endpoints) = distinct::targets(store, &program, &rows)? {
+                if let Some(endpoints) = distinct::targets(store, program, &rows)? {
                     rows = endpoints;
                     continue;
                 }
-                if let Some(winners) = ordered::candidates(store, &program, &rows)? {
+                if let Some(winners) = ordered::candidates(store, program, &rows)? {
                     rows = winners;
                     continue;
                 }

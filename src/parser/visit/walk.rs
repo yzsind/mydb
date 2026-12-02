@@ -429,6 +429,7 @@ let crate::parser::WindowSpec { partition_by, order_by, frame, .. } = & $($mutab
         }
 
         pub(crate) fn walk_table_ref<V: $visitor_trait + ?Sized>(visitor: &mut V, table: & $($mutable)* TableRef) {
+            visitor.enter_table_ref(table);
             if let Some(sample) = & $($mutable)* table.sample {
                 walk_expr(visitor, & $($mutable)* sample.amount);
                 if let Some(seed) = & $($mutable)* sample.seed {
@@ -437,6 +438,9 @@ let crate::parser::WindowSpec { partition_by, order_by, frame, .. } = & $($mutab
             }
             if let Some(system_time) = & $($mutable)* table.system_time {
                 walk_expr(visitor, & $($mutable)* system_time.expr);
+            }
+            if let Some(source) = & $($mutable)* table.graph_table {
+                walk_exprs(visitor, & $($mutable)* source.program.atoms);
             }
             if let Some(series) = & $($mutable)* table.generate_series {
                 walk_expr(visitor, & $($mutable)* series.start);

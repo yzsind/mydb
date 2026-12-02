@@ -7,16 +7,24 @@ use std::fmt::Write;
 pub(super) fn assign(tokens: &mut [TokenWithSpan]) -> Result<(), sqlparser::parser::ParserError> {
     let mut index = 0;
     for token in tokens {
-        if let Token::Placeholder(name) = &mut token.token {
-            if name != "?" {
-                return Err(sqlparser::parser::ParserError::ParserError(format!(
-                    "only anonymous ? parameters are supported at Line: {}, Column: {}",
-                    token.span.start.line, token.span.start.column,
-                )));
-            }
-            write!(name, "{index}").expect("writing into a String");
-            index += 1;
+        assign_token(token, &mut index)?;
+    }
+    Ok(())
+}
+
+pub(super) fn assign_token(
+    token: &mut TokenWithSpan,
+    index: &mut usize,
+) -> Result<(), sqlparser::parser::ParserError> {
+    if let Token::Placeholder(name) = &mut token.token {
+        if name != "?" {
+            return Err(sqlparser::parser::ParserError::ParserError(format!(
+                "only anonymous ? parameters are supported at Line: {}, Column: {}",
+                token.span.start.line, token.span.start.column,
+            )));
         }
+        write!(name, "{index}").expect("writing into a String");
+        *index += 1;
     }
     Ok(())
 }

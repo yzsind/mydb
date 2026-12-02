@@ -51,6 +51,92 @@ impl BatchOperator for ValuesBatchStream<'_> {
     }
 }
 
+struct GraphTableBatchStream<'a> {
+    db: &'a Arc<Database>,
+    txn: TxnView,
+    descriptor: &'a Arc<crate::storage::TableSchema>,
+    program: &'a crate::graph::Program,
+    schema: Arc<BatchSchema>,
+    pending: Option<GraphTableBatchRows>,
+}
+
+struct GraphTableBatchRows {
+    rows: std::vec::IntoIter<Vec<Value>>,
+    charge: crate::engine::executor::mem_budget::ScopedCharge,
+}
+
+impl BatchOperator for GraphTableBatchStream<'_> {
+    fn schema(&self) -> &Arc<BatchSchema> {
+        &self.schema
+    }
+
+    fn properties(&self) -> BatchProperties {
+        BatchProperties::UNORDERED_SINGLE
+    }
+
+    fn next_batch(&mut self) -> Result<Option<Batch>, QueryError> {
+        crate::engine::cancel::check_cancelled()?;
+        if self.pending.is_none() {
+            let (rows, charge) = crate::engine::executor::graph::read_table(
+                self.db,
+                self.descriptor,
+                self.program,
+                self.txn,
+            )?;
+            self.pending = Some(GraphTableBatchRows {
+                rows: rows.into_iter(),
+                charge,
+            });
+        }
+        let input = self.pending.as_mut().expect("graph scan has opened");
+        let rows: Vec<_> = input.rows.by_ref().take(DEFAULT_BATCH_ROWS).collect();
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let consumed_bytes = rows.iter().fold(0usize, |total, row| {
+            total.saturating_add(
+                crate::engine::executor::mem_budget::estimate_row_bytes(row)
+                    - std::mem::size_of::<Vec<Value>>(),
+            )
+        });
+        let batch = value_rows_into_batches(self.schema.clone(), rows).pop();
+        input.charge.release_bytes(consumed_bytes);
+        Ok(batch)
+    }
+}
+
+pub(super) fn try_build_graph_table_batch<'a>(
+    db: &'a Arc<Database>,
+    txn: TxnView,
+    plan: &'a PhysicalPlan,
+) -> Result<Option<VecBatchInput<'a>>, QueryError> {
+    let PhysicalPlan::GraphTableScan {
+        source,
+        descriptor,
+        relation,
+        columns,
+        filter,
+        ..
+    } = plan
+    else {
+        return Ok(None);
+    };
+    let template = synthetic_source_template(relation, columns);
+    let schema = template_to_batch_schema(&template);
+    let mut stream: Box<dyn BatchOperator + 'a> = Box::new(GraphTableBatchStream {
+        db,
+        txn,
+        descriptor,
+        program: &source.program,
+        schema: schema.clone(),
+        pending: None,
+    });
+    if let Some(predicate) = filter {
+        stream = filter_source(db, txn, stream, predicate, &template, schema, None)?;
+    }
+    Ok(Some(VecBatchInput { stream, template }))
+}
+
 pub(super) struct JsonTableBatchStream {
     pub(super) source: crate::parser::JsonTableSource,
     pub(super) schema: Arc<BatchSchema>,
@@ -131,34 +217,45 @@ pub(super) fn try_build_values_batch<'a>(
         eval_ctx: crate::engine::executor::select::eval::EvalQueryContext::default(),
     });
     if let Some(predicate) = filter {
-        let program = expr_batch::BatchExprProgram::compile(predicate, &schema)?;
-        let properties = stream.properties();
-        stream = if let Some(program) = program {
-            Box::new(FilterBatchStream {
-                upstream: stream,
-                program,
-                schema,
-                properties,
-                analyze_plan: Some(plan),
-                analyze_recorded: false,
-            })
-        } else {
-            Box::new(ScalarFilterBatchStream {
-                db,
-                txn,
-                upstream: stream,
-                predicate: Cow::Borrowed(predicate),
-                template: template.clone(),
-                schema,
-                properties,
-                eval_ctx: crate::engine::executor::select::eval::EvalQueryContext::default(),
-                analyze_plan: Some(plan),
-                scalar_rows: 0,
-                analyze_recorded: false,
-            })
-        };
+        stream = filter_source(db, txn, stream, predicate, &template, schema, Some(plan))?;
     }
     Ok(Some(VecBatchInput { stream, template }))
+}
+
+fn filter_source<'a>(
+    db: &'a Arc<Database>,
+    txn: TxnView,
+    stream: Box<dyn BatchOperator + 'a>,
+    predicate: &'a Expr,
+    template: &[PlanField],
+    schema: Arc<BatchSchema>,
+    analyze_plan: Option<&'a PhysicalPlan>,
+) -> Result<Box<dyn BatchOperator + 'a>, QueryError> {
+    let properties = stream.properties();
+    if let Some(program) = expr_batch::BatchExprProgram::compile(predicate, &schema)? {
+        Ok(Box::new(FilterBatchStream {
+            upstream: stream,
+            program,
+            schema,
+            properties,
+            analyze_plan,
+            analyze_recorded: false,
+        }))
+    } else {
+        Ok(Box::new(ScalarFilterBatchStream {
+            db,
+            txn,
+            upstream: stream,
+            predicate: Cow::Borrowed(predicate),
+            template: template.to_vec(),
+            schema,
+            properties,
+            eval_ctx: crate::engine::executor::select::eval::EvalQueryContext::default(),
+            analyze_plan,
+            scalar_rows: 0,
+            analyze_recorded: false,
+        }))
+    }
 }
 
 pub(super) fn try_build_json_table_batch<'a>(

@@ -266,7 +266,10 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
     // Resolve a crash between staged subtree renames before deciding whether
     // the directory is fresh. Otherwise a partially-installed `schemas/`
     // makes `fresh=false` and can bypass the retry entirely.
+    crate::storage::control::Control::load(data_dir)?;
     base_backup::recover_interrupted_install(data_dir)?;
+    crate::storage::control::Control::validate_existing(data_dir)?;
+    crate::storage::Database::validate_recovery_metadata(data_dir, false)?;
     if !role::physical_replica_on_disk(data_dir) {
         return Ok(());
     }

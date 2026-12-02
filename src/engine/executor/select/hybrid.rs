@@ -16,7 +16,7 @@ pub(super) use fusion::open_plan;
 mod window;
 pub(super) use window::window_for_select;
 pub use window::OutputWindow;
-pub(crate) use window::{current_output_window, window_json};
+pub(crate) use window::{current_output_window, score_details_required, window_json};
 #[cfg(test)]
 mod hooks;
 #[cfg(test)]

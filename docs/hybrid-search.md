@@ -1,12 +1,10 @@
 # Hybrid search with reciprocal rank fusion
 
-mydb provides an SQL `RRF` query expression for combining independently ordered
-retrieval lists. It supports weighted fusion, composite identities, prepared
-statements, CTEs, relational consumers, and optional per-branch explanations.
-This is a native mydb extension over the MySQL wire protocol. MySQL servers do
-not accept this syntax. RRF is a **technical preview**: multilingual quality and
-production workload validation are ongoing, and the boundaries below describe
-the current supported scope.
+Reciprocal rank fusion (RRF) is a core hybrid search feature in MyDB. The SQL
+`RRF` query expression combines independently ordered retrieval lists. It
+supports weighted fusion, composite identities, prepared statements, CTEs,
+relational consumers, and optional per-branch explanations.
+The `RRF` syntax is a MyDB extension available over the MySQL wire protocol.
 
 ## Query and schema
 
@@ -67,6 +65,66 @@ to the authenticated tenant. This minimal schema has no ACL: add the appropriate
 `EXISTS` or join predicate to **both** branches. A tenant predicate alone is not
 document authorization. The Python example below includes document ACLs.
 
+## Fuse a live graph branch
+
+Use [`GRAPH_TABLE`](graph-rag.md#use-a-graph-as-a-sql-table) in an ordered
+RRF branch to traverse the property graph in the same statement as BM25,
+vector and scalar retrieval. The branch below joins typed graph business keys
+to the corresponding document keys. It filters eligible rows and collapses
+duplicate paths before taking the graph candidate window.
+
+```sql
+(SELECT c.tenant_id, c.chunk_id
+ FROM GRAPH_TABLE (
+   knowledge
+   MATCH p = ANY SHORTEST TRAIL (a:Entity {seed_key: ?, tenant_id: ?})
+         -[e:CITES WHERE e.tenant_id = ?]->{1,3}(b:Passage {tenant_id: ?})
+   COLUMNS (
+     CAST(b.tenant_id AS INT64) AS tenant_id,
+     CAST(b.chunk_id AS INT64) AS chunk_id,
+     PATH_LENGTH(p) AS hops
+   )
+ ) AS g
+ JOIN chunks AS c ON c.tenant_id = g.tenant_id AND c.chunk_id = g.chunk_id
+ WHERE c.tenant_id = ? AND c.is_deleted = FALSE
+ GROUP BY c.tenant_id, c.chunk_id
+ ORDER BY MIN(g.hops), c.tenant_id, c.chunk_id LIMIT 100) AS graph_hits
+```
+
+Use the same trusted tenant and document-authorization scope on all branches
+before their respective limits. Keep the graph candidate limit outside
+`GRAPH_TABLE` when SQL eligibility filters and relational grouping must run
+first. With a shared graph, constrain anchors, every traversed edge, and targets.
+The example assumes each allowed edge carries its tenant and links endpoints
+in that tenant. Enforce that invariant when loading a shared graph or isolate
+each tenant's graph. For a minimum-hop rank, `ANY SHORTEST TRAIL` avoids
+emitting longer paths to the same endpoint.
+
+The [complete SQL example](../examples/graph-rag/fused.sql) creates a small
+fixture, executes four ranked inputs, and runs `EXPLAIN ANALYZE FORMAT=TREE`.
+Run it on a local mydb connection with the MySQL client. Its parameters, in
+lexical order, are the tenant, the term twice, the tenant, the vector JSON,
+the graph seed key, and the tenant five times for graph and scalar eligibility.
+The SQL limits the fused identity window before fetching document bodies by
+primary key. Set `@graph_rrf_exact=1` before running the example to use
+`NO_VECTOR_INDEX` for exact dense ranking. Compare ANN and exact with identical
+eligibility filters. Record low-percentile recall and fused Top-K overlap as
+well as averages. Raising search effort can leave some misses unchanged.
+
+### External search results
+
+Fetch external results in the application and bind a frozen ranked list as a
+SQL parameter. Map results to stable document identities before fusion.
+Deduplicate and apply eligibility filters before the branch limit. For example,
+use `JSON_TABLE(?, '$[*]' COLUMNS(chunk_id BIGINT PATH '$.id',
+provider_rank INT PATH '$.rank'))`, join to authorized document identities, and
+rank by the best positive provider rank. Keep provider timeouts, retries and
+freshness policy in the caller. RRF inputs reject HTTP and AI calls.
+
+For Chinese text without word separators, evaluate an `ngram` FULLTEXT index
+against labeled queries. SQL eligibility filters do not change the BM25
+corpus. Use separate table corpora when tenant-independent ranking is required.
+
 ## Grammar and parameters
 
 ```text
@@ -95,8 +153,9 @@ Prepared executions rebind filters, vectors, weights, constants, and limits;
 they do not cache previous candidate lists. A zero-weight branch is still
 parsed, bound, and checked for privileges, but does not execute its row input.
 
-Each branch must explicitly specify `ORDER BY` and `LIMIT`. `LIMIT 0` is valid.
-There is no implicit candidate limit. Branch offsets must be absent or zero;
+Each branch must explicitly specify `ORDER BY` and `LIMIT`. `LIMIT 0` binds
+and checks the input without reading candidate rows or materializing its CTE
+and derived sources. There is no implicit candidate limit. Branch offsets must be absent or zero;
 outer SQL offsets are supported. HNSW/IVF hints belong to their own branch.
 
 ## Identity, rank, and output
@@ -146,7 +205,10 @@ Details are an array in branch order. Each element has `branch_id`, `name`,
 sort directions, and a recognized BM25/vector metric or generic SQL ranker.
 DECIMAL values use lossless strings and binary values use hex. Missing and
 disabled branches have NULL rank/values and zero contribution. Details require
-repeatable order expressions; volatile ordering with details is rejected.
+repeatable order expressions. Volatile ordering with details is rejected.
+A simple enclosing projection that cannot observe `rrf_details` can avoid
+collecting its values. Plans report `score_details_materialized` separately
+from the declared output schema.
 
 RRF scores are query-local ranking scores, not answer confidence. Adding similar
 branches can double-count evidence. Hard pinning and mandatory exact identity

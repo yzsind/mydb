@@ -87,24 +87,19 @@ pub const PAGED_ZONE_MAP_PAGE_VERSION: u16 = 3;
 pub const IN_MEMORY_HNSW_VERSION: u16 = 3;
 
 pub const NATIVE_REPLICATION_METADATA_VERSION: u32 = 3;
+pub const NATIVE_REPLICATION_PROTOCOL_VERSION: u32 = 4;
 pub const COMMIT_CLOCK_VERSION: u32 = 2;
 /// Local repository namespaces and bundle/catalog maintenance formats.
-pub const BACKUP_REPOSITORY_FORMAT: &str = "MYDB_BACKUP_REPOSITORY/2";
+pub const BACKUP_REPOSITORY_FORMAT: &str = "MYDB_BACKUP_REPOSITORY/3";
 pub const BACKUP_BUNDLE_VERSION: u32 = 3;
 pub const BACKUP_CHECKPOINT_VERSION: u32 = 1;
 pub const BACKUP_LINEAGE_VERSION: u32 = 1;
-pub const NATIVE_IMAGE_VERSION: u32 = 5;
+pub const NATIVE_IMAGE_VERSION: u32 = 6;
 /// The image mode pointer is the single promotion commit point.
 pub const IMAGE_MODE_VERSION: u32 = 2;
 pub const BINLOG_MANIFEST_VERSION: u32 = 2;
-pub const STORAGE_CONTROL_VERSION: u32 = 1;
+pub const STORAGE_CONTROL_VERSION: u32 = 2;
 pub const ROW_CODEC_SPEC_VERSION: u16 = 1;
-
-pub fn native_replication_compatibility() -> String {
-    format!(
-        "replmeta={NATIVE_REPLICATION_METADATA_VERSION};catalog={CATALOG_VERSION};wal={WAL_VERSION};heap={HEAP_PAGE_VERSION};row={MVCC_ROW_VERSION};index={INDEX_VERSION};index_page={INDEX_PAGE_VERSION};collation={COLLATION_KEY_VERSION};undo={UNDO_BINARY_VERSION};undo_ts={UNDO_TABLESPACE_VERSION};overflow={OVERFLOW_VERSION};hnsw={PAGED_HNSW_INDEX_VERSION}/{PAGED_HNSW_PAGE_VERSION};zone={ZONE_MAP_VERSION}/{PAGED_ZONE_MAP_PAGE_VERSION};clock={COMMIT_CLOCK_VERSION};control={STORAGE_CONTROL_VERSION};owner={PAGE_OWNER_PROOF_VERSION};codec={ROW_CODEC_SPEC_VERSION};spatial={SPATIAL_PAGE_VERSION};vector_state={VECTOR_STATE_VERSION};jsonb={JSONB_VERSION};geometry={GEOMETRY_VALUE_VERSION};native_vector_value={NATIVE_VECTOR_VALUE_VERSION};vector_binlog={VECTOR_BINLOG_VERSION};progress={REPLICA_PROGRESS_VERSION};slot={REPLICATION_SLOT_VERSION};channel={MYSQL_CHANNEL_VERSION};relay={MYSQL_RELAY_VERSION};ledger={COMMIT_LEDGER_VERSION};history={HISTORY_INDEX_VERSION};capture={WAL_RETENTION_VERSION};sysvars={PERSISTED_SYSVARS_VERSION};keyring={AI_KEYRING_VERSION};page=16384;endian=little"
-    )
-}
 
 pub const SPATIAL_PAGE_VERSION: u16 = 2;
 
@@ -125,3 +120,126 @@ pub const JSONB_VERSION: u16 = 1;
 pub const GEOMETRY_VALUE_VERSION: u16 = 1;
 pub const NATIVE_VECTOR_VALUE_VERSION: u8 = 1;
 pub const VECTOR_BINLOG_VERSION: u16 = 2;
+
+/// v3 includes GRAPH_TABLE sources and their persisted graph binding.
+pub const VIEW_QUERY_VERSION: u16 = 3;
+/// Graph heap tags, internal indexes and projection payload semantics.
+pub const GRAPH_STORAGE_VERSION: u16 = 1;
+/// Catalog predicate SQL, settings and membership evaluation semantics.
+pub const INDEX_PREDICATE_VERSION: u16 = 1;
+pub const CTAS_INTENT_VERSION: u16 = 1;
+pub const BASE_BACKUP_INSTALL_VERSION: u16 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Core,
+    Replica,
+    Image,
+    LocalFile,
+}
+
+// Core formats are needed to interpret the directory (including redo). A
+// physical consumer also needs the formats of any additional state it copies.
+// LocalFile entries are validated independently by their own readers.
+macro_rules! entries {
+    ($($scope:ident $key:literal $version:ident;)*) => {
+        &[$((Scope::$scope, $key, $version as u32)),*]
+    };
+}
+
+const FORMATS: &[(Scope, &str, u32)] = entries! {
+    Core "control" STORAGE_CONTROL_VERSION;
+    Core "catalog" CATALOG_VERSION;
+    Core "view" VIEW_QUERY_VERSION;
+    Core "graph" GRAPH_STORAGE_VERSION;
+    Core "predicate" INDEX_PREDICATE_VERSION;
+    Core "wal" WAL_VERSION;
+    Core "heap" HEAP_PAGE_VERSION;
+    Core "row" MVCC_ROW_VERSION;
+    Core "codec" ROW_CODEC_SPEC_VERSION;
+    Core "owner" PAGE_OWNER_PROOF_VERSION;
+    Core "index" INDEX_VERSION;
+    Core "index_page" INDEX_PAGE_VERSION;
+    Core "collation" COLLATION_KEY_VERSION;
+    Core "undo" UNDO_BINARY_VERSION;
+    Core "undo_ts" UNDO_TABLESPACE_VERSION;
+    Core "overflow" OVERFLOW_VERSION;
+    Core "hnsw" PAGED_HNSW_INDEX_VERSION;
+    Core "hnsw_page" PAGED_HNSW_PAGE_VERSION;
+    Core "hnsw_snapshot" IN_MEMORY_HNSW_VERSION;
+    Core "zone" ZONE_MAP_VERSION;
+    Core "zone_page" PAGED_ZONE_MAP_PAGE_VERSION;
+    Core "clock" COMMIT_CLOCK_VERSION;
+    Core "spatial" SPATIAL_PAGE_VERSION;
+    Core "vector_state" VECTOR_STATE_VERSION;
+    Core "jsonb" JSONB_VERSION;
+    Core "geometry" GEOMETRY_VALUE_VERSION;
+    Core "native_vector_value" NATIVE_VECTOR_VALUE_VERSION;
+    Core "ledger" COMMIT_LEDGER_VERSION;
+    Core "history" HISTORY_INDEX_VERSION;
+    Replica "repl_protocol" NATIVE_REPLICATION_PROTOCOL_VERSION;
+    Image "vector_binlog" VECTOR_BINLOG_VERSION;
+    Image "sysvars" PERSISTED_SYSVARS_VERSION;
+    LocalFile "ctas" CTAS_INTENT_VERSION;
+    LocalFile "base_backup_install" BASE_BACKUP_INSTALL_VERSION;
+    LocalFile "binlog_manifest" BINLOG_MANIFEST_VERSION;
+    LocalFile "replmeta" NATIVE_REPLICATION_METADATA_VERSION;
+    LocalFile "progress" REPLICA_PROGRESS_VERSION;
+    LocalFile "slot" REPLICATION_SLOT_VERSION;
+    LocalFile "channel" MYSQL_CHANNEL_VERSION;
+    LocalFile "relay" MYSQL_RELAY_VERSION;
+    LocalFile "capture" WAL_RETENTION_VERSION;
+    LocalFile "keyring" AI_KEYRING_VERSION;
+};
+
+fn compatibility(consumer: Scope, label: &str) -> String {
+    use std::fmt::Write;
+
+    let mut value = format!("{label};page={};endian=little", super::PAGE_SIZE);
+    for &(scope, key, version) in FORMATS {
+        if scope == Scope::Core || scope == consumer {
+            write!(value, ";{key}={version}").unwrap();
+        }
+    }
+    value
+}
+
+pub(crate) fn directory_compatibility() -> String {
+    compatibility(Scope::Core, "directory=1")
+}
+
+pub fn native_replication_compatibility() -> String {
+    compatibility(Scope::Replica, "replication=1")
+}
+
+pub(crate) fn physical_backup_compatibility() -> String {
+    compatibility(Scope::Image, "backup=1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_format_compatibility_scopes_follow_the_files_transferred() {
+        let local = directory_compatibility();
+        let replica = native_replication_compatibility();
+        let backup = physical_backup_compatibility();
+        let mut keys = std::collections::HashSet::new();
+        for &(scope, key, version) in FORMATS {
+            assert!(keys.insert(key), "duplicate format key {key}");
+            let fragment = format!("{key}={version}");
+            for (scope_to_test, actual) in [
+                (Scope::Core, &local),
+                (Scope::Replica, &replica),
+                (Scope::Image, &backup),
+            ] {
+                assert_eq!(
+                    actual.split(';').any(|entry| entry == fragment),
+                    scope == Scope::Core || scope == scope_to_test,
+                    "{fragment} in {actual}",
+                );
+            }
+        }
+    }
+}

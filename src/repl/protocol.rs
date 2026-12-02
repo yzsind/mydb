@@ -22,7 +22,8 @@ use std::io::{Error, ErrorKind, Result as IoResult};
 use crc32fast::Hasher as Crc32;
 
 pub const MAGIC: [u8; 4] = *b"REPL";
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 =
+    crate::storage::format_versions::NATIVE_REPLICATION_PROTOCOL_VERSION;
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const FRAME_HEADER_LEN: usize = 4 + 1 + 4;
 pub const FRAME_TRAILER_LEN: usize = 4;

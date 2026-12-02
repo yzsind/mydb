@@ -98,6 +98,7 @@ fn short_syntax_units(sql: &str) -> usize {
         units += match segment.kind {
             crate::sql_lex::SqlSegmentKind::Code => code_syntax_units(&sql[segment.range]),
             crate::sql_lex::SqlSegmentKind::Quoted { .. } => 1,
+            crate::sql_lex::SqlSegmentKind::GraphTable { body } => code_syntax_units(&sql[body]),
             crate::sql_lex::SqlSegmentKind::OptimizerHint
             | crate::sql_lex::SqlSegmentKind::ExecutableComment { active: true, .. } => {
                 segment.range.len()
@@ -1897,6 +1898,12 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
         }
         let _rewritten_source = ParserRawSqlGuard::activate(&sql);
         let mut statement = convert_statement(&sql, statements.into_iter().next().unwrap())?;
+        if extensions::has_unbound_graph_tables() {
+            return Err(parse_error_with_spec_at_zero(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "GRAPH_TABLE is supported only as a read-only SQL table source",
+            ));
+        }
         // Binding assignment is an extra full-AST traversal. Keep it completely
         // off the ordinary SQL parse path: apart from avoiding needless work,
         // this also preserves the stack headroom of expression-heavy statements.

@@ -16,11 +16,15 @@ Check physical compatibility before reusing a data directory, restoring a
 backup, or connecting native replication nodes. The product version alone does
 not establish format compatibility.
 
-The current source uses catalog format 75 for partial-index definitions and
-transactional FULLTEXT corpus state. Released 1.0.2 uses catalog format 72 even
-though both builds report the same product version. Follow
-[current source changes](current-source.md) and [changing versions](changing-versions.md)
-before moving data between them.
+The directory control file describes the core format required to open an
+instance. This includes the semantic view format and the index baselines
+referenced by physical WAL. Replication handshake compatibility and backup
+compatibility also account for the formats each operation transfers. The
+server checks node-local state with the readers responsible for those files.
+
+Use the original matching build to open directories and read physical
+backups from an earlier preview format. See
+[changing versions](changing-versions.md) for logical transfer.
 
 ## Data Directory Layout
 
