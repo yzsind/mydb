@@ -8899,6 +8899,7 @@ mod tests {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
         let (runtime, runner) = make_split_runner(dir.path(), engine);
+        let initial_status = runner.status_snapshot();
         for checksum in [
             BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_CRC32,
             BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF,
@@ -8931,8 +8932,8 @@ mod tests {
                     .unwrap();
                 assert_eq!(file, name);
                 let status = runtime.status.lock().unwrap();
-                assert!(status.source_log_file.is_empty());
-                assert_eq!(status.source_log_pos, 4);
+                assert_eq!(status.source_log_file, initial_status.source_log_file);
+                assert_eq!(status.source_log_pos, initial_status.source_log_pos);
             }
         }
         let mut bytes = initial_rotate_bytes(
