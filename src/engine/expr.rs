@@ -9598,14 +9598,17 @@ where
                 }
                 let start_byte = regexp_start_byte(&expr, pos)?;
                 let mut seen = 0;
-                for mat in re.find_iter_at(&expr, start_byte) {
+                // MySQL INSTR searches a suffix, while SUBSTR keeps the
+                // complete subject when applying the start position.
+                for mat in re.find_iter(&expr[start_byte..]) {
                     seen += 1;
                     if seen == occurrence {
-                        let byte_idx = if return_opt == 1 {
-                            mat.end()
-                        } else {
-                            mat.start()
-                        };
+                        let byte_idx = start_byte
+                            + if return_opt == 1 {
+                                mat.end()
+                            } else {
+                                mat.start()
+                            };
                         return Ok(Value::Int((expr[..byte_idx].chars().count() + 1) as i64));
                     }
                 }
@@ -17244,17 +17247,8 @@ fn regexp_replace_all_bounded(
     }
     let mut last = 0usize;
     let mut search = 0;
-    let mut previous_end = None;
     while let Some(captures) = re.captures_at(input, search) {
         let matched = captures.get(0).expect("capture zero exists");
-        if matched.is_empty() && previous_end == Some(matched.end()) {
-            if matched.end() == input.len() {
-                break;
-            }
-            search = matched.end() + input[matched.end()..].chars().next().unwrap().len_utf8();
-            continue;
-        }
-        previous_end = Some(matched.end());
         if !regexp_append(output, base, &input.as_bytes()[last..matched.start()])
             || !(if replacement.contains('$') {
                 regexp_expand(&captures, replacement, output, base)
@@ -17440,17 +17434,8 @@ pub(crate) fn eval_regexp_replace_values(values: Vec<Value>) -> Result<Value, Qu
         let mut copied = 0;
         let mut search = start_byte;
         let mut seen = 0;
-        let mut previous_end = None;
         while let Some(captures) = re.captures_at(&expr, search) {
             let matched = captures.get(0).unwrap();
-            if matched.is_empty() && previous_end == Some(matched.end()) {
-                if matched.end() == expr.len() {
-                    break;
-                }
-                search = matched.end() + expr[matched.end()..].chars().next().unwrap().len_utf8();
-                continue;
-            }
-            previous_end = Some(matched.end());
             seen += 1;
             if occurrence == 0 || seen == occurrence {
                 if parsed_replacement.is_none() {

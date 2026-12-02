@@ -1106,9 +1106,9 @@ impl MydbReplManager {
             ));
         }
         let mut next = state.clone();
-        if next.role == Role::Standalone {
-            // A standalone may have accepted local writes. Its existing pages
-            // cannot safely be continued with another source's physical WAL.
+        if next.role == Role::Standalone || next.master_endpoint.is_none() {
+            // A standalone may have accepted local writes, and a reset replica
+            // no longer has source progress. Both require a fresh base backup.
             replica::progress::write_resync_marker(
                 &self.data_dir,
                 "master configuration changed; base backup required",

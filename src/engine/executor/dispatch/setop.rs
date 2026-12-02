@@ -3337,15 +3337,19 @@ fn materialize_setop_inline_derived<'q>(
         db: &Arc<Database>,
         txn: TxnView,
         derived: &SubQuery,
+        table: &crate::parser::TableRef,
         registry: &SessionRegistry,
     ) -> Result<std::sync::Arc<crate::engine::api::CteResult>, QueryError> {
         let response = execute_subquery_response(db, txn, derived, registry)?;
-        Ok(std::sync::Arc::new(
-            crate::engine::executor::select::materialize_response_with_spill(
-                response,
-                db.data_dir().to_path_buf(),
-            )?,
-        ))
+        let mut result = crate::engine::executor::select::materialize_response_with_spill(
+            response,
+            db.data_dir().to_path_buf(),
+        )?;
+        crate::planner::apply_derived_column_aliases(
+            table,
+            result.columns.iter_mut().map(|column| &mut column.name),
+        )?;
+        Ok(std::sync::Arc::new(result))
     }
 
     match statement {
@@ -3357,12 +3361,17 @@ fn materialize_setop_inline_derived<'q>(
                     .first()
                     .map(|table| table.alias.clone().unwrap_or_else(|| table.name.clone()))
                     .unwrap_or_else(|| "derived".to_string());
-                let result = materialize_one(db, txn, &derived, registry)?;
+                let table = select.from.first().ok_or_else(|| {
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET
+                        .error("derived table requires a source reference")
+                })?;
+                let result = materialize_one(db, txn, &derived, table, registry)?;
                 let name = crate::engine::executor::cte::next_inline_derived_name();
                 results.insert(name.clone(), result);
                 if let Some(table) = select.from.first_mut() {
                     table.name = name;
                     table.alias = Some(alias);
+                    table.column_aliases.clear();
                 }
             }
             for join in &mut select.joins {
@@ -3379,11 +3388,12 @@ fn materialize_setop_inline_derived<'q>(
                     .alias
                     .clone()
                     .unwrap_or_else(|| join.table.name.clone());
-                let result = materialize_one(db, txn, &derived, registry)?;
+                let result = materialize_one(db, txn, &derived, &join.table, registry)?;
                 let name = crate::engine::executor::cte::next_inline_derived_name();
                 results.insert(name.clone(), result);
                 join.table.name = name;
                 join.table.alias = Some(alias);
+                join.table.column_aliases.clear();
             }
             Ok(())
         }

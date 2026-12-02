@@ -21,7 +21,18 @@ use super::*;
 // ============================================================
 
 pub(super) fn rewrite_subqueries_to_semi_anti(db: &Database, select: &mut Select) {
-    if select.projection.iter().any(|item| {
+    // STRAIGHT_JOIN blocks semijoin conversion. Ordinary predicates do not
+    // introduce sources and must retain their original wildcard namespaces.
+    if select.straight_join
+        || select.joins.iter().any(|join| join.straight)
+        || !select
+            .selection
+            .as_ref()
+            .is_some_and(crate::parser::visit::value_expr_contains_subquery)
+    {
+        return;
+    }
+    let frozen_projection = if select.projection.iter().any(|item| {
         matches!(
             item,
             SelectItem::Wildcard | SelectItem::QualifiedWildcard(_)
@@ -31,13 +42,10 @@ pub(super) fn rewrite_subqueries_to_semi_anti(db: &Database, select: &mut Select
         if crate::planner::freeze_select_wildcards(db, &mut original).is_err() {
             return;
         }
-        *select = original;
-    }
-    // MySQL excludes both STRAIGHT_JOIN forms from semijoin conversion in
-    // this query block. A lifted table would also alter the ordered source set.
-    if select.straight_join || select.joins.iter().any(|join| join.straight) {
-        return;
-    }
+        Some(original.projection)
+    } else {
+        None
+    };
     let Some(predicate) = select.selection.take() else {
         return;
     };
@@ -71,6 +79,9 @@ pub(super) fn rewrite_subqueries_to_semi_anti(db: &Database, select: &mut Select
     // was unambiguous before the rewrite but now resolves ambiguously at
     // execution time. Bind each such reference to its unique visible owner.
     if select.joins.len() > joins_before {
+        if let Some(projection) = frozen_projection {
+            select.projection = projection;
+        }
         qualify_collisions_after_semi_lift(db, select);
     }
 }

@@ -85,13 +85,15 @@ fn release1201_enum_empty_member_keeps_ordinal_identity() {
 fn release1201_regex_positions_and_zero_width_replacements() {
     let (_dir, engine, mut session) = setup();
     for (sql, expected) in [
-        ("SELECT REGEXP_INSTR('abc','^b',2)", "0"),
+        ("SELECT REGEXP_INSTR('abc','^b',2)", "2"),
+        ("SELECT REGEXP_INSTR(_binary'abc',_binary'^b',2)", "2"),
         ("SELECT REGEXP_SUBSTR('abc','^b',2)", "NULL"),
+        ("SELECT REGEXP_SUBSTR(_binary'abc',_binary'^b',2)", "NULL"),
         ("SELECT REGEXP_INSTR('abc','b',2)", "2"),
         ("SELECT REGEXP_REPLACE('','^$','X')", "X"),
         ("SELECT REGEXP_REPLACE('','.*','X')", "X"),
-        ("SELECT REGEXP_REPLACE('ab','a*','X')", "XbX"),
-        ("SELECT REGEXP_REPLACE('aabb','a*','X')", "XbXbX"),
+        ("SELECT REGEXP_REPLACE('ab','a*','X')", "XXbX"),
+        ("SELECT REGEXP_REPLACE('aabb','a*','X')", "XXbXbX"),
     ] {
         assert_eq!(
             rows(&engine, &mut session, sql),
@@ -111,7 +113,7 @@ fn release1201_regex_positions_and_zero_width_replacements() {
             &mut session,
             "SELECT REGEXP_REPLACE(s,'^$','X'),REGEXP_REPLACE(s,'a*','X') FROM t ORDER BY id"
         ),
-        vec![vec!["X", "X"], vec!["ab", "XbX"]]
+        vec![vec!["X", "X"], vec!["ab", "XXbX"]]
     );
 }
 
@@ -544,6 +546,42 @@ fn release1202_memory_copy_rebinds_foreign_key_indexes() {
     let (_dir, engine, mut session) = setup();
     check_rebound_foreign_key_indexes(&engine, &mut session);
     delete_rebound_foreign_key_children(&engine, &mut session);
+}
+
+#[test]
+fn release1202_set_operations_preserve_derived_column_aliases() {
+    let (_dir, engine, mut session) = setup();
+    run(&engine, &mut session, "CREATE TABLE t(id INT)");
+    run(&engine, &mut session, "CREATE TABLE u(id INT)");
+    run(&engine, &mut session, "INSERT INTO t VALUES(1),(2),(2)");
+    run(&engine, &mut session, "INSERT INTO u VALUES(2),(3)");
+    for (operation, expected) in [
+        ("UNION", vec![vec!["1"], vec!["2"], vec!["3"]]),
+        (
+            "UNION ALL",
+            vec![vec!["1"], vec!["2"], vec!["2"], vec!["3"]],
+        ),
+        ("INTERSECT", vec![vec!["2"]]),
+        ("EXCEPT", vec![vec!["1"]]),
+    ] {
+        let sql = format!(
+            "SELECT x FROM (SELECT id AS old_name FROM t GROUP BY id) d(x) {operation} SELECT id FROM u ORDER BY 1"
+        );
+        assert_eq!(rows(&engine, &mut session, &sql), expected, "{sql}");
+    }
+    assert_eq!(
+        rows(
+            &engine,
+            &mut session,
+            "SELECT x FROM (SELECT NULL FROM t GROUP BY id) d(x) INTERSECT SELECT id FROM u"
+        ),
+        Vec::<Vec<String>>::new()
+    );
+    assert_eq!(
+        rows(&engine, &mut session,
+            "SELECT y FROM t JOIN (SELECT id FROM u GROUP BY id) d(y) ON t.id=y UNION SELECT 3 ORDER BY 1"),
+        vec![vec!["2"], vec!["3"]]
+    );
 }
 
 #[test]
