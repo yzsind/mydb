@@ -1626,7 +1626,7 @@ fn write_json_result(
     }
 }
 
-fn result_charset_for_column(
+pub(crate) fn result_charset_for_column(
     charset: Option<&'static crate::charset::CharsetInfo>,
     column: Option<&Column>,
 ) -> Option<&'static crate::charset::CharsetInfo> {

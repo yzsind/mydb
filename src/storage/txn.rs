@@ -1204,6 +1204,17 @@ impl IndexRepairState {
         self.exact_candidates_for(&repair_key, |_| true)
     }
 
+    /// Physical placement hint for a replacement of this writer's retired key.
+    pub(crate) fn writer_retired_row(&self, key: &IndexRepairKey, writer: u64) -> Option<RowId> {
+        self.entry_shard(key)
+            .read()
+            .get(key)?
+            .iter()
+            .rev()
+            .find(|entry| entry.txn_id == writer)
+            .map(|entry| entry.row_id)
+    }
+
     /// Entries of exactly `repair_key` whose writer passes `include`.
     pub(crate) fn exact_candidates_for(
         &self,

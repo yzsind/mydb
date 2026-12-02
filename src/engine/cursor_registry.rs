@@ -12,10 +12,9 @@
 //!   * `try_register` enforces the `mydb_cursor_per_session_max` and
 //!     `mydb_cursor_global_max` caps so a misbehaving client can no
 //!     longer leak unbounded server-side cursors.
-//!   * `evict_idle` (called opportunistically before each new
-//!     registration) drops cursors whose last activity is older than
-//!     `mydb_cursor_max_idle_ms`. Idle eviction unpins any MVCC
-//!     snapshots / overflow chains the cursor would otherwise hold.
+//!   * `evict_idle` marks stale entries before each new registration.
+//!     The owning session checks its cursors before dispatching commands
+//!     and drops expired ones, releasing their execution state.
 //!
 //! Lifetime is owned via [`CursorHandle`] embedded inside the per-session
 //! `PreparedCursor`. Dropping the handle (cursor exhausted, FETCH errored,
@@ -160,6 +159,26 @@ struct CursorEntry {
     last_active_unix_ms: AtomicU64,
 }
 
+pub(crate) struct CursorIdleCheck {
+    now_ms: i64,
+    timeout_ms: u64,
+}
+
+impl CursorIdleCheck {
+    pub(crate) fn now() -> Self {
+        Self {
+            now_ms: now_unix_ms(),
+            timeout_ms: max_idle_ms(),
+        }
+    }
+
+    fn mark_idle(&self, entry: &CursorEntry) -> bool {
+        let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
+        let idle_ms = self.now_ms.saturating_sub(last).max(0) as u64;
+        idle_ms >= self.timeout_ms && !entry.expired.swap(true, Ordering::Relaxed)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct CursorStats {
     pub opened_total: AtomicU64,
@@ -234,28 +253,22 @@ impl CursorRegistry {
         self.map.lock().len()
     }
 
-    /// Evict any cursor whose last activity is older than
-    /// `mydb_cursor_max_idle_ms`. Called opportunistically right before
-    /// each new registration so caps reflect "live" cursors instead of
-    /// stragglers that the client has abandoned.
+    /// Mark idle cursors before registration. Their slots remain charged
+    /// until the owning sessions release the cursor state.
     pub fn evict_idle(&self) -> Vec<CursorKey> {
-        let max_idle = max_idle_ms();
-        if max_idle == 0 {
-            return Vec::new();
-        }
-        let now = now_unix_ms();
+        let check = CursorIdleCheck::now();
         let map = self.map.lock();
         let mut evicted = Vec::new();
         for (key, entry) in map.iter() {
-            let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
-            let idle = now.saturating_sub(last).max(0) as u64;
-            if idle >= max_idle && !entry.expired.swap(true, Ordering::Relaxed) {
+            if check.mark_idle(entry) {
                 evicted.push(*key);
             }
         }
-        self.stats
-            .evicted_idle_total
-            .fetch_add(evicted.len() as u64, Ordering::Relaxed);
+        if !evicted.is_empty() {
+            self.stats
+                .evicted_idle_total
+                .fetch_add(evicted.len() as u64, Ordering::Relaxed);
+        }
         evicted
     }
 
@@ -265,9 +278,7 @@ impl CursorRegistry {
         sql: Arc<str>,
         columns: u32,
     ) -> Result<CursorHandle, RegisterError> {
-        // Opportunistic idle sweep: drop dead cursors before a new
-        // registration enforces caps. Done under a separate lock-acquire
-        // to keep the registration's critical section short.
+        // Mark expired handles for their owners to release.
         self.evict_idle();
         let session_max = per_session_max();
         let global_max = global_max();
@@ -372,10 +383,18 @@ pub struct CursorHandle {
 }
 
 impl CursorHandle {
-    pub(crate) fn is_expired(&self) -> bool {
-        self.entry
-            .as_ref()
-            .is_none_or(|entry| entry.expired.load(Ordering::Relaxed))
+    pub(crate) fn expire_if_idle(&self, check: &CursorIdleCheck) -> bool {
+        let Some(entry) = self.entry.as_ref() else {
+            return true;
+        };
+        if check.mark_idle(entry) {
+            global()
+                .stats
+                .evicted_idle_total
+                .fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        entry.expired.load(Ordering::Relaxed)
     }
     pub fn key(&self) -> CursorKey {
         self.key
@@ -505,12 +524,36 @@ mod tests {
         thread::sleep(Duration::from_millis(80));
         let evicted = r.evict_idle();
         assert_eq!(evicted, vec![key]);
-        assert!(_h.is_expired());
+        assert!(_h.expire_if_idle(&CursorIdleCheck::now()));
         assert_eq!(r.active_count(), 1);
         drop(_h);
         assert_eq!(r.active_count(), 0);
         assert_eq!(r.stats.evicted_idle_total.load(Ordering::Relaxed), 1);
         set_max_idle_ms(DEFAULT_MAX_IDLE_MS).unwrap();
+    }
+
+    #[test]
+    fn cursor_owner_marks_idle_handle_once() {
+        let (registry, _guard) = fresh_registry();
+        let key = CursorKey {
+            connection_id: 12,
+            statement_id: 1,
+        };
+        let handle = registry
+            .try_register(key, Arc::from("SELECT 1"), 1)
+            .unwrap();
+        let last = registry.snapshot()[0].last_active_unix_ms;
+        let mut check = CursorIdleCheck {
+            now_ms: last + 49,
+            timeout_ms: 50,
+        };
+        assert!(!handle.expire_if_idle(&check));
+        check.now_ms += 1;
+        assert!(handle.expire_if_idle(&check));
+        assert!(handle.expire_if_idle(&check));
+        assert_eq!(registry.stats.evicted_idle_total.load(Ordering::Relaxed), 1);
+        drop(handle);
+        assert_eq!(registry.active_count(), 0);
     }
 
     /// Minimal `ResultCursor` for named-cursor tests — yields a finite

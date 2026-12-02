@@ -421,6 +421,13 @@ impl Database {
                 let heap_read = heap.read();
                 let mut out_local = Vec::with_capacity(fallback.len());
                 heap_read.with_lob(|| -> Result<(), QueryError> {
+                    // One missing page has no I/O to overlap. Decode under its
+                    // demand pin and keep its normal reuse history.
+                    if fallback.first().unwrap().page_id == fallback.last().unwrap().page_id {
+                        return heap_read.read_mvcc_columns_probe_page(
+                            &fallback, columns, decode_plan, &mut out_local,
+                        );
+                    }
                     if heap_read.try_read_mvcc_columns_dense_probe(
                         &fallback,
                         columns,
@@ -473,7 +480,7 @@ impl Database {
                         )?;
                         i = end;
                         page_group += 1;
-                        if ordered_mrr && page_group == loaded_through {
+                        if ordered_mrr && unique_pages.len() > 2 && page_group == loaded_through {
                             heap_read.demote_ordered_probe_pages(
                                 &unique_pages[loaded_from..loaded_through],
                             )?;
