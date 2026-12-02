@@ -119,6 +119,81 @@ fn vector_quantization_matrix_paged() {
 }
 
 #[test]
+fn quantized_ivf_native_payloads_survive_reopen_and_incremental_dml() {
+    let _env = HnswEnv::set(&[
+        ("MYDB_VECTOR_STORAGE", "paged"),
+        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+    ]);
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let preparation = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();
+    let mut engine = open_strict_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE items(id INT PRIMARY KEY,v VECTOR(256) NOT NULL)")
+        .unwrap();
+    let vector = |id: i32| {
+        (0..256)
+            .map(|j| (20 + (id % 8) * (j % 5) + ((id * 7 + j * 3) % 11)).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for start in (0..1200).step_by(100) {
+        let rows = (start..start + 100)
+            .map(|id| format!("({id},'[{}]')", vector(id)))
+            .collect::<Vec<_>>()
+            .join(",");
+        engine
+            .execute(&format!("INSERT INTO items VALUES {rows}"))
+            .unwrap();
+    }
+    let mut cases = Vec::new();
+    for quant in ["sq8", "sq4", "bq", "pq"] {
+        let extra = if quant == "pq" {
+            ",pq_m=31,pq_bits=4,pq_train_samples=256,pq_iterations=2"
+        } else {
+            ""
+        };
+        engine.execute(&format!("CREATE INDEX vx_{quant} ON items(v) USING IVF WITH(metric=COSINE,quantization={quant},nlist=8,nprobe=8,kmeans_iters=2,rerank_mult=1{extra})")).unwrap();
+        let sql = format!("SELECT id FROM items FORCE INDEX(vx_{quant}) ORDER BY COSINE_DISTANCE(v,'[{}]') LIMIT 7",vector(83));
+        let plan = query_rows(&engine, &format!("EXPLAIN {sql}"));
+        assert!(
+            plan.iter()
+                .flatten()
+                .any(|v| v.to_display_string().contains("Using vector index")),
+            "{plan:?}"
+        );
+        cases.push((sql.clone(), query_rows(&engine, &sql)));
+    }
+    preparation.finish().unwrap();
+    drop(engine);
+    engine = open_strict_test_engine(dir.path());
+    for (sql, expected) in &cases {
+        assert_eq!(query_rows(&engine, sql), *expected);
+    }
+    for (id, query) in [(1201, vector(83)), (1202, vector(11))] {
+        engine
+            .execute(&format!("INSERT INTO items VALUES({id},'[{query}]')"))
+            .unwrap();
+    }
+    engine
+        .execute(&format!("UPDATE items SET v='[{}]' WHERE id=1", vector(67)))
+        .unwrap();
+    engine
+        .execute("DELETE FROM items WHERE id IN (2,3,4,5)")
+        .unwrap();
+    let after: Vec<_> = cases
+        .iter()
+        .map(|(sql, _)| query_rows(&engine, sql))
+        .collect();
+    engine.execute("ALTER SYSTEM CHECKPOINT").unwrap();
+    drop(engine);
+    engine = open_strict_test_engine(dir.path());
+    for ((sql, _), expected) in cases.iter().zip(after) {
+        assert_eq!(query_rows(&engine, sql), expected);
+    }
+}
+
+#[test]
 fn vector_quantization_rejects_invalid_options_and_binary() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -691,8 +766,8 @@ fn check_quantized_hnsw_parallel_paged_image_survives_restart_and_dml(datatype: 
             if quant == "bq" && metric != "DOT" {
                 assert_eq!(
                     crate::storage::Database::vector_build_heap_scans_for_test() - scans,
-                    4,
-                    "BQ must use bounded construction: {datatype} {metric}"
+                    (if datatype == "FLOAT32" { 3 } else { 4 }) - u64::from(metric == "COSINE"),
+                    "resident publication reuses build rows; nonzero cosine models reuse training statistics: {datatype} {metric}"
                 );
             }
             let order =

@@ -618,10 +618,17 @@ impl Database {
         storage_id: u64,
         build: bool,
     ) -> Result<VectorGraph, QueryError> {
-        let filtered_table = (table.indexes.iter().any(|i| i.is_vector() && i.predicate.is_some())
-            || (build && index.vector_meta_for_table(table).metric_enum() == vector::Metric::Cosine)).then(|| {
-            let mut candidate = table.clone(); candidate.indexes = vec![index.clone()]; candidate
-        });
+        let filtered_table = (table
+            .indexes
+            .iter()
+            .any(|i| i.is_vector() && i.predicate.is_some())
+            || (build
+                && index.vector_meta_for_table(table).metric_enum() == vector::Metric::Cosine))
+            .then(|| {
+                let mut candidate = table.clone();
+                candidate.indexes = vec![index.clone()];
+                candidate
+            });
         let table = filtered_table.as_ref().unwrap_or(table);
         let build = build || self.durability_mode() == DurabilityMode::Memory;
         let column = table.column_index(&index.columns[0])?;
@@ -869,6 +876,7 @@ impl Database {
         storage_id: u64,
         txn: TxnView,
         col: usize,
+        mut build_stats: Option<&mut CompactHnswStats>,
     ) -> Result<Option<Arc<vector::quantization::Quantizer>>, QueryError> {
         let Some(config) = index.vector.as_ref().filter(|v| v.quantization.enabled()) else {
             return Ok(None);
@@ -889,20 +897,15 @@ impl Database {
             dimension,
             index.vector_meta_for_table(table).metric_enum(),
         )?;
-        self.scan_hnsw_build_rows(
-            table,
-            storage_id,
-            txn,
-            &[col],
-            0,
-            u64::MAX,
-            &mut |_, values| {
-                if let Some(Value::Vector(v)) = values.first() {
-                    trainer.observe(v)?;
+        self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, &mut |_, values| {
+            if let Some(Value::Vector(v)) = values.first() {
+                trainer.observe(v)?;
+                if let Some(stats) = build_stats.as_deref_mut() {
+                    stats.observe(&vector::to_f32(v));
                 }
-                Ok(false)
-            },
-        )?;
+            }
+            Ok(false)
+        })?;
         if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!("[quantization] training scan: {:?}", started.elapsed());
         }
@@ -950,7 +953,9 @@ impl Database {
             .vector
             .as_ref()
             .is_some_and(|v| v.quantization.enabled());
-        let quantizer = self.train_vector_quantizer(table, index, storage_id, txn, col)?;
+        let mut stats = CompactHnswStats::new(meta.metric_enum());
+        let quantizer =
+            self.train_vector_quantizer(table, index, storage_id, txn, col, Some(&mut stats))?;
         let record_bytes = index
             .vector
             .as_ref()
@@ -1015,28 +1020,95 @@ impl Database {
                     vector::Metric::L2 | vector::Metric::Cosine | vector::Metric::Dot
                 )
             {
-                let mut stats = CompactHnswStats::new(meta.metric_enum());
                 let mut encodable = true;
-                self.scan_hnsw_build_rows(
-                    table,
-                    storage_id,
-                    txn,
-                    &[col],
-                    0,
-                    u64::MAX,
-                    &mut |_, values| {
-                        if let Some(Value::Vector(value)) = values.first() {
-                            stats.observe(&vector::to_f32(value));
-                            encodable &=
-                                q.is_none_or(|q| q.name() == "pq" || q.encode(value).is_some());
-                        }
-                        Ok(false)
-                    },
-                )?;
+                if !q.is_some_and(|q| q.name() == "pq" || q.training_rows_encodable()) {
+                    // Training observes the snapshot even when PQ has too
+                    // few samples to publish a model. Do not count it twice.
+                    let trained_stats = requested;
+                    self.scan_hnsw_build_rows(
+                        table,
+                        storage_id,
+                        txn,
+                        &[col],
+                        0,
+                        u64::MAX,
+                        &mut |_, values| {
+                            if let Some(Value::Vector(value)) = values.first() {
+                                if !trained_stats {
+                                    stats.observe(&vector::to_f32(value));
+                                }
+                                encodable &=
+                                    q.is_none_or(|q| q.name() == "pq" || q.encode(value).is_some());
+                            }
+                            Ok(false)
+                        },
+                    )?;
+                }
                 let _gate = hnsw_build_memory_gate()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if encodable {
+                // A resident exact topology avoids the extra spill, code
+                // conversion and refinement passes when the existing budget
+                // admits it. Published records still use the selected model.
+                let resident_bytes = stats
+                    .estimated_bytes(meta.m as usize, hnsw_build_threads())
+                    .saturating_add(stats.rows().saturating_mul(stats.dim()).saturating_mul(4))
+                    .saturating_add(stats.rows().saturating_mul(64));
+                if requested
+                    && encodable
+                    && datatype == crate::vector::VectorDataType::Float32
+                    && stats.rows() >= 2048
+                    && resident_bytes as u64 <= hnsw_bulk_memory_budget_bytes()?
+                {
+                    if let Some(mut lease) =
+                        HnswBuildMemoryLease::try_acquire(self.buffer_pool.clone(), resident_bytes)
+                    {
+                        let started = Instant::now();
+                        let mut topology = HnswIndex::new(
+                            meta.metric_enum(),
+                            meta.m as usize,
+                            meta.ef_construction as usize,
+                        )
+                        .without_navigation_quantization()
+                        .with_build_navigation_codec(
+                            vector::hnsw::build_navigation_code_enabled()
+                                .then(|| stats.navigation_codec())
+                                .flatten(),
+                        )
+                        .with_build_reservation(lease.take_charge(), stats.rows());
+                        self.vector_graph_append_from_heap(
+                            table,
+                            txn,
+                            storage_id,
+                            &[col],
+                            &topology,
+                            hnsw_build_threads(),
+                        )?;
+                        topology.link_all_frozen(hnsw_build_threads());
+                        let vids = self.materialize_hnsw_topology(
+                            table,
+                            txn,
+                            storage_id,
+                            col,
+                            topology.build_node_count(),
+                            topology.build_entry(),
+                            |id| topology.build_row(id),
+                            |id| topology.build_node_top_layer(id),
+                            |id, links| {
+                                topology.copy_build_links_into(id, links);
+                            },
+                            file,
+                            q,
+                            Some(&topology),
+                        )?;
+                        graph.import_resident_layout(&topology, vids)?;
+                        used_parallel = true;
+                        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+                            eprintln!("[hnsw] native resident topology: {:?}", started.elapsed());
+                        }
+                    }
+                }
+                if encodable && !used_parallel {
                     if let Some(mut build) = self.try_bounded_hnsw_topology(
                         table,
                         txn,
@@ -1194,7 +1266,7 @@ impl Database {
             }
             phase_start = std::time::Instant::now();
         };
-        let quantizer = self.train_vector_quantizer(table, index, storage_id, txn, col)?;
+        let quantizer = self.train_vector_quantizer(table, index, storage_id, txn, col, None)?;
         phase("quantizer");
         let record_bytes = index
             .vector
@@ -1243,21 +1315,21 @@ impl Database {
             let data = q.serialize(index.vector.as_ref())?;
             file.write_quantization_model(&data, txn.snapshot_scn.max(1))?;
         }
-        let mut count = 0usize;
-        self.scan_hnsw_build_rows(
-            table,
-            storage_id,
-            txn,
-            &[col],
-            0,
-            u64::MAX,
-            &mut |_, values| {
+        // Quantizer training just counted the same non-NULL vectors under
+        // this build snapshot. Reuse that exact count instead of rescanning
+        // the heap; pending (untrained) indexes still take the regular pass.
+        let count = if let Some(model) = &quantizer {
+            model.trained_rows()
+        } else {
+            let mut count = 0usize;
+            self.scan_hnsw_build_rows(table, storage_id, txn, &[col], 0, u64::MAX, &mut |_, values| {
                 if matches!(values.first(), Some(Value::Vector(_))) {
                     count += 1;
                 }
                 Ok(false)
-            },
-        )?;
+            })?;
+            count
+        };
         phase("count");
         if count > 0 {
             let params = ivf_params_from_meta(&meta);
@@ -1615,11 +1687,21 @@ impl Database {
             let Some(bytes) = (if spilled_codes {
                 if compact_links {
                     vector::bulk_hnsw::BulkHnsw::estimated_compact_bytes(
-                        stats.rows(), stride, m, threads, ef, upper_cache_limit,
+                        stats.rows(),
+                        stride,
+                        m,
+                        threads,
+                        ef,
+                        upper_cache_limit,
                     )
                 } else {
                     vector::bulk_hnsw::BulkHnsw::estimated_mapped_bytes(
-                        stats.rows(), stride, m, threads, ef, upper_cache_limit,
+                        stats.rows(),
+                        stride,
+                        m,
+                        threads,
+                        ef,
+                        upper_cache_limit,
                     )
                 }
             } else {
@@ -1766,6 +1848,38 @@ impl Database {
         file: &VectorIndexFile,
         quantizer: Option<&Arc<vector::quantization::Quantizer>>,
     ) -> Result<Vec<VecId>, QueryError> {
+        self.materialize_hnsw_topology(
+            table,
+            txn,
+            storage_id,
+            col,
+            graph.len(),
+            graph.entry(),
+            |id| graph.row(id),
+            |id| graph.level(id),
+            |id, links| graph.copy_links(id, links),
+            file,
+            quantizer,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn materialize_hnsw_topology(
+        &self,
+        table: &TableSchema,
+        txn: TxnView,
+        storage_id: u64,
+        col: usize,
+        rows: usize,
+        entry: Option<(u32, usize)>,
+        row: impl Fn(usize) -> RowId + Sync,
+        level: impl Fn(usize) -> usize,
+        copy_links: impl Fn(usize, &mut Vec<Vec<u32>>),
+        file: &VectorIndexFile,
+        quantizer: Option<&Arc<vector::quantization::Quantizer>>,
+        resident: Option<&HnswIndex>,
+    ) -> Result<Vec<VecId>, QueryError> {
         use crate::engine::executor::mem_budget::{
             ControlledMemoryCategory, ControlledMemoryCharge,
         };
@@ -1840,33 +1954,49 @@ impl Database {
                 let mut sent = 0;
                 let mut batch = Vec::with_capacity(batch_rows);
                 let mut worker = 0;
-                self.scan_hnsw_build_rows(
-                    table,
-                    storage_id,
-                    txn,
-                    &[col],
-                    0,
-                    u64::MAX,
-                    &mut |row, values| {
-                        if let Some(Value::Vector(value)) = values.first() {
-                            batch.push((row, value.clone()));
-                            sent += 1;
-                            if batch.len() == batch_rows {
-                                if inputs[worker]
-                                    .send(std::mem::replace(
-                                        &mut batch,
-                                        Vec::with_capacity(batch_rows),
-                                    ))
-                                    .is_err()
-                                {
-                                    return Ok(true);
-                                }
-                                worker = (worker + 1) % threads;
+                let mut send =
+                    |row, value: crate::vector::VectorValue| -> Result<bool, QueryError> {
+                        batch.push((row, value));
+                        sent += 1;
+                        if batch.len() == batch_rows {
+                            if inputs[worker]
+                                .send(std::mem::replace(
+                                    &mut batch,
+                                    Vec::with_capacity(batch_rows),
+                                ))
+                                .is_err()
+                            {
+                                return Ok(true);
                             }
+                            worker = (worker + 1) % threads;
                         }
                         Ok(false)
-                    },
-                )?;
+                    };
+                if let Some(resident) = resident {
+                    let mut vector = Vec::new();
+                    for id in 0..rows {
+                        crate::engine::cancel::check_cancelled()?;
+                        let row = resident.copy_build_vector_into(id, &mut vector);
+                        if send(row, vector::codec::from_f32(&vector))? {
+                            break;
+                        }
+                    }
+                } else {
+                    self.scan_hnsw_build_rows(
+                        table,
+                        storage_id,
+                        txn,
+                        &[col],
+                        0,
+                        u64::MAX,
+                        &mut |row, values| {
+                            if let Some(Value::Vector(value)) = values.first() {
+                                return send(row, value.clone());
+                            }
+                            Ok(false)
+                        },
+                    )?;
+                }
                 if !batch.is_empty() {
                     let _ = inputs[worker].send(batch);
                 }
@@ -1907,7 +2037,7 @@ impl Database {
                         pending = Some(item);
                     }
                 }
-                let expected = graph.row(id);
+                let expected = row(id);
                 let value = if pending.as_ref().unwrap().0 == expected {
                     pending.take().unwrap().1
                 } else {
@@ -1947,27 +2077,27 @@ impl Database {
             let result =
                 if quantizer.is_some() || datatype != crate::vector::VectorDataType::Float32 {
                     file.bulk_build_native_direct(
-                        graph.len(),
-                        graph.entry(),
-                        |id| graph.level(id),
+                        rows,
+                        entry,
+                        |id| level(id),
                         |id, payload, links| {
                             let encoded = next(id)?;
                             payload.clear();
                             payload.extend_from_slice(&encoded.payload);
-                            graph.copy_links(id, links);
-                            Ok(graph.row(id))
+                            copy_links(id, links);
+                            Ok(row(id))
                         },
                     )
                 } else {
                     file.bulk_build_direct(
-                        graph.len(),
-                        graph.entry(),
-                        |id| graph.level(id),
+                        rows,
+                        entry,
+                        |id| level(id),
                         |id, payload, links| {
                             let value = next(id)?;
                             *payload = vector::to_f32(&value);
-                            graph.copy_links(id, links);
-                            Ok(graph.row(id))
+                            copy_links(id, links);
+                            Ok(row(id))
                         },
                     )
                     .map(|_| Vec::new())
@@ -2010,7 +2140,7 @@ impl Database {
             let scanned = scanned??;
             let vids = result?;
             drain_result?;
-            if scanned != graph.len() || received != graph.len() {
+            if scanned != rows || received != rows {
                 return Err(vector::vector_err("HNSW materialization row count changed"));
             }
             Ok(vids)
@@ -2112,14 +2242,29 @@ impl Database {
         // A calibrated global code is already a fast resident representation.
         // Preserve that route before considering the larger raw-f32 builder.
         // Per-axis/error-aware builds still prefer an admitted exact graph.
-        let mut prebuilt = if raw_mode == "auto" && paged.supports_direct_bulk_build()
+        let mut prebuilt = if raw_mode == "auto"
+            && paged.supports_direct_bulk_build()
             && stats.quantization_params().is_some()
         {
-            self.try_bounded_hnsw_topology(table, txn, storage_id, cols[0], &stats,
-                metric, m, ef_construction, threads, false)?
-        } else { None };
+            self.try_bounded_hnsw_topology(
+                table,
+                txn,
+                storage_id,
+                cols[0],
+                &stats,
+                metric,
+                m,
+                ef_construction,
+                threads,
+                false,
+            )?
+        } else {
+            None
+        };
         let mut lease: Option<HnswBuildMemoryLease> = None;
-        let preferred = if prebuilt.is_some() { HnswColdBuildMode::ChunkedPaged } else {
+        let preferred = if prebuilt.is_some() {
+            HnswColdBuildMode::ChunkedPaged
+        } else {
             hnsw_preferred_cold_build_mode(&raw_mode, full_bytes, compact_bytes, budget, false)
         };
         let mut build_mode = match preferred {
@@ -2164,9 +2309,21 @@ impl Database {
             && build_mode == HnswColdBuildMode::ChunkedPaged
             && paged.supports_direct_bulk_build()
         {
-            let build = if let Some(build) = prebuilt.take() { Some(build) } else {
-                self.try_bounded_hnsw_topology(table, txn, storage_id, cols[0], &stats,
-                    metric, m, ef_construction, threads, false)?
+            let build = if let Some(build) = prebuilt.take() {
+                Some(build)
+            } else {
+                self.try_bounded_hnsw_topology(
+                    table,
+                    txn,
+                    storage_id,
+                    cols[0],
+                    &stats,
+                    metric,
+                    m,
+                    ef_construction,
+                    threads,
+                    false,
+                )?
             };
             if let Some(build) = build {
                 let materialize_started = Instant::now();
@@ -2613,8 +2770,12 @@ impl Database {
         let cosine = matches!(table.indexes.as_slice(), [index]
             if index.is_vector() && index.vector_meta_for_table(table).metric_enum() == vector::Metric::Cosine);
         let mut visit = |row_id, values: &[Value]| {
-            if cosine && matches!(values.first(), Some(Value::Vector(value)) if vector::distance::typed_is_zero(value)) {
-                return Err(vector::vector_err("COSINE indexes reject existing zero vectors"));
+            if cosine
+                && matches!(values.first(), Some(Value::Vector(value)) if vector::distance::typed_is_zero(value))
+            {
+                return Err(vector::vector_err(
+                    "COSINE indexes reject existing zero vectors",
+                ));
             }
             visit(row_id, values)
         };
@@ -2624,13 +2785,24 @@ impl Database {
                 let full_columns = (0..table.columns.len()).collect::<Vec<_>>();
                 let mut stopped = false;
                 return self.scan_rows_columns_storage_streaming_range_with_ids_impl(
-                    table, storage_id, txn, &full_columns, lo, hi, false, |row_id, values| {
+                    table,
+                    storage_id,
+                    txn,
+                    &full_columns,
+                    lo,
+                    hi,
+                    false,
+                    |row_id, values| {
                         if !stopped && table.index_contains_row(index, values)? {
-                            let projected = columns.iter().map(|i| values[*i].clone()).collect::<Vec<_>>();
+                            let projected = columns
+                                .iter()
+                                .map(|i| values[*i].clone())
+                                .collect::<Vec<_>>();
                             stopped = visit(row_id, &projected)?;
                         }
                         Ok(())
-                    });
+                    },
+                );
             }
         }
         let mut stopped = false;
@@ -3799,18 +3971,19 @@ impl Database {
         values: &[Value],
         changed: Option<&[usize]>,
     ) -> Result<(), QueryError> {
-        for index in table
-            .indexes
-            .iter()
-            .filter(|i| i.is_vector() && i.state == IndexState::Public && i.vector_algo() == VectorAlgo::Hnsw)
-        {
-            if !table.index_contains_row(index, values)? { continue; }
+        for index in table.indexes.iter().filter(|i| {
+            i.is_vector() && i.state == IndexState::Public && i.vector_algo() == VectorAlgo::Hnsw
+        }) {
+            if !table.index_contains_row(index, values)? {
+                continue;
+            }
             let col = table.column_index(&index.columns[0])?;
             if !matches!(
                 table.columns[col].data_type,
                 DataTypeKind::Vector { dim: None, .. }
-            ) || changed.is_some_and(|cols| !cols.contains(&col) && !index_may_be_affected_by_columns(table, index, Some(cols)))
-            {
+            ) || changed.is_some_and(|cols| {
+                !cols.contains(&col) && !index_may_be_affected_by_columns(table, index, Some(cols))
+            }) {
                 continue;
             }
             let Some(Value::Vector(bytes)) = values.get(col) else {
@@ -3861,7 +4034,9 @@ impl Database {
                 table.active_generation.max(1),
                 normalize_name(&index.name),
             );
-            if !table.index_contains_row(index, values)? { continue; }
+            if !table.index_contains_row(index, values)? {
+                continue;
+            }
             let col_idx = table.column_index(&index.columns[0])?;
             let Some(Value::Vector(bytes)) = values.get(col_idx) else {
                 continue;
@@ -3908,24 +4083,36 @@ impl Database {
                 normalize_name(&index.name),
             );
             let col = table.column_index(&index.columns[0])?;
-            let old_member = index.predicate.is_none() || (!old_values.is_empty() && table.index_contains_row(index, old_values)?);
+            let old_member = index.predicate.is_none()
+                || (!old_values.is_empty() && table.index_contains_row(index, old_values)?);
             let new_member = table.index_contains_row(index, new_values)?;
-            if !old_member && !new_member { continue; }
+            if !old_member && !new_member {
+                continue;
+            }
             // A non-member has no vector in this graph. This also turns a
             // predicate-only update into a versioned graph insertion/retirement.
             let mut excluded_old;
             let mut excluded_new;
-            let old_values = if old_member { old_values } else {
-                excluded_old = old_values.to_vec(); excluded_old.resize(table.columns.len(), Value::Null);
-                excluded_old[col] = Value::Null; &excluded_old
+            let old_values = if old_member {
+                old_values
+            } else {
+                excluded_old = old_values.to_vec();
+                excluded_old.resize(table.columns.len(), Value::Null);
+                excluded_old[col] = Value::Null;
+                &excluded_old
             };
-            let new_values = if new_member { new_values } else {
-                excluded_new = new_values.to_vec(); excluded_new[col] = Value::Null; &excluded_new
+            let new_values = if new_member {
+                new_values
+            } else {
+                excluded_new = new_values.to_vec();
+                excluded_new[col] = Value::Null;
+                &excluded_new
             };
-            let changed = old_member != new_member || match (old_values.get(col), new_values.get(col)) {
-                (Some(old), Some(new)) => old != new,
-                _ => true,
-            };
+            let changed = old_member != new_member
+                || match (old_values.get(col), new_values.get(col)) {
+                    (Some(old), Some(new)) => old != new,
+                    _ => true,
+                };
             // Cold-build replay also changes positions relative to old views.
             // Publish the floor even when no shared graph exists yet.
             if changed {
@@ -4086,10 +4273,9 @@ impl Database {
             || self.table_by_id(table.id).is_none_or(|current| {
                 current.active_generation != table.active_generation
                     || !current.storage_ids().contains(&storage_id)
-                    || !current
-                        .indexes
-                        .iter()
-                        .any(|item| item.index_id == index.index_id && item.state == IndexState::Public)
+                    || !current.indexes.iter().any(|item| {
+                        item.index_id == index.index_id && item.state == IndexState::Public
+                    })
             })
         {
             return err;
@@ -4345,15 +4531,26 @@ impl Database {
             if let Some(table) = self.table_by_id(entry.table_id) {
                 if let Some(resolved) = entry.resolved_indexes {
                     for (index_id, vector) in resolved {
-                        let index = table.indexes.iter().find(|i| i.index_id == index_id)
+                        let index = table
+                            .indexes
+                            .iter()
+                            .find(|i| i.index_id == index_id)
                             .ok_or_else(vector::persistence::corrupt)?;
                         let col = table.column_index(&index.columns[0])?;
                         let mut target = table.as_ref().clone();
-                        let mut definition = index.clone(); definition.predicate = None;
+                        let mut definition = index.clone();
+                        definition.predicate = None;
                         target.indexes = vec![definition];
                         let mut values = vec![Value::Null; target.columns.len()];
                         values[col] = vector.map_or(Value::Null, Value::Vector);
-                        self.note_vector_updates(&target, &[], &values, entry.row_id, entry.storage_id, &retire)?;
+                        self.note_vector_updates(
+                            &target,
+                            &[],
+                            &values,
+                            entry.row_id,
+                            entry.storage_id,
+                            &retire,
+                        )?;
                     }
                 } else if let Some(new_values) = entry.new_values {
                     let old_values = entry.old_values.as_deref().unwrap_or(&[]);

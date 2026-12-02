@@ -600,6 +600,63 @@ pub(crate) struct CodeWeights {
 }
 
 impl CodeWeights {
+    /// Packed four-bit coordinates use the same 0..255 code domain as `dot`.
+    /// Decode in registers on I8MM; other kernels retain a bounded workspace.
+    pub(crate) fn dot_packed<const N: usize>(
+        &self,
+        codes: [&[u8]; N],
+        dimension: usize,
+    ) -> Option<[f64; N]> {
+        if dimension > 1024 || codes.iter().any(|row| row.len() < dimension.div_ceil(2)) {
+            return None;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if !self.mixed.is_empty() && self.mixed.len() / 2 == dimension {
+            // SAFETY: mixed weights are only prepared after I8MM dispatch;
+            // complete packed rows were checked above and every load is bounded.
+            let sums = unsafe { integer_codes_mixed_layout::<N, 4>(codes, &self.mixed) };
+            return Some(sums.map(|n| (self.shift + n as f64 * self.inverse_scale) / 17.));
+        }
+        let mut expanded = [[0u8; 1024]; N];
+        for (dst, row) in expanded.iter_mut().zip(codes) {
+            for (i, value) in dst[..dimension].iter_mut().enumerate() {
+                *value = ((row[i / 2] >> ((i % 2) * 4)) & 15) * 17;
+            }
+        }
+        Some(std::array::from_fn(|j| {
+            self.dot(&expanded[j][..dimension]) / 17.
+        }))
+    }
+
+    /// One-bit coordinates expanded to 0/255 directly in the dot registers.
+    pub(crate) fn dot_bits<const N: usize>(
+        &self,
+        codes: [&[u8]; N],
+        dimension: usize,
+    ) -> Option<[f64; N]> {
+        if dimension > 1024 || codes.iter().any(|row| row.len() < dimension.div_ceil(8)) {
+            return None;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if !self.mixed.is_empty() && self.mixed.len() / 2 == dimension {
+            // SAFETY: mixed weights prove I8MM support; complete bit rows were
+            // validated above and the helper bounds full groups and tails.
+            let sums = unsafe { integer_codes_mixed_layout::<N, 1>(codes, &self.mixed) };
+            return Some(sums.map(|n| self.shift + n as f64 * self.inverse_scale));
+        }
+        let mut expanded = [[0u8; 1024]; N];
+        for (dst, row) in expanded.iter_mut().zip(codes) {
+            for (i, value) in dst[..dimension].iter_mut().enumerate() {
+                *value = if row[i / 8] & (1 << (i % 8)) != 0 {
+                    255
+                } else {
+                    0
+                };
+            }
+        }
+        Some(std::array::from_fn(|j| self.dot(&expanded[j][..dimension])))
+    }
+
     pub(crate) fn new(weights: &[f64]) -> Option<Self> {
         Self::with_kernel(weights, CodeKernel::detected())
     }
@@ -771,11 +828,22 @@ fn pack_mixed_weights(weights: &[i16]) -> Vec<u8> {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "i8mm,dotprod")]
 unsafe fn integer_codes_mixed<const N: usize>(rows: [&[u8]; N], packed: &[u8]) -> [i64; N] {
+    integer_codes_mixed_layout::<N, 8>(rows, packed)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "i8mm,dotprod")]
+unsafe fn integer_codes_mixed_layout<const N: usize, const BITS: usize>(
+    rows: [&[u8]; N],
+    packed: &[u8],
+) -> [i64; N] {
     use std::arch::aarch64::*;
     let mut total = [0i64; N];
     let mut i = 0;
     let dimension = packed.len() / 2;
-    let len = rows.iter().fold(dimension, |n, row| n.min(row.len()));
+    let len = rows
+        .iter()
+        .fold(dimension, |n, row| n.min(row.len() * (8 / BITS)));
     for block in packed[..len / 16 * 32].chunks(32 * 1024) {
         let mut high = [vdupq_n_s32(0); N];
         let mut low = [vdupq_n_u32(0); N];
@@ -783,7 +851,22 @@ unsafe fn integer_codes_mixed<const N: usize>(rows: [&[u8]; N], packed: &[u8]) -
             let h = vld1q_s8(pair.as_ptr().cast());
             let l = vld1q_u8(pair.as_ptr().add(16));
             for j in 0..N {
-                let row = vld1q_u8(rows[j].as_ptr().add(i));
+                let row = if BITS == 4 {
+                    let bytes = vld1_u8(rows[j].as_ptr().add(i / 2));
+                    let low = vand_u8(bytes, vdup_n_u8(15));
+                    let high = vshr_n_u8::<4>(bytes);
+                    vmulq_u8(
+                        vcombine_u8(vzip1_u8(low, high), vzip2_u8(low, high)),
+                        vdupq_n_u8(17),
+                    )
+                } else if BITS == 1 {
+                    let bits =
+                        vcombine_u8(vdup_n_u8(rows[j][i / 8]), vdup_n_u8(rows[j][i / 8 + 1]));
+                    let masks = vcreate_u8(0x8040201008040201);
+                    vtstq_u8(bits, vcombine_u8(masks, masks))
+                } else {
+                    vld1q_u8(rows[j].as_ptr().add(i))
+                };
                 std::arch::asm!(
                     "usdot {high:v}.4s, {row:v}.16b, {h:v}.16b",
                     "udot {low:v}.4s, {row:v}.16b, {l:v}.16b",
@@ -804,7 +887,18 @@ unsafe fn integer_codes_mixed<const N: usize>(rows: [&[u8]; N], packed: &[u8]) -
     for offset in 0..len - i {
         let w = i16::from_le_bytes([tail[width + offset], tail[offset]]);
         for j in 0..N {
-            total[j] += i64::from(w) * i64::from(rows[j][i + offset]);
+            let code = if BITS == 4 {
+                ((rows[j][(i + offset) / 2] >> (((i + offset) % 2) * 4)) & 15) * 17
+            } else if BITS == 1 {
+                if rows[j][(i + offset) / 8] & (1 << ((i + offset) % 8)) != 0 {
+                    255
+                } else {
+                    0
+                }
+            } else {
+                rows[j][i + offset]
+            };
+            total[j] += i64::from(w) * i64::from(code);
         }
     }
     total
@@ -1244,6 +1338,64 @@ unsafe fn weighted_codes_avx2(codes: *const u8, weights: *const f32, len: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_and_bit_dots_preserve_expanded_scores_across_kernels() {
+        for dimension in [1usize, 7, 8, 15, 16, 17, 31, 768, 769, 1024] {
+            for kernel in CodeKernel::supported() {
+                for prefix in 0..8 {
+                    let packed: [Vec<u8>; 4] = std::array::from_fn(|j| {
+                        (0..prefix + dimension.div_ceil(2))
+                            .map(|i| (i * 71 + j * 29) as u8)
+                            .collect()
+                    });
+                    let rows = packed.each_ref().map(|r| &r[prefix..]);
+                    for magnitude in [1e-30, 1., 1e30] {
+                        let weights: Vec<_> = (0..dimension)
+                            .map(|i| ((i * 73 % 127) as f64 - 63.) * magnitude)
+                            .collect();
+                        let Some(query) = CodeWeights::with_kernel(&weights, kernel) else {
+                            continue;
+                        };
+                        let actual = query.dot_packed(rows, dimension).unwrap();
+                        let bits = query.dot_bits(rows, dimension).unwrap();
+                        for j in 0..4 {
+                            let expanded: Vec<_> = (0..dimension)
+                                .map(|i| ((rows[j][i / 2] >> ((i % 2) * 4)) & 15) * 17)
+                                .collect();
+                            assert_eq!(
+                                actual[j].to_bits(),
+                                (query.dot(&expanded) / 17.).to_bits(),
+                                "packed {kernel:?} d={dimension} prefix={prefix}"
+                            );
+                            assert_eq!(
+                                query.dot_packed([rows[j]], dimension).unwrap()[0].to_bits(),
+                                actual[j].to_bits()
+                            );
+                            let expanded: Vec<_> = (0..dimension)
+                                .map(|i| {
+                                    if rows[j][i / 8] & (1 << (i % 8)) != 0 {
+                                        255
+                                    } else {
+                                        0
+                                    }
+                                })
+                                .collect();
+                            assert_eq!(
+                                bits[j].to_bits(),
+                                query.dot(&expanded).to_bits(),
+                                "bits {kernel:?} d={dimension} prefix={prefix}"
+                            );
+                            assert_eq!(
+                                query.dot_bits([rows[j]], dimension).unwrap()[0].to_bits(),
+                                bits[j].to_bits()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     use crate::engine::vector::distance::{typed_ordering_distance, PreparedF32Distance};
     use crate::vector::VectorValue;
 

@@ -41,9 +41,24 @@ impl IvfCodec {
         metric: Metric,
         sample: I,
     ) -> Option<Self> {
-        #[cfg(target_os = "macos")]
         if metric == Metric::Cosine {
-            if let Some((p, first)) = Projection::train(dim, sample.clone()) {
+            if let Some(codec) = Self::train_projected(dim, sample.clone()) {
+                return Some(codec);
+            }
+        }
+        ScanCodec::train(dim, metric, sample).map(Self::Affine)
+    }
+
+    /// A projection is useful only when the training rows have a compact
+    /// spectrum. Compressed indexes keep their full scan otherwise.
+    pub(super) fn train_projected<T: AsRef<[f32]>>(
+        dim: usize,
+        sample: impl Iterator<Item = T>,
+    ) -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            let trained = Projection::train(dim, sample);
+            if let Some((p, first)) = trained {
                 let prefix = if first >= 96 {
                     (first * 3 / 4) / 32 * 32
                 } else {
@@ -58,7 +73,9 @@ impl IvfCodec {
                 ));
             }
         }
-        ScanCodec::train(dim, metric, sample).map(Self::Affine)
+        #[cfg(not(target_os = "macos"))]
+        let _ = (dim, sample);
+        None
     }
     pub(super) fn dimension(&self) -> usize {
         match self {
@@ -186,15 +203,38 @@ impl IvfCodec {
         let mut out = Vec::with_capacity(values.len());
         for tile in values.chunks(TILE) {
             let decoded: Vec<_> = tile.iter().map(|v| super::codec::to_f32(*v)).collect();
-            out.extend(p.lift_batch(&decoded).into_iter().map(|v| {
-                v.map(|mut v| {
-                    let mut record = vec![0; self.record_len()].into_boxed_slice();
-                    encode_lifted(&mut v, *bands, &mut record);
-                    record
-                })
-            }));
+            out.extend(self.project_codes(p, *bands, &decoded));
         }
         Some(out)
+    }
+    pub(super) fn batch_dense_codes(&self, rows: &[Vec<f32>]) -> Vec<Option<Box<[u8]>>> {
+        match self {
+            Self::Projected(p, bands) => self.project_codes(p, *bands, rows),
+            Self::Affine(_) => rows
+                .iter()
+                .map(|row| {
+                    let mut record = vec![0; self.record_len()].into_boxed_slice();
+                    self.encode(row, &mut record).then_some(record)
+                })
+                .collect(),
+        }
+    }
+    fn project_codes(
+        &self,
+        p: &Projection,
+        bands: Bands,
+        rows: &[Vec<f32>],
+    ) -> Vec<Option<Box<[u8]>>> {
+        p.lift_batch(rows)
+            .into_iter()
+            .map(|v| {
+                v.map(|mut v| {
+                    let mut record = vec![0; self.record_len()].into_boxed_slice();
+                    encode_lifted(&mut v, bands, &mut record);
+                    record
+                })
+            })
+            .collect()
     }
     pub(super) fn prepare(&self, query: &[f32]) -> Option<IvfQuery> {
         match self {
@@ -474,6 +514,19 @@ impl ProjectedQuery {
     }
 }
 impl IvfQuery {
+    pub(super) fn widen(&mut self, error: f64) -> bool {
+        match self {
+            Self::Projected(q) => {
+                // Compressed rows are normalized in f64 before narrowing and
+                // lifting. Their conversion error is bounded in vector norm,
+                // without the dimension-scaled raw f32 dot reduction error.
+                // Include the compressed scorer's own error separately.
+                q.slack = 1e-5 + 8. * f64::from(f32::EPSILON) + error;
+                true
+            }
+            _ => false,
+        }
+    }
     pub(super) fn visit_run<'a>(
         &self,
         len: usize,

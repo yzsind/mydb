@@ -736,6 +736,108 @@ pub(super) struct BitmapResult {
     pub(super) visited: u64,
 }
 
+struct BitmapWalk<'a> {
+    cte_name: &'a str,
+    step: &'a BoundStep,
+    positions: &'a [usize],
+    probes: &'a [PositionProbe],
+    equal: &'a [u64; 128],
+    all: u64,
+    empty: u64,
+    output: &'a OutputFilter,
+    depth_limit: u32,
+}
+
+impl BitmapWalk<'_> {
+    fn candidates(&self, depth: usize, text: &[u8]) -> u64 {
+        let probe = &self.probes[depth];
+        let mut keep = if probe.has_empty {
+            self.all & !self.empty
+        } else {
+            self.all
+        };
+        for &other in &probe.offsets {
+            keep &= !self.equal[text[other] as usize];
+        }
+        keep
+    }
+
+    fn check_depth(&self, depth: usize) -> Result<(), QueryError> {
+        if depth >= self.depth_limit as usize {
+            return Err(
+                crate::error::catalog::ER_CTE_MAX_RECURSION_DEPTH.error(format!(
+                    "recursive CTE '{}' exceeded cte_max_recursion_depth ({})",
+                    self.cte_name, self.depth_limit
+                )),
+            );
+        }
+        Ok(())
+    }
+
+    fn append(
+        &self,
+        history: &mut PackedRows,
+        text: &[u8],
+        position: i64,
+    ) -> Result<(), QueryError> {
+        let mut row = vec![Value::Null; 2];
+        row[self.step.text] =
+            Value::String(std::str::from_utf8(text).expect("ASCII delta").to_owned());
+        row[self.step.position] = Value::Int(position);
+        history.push(row)
+    }
+
+    /// Continue the admitted frontier instead of discarding it and restarting
+    /// the ordinary join graph. Each frame holds only the remaining domain
+    /// mask; one text buffer is updated and restored while backtracking.
+    /// Output has no ORDER BY, so only its bag of rows is observable.
+    fn descend(
+        &self,
+        current: &mut [u8],
+        width: usize,
+        start: usize,
+        history: &mut PackedRows,
+        visited: &mut u64,
+    ) -> Result<(), QueryError> {
+        let mut remaining = [0u64; MAX_TEXT_BYTES];
+        let mut original = [0u8; MAX_TEXT_BYTES];
+        for text in current.chunks_exact_mut(width) {
+            crate::engine::cancel::check_cancelled()?;
+            original[..width].copy_from_slice(text);
+            let mut depth = start;
+            remaining[depth] = self.candidates(depth, text);
+            loop {
+                if remaining[depth] == 0 {
+                    text[self.positions[depth]] = original[self.positions[depth]];
+                    if depth == start {
+                        break;
+                    }
+                    depth -= 1;
+                    continue;
+                }
+                // Poll every descendant: this also bounds cancellation when
+                // there are no output rows or the search is very deep.
+                crate::engine::cancel::check_cancelled()?;
+                let candidate = remaining[depth].trailing_zeros() as usize;
+                remaining[depth] &= remaining[depth] - 1;
+                text[self.positions[depth]] = self.step.domain[candidate];
+                let child = depth + 1;
+                *visited = visited.saturating_add(1);
+                let position = self.positions.get(child).map_or(0, |p| *p as i64 + 1);
+                if self.output.keeps(position) {
+                    self.append(history, text, position)?;
+                }
+                self.check_depth(child)?;
+                if child < self.positions.len() {
+                    depth = child;
+                    remaining[depth] = self.candidates(depth, text);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn try_execute(
     cte_name: &str,
     step: &Select,
@@ -835,6 +937,17 @@ pub(super) fn try_execute(
         let bytes = [byte];
         equal[byte as usize] = step.equal_mask(std::str::from_utf8(&bytes).expect("ASCII input"));
     }
+    let walk = BitmapWalk {
+        cte_name,
+        step: &step,
+        positions: &positions,
+        probes: &probes,
+        equal: &equal,
+        all,
+        empty,
+        output: &output,
+        depth_limit,
+    };
     let mut next = Vec::<u8>::new();
     let mut masks = Vec::<u64>::new();
     let mut visited = 0u64;
@@ -850,43 +963,35 @@ pub(super) fn try_execute(
                 if index & 1023 == 0 {
                     crate::engine::cancel::check_cancelled()?;
                 }
-                let mut row = vec![Value::Null; 2];
-                row[step.text] =
-                    Value::String(std::str::from_utf8(text).expect("ASCII delta").to_owned());
-                row[step.position] = Value::Int(position);
-                history.push(row)?;
+                walk.append(&mut history, text, position)?;
             }
         }
-        if depth >= depth_limit as usize {
-            return Err(
-                crate::error::catalog::ER_CTE_MAX_RECURSION_DEPTH.error(format!(
-                    "recursive CTE '{cte_name}' exceeded cte_max_recursion_depth ({depth_limit})"
-                )),
-            );
-        }
-        let Some(probe) = probes.get(depth) else {
+        walk.check_depth(depth)?;
+        if probes.get(depth).is_none() {
             break;
-        };
+        }
         let offset = positions[depth];
         let rows = current.len() / width;
-        if !reserve(&mut masks, rows, &mut charge, cap) {
-            return Ok(None);
-        }
-        let possible = if probe.has_empty { all & !empty } else { all };
+        let mut admitted = reserve(&mut masks, rows, &mut charge, cap);
         let mut survivors = 0usize;
-        for (index, text) in current.chunks_exact(width).enumerate() {
-            if index & 1023 == 0 {
-                crate::engine::cancel::check_cancelled()?;
+        if admitted {
+            for (index, text) in current.chunks_exact(width).enumerate() {
+                if index & 1023 == 0 {
+                    crate::engine::cancel::check_cancelled()?;
+                }
+                let keep = walk.candidates(depth, text);
+                masks.push(keep);
+                survivors += keep.count_ones() as usize;
             }
-            let mut keep = possible;
-            for &other in &probe.offsets {
-                keep &= !equal[text[other] as usize];
-            }
-            masks.push(keep);
-            survivors += keep.count_ones() as usize;
+            admitted = reserve(&mut next, survivors.saturating_mul(width), &mut charge, cap);
         }
-        if !reserve(&mut next, survivors.saturating_mul(width), &mut charge, cap) {
-            return Ok(None);
+        if !admitted {
+            let released = masks.capacity() * std::mem::size_of::<u64>() + next.capacity();
+            drop(masks);
+            drop(next);
+            charge.release_bytes(released);
+            walk.descend(&mut current, width, depth, &mut history, &mut visited)?;
+            break;
         }
 
         let mut emit = |text: &[u8], byte| {
@@ -930,4 +1035,105 @@ pub(super) fn try_execute(
         output: history.finish()?,
         visited,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuation_preserves_duplicates_markers_depth_and_cancellation() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let step = BoundStep {
+            text: 1,
+            position: 0,
+            marker: b'x',
+            collation: charset::default_collation_info(),
+            domain: vec![b'a', b'b', b'a'],
+            inner_rows: Vec::new(),
+            extents: Vec::new(),
+            domain_first: true,
+        };
+        let probes: Vec<_> = [vec![], vec![0], vec![1]]
+            .into_iter()
+            .map(|offsets| PositionProbe {
+                offsets,
+                has_empty: false,
+            })
+            .collect();
+        let mut equal = [0; 128];
+        equal[b'a' as usize] = 5;
+        equal[b'b' as usize] = 2;
+        let output = OutputFilter {
+            op: BinaryOp::GtEq,
+            value: 0,
+            literal_first: false,
+        };
+        let mut walk = BitmapWalk {
+            cte_name: "trail",
+            step: &step,
+            positions: &[0, 1, 2],
+            probes: &probes,
+            equal: &equal,
+            all: 7,
+            empty: 0,
+            output: &output,
+            depth_limit: 4,
+        };
+        let columns = vec![
+            Column {
+                name: "pos".into(),
+                column_type: ColumnType::LongLong,
+                ..Default::default()
+            },
+            Column {
+                name: "txt".into(),
+                column_type: ColumnType::VarString,
+                ..Default::default()
+            },
+        ];
+        let history = || PackedRows::new(columns.clone(), dir.path().to_path_buf());
+        let mut rows = history();
+        let mut text = *b"XxX!";
+        let mut visited = 1;
+        walk.descend(&mut text, 4, 0, &mut rows, &mut visited)
+            .unwrap();
+        assert_eq!(&text, b"XxX!");
+        assert_eq!(visited, 14);
+        let result = rows.finish().unwrap();
+        assert_eq!(result.nrows(), 13);
+        let mut actual: Vec<_> = (0..result.nrows())
+            .map(|i| {
+                let row = result.store.copy_row(i).unwrap().unwrap();
+                (row[0].to_display_string(), row[1].to_display_string())
+            })
+            .collect();
+        actual.sort_unstable();
+        let mut expected: Vec<_> = [
+            ("2", "axX!", 2),
+            ("2", "bxX!", 1),
+            ("3", "abX!", 2),
+            ("3", "baX!", 2),
+            ("0", "aba!", 4),
+            ("0", "bab!", 2),
+        ]
+        .into_iter()
+        .flat_map(|(p, s, n)| std::iter::repeat_n((p.to_owned(), s.to_owned()), n))
+        .collect();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+
+        walk.depth_limit = 3;
+        let error = walk
+            .descend(&mut text, 4, 0, &mut history(), &mut 1)
+            .unwrap_err();
+        assert!(error.is(crate::error::catalog::ER_CTE_MAX_RECURSION_DEPTH));
+        let token = crate::engine::cancel::QueryCancelToken::noop();
+        token.cancel_local();
+        let _scope = crate::engine::cancel::enter(token);
+        let error = walk
+            .descend(&mut text, 4, 0, &mut history(), &mut 1)
+            .unwrap_err();
+        assert_eq!(error.code(), 1317);
+    }
 }

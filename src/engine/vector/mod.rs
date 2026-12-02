@@ -19,6 +19,7 @@ mod ivf_scan;
 pub(crate) mod native_hnsw;
 pub(crate) mod native_ivf;
 pub(crate) mod persistence;
+mod quantized_scan;
 mod query_stats;
 pub(crate) mod scan_codes;
 pub(crate) mod selection;

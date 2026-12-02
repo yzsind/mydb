@@ -26,7 +26,7 @@ struct Model {
 #[derive(Debug)]
 pub(crate) struct Quantizer {
     model: Model,
-    pq_centers: Vec<Vec<f64>>,
+    pq_centers: Vec<PqSearch>,
     _charge: ControlledMemoryCharge,
 }
 #[derive(Debug)]
@@ -44,9 +44,21 @@ pub(crate) struct Trainer {
     charge: ControlledMemoryCharge,
 }
 fn dense(value: &VectorValue, metric: Metric) -> Vec<f64> {
-    let mut values: Vec<_> = (0..value.dimension as usize)
-        .map(|i| value.element(i))
-        .collect();
+    // Dispatch the common typed payload once, rather than once per coordinate.
+    // Keep the generic decoder for malformed internal values and other types.
+    let mut values: Vec<_> = if value.datatype == VectorDataType::Float32
+        && value.payload.len() == value.dimension as usize * 4
+    {
+        value
+            .payload
+            .chunks_exact(4)
+            .map(|v| f64::from(f32::from_le_bytes(v.try_into().unwrap())))
+            .collect()
+    } else {
+        (0..value.dimension as usize)
+            .map(|i| value.element(i))
+            .collect()
+    };
     if metric == Metric::Cosine {
         let norm = values.iter().map(|x| x * x).sum::<f64>().sqrt();
         if norm > 0.0 {
@@ -122,6 +134,35 @@ impl Trainer {
     }
     pub(crate) fn observe(&mut self, value: &VectorValue) -> Result<(), QueryError> {
         crate::engine::cancel::check_cancelled()?;
+        if let QuantizationConfig::Pq { train_samples, .. } = self.config {
+            if self.sample.len() == train_samples as usize {
+                let mut random = self.random;
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                if random % (self.count as u64 + 1) >= u64::from(train_samples) {
+                    // Reservoir misses need validation, not allocation and
+                    // normalization of coordinates that training never reads.
+                    let finite = if value.datatype == VectorDataType::Float32
+                        && value.payload.len() == value.dimension as usize * 4
+                    {
+                        codec::finite_float32_payload(&value.payload)
+                    } else {
+                        (0..value.dimension as usize).all(|i| value.element(i).is_finite())
+                    };
+                    if !finite {
+                        return Err(codec::vector_err("non-finite quantizer input"));
+                    }
+                    self.random = random;
+                    self.count += 1;
+                    return Ok(());
+                }
+            }
+        }
+        self.observe_materialized(value)
+    }
+
+    fn observe_materialized(&mut self, value: &VectorValue) -> Result<(), QueryError> {
         let values = dense(value, self.metric);
         if values.iter().any(|v| !v.is_finite()) {
             return Err(codec::vector_err("non-finite quantizer input"));
@@ -135,8 +176,9 @@ impl Trainer {
                 }
             }
             QuantizationConfig::Bq => {
+                let inverse_count = 1.0 / self.count as f64;
                 for (i, &x) in values.iter().enumerate() {
-                    self.mean[i] += (x - self.mean[i]) / self.count as f64;
+                    self.mean[i] += (x - self.mean[i]) * inverse_count;
                 }
             }
             _ => {}
@@ -218,7 +260,7 @@ impl Trainer {
                     .min(parts)
                     .min(16);
                 let base_scratch =
-                    self.sample.len() * 8 + k * d.div_ceil(parts) * 24 + k * 8 + 1024 * 1024;
+                    self.sample.len() * 8 + k * d.div_ceil(parts) * 32 + k * 16 + 1024 * 1024;
                 let row_scratch = self.sample.len() * d.div_ceil(parts) * 8;
                 // Cache-friendly subspace copies are optional. Under pressure,
                 // reduce concurrency, then train directly from the shared sample.
@@ -339,6 +381,165 @@ fn nearest_pq_center_portable(values: &[f64], centers: &[f64]) -> (f64, usize) {
     best
 }
 
+#[derive(Debug)]
+struct PqSearch {
+    exact: Vec<f64>,
+    narrow: Vec<f32>,
+    norms: Vec<f64>,
+    max_norm: f64,
+}
+
+impl PqSearch {
+    fn new(centers: &[f64], width: usize) -> Self {
+        let exact = transpose_pq_centers(centers, width);
+        let norms: Vec<_> = centers.chunks_exact(width).map(norm2).collect();
+        let max_norm = norms.iter().copied().fold(0., f64::max);
+        let narrow = if width <= 32 && max_norm.is_finite() {
+            exact.iter().map(|&x| x as f32).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            exact,
+            narrow,
+            norms,
+            max_norm,
+        }
+    }
+
+    fn append_lut(&self, values: &[f64], metric: Metric, out: &mut Vec<f64>) {
+        for centers in self.exact.chunks_exact(values.len() * 8) {
+            let mut scores = [0.; 8];
+            for (&x, coordinates) in values.iter().zip(centers.chunks_exact(8)) {
+                for lane in 0..8 {
+                    scores[lane] += if metric == Metric::L2 {
+                        (x - coordinates[lane]).powi(2)
+                    } else {
+                        x * coordinates[lane]
+                    };
+                }
+            }
+            out.extend(scores);
+        }
+    }
+
+    fn append_navigation_lut(&self, values: &[f64], scale: f64, out: &mut Vec<i16>) {
+        let inverse_scale = scale.recip();
+        let mut query = [0f32; 32];
+        for (dst, &value) in query.iter_mut().zip(values) {
+            *dst = value as f32;
+        }
+        for centers in self.narrow.chunks_exact(values.len() * 8) {
+            let mut scores = [0f32; 8];
+            for (&x, coordinates) in query[..values.len()].iter().zip(centers.chunks_exact(8)) {
+                for lane in 0..8 {
+                    scores[lane] += x * coordinates[lane];
+                }
+            }
+            out.extend(scores.map(|score| {
+                (f64::from(score) * inverse_scale)
+                    .round_ties_even()
+                    .clamp(-32767., 32767.) as i16
+            }));
+        }
+    }
+
+    /// Screen centers in f32 and refine every possible winner in f64.
+    /// The guard covers narrowing, squared-distance reduction, underflow and
+    /// the canonical f64 scorer. No approximate assignment is published.
+    fn nearest(&self, values: &[f64]) -> (f64, usize) {
+        let magnitude = norm2(values) + self.max_norm;
+        if self.narrow.is_empty()
+            || !magnitude.is_finite()
+            || magnitude > f64::from(f32::MAX) / 16.
+            || magnitude < f64::from(f32::MIN_POSITIVE)
+        {
+            return nearest_pq_center(values, &self.exact);
+        }
+        let mut distances = [0f32; 256];
+        let count = self.narrow.len() / values.len();
+        if count > distances.len() {
+            return nearest_pq_center(values, &self.exact);
+        }
+        // Narrow each query coordinate once, shared by all center blocks.
+        let mut query = [0f32; 32];
+        for (dst, &value) in query.iter_mut().zip(values) {
+            *dst = value as f32;
+        }
+        pq_distances_f32(
+            &query[..values.len()],
+            &self.narrow,
+            &mut distances[..count],
+        );
+        let mut minima = [f32::INFINITY; 8];
+        let mut blocks = distances[..count].chunks_exact(8);
+        for block in blocks.by_ref() {
+            for lane in 0..8 {
+                minima[lane] = minima[lane].min(block[lane]);
+            }
+        }
+        let minimum = minima
+            .into_iter()
+            .chain(blocks.remainder().iter().copied())
+            .fold(f32::INFINITY, f32::min);
+        let error = 32. * (values.len() + 2) as f64 * f64::from(f32::EPSILON) * magnitude
+            + (values.len() * 8) as f64 * f64::from(f32::MIN_POSITIVE);
+        let threshold = f64::from(minimum) + 2. * error;
+        let mut best = (f64::INFINITY, 0);
+        for (i, &approx) in distances[..count].iter().enumerate() {
+            if f64::from(approx) > threshold {
+                continue;
+            }
+            let base = (i / 8) * values.len() * 8 + i % 8;
+            let mut distance = 0.;
+            for (j, &x) in values.iter().enumerate() {
+                let delta = x - self.exact[base + j * 8];
+                distance += delta * delta;
+            }
+            if distance < best.0 {
+                best = (distance, i);
+            }
+        }
+        best
+    }
+}
+
+fn pq_distances_f32(values: &[f32], centers: &[f32], out: &mut [f32]) {
+    for (centers, dst) in centers
+        .chunks_exact(values.len() * 8)
+        .zip(out.chunks_exact_mut(8))
+    {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is baseline on aarch64; every center/output chunk
+        // contains eight elements and each load/store accesses four.
+        unsafe {
+            use std::arch::aarch64::*;
+            let mut a = vdupq_n_f32(0.);
+            let mut b = a;
+            for (&x, row) in values.iter().zip(centers.chunks_exact(8)) {
+                let x = vdupq_n_f32(x);
+                let da = vsubq_f32(x, vld1q_f32(row.as_ptr()));
+                let db = vsubq_f32(x, vld1q_f32(row.as_ptr().add(4)));
+                a = vfmaq_f32(a, da, da);
+                b = vfmaq_f32(b, db, db);
+            }
+            vst1q_f32(dst.as_mut_ptr(), a);
+            vst1q_f32(dst.as_mut_ptr().add(4), b);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let mut sums = [0f32; 8];
+            for (&x, row) in values.iter().zip(centers.chunks_exact(8)) {
+                for lane in 0..8 {
+                    let delta = x - row[lane];
+                    sums[lane] += delta * delta;
+                }
+            }
+            dst.copy_from_slice(&sums);
+        }
+    }
+}
+
 fn train_pq_part(
     sample: &[Vec<f64>],
     start: usize,
@@ -364,7 +565,7 @@ fn train_pq_part(
     let mut counts = vec![0usize; k];
     for _ in 0..iterations {
         crate::engine::cancel::check_cancelled()?;
-        let blocked = transpose_pq_centers(&centers, width);
+        let blocked = PqSearch::new(&centers, width);
         sums.fill(0.0);
         counts.fill(0);
         let mut changed = false;
@@ -375,7 +576,7 @@ fn train_pq_part(
             if i % 256 == 0 {
                 crate::engine::cancel::check_cancelled()?;
             }
-            let (_, best) = nearest_pq_center(row, &blocked);
+            let (_, best) = blocked.nearest(row);
             changed |= assigned[i] != best;
             assigned[i] = best;
             counts[best] += 1;
@@ -400,7 +601,8 @@ fn train_pq_part(
 pub(crate) struct QuantQuery {
     values: Vec<f64>,
     norm2: f64,
-    lut: Vec<[f64; 2]>,
+    // Reconstruction norms belong to the immutable model, not each query.
+    lut: Vec<f64>,
     bq_lut: Vec<f64>,
     center_dot: f64,
     sq_weights: Vec<f64>,
@@ -409,16 +611,111 @@ pub(crate) struct QuantQuery {
     sq_scan: Option<super::scan_codes::CodeWeights>,
     scan_record_len: usize,
     scan_metric: Metric,
+    ann_navigation: bool,
+    bq_scan: Option<super::scan_codes::CodeWeights>,
+    bq_sum: f64,
+    pq_scan: Vec<i16>,
+    pq_error: f64,
+    pq_scale: f64,
+    cached_norms: bool,
+    inverse_norm: f64,
     _charge: ControlledMemoryCharge,
 }
+
+pub(crate) struct QuantScanQuery {
+    kernel: QuantScanKernel,
+    error: f64,
+    // Dot offset, reconstruction-space error norm and navigation dot error.
+    norm_bound: Option<(f64, f64, f64)>,
+    record_len: usize,
+    code_len: usize,
+    amplitude: Option<usize>,
+    center: f64,
+    query_norm: f64,
+    _charge: ControlledMemoryCharge,
+}
+enum QuantScanKernel {
+    Lookup(super::quantized_scan::FastLut),
+    Dot(super::quantized_scan::ByteDot),
+}
+
+impl QuantScanQuery {
+    pub(crate) fn direct_dot(&self) -> bool {
+        matches!(self.kernel, QuantScanKernel::Dot(_))
+    }
+    pub(crate) fn bounds(&self, rows: &[&[u8]]) -> [(f64, f64); 16] {
+        let mut bounds = [(f64::NEG_INFINITY, f64::INFINITY); 16];
+        let mut norms = [0.; 16];
+        let mut factors = [1.; 16];
+        for (i, row) in rows.iter().enumerate() {
+            if row.len() != self.record_len || row[0] != 0 {
+                continue;
+            }
+            let norm = f64::from_le_bytes(row[1..9].try_into().unwrap());
+            let factor = self.amplitude.map_or(1., |p| {
+                f64::from_le_bytes(row[p..p + 8].try_into().unwrap())
+            });
+            if norm.is_normal() && norm > 0. && factor.is_finite() {
+                norms[i] = norm;
+                factors[i] = factor;
+            }
+        }
+        let Some(dummy) = norms.iter().position(|&n| n > 0.) else {
+            return bounds;
+        };
+        let codes = std::array::from_fn(|i| {
+            let row = rows[if norms[i] > 0. { i } else { dummy }];
+            &row[9..9 + self.code_len]
+        });
+        let dots = match &self.kernel {
+            QuantScanKernel::Lookup(lut) => lut.dots(codes),
+            QuantScanKernel::Dot(dot) => dot.dots(codes),
+        };
+        for i in 0..rows.len() {
+            if norms[i] <= 0. {
+                continue;
+            }
+            let factor = factors[i];
+            let divisor = self.query_norm * norms[i].sqrt();
+            let dot = self.center + factor * dots[i];
+            let error = (factor.abs() * self.error
+                + 1e-10 * (1. + self.center.abs() + (factor * dots[i]).abs()))
+                / divisor;
+            if !error.is_finite() {
+                continue;
+            }
+            let distance = 1. - (dot / divisor).clamp(-1., 1.);
+            bounds[i] = (distance - error, distance + error);
+            if let Some((offset, residual, navigation_error)) = self.norm_bound {
+                let centered_dot = dot + offset;
+                let centered_distance = 1. - (centered_dot / divisor).clamp(-1., 1.);
+                let centered_error = residual / self.query_norm
+                    + (navigation_error + 1e-10 * (1. + self.center.abs() + centered_dot.abs()))
+                        / divisor;
+                bounds[i].0 = bounds[i].0.max(centered_distance - centered_error);
+                bounds[i].1 = bounds[i].1.min(centered_distance + centered_error);
+            }
+        }
+        bounds
+    }
+}
 impl QuantQuery {
+    #[inline]
+    fn navigation_cosine(&self, dot: f64, norm: f64) -> f64 {
+        let cosine = if self.cached_norms {
+            dot * self.inverse_norm * norm
+        } else {
+            dot / (self.norm2 * norm).sqrt()
+        };
+        1. - cosine.clamp(-1., 1.)
+    }
     pub(crate) fn allocated_bytes(&self) -> usize {
         self._charge.bytes()
     }
 
     /// Whether `Quantizer::scan_score` has code-kernel weights for this query.
     pub(crate) fn has_scan(&self) -> bool {
-        self.sq_scan.is_some()
+        self.sq_scan.is_some() && self.scan_record_len == 9 + self.values.len()
     }
 }
 /// Independent reductions allow LLVM to vectorize byte-to-f64 scoring on
@@ -462,6 +759,12 @@ fn sq8_weighted_dot_batch4(code: [&[u8]; 4], weights: &[f64]) -> [f64; 4] {
         // SAFETY: dispatch enables AVX2 and all rows have complete weights.
         return unsafe { sq8_weighted_dot_batch4_avx2(code, weights) };
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64; the helper bounds every load.
+        unsafe { sq_weighted_dot_neon_batch::<false, 4>(code, weights) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     code.map(|row| sq8_weighted_dot(row, weights))
 }
 
@@ -600,9 +903,93 @@ fn sq4_weighted_dot(code: &[u8], weights: &[f64]) -> f64 {
         // SAFETY: dispatched only on CPUs with AVX2; the kernel bounds loads.
         return unsafe { sq4_weighted_dot_avx2(code, weights) };
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64; the helper bounds every load.
+        unsafe { sq_weighted_dot_neon_batch::<true, 1>([code], weights)[0] }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     sq4_weighted_dot_portable(code, weights)
 }
 
+fn sq4_weighted_dot_batch4(code: [&[u8]; 4], weights: &[f64]) -> [f64; 4] {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64; the helper bounds every load.
+        unsafe { sq_weighted_dot_neon_batch::<true, 4>(code, weights) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    code.map(|row| sq4_weighted_dot(row, weights))
+}
+
+/// Share query loads across independent records. Packed SQ4 retains the
+/// portable eight-lane reduction; SQ8 retains its established FMA reduction.
+#[cfg(target_arch = "aarch64")]
+unsafe fn sq_weighted_dot_neon_batch<const PACKED: bool, const N: usize>(
+    code: [&[u8]; N],
+    weights: &[f64],
+) -> [f64; N] {
+    use std::arch::aarch64::*;
+    let n = code.iter().fold(weights.len(), |n, row| {
+        n.min(if PACKED { row.len() * 2 } else { row.len() })
+    });
+    let mut sums = [[vdupq_n_f64(0.); 4]; N];
+    let mut i = 0;
+    while i + 8 <= n {
+        let w =
+            std::array::from_fn::<_, 4, _>(|lane| vld1q_f64(weights.as_ptr().add(i + lane * 2)));
+        for j in 0..N {
+            let bytes = if PACKED {
+                let packed = vcreate_u8(u64::from(std::ptr::read_unaligned(
+                    code[j].as_ptr().add(i / 2).cast::<u32>(),
+                )));
+                vzip1_u8(vand_u8(packed, vdup_n_u8(15)), vshr_n_u8::<4>(packed))
+            } else {
+                vld1_u8(code[j].as_ptr().add(i))
+            };
+            let words = vmovl_u8(bytes);
+            let low = vmovl_u16(vget_low_u16(words));
+            let high = vmovl_u16(vget_high_u16(words));
+            let values = [
+                vcvtq_f64_u64(vmovl_u32(vget_low_u32(low))),
+                vcvtq_f64_u64(vmovl_u32(vget_high_u32(low))),
+                vcvtq_f64_u64(vmovl_u32(vget_low_u32(high))),
+                vcvtq_f64_u64(vmovl_u32(vget_high_u32(high))),
+            ];
+            for lane in 0..4 {
+                sums[j][lane] = if PACKED {
+                    vaddq_f64(sums[j][lane], vmulq_f64(values[lane], w[lane]))
+                } else {
+                    vfmaq_f64(sums[j][lane], values[lane], w[lane])
+                };
+            }
+        }
+        i += 8;
+    }
+    std::array::from_fn(|j| {
+        if PACKED {
+            let mut lanes = [0.; 8];
+            for lane in 0..4 {
+                vst1q_f64(lanes.as_mut_ptr().add(lane * 2), sums[j][lane]);
+            }
+            for k in i..n {
+                lanes[k % 8] += nibble(code[j], k) as f64 * weights[k];
+            }
+            lanes.into_iter().sum()
+        } else {
+            let mut value = vaddvq_f64(vaddq_f64(
+                vaddq_f64(sums[j][0], sums[j][1]),
+                vaddq_f64(sums[j][2], sums[j][3]),
+            ));
+            for k in i..n {
+                value += f64::from(code[j][k]) * weights[k];
+            }
+            value
+        }
+    })
+}
+
+#[cfg(any(test, not(target_arch = "aarch64")))]
 fn sq4_weighted_dot_portable(code: &[u8], weights: &[f64]) -> f64 {
     let mut sums = [0.0; 8];
     for (block, values) in weights.chunks(8).enumerate() {
@@ -708,17 +1095,131 @@ fn sq8_weighted_dot_portable(code: &[u8], weights: &[f64]) -> f64 {
 }
 
 impl Quantizer {
+    /// Amortize query-table preparation over at least one SIMD group per
+    /// table entry. Small probed lists keep the existing compressed scorer.
+    pub(crate) fn scan_worthwhile(&self, rows: usize) -> bool {
+        let bits = match self.model.config {
+            QuantizationConfig::Pq { bits, .. } => bits,
+            QuantizationConfig::Sq8 | QuantizationConfig::Sq4 | QuantizationConfig::Bq => 4,
+            _ => return false,
+        };
+        rows / 16 >= 1usize << bits
+    }
+    pub(crate) fn prepare_scan(&self, query: &QuantQuery) -> Option<QuantScanQuery> {
+        if matches!(self.model.config, QuantizationConfig::Pq { .. }) && query.lut.is_empty() {
+            return None;
+        }
+        if self.metric() != Metric::Cosine
+            || !(16..=1024).contains(&self.model.dimension)
+            || !query.norm2.is_normal()
+            || query.norm2 <= 0.
+        {
+            return None;
+        }
+        let dim = self.model.dimension as usize;
+        if query.values.len() != dim {
+            return None;
+        }
+        if matches!(
+            self.model.config,
+            QuantizationConfig::Sq8 | QuantizationConfig::Sq4
+        ) {
+            let charge = ControlledMemoryCharge::try_new(
+                ControlledMemoryCategory::StorageScratch,
+                dim * 12 + 2048,
+            )
+            .ok()?;
+            let bits = if matches!(self.model.config, QuantizationConfig::Sq4) {
+                4
+            } else {
+                8
+            };
+            let dot = super::quantized_scan::ByteDot::new(&query.sq_weights, bits)?;
+            // SQ8 list navigation keeps its existing sixteen-bit query kernel
+            // score. Include that kernel's error as well as this filter's.
+            let navigation_error = if bits == 8 {
+                query.sq_scan.as_ref()?.error()
+            } else {
+                0.
+            };
+            let error = dot.error + navigation_error;
+            let norm_bound = dot
+                .norm_bound(&query.sq_weights, &self.model.low, &self.model.scale)
+                .map(|(offset, error)| (offset, error, navigation_error));
+            return Some(QuantScanQuery {
+                kernel: QuantScanKernel::Dot(dot),
+                error,
+                norm_bound,
+                record_len: self.record_len(),
+                code_len: self.code_len(),
+                amplitude: None,
+                center: query.center_dot,
+                query_norm: query.norm2.sqrt(),
+                _charge: charge,
+            });
+        }
+        let (blocks, bits, amplitude, center) = match self.model.config {
+            QuantizationConfig::Sq4 => (dim, 4, None, query.center_dot),
+            QuantizationConfig::Bq => (
+                dim.div_ceil(4),
+                4,
+                Some(9 + dim.div_ceil(8)),
+                query.center_dot,
+            ),
+            QuantizationConfig::Pq { bits, .. } => {
+                (self.model.centers.len(), bits as usize, None, 0.)
+            }
+            _ => return None,
+        };
+        let charge = ControlledMemoryCharge::try_new(
+            ControlledMemoryCategory::StorageScratch,
+            blocks * ((1usize << bits) + 12) + 1024,
+        )
+        .ok()?;
+        let lut =
+            super::quantized_scan::FastLut::new(blocks, bits, |b, c| match self.model.config {
+                QuantizationConfig::Sq4 => query.sq_weights[b] * c as f64,
+                QuantizationConfig::Bq => query.bq_lut[b * 16 + c],
+                _ => query.lut[(b << bits) + c],
+            })?;
+        Some(QuantScanQuery {
+            error: lut.error,
+            norm_bound: None,
+            kernel: QuantScanKernel::Lookup(lut),
+            record_len: self.record_len(),
+            code_len: match self.model.config {
+                QuantizationConfig::Bq => dim.div_ceil(8),
+                _ => self.code_len(),
+            },
+            amplitude,
+            center,
+            query_norm: query.norm2.sqrt(),
+            _charge: charge,
+        })
+    }
+
     fn from_model(
         model: Model,
         mut charge: ControlledMemoryCharge,
     ) -> Result<Arc<Self>, QueryError> {
-        charge.try_grow_recoverable(model.centers.iter().map(|v| v.len() * 8 + 24).sum())?;
+        charge.try_grow_recoverable(
+            model
+                .centers
+                .iter()
+                .enumerate()
+                .map(|(part, v)| {
+                    v.len() * 12
+                        + v.len() / (model.offsets[part + 1] - model.offsets[part]) * 8
+                        + std::mem::size_of::<PqSearch>()
+                })
+                .sum(),
+        )?;
         let pq_centers = model
             .centers
             .iter()
             .enumerate()
             .map(|(part, centers)| {
-                transpose_pq_centers(centers, model.offsets[part + 1] - model.offsets[part])
+                PqSearch::new(centers, model.offsets[part + 1] - model.offsets[part])
             })
             .collect();
         Ok(Arc::new(Self {
@@ -737,6 +1238,41 @@ impl Quantizer {
     pub(crate) fn trained_rows(&self) -> usize {
         self.model.trained_rows
     }
+
+    /// Applies only to the unchanged snapshot observed by Trainer. Scalar
+    /// ranges already cover every input; cosine needs an exception only if
+    /// the reconstruction can be zero. Unequal absolute BQ means likewise
+    /// rule out a zero reconstruction for every possible row amplitude.
+    pub(crate) fn training_rows_encodable(&self) -> bool {
+        match self.model.config {
+            QuantizationConfig::Sq8 | QuantizationConfig::Sq4 => {
+                if self.metric() != Metric::Cosine {
+                    return true;
+                }
+                let levels = if matches!(self.model.config, QuantizationConfig::Sq8) {
+                    255.
+                } else {
+                    15.
+                };
+                self.model
+                    .low
+                    .iter()
+                    .zip(&self.model.scale)
+                    .any(|(&low, &scale)| {
+                        let code = if scale == 0. {
+                            0.
+                        } else {
+                            (-low / scale).round_ties_even().clamp(0., levels)
+                        };
+                        low + scale * code != 0.
+                    })
+            }
+            QuantizationConfig::Bq if self.metric() == Metric::Cosine => {
+                self.model.low.windows(2).any(|p| p[0].abs() != p[1].abs())
+            }
+            _ => false,
+        }
+    }
     pub(crate) fn name(&self) -> &'static str {
         self.model.config.name()
     }
@@ -754,7 +1290,12 @@ impl Quantizer {
             + self
                 .pq_centers
                 .iter()
-                .map(|v| v.len() * 8 + 24)
+                .map(|v| {
+                    v.exact.len() * 8
+                        + v.narrow.len() * 4
+                        + v.norms.len() * 8
+                        + std::mem::size_of::<PqSearch>()
+                })
                 .sum::<usize>()
     }
     fn metric(&self) -> Metric {
@@ -1005,14 +1546,80 @@ impl Quantizer {
     }
 
     pub(crate) fn prepare(&self, value: &VectorValue) -> Result<QuantQuery, QueryError> {
-        self.prepare_values(|| dense(value, self.metric()))
+        self.prepare_values(|| dense(value, self.metric()), false)
+    }
+
+    /// ANN navigation may use the bounded code kernel; SQL distances are
+    /// still evaluated on the original heap payload by the executor.
+    pub(crate) fn prepare_navigation(
+        &self,
+        value: &VectorValue,
+        cached_norms: bool,
+    ) -> Result<QuantQuery, QueryError> {
+        let mut query = self.prepare_values(|| dense(value, self.metric()), true)?;
+        if matches!(self.model.config, QuantizationConfig::Sq4)
+            && self.metric() != Metric::L2
+            && self.model.dimension <= 1024
+        {
+            query.sq_scan = super::scan_codes::CodeWeights::new(&query.sq_weights);
+            query.scan_metric = self.metric();
+        }
+        if matches!(self.model.config, QuantizationConfig::Bq)
+            && self.metric() != Metric::L2
+            && self.model.dimension <= 1024
+        {
+            query
+                ._charge
+                .try_grow_recoverable(self.model.dimension as usize * 12)?;
+            query.bq_scan = super::scan_codes::CodeWeights::new(&query.values);
+            query.bq_sum = query.values.iter().sum();
+        }
+        query.cached_norms = cached_norms && self.metric() == Metric::Cosine;
+        Ok(query)
+    }
+
+    /// A private navigation cache can retain reciprocal norms in its existing
+    /// auxiliary word. Persisted records and canonical scorers keep norm².
+    pub(crate) fn cache_navigation_norm(&self, bytes: &mut [u8]) {
+        if self.metric() == Metric::Cosine && bytes.len() == self.record_len() && bytes[0] == 0 {
+            let offset = if matches!(self.model.config, QuantizationConfig::Bq) {
+                9 + (self.model.dimension as usize).div_ceil(8) + 8
+            } else {
+                1
+            };
+            let norm = f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+            if norm > 0. && norm.is_finite() {
+                bytes[1..9].copy_from_slice(&norm.sqrt().recip().to_le_bytes());
+            }
+        }
+    }
+
+    /// Only projected IVF scans use the SQ4 point bound. Keep its additional
+    /// code weights out of HNSW probes and ordinary compressed full scans.
+    pub(crate) fn prepare_ivf(
+        &self,
+        value: &VectorValue,
+        projected: bool,
+    ) -> Result<QuantQuery, QueryError> {
+        let mut query = self.prepare(value)?;
+        if projected
+            && matches!(self.model.config, QuantizationConfig::Sq4)
+            && self.metric() == Metric::Cosine
+            && (16..=1024).contains(&self.model.dimension)
+            && norm2(&self.model.scale).sqrt() * 0.5 < 1.
+        {
+            query.sq_scan = super::scan_codes::CodeWeights::new(&query.sq_weights);
+            query.scan_metric = self.metric();
+        }
+        Ok(query)
     }
     fn prepare_values(
         &self,
         make_values: impl FnOnce() -> Vec<f64>,
+        navigation: bool,
     ) -> Result<QuantQuery, QueryError> {
         let extra = match self.model.config {
-            QuantizationConfig::Pq { bits, .. } => self.model.centers.len() * (1usize << bits) * 16,
+            QuantizationConfig::Pq { bits, .. } => self.model.centers.len() * (1usize << bits) * 8,
             QuantizationConfig::Bq => (self.model.dimension as usize).div_ceil(4) * 16 * 8,
             QuantizationConfig::Sq8 | QuantizationConfig::Sq4 => self.model.dimension as usize * 12,
             _ => 0,
@@ -1022,10 +1629,10 @@ impl Quantizer {
             self.model.dimension as usize * 8 + extra,
         )?;
         let values = make_values();
-        let norm2 = norm2(&values);
+        let squared_norm = norm2(&values);
         let mut q = QuantQuery {
             values,
-            norm2,
+            norm2: squared_norm,
             lut: Vec::new(),
             bq_lut: Vec::new(),
             center_dot: 0.0,
@@ -1033,6 +1640,18 @@ impl Quantizer {
             sq_scan: None,
             scan_record_len: self.record_len(),
             scan_metric: Metric::L2,
+            ann_navigation: navigation,
+            bq_scan: None,
+            bq_sum: 0.,
+            pq_scan: Vec::new(),
+            pq_error: 0.,
+            pq_scale: 1.,
+            cached_norms: false,
+            inverse_norm: if squared_norm > 0. {
+                squared_norm.sqrt().recip()
+            } else {
+                0.
+            },
             _charge: charge,
         };
         if matches!(
@@ -1058,25 +1677,64 @@ impl Quantizer {
             }
         }
         if let QuantizationConfig::Pq { bits, .. } = self.model.config {
-            q.lut = Vec::with_capacity(self.model.centers.len() * (1usize << bits));
-            for (part, centers) in self.model.centers.iter().enumerate() {
-                let start = self.model.offsets[part];
-                let end = self.model.offsets[part + 1];
-                for center in centers.chunks_exact(end - start) {
-                    let score = if self.metric() == Metric::L2 {
-                        q.values[start..end]
-                            .iter()
-                            .zip(center)
-                            .map(|(x, y)| (x - y) * (x - y))
-                            .sum()
-                    } else {
-                        q.values[start..end]
-                            .iter()
-                            .zip(center)
-                            .map(|(x, y)| x * y)
-                            .sum()
-                    };
-                    q.lut.push([score, norm2_slice(center)]);
+            let mut magnitude = 0.;
+            let mut subnormal = 0.;
+            let mut max_width = 0;
+            let mut max_part: f64 = 0.;
+            let float_max_squared = f64::from(f32::MAX).powi(2);
+            let candidate = navigation
+                && self.metric() != Metric::L2
+                && q.norm2 <= float_max_squared
+                && self
+                    .pq_centers
+                    .iter()
+                    .all(|c| !c.narrow.is_empty() && c.max_norm <= float_max_squared);
+            if candidate {
+                for (part, centers) in self.pq_centers.iter().enumerate() {
+                    let values = &q.values[self.model.offsets[part]..self.model.offsets[part + 1]];
+                    let query_norm = norm2(values).sqrt();
+                    let center_norm = centers.max_norm.sqrt();
+                    let bound = query_norm * center_norm * (1. + 1e-10);
+                    magnitude += bound;
+                    max_part = max_part.max(bound);
+                    subnormal += f64::from(f32::MIN_POSITIVE)
+                        * (values.len() as f64).sqrt()
+                        * (query_norm + center_norm + values.len() as f64 + 1.)
+                        * 4.;
+                    max_width = max_width.max(values.len());
+                }
+            }
+            let parts = self.pq_centers.len();
+            q.pq_scale = max_part / 32767.;
+            q.pq_error = (4 * max_width + 2 * parts.div_ceil(4) + 16) as f64
+                * f64::from(f32::EPSILON)
+                * magnitude
+                + subnormal
+                + (0.5 + 1e-10) * q.pq_scale * parts as f64;
+            if candidate
+                && magnitude > 0.
+                && magnitude < f64::from(f32::MAX) / 4.
+                && q.pq_error.is_finite()
+                && q.pq_scale.is_normal()
+                && q.pq_error < magnitude * 1e-3
+            {
+                q.pq_scan = Vec::with_capacity(parts * (1usize << bits));
+                for part in 0..parts {
+                    let values = &q.values[self.model.offsets[part]..self.model.offsets[part + 1]];
+                    self.pq_centers[part].append_navigation_lut(values, q.pq_scale, &mut q.pq_scan);
+                }
+                let prepaid = parts * (1usize << bits) * 8;
+                let actual = q.pq_scan.capacity() * std::mem::size_of::<i16>();
+                if actual <= prepaid {
+                    q._charge.shrink(prepaid - actual);
+                } else {
+                    q._charge.try_grow_recoverable(actual - prepaid)?;
+                }
+            } else {
+                q.lut = Vec::with_capacity(parts * (1usize << bits));
+                for part in 0..parts {
+                    let values = &q.values[self.model.offsets[part]..self.model.offsets[part + 1]];
+                    self.pq_centers[part].append_lut(values, self.metric(), &mut q.lut);
                 }
             }
         }
@@ -1118,20 +1776,23 @@ impl Quantizer {
                 "corrupt compressed vector record",
             ));
         }
-        self.prepare_values(|| {
-            let mut values: Vec<_> = (0..self.model.dimension as usize)
-                .map(|i| self.component(&bytes[9..], i))
-                .collect();
-            if self.metric() == Metric::Cosine {
-                let norm = norm2(&values).sqrt();
-                if norm > 0.0 {
-                    for v in &mut values {
-                        *v /= norm;
+        self.prepare_values(
+            || {
+                let mut values: Vec<_> = (0..self.model.dimension as usize)
+                    .map(|i| self.component(&bytes[9..], i))
+                    .collect();
+                if self.metric() == Metric::Cosine {
+                    let norm = norm2(&values).sqrt();
+                    if norm > 0.0 {
+                        for v in &mut values {
+                            *v /= norm;
+                        }
                     }
                 }
-            }
-            values
-        })
+                values
+            },
+            false,
+        )
     }
     pub(crate) fn encode(&self, value: &VectorValue) -> Option<Vec<u8>> {
         let v = dense(value, self.metric());
@@ -1168,7 +1829,7 @@ impl Quantizer {
                 for part in 0..self.model.centers.len() {
                     let start = self.model.offsets[part];
                     let end = self.model.offsets[part + 1];
-                    let best = nearest_pq_center(&v[start..end], &self.pq_centers[part]);
+                    let best = self.pq_centers[part].nearest(&v[start..end]);
                     if bits == 8 {
                         code[part] = best.1 as u8;
                     } else {
@@ -1292,25 +1953,48 @@ impl Quantizer {
             }
             QuantizationConfig::Pq { bits, .. } => {
                 let k = 1usize << bits;
+                let mut scores = [0.; 4];
+                let mut norms = [0.; 4];
                 for part in 0..self.model.centers.len() {
                     let c = if bits == 8 {
                         code[part] as usize
                     } else {
                         nibble(code, part)
                     };
-                    let entry = query.lut[part * k + c];
-                    score += entry[0];
-                    norm += entry[1];
+                    let entry = if query.lut.is_empty() {
+                        let start = self.model.offsets[part];
+                        let end = self.model.offsets[part + 1];
+                        query.values[start..end]
+                            .iter()
+                            .zip(
+                                &self.model.centers[part]
+                                    [c * (end - start)..(c + 1) * (end - start)],
+                            )
+                            .map(|(x, y)| x * y)
+                            .sum()
+                    } else {
+                        query.lut[part * k + c]
+                    };
+                    scores[part & 3] += entry;
+                    if metric == Metric::Cosine {
+                        norms[part & 3] += self.pq_centers[part].norms[c];
+                    }
                 }
+                score = scores.into_iter().sum();
+                norm = norms.into_iter().sum();
             }
             QuantizationConfig::Bq => {
                 let d = self.model.dimension as usize;
                 let offset = d.div_ceil(8);
                 let a = f64::from_le_bytes(code[offset..offset + 8].try_into().unwrap());
                 norm = f64::from_le_bytes(code[offset + 8..offset + 16].try_into().unwrap());
-                let weighted = (0..d.div_ceil(4))
-                    .map(|block| query.bq_lut[block * 16 + nibble(code, block)])
-                    .sum::<f64>();
+                // Independent lookup accumulators avoid a serial dependency
+                // through every nibble of a wide binary reconstruction.
+                let mut sums = [0.; 4];
+                for block in 0..d.div_ceil(4) {
+                    sums[block & 3] += query.bq_lut[block * 16 + nibble(code, block)];
+                }
+                let weighted = sums.into_iter().sum::<f64>();
                 score = query.center_dot + a * weighted;
                 if metric == Metric::L2 {
                     let value = (query.norm2 + norm - 2.0 * score).max(0.0);
@@ -1373,27 +2057,41 @@ impl Quantizer {
         if let Some(code) = self.encode(value) {
             // The header's auxiliary word stores the reconstructed cosine norm.
             // Exception records use the same word for their blob pointer.
-            if self.metric() == Metric::Cosine
-                && matches!(
-                    self.model.config,
-                    QuantizationConfig::Sq8 | QuantizationConfig::Sq4
-                )
-            {
-                let norm = self
-                    .model
-                    .low
-                    .iter()
-                    .zip(&self.model.scale)
-                    .enumerate()
-                    .map(|(i, (&lo, &scale))| {
-                        let c = if matches!(self.model.config, QuantizationConfig::Sq4) {
-                            nibble(&code, i) as f64
-                        } else {
-                            code[i] as f64
-                        };
-                        (lo + scale * c).powi(2)
-                    })
-                    .sum::<f64>();
+            if self.metric() == Metric::Cosine {
+                let norm = match self.model.config {
+                    QuantizationConfig::Pq { bits, .. } => self
+                        .pq_centers
+                        .iter()
+                        .enumerate()
+                        .map(|(part, centers)| {
+                            let c = if bits == 8 {
+                                code[part] as usize
+                            } else {
+                                nibble(&code, part)
+                            };
+                            centers.norms[c]
+                        })
+                        .sum(),
+                    QuantizationConfig::Bq => {
+                        let p = self.model.dimension.div_ceil(8) as usize + 8;
+                        f64::from_le_bytes(code[p..p + 8].try_into().unwrap())
+                    }
+                    _ => self
+                        .model
+                        .low
+                        .iter()
+                        .zip(&self.model.scale)
+                        .enumerate()
+                        .map(|(i, (&lo, &scale))| {
+                            let c = if matches!(self.model.config, QuantizationConfig::Sq4) {
+                                nibble(&code, i) as f64
+                            } else {
+                                code[i] as f64
+                            };
+                            (lo + scale * c).powi(2)
+                        })
+                        .sum::<f64>(),
+                };
                 bytes[1..9].copy_from_slice(&norm.to_le_bytes());
             }
             bytes[9..].copy_from_slice(&code);
@@ -1519,7 +2217,207 @@ impl Quantizer {
         }
     }
 
-    /// Score independent SQ8 probes with shared query loads, preserving the
+    #[inline]
+    pub(crate) fn navigation_score_payload(
+        &self,
+        bytes: &[u8],
+        file: Option<&Arc<VectorIndexFile>>,
+        query: &VectorValue,
+        prepared: Option<&QuantQuery>,
+    ) -> Result<f64, QueryError> {
+        if let Some(score) = prepared
+            .filter(|q| q.ann_navigation)
+            .and_then(|q| self.scan_score(bytes, q))
+        {
+            return Ok(score);
+        }
+        if let Some(prepared) = prepared.filter(|q| q.ann_navigation && q.bq_scan.is_some()) {
+            if let Some(scores) = self.bq_navigation_scores([bytes], prepared) {
+                return Ok(scores[0]);
+            }
+        }
+        if let Some(prepared) = prepared.filter(|q| q.ann_navigation) {
+            if let Some(scores) = self.pq_navigation_scores([bytes], prepared) {
+                return Ok(scores[0]);
+            }
+        }
+        if let Some(prepared) = prepared.filter(|q| q.cached_norms) {
+            if self.metric() == Metric::Cosine && bytes.len() == self.record_len() && bytes[0] == 0
+            {
+                return Ok(self.score(&bytes[9..], prepared));
+            }
+        }
+        self.score_payload(bytes, file, query, prepared)
+    }
+
+    #[inline]
+    pub(crate) fn navigation_scores4(
+        &self,
+        rows: [&[u8]; 4],
+        file: Option<&Arc<VectorIndexFile>>,
+        query: &VectorValue,
+        prepared: Option<&QuantQuery>,
+    ) -> Result<[f64; 4], QueryError> {
+        if let Some(prepared) = prepared.filter(|q| q.ann_navigation && q.bq_scan.is_some()) {
+            if let Some(scores) = self.bq_navigation_scores(rows, prepared) {
+                return Ok(scores);
+            }
+        }
+        if let Some(prepared) = prepared.filter(|q| q.ann_navigation) {
+            if let Some(scores) = self.pq_navigation_scores(rows, prepared) {
+                return Ok(scores);
+            }
+        }
+        if prepared.is_some_and(|q| q.ann_navigation) {
+            if prepared.is_some_and(|q| {
+                q.has_scan()
+                    || (matches!(self.model.config, QuantizationConfig::Sq4) && q.sq_scan.is_some())
+            }) {
+                return self.scan_payloads4(rows, file, query, prepared);
+            }
+            Ok([
+                self.navigation_score_payload(rows[0], file, query, prepared)?,
+                self.navigation_score_payload(rows[1], file, query, prepared)?,
+                self.navigation_score_payload(rows[2], file, query, prepared)?,
+                self.navigation_score_payload(rows[3], file, query, prepared)?,
+            ])
+        } else {
+            self.score_payloads4(rows, file, query, prepared)
+        }
+    }
+
+    fn bq_navigation_scores<const N: usize>(
+        &self,
+        rows: [&[u8]; N],
+        query: &QuantQuery,
+    ) -> Option<[f64; N]> {
+        let weights = query.bq_scan.as_ref()?;
+        let dimension = self.model.dimension as usize;
+        if dimension > 1024
+            || rows
+                .iter()
+                .any(|row| row.len() != self.record_len() || row[0] != 0)
+        {
+            return None;
+        }
+        let weighted = weights.dot_bits(
+            rows.map(|row| &row[9..9 + dimension.div_ceil(8)]),
+            dimension,
+        )?;
+        Some(std::array::from_fn(|j| {
+            let offset = 9 + dimension.div_ceil(8);
+            let amplitude = f64::from_le_bytes(rows[j][offset..offset + 8].try_into().unwrap());
+            let norm = if query.cached_norms {
+                f64::from_le_bytes(rows[j][1..9].try_into().unwrap())
+            } else {
+                f64::from_le_bytes(rows[j][offset + 8..offset + 16].try_into().unwrap())
+            };
+            let signs = 2. * weighted[j] / 255. - query.bq_sum;
+            let dot = query.center_dot + amplitude * signs;
+            let error = amplitude.abs() * 2. / 255. * weights.error()
+                + 1e-12 * (query.center_dot.abs() + (amplitude * signs).abs());
+            if !dot.is_finite()
+                || dot.abs() <= 64. * error
+                || (query.cached_norms && !(norm > 0. && norm.is_finite()))
+            {
+                return self.score(&rows[j][9..], query);
+            }
+            match self.metric() {
+                Metric::Dot => -dot,
+                Metric::Cosine if norm > 0. && query.norm2 > 0. => {
+                    query.navigation_cosine(dot, norm)
+                }
+                _ => f64::INFINITY,
+            }
+        }))
+    }
+
+    /// Model norms are query-independent and already stored in current PQ
+    /// records. Avoid a second random lookup and sum for every code part.
+    fn pq_navigation_scores<const N: usize>(
+        &self,
+        rows: [&[u8]; N],
+        query: &QuantQuery,
+    ) -> Option<[f64; N]> {
+        let QuantizationConfig::Pq { bits, .. } = self.model.config else {
+            return None;
+        };
+        let metric = self.metric();
+        let parts = self.model.centers.len();
+        if !matches!(bits, 4 | 8) || parts == 0 || parts > 65536 {
+            return None;
+        }
+        let entries = parts.checked_mul(1usize << bits)?;
+        let bytes = 9 + if bits == 8 { parts } else { parts.div_ceil(2) };
+        if metric == Metric::L2 || rows.iter().any(|row| row.len() != bytes || row[0] != 0) {
+            return None;
+        }
+        let dots = if !query.pq_scan.is_empty() {
+            if query.pq_scan.len() != entries {
+                return None;
+            }
+            let mut sums = [[0i32; 4]; N];
+            for part in 0..parts {
+                for j in 0..N {
+                    // SAFETY: row/code widths and the complete table shape
+                    // were checked above. Each byte/nibble is below 2^bits;
+                    // part < parts bounds every lookup. The i32 total fits
+                    // even for 65,536 parts of magnitude at most 32,767.
+                    let c = if bits == 8 {
+                        unsafe { *rows[j].as_ptr().add(9 + part) as usize }
+                    } else {
+                        unsafe {
+                            ((*rows[j].as_ptr().add(9 + part / 2) >> ((part % 2) * 4)) & 15)
+                                as usize
+                        }
+                    };
+                    sums[j][part & 3] +=
+                        i32::from(unsafe { *query.pq_scan.as_ptr().add((part << bits) + c) });
+                }
+            }
+            sums.map(|s| f64::from(s.into_iter().sum::<i32>()) * query.pq_scale)
+        } else {
+            if query.lut.len() != entries {
+                return None;
+            }
+            let mut sums = [[0.; 4]; N];
+            for part in 0..parts {
+                for j in 0..N {
+                    // SAFETY: the same complete row/table validation as above.
+                    let c = if bits == 8 {
+                        unsafe { *rows[j].as_ptr().add(9 + part) as usize }
+                    } else {
+                        unsafe {
+                            ((*rows[j].as_ptr().add(9 + part / 2) >> ((part % 2) * 4)) & 15)
+                                as usize
+                        }
+                    };
+                    sums[j][part & 3] += unsafe { *query.lut.as_ptr().add((part << bits) + c) };
+                }
+            }
+            sums.map(|s| s.into_iter().sum::<f64>())
+        };
+        Some(std::array::from_fn(|j| {
+            let dot = dots[j];
+            if !query.pq_scan.is_empty() && dot.abs() <= 64. * query.pq_error {
+                return self.score(&rows[j][9..], query);
+            }
+            if metric == Metric::Dot {
+                return -dot;
+            }
+            let norm = f64::from_le_bytes(rows[j][1..9].try_into().unwrap());
+            if !(norm > 0. && norm.is_finite()) {
+                return self.score(&rows[j][9..], query);
+            }
+            if query.norm2 > 0. {
+                query.navigation_cosine(dot, norm)
+            } else {
+                f64::INFINITY
+            }
+        }))
+    }
+
+    /// Score independent SQ probes with shared query loads, preserving the
     /// single-row reductions and its cancellation/legacy/exception fallbacks.
     pub(crate) fn score_payloads4(
         &self,
@@ -1539,10 +2437,12 @@ impl Quantizer {
         let Some(prepared) = prepared.filter(|q| !q.sq_weights.is_empty()) else {
             return scalar();
         };
-        if !matches!(self.model.config, QuantizationConfig::Sq8)
-            || rows
-                .iter()
-                .any(|row| row.len() != self.record_len() || row[0] != 0)
+        if !matches!(
+            self.model.config,
+            QuantizationConfig::Sq8 | QuantizationConfig::Sq4
+        ) || rows
+            .iter()
+            .any(|row| row.len() != self.record_len() || row[0] != 0)
         {
             return scalar();
         }
@@ -1550,7 +2450,12 @@ impl Quantizer {
         if self.metric() != Metric::Dot && norms.iter().any(|n| *n <= 0.0 || !n.is_finite()) {
             return scalar();
         }
-        let weighted = sq8_weighted_dot_batch4(rows.map(|row| &row[9..]), &prepared.sq_weights);
+        let codes = rows.map(|row| &row[9..]);
+        let weighted = if matches!(self.model.config, QuantizationConfig::Sq4) {
+            sq4_weighted_dot_batch4(codes, &prepared.sq_weights)
+        } else {
+            sq8_weighted_dot_batch4(codes, &prepared.sq_weights)
+        };
         Ok(std::array::from_fn(|j| {
             let dot = prepared.center_dot + weighted[j];
             if dot.abs() <= (prepared.center_dot.abs() + weighted[j].abs()) * 1e-12 {
@@ -1575,9 +2480,47 @@ impl Quantizer {
         query: &VectorValue,
         prepared: Option<&QuantQuery>,
     ) -> Result<[f64; 4], QueryError> {
-        let Some(fast) = prepared.filter(|q| q.has_scan()) else {
+        let Some(fast) = prepared.filter(|q| {
+            q.has_scan()
+                || (q.ann_navigation
+                    && matches!(self.model.config, QuantizationConfig::Sq4)
+                    && q.sq_scan.is_some())
+        }) else {
             return self.score_payloads4(rows, file, query, prepared);
         };
+        if matches!(
+            self.model.config,
+            QuantizationConfig::Sq8 | QuantizationConfig::Sq4
+        ) && rows
+            .iter()
+            .all(|row| row.len() == fast.scan_record_len && row[0] == 0)
+        {
+            let norms = rows.map(|row| f64::from_le_bytes(row[1..9].try_into().unwrap()));
+            if fast.scan_metric == Metric::Dot || norms.iter().all(|n| *n > 0. && n.is_finite()) {
+                // Share weight loads across four independent records. The code
+                // kernel preserves each single-row integer reduction exactly.
+                let scan = fast.sq_scan.as_ref().unwrap();
+                let codes = rows.map(|row| &row[9..]);
+                let weighted = if matches!(self.model.config, QuantizationConfig::Sq4) {
+                    scan.dot_packed(codes, fast.values.len()).unwrap()
+                } else {
+                    scan.dot_batch4(codes)
+                };
+                return Ok(std::array::from_fn(|j| {
+                    let dot = fast.center_dot + weighted[j];
+                    if dot.abs()
+                        <= 64. * scan.error() + (fast.center_dot.abs() + weighted[j].abs()) * 1e-12
+                    {
+                        return self.score(&rows[j][9..], fast);
+                    }
+                    match fast.scan_metric {
+                        Metric::Dot => -dot,
+                        Metric::Cosine if fast.norm2 > 0. => fast.navigation_cosine(dot, norms[j]),
+                        _ => f64::INFINITY,
+                    }
+                }));
+            }
+        }
         let mut scores = [0.0; 4];
         for (score, row) in scores.iter_mut().zip(rows) {
             *score = match self.scan_score(row, fast) {
@@ -1588,7 +2531,7 @@ impl Quantizer {
         Ok(scores)
     }
 
-    /// One SQ8 record's list-scan score: `score_payload`'s affine estimate
+    /// One scalar record's list-scan score: `score_payload`'s affine estimate
     /// with the weighted code sum from the code kernel. A row whose estimate
     /// lies within the kernel's error of cancellation keeps the wide decoder.
     /// `None` when the record needs the wide scorer (no scan weights, an
@@ -1596,8 +2539,15 @@ impl Quantizer {
     #[inline]
     pub(crate) fn scan_score(&self, bytes: &[u8], prepared: &QuantQuery) -> Option<f64> {
         let scan = prepared.sq_scan.as_ref()?;
+        let packed = matches!(self.model.config, QuantizationConfig::Sq4);
+        let dimension = prepared.sq_weights.len();
         if bytes.len() != prepared.scan_record_len
-            || bytes.len() != 9 + prepared.sq_weights.len()
+            || bytes.len()
+                != 9 + if packed {
+                    dimension.div_ceil(2)
+                } else {
+                    dimension
+                }
             || bytes[0] != 0
         {
             return None;
@@ -1607,18 +2557,97 @@ impl Quantizer {
         if metric != Metric::Dot && !(norm > 0.0 && norm.is_finite()) {
             return None;
         }
-        let weighted = scan.dot(&bytes[9..]);
+        let weighted = if packed {
+            scan.dot_packed([&bytes[9..]], dimension)?[0]
+        } else {
+            scan.dot(&bytes[9..])
+        };
         let dot = prepared.center_dot + weighted;
         if dot.abs() <= 64.0 * scan.error() + (prepared.center_dot.abs() + weighted.abs()) * 1e-12 {
             return Some(self.score(&bytes[9..], prepared));
         }
         Some(match metric {
             Metric::Dot => -dot,
-            Metric::Cosine if prepared.norm2 > 0.0 => {
-                1.0 - (dot / (prepared.norm2 * norm).sqrt()).clamp(-1.0, 1.0)
-            }
+            Metric::Cosine if prepared.norm2 > 0.0 => prepared.navigation_cosine(dot, norm),
             _ => f64::INFINITY,
         })
+    }
+
+    pub(crate) fn scan_lower_bound(&self, bytes: &[u8], query: &QuantQuery) -> Option<f64> {
+        if !matches!(self.model.config, QuantizationConfig::Sq4) || self.metric() != Metric::Cosine
+        {
+            return None;
+        }
+        let score = self.scan_score(bytes, query)?;
+        let norm = f64::from_le_bytes(bytes[1..9].try_into().ok()?);
+        let divisor = (norm * query.norm2).sqrt();
+        if !divisor.is_normal() || divisor <= 0. {
+            return None;
+        }
+        Some(
+            score
+                - (query.sq_scan.as_ref()?.error() / 17. + 1e-10 * (1. + query.center_dot.abs()))
+                    / divisor,
+        )
+    }
+
+    /// Every encoded SQ8 cosine row is within half a scalar step per
+    /// coordinate of its unit input. This bounds its reconstructed norm
+    /// away from zero and converts the existing code scorer's dot error
+    /// into a uniform cosine margin for projection pruning.
+    pub(crate) fn scan_distance_error(&self, query: &QuantQuery) -> Option<f64> {
+        if !matches!(self.model.config, QuantizationConfig::Sq8) || self.metric() != Metric::Cosine
+        {
+            return None;
+        }
+        let residual = 0.5 * norm2(&self.model.scale).sqrt() + 1e-9;
+        let divisor = (1. - residual) * query.norm2.sqrt();
+        if divisor <= 0. || !divisor.is_normal() {
+            return Some(f64::INFINITY);
+        }
+        Some((query.sq_scan.as_ref()?.error() + 1e-10 * (1. + query.center_dot.abs())) / divisor)
+    }
+
+    /// Unit reconstruction for cosine scan bounds. Normalize in f64 before
+    /// narrowing: native INT8 ranges and tiny BQ amplitudes must not change
+    /// the vector whose compressed distance the bounds describe. Exceptions
+    /// and degenerate records remain uncoded and are always scored.
+    pub(crate) fn scan_value(&self, bytes: &[u8]) -> Option<VectorValue> {
+        self.scan_dense(bytes).map(|v| codec::from_f32(&v))
+    }
+
+    pub(crate) fn scan_dense(&self, bytes: &[u8]) -> Option<Vec<f32>> {
+        if self.metric() != Metric::Cosine || bytes.len() != self.record_len() || bytes[0] != 0 {
+            return None;
+        }
+        self.scan_components(&bytes[9..])
+    }
+
+    pub(crate) fn scan_components(&self, code: &[u8]) -> Option<Vec<f32>> {
+        if self.metric() != Metric::Cosine || code.len() != self.code_len() {
+            return None;
+        }
+        let d = self.model.dimension as usize;
+        let values: Vec<f64> = if let QuantizationConfig::Pq { bits, .. } = self.model.config {
+            let mut values = Vec::with_capacity(d);
+            for (part, centers) in self.model.centers.iter().enumerate() {
+                let width = self.model.offsets[part + 1] - self.model.offsets[part];
+                let c = if bits == 8 {
+                    code[part] as usize
+                } else {
+                    nibble(code, part)
+                };
+                values.extend_from_slice(&centers[c * width..(c + 1) * width]);
+            }
+            values
+        } else {
+            (0..d).map(|i| self.component(code, i)).collect()
+        };
+        let norm = norm2(&values).sqrt();
+        if !norm.is_normal() || values.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some(values.into_iter().map(|v| (v / norm) as f32).collect())
     }
 
     pub(crate) fn value_payload(
@@ -1641,9 +2670,6 @@ impl Quantizer {
         Ok(codec::from_f32(&values))
     }
 }
-fn norm2_slice(values: &[f64]) -> f64 {
-    norm2(values)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1660,6 +2686,93 @@ mod tests {
             },
             QuantizationConfig::Bq,
         ]
+    }
+
+    #[test]
+    fn lookup_intervals_enclose_canonical_compressed_cosine_scores() {
+        for dim in [1usize, 17, 256, 769] {
+            for config in configs().into_iter().chain([QuantizationConfig::Pq {
+                m: Some(7),
+                bits: 8,
+                train_samples: 256,
+                iterations: 2,
+            }]) {
+                if matches!(config, QuantizationConfig::Pq { m: Some(parts), .. } if parts as usize > dim)
+                {
+                    continue;
+                }
+                let values: Vec<_> = (0..300)
+                    .map(|r| {
+                        codec::from_f32(
+                            &(0..dim)
+                                .map(|j| {
+                                    (((r * 37 + j * 19) % 997) as f32 - 499.)
+                                        * (if r % 2 == 0 { 1e-20 } else { 1e20 })
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect();
+                let mut trainer = Trainer::new(
+                    config.clone(),
+                    VectorDataType::Float32,
+                    dim as u32,
+                    Metric::Cosine,
+                )
+                .unwrap();
+                for v in &values {
+                    trainer.observe(v).unwrap();
+                }
+                let model = trainer.finish().unwrap().unwrap();
+                let stored: Vec<_> = values
+                    .iter()
+                    .map(|v| model.store(v, None).unwrap())
+                    .collect();
+                for query in [&values[0], &values[101]] {
+                    if matches!(config, QuantizationConfig::Sq4) {
+                        assert!(model.prepare(query).unwrap().sq_scan.is_none());
+                        assert!(model.prepare_ivf(query, false).unwrap().sq_scan.is_none());
+                    }
+                    let prepared = model.prepare_ivf(query, true).unwrap();
+                    if matches!(config, QuantizationConfig::Sq4) {
+                        assert!(!prepared.has_scan());
+                    }
+                    for row in &stored {
+                        if let Some(lower) = model.scan_lower_bound(&row.payload, &prepared) {
+                            let actual = model
+                                .score_payload(&row.payload, None, query, Some(&prepared))
+                                .unwrap();
+                            assert!(lower <= actual, "{config:?} dim={dim}: {lower} <= {actual}");
+                        }
+                    }
+                    if let Some(scan) = model.prepare_scan(&prepared) {
+                        for group in stored.chunks(16) {
+                            let rows: Vec<_> = group.iter().map(|v| v.payload.as_slice()).collect();
+                            let bounds = scan.bounds(&rows);
+                            for (row, (lo, hi)) in rows.iter().zip(bounds) {
+                                let actual = model
+                                    .score_payload(row, None, query, Some(&prepared))
+                                    .unwrap();
+                                assert!(
+                                    lo <= actual && actual <= hi,
+                                    "{config:?} dim={dim}: {lo} <= {actual} <= {hi}"
+                                );
+                            }
+                        }
+                    }
+                    if let Some(error) = model.scan_distance_error(&prepared) {
+                        for row in &stored {
+                            if let Some(estimate) = model.scan_score(&row.payload, &prepared) {
+                                let actual = model
+                                    .score_payload(&row.payload, None, query, Some(&prepared))
+                                    .unwrap();
+                                assert!((estimate - actual).abs() <= error);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn vector_release_exception_rejects_wrong_geometry_and_nonfinite() {
@@ -1750,6 +2863,44 @@ mod tests {
     }
 
     #[test]
+    fn pq_screened_nearest_is_exact_across_ranges_and_narrowing_ties() {
+        for width in [1, 3, 8, 17, 32, 33, 128] {
+            for k in [16, 256] {
+                for magnitude in [1e-150, 1e-30, 1., 1e10, 1e30, 1e150] {
+                    let centers: Vec<_> = (0..k * width)
+                        .map(|i| ((i * 7919 % 997) as f64 - 498.) / 997. * magnitude)
+                        .collect();
+                    let search = PqSearch::new(&centers, width);
+                    for row in 0..16 {
+                        let query: Vec<_> = (0..width)
+                            .map(|j| ((j * 37 + row * 17) % 97) as f64 / 97. * magnitude)
+                            .collect();
+                        assert_eq!(
+                            search.nearest(&query),
+                            nearest_pq_center(&query, &search.exact),
+                            "width={width} k={k} magnitude={magnitude}"
+                        );
+                    }
+                }
+                let query = vec![1.00000001; width];
+                let mut centers = vec![1.; k * width];
+                // All f32 distances tie, but only the last f64 center wins.
+                centers[(k - 1) * width..].fill(1.000000011);
+                let search = PqSearch::new(&centers, width);
+                assert_eq!(
+                    search.nearest(&query),
+                    nearest_pq_center(&query, &search.exact)
+                );
+                assert_eq!(search.nearest(&query).1, k - 1);
+                assert_eq!(
+                    PqSearch::new(&vec![0.; k * width], width).nearest(&vec![0.; width]),
+                    (0., 0)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sq4_weighted_reduction_matches_scalar_with_odd_and_unaligned_codes() {
         for dimension in [1usize, 2, 7, 8, 9, 31, 128, 768, 769, 4096] {
             let mut buffer = vec![0xff; dimension.div_ceil(2) + 1];
@@ -1793,6 +2944,351 @@ mod tests {
                     .sum::<f64>();
                 let actual = sq8_weighted_dot(&code, &weights);
                 assert!((actual - reference).abs() <= 1e-12 * magnitude * dimension as f64 * 255.0);
+            }
+        }
+    }
+
+    #[test]
+    fn pq_reservoir_skips_preserve_samples_models_and_failed_input_state() {
+        for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+            let config = QuantizationConfig::Pq {
+                m: Some(3),
+                bits: 4,
+                train_samples: 32,
+                iterations: 2,
+            };
+            let mut fast =
+                Trainer::new(config.clone(), VectorDataType::Float32, 7, metric).unwrap();
+            let mut reference = Trainer::new(config, VectorDataType::Float32, 7, metric).unwrap();
+            for row in 0..257 {
+                let value = codec::from_f32(
+                    &(0..7)
+                        .map(|j| ((row * 17 + j * 31) % 113) as f32 / 113. - 0.5)
+                        .collect::<Vec<_>>(),
+                );
+                fast.observe(&value).unwrap();
+                reference.observe_materialized(&value).unwrap();
+            }
+            let invalid = codec::from_f32(&[f32::NAN; 7]);
+            assert!(fast.observe(&invalid).is_err());
+            assert!(reference.observe_materialized(&invalid).is_err());
+            assert_eq!(fast.count, reference.count);
+            assert_eq!(fast.random, reference.random);
+            assert_eq!(fast.sample, reference.sample);
+            assert_eq!(
+                fast.finish().unwrap().unwrap().serialize(None).unwrap(),
+                reference
+                    .finish()
+                    .unwrap()
+                    .unwrap()
+                    .serialize(None)
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn cached_navigation_norms_preserve_scores_and_exception_fallbacks() {
+        for dimension in [31usize, 128, 768, 769] {
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                for config in configs() {
+                    let rows: Vec<_> = (0..32)
+                        .map(|row| {
+                            codec::from_f32(
+                                &(0..dimension)
+                                    .map(|j| ((row * 17 + j * 31) % 113) as f32 / 113. - 0.5)
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                        .collect();
+                    let mut trainer = Trainer::new(
+                        config.clone(),
+                        VectorDataType::Float32,
+                        dimension as u32,
+                        metric,
+                    )
+                    .unwrap();
+                    for row in &rows {
+                        trainer.observe(row).unwrap();
+                    }
+                    let model = trainer.finish().unwrap().unwrap();
+                    let plain = model.prepare_navigation(&rows[13], false).unwrap();
+                    let cached = model.prepare_navigation(&rows[13], true).unwrap();
+                    let mut records: Vec<_> = rows[..8]
+                        .iter()
+                        .map(|row| model.store(row, None).unwrap().payload)
+                        .collect();
+                    // Legacy auxiliary words and lossless exceptions retain
+                    // their canonical fallbacks in mixed four-row batches.
+                    records[4][1..9].fill(0);
+                    records[5] = vec![1; 9];
+                    records[5].extend(rows[5].encode());
+                    for block in records.chunks_exact(4) {
+                        let original = std::array::from_fn(|j| block[j].as_slice());
+                        let expected = model
+                            .navigation_scores4(original, None, &rows[13], Some(&plain))
+                            .unwrap();
+                        let mut normalized = block.to_vec();
+                        for record in &mut normalized {
+                            model.cache_navigation_norm(record);
+                        }
+                        let payloads = std::array::from_fn(|j| normalized[j].as_slice());
+                        let batch = model
+                            .navigation_scores4(payloads, None, &rows[13], Some(&cached))
+                            .unwrap();
+                        for j in 0..4 {
+                            let single = model
+                                .navigation_score_payload(
+                                    payloads[j],
+                                    None,
+                                    &rows[13],
+                                    Some(&cached),
+                                )
+                                .unwrap();
+                            let tolerance = 1e-12 * expected[j].abs().max(1.);
+                            assert!((single - expected[j]).abs() <= tolerance,
+                                "{config:?} {metric:?} d={dimension} j={j}: single={single} batch={} expected={}", batch[j], expected[j]);
+                            assert!(
+                                (batch[j] - expected[j]).abs() <= tolerance,
+                                "{config:?} {metric:?} d={dimension} j={j}: batch={} expected={}",
+                                batch[j],
+                                expected[j]
+                            );
+                        }
+                        if metric != Metric::Cosine {
+                            assert_eq!(normalized, block);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pq_navigation_direct_tables_bound_narrowing_and_keep_extreme_fallbacks() {
+        for metric in [Metric::Cosine, Metric::Dot] {
+            for magnitude in [1e-30f32, 1., 1e30] {
+                let rows: Vec<_> = (0..32)
+                    .map(|row| {
+                        codec::from_f32(
+                            &(0..128)
+                                .map(|j| {
+                                    (((row * 17 + j * 31) % 113) as f32 / 113. - 0.5) * magnitude
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect();
+                let mut trainer = Trainer::new(
+                    QuantizationConfig::Pq {
+                        m: Some(16),
+                        bits: 4,
+                        train_samples: 32,
+                        iterations: 2,
+                    },
+                    VectorDataType::Float32,
+                    128,
+                    metric,
+                )
+                .unwrap();
+                for row in &rows {
+                    trainer.observe(row).unwrap();
+                }
+                let model = trainer.finish().unwrap().unwrap();
+                let prepared = model.prepare_navigation(&rows[13], false).unwrap();
+                let canonical = model.prepare(&rows[13]).unwrap();
+                if metric == Metric::Cosine || magnitude == 1. {
+                    assert!(!prepared.pq_scan.is_empty());
+                    assert!(prepared.lut.is_empty());
+                } else {
+                    assert!(prepared.pq_scan.is_empty());
+                }
+                for row in &rows[..8] {
+                    let stored = model.store(row, None).unwrap();
+                    let expected = model
+                        .score_payload(&stored.payload, None, &rows[13], Some(&canonical))
+                        .unwrap();
+                    let actual = model
+                        .navigation_score_payload(&stored.payload, None, &rows[13], Some(&prepared))
+                        .unwrap();
+                    let norm = f64::from_le_bytes(stored.payload[1..9].try_into().unwrap());
+                    let error = if prepared.pq_scan.is_empty() {
+                        0.
+                    } else if metric == Metric::Cosine {
+                        prepared.pq_error / (prepared.norm2 * norm).sqrt()
+                    } else {
+                        prepared.pq_error
+                    };
+                    assert!(
+                        (actual - expected).abs() <= error + 1e-10 * expected.abs().max(1.),
+                        "{metric:?} magnitude={magnitude}: {actual} vs {expected}, bound={error}"
+                    );
+                }
+                let zero = codec::from_f32(&[0.; 128]);
+                assert!(model
+                    .prepare_navigation(&zero, false)
+                    .unwrap()
+                    .pq_scan
+                    .is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn zero_reconstruction_models_keep_training_row_validation() {
+        for config in [
+            QuantizationConfig::Sq8,
+            QuantizationConfig::Sq4,
+            QuantizationConfig::Bq,
+        ] {
+            let mut trainer =
+                Trainer::new(config, VectorDataType::Float32, 2, Metric::Cosine).unwrap();
+            for values in [[1., 0.], [0., 1.], [0., 0.]] {
+                trainer.observe(&codec::from_f32(&values)).unwrap();
+            }
+            let model = trainer.finish().unwrap().unwrap();
+            assert!(!model.training_rows_encodable());
+            assert!(model.encode(&codec::from_f32(&[0., 0.])).is_none());
+        }
+    }
+
+    #[test]
+    fn navigation_code_scores_respect_weight_error_and_payload_fallbacks() {
+        for dimension in [1usize, 7, 8, 31, 768, 769, 1025] {
+            for metric in [Metric::L2, Metric::Cosine, Metric::Dot] {
+                for config in [
+                    QuantizationConfig::Sq8,
+                    QuantizationConfig::Sq4,
+                    QuantizationConfig::Bq,
+                    QuantizationConfig::Pq {
+                        m: Some(dimension.min(3) as u32),
+                        bits: 4,
+                        train_samples: 32,
+                        iterations: 2,
+                    },
+                    QuantizationConfig::Pq {
+                        m: Some(dimension.min(3) as u32),
+                        bits: 8,
+                        train_samples: 256,
+                        iterations: 2,
+                    },
+                ] {
+                    let count = if matches!(config, QuantizationConfig::Pq { bits: 8, .. }) {
+                        256
+                    } else {
+                        32
+                    };
+                    let rows: Vec<_> = (0..count)
+                        .map(|row| {
+                            codec::from_f32(
+                                &(0..dimension)
+                                    .map(|j| ((row * 17 + j * 31) % 113) as f32 / 113. - 0.5)
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                        .collect();
+                    let mut trainer = Trainer::new(
+                        config.clone(),
+                        VectorDataType::Float32,
+                        dimension as u32,
+                        metric,
+                    )
+                    .unwrap();
+                    for row in &rows {
+                        trainer.observe(row).unwrap();
+                    }
+                    let model = trainer.finish().unwrap().unwrap();
+                    if model.training_rows_encodable() {
+                        assert!(rows.iter().all(|row| model.encode(row).is_some()));
+                    }
+                    let prepared = model.prepare_navigation(&rows[13], false).unwrap();
+                    let stored: Vec<_> = rows[..4]
+                        .iter()
+                        .map(|row| model.store(row, None).unwrap())
+                        .collect();
+                    let batch = model
+                        .navigation_scores4(
+                            std::array::from_fn(|j| stored[j].payload.as_slice()),
+                            None,
+                            &rows[13],
+                            Some(&prepared),
+                        )
+                        .unwrap();
+                    for (j, row) in stored.iter().enumerate() {
+                        let canonical = model
+                            .score_payload(&row.payload, None, &rows[13], Some(&prepared))
+                            .unwrap();
+                        let actual = model
+                            .navigation_score_payload(
+                                &row.payload,
+                                None,
+                                &rows[13],
+                                Some(&prepared),
+                            )
+                            .unwrap();
+                        let norm = f64::from_le_bytes(row.payload[1..9].try_into().unwrap());
+                        let mut error = prepared.sq_scan.as_ref().map_or(0., |w| w.error());
+                        if !prepared.pq_scan.is_empty() {
+                            error += prepared.pq_error;
+                        }
+                        if let Some(w) = &prepared.bq_scan {
+                            let offset = 9 + dimension.div_ceil(8);
+                            let amplitude = f64::from_le_bytes(
+                                row.payload[offset..offset + 8].try_into().unwrap(),
+                            );
+                            error = amplitude.abs() * 2. / 255. * w.error();
+                        }
+                        if metric == Metric::Cosine && norm > 0. {
+                            error /= (prepared.norm2 * norm).sqrt();
+                        }
+                        let tolerance = error + 1e-10 * canonical.abs().max(1.);
+                        assert!((actual - canonical).abs() <= tolerance, "{config:?} {metric:?} d={dimension}: {actual} vs {canonical} bound={tolerance}");
+                        assert!((batch[j] - actual).abs() <= tolerance);
+                    }
+                    assert!(model
+                        .navigation_score_payload(&[], None, &rows[13], Some(&prepared))
+                        .is_err());
+                    let mut exception = vec![1; 9];
+                    exception.extend(rows[7].encode());
+                    let expected = model
+                        .score_payload(&exception, None, &rows[13], Some(&prepared))
+                        .unwrap();
+                    assert_eq!(
+                        model
+                            .navigation_score_payload(&exception, None, &rows[13], Some(&prepared))
+                            .unwrap(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sq4_batch4_preserves_portable_bits_for_alignment_and_tails() {
+        for n in [0usize, 1, 7, 8, 9, 31, 32, 33, 127, 768, 769, 1536] {
+            for prefix in 0..8 {
+                let storage: [Vec<u8>; 4] = std::array::from_fn(|j| {
+                    let mut bytes = vec![0; prefix + j];
+                    bytes.extend((0..n.div_ceil(2)).map(|i| (i * 71 + j * 13) as u8));
+                    bytes
+                });
+                let rows = std::array::from_fn(|j| &storage[j][prefix + j..]);
+                for magnitude in [0., -0., f64::MIN_POSITIVE, 1e-200, 1., 1e100] {
+                    let weights: Vec<_> = (0..n)
+                        .map(|i| ((i * 7919 % 997) as f64 - 498.) / 997. * magnitude)
+                        .collect();
+                    let actual = sq4_weighted_dot_batch4(rows, &weights);
+                    for j in 0..4 {
+                        let single = sq4_weighted_dot(rows[j], &weights);
+                        assert_eq!(actual[j].to_bits(), single.to_bits(), "n={n} row={j}");
+                        #[cfg(target_arch = "aarch64")]
+                        assert_eq!(
+                            single.to_bits(),
+                            sq4_weighted_dot_portable(rows[j], &weights).to_bits()
+                        );
+                    }
+                }
             }
         }
     }
@@ -1934,6 +3430,7 @@ mod tests {
                             for probe in [None, Some(&prepared)] {
                                 let actual =
                                     quant.score_payloads4(rows, None, &query, probe).unwrap();
+                                let scan = quant.scan_payloads4(rows, None, &query, probe).unwrap();
                                 for j in 0..4 {
                                     let reference =
                                         quant.score_payload(rows[j], None, &query, probe).unwrap();
@@ -1943,6 +3440,13 @@ mod tests {
                                         "{datatype:?} {metric:?} {} legacy={legacy} zero={zero}",
                                         quant.name()
                                     );
+                                    let reference = if prepared.has_scan() && probe.is_some() {
+                                        quant.scan_score(rows[j], &prepared).unwrap_or(reference)
+                                    } else {
+                                        reference
+                                    };
+                                    assert_eq!(scan[j].to_bits(), reference.to_bits(),
+                                        "scan {datatype:?} {metric:?} {} legacy={legacy} zero={zero}", quant.name());
                                 }
                             }
                         }

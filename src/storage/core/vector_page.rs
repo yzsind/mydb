@@ -4762,6 +4762,114 @@ mod vector_page_tests {
     }
 
     #[test]
+    fn ivf_oversized_mapping_starts_random_reads_without_changing_results() {
+        use crate::engine::vector::{codec, native_ivf::NativeIvf};
+        use crate::engine::vector::{IvfParams, Metric, VectorSearchEffort, VectorSearchRequest};
+        use crate::vector::{VectorDataType, VectorValue};
+        for (datatype, metric, dim) in [
+            (VectorDataType::Float32, Metric::L2, 33),
+            (VectorDataType::Float32, Metric::Cosine, 96),
+            (VectorDataType::Float32, Metric::Dot, 48),
+            (VectorDataType::Float16, Metric::Cosine, 64),
+            (VectorDataType::BFloat16, Metric::L2, 40),
+            (VectorDataType::Int8, Metric::Dot, 33),
+            (VectorDataType::Binary, Metric::Hamming, 64),
+            (VectorDataType::Binary, Metric::Jaccard, 64),
+        ] {
+            let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+            let log = Arc::new(parking_lot::Mutex::new(
+                LogManager::open(dir.path()).unwrap(),
+            ));
+            let pool = test_pool(&log);
+            let file = Arc::new(
+                VectorIndexFile::open_with_durability(
+                    dir.path().join("ivf.hvec"),
+                    log,
+                    DurabilityMode::Relaxed,
+                    pool,
+                    native_vector_geometry(datatype, dim),
+                    metric.as_u8(),
+                    2,
+                    0,
+                    1,
+                )
+                .unwrap(),
+            );
+            let ivf = NativeIvf::new(
+                datatype,
+                dim,
+                metric,
+                IvfParams {
+                    nlist: 4,
+                    kmeans_iters: 4,
+                    train_sample_mult: 32,
+                },
+                Some(file.clone()),
+            )
+            .unwrap();
+            let rows: Vec<_> = gen_vectors(96, dim as usize, 971)
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut values)| {
+                    let value = if datatype == VectorDataType::Binary {
+                        VectorValue::new(
+                            datatype,
+                            dim,
+                            (0..dim / 8)
+                                .map(|j| ((i as u32 * 13 + j * 7) as u8) | 1)
+                                .collect(),
+                        )
+                    } else {
+                        if datatype == VectorDataType::Int8 {
+                            for v in &mut values {
+                                *v = v.round();
+                            }
+                        }
+                        codec::coerce_value(
+                            crate::types::Value::Vector(codec::from_f32(&values)),
+                            datatype,
+                            Some(dim),
+                        )
+                        .unwrap()
+                    };
+                    (RowId::new(i as u32 + 1, 0), value)
+                })
+                .collect();
+            file.begin_build();
+            ivf.initialize_from_sample(rows.clone(), 4).unwrap();
+            ivf.insert_batch(rows.clone()).unwrap();
+            file.finalize_build(0).unwrap();
+            let requests = [1, 4].map(|nprobe| VectorSearchRequest {
+                candidate_limit: 10,
+                rerank_limit: 10,
+                effort: VectorSearchEffort::Ivf { nprobe },
+            });
+            let expected: Vec<_> = requests
+                .iter()
+                .map(|&request| ivf.search(&rows[7].1, request).unwrap().candidates)
+                .collect();
+            assert!(!file
+                .with_navigation_mapping(|v| v.random_navigation.load(Ordering::Relaxed))
+                .unwrap());
+            file.evict_navigation_mapping();
+            assert!(file.prepare_navigation_mapping_for_target(1).unwrap());
+            for (&request, expected) in requests.iter().zip(expected) {
+                ivf.evict_query_navigation();
+                assert_eq!(
+                    ivf.search(&rows[7].1, request).unwrap().candidates,
+                    expected,
+                    "{datatype:?} {metric:?}"
+                );
+                assert!(
+                    file.with_navigation_mapping(|v| v.random_navigation.load(Ordering::Relaxed))
+                        .unwrap(),
+                    "IVF must disable speculative readahead before probing an oversized image"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mapped_navigation_matches_paged_and_revokes_on_realtime_dml() {
         for metric in [0, 1, 2] {
             let dir = tempfile::Builder::new()

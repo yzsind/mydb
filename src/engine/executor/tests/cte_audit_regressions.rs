@@ -657,3 +657,43 @@ fn cte_analyze_recursive_keyword_allows_nonrecursive_definitions() {
         assert_eq!(rows(&e, sql), expected);
     }
 }
+
+#[test]
+fn recursive_bitmap_continues_when_frontier_exceeds_workspace() {
+    let (_dir, e) = engine();
+    let prefix = r#"WITH RECURSIVE
+ choices(sym,n) AS (VALUES('a',1) UNION ALL SELECT 'b',n+1 FROM choices WHERE n<2),
+ trail(txt,pos) AS (
+ SELECT concat('############',repeat('x',244)),1
+ UNION ALL
+ SELECT concat(substr(txt,1,pos-1),c.sym,substr(txt,pos+1)),
+        instr(concat(substr(txt,1,pos-1),c.sym,substr(txt,pos+1)),'#')
+ FROM trail CROSS JOIN choices c
+ WHERE pos>0 AND NOT EXISTS (
+ SELECT 1 FROM choices r WHERE c.sym=substr(txt,300+r.n,1)))
+"#;
+    let normalize = |rows: Vec<Vec<Value>>| {
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| row.iter().map(Value::to_display_string).collect::<Vec<_>>())
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    for predicate in ["pos=0", "pos>=8"] {
+        let sql = format!("{prefix} SELECT txt,pos FROM trail WHERE {predicate}");
+        let expected = normalize(rows(&e, &format!("{sql} ORDER BY txt,pos")));
+        let before = super::super::cte::bitmap_substitution::BITMAP_STEPS
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let actual = with_test_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("1"))], || {
+            normalize(rows(&e, &sql))
+        });
+        assert_eq!(actual, expected);
+        assert!(
+            super::super::cte::bitmap_substitution::BITMAP_STEPS
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > before,
+            "bounded bitmap execution must not restart the ordinary recursive plan"
+        );
+    }
+}

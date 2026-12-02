@@ -178,14 +178,59 @@ impl Projection {
         let mut sums = vec![0.; r];
         // Gershgorin bounds the largest eigenvalue of A A^T regardless of
         // rounding of the saved basis, including when loading a foreign file.
-        for i in 0..r {
-            let a = &axes[i * dim..(i + 1) * dim];
-            for j in 0..=i {
-                let b = &axes[j * dim..(j + 1) * dim];
-                let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>().abs();
-                sums[i] += dot;
-                if j != i {
-                    sums[j] += dot;
+        #[cfg(target_os = "macos")]
+        let matrix = if r >= 64 {
+            use crate::engine::executor::mem_budget::{
+                ControlledMemoryCategory, ControlledMemoryCharge,
+            };
+            ControlledMemoryCharge::try_new(ControlledMemoryCategory::StorageScratch, r * r * 8)
+                .ok()
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let summed = if let Some(_memory) = matrix {
+            let mut gram = vec![0.; r * r];
+            // SAFETY: all row-major dimensions/strides cover the allocated
+            // basis and square Gram matrix. The shrink margin below covers
+            // f64 reduction rounding as well as the saved f32 basis.
+            unsafe {
+                cblas_dgemm(
+                    101,
+                    111,
+                    112,
+                    r as i32,
+                    r as i32,
+                    dim as i32,
+                    1.,
+                    axes.as_ptr(),
+                    dim as i32,
+                    axes.as_ptr(),
+                    dim as i32,
+                    0.,
+                    gram.as_mut_ptr(),
+                    r as i32,
+                );
+            }
+            for (sum, row) in sums.iter_mut().zip(gram.chunks_exact(r)) {
+                *sum = row.iter().map(|x| x.abs()).sum();
+            }
+            true
+        } else {
+            false
+        };
+        #[cfg(not(target_os = "macos"))]
+        let summed = false;
+        if !summed {
+            for i in 0..r {
+                let a = &axes[i * dim..(i + 1) * dim];
+                for j in 0..=i {
+                    let b = &axes[j * dim..(j + 1) * dim];
+                    let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>().abs();
+                    sums[i] += dot;
+                    if j != i {
+                        sums[j] += dot;
+                    }
                 }
             }
         }

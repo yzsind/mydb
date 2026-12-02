@@ -48,6 +48,16 @@ pub(crate) fn to_f32<T: VectorInput + ?Sized>(internal: &T) -> Vec<f32> {
 
 pub(crate) fn from_f32(values: &[f32]) -> VectorValue {
     let mut out = Vec::with_capacity(values.len() * 4);
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: f32 has no padding; the borrowed initialized slice bounds
+        // all bytes, u8 requires no alignment, and extend copies immediately.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+        };
+        out.extend_from_slice(bytes);
+    }
+    #[cfg(target_endian = "big")]
     for &v in values {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -85,7 +95,7 @@ pub(crate) fn validate_internal<T: VectorInput + ?Sized>(value: &T) -> Result<()
 
 /// SIMD checks preserve the exact IEEE exponent-bit predicate and accept
 /// unaligned borrowed heap payloads. Byte loads avoid alignment assumptions.
-fn finite_float32_payload(bytes: &[u8]) -> bool {
+pub(crate) fn finite_float32_payload(bytes: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]
     if bytes.len() >= 32 && std::is_x86_feature_detected!("avx2") {
         // SAFETY: runtime dispatch enables AVX2; the kernel uses bounded,
@@ -1063,6 +1073,36 @@ pub(crate) fn coerce_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float32_payload_copy_preserves_every_bit_and_slice_boundary() {
+        let patterns = [
+            0u32,
+            0x8000_0000,
+            1,
+            0x8000_0001,
+            0x7f7f_ffff,
+            0xff7f_ffff,
+            0x7f80_0000,
+            0xff80_0000,
+            0x7fc0_1234,
+            0xff80_1234,
+            0x3f80_0000,
+        ];
+        for len in [0usize, 1, 3, 7, 8, 31, 768, 769] {
+            for prefix in 0..4 {
+                let values: Vec<_> = (0..len + prefix)
+                    .map(|i| f32::from_bits(patterns[i % patterns.len()]))
+                    .collect();
+                let values = &values[prefix..];
+                let expected: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let actual = from_f32(values);
+                assert_eq!(actual.payload, expected);
+                assert_eq!(actual.datatype, VectorDataType::Float32);
+                assert_eq!(actual.dimension as usize, len);
+            }
+        }
+    }
 
     #[test]
     fn vector_release_bytes_text_and_signed_zero_round_trip() {
