@@ -1507,11 +1507,12 @@ fn resolve_fixed_entries(
             resolved.insert(env_name.to_string(), value);
         }
     }
-    // Existing environment values are higher priority and are validated with
-    // the same rules as file/CLI values, but they are not copied to the overlay.
+    // Environment values override the file and use the same normalized
+    // overlay consumed by all downstream parsers.
     for spec in OPTION_SPECS {
         if let Some(raw) = env.get(spec.env) {
-            validate_spec(spec, raw).map_err(ConfigError::new)?;
+            let value = validate_spec(spec, raw).map_err(ConfigError::new)?;
+            resolved.insert(spec.env.to_string(), value);
         }
     }
     Ok(resolved)
@@ -1931,9 +1932,10 @@ mod tests {
             );
             let env =
                 BTreeMap::from([("MYDB_WAL_WRITE_BUFFER_BYTES".to_owned(), "4096".to_owned())]);
-            assert!(!resolve_fixed_entries(&entries, &env)
-                .unwrap()
-                .contains_key("MYDB_WAL_WRITE_BUFFER_BYTES"));
+            assert_eq!(
+                resolve_fixed_entries(&entries, &env).unwrap()["MYDB_WAL_WRITE_BUFFER_BYTES"],
+                "4096"
+            );
         }
         for raw in ["-1", "2G", "abc"] {
             let entries =
@@ -1961,7 +1963,7 @@ mod tests {
         let entries = parse(b"[mydb]\nport=4406\n").unwrap();
         let env = BTreeMap::from([("MYDB_PORT".to_string(), "5506".to_string())]);
         let resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        assert!(!resolved.contains_key("MYDB_PORT"));
+        assert_eq!(resolved["MYDB_PORT"], "5506");
     }
 
     #[test]
@@ -2029,7 +2031,7 @@ mod tests {
 
         let env = BTreeMap::from([("MYDB_TEMP_DISK_LIMIT".to_string(), "2048".to_string())]);
         let resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        assert!(!resolved.contains_key("MYDB_TEMP_DISK_LIMIT"));
+        assert_eq!(resolved["MYDB_TEMP_DISK_LIMIT"], "2048");
 
         let bad = parse(b"[mydb]\ntemp_disk_reserve_pct=91\n").unwrap();
         assert!(resolve_fixed_entries(&bad, &BTreeMap::new()).is_err());
@@ -2057,9 +2059,10 @@ mod tests {
         let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
         assert_eq!(resolved["MYDB_ZONE_MAP_ENABLED"], "OFF");
         let env = BTreeMap::from([("MYDB_ZONE_MAP_ENABLED".into(), "yes".into())]);
-        assert!(!resolve_fixed_entries(&entries, &env)
-            .unwrap()
-            .contains_key("MYDB_ZONE_MAP_ENABLED"));
+        assert_eq!(
+            resolve_fixed_entries(&entries, &env).unwrap()["MYDB_ZONE_MAP_ENABLED"],
+            "ON"
+        );
         let env = BTreeMap::from([("MYDB_ZONE_MAP_ENABLED".into(), "invalid".into())]);
         assert!(resolve_fixed_entries(&entries, &env).is_err());
         let invalid = parse(b"[mydb]\nzone_map_enabled=invalid\n").unwrap();
@@ -2270,9 +2273,8 @@ mod tests {
         assert_eq!(resolved["MYDB_INIT_CONNECT"], "SET @a=2");
         env.insert("MYDB_INIT_CONNECT".into(), "SET @a=3".into());
         resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        // Environment values take precedence without being copied to the
-        // immutable overlay; util::env reads them from the OS environment.
-        assert!(!resolved.contains_key("MYDB_INIT_CONNECT"));
+        // Environment values override the file in the normalized overlay.
+        assert_eq!(resolved["MYDB_INIT_CONNECT"], "SET @a=3");
         apply_cli(
             &["--init-connect=SET @a=4; SELECT @a".into()],
             &mut resolved,
@@ -2332,5 +2334,26 @@ mod tests {
         fs::set_permissions(file.path(), fs::Permissions::from_mode(0o660)).unwrap();
         let err = read_option_file(file.path()).unwrap_err();
         assert!(err.to_string().contains("writable by group or others"));
+    }
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_environment_overlay_retains_normalized_values() {
+        let env = BTreeMap::from([
+            ("MYDB_HOST".into(), " 127.0.0.1 ".into()),
+            ("MYDB_PORT".into(), " 55347 ".into()),
+            ("MYDB_MAX_ALLOWED_PACKET".into(), "32M".into()),
+            ("MYDB_REST_ENABLED".into(), "yes".into()),
+            ("MYDB_REST_TLS_MODE".into(), "DISABLED".into()),
+        ]);
+        let values = resolve_fixed_entries(&[], &env).unwrap();
+        assert_eq!(values["MYDB_HOST"], "127.0.0.1");
+        assert_eq!(values["MYDB_PORT"], "55347");
+        assert_eq!(values["MYDB_MAX_ALLOWED_PACKET"], "33554432");
+        assert_eq!(values["MYDB_REST_ENABLED"], "ON");
+        assert_eq!(values["MYDB_REST_TLS_MODE"], "disabled");
     }
 }

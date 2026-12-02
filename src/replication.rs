@@ -4128,7 +4128,53 @@ impl ChannelRunner {
                     });
                     continue;
                 }
-                let targets = extract_ddl_target_tables(sql, database);
+                let mut targets = extract_ddl_target_tables(sql, database);
+                // DROP TRIGGER has no table name in the QUERY_EVENT. Retain the
+                // source CREATE's owner even when the trigger was filtered out.
+                // Catalog properties are WAL-backed and survive receiver restart.
+                if let Ok(statement) = crate::parser::parse_statement(sql) {
+                    let channel = self.status_snapshot().channel;
+                    let db = self.engine.db_handle();
+                    let identity = |name: &str| {
+                        let (schema, trigger) = split_qualified(name, database);
+                        replication_property_key(
+                            "trigger-owner",
+                            &channel,
+                            format!(
+                                "{}.{}",
+                                schema.to_ascii_lowercase(),
+                                trigger.to_ascii_lowercase()
+                            )
+                            .as_bytes(),
+                        )
+                    };
+                    match statement {
+                        Statement::CreateTrigger(trigger) => {
+                            let owner = split_qualified(&trigger.table, database);
+                            let encoded = serde_json::to_string(&owner)
+                                .map_err(|err| xa_relay_error(err.to_string()))?;
+                            db.set_replication_property(&identity(&trigger.name), Some(&encoded))?;
+                        }
+                        Statement::DropTrigger { name, .. } => {
+                            let owner = match db.replication_property(&identity(&name))? {
+                                Some(value) => {
+                                    Some(serde_json::from_str::<(String, String)>(&value).map_err(
+                                        |err| {
+                                            xa_relay_error(format!("invalid trigger owner: {err}"))
+                                        },
+                                    )?)
+                                }
+                                None => db
+                                    .trigger_definition(database, &name)
+                                    .map(|trigger| (trigger.table_database, trigger.table_name)),
+                            };
+                            if let Some(owner) = owner {
+                                targets = vec![owner];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if !targets.is_empty() {
                     // db-level was already checked against the *default* schema
                     // above; DDL must apply only the table-level rules to the
@@ -7072,6 +7118,26 @@ fn ddl_filter_tokens(sql: &str) -> Vec<String> {
 /// shapes we cannot decompose (in which case the caller must fall back to
 /// applying the statement unconditionally rather than filtering it).
 fn extract_ddl_target_tables(sql: &str, default_db: &str) -> Vec<(String, String)> {
+    if let Ok(statement) = crate::parser::parse_statement(sql) {
+        match statement {
+            Statement::DropView { names, .. } => {
+                return names
+                    .iter()
+                    .map(|name| split_qualified(&name.to_string(), default_db))
+                    .collect()
+            }
+            Statement::AlterTable(alter) => {
+                let mut targets = vec![split_qualified(&alter.table, default_db)];
+                for action in alter.actions {
+                    if let crate::parser::AlterAction::RenameTable { new_name } = action {
+                        targets.push(split_qualified(&new_name, &targets[0].0));
+                    }
+                }
+                return targets;
+            }
+            _ => {}
+        }
+    }
     let stripped = strip_leading_sql_comments(sql);
     let owned_tokens = ddl_filter_tokens(&stripped);
     let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
@@ -11695,5 +11761,21 @@ mod audit1031_json_diff_tests {
         let err = binlog_value_to_mydb(&event, &DataTypeKind::Json, false, None, Some(&base))
             .unwrap_err();
         assert!(err.message().contains("invalid UTF-8"));
+    }
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_view_and_alter_rename_targets_use_full_table_filters() {
+        assert_eq!(
+            extract_ddl_target_tables("DROP VIEW IF EXISTS app.v1,app.v2", "test"),
+            vec![("app".into(), "v1".into()), ("app".into(), "v2".into())]
+        );
+        assert_eq!(
+            extract_ddl_target_tables("ALTER TABLE app.t RENAME TO ignored", "test"),
+            vec![("app".into(), "t".into()), ("app".into(), "ignored".into())]
+        );
     }
 }

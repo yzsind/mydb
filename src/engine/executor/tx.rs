@@ -1353,6 +1353,15 @@ pub(super) fn xa_commit(
             "XAER_RMFAIL: branch is still bound to this session; PREPARE it first or use ONE PHASE",
         ));
     }
+    if session.current_txn.is_some()
+        || session.explicit_txn
+        || session.active_txn_isolation.is_some()
+    {
+        return Err(xa_err(
+            crate::error::catalog::ER_XAER_RMFAIL,
+            "XAER_RMFAIL: a local transaction is active",
+        ));
+    }
     db.commit_prepared(&xid)?;
     Ok(())
 }
@@ -1391,6 +1400,15 @@ pub(super) fn xa_rollback(
         ));
     }
     // Detached: must be PREPARED in the engine-global registry.
+    if session.current_txn.is_some()
+        || session.explicit_txn
+        || session.active_txn_isolation.is_some()
+    {
+        return Err(xa_err(
+            crate::error::catalog::ER_XAER_RMFAIL,
+            "XAER_RMFAIL: a local transaction is active",
+        ));
+    }
     db.rollback_prepared(&xid)?;
     Ok(())
 }

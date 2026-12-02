@@ -117,6 +117,8 @@ impl SearchBuffer {
         if self.collation == crate::charset::default_collation_info().id
             && haystack.is_ascii()
             && needle.is_ascii()
+            && !crate::charset::has_uca_ascii_ignorables(haystack)
+            && !crate::charset::has_uca_ascii_ignorables(needle)
         {
             return super::find_position_default(haystack, needle, start);
         }

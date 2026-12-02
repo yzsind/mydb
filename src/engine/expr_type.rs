@@ -2953,6 +2953,22 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                 }
                 "JSON_VALUE"
                     if matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))
+                    if target.trim().to_ascii_uppercase().starts_with("SIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("UNSIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("DECIMAL")) =>
+                {
+                    let Some(Expr::Literal(Literal::String(target))) = args.get(2) else {
+                        unreachable!()
+                    };
+                    let unsigned = target.trim().to_ascii_uppercase().starts_with("UNSIGNED");
+                    let mut source = ColumnSource::default();
+                    if unsigned {
+                        source.flags |= crate::mysql::protocol::UNSIGNED_FLAG;
+                    }
+                    ExprType::from_column_type(column_type::expr_result_type(expr), &source)
+                }
+                "JSON_VALUE"
+                    if matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))
                         if target.eq_ignore_ascii_case("JSON")) =>
                 {
                     ExprType::new(Json, true)

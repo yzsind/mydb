@@ -447,7 +447,11 @@ pub(super) fn execute_locked_single_table_select(
     if !stmt.order_by.is_empty() {
         // Resolve NULL placement (which reads the MYDB_ORDER_BY_NULLS env
         // default) exactly once per sort, not once per comparison.
-        let sort_fields = crate::engine::executor::sort::fields_from_order_by(&stmt.order_by);
+        let mut sort_fields = crate::engine::executor::sort::fields_from_order_by(&stmt.order_by);
+        for (field, item) in sort_fields.iter_mut().zip(&stmt.order_by) {
+            field.collation_id = crate::engine::expr::expr_collation(&item.expr, &table)
+                .map(|info| info.collation_id);
+        }
         rows.sort_by(|left, right| {
             crate::engine::executor::sort::compare_sort_keys(&sort_fields, &left.1, &right.1)
         });

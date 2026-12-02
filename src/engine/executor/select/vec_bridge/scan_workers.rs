@@ -81,7 +81,15 @@ impl ScanWorkers {
         if self.finished {
             return Ok(None);
         }
-        match self.receiver.as_ref().expect("scan workers started").recv() {
+        match crate::engine::cancel::recv_cursor_command(
+            self.receiver.as_ref().expect("scan workers started"),
+            || {
+                self.worker_context
+                    .cancellation()
+                    .check()
+                    .map_err(|error| self.worker_context.budget().terminal_oom().unwrap_or(error))
+            },
+        )? {
             Ok(Ok(batch)) => Ok(Some(batch.batch)),
             Ok(Err(error)) => {
                 self.worker_context.cancellation().cancel_local();

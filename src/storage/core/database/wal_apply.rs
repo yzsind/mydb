@@ -1137,6 +1137,11 @@ impl Database {
     }
 
     fn invalidate_buffer_pool_path(&self, relative: &str) -> Result<(), QueryError> {
+        // File compensation and deletion must invalidate the control-table
+        // cache as well as successful file creation.
+        if relative == "system/sys_config.json" {
+            crate::engine::sys_schema::invalidate_config(&self.data_dir);
+        }
         let abs = self.data_dir.join(relative);
         self.buffer_pool.discard_pages_for_path(&abs)?;
         // The heap_cache / index_cache may hold an open `HeapFile` /

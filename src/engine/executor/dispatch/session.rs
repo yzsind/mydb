@@ -28,6 +28,21 @@ pub(in crate::engine::executor) fn ensure_xa_statement_allowed(
         return Ok(());
     };
     if branch.state == crate::xa::XaBranchState::Active {
+        let creates_temp = match statement {
+            Statement::CreateTable(table) => table.temporary,
+            Statement::CreateTableAsSelect { table, .. } => table.temporary,
+            Statement::CreateTableLike { temporary, .. }
+            | Statement::DropTable { temporary, .. } => *temporary,
+            _ => false,
+        };
+        if creates_temp
+            || collect_statement_table_uses(statement)
+                .iter()
+                .any(|usage| session.has_temp_table(&usage.table))
+        {
+            return Err(crate::error::catalog::ER_XA_TEMP_TABLE
+                .error("Temporary tables cannot be accessed by an XA transaction"));
+        }
         return Ok(());
     }
     let xa = matches!(

@@ -104,9 +104,9 @@ impl NetworkFunction {
                 }
             }
             Self::InetNtoa => {
-                let number = match value {
-                    Value::UInt(n) if *n <= u32::MAX as u64 => *n as u32,
-                    Value::Int(n) if (0..=u32::MAX as i64).contains(n) => *n as u32,
+                let integer = cast_to_integer(value, false)?;
+                let number = match integer {
+                    Value::Int(n) if (0..=u32::MAX as i64).contains(&n) => n as u32,
                     _ => {
                         return invalid_string_function_value(
                             "integer",

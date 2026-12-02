@@ -229,7 +229,7 @@ impl TemporalRead {
                 ) - 719163
             }
             Kind::DayName => {
-                return Cell::Text(locale.days[date.weekday().num_days_from_monday() as usize])
+                return Cell::Text(locale.days[crate::engine::expr::mysql_weekday_monday(date)])
             }
             Kind::MonthName => return Cell::Text(locale.months[date.month0() as usize]),
             _ => unreachable!(),
@@ -360,7 +360,7 @@ impl TemporalRead {
                 Kind::Microsecond => {
                     Cell::Number(i64::from(dt.and_utc().timestamp_subsec_micros()))
                 }
-                Kind::ToSeconds => Cell::Number(dt.and_utc().timestamp() + 62_167_219_200),
+                Kind::ToSeconds => Cell::Number(crate::engine::expr::mysql_to_seconds(dt)),
                 _ => {
                     let day = dt.date().num_days_from_ce();
                     if let Some((_, value)) = previous.filter(|(key, _)| *key == day) {

@@ -529,6 +529,7 @@ pub(crate) fn to_text_into<T: VectorInput + ?Sized>(internal: &T, out: &mut Stri
 /// `[..]` text. Used when a string/bytes value flows into a `VECTOR` column or
 /// a vector function. `Value`-level coercion that also accepts an existing
 /// `Value::Vector` lives in the storage / SQL layer.
+#[cfg(test)]
 pub(crate) fn coerce_bytes_to_internal(b: &[u8]) -> Result<VectorValue, QueryError> {
     if let Some(rest) = b.strip_prefix(VECTOR_BINLOG_MAGIC) {
         return decode_value(rest);
@@ -991,7 +992,7 @@ pub(crate) fn coerce_comparison_value(
             validate_internal(value)?;
             Ok(value.clone())
         }
-        Value::Bytes(bytes) => convert_value(&coerce_bytes_to_internal(bytes)?, datatype, None),
+        Value::Bytes(_) => coerce_value(value.clone(), datatype, None),
         _ => coerce_value(value.clone(), datatype, None),
     }
 }

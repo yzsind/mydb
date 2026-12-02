@@ -3132,12 +3132,10 @@ impl crate::engine::api::ResultCursor for NativePlanBatchCursor {
             }
         }
         self.current_charge = None;
-        match self
-            .rx
-            .as_ref()
-            .expect("native batch receiver present")
-            .recv()
-        {
+        match crate::engine::cancel::recv_cursor_command(
+            self.rx.as_ref().expect("native batch receiver present"),
+            || self.check_cancelled(),
+        )? {
             Ok(Ok(QueuedScanBatch { batch, _charge })) => {
                 Ok(Some(ResultChunk::Columnar(ResultBatch {
                     batch,
@@ -3168,12 +3166,10 @@ impl crate::engine::api::ResultCursor for NativePlanBatchCursor {
             // queued and current batches both retain their real reservations.
             self.current = None;
             self.current_charge = None;
-            match self
-                .rx
-                .as_ref()
-                .expect("native batch receiver present")
-                .recv()
-            {
+            match crate::engine::cancel::recv_cursor_command(
+                self.rx.as_ref().expect("native batch receiver present"),
+                || self.check_cancelled(),
+            )? {
                 Ok(Ok(queued)) => {
                     let QueuedScanBatch { batch, _charge } = queued;
                     self.current_charge = Some(_charge);

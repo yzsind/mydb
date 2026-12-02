@@ -3789,52 +3789,79 @@ fn evaluate_window_per_partition_inner(
                         },
                     )
                     .collect::<Result<_, QueryError>>()?;
-                let finish = |cnt: i64, sum: f64, sumsq: f64| -> Value {
-                    if cnt == 0 || (sample && cnt < 2) {
-                        return Value::Null;
+                // Merge disjoint Welford states instead of subtracting global
+                // prefix moments. A frame never inherits out-of-frame rounding.
+                type Moments = (u64, f64, f64);
+                let merge = |a: Moments, b: Moments| -> Moments {
+                    if a.0 == 0 {
+                        return b;
                     }
-                    let mean = sum / cnt as f64;
-                    // Σ(x-μ)² computed as Σx² - n·μ²; clamp the tiny
-                    // negative noise f64 cancellation can leave behind.
-                    let mut var = (sumsq / cnt as f64 - mean * mean).max(0.0);
-                    if sample {
-                        var *= cnt as f64 / (cnt - 1) as f64;
+                    if b.0 == 0 {
+                        return a;
                     }
-                    Value::Double(if take_sqrt { var.sqrt() } else { var })
+                    let n = a.0 + b.0;
+                    let delta = b.1 - a.1;
+                    (
+                        n,
+                        a.1 + delta * b.0 as f64 / n as f64,
+                        a.2 + b.2 + delta * delta * a.0 as f64 * b.0 as f64 / n as f64,
+                    )
+                };
+                let leaf = |value: Option<f64>| value.map_or((0, 0.0, 0.0), |v| (1, v, 0.0));
+                let finish = |(n, _, m2): Moments| -> Result<Value, QueryError> {
+                    if n == 0 || (sample && n < 2) {
+                        return Ok(Value::Null);
+                    }
+                    if !m2.is_finite() {
+                        return Err(crate::error::catalog::ER_DATA_OUT_OF_RANGE
+                            .error("window variance exceeds the DOUBLE range"));
+                    }
+                    let variance = (m2 / (n - u64::from(sample)) as f64).max(0.0);
+                    Ok(Value::Double(if take_sqrt {
+                        variance.sqrt()
+                    } else {
+                        variance
+                    }))
                 };
                 let no_exclusion = matches!(
                     effective_frame.exclusion,
                     crate::parser::WindowFrameExclusion::NoOthers
                 );
                 if no_exclusion {
-                    let n = partition.len();
-                    let mut pre_cnt = vec![0i64; n + 1];
-                    let mut pre_sum = vec![0f64; n + 1];
-                    let mut pre_sumsq = vec![0f64; n + 1];
-                    for (i, v) in vals.iter().enumerate() {
-                        let (c, s, q) = match v {
-                            Some(x) => (1, *x, *x * *x),
-                            None => (0, 0.0, 0.0),
-                        };
-                        pre_cnt[i + 1] = pre_cnt[i] + c;
-                        pre_sum[i + 1] = pre_sum[i] + s;
-                        pre_sumsq[i + 1] = pre_sumsq[i] + q;
+                    let n = vals.len().next_power_of_two();
+                    let _charge = crate::engine::executor::mem_budget::force_charge_scoped(
+                        n.saturating_mul(2)
+                            .saturating_mul(std::mem::size_of::<Moments>()),
+                    )?;
+                    let mut tree = vec![(0, 0.0, 0.0); n * 2];
+                    for (i, value) in vals.iter().enumerate() {
+                        tree[n + i] = leaf(*value);
+                    }
+                    for i in (1..n).rev() {
+                        tree[i] = merge(tree[i * 2], tree[i * 2 + 1]);
                     }
                     for (pos, &row_idx) in partition.iter().enumerate() {
                         if pos % 256 == 0 {
                             crate::engine::cancel::check_cancelled()?;
                         }
                         let range = frame_ranges[pos];
-                        if range.end < range.start {
-                            result[row_idx] = Value::Null;
-                            continue;
+                        let mut state = (0, 0.0, 0.0);
+                        if range.end >= range.start {
+                            let (mut l, mut r) = (n + range.start, n + range.end + 1);
+                            while l < r {
+                                if l & 1 != 0 {
+                                    state = merge(state, tree[l]);
+                                    l += 1;
+                                }
+                                if r & 1 != 0 {
+                                    r -= 1;
+                                    state = merge(state, tree[r]);
+                                }
+                                l /= 2;
+                                r /= 2;
+                            }
                         }
-                        let (s, e) = (range.start, range.end + 1);
-                        result[row_idx] = finish(
-                            pre_cnt[e] - pre_cnt[s],
-                            pre_sum[e] - pre_sum[s],
-                            pre_sumsq[e] - pre_sumsq[s],
-                        );
+                        result[row_idx] = finish(state)?;
                     }
                 } else {
                     for (pos, &row_idx) in partition.iter().enumerate() {
@@ -3842,23 +3869,18 @@ fn evaluate_window_per_partition_inner(
                             crate::engine::cancel::check_cancelled()?;
                         }
                         let range = frame_ranges[pos];
-                        let (mut cnt, mut sum, mut sumsq) = (0i64, 0f64, 0f64);
+                        let mut state = (0, 0.0, 0.0);
                         if range.end >= range.start {
                             for frame_pos in range.start..=range.end {
                                 if frame_pos % 256 == 0 {
                                     crate::engine::cancel::check_cancelled()?;
                                 }
-                                if frame_position_excluded(&range, frame_pos) {
-                                    continue;
-                                }
-                                if let Some(x) = vals[frame_pos] {
-                                    cnt += 1;
-                                    sum += x;
-                                    sumsq += x * x;
+                                if !frame_position_excluded(&range, frame_pos) {
+                                    state = merge(state, leaf(vals[frame_pos]));
                                 }
                             }
                         }
-                        result[row_idx] = finish(cnt, sum, sumsq);
+                        result[row_idx] = finish(state)?;
                     }
                 }
             }

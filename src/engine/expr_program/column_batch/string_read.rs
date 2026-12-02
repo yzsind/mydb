@@ -97,6 +97,7 @@ pub(super) enum StringRead<'a> {
     FindSet {
         input: &'a ExprNode,
         needle: Text<'a>,
+        collation: Option<u16>,
     },
     ByteLength {
         input: &'a ExprNode,
@@ -376,6 +377,10 @@ impl<'a> StringRead<'a> {
             return Some(Self::FindSet {
                 input: &args[1],
                 needle: Text::node(&args[0])?,
+                collation: match &args[1] {
+                    ExprNode::Column(i) => schema.fields().get(*i)?.source.collation_id,
+                    _ => None,
+                },
             });
         }
         if matches!(
@@ -806,7 +811,11 @@ impl<'a> StringRead<'a> {
                     nulls: validity(&column),
                 })
             }
-            Self::FindSet { input, needle } => needle.with(|needle| {
+            Self::FindSet {
+                input,
+                needle,
+                collation,
+            } => needle.with(|needle| {
                 let column = operand(input, batch)?;
                 if !matches!(
                     column.as_ref(),
@@ -829,7 +838,14 @@ impl<'a> StringRead<'a> {
                             haystack
                                 .split(',')
                                 .position(|part| {
-                                    crate::engine::expr::default_strings_equal(part, needle)
+                                    crate::charset::compare_strings_by_id(
+                                        collation.unwrap_or_else(|| {
+                                            crate::charset::default_collation_info().id
+                                        }),
+                                        part,
+                                        needle,
+                                    )
+                                    .is_eq()
                                 })
                                 .map_or(0, |i| i + 1)
                         }

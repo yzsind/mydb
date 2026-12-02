@@ -4870,7 +4870,10 @@ fn classify_like_plan(
     let info = collation.unwrap_or_else(|| crate::charset::default_collation_info());
     let is_ci = !info.binary && !info.case_sensitive;
     if is_ci {
-        if escape.is_none() && pattern.is_ascii() {
+        if escape.is_none()
+            && pattern.is_ascii()
+            && !crate::charset::has_uca_ascii_ignorables(pattern)
+        {
             let folded = pattern.to_ascii_lowercase();
             let chars: Box<[char]> = folded.chars().collect();
             let plan = classify_like_plan_exact(&folded, None);
@@ -6905,6 +6908,7 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             } else if name.eq_ignore_ascii_case("LEAST") {
                 aggregate_input_collation(args, schema, "least")?
             } else if name.eq_ignore_ascii_case("STRCMP")
+                || name.eq_ignore_ascii_case("FIND_IN_SET")
                 || (name.eq_ignore_ascii_case("FIELD")
                     && crate::engine::expr::field_comparison_domain(
                         args.iter().map(|arg| input_expr_type(arg, schema)),

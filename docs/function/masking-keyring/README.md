@@ -4,6 +4,8 @@
 | --- | --- |
 | [`KEYRING_KEY_FETCH`](keyring_key_fetch.md) | Reads the specified key from the keyring. |
 | [`KEYRING_KEY_GENERATE`](keyring_key_generate.md) | Generates a key of the specified type and length in the keyring. |
+| [`KEYRING_KEY_LENGTH_FETCH`](keyring_key_length_fetch.md) | MySQL Enterprise key length in bytes. |
+| [`KEYRING_KEY_TYPE_FETCH`](keyring_key_type_fetch.md) | MySQL Enterprise alias for key type. |
 | [`KEYRING_KEY_LENGTH`](keyring_key_length.md) | Returns the length of the specified key in the keyring. |
 | [`KEYRING_KEY_REMOVE`](keyring_key_remove.md) | Removes the specified key from the keyring. |
 | [`KEYRING_KEY_STORE`](keyring_key_store.md) | Stores the given key data in the keyring. |
@@ -28,8 +30,9 @@ The keyring backend is a compatibility layer, not a protected key store. Its
 boundaries are:
 
 - **Lifetime**: keys exist only in process memory and are lost on restart.
-- **Isolation**: entries have no per-account ownership; a caller that knows an
-  ID can read or remove an entry created by another connection. Do not rely on
+- **Isolation**: all functions require global `EXECUTE` on both text and
+  prepared paths. Entries have no per-account ownership; an authorized caller
+  that knows an ID can read or remove an entry created by another connection. Do not rely on
   it to isolate credentials between database users.
 - **Capacity**: at most 1024 keys; 16 MiB combined IDs, types, and key data;
   64 KiB per key, 255-byte IDs, 64-byte types. Generating or storing a key

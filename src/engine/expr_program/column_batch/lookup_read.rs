@@ -286,7 +286,7 @@ impl<'a> LookupRead<'a> {
                     if let Some(first) = first {
                         index = 0;
                         for input in &inputs[1..] {
-                            if input.number(row).is_none_or(|n| n as f64 <= first as f64) {
+                            if input.number(row).is_none_or(|n| n <= first) {
                                 index += 1;
                             } else {
                                 break;

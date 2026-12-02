@@ -2506,6 +2506,10 @@ fn execute_recyclebin(
             .lock_wait_timeout
             .or_else(crate::engine::api::configured_global_lock_wait_timeout),
     );
+    if session.has_explicit_table_locks() && !matches!(command, Command::Show { .. }) {
+        return Err(crate::error::catalog::ER_LOCK_OR_ACTIVE_TRANSACTION
+            .error("UNLOCK TABLES before restoring or purging the recycle bin"));
+    }
     match command {
         Command::Show { database, pattern } => {
             let rows = db
@@ -3653,7 +3657,7 @@ fn auth_query_required_privileges<'q>(
 /// `KEYRING_*` functions operate on one process-wide key store with no
 /// per-account ownership, so any statement invoking them needs the global
 /// EXECUTE privilege (the MySQL keyring UDF requirement).
-fn statement_calls_keyring_function(statement: &Statement) -> bool {
+pub(in crate::engine::executor) fn statement_calls_keyring_function(statement: &Statement) -> bool {
     struct Find(bool);
     impl crate::parser::visit::AstVisitor for Find {
         fn enter_expr(&mut self, expr: &Expr) {

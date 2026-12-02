@@ -150,6 +150,7 @@ pub struct CursorSnapshot {
 #[derive(Debug)]
 struct CursorEntry {
     expired: AtomicBool,
+    fetching: Mutex<bool>,
     sql: Arc<str>,
     columns: u32,
     rows_fetched: AtomicU64,
@@ -244,15 +245,25 @@ impl CursorRegistry {
             return Vec::new();
         }
         let now = now_unix_ms();
-        let map = self.map.lock();
+        let mut map = self.map.lock();
         let mut evicted = Vec::new();
         for (key, entry) in map.iter() {
+            let fetching = entry.fetching.lock();
+            if *fetching {
+                continue;
+            }
             let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
             let idle = now.saturating_sub(last).max(0) as u64;
             if idle >= max_idle && !entry.expired.swap(true, Ordering::Relaxed) {
                 evicted.push(*key);
             }
         }
+        for key in &evicted {
+            map.remove(key);
+        }
+        self.stats
+            .closed_total
+            .fetch_add(evicted.len() as u64, Ordering::Relaxed);
         self.stats
             .evicted_idle_total
             .fetch_add(evicted.len() as u64, Ordering::Relaxed);
@@ -297,6 +308,7 @@ impl CursorRegistry {
         }
         let entry = Arc::new(CursorEntry {
             expired: AtomicBool::new(false),
+            fetching: Mutex::new(false),
             sql,
             columns,
             rows_fetched: AtomicU64::new(0),
@@ -372,6 +384,37 @@ pub struct CursorHandle {
 }
 
 impl CursorHandle {
+    pub(crate) fn begin_fetch(&self) -> Option<CursorActivity> {
+        let entry = self.entry.as_ref()?;
+        let mut fetching = entry.fetching.lock();
+        if entry.expired.load(Ordering::Relaxed) {
+            return None;
+        }
+        *fetching = true;
+        Some(CursorActivity(Arc::clone(entry)))
+    }
+
+    /// The owning idle connection checks only its own cursors. Avoid a
+    /// registry-wide sweep for every connection's timer tick.
+    pub(crate) fn expire_if_idle(&self) -> bool {
+        let Some(entry) = &self.entry else {
+            return true;
+        };
+        let fetching = entry.fetching.lock();
+        if *fetching {
+            return false;
+        }
+        let idle = now_unix_ms()
+            .saturating_sub(entry.last_active_unix_ms.load(Ordering::Relaxed) as i64)
+            .max(0) as u64;
+        if idle >= max_idle_ms() && !entry.expired.swap(true, Ordering::Relaxed) {
+            global()
+                .stats
+                .evicted_idle_total
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        entry.expired.load(Ordering::Relaxed)
+    }
     pub(crate) fn is_expired(&self) -> bool {
         self.entry
             .as_ref()
@@ -401,6 +444,17 @@ impl CursorHandle {
                 .last_active_unix_ms
                 .store(now_unix_ms() as u64, Ordering::Relaxed);
         }
+    }
+}
+
+pub(crate) struct CursorActivity(Arc<CursorEntry>);
+impl Drop for CursorActivity {
+    fn drop(&mut self) {
+        let mut fetching = self.0.fetching.lock();
+        self.0
+            .last_active_unix_ms
+            .store(now_unix_ms() as u64, Ordering::Relaxed);
+        *fetching = false;
     }
 }
 
@@ -506,7 +560,7 @@ mod tests {
         let evicted = r.evict_idle();
         assert_eq!(evicted, vec![key]);
         assert!(_h.is_expired());
-        assert_eq!(r.active_count(), 1);
+        assert_eq!(r.active_count(), 0);
         drop(_h);
         assert_eq!(r.active_count(), 0);
         assert_eq!(r.stats.evicted_idle_total.load(Ordering::Relaxed), 1);

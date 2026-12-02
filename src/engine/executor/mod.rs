@@ -4633,6 +4633,13 @@ impl QueryEngine for StorageQueryEngine {
                 // avoiding an AST clone, qualification, view expansion and
                 // repeated cache-key construction on every COM_QUERY hit.
                 let result = dispatch::ensure_xa_statement_allowed(session, &statement)
+                    .and_then(|()| {
+                        if dispatch::statement_calls_keyring_function(&statement) {
+                            authorize_statement(&self.db, session, &statement)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .and_then(|()| dispatch::enforce_account_resource_limits(session, &statement))
                     .and_then(|()| {
                         let (txn, _snapshot_guard) = if session.explicit_txn || !session.autocommit

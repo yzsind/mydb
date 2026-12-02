@@ -1370,6 +1370,7 @@ const INSTALL_TARGETS: &[&str] = &[
     "schemas",
     "objects",
     "system/catalog",
+    "system/sys_config.json",
     "system/undo",
     "system/object-owners",
     "system/wal",

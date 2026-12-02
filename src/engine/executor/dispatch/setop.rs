@@ -55,7 +55,8 @@ fn chained_union_all(
             .zip(sources)
             .enumerate()
             .filter(|(_, (target, source))| {
-                target.column_type == ColumnType::Vector
+                target.column_type != source.column_type
+                    || target.column_type == ColumnType::Vector
                     || matches!(target.column_type, ColumnType::Decimal { .. })
                     || (matches!(target.column_type, ColumnType::VarString | ColumnType::Blob)
                         && matches!(

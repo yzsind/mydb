@@ -46,6 +46,9 @@ pub(super) fn authorize_view_references_and_collect_security(
     let mut views = Vec::new();
     collect_statement_view_refs(db, session, statement, &mut views)?;
     if views.is_empty() {
+        if statement_calls_keyring_function(statement) {
+            authorize_statement(db, session, statement)?;
+        }
         return Ok(Vec::new());
     }
     // Authorize the unexpanded query before any DEFINER override exists.

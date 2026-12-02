@@ -4174,6 +4174,13 @@ impl SessionContext {
         self.current_query_token.as_ref()
     }
 
+    pub(crate) fn isolate_cursor_cancel_token(&mut self) {
+        self.current_query_token = self
+            .current_query_token
+            .as_ref()
+            .map(QueryCancelToken::isolated_statement);
+    }
+
     pub(crate) fn cancelled_error(&self) -> Option<QueryError> {
         // Single source of truth: the token's `check()` does the
         // generation comparison + latches the sticky bit, so the

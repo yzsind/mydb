@@ -98,11 +98,19 @@ pub(crate) fn restore(
     data_dir: &Path,
     txn_id: u64,
     intent: &PreparedBinlogRef,
+    imported: bool,
 ) -> Result<(), QueryError> {
-    // Disabling the source after restart cannot silently discard a prepared
-    // branch's already accepted logging obligation.
-    let manager = require_manager()?;
-    if manager.txn_len(txn_id) != 0 {
+    // Only a branch imported from another writable identity can be resolved
+    // without the source's binlog. A normal source restart retains its duty.
+    let manager = match manager() {
+        Some(manager) => Some(manager),
+        None if imported => None,
+        None => Some(require_manager()?),
+    };
+    if manager
+        .as_ref()
+        .is_some_and(|manager| manager.txn_len(txn_id) != 0)
+    {
         return Ok(());
     }
     let mut reader = IntentReader::new(data_dir, txn_id, intent)?;
@@ -136,6 +144,9 @@ pub(crate) fn restore(
     }
     // Transfer the reservation with the encoded payload; never briefly charge
     // the same restored transaction twice under a hard memory budget.
+    let Some(manager) = manager else {
+        return Ok(());
+    };
     manager.state.lock().pending.insert(
         txn_id,
         PendingBinlogTxn {

@@ -831,8 +831,7 @@ impl Database {
     /// else `None`. Unlike the snapshot read, this reflects rows committed
     /// after the statement snapshot — required so FK probes (taken under a
     /// row lock) cannot miss a just-committed parent/child and orphan a
-    /// row. FK key columns are scalar (indexed PK/unique), so no off-page
-    /// LOB materialization is needed.
+    /// row. Indexed strings can still be externalized by wide-row overflow.
     fn read_row_committed_or_own(
         &self,
         table: &TableSchema,
@@ -882,7 +881,17 @@ impl Database {
                                 UndoApply::UpdateDelta(Vec::new())
                             }
                         };
-                        (apply, rec.before_header, rec.before_values)
+                        let mut values = rec.before_values;
+                        if let Some(values) = values.as_mut() {
+                            // Delta before-images use sparse positions; materialize
+                            // full images only. Delta updates retain external refs.
+                            if matches!(apply, UndoApply::FullRow) {
+                                let mut refs = rec.before_external;
+                                refs.extend(rec.borrowed_external);
+                                self.materialize_external_into(rec.table_id, values, &refs)?;
+                            }
+                        }
+                        (apply, rec.before_header, values)
                     }
                     None => return Ok(None),
                 }

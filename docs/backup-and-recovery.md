@@ -313,6 +313,11 @@ After connecting, check the database and object lists, critical table row counts
 
 Recovery can retain unresolved prepared XA transactions, whose data remains invisible. PITR can apply subsequent source decisions from the archive; after making an independent instance writable, an administrator can also make local decisions using external transaction coordination information.
 
+An imported branch can be committed on an independent writable recovery instance
+without enabling the source's MySQL binlog. Its retained binlog intent is still
+validated for length and checksum. Restarting the original source with binlog
+disabled does not discard that source's prepared logging obligation.
+
 On the source, prepared XA commit and rollback decisions attempted during a backup capture freeze fail immediately rather than waiting. Retry the decision after the freeze ends.
 
 ## 7. Use a Recovery Image for Writable Workloads

@@ -3930,7 +3930,11 @@ pub(crate) fn match_like_pattern_with_info(
     if info.binary || info.case_sensitive {
         return match_like_pattern(value, pattern, escape);
     }
-    if escape.is_none() {
+    if escape.is_none()
+        && !(info.id == crate::charset::UTF8MB4_0900_AI_CI_ID
+            && (crate::charset::has_uca_ascii_ignorables(value)
+                || crate::charset::has_uca_ascii_ignorables(pattern)))
+    {
         let folded = LIKE_FOLD_SCRATCH.with(|cell| {
             let (vbuf, pbuf) = &mut *cell.borrow_mut();
             if !ascii_fold_lower(value, vbuf) || !ascii_fold_lower(pattern, pbuf) {
@@ -5181,6 +5185,8 @@ fn eval_expr_legacy_inner(
                 aggregate_expr_collations(args.iter(), table, "greatest")?
             } else if name.eq_ignore_ascii_case("LEAST") {
                 aggregate_expr_collations(args.iter(), table, "least")?
+            } else if name.eq_ignore_ascii_case("FIND_IN_SET") {
+                aggregate_expr_collations(args.iter(), table, "find_in_set")?
             } else if name.eq_ignore_ascii_case("STRCMP") {
                 aggregate_expr_collations(args.iter(), table, "comparison")?
             } else if xml::is_xml(name) {
@@ -5996,6 +6002,14 @@ where
             });
         }
     }
+    if name.eq_ignore_ascii_case("FIND_IN_SET") {
+        let operands: Vec<_> = args.iter().collect();
+        let collation = current_compare_collation_id()
+            .or(aggregate_static_expr_collations(&operands, "find_in_set")?);
+        return with_compare_collation(collation, || {
+            eval_function_inner(name, args, &mut eval_arg)
+        });
+    }
     if is_regexp_function(name) {
         let operands: Vec<_> = args.iter().take(2).collect();
         let resolved = aggregate_static_expr_collations(&operands, "regexp")?;
@@ -6123,8 +6137,8 @@ pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Resul
         "KEYRING_KEY_STORE" => expect_arg_count(name, args, 3),
         "KEYRING_KEY_FETCH" => expect_arg_count(name, args, 1),
         "KEYRING_KEY_REMOVE" => expect_arg_count(name, args, 1),
-        "KEYRING_KEY_LENGTH" => expect_arg_count(name, args, 1),
-        "KEYRING_KEY_TYPE" => expect_arg_count(name, args, 1),
+        "KEYRING_KEY_LENGTH" | "KEYRING_KEY_LENGTH_FETCH" => expect_arg_count(name, args, 1),
+        "KEYRING_KEY_TYPE" | "KEYRING_KEY_TYPE_FETCH" => expect_arg_count(name, args, 1),
         "CHAR_USING" => expect_arg_count(name, args, 2),
         "INSERT" => expect_arg_count(name, args, 4),
         "__FIND_IN_SET_SET" | "__FIND_IN_SET_SET_BINARY" => expect_min_args(name, args, 3),
@@ -7572,18 +7586,22 @@ fn eval_function_inner(
                 Ok(Value::Int(if removed { 1 } else { 0 }))
             })
         }
-        "KEYRING_KEY_LENGTH" => {
+        "KEYRING_KEY_LENGTH" | "KEYRING_KEY_LENGTH_FETCH" => {
             expect_arg_count(name, args, 1)?;
             let value = eval_one(name, args, &mut eval_arg)?;
             null_or(value, |value| {
                 let key_id = string_value(&value);
                 Ok(match crate::engine::keyring::length(&key_id) {
-                    Some(n) => Value::Int(n as i64),
+                    Some(n) => Value::Int(if upper == "KEYRING_KEY_LENGTH_FETCH" {
+                        i64::from(n / 8)
+                    } else {
+                        i64::from(n)
+                    }),
                     None => Value::Null,
                 })
             })
         }
-        "KEYRING_KEY_TYPE" => {
+        "KEYRING_KEY_TYPE" | "KEYRING_KEY_TYPE_FETCH" => {
             expect_arg_count(name, args, 1)?;
             let value = eval_one(name, args, &mut eval_arg)?;
             null_or(value, |value| {
@@ -7783,7 +7801,15 @@ fn eval_function_inner(
                 return Ok(Value::Null);
             }
             let binary = upper == "__FIND_IN_SET_SET_BINARY";
-            let ordinal = enum_ordinal_of(&values[0], &values[2..], !binary);
+            let ordinal = if binary {
+                let needle = string_value(&values[0]);
+                values[2..]
+                    .iter()
+                    .position(|value| string_value(value) == needle)
+                    .map_or(0, |index| index as i64 + 1)
+            } else {
+                enum_ordinal_of(&values[0], &values[2..], true)
+            };
             if ordinal <= 0 {
                 return Ok(Value::Int(0));
             }
@@ -7808,7 +7834,11 @@ fn eval_function_inner(
                         if binary {
                             s == needle
                         } else {
-                            default_strings_equal(s, &needle)
+                            compare_strings_with_collation(
+                                s,
+                                &needle,
+                                current_compare_collation_id(),
+                            ) == Ordering::Equal
                         }
                     })
                     .map(|p| p + 1)
@@ -8303,7 +8333,7 @@ fn eval_function_inner(
                 };
                 let locale = session_time_locale();
                 Ok(Value::String(
-                    locale.days[dt.weekday().num_days_from_monday() as usize].to_string(),
+                    locale.days[mysql_weekday_monday(dt.date())].to_string(),
                 ))
             })
         }
@@ -9789,7 +9819,7 @@ where
                 let Some(dt) = parse_temporal_function_datetime(&value, "datetime")? else {
                     return Ok(Value::Null);
                 };
-                Ok(Value::Int(dt.and_utc().timestamp() + 62_167_219_200))
+                Ok(Value::Int(mysql_to_seconds(dt)))
             })
         }
         "GET_FORMAT" => {
@@ -10319,7 +10349,7 @@ where
             if matches!(values[0], Value::Null) {
                 return Ok(Value::Int(-1));
             }
-            let target = numeric(&values[0])?;
+            let target = &values[0];
             let mut idx: i64 = 0;
             for value in values.iter().skip(1) {
                 if matches!(value, Value::Null) {
@@ -10329,7 +10359,13 @@ where
                     idx += 1;
                     continue;
                 }
-                if numeric(value)? <= target {
+                let order = match try_exact_numeric_cmp(value, target) {
+                    Some(order) => order,
+                    None => numeric(value)?
+                        .partial_cmp(&numeric(target)?)
+                        .unwrap_or(Ordering::Greater),
+                };
+                if order != Ordering::Greater {
                     idx += 1;
                 } else {
                     break;
@@ -13518,6 +13554,8 @@ fn find_position_collated(haystack: &str, needle: &str, start: i64, collation_id
     if collation_id == crate::charset::default_collation_info().id
         && haystack.is_ascii()
         && needle.is_ascii()
+        && !crate::charset::has_uca_ascii_ignorables(haystack)
+        && !crate::charset::has_uca_ascii_ignorables(needle)
     {
         return find_position_default(haystack, needle, start);
     }
@@ -13549,6 +13587,9 @@ pub(crate) fn match_collation_search_keys(
     needle_key: &[u8],
     start_index: usize,
 ) -> usize {
+    if needle_key.is_empty() && start_index < boundaries.len().saturating_sub(1) {
+        return start_index + 1;
+    }
     for char_index in start_index..boundaries.len().saturating_sub(1) {
         let key_start = boundaries[char_index];
         let Some(key_end) = key_start.checked_add(needle_key.len()) else {
@@ -14182,6 +14223,15 @@ pub(crate) fn mysql_calendar_day_number(year: i32, month: u32, day: u32) -> i64 
         days -= (m * 4 + 23) / 10;
     }
     days + y / 4 - ((y / 100 + 1) * 3) / 4
+}
+
+pub(crate) fn mysql_weekday_monday(date: NaiveDate) -> usize {
+    (mysql_calendar_day_number(date.year(), date.month(), date.day()) + 5).rem_euclid(7) as usize
+}
+pub(crate) fn mysql_to_seconds(dt: NaiveDateTime) -> i64 {
+    (i64::from(dt.date().num_days_from_ce()) + 365 + i64::from(dt.year() == 0 && dt.month() < 3))
+        * 86400
+        + i64::from(dt.time().num_seconds_from_midnight())
 }
 
 pub(crate) fn eval_dayofweek_value(v: &Value) -> Result<Value, QueryError> {
@@ -15032,7 +15082,7 @@ pub(crate) fn mysql_date_format(dt: &NaiveDateTime, format: &str) -> String {
         };
         match spec {
             'a' => {
-                out.push_str(locale.days_abbr[dt.weekday().num_days_from_monday() as usize]);
+                out.push_str(locale.days_abbr[mysql_weekday_monday(dt.date())]);
             }
             'b' => out.push_str(locale.months_abbr[dt.month0() as usize]),
             'D' => {
@@ -15125,9 +15175,13 @@ pub(crate) fn mysql_date_format(dt: &NaiveDateTime, format: &str) -> String {
             'v' => {
                 let _ = write!(out, "{:02}", mysql_calc_week(dt.date(), 3).1);
             }
-            'W' => out.push_str(locale.days[dt.weekday().num_days_from_monday() as usize]),
+            'W' => out.push_str(locale.days[mysql_weekday_monday(dt.date())]),
             'w' => {
-                let _ = write!(out, "{}", dt.weekday().num_days_from_sunday());
+                let _ = write!(
+                    out,
+                    "{}",
+                    ((mysql_weekday_monday(dt.date()) + 1) % 7) as u32
+                );
             }
             'X' => {
                 let _ = write!(out, "{:04}", mysql_calc_week(dt.date(), 2).0);
@@ -18340,19 +18394,32 @@ where
 {
     expect_min_args(name, args, 2)?;
     let values = eval_args(args, eval_arg)?;
-    if values.iter().any(|v| matches!(v, Value::Null)) {
+    if mode != "JSON_MERGE_PATCH" && values.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
     }
-    let mut merged = json_doc_owned(&values[0], 1, name)?;
-    for (idx, value) in values.iter().enumerate().skip(1) {
+    let mut merged: Option<OwnedJsonb> = None;
+    for (idx, value) in values.iter().enumerate() {
+        if matches!(value, Value::Null) {
+            merged = None;
+            continue;
+        }
         let rhs = json_doc_owned(value, idx + 1, name)?;
-        if mode == "JSON_MERGE_PATCH" {
-            json_merge_patch(&mut merged, rhs);
+        if idx == 0 {
+            merged = Some(rhs);
+        } else if mode == "JSON_MERGE_PATCH" {
+            if !matches!(rhs, OwnedJsonb::Object(_)) {
+                merged = Some(rhs);
+            } else if let Some(left) = merged.as_mut() {
+                json_merge_patch(left, rhs);
+            }
         } else {
-            merged = json_merge_preserve(merged, rhs);
+            merged = Some(json_merge_preserve(merged.unwrap(), rhs));
         }
     }
-    checked_json_value(merged.encode())
+    match merged {
+        Some(merged) => checked_json_value(merged.encode()),
+        None => Ok(Value::Null),
+    }
 }
 
 fn json_merge_patch(target: &mut OwnedJsonb, patch: OwnedJsonb) {
@@ -18583,12 +18650,25 @@ fn append_json_path_key_leg(key: &str, out: &mut String) {
     if ident {
         out.push_str(key);
     } else {
+        // Escape into the reusable traversal buffer without a temporary key.
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         out.push('"');
-        for c in key.chars() {
-            if matches!(c, '\\' | '"') {
-                out.push('\\');
+        for ch in key.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{8}' => out.push_str("\\b"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\u{c}' => out.push_str("\\f"),
+                '\r' => out.push_str("\\r"),
+                ch if ch <= '\u{1f}' => {
+                    out.push_str("\\u00");
+                    out.push(HEX[(ch as usize) >> 4] as char);
+                    out.push(HEX[(ch as usize) & 15] as char);
+                }
+                ch => out.push(ch),
             }
-            out.push(c);
         }
         out.push('"');
     }
@@ -22671,7 +22751,7 @@ pub(crate) fn expr_is_constant(expr: &Expr) -> bool {
 }
 
 fn function_is_runtime_dependent(upper: &str) -> bool {
-    if xml::is_xml(upper) {
+    if xml::is_xml(upper) || upper.starts_with("KEYRING_") {
         return true;
     }
     if crate::engine::http::is_function(upper) {
@@ -23228,7 +23308,10 @@ fn fold_constant_subexprs_inner_checked(expr: &mut Expr) {
             }
             Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("JSON_VALUE") => {
                 matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))
-                    if target.eq_ignore_ascii_case("JSON"))
+                    if target.eq_ignore_ascii_case("JSON")
+                        || target.trim().to_ascii_uppercase().starts_with("SIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("UNSIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("DECIMAL"))
             }
             _ => false,
         };
@@ -28962,6 +29045,9 @@ where
             let upper = name.to_ascii_uppercase();
             match upper.as_str() {
                 "CAST" => cast_target_name(args).is_some_and(|target| target == "UNSIGNED"),
+                "JSON_VALUE" => {
+                    matches!(args.get(2), Some(Expr::Literal(Literal::String(target))) if target.trim().to_ascii_uppercase().starts_with("UNSIGNED"))
+                }
                 "MIN" | "MAX" | "ABS" | "ROUND" | "TRUNCATE" | "CEIL" | "CEILING" | "FLOOR" => args
                     .first()
                     .is_some_and(|arg| expr_result_unsigned(arg, resolve_column)),
@@ -33500,6 +33586,31 @@ mod json_search_iterator_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod release1202_path_tests {
+    use super::*;
+    #[test]
+    fn release1202_json_search_key_escaping_matches_json_grammar() {
+        let keys = (0..32)
+            .map(|cp| format!("a{}b", char::from_u32(cp).unwrap()))
+            .chain(
+                ["a b", "\"", "\\", "中", "😀"]
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        for key in keys {
+            let mut path = "$".to_string();
+            append_json_path_key_leg(&key, &mut path);
+            assert_eq!(
+                path,
+                format!("$.{}", serde_json::to_string(&key).unwrap()),
+                "{key:?}"
+            );
+            crate::engine::json::JsonPath::parse(&path).unwrap();
         }
     }
 }

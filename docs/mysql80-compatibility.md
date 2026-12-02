@@ -102,7 +102,7 @@ results or affected-row counts with MySQL:
 - **TLS / mTLS**: advertised by default; `REQUIRE X509 / SUBJECT / ISSUER / CIPHER` supported. cert/key are used when provided, otherwise a temporary self-signed certificate is generated (providing only one of them fails at startup).
 - **Authentication transport security**: `caching_sha2_password` and `sha256_password` full authentication require RSA-encrypted passwords on non-TLS connections; plaintext full authentication is accepted only over TLS.
 - Account matching follows the MySQL 8.0.46 Host-first order for literal IP/hostname, CIDR, netmask, wildcard, and anonymous accounts; `CURRENT_USER()` returns the authorization ID actually matched.
-- **Prepared statements**: strict single-statement PREPARE, full parameter typing, the global `max_prepared_stmt_count`, long data, server-side read-only cursors (process-level registry, throttled by `MYDB_CURSOR_*`), and prepared CALL with multiple result sets/OUT parameters. Input that cannot be prepared or contains multiple statements fails explicitly at the PREPARE stage and is never executed via text substitution.
+- **Prepared statements**: strict single-statement PREPARE, full parameter typing, the global `max_prepared_stmt_count`, long data, server-side read-only cursors (process-level registry, throttled by `MYDB_CURSOR_*`), and prepared CALL with multiple result sets/OUT parameters. Opened cursor workers are isolated from later commands and expired EXECUTE deadlines while retaining connection cancellation. Each cursor FETCH refreshes cancellation state and applies the session execution deadline; idle expiry releases registry capacity and the streaming snapshot even if its connection sends no command. Input that cannot be prepared or contains multiple statements fails explicitly at the PREPARE stage and is never executed via text substitution.
 - **`CLIENT_OPTIONAL_RESULTSET_METADATA`**: a real session-only `resultset_metadata={FULL|NONE}`; both PREPARE_OK and text/binary result sets carry `metadata_follows`.
 - **Capability negotiation**: client flags are intersected with the server's advertisement; FOUND_ROWS, INTERACTIVE, MULTI_RESULTS, PS_MULTI_RESULTS, QUERY_ATTRIBUTES, and SESSION_TRACK are supported. Multi-factor authentication is not implemented, so the MFA bit is not advertised.
 - **Protocol compression**: zlib and feature-gated zstd are supported; `zstd-compression` is enabled by default, so both are available in the default build. The master switch is `MYDB_COMPRESS_PROTOCOL` and the per-algorithm switches are `MYDB_COMPRESS_ZLIB` / `MYDB_COMPRESS_ZSTD`; when disabled, the corresponding capability is not advertised, and when both algorithms are negotiated, zstd is preferred.
@@ -1025,9 +1025,9 @@ lists actual public indexes; heap tables do not invent an implicit PRIMARY index
 `sys.sys_config` settings are written to `system/sys_config.json` under the
 data directory, with a single statement committing via atomic file replacement;
 DML inside explicit transactions/XA returns a not-supported error to avoid a
-spurious success result on rollback. It does not yet participate in
-InnoDB/WAL/replication transactions; the InnoDB name in `SHOW CREATE TABLE`
-exists purely for MySQL-compatible display.
+spurious success result on rollback. Successful standalone changes are recorded
+in WAL and included in native replication and physical/PITR recovery. The InnoDB
+name in `SHOW CREATE TABLE` exists purely for MySQL-compatible display.
 - `mysql`: `user`, `db`, `tables_priv`, `columns_priv`, `procs_priv`, `global_grants`, `role_edges`, `default_roles`, `password_history`, `help_*`, `time_zone*`, `server_cost`/`engine_cost`, `innodb_{table,index}_stats`, `slave_*_info`, `gtid_executed`, etc.; `general_log`/`slow_log` are CSV-engine tables.
 
 ➕ **mydb-specific IS views** (namespaced by the `MYDB_` prefix): `MYDB_DDL_JOBS`, `MYDB_PREPARED_XA_TRANSACTIONS`, `MYDB_CURSORS`, `MYDB_CACHES`, `MYDB_PLAN_CACHE_ENTRIES`, `MYDB_VECTOR_INDEXES`, `MYDB_MEMORY_ADVISOR`, `MYDB_UNDO_HISTORY`, `MYDB_TEMPORAL_HISTORY`, `MYDB_STATS_HEALTH`, `MYDB_ZONE_MAPS`, `MYDB_ZONE_MAP_STORAGE`, `MYDB_SEQUENCES`, `MYDB_ROW_SECURITY_POLICIES`, `MYDB_AI_MODELS`, `MYDB_AI_CONNECTIONS`, `MYDB_AI_SECRETS`, `MYDB_AI_RUNTIME_STATUS`, `MYDB_RECYCLEBIN`, `MYDB_ENGINE_STATUS`.

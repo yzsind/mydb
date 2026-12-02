@@ -1532,6 +1532,12 @@ impl Database {
                     ),
                 ));
             }
+            // Successful DROP TEMPORARY is not rolled back. Its unique storage
+            // IDs have been retired; only their volatile undo can be skipped.
+            if is_temp_table_id(record.table_id) && self.table_by_id_checked(record.table_id)?.is_none() {
+                undo_ptr = record.prev_undo_ptr;
+                continue;
+            }
             batch_records += 1;
             batch_bytes = batch_bytes.saturating_add(if record.cached_size != 0 {
                 record.cached_size as usize

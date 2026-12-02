@@ -437,7 +437,9 @@ pub(super) fn scan_plan_table_projected(
                 alias: table.alias.clone(),
                 column: table.schema.columns[i].name.clone(),
                 column_type: table.schema.result_type(i),
-                source: Default::default(),
+                source: table
+                    .schema
+                    .wire_column_source_with_alias(i, table.alias.as_deref()),
             })
         })
         .collect();
@@ -7617,7 +7619,9 @@ pub(super) fn null_extend_right_table(
                         alias: right_table.alias.clone(),
                         column: column.name.clone(),
                         column_type: right_table.schema.result_type(idx),
-                        source: Default::default(),
+                        source: right_table
+                            .schema
+                            .wire_column_source_with_alias(idx, right_table.alias.as_deref()),
                     }),
                     value: Value::Null,
                 });
@@ -7632,7 +7636,9 @@ pub(super) fn null_extend_right_table(
                     alias: right_table.alias.clone(),
                     column: column.name.clone(),
                     column_type: right_table.schema.result_type(idx),
-                    source: Default::default(),
+                    source: right_table
+                        .schema
+                        .wire_column_source_with_alias(idx, right_table.alias.as_deref()),
                 }),
                 value: Value::Null,
             });

@@ -2364,6 +2364,11 @@ pub(super) fn execute_parallel_rollup_aggregate(
     let partition_mask = num_partitions - 1;
     let hasher_state = ahash::RandomState::new();
     let group_by_len = group_by.len();
+    let group_collations: Vec<_> = group_by
+        .iter()
+        .map(|expr| super::eval::plan_expr_collation(expr, &input_rows[0]).map(|info| info.id))
+        .collect();
+    let group_collations_ref = &group_collations;
     let chunk = input_rows.len().div_ceil(p);
     let mut input_chunks: Vec<Vec<PlanRow>> = Vec::with_capacity(p);
     {
@@ -2654,6 +2659,7 @@ pub(super) fn execute_parallel_rollup_aggregate(
                                 group_by_len,
                                 states,
                                 having,
+                                group_collations_ref,
                                 rollup_topk_hint.clone(),
                             )
                         })

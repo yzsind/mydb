@@ -359,7 +359,7 @@ fn ddl_1120_exchange_rejects_generation_relocation_atomically() {
 }
 
 #[test]
-fn ddl_1120_fk_rename_rejects_non_atomic_compound() {
+fn ddl_1120_fk_compound_rename_rolls_back_failed_check() {
     let dir = fixture();
     let e = open_test_engine(dir.path());
     for sql in [
@@ -369,8 +369,14 @@ fn ddl_1120_fk_rename_rejects_non_atomic_compound() {
     ] {
         e.execute(sql).unwrap();
     }
-    reject(&e, "ALTER TABLE p CHANGE a b INT, ADD CHECK(b<0)", 1846);
+    reject(&e, "ALTER TABLE p CHANGE a b INT, ADD CHECK(b<0)", 3819);
     e.execute("INSERT INTO c VALUES(1)").unwrap();
     e.execute("SELECT a FROM p").unwrap();
     reject(&e, "INSERT INTO c VALUES(2)", 1452);
+    e.execute("ALTER TABLE p CHANGE a b INT, ADD CHECK(b>0)")
+        .unwrap();
+    e.execute("SELECT b FROM p").unwrap();
+    reject(&e, "INSERT INTO p VALUES(-1)", 3819);
+    e.execute("INSERT INTO p VALUES(2)").unwrap();
+    e.execute("INSERT INTO c VALUES(2)").unwrap();
 }

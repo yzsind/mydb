@@ -2896,6 +2896,7 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                             // The conflict vanished while waiting; retry INSERT.
                             continue;
                         };
+                        let update_savepoint = db.statement_savepoint(txn.txn_id)?;
                         let result = apply_insert_duplicate::<TRIGGERS>(
                             db,
                             &mut hooks,
@@ -2913,8 +2914,12 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                             Ok(result) => result,
                             Err(err)
                                 if ignore
-                                    && err.is(crate::error::catalog::ER_VIEW_CHECK_FAILED) =>
+                                    && err.is_any(&[
+                                        crate::error::catalog::ER_VIEW_CHECK_FAILED,
+                                        crate::error::catalog::ER_DUP_ENTRY,
+                                    ]) =>
                             {
+                                db.rollback_to_statement_savepoint(txn.txn_id, update_savepoint)?;
                                 record_ignore_warning(db, &err);
                                 unchanged_duplicates += 1;
                                 continue 'source;

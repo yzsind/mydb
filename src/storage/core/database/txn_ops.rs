@@ -7443,6 +7443,29 @@ impl Database {
         Ok(prepare_scn)
     }
 
+    fn prepared_binlog_is_imported(&self, branch: &crate::xa::PreparedXa) -> Result<bool, QueryError> {
+        if !branch.recovered { return Ok(false); }
+        if let Some(image) = crate::backup::native::inspect(&self.data_dir)? {
+            if image.seal.as_ref().is_some_and(|seal| seal.visibility_state.prepared.iter()
+                .any(|p| p.txn_id == branch.txn_id && p.xid == branch.xid)) {
+                return Ok(true);
+            }
+        }
+        let role = crate::repl::role::load(&self.data_dir).map_err(io_err)?;
+        let Some(role) = role.filter(|r| r.role == crate::repl::role::Role::Master && r.parent_timeline_uuid.is_some()) else {
+            return Ok(false);
+        };
+        let scan = LogManager::scan(&self.data_dir)?;
+        let mut imported = false;
+        for record in scan.records.records().only(&[crate::wal::WalRecordType::PrepareTxn]) {
+            let record = record?;
+            if record.txn_id == branch.txn_id {
+                imported = record.lsn <= role.fork_lsn;
+            }
+        }
+        Ok(imported)
+    }
+
     pub fn commit_prepared(&self, xid: &crate::xa::Xid) -> Result<u64, QueryError> {
         self.ensure_writable()?;
         let _completion = self.recovered_vector_completion.lock();
@@ -7463,7 +7486,8 @@ impl Database {
         let result: Result<u64, QueryError> = (|| {
             let intents = self.prepare_vector_completion(&prepared)?;
             if let Some(intent) = &prepared.binlog {
-                crate::binlog::prepared::restore(&self.data_dir, txn_id, intent)?;
+                crate::binlog::prepared::restore(&self.data_dir, txn_id, intent,
+                    !crate::binlog::enabled() && self.prepared_binlog_is_imported(&prepared)?)?;
             }
             let scn = self.commit_txn(txn_id)?;
             self.finish_vector_completion(&intents)?;

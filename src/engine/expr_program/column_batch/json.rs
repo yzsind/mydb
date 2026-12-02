@@ -270,7 +270,12 @@ impl JsonRead {
         let raw = data.get(offsets[row] as usize..offsets[row + 1] as usize)?;
         let mut value = JsonbRef::new(raw).ok()?;
         for path in &self.paths {
-            let Some(next) = path.eval_one(value) else {
+            let selected = if matches!(self.output, Output::Keys) {
+                path.eval_one_without_auto_wrap(value)
+            } else {
+                path.eval_one(value)
+            };
+            let Some(next) = selected else {
                 return Some(None);
             };
             value = next;

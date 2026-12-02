@@ -979,6 +979,7 @@ struct PreparedCursor {
 impl PreparedCursor {
     fn pull_row(&mut self) -> Result<Option<Vec<crate::types::Value>>, crate::types::QueryError> {
         self.cancel.check()?;
+        crate::engine::cancel::check_cancelled()?;
         if let Some(row) = self.lookahead.take() {
             return Ok(Some(row));
         }
@@ -3017,9 +3018,19 @@ where
             }
             let deadline = idle_timer.wait(idle_timeout);
             tokio::pin!(deadline);
+            let sweep_ms = crate::engine::cursor_registry::max_idle_ms().clamp(1, 1000);
+            let mut cursor_sweep =
+                tokio::time::interval(std::time::Duration::from_millis(sweep_ms));
             loop {
                 tokio::select! {
                     result = &mut read => return result,
+                    _ = cursor_sweep.tick(), if self.prepared.values().any(|p| p.cursor.is_some()) => {
+                        for entry in self.prepared.values_mut() {
+                            if entry.cursor.as_ref().is_some_and(|c| c._registry_handle.expire_if_idle()) {
+                                entry.cursor = None;
+                            }
+                        }
+                    },
                     _ = &mut deadline => break true,
                     _ = shutdown.as_mut() => return Ok(None),
                     _ = handle.notified() => {
@@ -3451,6 +3462,13 @@ where
 
         crate::engine::cursor_registry::named_close_for_connection(self.connection_id);
         self.clear_prepared();
+        self.parsed_statement_l0 = None;
+        self.text_statement_l0 = None;
+        self.text_result_metadata = None;
+        self.txn_admission = None;
+        self.registered_replica_guard = None;
+        self.semi_sync_replica_requested = false;
+        self.dump_server_id = None;
         self.context = Box::new(context);
         self.init_connection_timeouts();
         self.process_database = request
@@ -5477,13 +5495,11 @@ where
         if send_prepare_metadata {
             if let Some(metadata) = prepare_metadata.as_ref() {
                 for packet in metadata.column_definitions.iter() {
-                    batch.write_packet(sequence_id, packet).await?;
-                    sequence_id = sequence_id.wrapping_add(1);
+                    sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
                 }
             } else if let Some(definitions) = fallback_column_definitions.as_ref() {
                 for packet in definitions {
-                    batch.write_packet(sequence_id, packet).await?;
-                    sequence_id = sequence_id.wrapping_add(1);
+                    sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
                 }
             }
         }
@@ -5660,6 +5676,11 @@ where
                 return Ok(());
             }
         };
+        if cursor_requested {
+            // Keep the command's existing baseline: re-snapshotting here could
+            // swallow a KILL received while parsing EXECUTE.
+            self.context.isolate_cursor_cancel_token();
+        }
         if let Some(param_types) = parsed.param_types.take() {
             if let Some(entry) = self.prepared.get_mut(&statement_id) {
                 let new_bytes = param_types
@@ -6364,6 +6385,7 @@ where
                     first_sequence_id,
                 )
                 .await?;
+                first_sequence_id.wrapping_add(1)
             } else {
                 write_cached_result_set_header_batched(
                     &mut batch,
@@ -6372,14 +6394,8 @@ where
                     server_status,
                     first_sequence_id,
                 )
-                .await?;
+                .await?
             }
-            result_row_start_sequence_id(
-                columns,
-                client_capabilities,
-                self.context.resultset_metadata_full,
-                first_sequence_id,
-            )
         } else {
             write_result_set_header_batched(
                 &mut batch,
@@ -6543,13 +6559,7 @@ where
                 server_status,
                 self.command_response_sequence,
             )
-            .await?;
-            result_row_start_sequence_id(
-                &metadata.columns,
-                client_capabilities,
-                true,
-                self.command_response_sequence,
-            )
+            .await?
         };
         for chunk in rows.chunks(256) {
             if bigint_rows {
@@ -7278,6 +7288,17 @@ where
             }
         };
         let has_rows = lookahead.is_some();
+        if has_rows {
+            if let Some(token) = self.context.current_cancel_token() {
+                if let Err(err) = token.detach_open_cursor() {
+                    drop(cursor);
+                    drop(registry_handle);
+                    self.write_error_packet(self.command_response_sequence, &err)
+                        .await?;
+                    return Ok(());
+                }
+            }
+        }
         let status = self.server_status()
             | if has_rows {
                 SERVER_STATUS_CURSOR_EXISTS
@@ -7464,8 +7485,24 @@ where
                 .await?;
             return Ok(());
         };
+        let Some(_activity) = prepared_cursor._registry_handle.begin_fetch() else {
+            let err =
+                crate::error::catalog::ER_UNKNOWN_STMT_HANDLER.error("server-side cursor expired");
+            self.write_error_packet(self.command_response_sequence, &err)
+                .await?;
+            return Ok(());
+        };
         let result_charset =
             crate::charset::resolve_result_charset(self.context.character_set_results.as_deref());
+        prepared_cursor.cancel = self
+            .context
+            .current_cancel_token()
+            .cloned()
+            .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop);
+        let fetch_deadline = (self.context.sysvars.max_execution_time_ms != 0).then(|| {
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(self.context.sysvars.max_execution_time_ms)
+        });
         let columns = prepared_cursor.columns.clone();
         let mut remaining = count;
         let mut sequence_id = self.command_response_sequence;
@@ -7497,6 +7534,16 @@ where
             });
             let chunk_bytes = stream_offload_batch_bytes();
             let work = move || {
+                let _command = crate::engine::cancel::enter_cursor_command(
+                    prepared_cursor.cancel.clone(),
+                    fetch_deadline
+                        .map(|d| {
+                            d.saturating_duration_since(std::time::Instant::now())
+                                .max(std::time::Duration::from_nanos(1))
+                        })
+                        .unwrap_or(std::time::Duration::ZERO),
+                );
+
                 let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(chunk_rows);
                 let mut encoded_bytes = 0usize;
                 let mut memory_charge =
@@ -9334,26 +9381,6 @@ fn enable_negotiated_compression(
     Ok(())
 }
 
-fn result_row_start_sequence_id(
-    columns: &[Column],
-    client_capabilities: u32,
-    metadata_full: bool,
-    first_sequence_id: u8,
-) -> u8 {
-    if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0 && !metadata_full {
-        return first_sequence_id.wrapping_add(1);
-    }
-    let eof_count = if client_capabilities & CLIENT_DEPRECATE_EOF != 0 {
-        0
-    } else {
-        1
-    };
-    first_sequence_id
-        .wrapping_add(1)
-        .wrapping_add(columns.len() as u8)
-        .wrapping_add(eof_count)
-}
-
 fn stmt_execute_cursor_mode(flags: u8) -> Result<bool, QueryError> {
     const CURSOR_TYPE_NO_CURSOR: u8 = 0x00;
     const CURSOR_TYPE_READ_ONLY: u8 = 0x01;
@@ -9497,9 +9524,9 @@ where
         });
     }
     write_lenenc_int(&mut column_count, columns.len() as u64);
-    batch.write_packet(first_sequence_id, &column_count).await?;
-
-    let mut sequence_id = first_sequence_id.wrapping_add(1);
+    let mut sequence_id = batch
+        .write_packet_seq(first_sequence_id, &column_count)
+        .await?;
     // Reuse one buffer across all columns — the `_into` variant clears it
     // per column, so a wide result set no longer allocates one `Vec` per
     // column-definition packet on every query.
@@ -9512,20 +9539,14 @@ where
             &column.source,
             fallback_collation,
         );
-        batch.write_packet(sequence_id, &col_def).await?;
-        sequence_id = sequence_id.wrapping_add(1);
+        sequence_id = batch.write_packet_seq(sequence_id, &col_def).await?;
     }
 
     if send_metadata && client_capabilities & CLIENT_DEPRECATE_EOF == 0 {
         let eof = eof_packet_with_status(server_status);
-        batch.write_packet(sequence_id, &eof).await?;
+        sequence_id = batch.write_packet_seq(sequence_id, &eof).await?;
     }
-    Ok(result_row_start_sequence_id(
-        columns,
-        client_capabilities,
-        metadata_full,
-        first_sequence_id,
-    ))
+    Ok(sequence_id)
 }
 
 async fn write_cached_result_set_header_batched<W>(
@@ -9534,7 +9555,7 @@ async fn write_cached_result_set_header_batched<W>(
     client_capabilities: u32,
     server_status: u16,
     first_sequence_id: u8,
-) -> io::Result<()>
+) -> io::Result<u8>
 where
     W: AsyncWrite + Unpin,
 {
@@ -9554,21 +9575,18 @@ where
     } else {
         &metadata.column_count_packet
     };
-    batch
-        .write_packet(first_sequence_id, column_count_bytes)
+    let mut sequence_id = batch
+        .write_packet_seq(first_sequence_id, column_count_bytes)
         .await?;
-
-    let mut sequence_id = first_sequence_id.wrapping_add(1);
     for packet in metadata.column_definitions.iter() {
-        batch.write_packet(sequence_id, packet).await?;
-        sequence_id = sequence_id.wrapping_add(1);
+        sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
     }
 
     if client_capabilities & CLIENT_DEPRECATE_EOF == 0 {
         let eof = eof_packet_with_status(server_status);
-        batch.write_packet(sequence_id, &eof).await?;
+        sequence_id = batch.write_packet_seq(sequence_id, &eof).await?;
     }
-    Ok(())
+    Ok(sequence_id)
 }
 
 async fn write_cached_result_set_header_metadata_none_batched<W>(
@@ -15515,17 +15533,19 @@ mod tests {
         assert_eq!(binary_i32_row(&row3.payload), 30);
         assert!(eof_status(&eof.payload) & SERVER_STATUS_LAST_ROW_SENT != 0);
 
-        // Re-executing must reopen a cursor; cancellation also covers
-        // materialized results and the prefetched lookahead row.
+        // A KILL received between commands must not poison a later FETCH.
         write_packet(&mut client, 0, &execute).await.unwrap();
         for _ in 0..3 {
             read_packet(&mut client).await.unwrap().unwrap();
         }
         killer.kill_query(1).unwrap();
         write_packet(&mut client, 0, &fetch).await.unwrap();
-        let err = read_packet(&mut client).await.unwrap().unwrap();
-        assert_eq!(err.payload[0], 0xff);
-        assert_eq!(u16::from_le_bytes([err.payload[1], err.payload[2]]), 1317);
+        let row1 = read_packet(&mut client).await.unwrap().unwrap();
+        let row2 = read_packet(&mut client).await.unwrap().unwrap();
+        let eof = read_packet(&mut client).await.unwrap().unwrap();
+        assert_eq!(binary_i32_row(&row1.payload), 10);
+        assert_eq!(binary_i32_row(&row2.payload), 20);
+        assert!(eof_status(&eof.payload) & SERVER_STATUS_CURSOR_EXISTS != 0);
         write_packet(&mut client, 0, &[COM_PING]).await.unwrap();
         assert_eq!(
             read_packet(&mut client).await.unwrap().unwrap().payload[0],
@@ -16398,3 +16418,37 @@ mod release_audit_sql_tests {
 #[cfg(test)]
 #[path = "session/stream_header_contract_tests.rs"]
 mod stream_header_contract_tests;
+
+#[cfg(test)]
+mod release1202_header_tests {
+    use super::*;
+    #[tokio::test]
+    async fn release1202_cached_and_uncached_metadata_advance_by_physical_frames() {
+        let columns = vec![Column {
+            name: "x".into(),
+            column_type: crate::types::ColumnType::LongLong,
+            source: crate::types::ColumnSource {
+                org_table: "x".repeat(17_000_000),
+                ..Default::default()
+            },
+        }];
+        let metadata = PreparedResultMetadata::from_columns(&columns, 255).unwrap();
+        for caps in [0, CLIENT_DEPRECATE_EOF] {
+            let mut sink = tokio::io::sink();
+            let mut batch = PacketBatchWriter::new(&mut sink);
+            let expected = if caps == 0 { 5 } else { 4 };
+            assert_eq!(
+                write_cached_result_set_header_batched(&mut batch, &metadata, caps, 2, 1)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(
+                write_result_set_header_batched(&mut batch, &columns, caps, true, 255, 2, 1)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}

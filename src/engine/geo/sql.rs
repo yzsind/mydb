@@ -1635,7 +1635,10 @@ fn line_interpolate(
         let mut traversed = 0.0;
         for segment in coords.windows(2) {
             let length = coord_distance(segment[0], segment[1]);
-            if target <= traversed + length || length == 0.0 {
+            if length == 0.0 {
+                continue;
+            }
+            if target <= traversed + length {
                 let ratio = if length == 0.0 {
                     0.0
                 } else {

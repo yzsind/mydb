@@ -5342,6 +5342,11 @@ fn parse_routine_assignments<'a>(
 
 fn parse_routine_set(sql: &str) -> Result<RoutineStmt, ParseError> {
     let body = sql[consume_keyword_at(sql, 0, "SET").unwrap_or(0)..].trim();
+    if let Some(statement) = parse_role_statement(sql)? {
+        // Preserve the ordinary execution and authorization path.
+        let _ = statement;
+        return Ok(RoutineStmt::Sql(sql.to_string()));
+    }
     let assignments = parse_routine_assignments(body, "SET assignment requires = or :=")?
         .map(|(lhs, value)| Ok((parse_routine_target(lhs)?, value)))
         .collect::<Result<Vec<_>, ParseError>>()?;
