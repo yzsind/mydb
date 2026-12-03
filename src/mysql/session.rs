@@ -1830,12 +1830,13 @@ where
             move || {
                 let result = execute_init_connect_sql(engine.as_ref(), &mut context, &sql);
                 (context, result)
-            })
-            .await
-            .map_err(|err| {
-                self.recover_parked_context();
-                query_join_error(err)
-            })?;
+            },
+        )
+        .await
+        .map_err(|err| {
+            self.recover_parked_context();
+            query_join_error(err)
+        })?;
         self.restore_context(context);
         self.process_database = (!self.context.current_database.is_empty())
             .then(|| self.context.current_database.clone());
@@ -3318,8 +3319,9 @@ where
             move || {
                 let result = engine.reset_session(&mut context);
                 (context, result)
-            })
-            .await;
+            },
+        )
+        .await;
         let (old_context, result) = match reset {
             Ok(pair) => pair,
             Err(join_err) => {
@@ -5157,7 +5159,8 @@ where
                     .execute_load_data_statement_from_reader(&mut context, statement, reader)
                     .and_then(QueryResponse::materialize);
                 (context, result)
-            });
+            },
+        );
 
         let mut pipe_error: Option<QueryError> = None;
         let last_seq = loop {
@@ -8239,9 +8242,10 @@ where
             move || {
                 let result = engine.execute(&mut context, &sql);
                 (context, result)
-            })
-            .await
-            .map_err(|err| self.recover_join_error(err))?;
+            },
+        )
+        .await
+        .map_err(|err| self.recover_join_error(err))?;
         self.restore_context(context);
         result
     }
@@ -8645,8 +8649,9 @@ where
                     }
                 });
                 (context, dml_state, select_state, result)
-            })
-            .await;
+            },
+        )
+        .await;
         match joined {
             Ok((context, dml_state, select_state, result)) => {
                 self.restore_context(context);
@@ -8678,7 +8683,8 @@ where
                 let result =
                     routine_results::with_sink(sink, || engine.execute(&mut context, &sql));
                 (context, result)
-            });
+            },
+        );
         let (context, result) = self
             .finish_routine_job(job, receiver)
             .await
@@ -8709,9 +8715,10 @@ where
                             .map(|columns| (parsed, columns))
                     });
                 (context, result)
-            })
-            .await
-            .map_err(|err| self.recover_join_error(err))?;
+            },
+        )
+        .await
+        .map_err(|err| self.recover_join_error(err))?;
         self.restore_context(context);
 
         result
@@ -8779,7 +8786,8 @@ where
                     context.completion_admission.permit.take();
                 }
                 (context, result)
-            });
+            },
+        );
         match job.await {
             Ok((mut context, result)) => {
                 if handoff {
@@ -9260,9 +9268,10 @@ where
             move || {
                 let result = engine.close_session(&mut context);
                 (context, result)
-            })
-            .await
-            .map_err(|err| self.recover_join_error(err))?;
+            },
+        )
+        .await
+        .map_err(|err| self.recover_join_error(err))?;
         self.restore_context(context);
         self.context.refresh_cancel_generations();
         result

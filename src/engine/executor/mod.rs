@@ -7756,20 +7756,16 @@ fn wait_for_lock_signal_or_cancel(
         row.lock_status == "PENDING" && row.owner_thread_id == Some(session.connection_id as u64)
     });
     let metadata_wait_state = metadata.as_ref().map(|row| match row.object_type {
-            "SCHEMA" => crate::engine::session_registry::ProcessState::WaitingSchemaMetadataLock,
-            "EVENT" => crate::engine::session_registry::ProcessState::WaitingEventMetadataLock,
-            "FUNCTION" => {
-                crate::engine::session_registry::ProcessState::WaitingFunctionMetadataLock
-            }
-            "PROCEDURE" => {
-                crate::engine::session_registry::ProcessState::WaitingProcedureMetadataLock
-            }
-            "TRIGGER" => crate::engine::session_registry::ProcessState::WaitingTriggerMetadataLock,
-            "GLOBAL" | "COMMIT" => {
-                crate::engine::session_registry::ProcessState::WaitingGlobalMetadataLock
-            }
-            _ => crate::engine::session_registry::ProcessState::WaitingTableMetadataLock,
-        });
+        "SCHEMA" => crate::engine::session_registry::ProcessState::WaitingSchemaMetadataLock,
+        "EVENT" => crate::engine::session_registry::ProcessState::WaitingEventMetadataLock,
+        "FUNCTION" => crate::engine::session_registry::ProcessState::WaitingFunctionMetadataLock,
+        "PROCEDURE" => crate::engine::session_registry::ProcessState::WaitingProcedureMetadataLock,
+        "TRIGGER" => crate::engine::session_registry::ProcessState::WaitingTriggerMetadataLock,
+        "GLOBAL" | "COMMIT" => {
+            crate::engine::session_registry::ProcessState::WaitingGlobalMetadataLock
+        }
+        _ => crate::engine::session_registry::ProcessState::WaitingTableMetadataLock,
+    });
     let resource = if let Some(metadata) = metadata {
         Some((
             RetryWaitResource::Metadata(metadata.object_instance),
