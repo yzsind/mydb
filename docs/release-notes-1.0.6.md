@@ -1,5 +1,19 @@
 # MyDB 1.0.6 — Public Preview
 
+## Downloads
+
+| Platform or file | GitHub | Fast download in China |
+| --- | --- | --- |
+| macOS Apple Silicon | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) |
+| Windows x64 | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-windows-x86_64.zip) |
+| Build information | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-build-info.json) |
+| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.6/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/SHA256SUMS) |
+
+Verify the archive against `SHA256SUMS` before extracting it.
+
+## Overview
+
 MyDB 1.0.6 brings property graph results into SQL with `GRAPH_TABLE`, improves
 IVF and HNSW retrieval, reduces MySQL TLS and transactional read overhead, and
 fixes correctness issues across SQL, transactions, recovery, and replication.
@@ -7,12 +21,8 @@ The release remains a public preview for feature validation, compatibility
 testing, and evaluation in controlled environments. The MySQL compatibility
 baseline remains **8.0.46**.
 
-These notes cover changes from `v1.0.5` through source revision
-`d8586e5a9d6ca1fd28dff8c4cec59f3309bc644c` (see the
-[source comparison](https://github.com/yzsind/mydb/compare/v1.0.5...d8586e5a9d6ca1fd28dff8c4cec59f3309bc644c)).
-The source package version is now 1.0.6; the final tag and release packages are
-pending. See the [1.0.5 release notes](release-notes-1.0.5.md)
-for the previous release.
+See the [source changes since 1.0.5](https://github.com/yzsind/mydb/compare/v1.0.5...v1.0.6)
+and the [1.0.5 release notes](release-notes-1.0.5.md).
 
 **Upgrading from 1.0.5 requires logical migration to a fresh data directory.**
 Physical and semantic format checks have changed even though the catalog, WAL,
@@ -214,7 +224,7 @@ compatible formats and external fencing for promotion. See
 
 ## Moving from 1.0.5 to 1.0.6
 
-| Format | 1.0.5 | 1.0.6 source snapshot |
+| Format | 1.0.5 | 1.0.6 |
 | --- | --- | --- |
 | Storage control | 1 | 2 |
 | Semantic view | 2 | 3 |

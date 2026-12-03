@@ -15,7 +15,7 @@ retain their original scope and measurements.
 | Document | Contents |
 | --- | --- |
 | [Project README](../README.md) | Downloads, quick start, building, and client examples |
-| [MyDB 1.0.6 Release Notes](release-notes-1.0.6.md) | Release preparation: graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
+| [MyDB 1.0.6 Release Notes](release-notes-1.0.6.md) | Graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
 | [MyDB 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |
 | [MyDB 1.0.4 Release Notes](release-notes-1.0.4.md) | Property graphs, image embeddings, online DDL, query and replication fixes, and required logical migration |
 | [MyDB 1.0.3 Release Notes](release-notes-1.0.3.md) | Partial indexes, transactional full-text statistics, SQL and recovery fixes, and required logical migration |

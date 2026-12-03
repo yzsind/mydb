@@ -2,8 +2,8 @@
 
 This checkout builds MyDB `1.0.6`, a public preview for controlled evaluation.
 A product version string alone does not identify compatible physical formats.
-See the [1.0.6 release notes](release-notes-1.0.6.md) for changes since the
-1.0.5 tag; the final 1.0.6 tag and release packages are pending.
+See the [1.0.6 release notes](release-notes-1.0.6.md) for downloads and changes
+since the 1.0.5 tag.
 For a downloaded package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
@@ -65,6 +65,5 @@ year-0000 arithmetic, window positions and affected-row counts have documented
   the complete document and can only tighten capabilities. See
   [AI execution boundaries](ai.md#execution-boundaries).
 
-These are source changes, not an additional published release or new benchmark
-claim. Dated [performance reports](performance-comparison.md) retain their tested
+Dated [performance reports](performance-comparison.md) retain their tested
 revisions, settings and limitations.

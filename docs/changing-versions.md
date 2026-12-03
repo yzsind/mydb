@@ -7,8 +7,8 @@ describes that source revision. Use the docs from the matching Git tag when
 operating a release; the [format registry](storage-format-versions.md) on main
 must not be assumed to describe an older downloaded binary.
 
-Use the logical-transfer path below when moving from 1.0.5 to the 1.0.6 source
-snapshot because storage control, semantic views, collation keys, and physical
+Use the logical-transfer path below when moving from 1.0.5 to 1.0.6 because
+storage control, semantic views, collation keys, and physical
 transfer formats changed. See the
 [1.0.6 release notes](release-notes-1.0.6.md#moving-from-105-to-106) for versions
 and migration requirements. Moving from 1.0.4 to 1.0.5 also requires logical

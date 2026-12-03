@@ -10,7 +10,7 @@
 
 [English](README.md) · [简体中文](readme_cn.md)
 
-[下载](https://github.com/yzsind/mydb/releases/tag/v1.0.5) · [中国加速下载](#快速开始) · [为什么选择 MyDB](docs/why-mydb.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
+[下载](https://github.com/yzsind/mydb/releases/tag/v1.0.6) · [中国加速下载](#快速开始) · [为什么选择 MyDB](docs/why-mydb.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
 
 </div>
 
@@ -123,14 +123,14 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 ## 快速开始
 
-从 [MyDB 1.0.5 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.5) 或杭州 OSS 下载对应平台的预编译包。解压前请核对 SHA-256。
+从 [MyDB 1.0.6 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.6) 或杭州 OSS 下载对应平台的预编译包。解压前请核对 SHA-256。
 
 | 平台或文件 | GitHub | 中国加速下载（杭州 OSS） |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-linux-x86_64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.5/mydb-1.0.5-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/mydb-1.0.5-windows-x86_64.zip) |
-| SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.5/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.5/SHA256SUMS) |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-windows-x86_64.zip) |
+| SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.6/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/SHA256SUMS) |
 
 ### 运行下载的二进制程序
 
