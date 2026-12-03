@@ -717,6 +717,18 @@ impl Database {
         headers: &[RowHeader],
         rows: &[Vec<Value>],
     ) -> Result<Vec<RowId>, QueryError> {
+        self.insert_mvcc_batch_near_retired_row(txn_id, table_id, codec, headers, rows, None)
+    }
+
+    fn insert_mvcc_batch_near_retired_row(
+        &self,
+        txn_id: u64,
+        table_id: u64,
+        codec: &RowCodec,
+        headers: &[RowHeader],
+        rows: &[Vec<Value>],
+        retired: Option<RowId>,
+    ) -> Result<Vec<RowId>, QueryError> {
         self.preflight_insert_undo_admission(table_id, rows.len())?;
         let mut externals = Vec::with_capacity(rows.len());
         for values in rows {
@@ -729,7 +741,8 @@ impl Database {
             }
         }
         match self.with_heap_mut(table_id, |heap| {
-            let inserted = heap.insert_mvcc_batch(txn_id, headers, rows, &externals)?;
+            let inserted =
+                heap.insert_mvcc_batch_with_hint(txn_id, headers, rows, &externals, retired)?;
             Ok((inserted, heap.page_count_relaxed()))
         }) {
             Ok((inserted, heap_pages)) => {
@@ -1025,6 +1038,7 @@ impl Database {
                     self.lock_unique_keys_for_rows(txn.txn_id, &table, &prepared_rows)?;
                 }
             }
+            let mut retired = None;
             if need_unique_checks && (prepared_rows.len() == 1 || generated_unique_batch) {
                 // A single row cannot duplicate itself. Keep exactly the same
                 // index conflict proof and key locking as the batch path,
@@ -1060,6 +1074,16 @@ impl Database {
                             // our locks were acquired. Recheck every generated
                             // row unless the whole batch is beyond the index.
                             if prepared_rows.len() == 1 {
+                                if index.primary && self.index_repair_state.has_writers() {
+                                    let repair_key = IndexRepairKey {
+                                        table_id: table.id,
+                                        index_name: normalize_name(&index.name),
+                                        key: key.clone(),
+                                    };
+                                    retired = self
+                                        .index_repair_state
+                                        .writer_retired_row(&repair_key, txn.txn_id);
+                                }
                                 self.check_unique_constraint(&table, txn, None, index, key)?;
                             } else {
                                 for (row, values) in prepared_rows.iter().enumerate() {
@@ -1103,12 +1127,13 @@ impl Database {
                 }
             }
             let row_headers = vec![RowHeader::visible(txn.txn_id); prepared_rows.len()];
-            let inserted = self.insert_mvcc_batch_externalized(
+            let inserted = self.insert_mvcc_batch_near_retired_row(
                 txn.txn_id,
                 table.id,
                 &table.row_codec,
                 &row_headers,
                 &prepared_rows,
+                retired,
             )?;
             // M1.A3 — Atomicity of heap write, row-lock acquisition,
             // and insert-batch undo append. If any of

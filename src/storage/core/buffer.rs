@@ -1119,38 +1119,6 @@ impl BufferPool {
         }
     }
 
-    fn claim_raw_page_memory(
-        &self,
-        allocation_capacity: usize,
-    ) -> Result<crate::engine::executor::mem_budget::ControlledMemoryCharge, QueryError> {
-        let started = Instant::now();
-        loop {
-            // Dirty-page callers already own a fully encoded PAGE_SIZE Vec.
-            // Reuse the governed reservation from an evicted page even though
-            // their existing byte allocation means the old buffer itself can
-            // be dropped here.
-            if let Some(mut lease) = self.pop_recycled_raw_page(0) {
-                let extra = allocation_capacity.saturating_sub(lease.charge.bytes());
-                if lease.charge.try_grow_optional(extra) {
-                    return Ok(lease.charge);
-                }
-                self.recycle_raw_page(0, lease);
-            }
-            if let Some(charge) = try_controlled_raw_page_charge(allocation_capacity) {
-                return Ok(charge);
-            }
-            if self.evict_one_with_policy(true, None)? {
-                continue;
-            }
-            if started.elapsed() >= self.lock_wait {
-                return Err(self.capacity_exhausted_error());
-            }
-            let remaining = self.lock_wait.saturating_sub(started.elapsed());
-            self.waits.fetch_add(1, Ordering::Relaxed);
-            self.wait_for_frame_release(remaining.min(BUFFER_POOL_WAIT_CEILING));
-        }
-    }
-
     fn heap_page_for_read(
         &self,
         frame: &Arc<Frame>,
@@ -3378,7 +3346,11 @@ impl BufferPool {
             self.ensure_capacity_for_insert(self.lock_wait, None)?;
             let generation = self.file_generation(&key.file)?;
             let shard_idx = self.shard_index(&key);
-            let raw_charge = self.claim_raw_page_memory(bytes.capacity())?;
+            // Reuse the allocation as well as its memory charge. On Linux,
+            // replacing a recycled mapping would unmap, remap, and fault a
+            // whole page image again for every write admitted to a full pool.
+            let mut raw_page = self.claim_raw_page_lease(shard_idx, None)?;
+            raw_page.bytes.copy_from_slice(&bytes);
             let mut shard = self.shards[shard_idx].frames.write().map_err(|_| {
                 error(
                     crate::error::catalog::ER_GET_ERRNO,
@@ -3387,20 +3359,15 @@ impl BufferPool {
             })?;
             if shard.contains_key(&key) {
                 drop(shard);
+                self.recycle_raw_page(shard_idx, raw_page);
                 continue;
             }
-            let bytes = RawPageBytes::try_copy(&bytes).map_err(|_| {
-                error(
-                    crate::error::catalog::ER_OUTOFMEMORY,
-                    "unable to allocate buffer-pool page",
-                )
-            })?;
             let frame = Arc::new(Frame::new_dirty_with_intent(
                 key.clone(),
-                bytes,
+                raw_page.bytes,
                 dirty_lsn,
                 generation,
-                raw_charge,
+                raw_page.charge,
                 admission,
             ));
             self.write_requests.fetch_add(1, Ordering::Relaxed);
@@ -11743,6 +11710,43 @@ mod oldest_dirty_tests {
     }
 
     #[test]
+    fn dirty_page_admission_reuses_governed_raw_page_allocation() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("recycle-write.heap");
+        fs::write(&path, vec![1; PAGE_SIZE]).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        let pool = BufferPool::new_with_options(
+            1,
+            log,
+            DurabilityMode::Memory,
+            Duration::from_secs(1),
+            1,
+            0,
+        );
+        let file = Arc::new(BufferPool::heap_file_key(path, 1));
+        let first = pool
+            .pin_page(PageKey {
+                file: Arc::clone(&file),
+                page_id: 0,
+            })
+            .unwrap();
+        let first_ptr = first.frame.bytes.read().unwrap().as_ptr();
+        drop(first);
+
+        let key = PageKey { file, page_id: 1 };
+        let image: Vec<u8> = (0..PAGE_SIZE).map(|offset| offset as u8).collect();
+        pool.store_page_cold(key.clone(), image.clone(), 0).unwrap();
+        let frame = pool.lookup_frame(&key).unwrap().unwrap();
+        let bytes = frame.bytes.read().unwrap();
+        assert_eq!(bytes.as_ptr(), first_ptr);
+        assert_eq!(&bytes[..], image.as_slice());
+        assert!(frame.dirty.load(Ordering::Acquire));
+        assert_eq!(pool.raw_page_allocations.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn raw_page_discard_span_never_reaches_neighbors_or_free_list_header() {
         for page_size in [4096, 16384, 65536] {
             for offset in [0, 1, 8, 16, page_size / 2, page_size - 1] {
@@ -12465,15 +12469,6 @@ fn controlled_raw_page_charge(
     crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
         crate::engine::executor::mem_budget::ControlledMemoryCategory::BufferRaw,
         PAGE_SIZE,
-    )
-}
-
-fn try_controlled_raw_page_charge(
-    bytes: usize,
-) -> Option<crate::engine::executor::mem_budget::ControlledMemoryCharge> {
-    crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
-        crate::engine::executor::mem_budget::ControlledMemoryCategory::BufferRaw,
-        bytes,
     )
 }
 

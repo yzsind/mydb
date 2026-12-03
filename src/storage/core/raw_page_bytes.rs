@@ -77,12 +77,6 @@ impl RawPageBytes {
         Ok(Self::from(result))
     }
 
-    pub(super) fn try_copy(bytes: &[u8]) -> std::io::Result<Self> {
-        let mut result = Self::try_zeroed(bytes.len())?;
-        result.copy_from_slice(bytes);
-        Ok(result)
-    }
-
     pub(super) fn capacity(&self) -> usize {
         match &self.storage {
             Storage::Empty => 0,
@@ -186,10 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn importing_bytes_preserves_the_whole_page() {
-        let input: Vec<u8> = (0..16384).map(|i| i as u8).collect();
-        let output = RawPageBytes::try_copy(&input).unwrap();
-        assert_eq!(&*output, input);
+    fn empty_storage_does_not_allocate() {
         assert!(RawPageBytes::default().is_empty());
         assert!(RawPageBytes::try_zeroed(0).unwrap().is_empty());
     }

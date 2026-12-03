@@ -268,6 +268,77 @@ fn mvcc_edge_generation_oracle_with_partial_reader_release() {
 }
 
 #[test]
+fn replacement_keeps_heap_page_with_distinct_slots_for_pinned_snapshot_and_rollback() {
+    let (_dir, db) = edge_db();
+    let seed = db.begin_txn().unwrap();
+    let ids = db
+        .insert_rows(
+            seed,
+            "test.t",
+            (3..2003)
+                .map(|id| vec![Value::Int(id), Value::Int(0)])
+                .collect(),
+        )
+        .unwrap();
+    db.commit_txn(seed.txn_id).unwrap();
+    let original = ids[0];
+    assert_ne!(original.page_id, ids.last().unwrap().page_id);
+    let table = db.table("test.t").unwrap();
+    let (before, _guard) =
+        db.read_only_statement_view_with_guard(IsolationLevel::RepeatableRead, None);
+    let writer = db.begin_txn().unwrap();
+    for commit in [false, true] {
+        db.create_named_savepoint(writer.txn_id, "replace".into())
+            .unwrap();
+        assert!(db.delete_row_by_id(writer, &table, original).unwrap());
+        let replacement = db
+            .insert_rows(writer, "test.t", vec![vec![Value::Int(3), Value::Int(99)]])
+            .unwrap()[0];
+        assert_eq!(replacement.page_id, original.page_id);
+        assert_ne!(replacement.slot_id, original.slot_id);
+        assert_eq!(
+            db.read_row(&table, original, before)
+                .unwrap()
+                .unwrap()
+                .values[1],
+            Value::Int(0)
+        );
+        assert!(db.read_row(&table, replacement, before).unwrap().is_none());
+        if commit {
+            db.commit_txn(writer.txn_id).unwrap();
+            db.purge_obsolete_undo();
+            assert_eq!(
+                db.read_row(&table, original, before)
+                    .unwrap()
+                    .unwrap()
+                    .values[1],
+                Value::Int(0)
+            );
+            let (now, _guard) =
+                db.read_only_statement_view_with_guard(IsolationLevel::ReadCommitted, None);
+            assert_eq!(
+                db.read_row(&table, replacement, now)
+                    .unwrap()
+                    .unwrap()
+                    .values[1],
+                Value::Int(99)
+            );
+        } else {
+            db.rollback_to_named_savepoint(writer.txn_id, "replace")
+                .unwrap();
+            assert!(db.read_row(&table, replacement, writer).unwrap().is_none());
+            assert_eq!(
+                db.read_row(&table, original, writer)
+                    .unwrap()
+                    .unwrap()
+                    .values[1],
+                Value::Int(0)
+            );
+        }
+    }
+}
+
+#[test]
 fn mvcc_edge_delete_reinsert_same_key_retains_three_generations() {
     let (_dir, db) = edge_db();
     let (before, _g0) =

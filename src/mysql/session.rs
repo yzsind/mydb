@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
-use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf};
+use tokio::io::{self, AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::rustls::ProtocolVersion;
 use tokio_rustls::server::TlsStream;
@@ -2973,10 +2973,10 @@ where
         idle_timer: &mut CommandIdleTimer,
     ) -> io::Result<Option<Packet>> {
         let Some(handle) = self.handle.as_ref().map(Arc::clone) else {
-            return self.codec.read_packet(&mut self.stream).await;
+            return self.codec.read_buffered_command(&mut self.stream).await;
         };
         let timed_out = {
-            let read = self.codec.read_packet(&mut self.stream);
+            let read = self.codec.read_buffered_command(&mut self.stream);
             tokio::pin!(read);
             let first = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(std::future::Future::poll(read.as_mut(), cx))
@@ -6490,6 +6490,10 @@ where
         .map_err(|err| io::Error::new(io::ErrorKind::OutOfMemory, err.message()))?;
         let result_charset =
             crate::charset::resolve_result_charset(self.context.character_set_results.as_deref());
+        let native_string = matches!(metadata.columns.as_ref(), [column]
+            if column.column_type == ColumnType::VarString && !column.source.round_decimal_result
+                && crate::mysql::protocol::result_charset_for_column(result_charset, Some(column))
+                    .is_none_or(|cs| matches!(cs.name, "binary" | "utf8mb4")));
         let row_payload = std::mem::take(&mut self.binary_row_scratch);
         let server_status = self.server_status();
         let client_capabilities = self.client_capabilities();
@@ -6539,6 +6543,16 @@ where
             for row in chunk {
                 if let Some(err) = self.context.cancelled_error() {
                     return finish_error_result_set(batch, sequence_id, &err).await;
+                }
+                if native_string {
+                    if let [value] = row.as_slice() {
+                        if let Some(next) = crate::types::value_str(value).and_then(|text| {
+                            batch.try_buffer_binary_short_string(sequence_id, text.as_bytes())
+                        }) {
+                            sequence_id = next;
+                            continue;
+                        }
+                    }
                 }
                 crate::mysql::protocol::binary_row_packet_into_with_charset(
                     &metadata.columns,
@@ -10575,6 +10589,27 @@ impl AsyncRead for MysqlStream {
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
+        }
+    }
+}
+
+impl AsyncBufRead for MysqlStream {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_fill_buf(cx),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_fill_buf(cx),
+            Self::Upgrading => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "connection is upgrading to TLS",
+            ))),
+        }
+    }
+
+    fn consume(self: Pin<&mut Self>, amount: usize) {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).consume(amount),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).consume(amount),
+            Self::Upgrading => unreachable!("no buffered data during TLS upgrade"),
         }
     }
 }

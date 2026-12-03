@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use flate2::write::ZlibEncoder;
 use flate2::{Compression, Decompress, FlushDecompress};
-use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{self, AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_PAYLOAD_LEN: usize = 0x00ff_ffff;
 const DEFAULT_BATCH_FLUSH_BYTES: usize = 64 * 1024;
@@ -831,6 +831,29 @@ where
         Some(sequence_id.wrapping_add(1))
     }
 
+    /// A short length-encoded field uses a single length byte. Stage its
+    /// binary-row header and data directly in the charged packet buffer.
+    pub(crate) fn try_buffer_binary_short_string(&mut self, seq: u8, bytes: &[u8]) -> Option<u8> {
+        if bytes.len() >= 251 {
+            return None;
+        }
+        let payload_len = bytes.len() + 3;
+        let frame_len = payload_len + 4;
+        let required = self.buffer.len().checked_add(frame_len)?;
+        if required >= self.flush_threshold
+            || required > self.buffer_cap
+            || required > self.buffer.capacity()
+        {
+            return None;
+        }
+        self.buffer.extend_from_slice(&[
+            payload_len as u8, 0, 0, seq, 0, 0, bytes.len() as u8,
+        ]);
+        self.buffer.extend_from_slice(bytes);
+        self.pending_status_bytes = self.pending_status_bytes.saturating_add(frame_len as u64);
+        Some(seq.wrapping_add(1))
+    }
+
     /// Stage a block of single-column BIGINT binary rows within the same
     /// frame and buffer limits as individually staged packets.
     pub(crate) fn try_buffer_binary_bigints(
@@ -1245,6 +1268,50 @@ impl PacketCodec {
                 })?,
             None => self.read_packet(reader).await,
         }
+    }
+
+    /// Both the TCP buffer and the TLS plaintext reader expose complete
+    /// frames without another read. Consume only the first command so
+    /// pipelined frames and partial-frame deadlines retain their boundaries.
+    pub(crate) async fn read_buffered_command<R: AsyncBufRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+    ) -> io::Result<Option<Packet>> {
+        if self.compression.is_none() {
+            let bytes = match reader.fill_buf().await {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            if let Some(header) = bytes.first_chunk::<4>() {
+                let len = decode_payload_len(header);
+                let limit = self.packet_limit.unwrap_or_else(max_allowed_packet_bytes);
+                if len < MAX_PAYLOAD_LEN && len <= limit && len <= bytes.len() - 4 {
+                    let sequence_id = header[3];
+                    let (mut payload, mut charge) = acquire_input_packet_buffer()?;
+                    reserve_packet_payload(&mut payload, &mut charge, len)?;
+                    payload.extend_from_slice(&bytes[4..4 + len]);
+                    reader.consume(4 + len);
+                    crate::engine::status_counters::add_bytes_received((4 + len) as u64);
+                    if let Some(status) = &self.status {
+                        status.add(
+                            crate::engine::status_counters::SessionCounter::BytesReceived,
+                            (4 + len) as u64,
+                        );
+                    }
+                    return Ok(Some(Packet {
+                        first_sequence_id: sequence_id,
+                        sequence_id,
+                        payload,
+                        _memory_charge: Some(charge),
+                    }));
+                }
+            }
+        }
+        self.read_packet(reader).await
     }
 
     pub async fn read_packet<R>(&mut self, reader: &mut R) -> io::Result<Option<Packet>>
@@ -1784,6 +1851,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn buffered_commands_keep_pipeline_boundaries_and_partial_frame_fallback() {
+        let wire = [3, 0, 0, 255, 4, 5, 6, 0, 0, 0, 0];
+        for capacity in [1, 4, 7, 32] {
+            let mut reader = tokio::io::BufReader::with_capacity(capacity, wire.as_slice());
+            let mut codec = PacketCodec::plain();
+            let first = codec.read_buffered_command(&mut reader).await.unwrap().unwrap();
+            assert_eq!((first.first_sequence_id, first.sequence_id), (255, 255));
+            assert_eq!(first.payload, [4, 5, 6]);
+            let next = codec.read_buffered_command(&mut reader).await.unwrap().unwrap();
+            assert!(next.payload.is_empty());
+            assert_eq!(next.sequence_id, 0);
+            assert!(codec.read_buffered_command(&mut reader).await.unwrap().is_none());
+        }
+        let mut limited = PacketCodec::plain();
+        limited.set_packet_limit(2);
+        assert!(limited.read_buffered_command(&mut wire.as_slice()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn binary_short_string_staging_obeys_length_and_packet_boundaries() {
+        let mut sink = Vec::new();
+        let mut batch = PacketBatchWriter::new(&mut sink);
+        let bytes = [42; 250];
+        assert_eq!(batch.try_buffer_binary_short_string(255, &bytes), Some(0));
+        assert_eq!(batch.try_buffer_binary_short_string(0, &[42; 251]), None);
+        batch.finish().await.unwrap();
+        assert_eq!(&sink[..7], &[253, 0, 0, 255, 0, 0, 250]);
+        assert_eq!(sink[7..], bytes);
+    }
 
     #[test]
     fn pooled_payload_reservation_covers_len_not_capacity_delta() {
