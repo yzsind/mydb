@@ -53,9 +53,9 @@
       "src/mysql/protocol.rs": "ec3ca004856ad415b82a2d5a688c3969b0875185e82a0a6bee2c755c33586636",
       "src/mysql/server.rs": "80499aca67183a4f19e3f04dd5394fefec0dc7167fa703ba359e08a53aee107b",
       "src/mysql/session.rs": "f6254445761a7352354213bddf988ad645d4bf021dba8fbc50879b76d61ebd3e",
-      "src/binlog.rs": "23da03668cf6f52c9039d9b8c7479e18579dc75732efc5a28d9df10408312301",
+      "src/binlog.rs": "45600939622468babff39beb1f83fbbf3512dba193ef88994fd53c899b5ed558",
       "src/mysql/peer_monitor.rs": "2664258b1e0b97bdd36da7735f24a32826af97f9ffbbd63987d8152fd1e104f6",
-      "src/replication.rs": "cd2b3bcc856bcfb2d18182a1394f9fc4bca747b8fb09fdf5498983eb261f2d5a",
+      "src/replication.rs": "c40885df8d02f3b3a5b2df0ec359b4ee7632e02f2de7b94d1cc2b0a42efeba06",
       "vendor/mysql/src/conn/binlog_stream.rs": "f14873576774249f304b8150a7b153800c61b3f88a5ca260370bcc1ae0e931bf",
       "vendor/mysql_common/src/proto/codec/mod.rs": "672b95da6209829f3af925aaab58a743e5e4787c71dee4ee8d4feb2052b0f5f2"
     },

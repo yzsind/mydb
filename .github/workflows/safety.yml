@@ -202,6 +202,11 @@ jobs:
               --binlog-checksum "$checksum_mode" \
               --output "/tmp/mydb/safety/receiver/$checksum_mode"
           done
+          python3 tests/jepsen/scripts/run_mysql_receiver_local.py \
+            --mysqld "$(command -v mysqld)" \
+            --binary target/debug/mydb \
+            --semi-sync \
+            --output /tmp/mydb/safety/receiver/semi-sync
       - if: always()
         uses: actions/upload-artifact@v4
         with:

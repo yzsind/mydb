@@ -1596,6 +1596,7 @@ fn update_runtime_config(f: impl FnOnce(&mut BinlogConfig)) -> Result<(), QueryE
 }
 
 pub fn set_retention_seconds(value: u64) -> Result<(), QueryError> {
+    let _retention = RETENTION_GATE.lock();
     update_runtime_config(|config| config.retention_seconds = value)?;
     if let Some(worker) = RETENTION_WORKER.lock().as_ref() {
         let _stop = worker.stop.0.lock();

@@ -3180,17 +3180,20 @@ impl ChannelRunner {
             )?;
             if let Some((file, pos)) = &pending_ack {
                 self.sync_pending_relay(true)?;
-                let durable = self
-                    .runtime
-                    .durable_io_progress
-                    .lock()
-                    .map_err(|_| relay_lock_error())?;
-                if crate::binlog::binlog_pos_ge(
-                    (&durable.source_file, durable.source_pos),
-                    (file, *pos),
-                ) {
+                let ready = {
+                    let durable = self
+                        .runtime
+                        .durable_io_progress
+                        .lock()
+                        .map_err(|_| relay_lock_error())?;
+                    crate::binlog::binlog_pos_ge(
+                        (&durable.source_file, durable.source_pos),
+                        (file, *pos),
+                    )
+                };
+                if ready {
                     stream
-                        .send_semi_sync_ack(&durable.source_file, durable.source_pos)
+                        .send_semi_sync_ack(file, *pos)
                         .map_err(|err| source_io_error("send semi-sync ACK", err))?;
                     pending_ack = None;
                 }
