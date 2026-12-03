@@ -21,6 +21,8 @@ jobs:
           path: /tmp/mydb
       - name: Restore the verified build and install protocol test dependencies
         run: |
+          tar -xzf /tmp/mydb/linux-glibc217/mydb-1.0.6-linux-x86_64.tar.gz \
+            --strip-components=1 -C /tmp/mydb/linux-glibc217/bin
           chmod +x /tmp/mydb/linux-glibc217/bin/{mydb,mydb-backup,mydb-cli,mydb-test-seed}
           chmod +x /tmp/mydb/linux-glibc217/tools/cargo-nextest
           python3 -m venv /tmp/mydb/protocol-venv
