@@ -1,18 +1,22 @@
 # Current Source Changes
 
-This checkout builds MyDB `1.0.5`, a public preview for controlled evaluation.
+This checkout builds MyDB `1.0.6`, a public preview for controlled evaluation.
 A product version string alone does not identify compatible physical formats.
-See the [1.0.5 release notes](release-notes-1.0.5.md) for changes since 1.0.4.
+See the [1.0.6 release notes](release-notes-1.0.6.md) for changes since the
+1.0.5 tag; the final 1.0.6 tag and release packages are pending.
 For a downloaded package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
 
-This checkout uses catalog format 75, WAL format 43, and B-tree index file and
-page formats 26 and 18. MyDB 1.0.4 uses catalog format 75, WAL format 42, and
-B-tree formats 25 and 16. WAL format 43 adds Zstd frames for checkpoint-driven
-heap full-page images. To move from 1.0.4, start a fresh data directory and
-transfer reviewed logical schema and typed data. Recreate native replicas from
-the migrated primary with matching physical formats on both peers.
+This checkout uses storage control format 2, semantic view format 3, and
+collation key semantics 4, compared with 1, 2, and 3 in MyDB 1.0.5. Catalog
+format 75, WAL format 43, and B-tree index file/page formats 26/18 are unchanged,
+but the directory admission fingerprint is incompatible. Native backup image 6
+and backup repository format 3 also replace the earlier formats; native
+replication protocol remains 4. To move from 1.0.5, start a fresh data directory and
+transfer reviewed logical schema and typed data. Recreate native replicas and
+backup repositories with the destination build. Both replica peers must match
+physical formats and protocol.
 
 Keep the original binary, data and keys for recovery, and validate the transfer
 before switching writers. See [changing versions](changing-versions.md) and the

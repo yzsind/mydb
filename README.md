@@ -28,8 +28,8 @@ interfaces give services and agents direct access to the same engine. Automatic
 Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
-This source checkout builds MyDB 1.0.5, a public preview for feature validation and controlled-environment evaluation.
-See the [1.0.5 release notes](docs/release-notes-1.0.5.md) for changes and migration requirements when upgrading from 1.0.4.
+This source checkout builds MyDB 1.0.6, a public preview for feature validation and controlled-environment evaluation.
+See the [1.0.6 release notes](docs/release-notes-1.0.6.md) for changes and migration requirements when upgrading from 1.0.5.
 
 | Core advantage | What it gives you |
 | --- | --- |
