@@ -1673,6 +1673,7 @@ fn derive_view_output_columns_inner(
             .chain(select.joins.iter().map(|j| &j.table))
             .any(|t| {
                 t.graph_table.is_some()
+                    || t.name == "$nested_join_preserve"
                     || is_reserved_system_table_name(&qualify_table_name_in_database(
                         current_database,
                         &t.name,

@@ -32,7 +32,6 @@ pub(crate) fn register(reg: &mut Registry) {
     let read_only: &[&'static str] = &[
         "log_bin",
         "binlog_checksum",
-        "binlog_expire_logs_seconds",
         "server_id",
         "server_uuid",
         "gtid_mode",
@@ -46,8 +45,7 @@ pub(crate) fn register(reg: &mut Registry) {
         let def = SysVarDef::new(canon, Scope::Global, DataType::String { max_len: None });
         let def = match canon {
             "log_bin" => def.with_select_type(SelectType::Bool),
-            "binlog_expire_logs_seconds"
-            | "server_id"
+            "server_id"
             | "expire_logs_days"
             | "max_binlog_cache_size"
             | "max_binlog_stmt_cache_size" => def.with_select_type(SelectType::UInt),
@@ -62,6 +60,27 @@ pub(crate) fn register(reg: &mut Registry) {
             },
         ));
     }
+
+    reg.register(SysVar::settable(
+        SysVarDef::new(
+            "binlog_expire_logs_seconds",
+            Scope::Global,
+            DataType::UInt {
+                min: 0,
+                max: u64::from(u32::MAX),
+            },
+        )
+        .with_access(Access::SuperReadWrite)
+        .without_persistence()
+        .with_doc("Automatic binary log retention in seconds. Zero disables time-based expiry."),
+        |_ctx| SysVarValue::UInt(crate::binlog::config_snapshot().retention_seconds),
+        |_ctx, value| {
+            let seconds = value.as_u64().ok_or_else(|| {
+                crate::engine::sysvar::errors::wrong_type_for_var("binlog_expire_logs_seconds")
+            })?;
+            crate::binlog::set_retention_seconds(seconds)
+        },
+    ));
 
     for name in ["gtid_executed", "gtid_purged"] {
         reg.register(
@@ -303,7 +322,7 @@ pub(crate) fn register(reg: &mut Registry) {
         ));
     }
 
-    // Receiver-side semi-sync is unavailable in the binlog client. Reject ON.
+    // The IO thread negotiates semi-sync on its next connection.
     for canon in [
         "rpl_semi_sync_replica_enabled",
         "rpl_semi_sync_slave_enabled",
@@ -311,7 +330,9 @@ pub(crate) fn register(reg: &mut Registry) {
         reg.register(SysVar::settable(
             SysVarDef::new(canon, Scope::Global, DataType::Bool)
                 .with_access(Access::SuperReadWrite)
-                .with_doc("Replica-side semi-sync is unsupported; ON returns an explicit error."),
+                .with_doc(
+                    "Negotiate durable semi-sync acknowledgements on new receiver connections.",
+                ),
             move |_ctx| SysVarValue::Bool(crate::binlog::semi_sync_replica_enabled()),
             move |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
                 crate::binlog::set_semi_sync_replica_enabled(v.as_bool().unwrap_or(false))

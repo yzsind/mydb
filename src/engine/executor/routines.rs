@@ -2540,6 +2540,100 @@ fn execute_routine_checked(
     })
 }
 
+// Check the complete static call graph before running any SQL. Check again on
+// entry to each callee because concurrent DDL can replace a definition.
+struct ReplicaRoutineCheck<'a> {
+    db: &'a Database,
+    database: &'a str,
+    visited: &'a mut BTreeSet<(String, String, String)>,
+    read_only: bool,
+}
+
+impl ReplicaRoutineCheck<'_> {
+    fn check_reference(&mut self, kind: RoutineKindSchema, name: &str) {
+        if !self.read_only {
+            return;
+        }
+        self.read_only = self
+            .db
+            .routine_definition(self.database, kind, name)
+            .is_some_and(|routine| replica_routine_is_read_only(self.db, &routine, self.visited));
+    }
+}
+
+impl crate::parser::visit::AstVisitor for ReplicaRoutineCheck<'_> {
+    fn enter_routine_stmt(&mut self, statement: &RoutineStmt) {
+        match statement {
+            RoutineStmt::Call(call) => {
+                self.check_reference(RoutineKindSchema::Procedure, &call.name);
+            }
+            RoutineStmt::Prepare { .. }
+            | RoutineStmt::Execute { .. }
+            | RoutineStmt::Deallocate { .. } => self.read_only = false,
+            _ => {}
+        }
+    }
+
+    fn enter_statement(&mut self, statement: &crate::parser::Statement) {
+        use crate::parser::Statement;
+        if let Statement::Call(call) = statement {
+            self.check_reference(RoutineKindSchema::Procedure, &call.name);
+        } else {
+            self.read_only &= matches!(
+                statement,
+                Statement::Select(_)
+                    | Statement::WithCte(_)
+                    | Statement::SetOperation(_)
+                    | Statement::SelectIntoVars { .. }
+            ) && !crate::statement_effects::is_replica_forbidden(statement);
+        }
+    }
+
+    fn enter_expr(&mut self, expr: &Expr) {
+        let Expr::Function { name, .. } = expr else {
+            return;
+        };
+        if crate::storage::sequence::is_sequence_function(name) {
+            self.read_only = false;
+        } else if name.contains('.')
+            || !(crate::engine::cbo::function_cost::is_known_builtin_function(name)
+                || crate::planner::is_aggregate_function(name)
+                || crate::parser::IntrinsicFunction::from_name(name).is_some())
+        {
+            self.check_reference(RoutineKindSchema::Function, name);
+        }
+    }
+}
+
+fn replica_routine_is_read_only(
+    db: &Database,
+    routine: &RoutineSchema,
+    visited: &mut BTreeSet<(String, String, String)>,
+) -> bool {
+    let key = (
+        routine.database.to_ascii_lowercase(),
+        routine.kind.lower().to_owned(),
+        routine.name.to_ascii_lowercase(),
+    );
+    if !visited.insert(key) {
+        return true;
+    }
+    let Ok(program) = compile_routine(routine) else {
+        return false;
+    };
+    let mut check = ReplicaRoutineCheck {
+        db,
+        database: &routine.database,
+        visited,
+        read_only: true,
+    };
+    crate::parser::visit::visit_routine_statements(&mut check, &program.body.statements);
+    for compiled in program.static_statements.values() {
+        crate::parser::visit::visit_statement(&mut check, &compiled.statement);
+    }
+    check.read_only
+}
+
 fn execute_routine_inner(
     db: &Arc<Database>,
     session: &mut SessionContext,
@@ -2560,6 +2654,27 @@ fn execute_routine_inner(
                 args.len()
             ),
         ));
+    }
+    if crate::replication::local_replica_read_only() {
+        let mut visited = BTreeSet::new();
+        let read_only = replica_routine_is_read_only(db, routine, &mut visited);
+        let mut check = ReplicaRoutineCheck {
+            db,
+            database: &session.current_database,
+            visited: &mut visited,
+            read_only,
+        };
+        for arg in &args {
+            crate::parser::visit::visit_expr(&mut check, arg);
+        }
+        if !check.read_only {
+            return Err(crate::replication::replica_read_only_error(&format!(
+                "{} {}.{}",
+                routine.kind.lower(),
+                routine.database,
+                routine.name
+            )));
+        }
     }
     let program = match program {
         Some(program) => Arc::clone(program),

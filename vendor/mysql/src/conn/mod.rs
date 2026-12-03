@@ -1438,7 +1438,7 @@ impl Conn {
     #[cfg_attr(docsrs, doc(cfg(feature = "binlog")))]
     pub fn get_binlog_stream(mut self, request: BinlogRequest<'_>) -> Result<BinlogStream> {
         self.request_binlog(request, None)?;
-        Ok(BinlogStream::new(self, None))
+        Ok(BinlogStream::new(self, None, false))
     }
 
     /// Negotiate checksums and initialize decoding before the first event.
@@ -1450,7 +1450,26 @@ impl Conn {
         checksum_alg: BinlogChecksumAlg,
     ) -> Result<BinlogStream> {
         self.request_binlog(request, Some(checksum_alg))?;
-        Ok(BinlogStream::new(self, Some(checksum_alg)))
+        Ok(BinlogStream::new(self, Some(checksum_alg), false))
+    }
+
+    /// Request an uncompressed binlog stream with semi-sync framing.
+    #[cfg(feature = "binlog")]
+    pub fn get_semi_sync_binlog_stream(
+        mut self,
+        request: BinlogRequest<'_>,
+        checksum_alg: BinlogChecksumAlg,
+    ) -> Result<BinlogStream> {
+        if self
+            .0
+            .capability_flags
+            .contains(CapabilityFlags::CLIENT_COMPRESS)
+        {
+            return Err(DriverError(UnexpectedPacket));
+        }
+        self.query_drop("SET @rpl_semi_sync_replica=1, @rpl_semi_sync_slave=1")?;
+        self.request_binlog(request, Some(checksum_alg))?;
+        Ok(BinlogStream::new(self, Some(checksum_alg), true))
     }
 
     fn cleanup_for_pool(&mut self) -> Result<()> {

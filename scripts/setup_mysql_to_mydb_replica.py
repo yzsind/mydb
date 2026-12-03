@@ -89,12 +89,21 @@ def preflight_source(args, conn):
         problems.append(f"binlog_format={vars_['fmt']}: run SET GLOBAL binlog_format=ROW on the source")
     if vars_["img"] != "FULL":
         problems.append(f"binlog_row_image={vars_['img']}: run SET GLOBAL binlog_row_image=FULL on the source")
-    if str(vars_["vo"] or "") != "":
-        problems.append(f"binlog_row_value_options={vars_['vo']}: run SET GLOBAL binlog_row_value_options='' on the source")
+    vo = str(vars_["vo"] or "").strip()
+    if vo and vo.lower() != "partial_json":
+        problems.append(
+            f"binlog_row_value_options={vars_['vo']}: expected '' or 'PARTIAL_JSON'; "
+            "run SET GLOBAL binlog_row_value_options='' on the source"
+        )
     if problems:
         die("source preflight failed:\n  - " + "\n  - ".join(problems))
     if vars_["sid"] == args.replica_server_id:
         die(f"source server_id == replica server_id == {args.replica_server_id}; pass --replica-server-id")
+    semi_sync = query(conn, "SHOW GLOBAL VARIABLES WHERE Variable_name IN "
+                      "('rpl_semi_sync_source_enabled','rpl_semi_sync_master_enabled')")
+    if any(str(value).upper() in ("ON", "1") for _, value in semi_sync):
+        print("WARNING: source has semi-sync enabled. MyDB receives asynchronously unless "
+              "rpl_semi_sync_replica_enabled is ON before START REPLICA.", file=sys.stderr)
     print(f"[1/6] source preflight OK (format=ROW image=FULL gtid_mode={vars_['gtid']} "
           f"server_id={vars_['sid']})")
     return vars_
@@ -247,8 +256,8 @@ def configure_replication(args, repl_user, repl_password, log_file, log_pos, gti
         f"SOURCE_PORT={args.source_port}",
         f"SOURCE_USER={sql_quote(repl_user)}",
         f"SOURCE_PASSWORD={sql_quote(repl_password)}",
-        f"SOURCE_SERVER_ID={args.replica_server_id}",
         "SOURCE_SSL=0",
+        f"SOURCE_SERVER_ID={args.replica_server_id}",
     ]
     if args.auto_position:
         if gtid_mode != "ON":

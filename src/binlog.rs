@@ -138,7 +138,7 @@ pub struct BinlogConfig {
     pub server_uuid: String,
     pub base_name: String,
     pub checksum: BinlogChecksum,
-    pub retention_hours: Option<u64>,
+    pub retention_seconds: u64,
     pub retention_bytes: Option<u64>,
     #[serde(default = "default_log_replica_updates")]
     pub log_replica_updates: bool,
@@ -173,7 +173,7 @@ impl Default for BinlogConfig {
             server_uuid: generate_server_uuid(),
             base_name: DEFAULT_BASE_NAME.to_string(),
             checksum: BinlogChecksum::Crc32,
-            retention_hours: None,
+            retention_seconds: DEFAULT_RETENTION_SECONDS,
             retention_bytes: None,
             log_replica_updates: default_log_replica_updates(),
             sync_binlog: default_sync_binlog(),
@@ -185,6 +185,8 @@ impl Default for BinlogConfig {
         }
     }
 }
+
+const DEFAULT_RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 fn default_semi_sync_timeout() -> u64 {
     10_000
@@ -821,7 +823,9 @@ pub struct BinlogSourceManager {
     /// `set_runtime_config`.
     sync_binlog: AtomicU64,
     rotate_bytes: AtomicU64,
+    retention_seconds: AtomicU64,
     active_dump_leases: AtomicUsize,
+    dump_file_pins: parking_lot::Mutex<HashMap<String, usize>>,
     reset_generation: AtomicU64,
     dir: PathBuf,
     index_path: PathBuf,
@@ -931,6 +935,38 @@ pub(crate) struct BinlogDumpLease(Arc<BinlogSourceManager>);
 impl Drop for BinlogDumpLease {
     fn drop(&mut self) {
         self.0.active_dump_leases.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub(crate) struct BinlogDumpFilePin<'a> {
+    manager: &'a BinlogSourceManager,
+    file: String,
+}
+
+impl BinlogDumpFilePin<'_> {
+    pub(crate) fn advance(&mut self, file: &str) {
+        if file != self.file {
+            let mut pins = self.manager.dump_file_pins.lock();
+            Self::remove(&mut pins, &self.file);
+            *pins.entry(file.to_owned()).or_default() += 1;
+            self.file.clear();
+            self.file.push_str(file);
+        }
+    }
+
+    fn remove(pins: &mut HashMap<String, usize>, file: &str) {
+        if let std::collections::hash_map::Entry::Occupied(mut pin) = pins.entry(file.to_owned()) {
+            *pin.get_mut() -= 1;
+            if *pin.get() == 0 {
+                pin.remove();
+            }
+        }
+    }
+}
+
+impl Drop for BinlogDumpFilePin<'_> {
+    fn drop(&mut self) {
+        Self::remove(&mut self.manager.dump_file_pins.lock(), &self.file);
     }
 }
 
@@ -1385,9 +1421,12 @@ pub fn config_from_env_defaults() -> BinlogConfig {
             }
         })
         .unwrap_or(BinlogChecksum::Crc32);
-    config.retention_hours = crate::util::env::var("MYDB_BINLOG_RETENTION_HOURS")
+    config.retention_seconds = crate::util::env::var("MYDB_BINLOG_RETENTION_HOURS")
         .ok()
-        .and_then(|raw| raw.parse().ok());
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .map_or(DEFAULT_RETENTION_SECONDS, |hours| {
+            hours.saturating_mul(3600).min(u64::from(u32::MAX))
+        });
     config.retention_bytes = crate::util::env::var("MYDB_BINLOG_RETENTION_BYTES")
         .ok()
         .and_then(|raw| raw.parse().ok());
@@ -1421,26 +1460,33 @@ pub fn init_global(data_dir: PathBuf, config: BinlogConfig) -> Result<(), QueryE
         // open() restores the durable UUID. Report the same identity that
         // subsequent GTID events actually use.
         config = manager.config.clone();
-        if manager.config.retention_hours.is_some() || manager.config.retention_bytes.is_some() {
+        {
             let weak = Arc::downgrade(manager);
             let stop = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
             let thread_stop = Arc::clone(&stop);
             let thread = crate::util::thread_spawn::Builder::new()
                 .name("binlog-retention".into())
                 .spawn(move || loop {
+                    let Some(manager) = weak.upgrade() else {
+                        break;
+                    };
                     let mut stopped = thread_stop.0.lock();
                     if !*stopped {
+                        let expiry = manager.retention_seconds.load(Ordering::Acquire);
+                        let delay = if expiry == 0 { 60 } else { expiry.min(60) };
                         thread_stop
                             .1
-                            .wait_for(&mut stopped, Duration::from_secs(60));
+                            .wait_for(&mut stopped, Duration::from_secs(delay));
                     }
                     if *stopped {
                         break;
                     }
                     drop(stopped);
-                    let Some(manager) = weak.upgrade() else {
-                        break;
-                    };
+                    if manager.retention_seconds.load(Ordering::Acquire) == 0
+                        && manager.config.retention_bytes.is_none()
+                    {
+                        continue;
+                    }
                     let Some(_retention) = RETENTION_GATE.try_lock() else {
                         continue;
                     };
@@ -1521,6 +1567,9 @@ fn update_runtime_config(f: impl FnOnce(&mut BinlogConfig)) -> Result<(), QueryE
             guard.config.rotate_bytes.unwrap_or(1024 * 1024 * 1024),
             Ordering::Relaxed,
         );
+        manager
+            .retention_seconds
+            .store(guard.config.retention_seconds, Ordering::Release);
         let ss = &manager.semi_sync;
         if ss
             .enabled
@@ -1542,6 +1591,15 @@ fn update_runtime_config(f: impl FnOnce(&mut BinlogConfig)) -> Result<(), QueryE
         // A committer may be parked waiting for a quorum that just shrank (e.g.
         // wait_count lowered or semi-sync disabled); re-evaluate promptly.
         ss.notify_ack();
+    }
+    Ok(())
+}
+
+pub fn set_retention_seconds(value: u64) -> Result<(), QueryError> {
+    update_runtime_config(|config| config.retention_seconds = value)?;
+    if let Some(worker) = RETENTION_WORKER.lock().as_ref() {
+        let _stop = worker.stop.0.lock();
+        worker.stop.1.notify_one();
     }
     Ok(())
 }
@@ -1590,20 +1648,15 @@ pub fn set_semi_sync_source_wait_no_replica(value: bool) -> Result<(), QueryErro
     update_runtime_config(|config| config.semi_sync_source_wait_no_replica = value)
 }
 
-/// The receiver library supports asynchronous binlog only. Enabling semi-sync
-/// must return an explicit error instead of reporting ON without durable ACKs.
+// Negotiated at the beginning of each receiver connection.
 static SEMI_SYNC_REPLICA_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn semi_sync_replica_enabled() -> bool {
-    SEMI_SYNC_REPLICA_ENABLED.load(Ordering::Relaxed)
+    SEMI_SYNC_REPLICA_ENABLED.load(Ordering::Acquire)
 }
 
 pub fn set_semi_sync_replica_enabled(value: bool) -> Result<(), QueryError> {
-    if value {
-        return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "semi-synchronous replication receiver is not supported; mydb receives MySQL binlog asynchronously"));
-    }
-    SEMI_SYNC_REPLICA_ENABLED.store(false, Ordering::Relaxed);
+    SEMI_SYNC_REPLICA_ENABLED.store(value, Ordering::Release);
     Ok(())
 }
 
@@ -1949,11 +2002,7 @@ pub fn variables_snapshot() -> Vec<(&'static str, String)> {
         ),
         (
             "binlog_expire_logs_seconds",
-            config
-                .retention_hours
-                .map(|hours| hours.saturating_mul(3600))
-                .unwrap_or(0)
-                .to_string(),
+            config.retention_seconds.to_string(),
         ),
         ("sync_binlog", config.sync_binlog.to_string()),
         (
@@ -1965,7 +2014,7 @@ pub fn variables_snapshot() -> Vec<(&'static str, String)> {
         ),
         (
             "expire_logs_days",
-            (config.retention_hours.unwrap_or(0) / 24).to_string(),
+            (config.retention_seconds / 86_400).to_string(),
         ),
         ("max_binlog_cache_size", i64::MAX.to_string()),
         ("max_binlog_stmt_cache_size", i64::MAX.to_string()),
@@ -3143,11 +3192,14 @@ impl BinlogSourceManager {
         let sync_binlog = AtomicU64::new(config.sync_binlog);
         let rotate_bytes = AtomicU64::new(config.rotate_bytes.unwrap_or(1024 * 1024 * 1024));
         let semi_sync = SemiSyncSource::new(&config);
+        let retention_seconds = AtomicU64::new(config.retention_seconds);
         Ok(Self {
             config,
             sync_binlog,
             rotate_bytes,
+            retention_seconds,
             active_dump_leases: AtomicUsize::new(0),
+            dump_file_pins: parking_lot::Mutex::new(HashMap::new()),
             reset_generation: AtomicU64::new(0),
             dir,
             index_path,
@@ -3446,6 +3498,19 @@ impl BinlogSourceManager {
         let _state = self.state.lock();
         self.active_dump_leases.fetch_add(1, Ordering::AcqRel);
         BinlogDumpLease(Arc::clone(self))
+    }
+
+    pub(crate) fn pin_dump_file(&self, file: &str) -> BinlogDumpFilePin<'_> {
+        let _state = self.state.lock();
+        *self
+            .dump_file_pins
+            .lock()
+            .entry(file.to_owned())
+            .or_default() += 1;
+        BinlogDumpFilePin {
+            manager: self,
+            file: file.to_owned(),
+        }
     }
 
     fn check_read_generation(&self, generation: u64) -> Result<(), QueryError> {
@@ -5002,9 +5067,13 @@ impl BinlogSourceManager {
         self.commit_order.wait_publish(barrier)?;
         let mut state = self.state.lock();
         self.apply_retention_locked(&mut state)?;
-        if let Some(hours) = self.config.retention_hours.filter(|h| *h > 0) {
+        let seconds = self.retention_seconds.load(Ordering::Acquire);
+        if seconds > 0 {
             while state.files.len() > 1 {
                 let name = state.files[0].name.clone();
+                if self.dump_file_pins.lock().contains_key(&name) {
+                    break;
+                }
                 let modified = fs::metadata(self.dir.join(&name))
                     .and_then(|m| m.modified())
                     .map_err(|err| {
@@ -5013,9 +5082,7 @@ impl BinlogSourceManager {
                             format!("stat binlog retention: {err}"),
                         )
                     })?;
-                if now.duration_since(modified).unwrap_or_default()
-                    < Duration::from_secs(hours.saturating_mul(3600))
-                {
+                if now.duration_since(modified).unwrap_or_default() < Duration::from_secs(seconds) {
                     break;
                 }
                 let mut purged = state.gtid_purged.clone();
@@ -8238,7 +8305,7 @@ mod tests {
                 .unwrap_or("mydb-bin-test")
                 .to_string(),
             checksum: BinlogChecksum::Crc32,
-            retention_hours: None,
+            retention_seconds: 0,
             retention_bytes: None,
             log_replica_updates: true,
             sync_binlog: 1,
@@ -8385,7 +8452,7 @@ mod tests {
             server_uuid: "u".to_string(),
             base_name: "mydb-bin".to_string(),
             checksum: BinlogChecksum::Crc32,
-            retention_hours: None,
+            retention_seconds: 0,
             retention_bytes: None,
             log_replica_updates: true,
             sync_binlog: 1,
@@ -9329,7 +9396,7 @@ mod tests {
     async fn audit_rotate_wakes_registered_waiter_and_expiration_runs_without_rotate() {
         let tmp = tempfile::tempdir().unwrap();
         let mut config = test_config(tmp.path());
-        config.retention_hours = Some(1);
+        config.retention_seconds = 3600;
         let manager = BinlogSourceManager::open(tmp.path().to_path_buf(), config).unwrap();
         let notified = manager.wait_for_new_events();
         tokio::pin!(notified);
@@ -9342,6 +9409,30 @@ mod tests {
             .maintain_retention(SystemTime::now() + Duration::from_secs(7200))
             .unwrap();
         assert_eq!(manager.binary_logs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn runtime_binlog_expiry_respects_dump_file_pins_and_zero() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let config = BinlogConfig {
+            retention_seconds: 0,
+            ..BinlogConfig::default()
+        };
+        let manager = BinlogSourceManager::open(dir.path().to_path_buf(), config).unwrap();
+        let first = manager.binary_logs().unwrap()[0].name.clone();
+        manager.rotate().unwrap();
+        let future = SystemTime::now() + Duration::from_secs(5);
+        let pin = manager.pin_dump_file(&first);
+        manager.maintain_retention(future).unwrap();
+        assert_eq!(manager.state.lock().files.len(), 2);
+        manager.retention_seconds.store(1, Ordering::Release);
+        manager.maintain_retention(future).unwrap();
+        assert_eq!(manager.state.lock().files.len(), 2);
+        drop(pin);
+        manager.maintain_retention(future).unwrap();
+        let state = manager.state.lock();
+        assert_eq!(state.files.len(), 1);
+        assert_eq!(state.files[0].name, state.active_file);
     }
 
     #[test]
@@ -9518,12 +9609,11 @@ mod tests {
     }
 
     #[test]
-    fn audit_unsupported_semisync_receiver_is_explicit() {
-        assert!(set_semi_sync_replica_enabled(true)
-            .unwrap_err()
-            .is(crate::error::catalog::ER_NOT_SUPPORTED_YET));
-        assert!(!semi_sync_replica_enabled());
+    fn semi_sync_receiver_can_be_enabled_and_disabled() {
+        set_semi_sync_replica_enabled(true).unwrap();
+        assert!(semi_sync_replica_enabled());
         set_semi_sync_replica_enabled(false).unwrap();
+        assert!(!semi_sync_replica_enabled());
     }
 
     #[test]

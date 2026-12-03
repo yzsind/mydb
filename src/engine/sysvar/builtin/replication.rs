@@ -286,11 +286,11 @@ pub(crate) fn register(reg: &mut Registry) {
     // replication module.
     reg.register(SysVar::settable(
         SysVarDef::new("mydb_replica_read_only", Scope::Global, DataType::Bool)
+            .with_access(Access::SuperReadWrite)
             .with_doc("Reject local DDL/DML while acting as a MySQL replica."),
         |_ctx| SysVarValue::Bool(crate::replication::replica_read_only()),
         |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            crate::replication::set_replica_read_only(v.as_bool().unwrap_or(false));
-            Ok(())
+            crate::replication::change_replica_read_only(v.as_bool().unwrap_or(false))
         },
     ));
 

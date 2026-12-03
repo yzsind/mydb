@@ -3799,6 +3799,7 @@ where
         non_blocking: bool,
         excluded_gtids: String,
     ) -> io::Result<()> {
+        let mut dump_file = manager.pin_dump_file(&file);
         let mut gtid_filter = crate::binlog::BinlogGtidFilter::new(&excluded_gtids);
         if let Err(err) = crate::repl::ensure_logical_source_supported() {
             self.write_error_packet(self.command_response_sequence, &err)
@@ -3910,6 +3911,7 @@ where
                 events.retain(|event| gtid_filter.should_send(event));
                 if events.is_empty() {
                     (file, position) = tail;
+                    dump_file.advance(&file);
                     // Excluded batches perform no socket I/O. Yield so an
                     // arbitrarily long excluded history remains cancellable.
                     tokio::task::yield_now().await;
@@ -3965,6 +3967,7 @@ where
                 // Advance past excluded transactions too, including a whole
                 // batch containing no packets to send.
                 (file, position) = tail;
+                dump_file.advance(&file);
                 continue;
             }
 

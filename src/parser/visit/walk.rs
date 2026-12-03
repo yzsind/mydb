@@ -573,6 +573,7 @@ let crate::parser::WindowSpec { partition_by, order_by, frame, .. } = & $($mutab
             statements: & $($mutable)* [RoutineStmt],
         ) {
             for statement in statements {
+                visitor.enter_routine_stmt(statement);
                 match statement {
                     RoutineStmt::Block { statements, .. } | RoutineStmt::Loop { statements, .. } => {
                         walk_routine_statements(visitor, statements);

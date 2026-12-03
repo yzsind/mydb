@@ -21,11 +21,11 @@ Configures a MySQL→mydb row replica channel; CHANGE MASTER TO is a deprecated 
 
 ## Behavior, Prerequisites, and Limitations
 
-- The receiver is included in every build; the source requires ROW/FULL.
+- The receiver is included in every build; the source requires ROW/FULL. `binlog_row_value_options` accepts `''` and `PARTIAL_JSON` (a JSON diff is applied to the full before-image; `binlog_row_image=FULL` is still required).
 - CHANGE is an incremental modification: fields that do not appear keep the channel's current configuration. STOP REPLICA should be issued before configuring.
 - A new file/position channel with no SOURCE_LOG_FILE starts at the source's first available binary log; SOURCE_LOG_POS defaults to 4. Reconnects resume at the last committed transaction boundary. This does not create a snapshot of data whose binary logs have already been purged.
 - SOURCE_SSL_MODE supports DISABLED, REQUIRED, VERIFY_CA, and VERIFY_IDENTITY; filter options support do/ignore db/table/wild table.
-- TCP connection attempts use the configured retry interval, bounded to 100 ms through 5 seconds; transport reads and writes time out after 5 seconds. Reconnect backoff still follows SOURCE_CONNECT_RETRY[_MS]. Replicas must use distinct SOURCE_SERVER_ID values; a replaced duplicate registration receives a fatal error.
+- TCP connection attempts use the configured retry interval, bounded to 100 ms through 5 seconds; transport reads and writes time out after 5 seconds. Reconnect backoff still follows SOURCE_CONNECT_RETRY[_MS]. Use distinct SOURCE_SERVER_ID values for separate replica instances registered with the same source.
 - A few MySQL transport/retry/compression advisory options are accepted for compatibility and produce warning 1287; they are never silently invalidated.
 
 ## Source Options
@@ -36,7 +36,7 @@ Configures a MySQL→mydb row replica channel; CHANGE MASTER TO is a deprecated 
 | SOURCE_USER, SOURCE_PASSWORD | Credential strings; new user defaults to root, but a dedicated replication account should be configured |
 | SOURCE_LOG_FILE, SOURCE_LOG_POS | File string and unsigned byte position (default 4); omitted file on a new file/position channel selects first available source log |
 | SOURCE_AUTO_POSITION | Boolean, default false; use executed GTIDs to resume |
-| SOURCE_SERVER_ID / SERVER_ID | u32 replica registration identity; new default 9001 |
+| SOURCE_SERVER_ID / SERVER_ID | u32 replica registration identity. The default channel uses the instance server_id. New named channels derive a stable ID from the instance UUID and channel name. |
 | SOURCE_CONNECT_RETRY | Seconds, actually applied to reconnect backoff; zero is clamped to at least 100 ms after conversion |
 | SOURCE_CONNECT_RETRY_MS / CONNECT_RETRY_MS | Native millisecond spelling; new default 1000 ms |
 | SOURCE_DELAY | Nonnegative intentional SQL delay, seconds; default 0 |
@@ -51,7 +51,9 @@ Filters accept the implemented comma-separated string/list forms; quote names/va
 
 ## Privileges, Results, and Operational Details
 
-Requires global REPLICATION_SLAVE_ADMIN. The default channel is named `default`; configure/inspect explicit named channels when several exist. Configuration is incremental and persisted. Changing source does not create a data snapshot: initialize rows from a consistent snapshot and retain the matching ROW/FULL history first. Never substitute the first available log for a missing historical snapshot.
+Requires global REPLICATION_SLAVE_ADMIN. The default channel is named `default`; configure/inspect explicit named channels when several exist. A replica supports one active channel per source. Before requesting a dump, the IO thread checks the source UUID, falling back to its configured endpoint when a UUID is unavailable. A second channel reports an error without disconnecting the existing channel. Configuration is incremental and persisted. Changing source does not create a data snapshot: initialize rows from a consistent snapshot and retain the matching ROW/FULL history first. Never substitute the first available log for a missing historical snapshot.
+
+Run `SET GLOBAL rpl_semi_sync_replica_enabled=ON` and restart the IO thread to negotiate semi-sync with a source that exposes the plugin. The default is OFF. The IO thread logs an asynchronous connection when the source enables semi-sync and the receiver flag is OFF, or when the receiver flag is ON and the source has no plugin. An ACK covers a complete transaction boundary durably written to the relay log.
 
 A secure transport policy can reject DISABLED. VERIFY_CA needs valid CA material; VERIFY_IDENTITY additionally verifies endpoint identity. Client certificate/key must be supplied together. Password values are credentials, not suitable status or log output. Verify connection/application state with SHOW REPLICA STATUS after START, rather than assuming CHANGE established a live connection.
 
