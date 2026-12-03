@@ -63,6 +63,10 @@ jobs:
   test-build:
     name: Build tests
     runs-on: ubuntu-24.04
+    env:
+      # The library and its test harness are large independent rustc jobs.
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
