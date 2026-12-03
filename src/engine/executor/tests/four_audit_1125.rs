@@ -26,7 +26,7 @@ fn audit1125_regexp_search_region_all_operands() {
             Value::String("23".into()),
             Value::String("C3A9C3A9".into()),
             Value::String("616161".into()),
-            Value::String("aaa".into()),
+            Value::Null,
             Value::String("a".into())
         ]
     );

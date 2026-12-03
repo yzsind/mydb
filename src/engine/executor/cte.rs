@@ -962,7 +962,26 @@ where
     // Session cache keys currently encode same-level dependencies only.
     // An enclosing working table can change every recursive iteration.
     let cte_cache_allowed = outer.is_empty() && cte_result_cache_allowed(session, body);
-    let mut pending: Vec<usize> = (0..ctes.len()).collect();
+    let mut reachable: HashSet<String> = ctes
+        .iter()
+        .zip(&cte_keys)
+        .filter(|(cte, _)| statement_references_cte(body, &cte.name))
+        .map(|(_, key)| key.clone())
+        .collect();
+    loop {
+        let before = reachable.len();
+        for (index, key) in cte_keys.iter().enumerate() {
+            if reachable.contains(key) {
+                reachable.extend(dependencies[index].iter().cloned());
+            }
+        }
+        if reachable.len() == before {
+            break;
+        }
+    }
+    let mut pending: Vec<usize> = (0..ctes.len())
+        .filter(|index| reachable.contains(&cte_keys[*index]))
+        .collect();
     while !pending.is_empty() {
         let mut ready = Vec::new();
         for &idx in &pending {
@@ -1375,7 +1394,9 @@ fn cte_statement_view(db: &Arc<Database>, session: &SessionContext) -> TxnView {
     let mut txn = db.session_statement_view(
         session.current_txn.unwrap_or(0),
         isolation,
-        super::tx::session_read_only_snapshot(session),
+        session
+            .txn_snapshot_scn
+            .or_else(|| super::tx::session_read_only_snapshot(session)),
     );
     txn.connection_id = session.connection_id;
     txn.dirty_read = isolation == IsolationLevel::ReadUncommitted;
@@ -1655,11 +1676,51 @@ fn lazy_union_aggregate_plans(
         if cte.is_recursive {
             continue;
         }
-        let Some(branches) = flatten_lazy_union_all_branches(&cte.query) else {
+        let Some(mut branches) = flatten_lazy_union_all_branches(&cte.query) else {
             continue;
         };
         if !branches.iter().all(simple_union_branch_supported) {
             continue;
+        }
+        let names = if cte.columns.is_empty() {
+            branches[0]
+                .projection
+                .iter()
+                .map(|item| match item {
+                    SelectItem::Expr { expr, alias } => {
+                        alias.clone().or_else(|| expr_output_name(expr))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        } else {
+            Some(cte.columns.clone())
+        };
+        let Some(names) = names else {
+            continue;
+        };
+        if branches
+            .iter()
+            .any(|branch| branch.projection.len() != names.len())
+        {
+            continue;
+        }
+        for branch in &mut branches {
+            let source = branch.from[0]
+                .alias
+                .clone()
+                .unwrap_or_else(|| crate::storage::split_table_name("", &branch.from[0].name).1);
+            for (item, name) in branch.projection.iter_mut().zip(&names) {
+                if let SelectItem::Expr { expr, alias } = item {
+                    crate::parser::visit::rewrite_value_expr(expr, |node| {
+                        if let Expr::Identifier(column) = node {
+                            *node = Expr::CompoundIdentifier(vec![source.clone(), column.clone()]);
+                        }
+                        true
+                    });
+                    *alias = Some(name.clone());
+                }
+            }
         }
         let mut refs = count_statement_refs(body, &cte.name);
         let mut consumer: Option<usize> = None;
@@ -1784,7 +1845,15 @@ fn aggregate_union_consumer_supported(cte: &CteDef, dep_name: &str) -> bool {
     {
         return false;
     }
-    if count_mergeable_cte_refs(select, dep_name) != 1 {
+    if !select.joins.is_empty()
+        || select.from.first().is_some_and(|source| {
+            source
+                .alias
+                .as_ref()
+                .is_some_and(|alias| !alias.eq_ignore_ascii_case(dep_name))
+        })
+        || count_mergeable_cte_refs(select, dep_name) != 1
+    {
         return false;
     }
     if select
@@ -1795,7 +1864,15 @@ fn aggregate_union_consumer_supported(cte: &CteDef, dep_name: &str) -> bool {
         return false;
     }
     let group_cols = select.group_by.len();
-    if select.projection.len() <= group_cols {
+    if select.projection.len() <= group_cols
+        || !select.projection[..group_cols]
+            .iter()
+            .zip(&select.group_by)
+            .all(|(item, group)| {
+                matches!(item,
+            SelectItem::Expr { expr, .. } if expr == group)
+            })
+    {
         return false;
     }
     select.projection[group_cols..]
@@ -1869,7 +1946,7 @@ fn materialize_aggregate_over_lazy_union(
             }
         }
     }
-    let rows = merge_union_aggregate_partials(partials, group_cols)?;
+    let rows = merge_union_aggregate_partials(partials, group_cols, &columns)?;
     crate::engine::status_counters::record_internal_temp_table(false);
     let mut result = CteResult::materialized(columns, rows);
     apply_column_aliases(&mut result, &consumer.columns, &consumer.name)?;
@@ -1895,7 +1972,10 @@ fn rewrite_union_aggregate_branch(
         return None;
     }
     for item in &mut rewritten.projection {
-        if let SelectItem::Expr { expr, .. } = item {
+        if let SelectItem::Expr { expr, alias } = item {
+            // The partial reads branch expressions, but its columns belong to
+            // the consumer (e.g. k must not become the label of x + 1).
+            alias.get_or_insert_with(|| crate::engine::expr::expr_name(expr));
             rewrite_dep_refs_expr(expr, dep_name, &map);
         }
     }
@@ -2014,6 +2094,7 @@ fn rewrite_dep_refs_expr(expr: &mut Expr, dep_name: &str, map: &HashMap<String, 
 fn merge_union_aggregate_partials(
     partials: Vec<Vec<Vec<Value>>>,
     group_cols: usize,
+    columns: &[Column],
 ) -> Result<Vec<Vec<Value>>, QueryError> {
     struct State {
         group_values: Vec<Value>,
@@ -2027,7 +2108,13 @@ fn merge_union_aggregate_partials(
                 continue;
             }
             let group_values = row[..group_cols].to_vec();
-            let key: Vec<ValueKey> = group_values.iter().map(ValueKey::from).collect();
+            let key: Vec<ValueKey> = group_values
+                .iter()
+                .zip(columns)
+                .map(|(value, column)| {
+                    ValueKey::from_with_collation(value, column.source.collation_id)
+                })
+                .collect();
             let agg_values = row[group_cols..].to_vec();
             use hashbrown::hash_map::Entry;
             match groups.entry(key) {
@@ -2551,6 +2638,9 @@ fn materialize_inline_derived_sources<'q>(
                 }
             }
             for join in &mut select.joins {
+                if join.lateral {
+                    continue;
+                }
                 let Some(subquery) = join.derived.take() else {
                     continue;
                 };
@@ -4465,7 +4555,36 @@ pub(crate) fn statement_references_cte<'q>(
                     || statement_references_cte(&w.body, name)
             }
         }
-        _ => false,
+        crate::parser::QueryRef::Other(Statement::Explain { target, .. }) => {
+            statement_references_cte(target, name)
+        }
+        crate::parser::QueryRef::Other(statement) => {
+            struct References<'a> {
+                name: &'a str,
+                found: bool,
+            }
+            impl crate::parser::visit::AstVisitor for References<'_> {
+                fn enter_select(&mut self, select: &Select) {
+                    self.found |= select_references_cte(select, self.name);
+                }
+                fn walk_select_children(&self, _: &Select) -> bool {
+                    false
+                }
+                fn enter_query(&mut self, query: &crate::parser::QueryExpr) {
+                    self.found |= statement_references_cte(query, self.name);
+                }
+                fn walk_query_children(&self, _: &crate::parser::QueryExpr) -> bool {
+                    false
+                }
+                fn enter_table_ref(&mut self, table: &crate::parser::TableRef) {
+                    self.found |=
+                        table.graph_table.is_none() && table.name.eq_ignore_ascii_case(self.name);
+                }
+            }
+            let mut references = References { name, found: false };
+            crate::parser::visit::visit_statement(&mut references, statement);
+            references.found
+        }
     }
 }
 
@@ -5036,6 +5155,7 @@ pub(super) fn prune_unused_cte_columns(ctes: &mut [CteDef], body: &Statement) {
                     for expr in select
                         .having
                         .iter()
+                        .chain(select.group_by.iter())
                         .chain(select.order_by.iter().map(|order| &order.expr))
                     {
                         crate::parser::visit::inspect_value_expr(
@@ -5805,6 +5925,8 @@ fn narrowable_select_output_names(s: &Select) -> Option<Vec<String>> {
         || s.group_by_modifier != crate::parser::GroupByModifier::None
         || !s.grouping_sets.is_empty()
         || s.projection.len() < 2
+        || (s.group_by.is_empty() && s.projection.iter().any(|item|
+            matches!(item, SelectItem::Expr { expr, .. } if crate::planner::has_aggregate_expr(expr))))
     {
         return None;
     }

@@ -318,12 +318,17 @@ async fn availability_http_shutdown_rejects_racing_session_admission() {
     closing.await.unwrap();
     assert!(create_session(state.clone(), identity, None).await.is_err());
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !state.registry.snapshot().is_empty() {
+        // Registration and capacity are released in separate cleanup steps.
+        // Wait for the complete lifecycle outcome before checking either one.
+        while !state.registry.snapshot().is_empty()
+            || !state.sessions.lock().is_empty()
+            || state.slots.available_permits() != state.config.max_sessions
+        {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("late admission leaked its authenticated connection");
+    .expect("late admission leaked its authenticated connection or capacity");
     assert!(state.sessions.lock().is_empty());
     assert_eq!(state.slots.available_permits(), state.config.max_sessions);
 }
@@ -1277,8 +1282,16 @@ async fn audit1123_persistent_cleanup_failure_is_bounded_and_retriable() {
         .unwrap_err();
     assert_eq!(err.code, "SESSION_CLEANUP_FAILED");
     assert_eq!(err.execution_outcome, "unknown");
-    assert!(session.context.lock().is_some());
     assert_eq!(state.sessions.lock().len(), 1);
+    // The close deadline can expire while a blocking cleanup attempt still
+    // owns the context. Wait for that attempt to return it before retrying.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while session.context.lock().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("failed cleanup did not return the session context for retry");
     proxy.fail.store(false, Ordering::Release);
     state.sweep().await;
     assert!(state.sessions.lock().is_empty());

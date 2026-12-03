@@ -529,7 +529,10 @@ pub(super) fn prepare<'a>(
         right.as_ref().unwrap().schema().clone(),
     ];
     if schemas.iter().any(|s| {
-        s.len() != schema.len()
+        s.fields().iter().any(|f| {
+            f.source.flags & (crate::mysql::protocol::ENUM_FLAG | crate::mysql::protocol::SET_FLAG)
+                != 0
+        }) || s.len() != schema.len()
             || s.fields()
                 .iter()
                 .zip(schema.fields())

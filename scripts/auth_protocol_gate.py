@@ -6,6 +6,7 @@ MYDB_GATE_ROOT_PASSWORD supplies the admin password (default: root).
 
 from _checks import require
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,15 @@ def packet_write(sock, seq, payload):
     sock.sendall(len(payload).to_bytes(3, "little") + bytes([seq & 255]) + payload)
 
 
+def caching_sha2_response(password, seed):
+    if not password:
+        return b""
+    first = hashlib.sha256(password.encode()).digest()
+    second = hashlib.sha256(first).digest()
+    challenge = hashlib.sha256(second + seed).digest()
+    return bytes(a ^ b for a, b in zip(first, challenge))
+
+
 def finish_authentication(sock, user, password, plugin, mode, seed, initial,
                           expected_error=1045, reject_before_full=False):
     cleartext = password.encode() + b"\0"
@@ -49,6 +59,8 @@ def finish_authentication(sock, user, password, plugin, mode, seed, initial,
             switched, switched_seed = payload[1:].split(b"\0", 1)
             require(switched.decode() == plugin, 'acceptance check failed: switched.decode() == plugin')
             seed = switched_seed[:20]
+            if plugin == "caching_sha2_password":
+                initial = caching_sha2_response(password, seed)
             packet_write(sock, seq + 1, initial)
         elif payload == b"\1\4":
             packet_write(sock, seq + 1, b"\2" if mode.startswith("rsa") else cleartext)
@@ -96,7 +108,7 @@ def authenticate(port, user, password, plugin, mode, expected_error=1045, reject
             sock = context.wrap_socket(sock, server_hostname="localhost")
             seq += 1
         cleartext = password.encode() + b"\0"
-        initial = (b"\0" * 32 if password else b"") if plugin == "caching_sha2_password" else (b"" if plugin == "mysql_native_password" and not password else (b"\1" if mode.startswith("rsa") else cleartext))
+        initial = caching_sha2_response(password, seed) if plugin == "caching_sha2_password" else (b"" if plugin == "mysql_native_password" and not password else (b"\1" if mode.startswith("rsa") else cleartext))
         packet_write(sock, seq, header + user.encode() + b"\0" + (bytes([len(initial)]) if len(initial) < 251 else b"\xfc" + struct.pack("<H", len(initial))) + initial + plugin.encode() + b"\0")
         return finish_authentication(sock, user, password, plugin, mode, seed, initial,
                                      expected_error, reject_before_full)
@@ -148,8 +160,8 @@ def main():
             sql(f"DROP USER '{user}'@'%';")
     sql("CREATE USER auth_gate_ssl IDENTIFIED WITH caching_sha2_password BY 'gate-correct' REQUIRE SSL")
     try:
-        require(not authenticate(args.port, "auth_gate_ssl", "gate-correct", "caching_sha2_password", "plaintext-compat", expected_error=3159, reject_before_full=True), 'acceptance check failed: not authenticate(args.port, "auth_gate_ssl", "gate-correct", "caching_sha2_password", "plaintext-compat", expected_error=3159, reject_before_full=True)')
-        results.append(dict(check="require_ssl_rejects_before_full_auth", passed=True))
+        require(not authenticate(args.port, "auth_gate_ssl", "gate-correct", "caching_sha2_password", "rsa-oaep", expected_error=1045), "REQUIRE SSL must reject valid credentials over non-TLS RSA")
+        results.append(dict(check="require_ssl_rejects_non_tls", passed=True))
         require(authenticate(args.port, "auth_gate_ssl", "gate-correct", "caching_sha2_password", "tls"), 'acceptance check failed: authenticate(args.port, "auth_gate_ssl", "gate-correct", "caching_sha2_password", "tls")')
         results.append(dict(check="require_ssl_accepts_tls", passed=True))
         for result in results[-2:]:

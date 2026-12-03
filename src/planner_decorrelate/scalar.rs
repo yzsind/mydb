@@ -43,6 +43,9 @@ use super::sublink::{
 /// nothing to do (the LEFT JOIN's derived no longer contains an
 /// `Expr::Subquery`).
 pub fn decorrelate_scalar_subqueries(db: &Database, select: &mut Select) -> usize {
+    if !body_contains_subquery(select) {
+        return 0;
+    }
     if select.group_by_modifier != crate::parser::GroupByModifier::None
         || !select.grouping_sets.is_empty()
     {
@@ -55,12 +58,26 @@ pub fn decorrelate_scalar_subqueries(db: &Database, select: &mut Select) -> usiz
     // grouping-key provenance, so preserve the proven group-constant result
     // explicitly with the same hidden-first aggregate used by GROUP BY.
     let grouped = !select.group_by.is_empty() || !select.grouping_sets.is_empty();
-    if grouped && !body_contains_subquery(select) {
-        return 0;
-    }
     if grouped && crate::planner::check_only_full_group_by(db, select).is_err() {
         return 0;
     }
+    let original_projection = if select.projection.iter().any(|item| {
+        matches!(
+            item,
+            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_)
+        )
+    }) {
+        let mut original = select.clone();
+        if crate::planner::freeze_select_wildcards(db, &mut original).is_err() {
+            return 0;
+        }
+        Some(std::mem::replace(
+            &mut select.projection,
+            original.projection,
+        ))
+    } else {
+        None
+    };
     // Derived inputs and their joins are ordinary BatchOperator subplans now,
     // so multi-table outers can use one grouped subplan plus a hash join rather
     // than invoking an Apply body once per distinct correlation key.
@@ -96,6 +113,11 @@ pub fn decorrelate_scalar_subqueries(db: &Database, select: &mut Select) -> usiz
     }
 
     select.joins.extend(state.new_joins);
+    if state.rewrote == 0 {
+        if let Some(projection) = original_projection {
+            select.projection = projection;
+        }
+    }
     state.rewrote
 }
 

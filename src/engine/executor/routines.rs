@@ -14,8 +14,8 @@ use crate::engine::expr::{
 use crate::engine::params;
 use crate::engine::session_registry::SessionRegistry;
 use crate::parser::{
-    parse_routine_body_sql, parse_statement, BinaryOp, DiagItem, Expr, RoutineBody, RoutineCall,
-    RoutineCondition, RoutineDef, RoutineHandlerAction, RoutineKind, RoutineParamMode,
+    parse_routine_body_sql, parse_statement, BinaryOp, DiagItem, Expr, Literal, RoutineBody,
+    RoutineCall, RoutineCondition, RoutineDef, RoutineHandlerAction, RoutineKind, RoutineParamMode,
     RoutineSecurity, RoutineSqlDataAccess, RoutineStmt, RoutineTarget, UnaryOp,
 };
 use crate::storage::{
@@ -1904,9 +1904,64 @@ struct RoutineResult {
     prepared_out_params: Vec<(String, crate::types::ColumnType, Value)>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct RoutineLocals {
+    values: HashMap<String, Value>,
+    collations: HashMap<String, String>,
+}
+impl std::ops::Deref for RoutineLocals {
+    type Target = HashMap<String, Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl std::ops::DerefMut for RoutineLocals {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
+    }
+}
+impl RoutineLocals {
+    fn bind(&self, key: &str, value: Expr) -> Expr {
+        match self.collations.get(key) {
+            Some(collation) => Expr::Function {
+                name: "__COLLATED_CONST".into(),
+                args: vec![
+                    value,
+                    Expr::Literal(Literal::String(collation.clone())),
+                    Expr::Literal(Literal::Int(2)),
+                ],
+                distinct: false,
+            },
+            None => value,
+        }
+    }
+    fn declare_collation(&mut self, key: &str, type_sql: &str) {
+        use crate::sql_lex::{SqlLexMode, SqlTokenCursor};
+        let mut cursor = SqlTokenCursor::new(
+            type_sql,
+            SqlLexMode::default(),
+            crate::parser::MYSQL_VERSION_ID,
+        );
+        let mut collation = None;
+        while let Ok(Some(token)) = cursor.next() {
+            if type_sql[token.span].eq_ignore_ascii_case("COLLATE") {
+                if let Ok(Some(token)) = cursor.next() {
+                    collation = Some(type_sql[token.span].trim_matches('`').to_string());
+                }
+                break;
+            }
+        }
+        if let Some(collation) = collation {
+            self.collations.insert(key.to_string(), collation);
+        } else {
+            self.collations.remove(key);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct RoutineFrame {
-    locals: HashMap<String, Value>,
+    locals: RoutineLocals,
     local_types: HashMap<String, (DataTypeKind, bool)>,
     conditions: HashMap<String, RoutineCondition>,
     cursors: HashMap<String, CursorState>,
@@ -2037,6 +2092,7 @@ struct HandlerDecl {
 #[derive(Debug)]
 struct RoutineLexicalScope {
     locals: Vec<(String, Option<Value>, Option<(DataTypeKind, bool)>)>,
+    collations: Vec<(String, Option<String>)>,
     conditions: Vec<(String, Option<RoutineCondition>)>,
     cursors: Vec<(String, Option<CursorState>)>,
 }
@@ -2053,6 +2109,9 @@ impl RoutineLexicalScope {
         for (key, value, kind) in self.locals {
             entry(&mut frame.locals, key.clone(), value);
             entry(&mut frame.local_types, key, kind);
+        }
+        for (key, value) in self.collations {
+            entry(&mut frame.locals.collations, key, value);
         }
         for (key, value) in self.conditions {
             entry(&mut frame.conditions, key, value);
@@ -2075,6 +2134,9 @@ impl RoutineLexicalScope {
         for (key, value, kind) in &mut self.locals {
             entry(&mut frame.locals, key, value);
             entry(&mut frame.local_types, key, kind);
+        }
+        for (key, value) in &mut self.collations {
+            entry(&mut frame.locals.collations, key, value);
         }
         for (key, value) in &mut self.conditions {
             entry(&mut frame.conditions, key, value);
@@ -2159,7 +2221,7 @@ fn execute_procedure_call(
     session: &mut SessionContext,
     call: RoutineCall,
     registry: &SessionRegistry,
-    mut caller_locals: Option<&mut HashMap<String, Value>>,
+    mut caller_locals: Option<&mut RoutineLocals>,
     inherited_capabilities: Option<RoutineCapabilities>,
 ) -> Result<RoutineResult, QueryError> {
     let routine = db
@@ -2385,7 +2447,7 @@ fn execute_routine(
     routine: &RoutineSchema,
     args: Vec<Expr>,
     registry: &SessionRegistry,
-    caller_locals: Option<&mut HashMap<String, Value>>,
+    caller_locals: Option<&mut RoutineLocals>,
     inherited_capabilities: Option<RoutineCapabilities>,
     program: Option<&Arc<RoutineProgram>>,
 ) -> Result<RoutineResult, QueryError> {
@@ -2412,7 +2474,7 @@ fn execute_routine_checked(
     routine: &RoutineSchema,
     args: Vec<Expr>,
     registry: &SessionRegistry,
-    mut caller_locals: Option<&mut HashMap<String, Value>>,
+    mut caller_locals: Option<&mut RoutineLocals>,
     inherited_capabilities: Option<RoutineCapabilities>,
     program: Option<&Arc<RoutineProgram>>,
 ) -> Result<RoutineResult, QueryError> {
@@ -2484,7 +2546,7 @@ fn execute_routine_inner(
     routine: &RoutineSchema,
     args: Vec<Expr>,
     registry: &SessionRegistry,
-    mut caller_locals: Option<&mut HashMap<String, Value>>,
+    mut caller_locals: Option<&mut RoutineLocals>,
     inherited_capabilities: Option<RoutineCapabilities>,
     program: Option<&Arc<RoutineProgram>>,
 ) -> Result<RoutineResult, QueryError> {
@@ -2511,7 +2573,7 @@ fn execute_routine_inner(
         trigger_table: None,
     });
     let mut frame = RoutineFrame {
-        locals: HashMap::new(),
+        locals: RoutineLocals::default(),
         local_types: HashMap::new(),
         conditions: HashMap::new(),
         cursors: HashMap::new(),
@@ -2586,6 +2648,7 @@ fn execute_routine_inner(
                 }
                 None => Value::Null,
             };
+            frame.locals.declare_collation(&name, &param.data_type_sql);
             frame.locals.insert(name, value);
             if let Some(binding) = binding {
                 out_bindings.push((param.name.clone(), binding));
@@ -2796,7 +2859,7 @@ fn execute_trigger_body_inner(
     let _partition_scope = super::partition_router::suspend_pruned_partitions();
     let program = compile_trigger(trigger, table)?;
     let mut frame = RoutineFrame {
-        locals: HashMap::new(),
+        locals: RoutineLocals::default(),
         local_types: HashMap::new(),
         conditions: HashMap::new(),
         cursors: HashMap::new(),
@@ -2948,6 +3011,12 @@ fn populate_trigger_row_locals(
         let generated = column.generated_expr.is_some();
         let key = normalize_local(&format!("{qualifier}.{}", column.name));
         frame.locals.insert(key.clone(), row[idx].clone());
+        if let Some(collation) = &column.collation {
+            frame
+                .locals
+                .collations
+                .insert(key.clone(), collation.clone());
+        }
         if qualifier.eq_ignore_ascii_case("NEW") {
             if generated {
                 frame.trigger_generated_new_keys.insert(key.clone());
@@ -3043,7 +3112,7 @@ impl OutBinding {
     fn read(
         &self,
         session: &SessionContext,
-        caller_locals: Option<&HashMap<String, Value>>,
+        caller_locals: Option<&RoutineLocals>,
     ) -> Result<Value, QueryError> {
         match self {
             OutBinding::UserVariable(name) => {
@@ -3076,7 +3145,7 @@ impl OutBinding {
     fn write(
         &self,
         session: &mut SessionContext,
-        caller_locals: Option<&mut HashMap<String, Value>>,
+        caller_locals: Option<&mut RoutineLocals>,
         value: Value,
     ) -> Result<(), QueryError> {
         match self {
@@ -3106,7 +3175,7 @@ impl OutBinding {
 
 fn out_binding_from_expr(
     expr: &Expr,
-    caller_locals: Option<&HashMap<String, Value>>,
+    caller_locals: Option<&RoutineLocals>,
 ) -> Result<OutBinding, QueryError> {
     match expr {
         Expr::UserVariable(name) => Ok(OutBinding::UserVariable(name.clone())),
@@ -3522,7 +3591,12 @@ fn exec_scoped_block(
         .map(|key| (key.clone(), frame.cursors.remove(key)))
         .collect::<Vec<_>>();
 
+    let collations = local_keys
+        .iter()
+        .map(|key| (key.clone(), frame.locals.collations.get(key).cloned()))
+        .collect();
     frame.lexical_scopes.push(RoutineLexicalScope {
+        collations,
         locals: saved_locals,
         conditions: saved_conditions,
         cursors: saved_cursors,
@@ -3553,7 +3627,12 @@ fn exec_stmt(
                 control => Ok(control),
             }
         }
-        RoutineStmt::DeclareVar { names, default, .. } => {
+        RoutineStmt::DeclareVar {
+            names,
+            default,
+            data_type_sql,
+            ..
+        } => {
             let _assignment = crate::engine::expr::DmlExpressionGuard::new();
             let value = match default {
                 Some(expr) => eval_routine_expr(session, &frame.locals, expr)?,
@@ -3569,6 +3648,7 @@ fn exec_stmt(
             };
             for name in names {
                 let key = normalize_local(name);
+                frame.locals.declare_collation(&key, data_type_sql);
                 frame
                     .local_types
                     .insert(key.clone(), (data_type.clone(), unsigned));
@@ -4115,6 +4195,8 @@ fn exec_stmt(
                 .into());
             };
             let execute_started = std::time::Instant::now();
+            let examined_before =
+                crate::engine::prepared_counters::examined(session.status.as_ref());
             let params = using
                 .iter()
                 .map(|target| read_target(session, &frame.locals, target))
@@ -4152,7 +4234,7 @@ fn exec_stmt(
                     &mut retry_statement,
                 )
             };
-            let response = match overflow_context {
+            let mut response = match overflow_context {
                 Some(context) => {
                     crate::engine::expr::with_integer_overflow_context(context, execute)
                 }
@@ -4161,6 +4243,9 @@ fn exec_stmt(
             session.current_database = saved_database;
             session.xml_parameter_types = saved_xml_types;
             session.xml_parameter_binding = saved_xml_binding;
+            if let Ok(response) = &mut response {
+                session.track_sql_prepared_result(name, response, examined_before);
+            }
             session.record_sql_prepared_execute(name, execute_started.elapsed(), response.is_err());
             let response = response?;
             collect_routine_response(session, frame, response)?;
@@ -4297,7 +4382,7 @@ fn routine_failed_select_columns(
     db: &Database,
     database: &str,
     sql: &str,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     static_statements: &HashMap<String, CompiledStaticStatement>,
 ) -> Option<Vec<crate::types::Column>> {
     let mut statement = (*static_statements.get(sql)?.statement).clone();
@@ -4494,14 +4579,14 @@ fn execute_sql_in_routine(
     registry: &SessionRegistry,
     sql: &str,
     params: &[Value],
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     static_statements: &HashMap<String, CompiledStaticStatement>,
     parameterized_statements: &HashMap<String, HashMap<Vec<String>, ParameterizedStaticStatement>>,
     forbid_transaction_control: bool,
     trigger_table: Option<&str>,
 ) -> Result<QueryResponse, RoutineExecError> {
     let _xml_locals = crate::engine::expr::xml::mentions_xml(sql)
-        .then(|| crate::engine::expr::xml::enter_locals(Some(Arc::new(locals.clone()))));
+        .then(|| crate::engine::expr::xml::enter_locals(Some(Arc::new(locals.values.clone()))));
     let mut bound_params = params.to_vec();
     let mut used_parameterized_template = false;
     let source_overflow_context = static_statements
@@ -4547,6 +4632,44 @@ fn execute_sql_in_routine(
         let mut statement = source_statement.clone();
         if bind_locals {
             bind_statement_locals(&mut statement, locals)?;
+        }
+        if used_parameterized_template {
+            let names = static_statements
+                .get(sql)
+                .map(|compiled| {
+                    compiled
+                        .identifiers
+                        .iter()
+                        .filter(|name| locals.contains_key(name.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Some(template) = parameterized_statements
+                .get(sql)
+                .and_then(|map| map.get(&names))
+            {
+                struct Bind<'a> {
+                    locals: &'a RoutineLocals,
+                    names: &'a [String],
+                }
+                impl crate::parser::visit::AstVisitorMut for Bind<'_> {
+                    fn exit_expr(&mut self, expr: &mut Expr) {
+                        if let Expr::Placeholder(index) = expr {
+                            if let Some(name) = self.names.get(*index) {
+                                *expr = self.locals.bind(name, expr.clone());
+                            }
+                        }
+                    }
+                }
+                crate::parser::visit::visit_statement_mut(
+                    &mut Bind {
+                        locals,
+                        names: &template.slot_names,
+                    },
+                    &mut statement,
+                );
+            }
         }
         Ok(statement)
     };
@@ -4833,7 +4956,7 @@ fn trigger_self_table_error(table: &str) -> QueryError {
 
 fn bind_statement_locals<'q>(
     statement: impl Into<crate::parser::QueryMut<'q>>,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
 ) -> Result<(), QueryError> {
     let statement = statement.into();
     use crate::parser::{InsertSource, Statement};
@@ -4950,7 +5073,7 @@ fn bind_statement_locals<'q>(
 
 fn bind_returning_locals(
     returning: &mut Option<crate::parser::ReturningClause>,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
 ) -> Result<(), QueryError> {
     if let Some(returning) = returning {
         for item in &mut returning.projection {
@@ -4964,7 +5087,7 @@ fn bind_returning_locals(
 
 fn bind_subquery_locals(
     subquery: &mut crate::parser::SubQuery,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
 ) -> Result<(), QueryError> {
     match subquery {
         crate::parser::SubQuery::Select(select) => bind_select_locals(select, locals),
@@ -4976,7 +5099,7 @@ fn bind_subquery_locals(
 
 fn bind_select_locals(
     select: &mut crate::parser::Select,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
 ) -> Result<(), QueryError> {
     use crate::parser::{JsonTableColumnDef, JsonTableOnResponse, SelectItem};
     for item in &mut select.projection {
@@ -5008,7 +5131,7 @@ fn bind_select_locals(
         bind_expr_locals(&mut json_table.expr, locals)?;
         fn bind_json_columns(
             columns: &mut [JsonTableColumnDef],
-            locals: &HashMap<String, Value>,
+            locals: &RoutineLocals,
         ) -> Result<(), QueryError> {
             for column in columns {
                 match column {
@@ -5069,7 +5192,7 @@ fn bind_select_locals(
 
 fn bind_window_bound_locals(
     bound: &mut crate::parser::WindowFrameBound,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
 ) -> Result<(), QueryError> {
     match bound {
         crate::parser::WindowFrameBound::Preceding(expr)
@@ -5078,12 +5201,12 @@ fn bind_window_bound_locals(
     }
 }
 
-fn bind_expr_locals(expr: &mut Expr, locals: &HashMap<String, Value>) -> Result<(), QueryError> {
+fn bind_expr_locals(expr: &mut Expr, locals: &RoutineLocals) -> Result<(), QueryError> {
     match expr {
         Expr::Identifier(name) => {
             if let Some(value) = locals.get(&normalize_local(name)).cloned() {
                 check_trigger_column(name, crate::engine::auth::Privilege::Select)?;
-                *expr = Expr::BoundValue(value);
+                *expr = locals.bind(&normalize_local(name), Expr::BoundValue(value));
             }
         }
         Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
@@ -5093,7 +5216,7 @@ fn bind_expr_locals(expr: &mut Expr, locals: &HashMap<String, Value>) -> Result<
             let key = normalize_local(&format!("{}.{}", parts[0], parts[1]));
             if let Some(value) = locals.get(&key).cloned() {
                 check_trigger_column(&key, crate::engine::auth::Privilege::Select)?;
-                *expr = Expr::BoundValue(value);
+                *expr = locals.bind(&key, Expr::BoundValue(value));
             } else if trigger_row_avail().is_some()
                 && (parts[0].eq_ignore_ascii_case("OLD") || parts[0].eq_ignore_ascii_case("NEW"))
             {
@@ -5365,7 +5488,7 @@ fn not_found_condition() -> RoutineExecError {
 #[allow(clippy::too_many_arguments)]
 fn assign_target(
     session: &mut SessionContext,
-    locals: &mut HashMap<String, Value>,
+    locals: &mut RoutineLocals,
     local_types: &HashMap<String, (DataTypeKind, bool)>,
     trigger_new_keys: &BTreeSet<String>,
     trigger_pending_auto_increment: &mut Option<String>,
@@ -5454,12 +5577,12 @@ fn coerce_routine_value(
 /// the value remains a floating-point value for arithmetic and comparisons.
 fn bind_routine_string_function_types(
     expr: &mut Expr,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     local_types: &HashMap<String, (DataTypeKind, bool)>,
 ) {
     fn format_direct_local(
         expr: &mut Expr,
-        locals: &HashMap<String, Value>,
+        locals: &RoutineLocals,
         local_types: &HashMap<String, (DataTypeKind, bool)>,
     ) {
         let name = match expr {
@@ -5556,7 +5679,7 @@ fn bind_routine_string_function_types(
 
 fn read_target(
     session: &SessionContext,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     target: &RoutineTarget,
 ) -> Result<Value, QueryError> {
     match target {
@@ -5581,11 +5704,11 @@ fn read_target(
 
 fn eval_routine_expr(
     session: &SessionContext,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     expr: &Expr,
 ) -> Result<Value, QueryError> {
     let _xml_locals = crate::engine::expr::xml::expression_mentions_xml(expr)
-        .then(|| crate::engine::expr::xml::enter_locals(Some(Arc::new(locals.clone()))));
+        .then(|| crate::engine::expr::xml::enter_locals(Some(Arc::new(locals.values.clone()))));
     // Keep the ordinary expression engine as the semantic oracle. Routine
     // locals are the only extra namespace: bind them once, then reuse the
     // shared evaluator for every expression that does not require the
@@ -5835,7 +5958,7 @@ fn routine_expr_contains_subquery(expr: &Expr) -> bool {
 
 fn signal_information_values(
     session: &SessionContext,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     items: &[(DiagItem, Expr)],
     mut values: BTreeMap<&'static str, String>,
 ) -> Result<BTreeMap<&'static str, String>, QueryError> {
@@ -5864,7 +5987,7 @@ fn signal_information_values(
 
 fn signal_message_value(
     session: &SessionContext,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     expr: Option<&Expr>,
 ) -> Result<Option<String>, QueryError> {
     expr.map(|expr| {
@@ -5889,7 +6012,7 @@ fn signal_message_value(
 
 fn signal_errno_value(
     session: &SessionContext,
-    locals: &HashMap<String, Value>,
+    locals: &RoutineLocals,
     expr: Option<&Expr>,
 ) -> Result<Option<u16>, QueryError> {
     expr.map(|expr| {

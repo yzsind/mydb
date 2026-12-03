@@ -70,7 +70,29 @@ pub fn pushdown_derived_predicates(select: &mut Select) -> usize {
                 alias.clone().or_else(|| direct_column_name(expr))
             })
             .all(|name| output_names.insert(name.to_ascii_lowercase()));
+        // HAVING resolves projection aliases before input columns. Keep an
+        // aggregate filter outside when an output alias shadows an input used
+        // by another projection; qualification is not retained by every lane.
+        let alias_shadows_input = inner.projection.iter().any(|item| {
+            let SelectItem::Expr {
+                expr,
+                alias: Some(alias),
+            } = item
+            else {
+                return false;
+            };
+            if direct_column_name(expr).is_some_and(|name| name.eq_ignore_ascii_case(alias)) {
+                return false;
+            }
+            inner.projection.iter().any(|other| {
+                let SelectItem::Expr { expr: other, .. } = other else { return false; };
+                crate::parser::visit::any_expr(other, |node| {
+                    matches!(node, Expr::Identifier(name) if name.eq_ignore_ascii_case(alias))
+                })
+            })
+        });
         let having_map = if !unique_outputs
+            || alias_shadows_input
             || inner.group_by.is_empty()
             || inner.group_by_modifier != crate::parser::GroupByModifier::None
             || !inner.grouping_sets.is_empty()
@@ -991,11 +1013,6 @@ fn build_alias_map(inner: &Select) -> Option<HashMap<String, Expr>> {
     {
         return None;
     }
-    let group_keys: Vec<String> = inner
-        .group_by
-        .iter()
-        .filter_map(direct_column_name)
-        .collect();
     let group_active = !inner.group_by.is_empty()
         || inner
             .projection
@@ -1022,9 +1039,16 @@ fn build_alias_map(inner: &Select) -> Option<HashMap<String, Expr>> {
                     _ => continue,
                 };
                 if group_active
-                    && !group_keys
-                        .iter()
-                        .any(|k| k.eq_ignore_ascii_case(&inner_name))
+                    && !inner.group_by.iter().any(|group| {
+                        if group == expr {
+                            return true;
+                        }
+                        // A bare column is unambiguous only in a single-source block.
+                        inner.from.len() == 1
+                            && inner.joins.is_empty()
+                            && direct_column_name(group)
+                                .is_some_and(|name| name.eq_ignore_ascii_case(&inner_name))
+                    })
                 {
                     // Column not in GROUP BY → can't push the equivalent
                     // predicate below the aggregation.
@@ -1137,6 +1161,7 @@ mod tests {
             ("SELECT k,v,AVG(v) m FROM t GROUP BY k", "v>2", false),
             ("SELECT k,AVG(v) m,MAX(v) m FROM t GROUP BY k", "m>2", false),
             ("SELECT AVG(v) m FROM t", "1=0", false),
+            ("SELECT a AS b,SUM(b) AS s FROM t GROUP BY a", "s>10", false),
         ] {
             let sql = format!("SELECT * FROM ({body}) d WHERE {predicate}");
             let crate::parser::Statement::Select(mut outer) =

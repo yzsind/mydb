@@ -3356,8 +3356,8 @@ pub(crate) fn enforce_tls_requirement(
                 Ok(())
             } else {
                 Err(crate::mysql::errors::error(
-                    crate::mysql::errors::ER_SECURE_TRANSPORT_REQUIRED,
-                    "Connections using insecure transport are prohibited while account requires SSL",
+                    crate::mysql::errors::ER_ACCESS_DENIED_ERROR,
+                    "Access denied: account requires SSL",
                 ))
             }
         }
@@ -4215,8 +4215,6 @@ impl QueryEngine for StorageQueryEngine {
         let login = login::LoginAccount::load(&self.db, username, host)?;
         let account = &login.account;
 
-        enforce_tls_requirement(&account.ssl_type, request)?;
-
         let primary_ok = verify_plaintext_auth_string(
             &account.plugin,
             &account.authentication_string,
@@ -4244,6 +4242,7 @@ impl QueryEngine for StorageQueryEngine {
             }
             return Err(access_denied(username, host));
         }
+        enforce_tls_requirement(&account.ssl_type, request)?;
         let effective_expired = login.validate_verified(username, request)?;
         // Successful full auth populates the auth cache so the *next*
         // connection from this account hits the fast path.
@@ -4265,7 +4264,7 @@ impl QueryEngine for StorageQueryEngine {
     fn is_in_auth_cache(&self, username: &str, peer_host: &str) -> bool {
         self.db
             .with_auth_catalog(|c| {
-                crate::engine::auth::auth_cache_contains_for(c, username, peer_host)
+                crate::engine::auth::auth_cache_complete_for(c, username, peer_host)
             })
             .unwrap_or(false)
     }
@@ -4284,7 +4283,6 @@ impl QueryEngine for StorageQueryEngine {
         let login = login::LoginAccount::load(&self.db, request.username, request.host)?;
         let account = &login.account;
 
-        enforce_tls_requirement(&account.ssl_type, &request)?;
         let plugin = request.auth_plugin.unwrap_or(account.plugin.as_str());
         if plugin != account.plugin {
             return Err(access_denied(request.username, request.host));
@@ -4296,18 +4294,21 @@ impl QueryEngine for StorageQueryEngine {
         let sha256_negotiation = account.plugin == "sha256_password"
             && (request.auth_response == [1]
                 || (!request.tls_established && !matches!(request.auth_response, [] | [0])));
+        let fast_cache_complete = account.plugin != "caching_sha2_password"
+            || self.is_in_auth_cache(request.username, request.host);
         let primary_ok = if sha256_negotiation {
             false
         } else if empty_caching_sha2 {
             account.authentication_string.is_empty()
                 || verify_plaintext_auth_string(&account.plugin, &account.authentication_string, "")
         } else if account.plugin == "caching_sha2_password" {
-            verify_cached_caching_sha2(
-                &account.key,
-                &account.authentication_string,
-                request.auth_response,
-                request.nonce,
-            )
+            fast_cache_complete
+                && verify_cached_caching_sha2(
+                    &account.key,
+                    &account.authentication_string,
+                    request.auth_response,
+                    request.nonce,
+                )
         } else {
             verify_auth_response(
                 &account.plugin,
@@ -4330,12 +4331,13 @@ impl QueryEngine for StorageQueryEngine {
                         secondary.is_empty()
                             || verify_plaintext_auth_string(&account.plugin, secondary, "")
                     } else if account.plugin == "caching_sha2_password" {
-                        verify_cached_caching_sha2(
-                            &account.key,
-                            secondary,
-                            request.auth_response,
-                            request.nonce,
-                        )
+                        fast_cache_complete
+                            && verify_cached_caching_sha2(
+                                &account.key,
+                                secondary,
+                                request.auth_response,
+                                request.nonce,
+                            )
                     } else {
                         verify_auth_response(
                             &account.plugin,
@@ -4353,6 +4355,8 @@ impl QueryEngine for StorageQueryEngine {
                 account.plugin.as_str(),
                 "caching_sha2_password" | "sha256_password"
             ) || empty_caching_sha2
+                || (account.plugin == "caching_sha2_password"
+                    && self.is_in_auth_cache(request.username, request.host))
             {
                 crate::engine::auth::failed_login_record(
                     &account.key,
@@ -4370,6 +4374,7 @@ impl QueryEngine for StorageQueryEngine {
             }
             return Err(access_denied(request.username, request.host));
         }
+        enforce_tls_requirement(&account.ssl_type, &request)?;
         let effective_expired = login.validate_verified(request.username, &request)?;
         login.finish(effective_expired, request.replacing_account)
     }
@@ -4418,6 +4423,16 @@ impl QueryEngine for StorageQueryEngine {
         }
         session.current_database = db_name;
         session.mark_pfs_variables_dirty();
+        Ok(())
+    }
+
+    fn preflight_load_data_local(
+        &self,
+        session: &mut SessionContext,
+        load: &crate::parser::LoadData,
+    ) -> Result<(), QueryError> {
+        authorize_statement(&self.db, session, &Statement::LoadData(load.clone()))?;
+        self.db.table(&qualify_table_name(session, &load.table))?;
         Ok(())
     }
 
@@ -4616,6 +4631,7 @@ impl QueryEngine for StorageQueryEngine {
         let (result, metadata) = match statement.as_ref() {
             Statement::Select(select)
                 if !crate::engine::ai::sql::sql_may_have_ai(sql)
+                    && session.sysvars.sql_select_limit == u64::MAX
                     && crate::engine::executor::select::const_operator_supported(select)
                     && !routines::select_references_stored_function(
                         &self.db,
@@ -4633,6 +4649,13 @@ impl QueryEngine for StorageQueryEngine {
                 // avoiding an AST clone, qualification, view expansion and
                 // repeated cache-key construction on every COM_QUERY hit.
                 let result = dispatch::ensure_xa_statement_allowed(session, &statement)
+                    .and_then(|()| {
+                        if dispatch::statement_calls_keyring_function(&statement) {
+                            authorize_statement(&self.db, session, &statement)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .and_then(|()| dispatch::enforce_account_resource_limits(session, &statement))
                     .and_then(|()| {
                         let (txn, _snapshot_guard) = if session.explicit_txn || !session.autocommit
@@ -4763,6 +4786,14 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         statement: Statement,
     ) -> Option<Result<QueryResponse, QueryError>> {
+        // The AST-bound fallback bypasses the text entry point. Preserve the
+        // session's row-lock timeout while executing and retrying this path.
+        let _lock_wait_guard = crate::storage::LockWaitTimeoutGuard::new(Some(
+            session
+                .sysvars
+                .innodb_lock_wait_timeout
+                .unwrap_or_else(crate::engine::api::global_innodb_lock_wait_timeout),
+        ));
         // Deferred CTE/system scans capture their execution context after the
         // inner dispatcher returns. Keep the registry installed through result
         // wrapping so direct API executions have the same context as the wire.
@@ -4788,7 +4819,10 @@ impl QueryEngine for StorageQueryEngine {
             }
             // SAFETY: db/session outlive this statement, including the constant
             // SELECT lane that bypasses dispatch. Sequence calls remain serial.
-            let sequence_dependent = crate::planner::sql_mentions_sequence_fn(sql);
+            let traits = crate::engine::perf_events::prepared_sql_traits(sql)
+                .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
+            let sequence_dependent = traits.sequence_fn;
+            let user_var_dependent = traits.user_var_assign;
             let _sequence_ctx = unsafe {
                 crate::engine::expr::install_sequence_eval_context(
                     std::ptr::NonNull::from(self.db.as_ref()),
@@ -4803,6 +4837,7 @@ impl QueryEngine for StorageQueryEngine {
             };
             let http_dependent = crate::engine::http::may_call(&self.db, sql);
             let _force_serial = (sequence_dependent
+                || user_var_dependent
                 || crate::planner::sql_mentions_load_file_fn(sql)
                 || http_dependent)
                 .then(crate::planner::force_serial_scope);
@@ -4810,7 +4845,8 @@ impl QueryEngine for StorageQueryEngine {
             // where L8 quota enforcement normally runs). Charge the per-account
             // budget here so sqlx / Connector/J prepared-binding apps don't sneak
             // past the limit.
-            let full_dispatch = matches!(statement, Statement::Call(_))
+            let full_dispatch = user_var_dependent
+                || matches!(statement, Statement::Call(_))
                 || routines::statement_references_stored_function(&self.db, session, &statement);
             // The full dispatcher charges the account itself.
             if !session.internal_system_session && !full_dispatch {
@@ -4880,7 +4916,7 @@ impl QueryEngine for StorageQueryEngine {
             };
             // Sequence state belongs to the live connection. A deferred cursor
             // must not outlive that state or evaluate on a worker's copied session.
-            let result = if sequence_dependent {
+            let result = if sequence_dependent || user_var_dependent {
                 result.and_then(QueryResponse::materialize)
             } else {
                 result
@@ -4915,7 +4951,10 @@ impl QueryEngine for StorageQueryEngine {
         // and keep the read-only prepared fast path unchanged.
         let traits = crate::engine::perf_events::prepared_sql_traits(sql)
             .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
-        if traits.sequence_fn || traits.may_have_ai || crate::engine::http::may_call(&self.db, sql)
+        if traits.sequence_fn
+            || traits.user_var_assign
+            || traits.may_have_ai
+            || crate::engine::http::may_call(&self.db, sql)
         {
             return None;
         }
@@ -6994,7 +7033,13 @@ impl StorageQueryEngine {
                     &session.authenticated_as,
                 )
             });
-        let already_qualified = !matches!(statement, Statement::Graph(_))
+        // Session assignments need the full dispatcher to install the owning
+        // session context and drain the result before that context is dropped.
+        let user_var_dependent = crate::engine::perf_events::prepared_sql_traits(sql)
+            .map(|traits| traits.user_var_assign)
+            .unwrap_or_else(|| crate::planner::sql_mentions_user_var_assign(sql));
+        let already_qualified = !user_var_dependent
+            && !matches!(statement, Statement::Graph(_))
             && !statement_refs_temp_table(session, &statement);
         let (result, wait_stats) =
             self.execute_statement_with_lock_wait_mode(session, statement, already_qualified, None);
@@ -7222,16 +7267,7 @@ impl StorageQueryEngine {
             || (is_transaction_rollback_error(err)
                 && (session.current_txn.is_some() || session.explicit_txn || !session.autocommit))
         {
-            let keep_explicit = is_transaction_rollback_error(err)
-                && session.explicit_txn
-                && session.xa_branch.is_none();
             rollback_session_txn(&self.db, session)?;
-            if keep_explicit {
-                // MySQL keeps OPTION_BEGIN across this implicit rollback:
-                // later statements run in a new transaction that the client
-                // still ends with COMMIT/ROLLBACK instead of autocommitting.
-                tx::begin_explicit_txn(&self.db, session)?;
-            }
         }
         Ok(())
     }
@@ -7655,6 +7691,9 @@ fn wait_for_lock_signal_or_cancel(
     stats: &mut LockWaitStats,
 ) -> Result<(), QueryError> {
     session.check_cancelled()?;
+    if crate::storage::lock_waits_nonblocking() {
+        return Err(crate::storage::lock_would_block_error());
+    }
     let metadata_wait_state = db
         .metadata_lock_snapshot()
         .into_iter()

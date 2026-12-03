@@ -1763,7 +1763,12 @@ fn plan_query_physical_checked(
         crate::parser::QueryRef::Select(select) => {
             // Native plans currently carry no row-lock operator. Preserve the
             // locking executor for every leaf of a set operation.
-            if select.for_update || select.lock_clause.is_some() {
+            // Correlated LATERAL sources need the owning row's bindings;
+            // the native graph has no lateral-join operator yet.
+            if select.for_update
+                || select.lock_clause.is_some()
+                || select.joins.iter().any(|join| join.lateral)
+            {
                 return Ok(None);
             }
             if has_window_in_projection(&select.projection)
@@ -4665,7 +4670,7 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
 
         let left_rewrite = coalesced_rewrite_map(&output);
         if let Some(condition) = join.condition.as_mut() {
-            rewrite_coalesced_identifiers(condition, &left_rewrite);
+            rewrite_coalesced_identifiers(db, condition, &left_rewrite);
         }
 
         if using_columns.is_empty() {
@@ -4695,6 +4700,7 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
 
     let rewrite = coalesced_rewrite_map(&output);
     rewrite_select_level_coalesced_identifiers(
+        db,
         select,
         &rewrite,
         preceding_scope
@@ -4935,6 +4941,7 @@ fn coalesced_rewrite_map(columns: &[JoinOutputColumn]) -> CoalescedRewrite {
 }
 
 fn rewrite_select_level_coalesced_identifiers(
+    db: &Database,
     select: &mut Select,
     rewrite: &CoalescedRewrite,
     output: Option<&[JoinOutputColumn]>,
@@ -4976,33 +4983,33 @@ fn rewrite_select_level_coalesced_identifiers(
             } else {
                 None
             };
-            rewrite_coalesced_identifiers(expr, rewrite);
+            rewrite_coalesced_identifiers(db, expr, rewrite);
             if let Some(name) = implicit_name {
                 *alias = Some(name);
             }
         }
     }
     if let Some(selection) = select.selection.as_mut() {
-        rewrite_coalesced_identifiers(selection, rewrite);
+        rewrite_coalesced_identifiers(db, selection, rewrite);
     }
     for expr in &mut select.group_by {
-        rewrite_coalesced_identifiers(expr, rewrite);
+        rewrite_coalesced_identifiers(db, expr, rewrite);
     }
     if let Some(having) = select.having.as_mut() {
-        rewrite_coalesced_identifiers(having, rewrite);
+        rewrite_coalesced_identifiers(db, having, rewrite);
     }
     for order_by in &mut select.order_by {
-        rewrite_coalesced_identifiers(&mut order_by.expr, rewrite);
+        rewrite_coalesced_identifiers(db, &mut order_by.expr, rewrite);
     }
     for window in &mut select.named_windows {
         for expr in &mut window.partition_by {
-            rewrite_coalesced_identifiers(expr, rewrite);
+            rewrite_coalesced_identifiers(db, expr, rewrite);
         }
         for order_by in &mut window.order_by {
-            rewrite_coalesced_identifiers(&mut order_by.expr, rewrite);
+            rewrite_coalesced_identifiers(db, &mut order_by.expr, rewrite);
         }
         if let Some(frame) = window.frame.as_mut() {
-            rewrite_window_frame_coalesced_identifiers(frame, rewrite);
+            rewrite_window_frame_coalesced_identifiers(db, frame, rewrite);
         }
     }
 }
@@ -5023,19 +5030,69 @@ fn expand_bare_wildcards(select: &mut Select, columns: &[JoinOutputColumn]) {
     select.projection = expanded;
 }
 
-fn rewrite_coalesced_identifiers(expr: &mut Expr, rewrite: &CoalescedRewrite) {
+fn rewrite_coalesced_identifiers(db: &Database, expr: &mut Expr, rewrite: &CoalescedRewrite) {
     struct Rewrite<'a> {
         map: &'a CoalescedRewrite,
+        db: &'a Database,
+        scopes: Vec<crate::planner_decorrelate::sublink::Scope>,
+        aliases: Vec<std::collections::HashSet<String>>,
         descend: bool,
     }
     impl crate::parser::visit::AstVisitorMut for Rewrite<'_> {
+        fn enter_select(&mut self, select: &mut Select) {
+            self.scopes
+                .push(crate::planner_decorrelate::select_scope(self.db, select));
+        }
+        fn exit_select(&mut self, _: &mut Select) {
+            self.scopes.pop();
+        }
+        fn enter_select_alias_scope(&mut self, projection: &[SelectItem]) {
+            self.aliases.push(
+                projection
+                    .iter()
+                    .filter_map(|item| {
+                        if let SelectItem::Expr {
+                            alias: Some(alias), ..
+                        } = item
+                        {
+                            Some(alias.to_ascii_lowercase())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        fn exit_select_alias_scope(&mut self) {
+            self.aliases.pop();
+        }
         fn enter_expr(&mut self, expr: &mut Expr) {
             let replacement = match expr {
-                Expr::Identifier(name) => self.map.unqualified.get(&name.to_ascii_lowercase()),
-                Expr::CompoundIdentifier(parts) if parts.len() >= 2 => self.map.qualified.get(&(
-                    parts[parts.len() - 2].to_ascii_lowercase(),
-                    parts.last().unwrap().to_ascii_lowercase(),
-                )),
+                Expr::Identifier(name)
+                    if !self
+                        .scopes
+                        .iter()
+                        .any(|scope| scope.columns.contains(&name.to_ascii_lowercase()))
+                        && !self
+                            .aliases
+                            .iter()
+                            .any(|aliases| aliases.contains(&name.to_ascii_lowercase())) =>
+                {
+                    self.map.unqualified.get(&name.to_ascii_lowercase())
+                }
+                Expr::CompoundIdentifier(parts)
+                    if parts.len() >= 2
+                        && !self.scopes.iter().any(|scope| {
+                            scope
+                                .tables
+                                .contains(&parts[parts.len() - 2].to_ascii_lowercase())
+                        }) =>
+                {
+                    self.map.qualified.get(&(
+                        parts[parts.len() - 2].to_ascii_lowercase(),
+                        parts.last().unwrap().to_ascii_lowercase(),
+                    ))
+                }
                 _ => None,
             };
             self.descend = replacement.is_none();
@@ -5047,12 +5104,15 @@ fn rewrite_coalesced_identifiers(expr: &mut Expr, rewrite: &CoalescedRewrite) {
             self.descend
         }
         fn walk_select_children(&self, _: &Select) -> bool {
-            false
+            true
         }
     }
     crate::parser::visit::visit_expr_mut(
         &mut Rewrite {
             map: rewrite,
+            db,
+            scopes: Vec::new(),
+            aliases: Vec::new(),
             descend: true,
         },
         expr,
@@ -5060,21 +5120,23 @@ fn rewrite_coalesced_identifiers(expr: &mut Expr, rewrite: &CoalescedRewrite) {
 }
 
 fn rewrite_window_frame_coalesced_identifiers(
+    db: &Database,
     frame: &mut crate::parser::WindowFrame,
     rewrite: &CoalescedRewrite,
 ) {
-    rewrite_window_frame_bound_coalesced_identifiers(&mut frame.start, rewrite);
-    rewrite_window_frame_bound_coalesced_identifiers(&mut frame.end, rewrite);
+    rewrite_window_frame_bound_coalesced_identifiers(db, &mut frame.start, rewrite);
+    rewrite_window_frame_bound_coalesced_identifiers(db, &mut frame.end, rewrite);
 }
 
 fn rewrite_window_frame_bound_coalesced_identifiers(
+    db: &Database,
     bound: &mut crate::parser::WindowFrameBound,
     rewrite: &CoalescedRewrite,
 ) {
     match bound {
         crate::parser::WindowFrameBound::Preceding(expr)
         | crate::parser::WindowFrameBound::Following(expr) => {
-            rewrite_coalesced_identifiers(expr, rewrite);
+            rewrite_coalesced_identifiers(db, expr, rewrite);
         }
         crate::parser::WindowFrameBound::UnboundedPreceding
         | crate::parser::WindowFrameBound::UnboundedFollowing
@@ -7795,7 +7857,7 @@ fn finish_plan(
             .from
             .iter()
             .chain(select.joins.iter().map(|j| &j.table))
-            .any(|t| t.sample.is_some())
+            .any(|t| t.sample.is_some() || t.system_time.is_some())
     {
         if let Some(pushed) = try_covering_index_aggregate_pushdown(ctx, select, &plan) {
             plan = pushed;
@@ -7869,7 +7931,21 @@ fn finish_plan(
         );
         let streaming = !select.group_by.is_empty()
             && !enum_empty_group_aliasing
-            && input_satisfies_grouping_order(&plan, &select.group_by)
+            && if has_grouping_sets {
+                let order = select
+                    .group_by
+                    .iter()
+                    .map(|expr| OrderBy {
+                        names_bound: false,
+                        expr: expr.clone(),
+                        asc: true,
+                        nulls_first: None,
+                    })
+                    .collect::<Vec<_>>();
+                plan_satisfies_order_by(&plan, &order)
+            } else {
+                input_satisfies_grouping_order(&plan, &select.group_by)
+            }
             && (!has_grouping_sets || grouping_sets_prefix_chain);
         // P7: refine HashAggregate's per-group state estimate by walking
         // the aggregate slot list. The pre-P7 formula `output_width * 1.5
@@ -10118,19 +10194,6 @@ fn input_satisfies_grouping_order(plan: &PhysicalPlan, group_by: &[Expr]) -> boo
     if input_groups_are_contiguous_by_left_row(plan, group_by) {
         return true;
     }
-    if let PhysicalPlan::AdaptiveJoin {
-        left,
-        join_type,
-        preferred,
-        ..
-    } = plan
-    {
-        if *preferred == AdaptiveJoinChoice::IndexNestedLoop
-            && input_groups_are_contiguous_by_left_row_like(left, *join_type, group_by)
-        {
-            return true;
-        }
-    }
     let order_by: Vec<OrderBy> = group_by
         .iter()
         .map(|expr| OrderBy {
@@ -12368,7 +12431,13 @@ fn try_brute_vector_scan(
     k: usize,
     total_rows: f64,
 ) -> Option<PhysicalPlan> {
-    if !vector_brute_scan_enabled() || filter.is_some() || select.order_by.len() != 1 {
+    if !vector_brute_scan_enabled()
+        || filter.is_some()
+        || select.order_by.len() != 1
+        || (query_vector_expr.is_none()
+            && metric == crate::engine::vector::Metric::Cosine
+            && crate::engine::vector::distance::typed_is_zero(&query_vector))
+    {
         return None;
     }
     // Partitioned tables are supported: the storage-layer scan fans out across
@@ -18543,6 +18612,10 @@ fn collect_multi_valued_index_constraints(
             let Some(value) = expr_to_plan_constraint(&args[0]) else {
                 return;
             };
+            if matches!(&value,PlanConstraintValue::Concrete(Value::Json(bytes)) if crate::engine::json::JsonbRef::new(bytes).is_ok_and(|node|node.is_null()||node.is_array()||node.is_object()))
+            {
+                return;
+            }
             let fp = crate::engine::expr_program::unqualified_expr_fingerprint(&args[1]);
             values_by_expr.entry(fp).or_default().push(value);
         }
@@ -18617,7 +18690,9 @@ fn json_array_values_to_plan_constraints(bytes: &[u8]) -> Option<Vec<PlanConstra
         // Non-scalar (array/object) as the whole candidate is rejected —
         // MVI keys are scalars only.
         return match dom {
-            serde_json::Value::Object(_) | serde_json::Value::Array(_) => None,
+            serde_json::Value::Null
+            | serde_json::Value::Object(_)
+            | serde_json::Value::Array(_) => None,
             _ => Some(vec![PlanConstraintValue::Concrete(Value::Json(
                 bytes.to_vec(),
             ))]),
@@ -18626,7 +18701,7 @@ fn json_array_values_to_plan_constraints(bytes: &[u8]) -> Option<Vec<PlanConstra
     let mut values = Vec::with_capacity(items.len());
     for item in items {
         if item.is_null() {
-            continue;
+            return None;
         }
         // M2/C4 (fixes P2-9): if ANY element in the candidate array is
         // itself non-scalar (nested array or object), the MVI fast path
@@ -24050,6 +24125,9 @@ fn factor_common_or_conjuncts(expr: Expr) -> Expr {
 }
 
 fn factor_one_top_level_or(conj: Expr) -> Expr {
+    if !expr_is_deterministic(&conj) || expr_has_volatile_evaluation(&conj) {
+        return conj;
+    }
     let disjuncts = split_disjuncts_top(&conj);
     if disjuncts.len() < 2 {
         return conj; // not a top-level OR — nothing to factor
@@ -26882,8 +26960,8 @@ struct SipStep {
 }
 
 struct SipTable {
+    reference: TableRef,
     alias: String,
-    table_name: String,
     columns: HashSet<String>,
     row_count: u64,
     schema: Arc<TableSchema>,

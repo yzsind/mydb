@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use flate2::write::ZlibEncoder;
 use flate2::{Compression, Decompress, FlushDecompress};
-use tokio::io::{self, AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{
+    self, AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
 
 pub const MAX_PAYLOAD_LEN: usize = 0x00ff_ffff;
 const DEFAULT_BATCH_FLUSH_BYTES: usize = 64 * 1024;
@@ -846,9 +848,8 @@ where
         {
             return None;
         }
-        self.buffer.extend_from_slice(&[
-            payload_len as u8, 0, 0, seq, 0, 0, bytes.len() as u8,
-        ]);
+        self.buffer
+            .extend_from_slice(&[payload_len as u8, 0, 0, seq, 0, 0, bytes.len() as u8]);
         self.buffer.extend_from_slice(bytes);
         self.pending_status_bytes = self.pending_status_bytes.saturating_add(frame_len as u64);
         Some(seq.wrapping_add(1))
@@ -1858,17 +1859,32 @@ mod tests {
         for capacity in [1, 4, 7, 32] {
             let mut reader = tokio::io::BufReader::with_capacity(capacity, wire.as_slice());
             let mut codec = PacketCodec::plain();
-            let first = codec.read_buffered_command(&mut reader).await.unwrap().unwrap();
+            let first = codec
+                .read_buffered_command(&mut reader)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!((first.first_sequence_id, first.sequence_id), (255, 255));
             assert_eq!(first.payload, [4, 5, 6]);
-            let next = codec.read_buffered_command(&mut reader).await.unwrap().unwrap();
+            let next = codec
+                .read_buffered_command(&mut reader)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(next.payload.is_empty());
             assert_eq!(next.sequence_id, 0);
-            assert!(codec.read_buffered_command(&mut reader).await.unwrap().is_none());
+            assert!(codec
+                .read_buffered_command(&mut reader)
+                .await
+                .unwrap()
+                .is_none());
         }
         let mut limited = PacketCodec::plain();
         limited.set_packet_limit(2);
-        assert!(limited.read_buffered_command(&mut wire.as_slice()).await.is_err());
+        assert!(limited
+            .read_buffered_command(&mut wire.as_slice())
+            .await
+            .is_err());
     }
 
     #[tokio::test]

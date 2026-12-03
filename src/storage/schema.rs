@@ -204,6 +204,16 @@ impl Catalog {
 /// enforcement simply finds no parent index and the child-side check
 /// short-circuits on unresolved indices).
 pub fn build_fk_runtime(catalog: &mut Catalog) {
+    // Resolve child bindings before publishing reverse edges. Rebuilding only
+    // the edges would copy the retired index identity back onto every parent.
+    for table in catalog.tables.values_mut() {
+        if !table.foreign_keys.is_empty() {
+            let table = Arc::make_mut(table);
+            if table.rebind_foreign_key_indexes() {
+                table.bump_schema_version();
+            }
+        }
+    }
     // Read pass: resolve indices and collect inbound edges without
     // holding a mutable borrow.
     let mut inbound: HashMap<String, Vec<InboundFk>> = HashMap::new();
@@ -1440,6 +1450,48 @@ impl TableSchema {
         }
     }
 
+    /// Retain a usable physical binding, or select a full-column replacement
+    /// after index DDL. Prefix, partial and non-scalar indexes cannot back FKs.
+    fn rebind_foreign_key_indexes(&mut self) -> bool {
+        let mut changed = false;
+        for fk in &mut self.foreign_keys {
+            let replacement = self
+                .indexes
+                .iter()
+                .filter(|index| {
+                    index.state == IndexState::Public
+                        && index.predicate.is_none()
+                        && !index.is_fulltext()
+                        && !index.has_expression_parts()
+                        && !index.has_multi_valued_parts()
+                        && index.columns.len() >= fk.columns.len()
+                        && fk.columns.iter().zip(&index.columns).enumerate().all(
+                            |(position, (column, indexed))| {
+                                column.eq_ignore_ascii_case(indexed)
+                                    && index.column_prefix_len(position).is_none()
+                            },
+                        )
+                })
+                .min_by_key(|index| {
+                    if fk.backing_index_id != 0 && index.index_id == fk.backing_index_id {
+                        0
+                    } else if index.name.eq_ignore_ascii_case(&fk.backing_index) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            if let Some(index) = replacement {
+                if fk.backing_index_id != index.index_id || fk.backing_index != index.name {
+                    fk.backing_index.clone_from(&index.name);
+                    fk.backing_index_id = index.index_id;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Rebuild the per-table lookup maps and migrate legacy column metadata
     /// (`column_id` / `physical_pos` / `logical_pos` / `next_column_id`)
     /// for catalogs written before stable column identity was introduced.
@@ -1548,30 +1600,7 @@ impl TableSchema {
         }
         self.next_index_id = next_index_id;
         self.assign_fulltext_corpora();
-        for fk in &mut self.foreign_keys {
-            if let Some(index) = self
-                .indexes
-                .iter()
-                .find(|index| index.name.eq_ignore_ascii_case(&fk.backing_index))
-                .or_else(|| {
-                    self.indexes.iter().find(|index| {
-                        index.state == IndexState::Public
-                            && index.predicate.is_none()
-                            && !index.is_fulltext()
-                            && index.columns.len() >= fk.columns.len()
-                            && fk.columns.iter().zip(&index.columns).enumerate().all(
-                                |(pos, (a, b))| {
-                                    a.eq_ignore_ascii_case(b)
-                                        && index.column_prefix_len(pos).is_none()
-                                },
-                            )
-                    })
-                })
-            {
-                fk.backing_index = index.name.clone();
-                fk.backing_index_id = index.index_id;
-            }
-        }
+        self.rebind_foreign_key_indexes();
         let mut visible_order = self
             .columns
             .iter()
@@ -5892,6 +5921,21 @@ impl KeyPart {
     /// different `Value` forms (e.g. a `KeyPart::Decimal` may be returned
     /// as `Value::DecimalCompact` or `Value::Decimal` depending on
     /// magnitude).
+    /// Decode a physical covering key, rejecting malformed typed envelopes.
+    pub fn try_to_value(&self, data_type: &DataTypeKind) -> Result<Value, QueryError> {
+        if let (Self::Bytes(bytes), DataTypeKind::Vector { dim, datatype }) = (self, data_type) {
+            let vector = crate::vector::VectorValue::decode(bytes)
+                .filter(|v| {
+                    v.datatype == *datatype && dim.is_none_or(|dim| v.dimension == dim as u32)
+                })
+                .ok_or_else(|| {
+                    crate::error::catalog::ER_GET_ERRNO.error("corrupt VECTOR index key")
+                })?;
+            return Ok(Value::Vector(vector));
+        }
+        Ok(self.to_value(data_type))
+    }
+
     pub fn to_value(&self, data_type: &DataTypeKind) -> Value {
         match self {
             KeyPart::Null => Value::Null,
@@ -5914,7 +5958,12 @@ impl KeyPart {
                     scale: *scale,
                 }))
             }
-            KeyPart::Bytes(b) => Value::Bytes(b.clone()),
+            KeyPart::Bytes(b) => match data_type {
+                DataTypeKind::Vector { .. } => crate::vector::VectorValue::decode(b)
+                    .map(Value::Vector)
+                    .unwrap_or_else(|| Value::Bytes(b.clone())),
+                _ => Value::Bytes(b.clone()),
+            },
             KeyPart::String(s) => match data_type {
                 DataTypeKind::Decimal { .. } => Value::Decimal(s.clone()),
                 DataTypeKind::Char { len } => {
@@ -5989,14 +6038,28 @@ fn multi_valued_index_elements(value: &Value) -> Result<Vec<Value>, QueryError> 
     };
     let root = crate::engine::json::JsonbRef::new(&bytes)?;
     if root.is_array() {
+        if root.array_iter().any(|node| node.is_null()) {
+            return Err(mvi_cast_error("ARRAY"));
+        }
+        if root
+            .array_iter()
+            .any(|node| node.is_array() || node.is_object())
+        {
+            return Err(error(
+                crate::error::catalog::ER_WRONG_MVI_VALUE,
+                "Nested JSON containers cannot be indexed by a multi-valued index",
+            ));
+        }
         return Ok(root
             .array_iter()
-            .filter(|node| !node.is_null())
             .map(|node| Value::Json(node.to_owned_bytes()))
             .collect());
     }
     if root.is_null() {
-        return Ok(Vec::new());
+        return Err(error(
+            crate::error::catalog::ER_INVALID_JSON_VALUE_FOR_FUNC_INDEX,
+            "Invalid JSON null or nested container in multi-valued index",
+        ));
     }
     if root.is_object() {
         return Err(error(
@@ -6015,10 +6078,23 @@ fn cast_multi_valued_index_element(value: Value, target: &str) -> Result<Value, 
     match base {
         "SIGNED" => cast_mvi_int(&value, false),
         "UNSIGNED" => cast_mvi_int(&value, true),
-        "CHAR" => Ok(Value::String(match value {
-            Value::Json(bytes) => crate::engine::json::unquote_text(&bytes),
-            other => other.to_display_string(),
-        })),
+        "CHAR" => {
+            let text = match value {
+                Value::Json(bytes) => crate::engine::json::unquote_text(&bytes),
+                other => other.to_display_string(),
+            };
+            let length = target
+                .split_once('(')
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+                .and_then(|text| text.trim().parse::<usize>().ok());
+            if length.is_some_and(|length| text.chars().count() > length) {
+                return Err(error(
+                    crate::error::catalog::ER_FUNCTIONAL_INDEX_DATA_IS_TOO_LONG,
+                    "Data too long for functional index",
+                ));
+            }
+            Ok(Value::String(text))
+        }
         "BINARY" => Ok(Value::Bytes(match value {
             Value::Bytes(bytes) => bytes,
             Value::Json(bytes) => crate::engine::json::unquote_text(&bytes).into_bytes(),

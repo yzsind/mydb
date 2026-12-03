@@ -657,6 +657,82 @@ fn native_scalar_sql(
     args: &[Expr],
     render: &impl Fn(&Expr) -> String,
 ) -> Option<String> {
+    if args.len() == 1
+        && (name.eq_ignore_ascii_case("__IS_TRUE") || name.eq_ignore_ascii_case("__IS_FALSE"))
+    {
+        return Some(format!(
+            "({} IS {})",
+            render(&args[0]),
+            if name.eq_ignore_ascii_case("__IS_TRUE") {
+                "TRUE"
+            } else {
+                "FALSE"
+            }
+        ));
+    }
+    if name.eq_ignore_ascii_case("EXTRACT") && args.len() == 2 {
+        if let Expr::Literal(Literal::String(unit)) = &args[0] {
+            return Some(format!("EXTRACT({unit} FROM {})", render(&args[1])));
+        }
+    }
+    if name.eq_ignore_ascii_case("__MEMBER_OF") && args.len() == 2 {
+        return Some(format!(
+            "({} MEMBER OF ({}))",
+            render(&args[0]),
+            render(&args[1])
+        ));
+    }
+    if name.eq_ignore_ascii_case("CHAR_USING") && args.len() == 2 {
+        if let (
+            Expr::Function {
+                name, args: inner, ..
+            },
+            Expr::Literal(Literal::String(charset)),
+        ) = (&args[0], &args[1])
+        {
+            if name.eq_ignore_ascii_case("CHAR") {
+                return Some(format!(
+                    "CHAR({} USING {})",
+                    inner.iter().map(render).collect::<Vec<_>>().join(", "),
+                    quote_ident(charset)
+                ));
+            }
+        }
+    }
+    if name.eq_ignore_ascii_case("WEIGHT_STRING_TYPED") && args.len() == 3 {
+        if let Expr::Literal(Literal::String(kind)) = &args[1] {
+            return Some(format!(
+                "WEIGHT_STRING({} AS {}({}))",
+                render(&args[0]),
+                kind,
+                render(&args[2])
+            ));
+        }
+    }
+    if name.eq_ignore_ascii_case("JSON_VALUE") && args.len() == 7 {
+        if let (
+            Expr::Literal(Literal::String(kind)),
+            Expr::Literal(Literal::String(empty)),
+            Expr::Literal(Literal::String(error)),
+        ) = (&args[2], &args[3], &args[5])
+        {
+            let clause = |mode: &str, value: &Expr| {
+                if mode.eq_ignore_ascii_case("DEFAULT") {
+                    format!("DEFAULT {}", render(value))
+                } else {
+                    mode.to_owned()
+                }
+            };
+            return Some(format!(
+                "JSON_VALUE({}, {} RETURNING {} {} ON EMPTY {} ON ERROR)",
+                render(&args[0]),
+                render(&args[1]),
+                kind,
+                clause(empty, &args[4]),
+                clause(error, &args[6])
+            ));
+        }
+    }
     if name.eq_ignore_ascii_case("CAST") {
         return cast_sql(args, render, false);
     }

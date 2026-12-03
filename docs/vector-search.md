@@ -119,6 +119,11 @@ SELECT VECTOR_TO_STRING(TO_VECTOR('[-128,0,127]', 'INT8')) AS coordinates;
 -- [-128,0,127]
 ```
 
+A binary parameter whose length exactly matches a fixed VECTOR column's
+native payload is decoded as that payload, even if its first byte is `0x5B`
+(`[` in ASCII). Use a character string for JSON-style vector text, or use
+`VECTOR_FROM_BINARY` when constructing a binary payload explicitly.
+
 The column datatype controls the original values retained in the heap.
 Choosing FLOAT16 or INT8 changes those stored values. Numeric distance operands
 can have different native datatypes: a FLOAT32 query is not first narrowed to

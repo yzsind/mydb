@@ -431,11 +431,14 @@ pub(super) fn contains_topology(a: &Geom, b: &Geom) -> bool {
             _ => unreachable!("normalized dimensional groups"),
         });
         return covered
-            && left.iter().any(|a| {
-                right
-                    .iter()
-                    .any(|b| a.relate(b).matches("T********").expect("valid DE-9IM mask"))
-            });
+            && left
+                .iter()
+                .chain(topology_groups_inner(a, false).iter())
+                .any(|a| {
+                    right
+                        .iter()
+                        .any(|b| a.relate(b).matches("T********").expect("valid DE-9IM mask"))
+                });
     }
     topology_geometry(a)
         .relate(&topology_geometry(b))
@@ -489,6 +492,9 @@ pub(super) fn topology_geometry(geom: &Geom) -> geo::Geometry<f64> {
 /// Relate heterogeneous collections by normalized dimensional components.
 /// A single mixed graph can classify an isolated point as line interior.
 fn topology_groups(geom: &Geom) -> Vec<geo::Geometry<f64>> {
+    topology_groups_inner(geom, true)
+}
+fn topology_groups_inner(geom: &Geom, normalize: bool) -> Vec<geo::Geometry<f64>> {
     use geo::{BooleanOps, Intersects};
     fn collect(
         geom: &Geom,
@@ -522,12 +528,14 @@ fn topology_groups(geom: &Geom) -> Vec<geo::Geometry<f64>> {
         geo::MultiPolygon(polygons)
     };
     let lines = geo::MultiLineString(lines);
-    let lines = if polygons.0.is_empty() {
+    let lines = if !normalize || polygons.0.is_empty() {
         lines
     } else {
         polygons.clip(&lines, true)
     };
-    points.retain(|point| !polygons.intersects(point) && !lines.intersects(point));
+    if normalize {
+        points.retain(|point| !polygons.intersects(point) && !lines.intersects(point));
+    }
     let mut groups = Vec::with_capacity(3);
     if !points.is_empty() {
         groups.push(geo::MultiPoint(points).into());

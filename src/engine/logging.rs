@@ -1027,67 +1027,51 @@ pub(crate) fn redact_sql_for_log_borrowed(sql: &str) -> std::borrow::Cow<'_, str
     }
 }
 
-/// Skip whitespace and comments that precede a statement keyword. The body of
-/// an executable comment (`/*! ... */`, `/*+ ... */` is a hint and skipped) is
-/// code the server runs, so its opening delimiter and optional version number
-/// are skipped while the contents are kept. Returns the remaining text.
-fn skip_leading_sql_noise(mut sql: &str) -> &str {
-    loop {
-        sql = sql.trim_start();
-        if let Some(rest) = sql.strip_prefix("/*!") {
-            sql = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        } else if let Some(rest) = sql.strip_prefix("/*") {
-            match rest.find("*/") {
-                Some(end) => sql = &rest[end + 2..],
-                None => return "",
-            }
-        } else if sql.starts_with('#') || sql.starts_with("--") {
-            match sql.find('\n') {
-                Some(end) => sql = &sql[end + 1..],
-                None => return "",
-            }
-        } else {
-            return sql;
-        }
-    }
-}
-
 /// Whether a statement carries credentials that must never reach a log sink
 /// (`ALTER USER`, `CREATE USER`, `SET PASSWORD`, `IDENTIFIED BY`, `PASSWORD(`),
 /// including after leading comments such as a client banner. The same decision
 /// applies to error messages, which can echo the offending token.
 pub(crate) fn is_credential_statement(sql: &str) -> bool {
-    fn starts_with_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
-        haystack
-            .as_bytes()
-            .get(..needle.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+    use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    let mut tokens =
+        SqlTokenCursor::new(sql, SqlLexMode::default(), crate::parser::MYSQL_VERSION_ID);
+    let mut previous = "";
+    loop {
+        let token = match tokens.next() {
+            Ok(Some(token)) => token,
+            Ok(None) => return false,
+            Err(_) => return true,
+        };
+        if token.kind != SqlTokenKind::Word {
+            continue;
+        }
+        let word = &sql[token.span];
+        let mut lookahead = tokens.clone();
+        let next = lookahead.next().ok().flatten();
+        let next_word = next.as_ref().map(|token| &sql[token.span.clone()]);
+        let identified = word.eq_ignore_ascii_case("IDENTIFIED")
+            && next_word.is_some_and(|next| {
+                next.eq_ignore_ascii_case("BY") || next.eq_ignore_ascii_case("WITH")
+            })
+            && lookahead.next().ok().flatten().is_some();
+        let password = word.eq_ignore_ascii_case("PASSWORD")
+            && (previous.eq_ignore_ascii_case("SET")
+                || next
+                    .as_ref()
+                    .is_some_and(|token| matches!(token.kind, SqlTokenKind::Symbol(b'(' | b'='))));
+        if identified
+            || password
+            || word.eq_ignore_ascii_case("SOURCE_PASSWORD")
+            || word.eq_ignore_ascii_case("MASTER_PASSWORD")
+            || word.eq_ignore_ascii_case("KEYRING_KEY_STORE")
+            || (word.eq_ignore_ascii_case("USER")
+                && (previous.eq_ignore_ascii_case("CREATE")
+                    || previous.eq_ignore_ascii_case("ALTER")))
+        {
+            return true;
+        }
+        previous = word;
     }
-    fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8], anchor: usize) -> bool {
-        let bytes = haystack.as_bytes();
-        let letter = needle[anchor];
-        memchr::memchr2_iter(
-            letter.to_ascii_lowercase(),
-            letter.to_ascii_uppercase(),
-            bytes,
-        )
-        .filter_map(|position| position.checked_sub(anchor))
-        .any(|start| {
-            bytes[start..]
-                .get(..needle.len())
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(needle))
-        })
-    }
-
-    // Avoid an owned, uppercased copy of a multi-megabyte statement. Search
-    // for a selective letter inside each pattern rather than testing every
-    // separator space.
-    let head = skip_leading_sql_noise(sql);
-    starts_with_ascii_case_insensitive(head, b"ALTER USER")
-        || starts_with_ascii_case_insensitive(head, b"CREATE USER")
-        || starts_with_ascii_case_insensitive(head, b"SET PASSWORD")
-        || contains_ascii_case_insensitive(sql, b" IDENTIFIED BY ", 13)
-        || contains_ascii_case_insensitive(sql, b" PASSWORD(", 5)
 }
 
 fn response_rows_sent(result: &Result<QueryResponse, QueryError>) -> u64 {
@@ -1385,7 +1369,6 @@ mod credential_statement_tests {
             "-- c\n  create user u identified by 'x'",
             "# c\nSET PASSWORD FOR u = PASSWORD('x')",
             "/*!80000 ALTER USER u IDENTIFIED BY 'x' */",
-            "SELECT 1 /* IDENTIFIED BY 'x' */ FROM t WHERE c = 'IDENTIFIED BY'",
         ] {
             assert!(is_credential_statement(sql), "{sql}");
         }
@@ -1393,6 +1376,7 @@ mod credential_statement_tests {
             "SELECT 1",
             "/* c */ SELECT name FROM users",
             "INSERT INTO t VALUES ('a')",
+            "SELECT 1 /* IDENTIFIED BY 'x' */ FROM t WHERE c = 'IDENTIFIED BY'",
         ] {
             assert!(!is_credential_statement(sql), "{sql}");
         }

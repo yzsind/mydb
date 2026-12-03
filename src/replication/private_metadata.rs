@@ -25,6 +25,74 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
+#[cfg(unix)]
+fn directory_error(path: &Path, err: io::Error) -> io::Error {
+    io::Error::new(
+        err.kind(),
+        format!(
+            "replication metadata directory '{}': {err}; use a server-owned directory on a filesystem that enforces permissions; on WSL use the Linux filesystem or enable DrvFS metadata (see docs/wsl.md)",
+            path.display()
+        ),
+    )
+}
+
+#[cfg(unix)]
+fn set_mode_checked(
+    file: &File,
+    mode: u32,
+    set_mode: impl FnOnce(&File, u32) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    set_mode(file, mode)?;
+    let actual = file.metadata()?.permissions().mode() & 0o7777;
+    if actual != mode {
+        return Err(invalid(&format!(
+            "filesystem did not preserve required permissions (requested {mode:04o}, observed {actual:04o})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_mode(file: &File, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn permission_changes_must_be_observable_even_when_chmod_succeeds() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let directory = File::open(dir.path()).unwrap();
+        for required in [0o700, 0o755, 0o600] {
+            set_mode(&directory, 0o777).unwrap();
+            // Simulate DrvFS without metadata: chmod succeeds but does nothing.
+            let err = set_mode_checked(&directory, required, |_, _| Ok(())).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(err.to_string().contains("observed 0777"));
+            let contextual = directory_error(dir.path(), err).to_string();
+            assert!(contextual.contains(&dir.path().display().to_string()));
+            assert!(contextual.contains("DrvFS metadata"));
+            set_mode_checked(&directory, required, set_mode).unwrap();
+        }
+        set_mode(&directory, 0o700).unwrap();
+    }
+
+    #[test]
+    fn permission_change_errors_are_not_ignored() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let file = File::open(dir.path()).unwrap();
+        let err = set_mode_checked(&file, 0o700, |_, _| {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        })
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+    }
+}
+
 fn leaf(name: &OsStr) -> io::Result<()> {
     let mut parts = Path::new(name).components();
     if !matches!(parts.next(), Some(Component::Normal(part)) if part == name)
@@ -42,15 +110,26 @@ fn check_directory(file: &File, private: bool, secure: bool) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::MetadataExt;
         if meta.uid() != rustix::process::geteuid().as_raw() {
             return Err(invalid(
                 "replication metadata directory must be owned by the server",
             ));
         }
-        if private && secure {
-            if meta.mode() & 0o777 != 0o700 {
-                file.set_permissions(fs::Permissions::from_mode(0o700))?;
+        if secure {
+            // The root is explicitly configured; never take ownership of an
+            // untrusted directory. Once ownership is verified, writers may
+            // remove unsafe access through this opened, no-follow handle.
+            let mode = if private {
+                0o700
+            } else {
+                meta.mode() & 0o7777 & !0o022
+            };
+            if meta.mode() & 0o7777 != mode {
+                // DrvFS without metadata can report success without changing
+                // the mode. Verify before creating children or credentials.
+                set_mode_checked(file, mode, set_mode)?;
+                file.sync_all()?;
             }
         } else if meta.mode() & (if private { 0o077 } else { 0o022 }) != 0 {
             return Err(invalid(
@@ -129,8 +208,11 @@ impl ChannelDirectory {
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
                 .open(data_dir)?;
-            check_directory(&parent, false, false)?;
+            check_directory(&parent, false, create)
+                .map_err(|err| directory_error(data_dir, err))?;
+            let mut path = data_dir.to_path_buf();
             for &(name, private) in components {
+                path.push(name);
                 let name = std::ffi::CString::new(name).unwrap();
                 let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
                 let child = match open_at(&parent, &name, flags, 0) {
@@ -151,7 +233,8 @@ impl ChannelDirectory {
                     }
                     Err(err) => return Err(err),
                 };
-                check_directory(&child, private, create)?;
+                check_directory(&child, private, create)
+                    .map_err(|err| directory_error(&path, err))?;
                 parent = child;
             }
             Ok(Self { directory: parent })
@@ -259,8 +342,7 @@ impl ChannelDirectory {
         let result = (|| {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(fs::Permissions::from_mode(0o600))
+                set_mode_checked(&file, 0o600, set_mode)
                     .map_err(|err| io_error("secure replication metadata", err))?;
             }
             crate::storage::metadata::write(

@@ -14,7 +14,7 @@ import struct
 import pymysql
 
 from test_native_readiness import Servers, free_port, query
-from auth_protocol_gate import authenticate, finish_authentication, packet_read, packet_write
+from auth_protocol_gate import authenticate, caching_sha2_response, finish_authentication, packet_read, packet_write
 
 
 def denied(connection, statement, codes):
@@ -47,7 +47,7 @@ def change_user(port, user, password, plugin, mode, switch=False):
                                  ssl_disabled=mode != "tls")
     try:
         assert isinstance(connection._sock, ssl.SSLSocket) == (mode == "tls")
-        token = (b"\0" * 32 if password else b"") if plugin == "caching_sha2_password" else (
+        token = caching_sha2_response(password, connection.salt[:20]) if plugin == "caching_sha2_password" else (
             b"\1" if mode.startswith("rsa") else password.encode() + b"\0")
         length_encoded = bool(connection.client_flag & (1 << 21))
         offered = "mysql_native_password" if switch or (len(token) > 255 and not length_encoded) else plugin
@@ -77,14 +77,20 @@ def transport_matrix(admin, port, results):
             for credential, password in [("primary", "new-secret"), ("retained", "old-secret")]:
                 for mode in ["tls", "rsa-oaep", "rsa-pkcs1", "plaintext-compat"]:
                     expected = mode != "plaintext-compat"
+                    # These cases exercise full-auth transport, so a warm
+                    # caching_sha2 fast exchange must not bypass the payload.
+                    query(admin, "FLUSH PRIVILEGES")
                     assert authenticate(port, user, password, plugin, mode) == expected
                     for switch in [False, True]:
+                        query(admin, "FLUSH PRIVILEGES")
                         actual = change_user(port, user, password, plugin, mode, switch)
                         assert actual == expected, (plugin, credential, mode, switch, actual, expected)
                     cases.append({"plugin": plugin, "credential": credential, "mode": mode,
                                   "initial_and_change_user": True, "accepted": expected})
             for mode in ["rsa-invalid-short", "rsa-invalid-long", "rsa-invalid-padding"]:
+                query(admin, "FLUSH PRIVILEGES")
                 assert not authenticate(port, user, "new-secret", plugin, mode)
+                query(admin, "FLUSH PRIVILEGES")
                 assert not change_user(port, user, "new-secret", plugin, mode)
                 cases.append({"plugin": plugin, "mode": mode, "rejected": True})
             for tls in [False, True]:
@@ -106,9 +112,12 @@ def transport_matrix(admin, port, results):
                 assert change_user(port, user, "", plugin, mode)
             query(admin, f"ALTER USER {user} IDENTIFIED BY '" + "x" * 256 + "'")
             assert authenticate(port, user, "x" * 256, plugin, "tls")
+            query(admin, "FLUSH PRIVILEGES")
             assert not authenticate(port, user, "x" * 256, plugin, "plaintext-compat")
             for switch in [False, True]:
+                query(admin, "FLUSH PRIVILEGES")
                 assert change_user(port, user, "x" * 256, plugin, "tls", switch=switch)
+                query(admin, "FLUSH PRIVILEGES")
                 assert not change_user(port, user, "x" * 256, plugin, "plaintext-compat", switch=switch)
             cases.append({"plugin": plugin, "empty_and_maximum_password": True})
         finally:
@@ -142,8 +151,11 @@ def key_configuration_matrix(servers, root, results):
             for plugin in ["caching_sha2_password", "sha256_password"]:
                 query(admin, f"CREATE USER key_login IDENTIFIED WITH {plugin} BY 'key-password'")
                 for mode in ["rsa-oaep", "rsa-pkcs1"]:
+                    query(admin, "FLUSH PRIVILEGES")
                     assert authenticate(port, "key_login", "key-password", plugin, mode)
+                    query(admin, "FLUSH PRIVILEGES")
                     assert not authenticate(port, "key_login", "wrong-password", plugin, mode)
+                query(admin, "FLUSH PRIVILEGES")
                 assert not authenticate(port, "key_login", "key-password", plugin, "rsa-invalid-padding")
                 query(admin, "DROP USER key_login")
             cases.append({"configuration": name, "passed": True})

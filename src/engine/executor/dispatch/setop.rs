@@ -55,7 +55,8 @@ fn chained_union_all(
             .zip(sources)
             .enumerate()
             .filter(|(_, (target, source))| {
-                target.column_type == ColumnType::Vector
+                target.column_type != source.column_type
+                    || target.column_type == ColumnType::Vector
                     || matches!(target.column_type, ColumnType::Decimal { .. })
                     || (matches!(target.column_type, ColumnType::VarString | ColumnType::Blob)
                         && matches!(
@@ -104,6 +105,57 @@ impl crate::engine::api::ResultCursor for SetOpDomainCursor {
 }
 
 pub(in crate::engine::executor) fn execute_set_operation_dispatch(
+    db: &Arc<Database>,
+    session: &mut SessionContext,
+    mut stmt: SetOperation,
+    registry: &SessionRegistry,
+) -> Result<QueryResponse, QueryError> {
+    fn first(query: &mut crate::parser::QueryExpr) -> Option<&mut Select> {
+        match query {
+            crate::parser::QueryExpr::Select(select) => Some(select),
+            crate::parser::QueryExpr::SetOp(set) => first(&mut set.left),
+            crate::parser::QueryExpr::WithCte(with) => first(&mut with.body),
+            _ => None,
+        }
+    }
+    if session.effective_isolation() == IsolationLevel::Serializable
+        && (session.explicit_txn || !session.autocommit)
+    {
+        let txn = ensure_statement_txn(db, session)?;
+        acquire_serializable_select_table_locks(db, session, txn, &stmt)?;
+    }
+    let head = first(&mut stmt.left);
+    let deadline_ms = head
+        .as_deref()
+        .map_or(session.sysvars.max_execution_time_ms, |select| {
+            super::select_deadline_ms(select, session)
+        });
+    let calc = head.is_some_and(|select| {
+        let calc = select.sql_calc_found_rows;
+        select.sql_calc_found_rows = false;
+        calc
+    });
+    let _deadline = crate::engine::cancel::install_query_deadline(
+        std::time::Duration::from_millis(deadline_ms),
+    );
+    if stmt.limit.is_none()
+        && session.sysvars.sql_select_limit != u64::MAX
+        && !crate::engine::executor::cte::cte_materialization_active()
+    {
+        stmt.limit = Some(crate::parser::LimitValue::Rows(
+            session.sysvars.sql_select_limit.min(usize::MAX as u64) as usize,
+        ));
+    }
+    if calc {
+        let limit = stmt.limit.take();
+        let offset = stmt.offset.take();
+        let response = execute_set_operation_unlimited(db, session, stmt, registry)?;
+        return super::calc_found_rows_response(response, limit, offset);
+    }
+    execute_set_operation_unlimited(db, session, stmt, registry)
+}
+
+fn execute_set_operation_unlimited(
     db: &Arc<Database>,
     session: &mut SessionContext,
     stmt: SetOperation,
@@ -3337,31 +3389,41 @@ fn materialize_setop_inline_derived<'q>(
         db: &Arc<Database>,
         txn: TxnView,
         derived: &SubQuery,
+        table: &crate::parser::TableRef,
         registry: &SessionRegistry,
     ) -> Result<std::sync::Arc<crate::engine::api::CteResult>, QueryError> {
         let response = execute_subquery_response(db, txn, derived, registry)?;
-        Ok(std::sync::Arc::new(
-            crate::engine::executor::select::materialize_response_with_spill(
-                response,
-                db.data_dir().to_path_buf(),
-            )?,
-        ))
+        let mut result = crate::engine::executor::select::materialize_response_with_spill(
+            response,
+            db.data_dir().to_path_buf(),
+        )?;
+        crate::planner::apply_derived_column_aliases(
+            table,
+            result.columns.iter_mut().map(|column| &mut column.name),
+        )?;
+        Ok(std::sync::Arc::new(result))
     }
 
     match statement {
         crate::parser::QueryMut::Select(select) => {
+            crate::planner::normalize_select_predicates(db, select);
             if let Some(derived) = select.derived.take() {
                 let alias = select
                     .from
                     .first()
                     .map(|table| table.alias.clone().unwrap_or_else(|| table.name.clone()))
                     .unwrap_or_else(|| "derived".to_string());
-                let result = materialize_one(db, txn, &derived, registry)?;
+                let table = select.from.first().ok_or_else(|| {
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET
+                        .error("derived table requires a source reference")
+                })?;
+                let result = materialize_one(db, txn, &derived, table, registry)?;
                 let name = crate::engine::executor::cte::next_inline_derived_name();
                 results.insert(name.clone(), result);
                 if let Some(table) = select.from.first_mut() {
                     table.name = name;
                     table.alias = Some(alias);
+                    table.column_aliases.clear();
                 }
             }
             for join in &mut select.joins {
@@ -3378,11 +3440,12 @@ fn materialize_setop_inline_derived<'q>(
                     .alias
                     .clone()
                     .unwrap_or_else(|| join.table.name.clone());
-                let result = materialize_one(db, txn, &derived, registry)?;
+                let result = materialize_one(db, txn, &derived, &join.table, registry)?;
                 let name = crate::engine::executor::cte::next_inline_derived_name();
                 results.insert(name.clone(), result);
                 join.table.name = name;
                 join.table.alias = Some(alias);
+                join.table.column_aliases.clear();
             }
             Ok(())
         }

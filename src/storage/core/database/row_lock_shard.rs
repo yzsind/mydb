@@ -848,6 +848,28 @@ impl ShardedRowLocks {
             .is_some_and(|state| state.holds(txn_id))
     }
 
+    /// Call only for a row proved unheld before the current statement.
+    /// Empty batch tombstones preserve every savepoint's log watermark.
+    pub(crate) fn release_new_exact_row(&self,txn_id:u64,table_id:u64,row_id:RowId)->bool {
+        let released={
+            let mut map=self.txn_shard(txn_id).lock();
+            let Some(entry)=map.get_mut(&txn_id) else{return false};
+            let mut found=false;
+            let length = entry.log.len();
+            let mut released_tail = false;
+            for (index, held) in entry.log.iter_mut().enumerate().rev() {
+                match held {
+                    HeldLock::Row(table,row)|HeldLock::RowMode(table,row,_) if *table==table_id && *row==row_id=> {*held=HeldLock::Rows(table_id,Vec::new());found=true;released_tail=index+1==length;break;}
+                    HeldLock::Rows(table,rows) if *table==table_id=> {if let Some(index)=rows.iter().position(|row|*row==row_id) {rows.remove(index);found=true;break;}}
+                    _=>{}
+                }
+            }
+            if released_tail { entry.log.pop(); }
+            found
+        };
+        if released {self.release_row_owner(table_id,row_id,txn_id);}released
+    }
+
     /// Release an exact row lock only when it is the most recent lock logged
     /// by this transaction. Point DML uses this after a lock wait reveals that
     /// the candidate disappeared or no longer matches; no mutation occurred,
@@ -897,6 +919,11 @@ impl Database {
             self.lock_manager_read()
                 .row_lock_held_by_txn(txn_id, table_id, row_id)
         }
+    }
+
+    pub(crate) fn release_new_row_lock(&self,txn_id:u64,table_id:u64,row_id:RowId) {
+        let released=if row_lock_sharding_enabled() {self.row_locks_sharded.release_new_exact_row(txn_id,table_id,row_id)}else{self.lock_manager().release_new_exact_row(txn_id,table_id,row_id)};
+        if released {self.notify_lock_waiters_for_rows(std::iter::once((table_id,row_id)));}
     }
 
     pub(crate) fn release_new_point_row_lock(&self, txn_id: u64, table_id: u64, row_id: RowId) {

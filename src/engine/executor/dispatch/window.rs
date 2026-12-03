@@ -591,6 +591,7 @@ fn prepare_window_execution(
     db: &Arc<Database>,
     mut stmt: Select,
 ) -> Result<WindowExecutionPlan, QueryError> {
+    crate::planner::rewrite_enum_set_numeric_semantics(db, &mut stmt);
     // Describing/preflighting the same window may precede actual lowering.
     // Borrow its bound for this plan, and hide it from nested query blocks;
     // consuming the TLS hint here made the execution plan lose Top-K after
@@ -3660,6 +3661,11 @@ fn evaluate_window_per_partition_inner(
     )? {
         return Ok(out);
     }
+    let mut result_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    result_charge.add_non_spillable(rows.len().saturating_mul(std::mem::size_of::<Value>()))?;
+    let mut value_payload_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+    use crate::engine::executor::memory_footprint::AllocatedBytes;
+
     let mut result = vec![Value::Null; rows.len()];
     let peer_fields = window_sort_fields(columns, order_by);
     // Functions that ignore the frame entirely (per MySQL semantics).
@@ -3789,52 +3795,79 @@ fn evaluate_window_per_partition_inner(
                         },
                     )
                     .collect::<Result<_, QueryError>>()?;
-                let finish = |cnt: i64, sum: f64, sumsq: f64| -> Value {
-                    if cnt == 0 || (sample && cnt < 2) {
-                        return Value::Null;
+                // Merge disjoint Welford states instead of subtracting global
+                // prefix moments. A frame never inherits out-of-frame rounding.
+                type Moments = (u64, f64, f64);
+                let merge = |a: Moments, b: Moments| -> Moments {
+                    if a.0 == 0 {
+                        return b;
                     }
-                    let mean = sum / cnt as f64;
-                    // Σ(x-μ)² computed as Σx² - n·μ²; clamp the tiny
-                    // negative noise f64 cancellation can leave behind.
-                    let mut var = (sumsq / cnt as f64 - mean * mean).max(0.0);
-                    if sample {
-                        var *= cnt as f64 / (cnt - 1) as f64;
+                    if b.0 == 0 {
+                        return a;
                     }
-                    Value::Double(if take_sqrt { var.sqrt() } else { var })
+                    let n = a.0 + b.0;
+                    let delta = b.1 - a.1;
+                    (
+                        n,
+                        a.1 + delta * b.0 as f64 / n as f64,
+                        a.2 + b.2 + delta * delta * a.0 as f64 * b.0 as f64 / n as f64,
+                    )
+                };
+                let leaf = |value: Option<f64>| value.map_or((0, 0.0, 0.0), |v| (1, v, 0.0));
+                let finish = |(n, _, m2): Moments| -> Result<Value, QueryError> {
+                    if n == 0 || (sample && n < 2) {
+                        return Ok(Value::Null);
+                    }
+                    if !m2.is_finite() {
+                        return Err(crate::error::catalog::ER_DATA_OUT_OF_RANGE
+                            .error("window variance exceeds the DOUBLE range"));
+                    }
+                    let variance = (m2 / (n - u64::from(sample)) as f64).max(0.0);
+                    Ok(Value::Double(if take_sqrt {
+                        variance.sqrt()
+                    } else {
+                        variance
+                    }))
                 };
                 let no_exclusion = matches!(
                     effective_frame.exclusion,
                     crate::parser::WindowFrameExclusion::NoOthers
                 );
                 if no_exclusion {
-                    let n = partition.len();
-                    let mut pre_cnt = vec![0i64; n + 1];
-                    let mut pre_sum = vec![0f64; n + 1];
-                    let mut pre_sumsq = vec![0f64; n + 1];
-                    for (i, v) in vals.iter().enumerate() {
-                        let (c, s, q) = match v {
-                            Some(x) => (1, *x, *x * *x),
-                            None => (0, 0.0, 0.0),
-                        };
-                        pre_cnt[i + 1] = pre_cnt[i] + c;
-                        pre_sum[i + 1] = pre_sum[i] + s;
-                        pre_sumsq[i + 1] = pre_sumsq[i] + q;
+                    let n = vals.len().next_power_of_two();
+                    let _charge = crate::engine::executor::mem_budget::force_charge_scoped(
+                        n.saturating_mul(2)
+                            .saturating_mul(std::mem::size_of::<Moments>()),
+                    )?;
+                    let mut tree = vec![(0, 0.0, 0.0); n * 2];
+                    for (i, value) in vals.iter().enumerate() {
+                        tree[n + i] = leaf(*value);
+                    }
+                    for i in (1..n).rev() {
+                        tree[i] = merge(tree[i * 2], tree[i * 2 + 1]);
                     }
                     for (pos, &row_idx) in partition.iter().enumerate() {
                         if pos % 256 == 0 {
                             crate::engine::cancel::check_cancelled()?;
                         }
                         let range = frame_ranges[pos];
-                        if range.end < range.start {
-                            result[row_idx] = Value::Null;
-                            continue;
+                        let mut state = (0, 0.0, 0.0);
+                        if range.end >= range.start {
+                            let (mut l, mut r) = (n + range.start, n + range.end + 1);
+                            while l < r {
+                                if l & 1 != 0 {
+                                    state = merge(state, tree[l]);
+                                    l += 1;
+                                }
+                                if r & 1 != 0 {
+                                    r -= 1;
+                                    state = merge(state, tree[r]);
+                                }
+                                l /= 2;
+                                r /= 2;
+                            }
                         }
-                        let (s, e) = (range.start, range.end + 1);
-                        result[row_idx] = finish(
-                            pre_cnt[e] - pre_cnt[s],
-                            pre_sum[e] - pre_sum[s],
-                            pre_sumsq[e] - pre_sumsq[s],
-                        );
+                        result[row_idx] = finish(state)?;
                     }
                 } else {
                     for (pos, &row_idx) in partition.iter().enumerate() {
@@ -3842,23 +3875,18 @@ fn evaluate_window_per_partition_inner(
                             crate::engine::cancel::check_cancelled()?;
                         }
                         let range = frame_ranges[pos];
-                        let (mut cnt, mut sum, mut sumsq) = (0i64, 0f64, 0f64);
+                        let mut state = (0, 0.0, 0.0);
                         if range.end >= range.start {
                             for frame_pos in range.start..=range.end {
                                 if frame_pos % 256 == 0 {
                                     crate::engine::cancel::check_cancelled()?;
                                 }
-                                if frame_position_excluded(&range, frame_pos) {
-                                    continue;
-                                }
-                                if let Some(x) = vals[frame_pos] {
-                                    cnt += 1;
-                                    sum += x;
-                                    sumsq += x * x;
+                                if !frame_position_excluded(&range, frame_pos) {
+                                    state = merge(state, leaf(vals[frame_pos]));
                                 }
                             }
                         }
-                        result[row_idx] = finish(cnt, sum, sumsq);
+                        result[row_idx] = finish(state)?;
                     }
                 }
             }
@@ -3907,17 +3935,24 @@ fn evaluate_window_per_partition_inner(
                 })?;
                 let typed_arg =
                     crate::engine::executor::select::aggregate::json_aggregate_value_expr(arg);
+                let mut input_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                 let vals: Vec<Vec<u8>> = partition
                     .iter()
                     .map(|&i| -> Result<_, QueryError> {
                         let value = eval_expr_against_columns(&typed_arg, columns, &rows[i])?;
-                        Ok(match value {
+                        let bytes = match value {
                             Value::Json(bytes) => bytes,
                             value => crate::engine::expr::value_to_jsonb_typed(
                                 &value,
                                 crate::engine::expr::expr_is_boolean_typed(arg),
                             ),
-                        })
+                        };
+                        input_charge.add(
+                            bytes
+                                .capacity()
+                                .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                        )?;
+                        Ok(bytes)
                     })
                     .collect::<Result<_, QueryError>>()?;
                 for (pos, &row_idx) in partition.iter().enumerate() {
@@ -3925,6 +3960,7 @@ fn evaluate_window_per_partition_inner(
                         crate::engine::cancel::check_cancelled()?;
                     }
                     let range = frame_ranges[pos];
+                    let mut scratch = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                     let mut arr = Vec::new();
                     if range.end >= range.start {
                         for frame_pos in range.start..=range.end {
@@ -3934,16 +3970,25 @@ fn evaluate_window_per_partition_inner(
                             if frame_position_excluded(&range, frame_pos) {
                                 continue;
                             }
+                            scratch.add(
+                                vals[frame_pos]
+                                    .len()
+                                    .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                            )?;
                             arr.push(vals[frame_pos].clone());
                         }
                     }
-                    result[row_idx] = if arr.is_empty() {
+                    let value = if arr.is_empty() {
                         Value::Null
                     } else {
                         crate::engine::expr::checked_json_value(crate::engine::json::build_array(
                             &arr,
                         ))?
                     };
+                    result_charge.add(
+                        crate::engine::executor::mem_budget::estimate_value_bytes(&value),
+                    )?;
+                    result[row_idx] = value;
                 }
             }
             "JSON_OBJECTAGG" => {
@@ -3955,6 +4000,7 @@ fn evaluate_window_per_partition_inner(
                 }
                 let key_expr =
                     crate::engine::executor::select::aggregate::json_objectagg_key_expr(&args[0]);
+                let mut input_charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                 let pairs: Vec<(Value, Vec<u8>)> = partition
                     .iter()
                     .map(|&i| -> Result<_, QueryError> {
@@ -3963,6 +4009,11 @@ fn evaluate_window_per_partition_inner(
                             &eval_expr_against_columns(&args[1], columns, &rows[i])?,
                             crate::engine::expr::expr_is_boolean_typed(&args[1]),
                         );
+                        input_charge.add(
+                            crate::engine::executor::mem_budget::estimate_value_bytes(&key)
+                                .saturating_add(val.capacity())
+                                .saturating_add(std::mem::size_of::<Vec<u8>>()),
+                        )?;
                         Ok((key, val))
                     })
                     .collect::<Result<_, QueryError>>()?;
@@ -3971,6 +4022,7 @@ fn evaluate_window_per_partition_inner(
                         crate::engine::cancel::check_cancelled()?;
                     }
                     let range = frame_ranges[pos];
+                    let mut scratch = crate::engine::executor::mem_budget::ScopedCharge::new(0);
                     let mut map = std::collections::BTreeMap::new();
                     if range.end >= range.start {
                         for frame_pos in range.start..=range.end {
@@ -3987,17 +4039,26 @@ fn evaluate_window_per_partition_inner(
                                     "JSON documents may not contain NULL member names",
                                 ));
                             }
-                            map.insert(value_to_string(key), val.clone());
+                            let key = value_to_string(key);
+                            if !map.contains_key(&key) {
+                                scratch
+                                    .add(key.len().saturating_add(val.len()).saturating_add(96))?;
+                            }
+                            map.insert(key, val.clone());
                         }
                     }
                     let pairs = map.into_iter().collect::<Vec<_>>();
-                    result[row_idx] = if pairs.is_empty() {
+                    let value = if pairs.is_empty() {
                         Value::Null
                     } else {
                         crate::engine::expr::checked_json_value(crate::engine::json::build_object(
                             &pairs,
                         ))?
                     };
+                    result_charge.add(
+                        crate::engine::executor::mem_budget::estimate_value_bytes(&value),
+                    )?;
+                    result[row_idx] = value;
                 }
             }
             "NTILE" => {
@@ -4060,6 +4121,7 @@ fn evaluate_window_per_partition_inner(
                         continue;
                     };
                     let v = eval_expr_against_columns(arg, columns, &rows[partition[first_pos]])?;
+                    value_payload_charge.add_with_workspace(v.allocated_bytes())?;
                     result[row_idx] = v;
                 }
             }
@@ -4083,6 +4145,7 @@ fn evaluate_window_per_partition_inner(
                         continue;
                     };
                     let v = eval_expr_against_columns(arg, columns, &rows[partition[last_pos]])?;
+                    value_payload_charge.add_with_workspace(v.allocated_bytes())?;
                     result[row_idx] = v;
                 }
             }
@@ -4139,6 +4202,7 @@ fn evaluate_window_per_partition_inner(
                             break;
                         }
                     }
+                    value_payload_charge.add_with_workspace(value.allocated_bytes())?;
                     result[row_idx] = value;
                 }
             }
@@ -4257,6 +4321,7 @@ fn evaluate_window_per_partition_inner(
                             None => Value::Null,
                         }
                     };
+                    value_payload_charge.add_with_workspace(value.allocated_bytes())?;
                     result[row_idx] = value;
                 }
             }

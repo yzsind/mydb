@@ -252,6 +252,31 @@ pub(super) fn rewrite_enum_set_function_numeric_args(expr: &mut Expr, columns: &
                 rewrite_enum_set_function_numeric_args(arg, columns);
             }
         }
+        Expr::WindowFunction {
+            name, args, spec, ..
+        } => {
+            let mut call = Expr::Function {
+                name: name.clone(),
+                args: std::mem::take(args),
+                distinct: false,
+            };
+            rewrite_enum_set_function_numeric_args(&mut call, columns);
+            if let Expr::Function {
+                args: rewritten, ..
+            } = call
+            {
+                *args = rewritten;
+            }
+            for order in &mut spec.order_by {
+                rewrite_enum_set_function_numeric_args(&mut order.expr, columns);
+                if let Some(entry) = columns.resolve(&order.expr) {
+                    order.expr = ordinal_call(order.expr.clone(), &entry);
+                }
+            }
+            for partition in &mut spec.partition_by {
+                rewrite_enum_set_function_numeric_args(partition, columns);
+            }
+        }
         Expr::Unary { expr, op } => {
             if matches!(
                 op,
@@ -539,7 +564,7 @@ pub(super) fn enum_set_cmp_replacement(
     // lookups on the column still apply. 0 is the empty error value.
     if !entry.is_set && matches!(op, BinaryOp::Eq | BinaryOp::NullSafeEq | BinaryOp::NotEq) {
         if let Some(ordinal) = integer_literal(operand_expr) {
-            let substituted = if ordinal == 0 {
+            let substituted = if ordinal == 0 && !entry.values.iter().any(String::is_empty) {
                 Some(String::new())
             } else if ordinal >= 1 && (ordinal as usize) <= entry.values.len() {
                 Some(entry.values[ordinal as usize - 1].clone())

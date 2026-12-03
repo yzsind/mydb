@@ -2965,7 +2965,7 @@ impl Database {
                         LockMode::Exclusive,
                     )?;
                 }
-                self.fk_enforce_parent_delete(table, txn, &current.values)?;
+                self.fk_enforce_parent_delete(table, txn, &current.values, row_id)?;
             }
             // Capture the old version's off-page chain descriptors (no
             // materialization) so undo owns them and purge can free them.

@@ -102,7 +102,7 @@ results or affected-row counts with MySQL:
 - **TLS / mTLS**: advertised by default; `REQUIRE X509 / SUBJECT / ISSUER / CIPHER` supported. cert/key are used when provided, otherwise a temporary self-signed certificate is generated (providing only one of them fails at startup).
 - **Authentication transport security**: `caching_sha2_password` and `sha256_password` full authentication require RSA-encrypted passwords on non-TLS connections; plaintext full authentication is accepted only over TLS.
 - Account matching follows the MySQL 8.0.46 Host-first order for literal IP/hostname, CIDR, netmask, wildcard, and anonymous accounts; `CURRENT_USER()` returns the authorization ID actually matched.
-- **Prepared statements**: strict single-statement PREPARE, full parameter typing, the global `max_prepared_stmt_count`, long data, server-side read-only cursors (process-level registry, throttled by `MYDB_CURSOR_*`), and prepared CALL with multiple result sets/OUT parameters. Input that cannot be prepared or contains multiple statements fails explicitly at the PREPARE stage and is never executed via text substitution.
+- **Prepared statements**: strict single-statement PREPARE, full parameter typing, the global `max_prepared_stmt_count`, long data, server-side read-only cursors (process-level registry, throttled by `MYDB_CURSOR_*`), and prepared CALL with multiple result sets/OUT parameters. Opened cursor workers are isolated from later commands and expired EXECUTE deadlines while retaining connection cancellation. Each cursor FETCH refreshes cancellation state and applies the session execution deadline; idle expiry releases registry capacity and the streaming snapshot even if its connection sends no command. Input that cannot be prepared or contains multiple statements fails explicitly at the PREPARE stage and is never executed via text substitution.
 - **`CLIENT_OPTIONAL_RESULTSET_METADATA`**: a real session-only `resultset_metadata={FULL|NONE}`; both PREPARE_OK and text/binary result sets carry `metadata_follows`.
 - **Capability negotiation**: client flags are intersected with the server's advertisement; FOUND_ROWS, INTERACTIVE, MULTI_RESULTS, PS_MULTI_RESULTS, QUERY_ATTRIBUTES, and SESSION_TRACK are supported. Multi-factor authentication is not implemented, so the MFA bit is not advertised.
 - **Protocol compression**: zlib and feature-gated zstd are supported; `zstd-compression` is enabled by default, so both are available in the default build. The master switch is `MYDB_COMPRESS_PROTOCOL` and the per-algorithm switches are `MYDB_COMPRESS_ZLIB` / `MYDB_COMPRESS_ZSTD`; when disabled, the corresponding capability is not advertised, and when both algorithms are negotiated, zstd is preferred.
@@ -318,6 +318,14 @@ for syntax and operational limits.
 | VECTOR(n) | ➕ | MySQL 8.0.46 Community Server has no equivalent type |
 
 The UCA 9.0 collations implemented for SQL use are `utf8mb4_0900_ai_ci` and `utf8mb4_0900_bin`. Other registered `utf8mb4_*0900*` variants, including accent-sensitive and locale-tailored variants, return error 1235 when selected by name or handshake ID and are not marked compiled in collation metadata. They do not silently fall back to approximate Unicode comparisons.
+
+UCA 5.2 (`*_unicode_520_ci`), unimplemented locale-tailored legacy UCA
+variants, `gbk_chinese_ci`, `gb18030_chinese_ci`, and `latin1_general_cs`
+are also rejected with 1235 instead of using approximate weights. Use an
+implemented Unicode collation or an explicitly selected binary collation
+such as `gbk_bin` when only byte ordering is required. A conversion or
+introducer that selects an unimplemented default collation is also rejected;
+charset encoding support alone does not imply locale comparison support.
 
 BOOLEAN is a TINYINT-compatible alias. mydb does not implement the physical
 row formats of the MySQL storage engines; `ENGINE=InnoDB` is a compatibility
@@ -814,8 +822,13 @@ MEMBER OF distinguishes a JSON DATE from a JSON string with the same text,
 consistently whether using a multi-valued index or a scan;
 it does not follow MySQL's plan-dependent behavior where a DATE multi-valued
 index conflates the two.
-JSON integers beyond the unsigned 64-bit range retain exact decimal precision and
-may report `JSON_TYPE=DECIMAL`, where MySQL uses DOUBLE. Failed writes may consume
+JSON integers beyond the unsigned 64-bit range retain exact decimal precision
+through 65 digits and may report `JSON_TYPE=DECIMAL`, where MySQL uses DOUBLE.
+Wider integers use a finite DOUBLE so JSON storage accounting and binary JSON
+binlog encoding remain available. Non-finite numeric overflow is rejected.
+MVI arrays reject JSON null, nested containers, and strings exceeding the index
+CAST target length before publishing an index or row change; SQL NULL remains
+an unindexed SQL value. Failed writes may consume
 auto-increment reservations; sequence gaps do not imply committed rows.
 Writing to JSON columns requires valid text, explicit JSON, or SQL NULL; numbers
 and temporals should be explicitly `CAST(... AS JSON)`.
@@ -1025,9 +1038,9 @@ lists actual public indexes; heap tables do not invent an implicit PRIMARY index
 `sys.sys_config` settings are written to `system/sys_config.json` under the
 data directory, with a single statement committing via atomic file replacement;
 DML inside explicit transactions/XA returns a not-supported error to avoid a
-spurious success result on rollback. It does not yet participate in
-InnoDB/WAL/replication transactions; the InnoDB name in `SHOW CREATE TABLE`
-exists purely for MySQL-compatible display.
+spurious success result on rollback. Successful standalone changes are recorded
+in WAL and included in native replication and physical/PITR recovery. The InnoDB
+name in `SHOW CREATE TABLE` exists purely for MySQL-compatible display.
 - `mysql`: `user`, `db`, `tables_priv`, `columns_priv`, `procs_priv`, `global_grants`, `role_edges`, `default_roles`, `password_history`, `help_*`, `time_zone*`, `server_cost`/`engine_cost`, `innodb_{table,index}_stats`, `slave_*_info`, `gtid_executed`, etc.; `general_log`/`slow_log` are CSV-engine tables.
 
 ➕ **mydb-specific IS views** (namespaced by the `MYDB_` prefix): `MYDB_DDL_JOBS`, `MYDB_PREPARED_XA_TRANSACTIONS`, `MYDB_CURSORS`, `MYDB_CACHES`, `MYDB_PLAN_CACHE_ENTRIES`, `MYDB_VECTOR_INDEXES`, `MYDB_MEMORY_ADVISOR`, `MYDB_UNDO_HISTORY`, `MYDB_TEMPORAL_HISTORY`, `MYDB_STATS_HEALTH`, `MYDB_ZONE_MAPS`, `MYDB_ZONE_MAP_STORAGE`, `MYDB_SEQUENCES`, `MYDB_ROW_SECURITY_POLICIES`, `MYDB_AI_MODELS`, `MYDB_AI_CONNECTIONS`, `MYDB_AI_SECRETS`, `MYDB_AI_RUNTIME_STATUS`, `MYDB_RECYCLEBIN`, `MYDB_ENGINE_STATUS`.

@@ -63,7 +63,8 @@ impl JsonPath {
     /// Parse a MySQL JSON path. Returns error 3143 on malformed input,
     /// matching MySQL's "Invalid JSON path expression" error.
     pub(crate) fn parse(path: &str) -> Result<JsonPath, QueryError> {
-        let bytes = path.trim().as_bytes();
+        let path = path.trim();
+        let bytes = path.as_bytes();
         if bytes.first() != Some(&b'$') {
             return Err(invalid_path(path));
         }
@@ -468,7 +469,8 @@ fn invalid_path(path: &str) -> QueryError {
 }
 
 fn invalid_path_at(path: &str, byte_pos: usize) -> QueryError {
-    let char_pos = path[..byte_pos.min(path.len())].chars().count();
+    let byte_pos = path.floor_char_boundary(byte_pos.min(path.len()));
+    let char_pos = path[..byte_pos].chars().count();
     json_err(
         crate::error::catalog::ER_INVALID_JSON_PATH,
         format!(

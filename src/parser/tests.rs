@@ -965,6 +965,69 @@ fn parses_drop_event_if_exists() {
 }
 
 #[test]
+fn show_filter_suffixes_preserve_syntax_and_diagnostics() {
+    for (head, label, like_literal) in [
+        ("SHOW TABLE STATUS", "SHOW TABLE STATUS", "string literal"),
+        ("SHOW OPEN TABLES", "SHOW OPEN TABLES", "string literal"),
+        ("SHOW GLOBAL VARIABLES", "SHOW VARIABLES", "string literal"),
+        ("SHOW SESSION STATUS", "SHOW STATUS", "string literal"),
+        ("SHOW PROCEDURE STATUS", "SHOW ROUTINE STATUS", "string"),
+        ("SHOW FUNCTION STATUS", "SHOW ROUTINE STATUS", "string"),
+        ("SHOW TRIGGERS", "SHOW TRIGGERS", "string"),
+        ("SHOW EVENTS", "SHOW EVENTS", "string"),
+    ] {
+        for suffix in ["", " LIKE 'a%';", " WHERE Name = 'a'"] {
+            let sql = format!("{head}{suffix}");
+            let filter = match parse_statement(&sql).unwrap() {
+                Statement::ShowTableStatus { filter, .. }
+                | Statement::ShowOpenTables { filter, .. }
+                | Statement::ShowVariables { filter, .. }
+                | Statement::ShowStatus { filter, .. }
+                | Statement::ShowRoutineStatus { filter, .. }
+                | Statement::ShowTriggers { filter, .. }
+                | Statement::ShowEvents { filter, .. } => filter,
+                other => panic!("unexpected SHOW statement: {other:?}"),
+            };
+            match suffix {
+                "" => assert!(filter.is_none(), "{sql}"),
+                " LIKE 'a%';" => {
+                    assert!(
+                        matches!(filter, Some(ShowFilter::Like(p)) if p == "a%"),
+                        "{sql}"
+                    );
+                }
+                _ => assert!(matches!(filter, Some(ShowFilter::Where(_))), "{sql}"),
+            }
+            assert_single_entry_parity(&sql);
+        }
+        for (suffix, expected) in [
+            (" LIKE", format!("{label} LIKE requires a {like_literal}")),
+            (" WHERE", format!("{label} WHERE requires an expression")),
+            (
+                " LIKE 'a%' EXTRA",
+                format!("unexpected trailing tokens in {label}"),
+            ),
+        ] {
+            let sql = format!("{head}{suffix}");
+            let err = parse_statement(&sql).unwrap_err();
+            assert_eq!(err.code(), 1064, "{sql}");
+            assert_eq!(err.message, expected, "{sql}");
+            assert_single_entry_parity(&sql);
+        }
+    }
+    for noun in ["INDEX", "INDEXES", "KEYS"] {
+        let sql = format!("SHOW {noun} FROM t LIKE 'a%'");
+        let err = parse_statement(&sql).unwrap_err();
+        assert_eq!(err.code(), 1064, "{sql}");
+        assert_eq!(
+            err.message, "unexpected trailing tokens in SHOW INDEX",
+            "{sql}"
+        );
+        assert_single_entry_parity(&sql);
+    }
+}
+
+#[test]
 fn parses_show_events_with_filters() {
     let stmt = parse_statement("SHOW EVENTS FROM mydb LIKE 'tick%'").unwrap();
     let Statement::ShowEvents { database, filter } = stmt else {

@@ -12,8 +12,6 @@ enum Kind {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
-    Signed,
-    Unsigned,
     Text,
     Binary,
 }
@@ -79,6 +77,11 @@ impl<'a> LookupRead<'a> {
                 args,
                 ..
             } => (Kind::Elt, Cow::Borrowed(args.as_slice())),
+            ExprNode::Function {
+                kernel: FunctionKernel::LegacyDeterministic("__INTERVAL_LIST"),
+                args,
+                ..
+            } => (Kind::Interval, Cow::Borrowed(args.as_slice())),
             ExprNode::LegacyEscape {
                 expr,
                 schema: table,
@@ -150,8 +153,10 @@ impl<'a> LookupRead<'a> {
             }
             let next = match proof.domain {
                 Domain::Null => continue,
-                Domain::Integer(..) => Family::Signed,
-                Domain::Unsigned => Family::Unsigned,
+                Domain::Integer(..) | Domain::Unsigned => {
+                    width = width.max(20);
+                    Family::Text
+                }
                 Domain::Text => Family::Text,
                 Domain::Binary => Family::Binary,
                 _ => return None,
@@ -161,13 +166,15 @@ impl<'a> LookupRead<'a> {
             }
             family = Some(next);
             if matches!(next, Family::Text | Family::Binary) {
-                width = width.max(usize::try_from(string_bound(arg, schema)?).ok()?);
+                if !matches!(proof.domain, Domain::Integer(..) | Domain::Unsigned) {
+                    width = width.max(usize::try_from(string_bound(arg, schema)?).ok()?);
+                }
             }
         }
         Some(Self {
             kind,
             args,
-            family: family.unwrap_or(Family::Signed),
+            family: family.unwrap_or(Family::Text),
             width,
         })
     }
@@ -176,8 +183,6 @@ impl<'a> LookupRead<'a> {
             parallel: true,
             domain: if self.kind == Kind::Elt {
                 match self.family {
-                    Family::Signed => Domain::Integer(i64::MIN, i64::MAX),
-                    Family::Unsigned => Domain::Unsigned,
                     Family::Text => Domain::Text,
                     Family::Binary => Domain::Binary,
                 }
@@ -223,10 +228,7 @@ impl<'a> LookupRead<'a> {
             .collect::<Option<Vec<_>>>()?;
         if inputs.iter().enumerate().any(|(i, input)| match input {
             Input::Column(column) => {
-                if self.kind != Kind::Elt
-                    || i == 0
-                    || matches!(self.family, Family::Signed | Family::Unsigned)
-                {
+                if self.kind != Kind::Elt || i == 0 {
                     !matches!(
                         column.as_ref(),
                         ColumnVector::I64 { .. }
@@ -237,6 +239,8 @@ impl<'a> LookupRead<'a> {
                     !matches!(
                         column.as_ref(),
                         ColumnVector::Utf8 { .. }
+                            | ColumnVector::I64 { .. }
+                            | ColumnVector::U64 { .. }
                             | ColumnVector::Bytes { .. }
                             | ColumnVector::Null { .. }
                     )
@@ -247,15 +251,12 @@ impl<'a> LookupRead<'a> {
             return None;
         }
         let mut numbers = Vec::new();
-        let mut unsigned = Vec::new();
         let mut bytes = Vec::new();
         let mut offsets = Vec::new();
         let text = self.kind == Kind::Elt && matches!(self.family, Family::Text | Family::Binary);
         if text {
             offsets.reserve(batch.num_rows() + 1);
             offsets.push(0);
-        } else if self.kind == Kind::Elt && self.family == Family::Unsigned {
-            unsigned.reserve(batch.num_rows());
         } else {
             numbers.reserve(batch.num_rows());
         }
@@ -286,7 +287,7 @@ impl<'a> LookupRead<'a> {
                     if let Some(first) = first {
                         index = 0;
                         for input in &inputs[1..] {
-                            if input.number(row).is_none_or(|n| n as f64 <= first as f64) {
+                            if input.number(row).is_none_or(|n| n <= first) {
                                 index += 1;
                             } else {
                                 break;
@@ -299,20 +300,18 @@ impl<'a> LookupRead<'a> {
                     let chosen = first
                         .and_then(|n| usize::try_from(n).ok())
                         .filter(|&index| index > 0 && index < inputs.len());
-                    let present = if text {
-                        chosen
-                            .and_then(|index| inputs[index].bytes(row))
-                            .map(|value| bytes.extend_from_slice(value))
-                            .is_some()
-                    } else {
-                        let value = chosen.and_then(|index| inputs[index].number(row));
-                        if self.family == Family::Unsigned {
-                            unsigned.push(value.unwrap_or(0) as u64);
+                    let present = chosen.is_some_and(|index| {
+                        if let Some(value) = inputs[index].bytes(row) {
+                            bytes.extend_from_slice(value);
+                            true
+                        } else if let Some(value) = inputs[index].number(row) {
+                            use std::io::Write;
+                            write!(&mut bytes, "{value}").expect("Vec write cannot fail");
+                            true
                         } else {
-                            numbers.push(value.unwrap_or(0) as i64);
+                            false
                         }
-                        value.is_some()
-                    };
+                    });
                     if !present {
                         any_null = true;
                         nulls.set(row, false);
@@ -337,11 +336,6 @@ impl<'a> LookupRead<'a> {
                     data: bytes,
                     nulls,
                 }
-            }
-        } else if self.kind == Kind::Elt && self.family == Family::Unsigned {
-            ColumnVector::U64 {
-                data: unsigned,
-                nulls,
             }
         } else {
             ColumnVector::I64 {

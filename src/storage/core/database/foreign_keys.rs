@@ -831,8 +831,7 @@ impl Database {
     /// else `None`. Unlike the snapshot read, this reflects rows committed
     /// after the statement snapshot — required so FK probes (taken under a
     /// row lock) cannot miss a just-committed parent/child and orphan a
-    /// row. FK key columns are scalar (indexed PK/unique), so no off-page
-    /// LOB materialization is needed.
+    /// row. Indexed strings can still be externalized by wide-row overflow.
     fn read_row_committed_or_own(
         &self,
         table: &TableSchema,
@@ -882,7 +881,17 @@ impl Database {
                                 UndoApply::UpdateDelta(Vec::new())
                             }
                         };
-                        (apply, rec.before_header, rec.before_values)
+                        let mut values = rec.before_values;
+                        if let Some(values) = values.as_mut() {
+                            // Delta before-images use sparse positions; materialize
+                            // full images only. Delta updates retain external refs.
+                            if matches!(apply, UndoApply::FullRow) {
+                                let mut refs = rec.before_external;
+                                refs.extend(rec.borrowed_external);
+                                self.materialize_external_into(rec.table_id, values, &refs)?;
+                            }
+                        }
+                        (apply, rec.before_header, values)
                     }
                     None => return Ok(None),
                 }
@@ -944,7 +953,7 @@ impl Database {
         txn: TxnView,
     ) -> Result<Vec<RowId>, QueryError> {
         let mut out = Vec::new();
-        for rid in self.prefix_index(child, index, key.clone())? {
+        for rid in self.prefix_index_visible(child, index, key.clone(), txn)? {
             if self.fk_row_key_matches(child, index, rid, key, txn)? {
                 out.push(rid);
             }
@@ -963,8 +972,10 @@ impl Database {
         index: &IndexSchema,
         key: &IndexKey,
         txn: TxnView,
+        exclude: Option<RowId>,
     ) -> Result<bool, QueryError> {
-        for rid in self.prefix_index(child, index, key.clone())? {
+        for rid in self.prefix_index_visible(child, index, key.clone(), txn)? {
+            if exclude == Some(rid) { continue; }
             if self.fk_row_key_matches(child, index, rid, key, txn)? {
                 return Ok(true);
             }
@@ -1237,6 +1248,12 @@ impl Database {
         else {
             return Ok(());
         };
+        if table.id == parent.id {
+            let self_values = referenced_columns.iter().map(|&column| &values[column]);
+            let self_key = fk_build_key_from_positions(parent, index,
+                referenced_columns.iter().copied().map(Ok), self_values)?;
+            if self_key.0[..key.0.len()] == key.0[..] { return Ok(()); }
+        }
         self.fk_enforce_child_key(table, fk, parent, index, &referenced_columns, txn, &key)
     }
 
@@ -1481,6 +1498,7 @@ impl Database {
         parent: &TableSchema,
         txn: TxnView,
         old_values: &[Value],
+        deleting_row: RowId,
     ) -> Result<(), QueryError> {
         if parent.fk_referenced_by.is_empty() || !fk_checks_enabled() {
             return Ok(());
@@ -1513,7 +1531,7 @@ impl Database {
                     inbound.on_delete,
                     ReferentialAction::NoAction | ReferentialAction::Restrict
                 ) {
-                    if self.fk_any_matching_child_row(&child, &index, &key, txn)? {
+                    if self.fk_any_matching_child_row(&child, &index, &key, txn, (child.id == parent.id).then_some(deleting_row))? {
                         return Err(fk_parent_violation_err(&child, inbound));
                     }
                     continue;
@@ -1531,6 +1549,10 @@ impl Database {
                     }
                     ReferentialAction::Cascade => {
                         for rid in rows {
+                            self.acquire_row_lock_blocking(txn.txn_id, child.id, rid, LockMode::Exclusive)?;
+                            if !self.fk_row_key_matches(&child, &index, rid, &key, txn)? {
+                                continue;
+                            }
                             // M5.C5 — skip rows this FK edge has already
                             // visited this statement to break A→B→A
                             // CASCADE loops without false-tripping the
@@ -1545,6 +1567,10 @@ impl Database {
                     }
                     ReferentialAction::SetNull => {
                         for rid in rows {
+                            self.acquire_row_lock_blocking(txn.txn_id, child.id, rid, LockMode::Exclusive)?;
+                            if !self.fk_row_key_matches(&child, &index, rid, &key, txn)? {
+                                continue;
+                            }
                             if !fk_mark_visited(child.id, rid, fk_disc) {
                                 self.dml_stats.record_fk_cycle_short_circuit();
                                 continue;
@@ -1634,7 +1660,7 @@ impl Database {
                     inbound.on_update,
                     ReferentialAction::NoAction | ReferentialAction::Restrict
                 ) {
-                    if self.fk_any_matching_child_row(&child, &index, &key, txn)? {
+                    if self.fk_any_matching_child_row(&child, &index, &key, txn, None)? {
                         return Err(fk_parent_violation_err(&child, inbound));
                     }
                     continue;
@@ -1656,6 +1682,10 @@ impl Database {
                             .map(|&ri| new_values.get(ri).cloned().unwrap_or(Value::Null))
                             .collect();
                         for rid in rows {
+                            self.acquire_row_lock_blocking(txn.txn_id, child.id, rid, LockMode::Exclusive)?;
+                            if !self.fk_row_key_matches(&child, &index, rid, &key, txn)? {
+                                continue;
+                            }
                             // M5.C5 — short-circuit on a revisited child row.
                             if !fk_mark_visited(child.id, rid, fk_disc) {
                                 self.dml_stats.record_fk_cycle_short_circuit();
@@ -1681,6 +1711,10 @@ impl Database {
                     }
                     ReferentialAction::SetNull => {
                         for rid in rows {
+                            self.acquire_row_lock_blocking(txn.txn_id, child.id, rid, LockMode::Exclusive)?;
+                            if !self.fk_row_key_matches(&child, &index, rid, &key, txn)? {
+                                continue;
+                            }
                             if !fk_mark_visited(child.id, rid, fk_disc) {
                                 self.dml_stats.record_fk_cycle_short_circuit();
                                 continue;
@@ -2106,6 +2140,7 @@ impl Database {
                         format!("Table '{table_name}' doesn't exist"),
                     )
                 })?;
+            if fk_checks_enabled() {
             let parent_key = table_key(&fk_schema.referenced_database, &fk_schema.referenced_table);
             let parent = self
                 .catalog_read()?
@@ -2131,6 +2166,9 @@ impl Database {
                 }
             }
             self.fk_scan_orphans(&child, &fk_schema, ddl_txn)?;
+            } else {
+                self.acquire_table_exclusive(ddl_txn.txn_id, child.id)?;
+            }
 
             // Phase 4: install the FK, rebuild runtime caches, persist while
             // the same locks still close the validation/publish gap.

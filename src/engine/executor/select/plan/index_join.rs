@@ -532,8 +532,46 @@ pub(super) fn key_part_for_lookup_target(
                 None => return Ok(None),
             }
         }
-        (ParamTarget::Int, _) => KeyPart::Int(int_value(value)?),
-        (ParamTarget::UInt, _) => KeyPart::UInt(uint_value(value)?),
+        (
+            ParamTarget::Int | ParamTarget::UInt,
+            Value::Decimal(_)
+            | Value::DecimalCompact(..)
+            | Value::Decimal128(..)
+            | Value::DecimalWide(_),
+        ) => {
+            use crate::util::decimal::ExactDecimal;
+            use num_traits::ToPrimitive;
+            let Some(exact) = value.exact_decimal() else {
+                return Ok(None);
+            };
+            let integer = match crate::util::decimal::rescale_exact(exact, 0, false) {
+                ExactDecimal::I64(n, _) => i128::from(n),
+                ExactDecimal::I128(n, _) => n,
+                ExactDecimal::Big(n, _) => match n.to_i128() {
+                    Some(n) => n,
+                    None => return Ok(None),
+                },
+            };
+            match target {
+                ParamTarget::Int => match i64::try_from(integer) {
+                    Ok(n) => KeyPart::Int(n),
+                    Err(_) => return Ok(None),
+                },
+                ParamTarget::UInt => match u64::try_from(integer) {
+                    Ok(n) => KeyPart::UInt(n),
+                    Err(_) => return Ok(None),
+                },
+                _ => unreachable!(),
+            }
+        }
+        (ParamTarget::Int, _) => match int_value(value) {
+            Ok(value) => KeyPart::Int(value),
+            Err(_) => return Ok(None),
+        },
+        (ParamTarget::UInt, _) => match uint_value(value) {
+            Ok(value) => KeyPart::UInt(value),
+            Err(_) => return Ok(None),
+        },
         (ParamTarget::Float32, Value::Float(v)) if v.is_finite() => {
             return KeyPart::for_target(value.clone(), target).map(Some)
         }
@@ -556,6 +594,19 @@ pub(super) fn key_part_for_lookup_target(
             | Value::Decimal128(..)
             | Value::DecimalWide(_),
         ) => return Ok(KeyPart::for_target(value.clone(), target).ok()),
+        (ParamTarget::Date, Value::DateTime(v)) => {
+            return Ok(if *v == crate::types::ZERO_DATETIME {
+                Some(KeyPart::Date(crate::types::ZERO_DATE))
+            } else if v.rem_euclid(86_400_000_000) == 0 {
+                i32::try_from(v / 86_400_000_000).ok().map(KeyPart::Date)
+            } else {
+                None
+            });
+        }
+        (ParamTarget::Date, Value::Timestamp(v)) => {
+            let local = crate::engine::expr::session_utc_timestamp_to_local_datetime_micros(*v)?;
+            return key_part_for_lookup_target(target, &Value::DateTime(local));
+        }
         _ => return KeyPart::for_target(value.clone(), target).map(Some),
     };
     let converted = part.to_value(&DataTypeKind::BigInt);
@@ -2406,7 +2457,7 @@ pub(super) fn execute_batched_inlj_covering(
         for (left_idx, left_row) in left_rows.iter().enumerate() {
             match row_key[left_idx] {
                 Some(key_idx) => {
-                    let right_row = projector.project(&lookup_keys[key_idx]);
+                    let right_row = projector.project(&lookup_keys[key_idx])?;
                     out.push(join_rows_with_owned_right(left_row, right_row, &join_lk));
                 }
                 None if is_left_join => {
@@ -3217,6 +3268,23 @@ pub(super) fn compile_fused_semi_anti_neq_spec(
         }
     }
     let (left_idx, right_idx) = neq?;
+    // The summary uses ValueKey's integral equality domain. String
+    // collations and ENUM/SET ordinal coercions require the row oracle.
+    let integral = |meta: &ColMeta| {
+        meta.source.flags & (crate::mysql::protocol::ENUM_FLAG | crate::mysql::protocol::SET_FLAG)
+            == 0
+            && matches!(
+                meta.column_type,
+                ColumnType::Tiny
+                    | ColumnType::Short
+                    | ColumnType::MediumInt
+                    | ColumnType::Long
+                    | ColumnType::LongLong
+            )
+    };
+    if !integral(left_metas.get(left_idx)?) || !integral(right_metas.get(right_idx)?) {
+        return None;
+    }
     let mut projected_schema = projected_inlj_schema(right_table, projection);
     if let Some(alias) = aliased_right.alias.as_ref() {
         projected_schema.name = alias.clone();
@@ -7010,4 +7078,56 @@ fn audit1127_mrr_cache_has_a_byte_bound_for_large_range_results() {
             assert_eq!(budget.used(), 0);
         }
     });
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_integer_and_temporal_equality_probe_boundaries() {
+        use crate::storage::ParamTarget;
+        for value in [
+            Value::Decimal("18446744073709551615.00".into()),
+            Value::Decimal128(i128::from(u64::MAX) * 100, 2),
+        ] {
+            assert!(matches!(
+                key_part_for_lookup_target(ParamTarget::UInt, &value).unwrap(),
+                Some(KeyPart::UInt(u64::MAX))
+            ));
+            assert!(key_part_for_lookup_target(ParamTarget::Int, &value)
+                .unwrap()
+                .is_none());
+        }
+        for value in [
+            Value::DecimalCompact(-1, 0),
+            Value::DecimalCompact(125, 2),
+            Value::Decimal("18446744073709551616".into()),
+        ] {
+            assert!(key_part_for_lookup_target(ParamTarget::UInt, &value)
+                .unwrap()
+                .is_none());
+        }
+        assert!(matches!(
+            key_part_for_lookup_target(
+                ParamTarget::Date,
+                &Value::DateTime(crate::types::ZERO_DATETIME)
+            )
+            .unwrap(),
+            Some(KeyPart::Date(crate::types::ZERO_DATE))
+        ));
+        let mut session = crate::engine::api::SessionContext::default();
+        session.sysvars.time_zone = "+08:00".into();
+        crate::engine::expr::with_session_expr_info(&session, || {
+            let utc = crate::storage::parse_datetime_to_micros("2024-01-01 16:00:00").unwrap();
+            assert!(matches!(
+                key_part_for_lookup_target(ParamTarget::Date, &Value::Timestamp(utc)).unwrap(),
+                Some(KeyPart::Date(_))
+            ));
+            assert!(
+                key_part_for_lookup_target(ParamTarget::Date, &Value::Timestamp(utc + 1))
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
 }

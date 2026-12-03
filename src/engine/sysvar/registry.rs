@@ -343,6 +343,24 @@ impl Registry {
         // SYSTEM_VARIABLES_ADMIN privilege bit (role closure + SUPER
         // implication), not a hard-coded username, so a granted non-root
         // admin passes here just as it does in the dispatcher.
+        if var.def.name == "mandatory_roles" && !session.internal_system_session {
+            let required = RequiredPrivilege {
+                privilege: Privilege::Dynamic("ROLE_ADMIN".into()),
+                scope: PrivilegeScope::Global,
+            };
+            let allowed = db.is_some_and(|db| {
+                db.with_auth_catalog(|auth| {
+                    auth.account_has_privilege(&session.authorization_context(), &required, false)
+                })
+                .unwrap_or(false)
+            });
+            if !allowed {
+                return Err(crate::engine::auth::privilege_denied(
+                    &required.privilege,
+                    &required.scope,
+                ));
+            }
+        }
         let access = var.def.access_for(effective_scope);
         if matches!(access, Access::SuperReadWrite | Access::SessionAdmin)
             && !account_has_sysvar_admin(session, db, effective_scope, access)
@@ -432,6 +450,7 @@ impl Registry {
                 &account.user,
                 &account.host,
                 now_ms,
+                db,
                 apply,
             )?;
         } else {
@@ -598,14 +617,23 @@ pub fn apply_option_file_on_startup(
 ) -> Result<(), QueryError> {
     let mut sys = SessionContext::system_default();
     for assignment in assignments {
-        registry().write(
+        if assignment.apply {
+            registry().write(
+                &assignment.name,
+                SetScope::Global,
+                &mut sys,
+                Some(db),
+                assignment.value.clone(),
+            )?;
+        }
+        registry().startup_provenance(
             &assignment.name,
-            SetScope::Global,
-            &mut sys,
-            Some(db),
-            assignment.value.clone(),
-        )?;
-        registry().startup_provenance(&assignment.name, "GLOBAL", None);
+            "GLOBAL",
+            assignment
+                .source_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        );
     }
     Ok(())
 }

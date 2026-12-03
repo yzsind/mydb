@@ -15,6 +15,7 @@ pub(crate) mod credential_crypto;
 pub mod cursor_registry;
 pub(crate) mod executor;
 pub(crate) mod http;
+pub(crate) mod prepared_counters;
 pub mod rls;
 pub use executor::mem_budget::controlled_memory_snapshot;
 pub mod vector_maintenance;

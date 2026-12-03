@@ -252,6 +252,9 @@ pub struct Session<E: QueryEngine> {
     /// std SipHash-1-3 on the `u32` key so every prepared-heavy client
     /// (sysbench, JDBC, ORM) takes a small but free win here.
     prepared: PreparedMap,
+    /// Set when a binary-protocol cursor is installed. It may stay set
+    /// until the next command after the last cursor closes.
+    has_prepared_cursors: bool,
     /// Incrementally maintained total for the memory retained by `prepared`.
     /// `performance_schema` reads this through the session registry, so the
     /// command hot path must not rescan every prepared handle after each
@@ -816,6 +819,8 @@ struct PreparedStatement {
     timer_prepare: u64,
     count_execute: u64,
     sum_errors: u64,
+    counters: Arc<crate::engine::prepared_counters::PreparedCounters>,
+    warnings_from_cursor: bool,
     sum_timer_execute: u64,
     min_timer_execute: u64,
     max_timer_execute: u64,
@@ -843,6 +848,10 @@ impl PreparedStatement {
                 + (meta.columns.len() * std::mem::size_of::<Column>()) as u64
         });
         (std::mem::size_of::<PreparedStatement>() as u64)
+            .saturating_add(
+                (std::mem::size_of::<crate::engine::prepared_counters::PreparedCounters>()
+                    + 2 * std::mem::size_of::<usize>()) as u64,
+            )
             .saturating_add(self.original_sql.len() as u64)
             .saturating_add(self.sql.len() as u64)
             .saturating_add(self.normalized_sql.len() as u64)
@@ -961,11 +970,10 @@ impl TextResultMetadata {
 /// at EXECUTE time; if the stream is already exhausted we never even
 /// install the cursor on the prepared entry.
 ///
-/// `_registry_handle` ties this cursor's lifetime to the process-wide
+/// `registry_handle` ties this cursor's lifetime to the process-wide
 /// `cursor_registry`: dropping the cursor (FETCH exhausts, RESET, CLOSE,
 /// session disconnect, idle eviction) removes the entry from the
-/// registry and bumps the corresponding stats. The handle itself is
-/// never read directly — it just rides along as an RAII token.
+/// registry and bumps the corresponding stats.
 #[derive(Debug)]
 struct PreparedCursor {
     columns: Vec<Column>,
@@ -973,12 +981,13 @@ struct PreparedCursor {
     lookahead: Option<Vec<crate::types::Value>>,
     exhausted: bool,
     cancel: crate::engine::cancel::QueryCancelToken,
-    _registry_handle: crate::engine::cursor_registry::CursorHandle,
+    registry_handle: crate::engine::cursor_registry::CursorHandle,
 }
 
 impl PreparedCursor {
     fn pull_row(&mut self) -> Result<Option<Vec<crate::types::Value>>, crate::types::QueryError> {
         self.cancel.check()?;
+        crate::engine::cancel::check_cancelled()?;
         if let Some(row) = self.lookahead.take() {
             return Ok(Some(row));
         }
@@ -995,7 +1004,7 @@ impl PreparedCursor {
     }
 
     fn record_fetch(&self, rows: u64) {
-        self._registry_handle.record_fetch(rows);
+        self.registry_handle.record_fetch(rows);
     }
 }
 
@@ -1186,6 +1195,7 @@ where
         }
         let live = self.prepared.len() as i64;
         self.prepared.clear();
+        self.has_prepared_cursors = false;
         self.prepared_memory_bytes = 0;
         crate::engine::status_counters::adjust_prepared_stmt_count(-live);
         self.publish_prepared_memory();
@@ -1271,6 +1281,7 @@ where
             },
             max_timer_execute: prepared.max_timer_execute,
             sum_errors: prepared.sum_errors,
+            counters: Arc::clone(&prepared.counters),
             memory_bytes: prepared.memory_bytes,
         }
     }
@@ -1351,6 +1362,15 @@ where
         let timer = u64::try_from(elapsed.as_nanos().saturating_mul(1_000)).unwrap_or(u64::MAX);
         prepared.count_execute = prepared.count_execute.saturating_add(1);
         prepared.sum_errors = prepared.sum_errors.saturating_add(u64::from(failed));
+        if !prepared.warnings_from_cursor {
+            prepared.counters.warnings.fetch_add(
+                self.context
+                    .warnings
+                    .total_len()
+                    .saturating_sub(self.context.warnings.error_count()) as u64,
+                Ordering::Relaxed,
+            );
+        }
         prepared.sum_timer_execute = prepared.sum_timer_execute.saturating_add(timer);
         prepared.min_timer_execute = prepared.min_timer_execute.min(timer);
         prepared.max_timer_execute = prepared.max_timer_execute.max(timer);
@@ -1577,6 +1597,7 @@ where
             text_result_metadata: None,
             text_shape_memos: TextShapeMemoCache::try_new(),
             prepared: PreparedMap::default(),
+            has_prepared_cursors: false,
             prepared_memory_bytes: 0,
             connection_attrs_charge_bytes: 0,
             prepared_execute_failed: false,
@@ -2232,7 +2253,8 @@ where
             Ok(outcome) => Ok((outcome, false)),
             Err(err)
                 if err.is(crate::mysql::errors::ER_ACCESS_DENIED_ERROR)
-                    && caching_sha2_exchange =>
+                    && caching_sha2_exchange
+                    && !self.engine.is_in_auth_cache(username, host) =>
             {
                 self.try_caching_sha2_full_auth(last_sequence, username, host)
                     .await
@@ -2309,7 +2331,8 @@ where
         seq = next.sequence_id;
 
         let rsa_blob: Vec<u8>;
-        if next.payload == [CACHING_SHA2_REQUEST_PUBLIC_KEY] {
+        let requested_key = next.payload == [CACHING_SHA2_REQUEST_PUBLIC_KEY];
+        if requested_key {
             // 3a. Client asked for the public key — send the PEM as-is.
             //     MySQL 8.0 sends the PEM ASCII payload *without* a nul
             //     terminator; sqlx's strict PEM decoder (via the `rsa` /
@@ -2353,7 +2376,8 @@ where
 
         // Only TLS can carry a plaintext full-auth password. Cleartext TCP
         // must supply a valid RSA ciphertext, regardless of its length.
-        let mut decrypted: Vec<u8> = if matches!(self.stream, MysqlStream::Tls(_)) {
+        let mut decrypted: Vec<u8> = if matches!(self.stream, MysqlStream::Tls(_)) && !requested_key
+        {
             // Plaintext path.
             rsa_blob.clone()
         } else {
@@ -2423,7 +2447,8 @@ where
             initial_response.to_vec()
         };
 
-        let mut plain = if matches!(self.stream, MysqlStream::Tls(_)) {
+        let mut plain = if matches!(self.stream, MysqlStream::Tls(_)) && initial_response != [0x01]
+        {
             // TLS protects the plaintext password.
             rsa_blob
         } else {
@@ -2452,7 +2477,7 @@ where
                 "connection is not in plaintext state",
             ));
         };
-        match tls_acceptor.accept(stream).await {
+        match tls_acceptor.accept(TlsTransport::new(stream)).await {
             Ok(tls_stream) => {
                 let (_, connection) = tls_stream.get_ref();
                 self.context.ssl_cipher = connection
@@ -2632,9 +2657,42 @@ where
                 continue;
             }
 
+            if self.has_prepared_cursors {
+                let check = crate::engine::cursor_registry::CursorIdleCheck::now();
+                self.has_prepared_cursors = false;
+                for entry in self.prepared.values_mut() {
+                    if let Some(cursor) = &entry.cursor {
+                        if cursor.registry_handle.expire_if_idle(&check) {
+                            entry.cursor = None;
+                        } else {
+                            self.has_prepared_cursors = true;
+                        }
+                    }
+                }
+            }
             let command = packet.payload[0];
             if let Some(kind) = crate::engine::status_counters::classify_protocol_com(command) {
                 crate::engine::status_counters::record_session_com(&self.context, kind);
+            }
+            if self.context.auth_sandbox
+                && !matches!(
+                    command,
+                    COM_QUIT
+                        | COM_QUERY
+                        | COM_PING
+                        | COM_STMT_PREPARE
+                        | COM_STMT_EXECUTE
+                        | COM_STMT_CLOSE
+                        | COM_STMT_RESET
+                        | COM_STMT_SEND_LONG_DATA
+                )
+            {
+                let err = crate::error::catalog::ER_MUST_CHANGE_PASSWORD.error(
+                    "You must reset your password using ALTER USER statement before executing this statement.",
+                );
+                self.write_error_packet(self.command_response_sequence, &err)
+                    .await?;
+                continue;
             }
             match command {
                 COM_QUIT => {
@@ -2816,6 +2874,11 @@ where
                     let execute_started =
                         crate::engine::perf_setup::enabled().then(std::time::Instant::now);
                     self.prepared_execute_failed = false;
+                    if let Some(prepared) = statement_id.and_then(|id| self.prepared.get_mut(&id)) {
+                        prepared.warnings_from_cursor = false;
+                    }
+                    let examined_before =
+                        crate::engine::prepared_counters::examined(self.context.status.as_ref());
                     let execute_result = self.handle_stmt_execute(&packet.payload[1..]).await;
                     if let Some(statement_id) = statement_id {
                         if let Some(started) = execute_started {
@@ -2823,6 +2886,15 @@ where
                                 statement_id,
                                 started.elapsed(),
                                 execute_result.is_err() || self.prepared_execute_failed,
+                            );
+                        }
+                        if let Some(prepared) = self.prepared.get(&statement_id) {
+                            prepared.counters.rows_examined.fetch_add(
+                                crate::engine::prepared_counters::examined(
+                                    self.context.status.as_ref(),
+                                )
+                                .saturating_sub(examined_before),
+                                Ordering::Relaxed,
                             );
                         }
                         self.refresh_prepared_memory(statement_id);
@@ -2987,9 +3059,25 @@ where
             }
             let deadline = idle_timer.wait(idle_timeout);
             tokio::pin!(deadline);
+            let sweep_ms = crate::engine::cursor_registry::max_idle_ms().clamp(1, 1000);
+            let mut cursor_sweep =
+                tokio::time::interval(std::time::Duration::from_millis(sweep_ms));
             loop {
                 tokio::select! {
                     result = &mut read => return result,
+                    _ = cursor_sweep.tick(), if self.prepared.values().any(|p| p.cursor.is_some()) => {
+                        let check = crate::engine::cursor_registry::CursorIdleCheck::now();
+                        self.has_prepared_cursors = false;
+                        for entry in self.prepared.values_mut() {
+                            if let Some(cursor) = &entry.cursor {
+                                if cursor.registry_handle.expire_if_idle(&check) {
+                                    entry.cursor = None;
+                                } else {
+                                    self.has_prepared_cursors = true;
+                                }
+                            }
+                        }
+                    },
                     _ = &mut deadline => break true,
                     _ = shutdown.as_mut() => return Ok(None),
                     _ = handle.notified() => {
@@ -3234,6 +3322,11 @@ where
     }
 
     async fn handle_change_user(&mut self, payload: &[u8]) -> io::Result<()> {
+        let mut audit = crate::engine::audit_log::ChangeUserAudit::new(
+            self.context.user.clone(),
+            self.context.host.clone(),
+            self.connection_id,
+        );
         if let Some(err) = self.context.cancelled_error() {
             return self.write_query_response(Err(err)).await;
         }
@@ -3251,6 +3344,7 @@ where
             }
         };
 
+        audit.target_user = request.username.clone();
         // Prepare encoding first; database access is checked only after
         // authentication, using the newly authenticated identity.
         let client_host = self.peer_addr.ip().to_string();
@@ -3421,6 +3515,13 @@ where
 
         crate::engine::cursor_registry::named_close_for_connection(self.connection_id);
         self.clear_prepared();
+        self.parsed_statement_l0 = None;
+        self.text_statement_l0 = None;
+        self.text_result_metadata = None;
+        self.txn_admission = None;
+        self.registered_replica_guard = None;
+        self.semi_sync_replica_requested = false;
+        self.dump_server_id = None;
         self.context = Box::new(context);
         self.init_connection_timeouts();
         self.process_database = request
@@ -3440,6 +3541,7 @@ where
         seq = self
             .auth_result_sequence(seq, caching_sha2_exchange, took_full_auth)
             .await?;
+        audit.success = true;
         self.codec.write_packet(&mut self.stream, seq, &ok).await
     }
 
@@ -4839,6 +4941,17 @@ where
             );
             return self.write_query_response(Err(err)).await;
         }
+        let authorization = {
+            let _catalog = match self.catalog_read_permit().await {
+                Ok(permit) => permit,
+                Err(err) => return self.write_query_response(Err(err)).await,
+            };
+            self.engine
+                .preflight_load_data_local(&mut self.context, &load_stmt)
+        };
+        if let Err(err) = authorization {
+            return self.write_query_response(Err(err)).await;
+        }
         self.flush_text_batch_packets().await?;
         let filename = load_stmt.file_path.clone();
         let mut request_payload = Vec::with_capacity(1 + filename.len());
@@ -5342,6 +5455,8 @@ where
             .unwrap_or(u64::MAX),
             count_execute: 0,
             sum_errors: 0,
+            counters: Arc::new(Default::default()),
+            warnings_from_cursor: false,
             sum_timer_execute: 0,
             min_timer_execute: u64::MAX,
             max_timer_execute: 0,
@@ -5447,13 +5562,11 @@ where
         if send_prepare_metadata {
             if let Some(metadata) = prepare_metadata.as_ref() {
                 for packet in metadata.column_definitions.iter() {
-                    batch.write_packet(sequence_id, packet).await?;
-                    sequence_id = sequence_id.wrapping_add(1);
+                    sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
                 }
             } else if let Some(definitions) = fallback_column_definitions.as_ref() {
                 for packet in definitions {
-                    batch.write_packet(sequence_id, packet).await?;
-                    sequence_id = sequence_id.wrapping_add(1);
+                    sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
                 }
             }
         }
@@ -5630,6 +5743,11 @@ where
                 return Ok(());
             }
         };
+        if cursor_requested {
+            // Keep the command's existing baseline: re-snapshotting here could
+            // swallow a KILL received while parsing EXECUTE.
+            self.context.isolate_cursor_cancel_token();
+        }
         if let Some(param_types) = parsed.param_types.take() {
             if let Some(entry) = self.prepared.get_mut(&statement_id) {
                 let new_bytes = param_types
@@ -5690,7 +5808,9 @@ where
                 .unwrap_or_default();
             values.clear();
             for param in &parsed.params {
-                match stmt_param_to_value(param, &self.context.character_set_connection) {
+                match crate::engine::expr::with_session_expr_info(&self.context, || {
+                    stmt_param_to_value(param, &self.context.character_set_connection)
+                }) {
                     Ok(value) => values.push(value),
                     Err(err) => {
                         self.prepared_execute_failed = true;
@@ -5920,14 +6040,30 @@ where
                 };
                 let (dml_state, dml_result) = if let Some(arc) = parsed_arc {
                     if self.admit_inline_autocommit_dml(arc.as_ref()).await {
-                        self.try_execute_prepared_dml_inline(
+                        let (state, result) = self.try_execute_prepared_dml_inline(
                             &sql,
                             &arc,
                             static_has_http,
                             dml_state,
                             &values,
                             &perf_texts,
-                        )
+                        );
+                        if matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
+                        {
+                            let (state, result, returned_values) = self
+                                .try_execute_prepared_dml_blocking(
+                                    sql.clone(),
+                                    arc,
+                                    state,
+                                    values,
+                                    perf_texts.clone(),
+                                )
+                                .await;
+                            values = returned_values;
+                            (state, result)
+                        } else {
+                            (state, result)
+                        }
                     } else if dml_inline_retry && prepared_dml_retry_context_allowed(&self.context)
                     {
                         // Explicit / autocommit-off transaction: attempt
@@ -6121,7 +6257,7 @@ where
     async fn write_stmt_execute_response_for(
         &mut self,
         statement_id: Option<u32>,
-        result: Result<QueryResponse, crate::types::QueryError>,
+        mut result: Result<QueryResponse, crate::types::QueryError>,
     ) -> io::Result<()> {
         if result.is_ok()
             && self.context.auth_sandbox
@@ -6133,6 +6269,11 @@ where
         {
             self.context.auth_sandbox = false;
             self.context.password_expired = false;
+        }
+        if let (Some(id), Ok(response)) = (statement_id, &mut result) {
+            if let Some(prepared) = self.prepared.get_mut(&id) {
+                prepared.warnings_from_cursor = prepared.counters.observe(response, None);
+            }
         }
         let original = self.command_response_sequence;
         if let Some(sequence) = self.routine_response_sequence.take() {
@@ -6334,6 +6475,7 @@ where
                     first_sequence_id,
                 )
                 .await?;
+                first_sequence_id.wrapping_add(1)
             } else {
                 write_cached_result_set_header_batched(
                     &mut batch,
@@ -6342,14 +6484,8 @@ where
                     server_status,
                     first_sequence_id,
                 )
-                .await?;
+                .await?
             }
-            result_row_start_sequence_id(
-                columns,
-                client_capabilities,
-                self.context.resultset_metadata_full,
-                first_sequence_id,
-            )
         } else {
             write_result_set_header_batched(
                 &mut batch,
@@ -6517,13 +6653,7 @@ where
                 server_status,
                 self.command_response_sequence,
             )
-            .await?;
-            result_row_start_sequence_id(
-                &metadata.columns,
-                client_capabilities,
-                true,
-                self.command_response_sequence,
-            )
+            .await?
         };
         for chunk in rows.chunks(256) {
             if bigint_rows {
@@ -7224,7 +7354,8 @@ where
         };
         let work = move || {
             let first = cancel.check().and_then(|()| cursor.next_row());
-            (cursor, first)
+            let warnings = cursor.take_warnings();
+            (cursor, first, warnings)
         };
         let peek = if http {
             crate::engine::http::spawn_coordinator(work)
@@ -7235,7 +7366,8 @@ where
         }
         .await;
         let first = match peek {
-            Ok((returned_cursor, first)) => {
+            Ok((returned_cursor, first, mut warnings)) => {
+                self.context.warnings.append(&mut warnings);
                 cursor = returned_cursor;
                 first
             }
@@ -7262,6 +7394,17 @@ where
             }
         };
         let has_rows = lookahead.is_some();
+        if has_rows {
+            if let Some(token) = self.context.current_cancel_token() {
+                if let Err(err) = token.detach_open_cursor() {
+                    drop(cursor);
+                    drop(registry_handle);
+                    self.write_error_packet(self.command_response_sequence, &err)
+                        .await?;
+                    return Ok(());
+                }
+            }
+        }
         let status = self.server_status()
             | if has_rows {
                 SERVER_STATUS_CURSOR_EXISTS
@@ -7280,8 +7423,9 @@ where
                         .current_cancel_token()
                         .cloned()
                         .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop),
-                    _registry_handle: registry_handle,
+                    registry_handle,
                 });
+                self.has_prepared_cursors = true;
             }
             // If the prepared entry vanished between EXECUTE start and
             // now (very unlikely — single-threaded session loop), the
@@ -7448,8 +7592,24 @@ where
                 .await?;
             return Ok(());
         };
+        let Some(_activity) = prepared_cursor.registry_handle.begin_fetch() else {
+            let err =
+                crate::error::catalog::ER_UNKNOWN_STMT_HANDLER.error("server-side cursor expired");
+            self.write_error_packet(self.command_response_sequence, &err)
+                .await?;
+            return Ok(());
+        };
         let result_charset =
             crate::charset::resolve_result_charset(self.context.character_set_results.as_deref());
+        prepared_cursor.cancel = self
+            .context
+            .current_cancel_token()
+            .cloned()
+            .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop);
+        let fetch_deadline = (self.context.sysvars.max_execution_time_ms != 0).then(|| {
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(self.context.sysvars.max_execution_time_ms)
+        });
         let columns = prepared_cursor.columns.clone();
         let mut remaining = count;
         let mut sequence_id = self.command_response_sequence;
@@ -7480,7 +7640,19 @@ where
                 usize::MAX
             });
             let chunk_bytes = stream_offload_batch_bytes();
+            let examined_before =
+                crate::engine::prepared_counters::examined(self.context.status.as_ref());
             let work = move || {
+                let _command = crate::engine::cancel::enter_cursor_command(
+                    prepared_cursor.cancel.clone(),
+                    fetch_deadline
+                        .map(|d| {
+                            d.saturating_duration_since(std::time::Instant::now())
+                                .max(std::time::Duration::from_nanos(1))
+                        })
+                        .unwrap_or(std::time::Duration::ZERO),
+                );
+
                 let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(chunk_rows);
                 let mut encoded_bytes = 0usize;
                 let mut memory_charge =
@@ -7537,7 +7709,8 @@ where
                 if !encoded.is_empty() {
                     prepared_cursor.record_fetch(encoded.len() as u64);
                 }
-                (prepared_cursor, encoded, err, memory_charge)
+                let warnings = prepared_cursor.inner.take_warnings();
+                (prepared_cursor, encoded, err, memory_charge, warnings)
             };
             let join_result = if http {
                 crate::engine::http::spawn_coordinator(work)
@@ -7547,7 +7720,7 @@ where
                 crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
             }
             .await;
-            let (returned_cursor, encoded, err, _encoded_charge) = match join_result {
+            let (returned_cursor, encoded, err, _encoded_charge, mut warnings) = match join_result {
                 Ok(tuple) => tuple,
                 Err(join_err) => {
                     let err = self.recover_join_error(join_err);
@@ -7555,10 +7728,28 @@ where
                     return Ok(());
                 }
             };
+            if let Some(prepared) = self.prepared.get(&statement_id) {
+                prepared.counters.rows_examined.fetch_add(
+                    crate::engine::prepared_counters::examined(self.context.status.as_ref())
+                        .saturating_sub(examined_before),
+                    Ordering::Relaxed,
+                );
+                prepared.counters.warnings.fetch_add(
+                    warnings.total_len().saturating_sub(warnings.error_count()) as u64,
+                    Ordering::Relaxed,
+                );
+            }
+            self.context.warnings.append(&mut warnings);
             prepared_cursor = returned_cursor;
             let produced = encoded.len();
             if produced != 0 {
                 sequence_id = self.write_binary_fetch_chunk(&encoded, sequence_id).await?;
+                if let Some(prepared) = self.prepared.get(&statement_id) {
+                    prepared
+                        .counters
+                        .rows_sent
+                        .fetch_add(produced as u64, Ordering::Relaxed);
+                }
                 remaining = remaining.saturating_sub(produced);
             }
             if let Some(err) = err {
@@ -7579,6 +7770,10 @@ where
         // On error or end-of-stream the cursor (and any underlying
         // executor snapshot / scan state) is dropped here.
         if let Some(err) = fetch_err {
+            if let Some(prepared) = self.prepared.get_mut(&statement_id) {
+                prepared.sum_errors = prepared.sum_errors.saturating_add(1);
+            }
+            self.publish_prepared_statement(statement_id);
             self.write_error_packet(sequence_id, &err).await?;
             return Ok(());
         }
@@ -8163,7 +8358,15 @@ where
         Option<Result<QueryResponse, QueryError>>,
     ) {
         if self.admit_inline_autocommit_dml(parsed.as_ref()).await {
-            return self.run_text_dml_shape_inline(sql, parsed, dml_state, params, shape_sql);
+            let (state, result) =
+                self.run_text_dml_shape_inline(sql, parsed, dml_state, params, shape_sql);
+            if !matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err))
+            {
+                return (state, result);
+            }
+            return self
+                .run_text_dml_shape_blocking(sql, parsed, state, params, shape_sql)
+                .await;
         }
         if prepared_dml_transactional_inline_retry_allowed(parsed.as_ref())
             && prepared_dml_retry_context_allowed(&self.context)
@@ -8208,7 +8411,17 @@ where
         let engine = Arc::clone(&self.engine);
         let result = crate::engine::perf_events::with_statement_digest_sql_override(
             Arc::clone(shape_sql),
-            || engine.execute_prepared_dml(&mut self.context, &mut dml_state, parsed, sql, params),
+            || {
+                crate::storage::with_nonblocking_lock_waits(|| {
+                    engine.execute_prepared_dml(
+                        &mut self.context,
+                        &mut dml_state,
+                        parsed,
+                        sql,
+                        params,
+                    )
+                })
+            },
         )
         .map(|result| result.and_then(QueryResponse::materialize));
 
@@ -8866,7 +9079,15 @@ where
         let engine = &self.engine;
         let mut execute = || {
             crate::engine::api::with_shared_result_metadata(|| {
-                engine.execute_prepared_dml(&mut self.context, &mut dml_state, parsed, sql, params)
+                crate::storage::with_nonblocking_lock_waits(|| {
+                    engine.execute_prepared_dml(
+                        &mut self.context,
+                        &mut dml_state,
+                        parsed,
+                        sql,
+                        params,
+                    )
+                })
             })
         };
         let result = crate::engine::perf_events::with_prepared_statement_texts(perf_texts, || {
@@ -9318,26 +9539,6 @@ fn enable_negotiated_compression(
     Ok(())
 }
 
-fn result_row_start_sequence_id(
-    columns: &[Column],
-    client_capabilities: u32,
-    metadata_full: bool,
-    first_sequence_id: u8,
-) -> u8 {
-    if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0 && !metadata_full {
-        return first_sequence_id.wrapping_add(1);
-    }
-    let eof_count = if client_capabilities & CLIENT_DEPRECATE_EOF != 0 {
-        0
-    } else {
-        1
-    };
-    first_sequence_id
-        .wrapping_add(1)
-        .wrapping_add(columns.len() as u8)
-        .wrapping_add(eof_count)
-}
-
 fn stmt_execute_cursor_mode(flags: u8) -> Result<bool, QueryError> {
     const CURSOR_TYPE_NO_CURSOR: u8 = 0x00;
     const CURSOR_TYPE_READ_ONLY: u8 = 0x01;
@@ -9481,9 +9682,9 @@ where
         });
     }
     write_lenenc_int(&mut column_count, columns.len() as u64);
-    batch.write_packet(first_sequence_id, &column_count).await?;
-
-    let mut sequence_id = first_sequence_id.wrapping_add(1);
+    let mut sequence_id = batch
+        .write_packet_seq(first_sequence_id, &column_count)
+        .await?;
     // Reuse one buffer across all columns — the `_into` variant clears it
     // per column, so a wide result set no longer allocates one `Vec` per
     // column-definition packet on every query.
@@ -9496,20 +9697,14 @@ where
             &column.source,
             fallback_collation,
         );
-        batch.write_packet(sequence_id, &col_def).await?;
-        sequence_id = sequence_id.wrapping_add(1);
+        sequence_id = batch.write_packet_seq(sequence_id, &col_def).await?;
     }
 
     if send_metadata && client_capabilities & CLIENT_DEPRECATE_EOF == 0 {
         let eof = eof_packet_with_status(server_status);
-        batch.write_packet(sequence_id, &eof).await?;
+        sequence_id = batch.write_packet_seq(sequence_id, &eof).await?;
     }
-    Ok(result_row_start_sequence_id(
-        columns,
-        client_capabilities,
-        metadata_full,
-        first_sequence_id,
-    ))
+    Ok(sequence_id)
 }
 
 async fn write_cached_result_set_header_batched<W>(
@@ -9518,7 +9713,7 @@ async fn write_cached_result_set_header_batched<W>(
     client_capabilities: u32,
     server_status: u16,
     first_sequence_id: u8,
-) -> io::Result<()>
+) -> io::Result<u8>
 where
     W: AsyncWrite + Unpin,
 {
@@ -9538,21 +9733,18 @@ where
     } else {
         &metadata.column_count_packet
     };
-    batch
-        .write_packet(first_sequence_id, column_count_bytes)
+    let mut sequence_id = batch
+        .write_packet_seq(first_sequence_id, column_count_bytes)
         .await?;
-
-    let mut sequence_id = first_sequence_id.wrapping_add(1);
     for packet in metadata.column_definitions.iter() {
-        batch.write_packet(sequence_id, packet).await?;
-        sequence_id = sequence_id.wrapping_add(1);
+        sequence_id = batch.write_packet_seq(sequence_id, packet).await?;
     }
 
     if client_capabilities & CLIENT_DEPRECATE_EOF == 0 {
         let eof = eof_packet_with_status(server_status);
-        batch.write_packet(sequence_id, &eof).await?;
+        sequence_id = batch.write_packet_seq(sequence_id, &eof).await?;
     }
-    Ok(())
+    Ok(sequence_id)
 }
 
 async fn write_cached_result_set_header_metadata_none_batched<W>(
@@ -10446,8 +10638,16 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::UInt(value) => Literal::UInt(*value),
         StmtParamValue::Float(value) => Literal::Float(*value as f64),
         StmtParamValue::Double(value) => Literal::Float(*value),
+        StmtParamValue::Binary(value) => {
+            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())))
+        }
         StmtParamValue::Bytes(value) => {
             Literal::String(String::from_utf8_lossy(value).into_owned())
+        }
+        StmtParamValue::Temporal { .. } => {
+            return stmt_param_to_value(value, crate::charset::DEFAULT_CHARSET)
+                .map(Expr::BoundValue)
+                .map_err(|err| err.to_string())
         }
         StmtParamValue::String(value) => Literal::String(value.clone()),
         StmtParamValue::Decimal { magnitude, scale } => {
@@ -10487,6 +10687,7 @@ fn stmt_param_to_value(
     value: &StmtParamValue,
     connection_charset: &str,
 ) -> Result<crate::types::Value, QueryError> {
+    use crate::parser::Literal;
     use crate::types::Value;
     Ok(match value {
         StmtParamValue::Null => Value::Null,
@@ -10494,6 +10695,7 @@ fn stmt_param_to_value(
         StmtParamValue::UInt(v) => Value::UInt(*v),
         StmtParamValue::Float(v) => Value::Float(*v),
         StmtParamValue::Double(v) => Value::Double(*v),
+        StmtParamValue::Binary(v) => Value::Bytes(v.clone()),
         StmtParamValue::Bytes(v) => {
             // Binary-protocol byte params are normally text in the connection
             // charset. Raw binary (e.g. a `VECTOR` sent as little-endian f32
@@ -10507,6 +10709,40 @@ fn stmt_param_to_value(
             match crate::charset::decode_bytes(connection_charset, v) {
                 Ok(s) => Value::String(s),
                 Err(_) => Value::Bytes(v.clone()),
+            }
+        }
+        StmtParamValue::Temporal { kind, text } => {
+            let target = match *kind {
+                crate::mysql::protocol::MYSQL_TYPE_DATE
+                | crate::mysql::protocol::MYSQL_TYPE_NEWDATE => "DATE",
+                crate::mysql::protocol::MYSQL_TYPE_TIME
+                | crate::mysql::protocol::MYSQL_TYPE_TIME2 => "TIME",
+                _ => "DATETIME",
+            };
+            let args = [
+                Expr::BoundValue(Value::String(text.clone())),
+                Expr::Literal(Literal::String(target.into())),
+                Expr::Literal(Literal::Int(6)),
+            ];
+            let value = crate::engine::expr::eval_function(
+                "CAST",
+                &args,
+                crate::engine::expr::eval_const_runtime,
+            )?;
+            if matches!(
+                *kind,
+                crate::mysql::protocol::MYSQL_TYPE_TIMESTAMP
+                    | crate::mysql::protocol::MYSQL_TYPE_TIMESTAMP2
+            ) {
+                if let Value::DateTime(value) = value {
+                    Value::Timestamp(
+                        crate::engine::expr::session_local_datetime_to_utc_timestamp_micros(value)?,
+                    )
+                } else {
+                    value
+                }
+            } else {
+                value
             }
         }
         StmtParamValue::String(v) => Value::String(v.clone()),
@@ -10537,23 +10773,91 @@ fn stmt_param_to_limit(value: &StmtParamValue) -> Result<usize, String> {
 
 /// Plain TCP stream is wrapped in a `BufReader` so MySQL packet
 /// reads (4-byte header + N-byte payload, two `read_exact` calls per
-/// packet) coalesce into a single `read()` syscall. The 8 KiB default
+/// packet) coalesce into a single `read()` syscall. The configured
 /// buffer comfortably holds an entire `COM_QUERY` / `COM_STMT_EXECUTE`
 /// for the OLTP-style traffic this matters for. Writes pass through
 /// to the underlying `TcpStream` unchanged; `BufReader` does not add
 /// write buffering.
-///
-/// On a TLS upgrade we hand the `BufReader<TcpStream>` directly to
-/// `tokio_rustls::TlsAcceptor::accept`. This is critical: the MySQL
-/// client sends the SSLRequest packet immediately followed by the
-/// TLS ClientHello, often inside a single TCP segment, so by the
-/// time we read the SSLRequest the `BufReader` has typically already
-/// pulled the ClientHello bytes into its internal buffer. Letting the
-/// TLS layer read *through* that same `BufReader` preserves those
-/// bytes; calling `into_inner()` would discard them and the TLS
-/// handshake would silently stall.
 type PlainStream = BufReader<TcpStream>;
-type SecureStream = TlsStream<PlainStream>;
+type SecureStream = TlsStream<TlsTransport>;
+
+/// Preserve bytes prefetched during the SSLRequest. Receive small records
+/// directly into the TLS deframer and retain read-ahead for sustained input.
+struct TlsTransport {
+    stream: PlainStream,
+    read_ahead: bool,
+}
+
+impl TlsTransport {
+    fn new(stream: PlainStream) -> Self {
+        Self {
+            stream,
+            read_ahead: false,
+        }
+    }
+}
+
+impl AsyncRead for TlsTransport {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let transport = self.get_mut();
+        let stream = &mut transport.stream;
+        if !stream.buffer().is_empty() {
+            return Pin::new(stream).poll_read(cx, buf);
+        }
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let result = if transport.read_ahead {
+            Pin::new(stream).poll_read(cx, buf)
+        } else {
+            Pin::new(stream.get_mut()).poll_read(cx, buf)
+        };
+        if matches!(&result, Poll::Ready(Ok(()))) {
+            transport.read_ahead = buf.remaining() == 0;
+        }
+        result
+    }
+}
+
+impl AsyncWrite for TlsTransport {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let socket = Pin::new(self.get_mut().stream.get_mut());
+        // rustls presents even a single ciphertext chunk as an iovec.
+        if let [buf] = bufs {
+            socket.poll_write(cx, buf)
+        } else {
+            socket.poll_write_vectored(cx, bufs)
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.get_ref().is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.get_mut().stream.get_mut()).poll_shutdown(cx)
+    }
+}
 
 enum MysqlStream {
     Plain(PlainStream),
@@ -10567,7 +10871,7 @@ impl MysqlStream {
     fn tcp_stream(&self) -> io::Result<&TcpStream> {
         match self {
             Self::Plain(stream) => Ok(stream.get_ref()),
-            Self::Tls(stream) => Ok(stream.get_ref().0.get_ref()),
+            Self::Tls(stream) => Ok(stream.get_ref().0.stream.get_ref()),
             Self::Upgrading => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "TLS upgrade in progress",
@@ -11574,6 +11878,47 @@ mod prepared_explain_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tls_transport_drains_prefetched_bytes_before_direct_reads() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::with_capacity(64, server);
+        client.write_all(b"a").await.unwrap();
+        assert_eq!(
+            tokio::io::AsyncBufReadExt::fill_buf(&mut stream)
+                .await
+                .unwrap(),
+            b"a"
+        );
+
+        let mut transport = TlsTransport::new(stream);
+        client.write_all(b"bc").await.unwrap();
+        let mut bytes = [0; 64];
+        assert_eq!(transport.read(&mut bytes).await.unwrap(), 1);
+        assert_eq!(bytes[0], b'a');
+
+        let mut received = Vec::new();
+        while received.len() < 2 {
+            let len = transport.read(&mut bytes).await.unwrap();
+            assert!(len > 0);
+            received.extend_from_slice(&bytes[..len]);
+            assert!(transport.stream.buffer().is_empty());
+        }
+        assert_eq!(received, b"bc");
+        assert!(!transport.read_ahead);
+
+        client.write_all(&[42; 64]).await.unwrap();
+        transport.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, [42; 64]);
+        assert!(transport.read_ahead);
+    }
 
     #[test]
     fn audit_five_ok_info_drains_inline_state_and_honors_empty_trailer() {
@@ -12727,6 +13072,8 @@ mod tests {
             timer_prepare: 0,
             count_execute: 0,
             sum_errors: 0,
+            counters: Arc::new(Default::default()),
+            warnings_from_cursor: false,
             sum_timer_execute: 0,
             min_timer_execute: u64::MAX,
             max_timer_execute: 0,
@@ -13549,6 +13896,24 @@ mod tests {
         match stmt_param_to_value(&raw, "utf8mb4").unwrap() {
             Value::Bytes(b) => assert_eq!(b, vec![0x00, 0x00, 0x80, 0x3f, 0xff, 0xfe, 0x00, 0x01]),
             other => panic!("expected raw Value::Bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stmt_binary_params_remain_bytes_in_both_binding_paths() {
+        use crate::types::Value;
+        for bytes in [b"[1,2,3]".to_vec(), vec![0xff, 0, 0xfe, 39, 92]] {
+            let param = StmtParamValue::Binary(bytes.clone());
+            for charset in ["utf8mb4", "latin1", "binary"] {
+                assert_eq!(
+                    stmt_param_to_value(&param, charset).unwrap(),
+                    Value::Bytes(bytes.clone())
+                );
+            }
+            assert!(matches!(
+                stmt_param_to_expr(&param).unwrap(),
+                Expr::BoundValue(Value::Bytes(value)) if value == bytes
+            ));
         }
     }
 
@@ -15481,6 +15846,19 @@ mod tests {
         let eof = read_packet(&mut client).await.unwrap().unwrap();
         assert!(eof_status(&eof.payload) & SERVER_STATUS_CURSOR_EXISTS != 0);
 
+        let counters = killer
+            .snapshot()
+            .into_iter()
+            .flat_map(|process| process.prepared_statements)
+            .find(|prepared| prepared.statement_id == u64::from(statement_id))
+            .expect("prepared statement published")
+            .counters;
+        assert_eq!(
+            counters.rows_sent.load(Ordering::Relaxed),
+            0,
+            "cursor lookahead must not count as sent"
+        );
+
         let mut fetch = vec![COM_STMT_FETCH];
         fetch.extend_from_slice(&statement_id.to_le_bytes());
         fetch.extend_from_slice(&2_u32.to_le_bytes());
@@ -15490,25 +15868,29 @@ mod tests {
         let eof = read_packet(&mut client).await.unwrap().unwrap();
         assert_eq!(binary_i32_row(&row1.payload), 10);
         assert_eq!(binary_i32_row(&row2.payload), 20);
+        assert_eq!(counters.rows_sent.load(Ordering::Relaxed), 2);
         assert!(eof_status(&eof.payload) & SERVER_STATUS_CURSOR_EXISTS != 0);
 
         write_packet(&mut client, 0, &fetch).await.unwrap();
         let row3 = read_packet(&mut client).await.unwrap().unwrap();
         let eof = read_packet(&mut client).await.unwrap().unwrap();
         assert_eq!(binary_i32_row(&row3.payload), 30);
+        assert_eq!(counters.rows_sent.load(Ordering::Relaxed), 3);
         assert!(eof_status(&eof.payload) & SERVER_STATUS_LAST_ROW_SENT != 0);
 
-        // Re-executing must reopen a cursor; cancellation also covers
-        // materialized results and the prefetched lookahead row.
+        // A KILL received between commands must not poison a later FETCH.
         write_packet(&mut client, 0, &execute).await.unwrap();
         for _ in 0..3 {
             read_packet(&mut client).await.unwrap().unwrap();
         }
         killer.kill_query(1).unwrap();
         write_packet(&mut client, 0, &fetch).await.unwrap();
-        let err = read_packet(&mut client).await.unwrap().unwrap();
-        assert_eq!(err.payload[0], 0xff);
-        assert_eq!(u16::from_le_bytes([err.payload[1], err.payload[2]]), 1317);
+        let row1 = read_packet(&mut client).await.unwrap().unwrap();
+        let row2 = read_packet(&mut client).await.unwrap().unwrap();
+        let eof = read_packet(&mut client).await.unwrap().unwrap();
+        assert_eq!(binary_i32_row(&row1.payload), 10);
+        assert_eq!(binary_i32_row(&row2.payload), 20);
+        assert!(eof_status(&eof.payload) & SERVER_STATUS_CURSOR_EXISTS != 0);
         write_packet(&mut client, 0, &[COM_PING]).await.unwrap();
         assert_eq!(
             read_packet(&mut client).await.unwrap().unwrap().payload[0],
@@ -15776,6 +16158,14 @@ mod tests {
         }
 
         impl QueryEngine for LocalInfileTestEngine {
+            fn preflight_load_data_local(
+                &self,
+                _session: &mut SessionContext,
+                _load: &crate::parser::LoadData,
+            ) -> Result<(), QueryError> {
+                Ok(())
+            }
+
             fn execute_load_data_statement_from_reader(
                 &self,
                 session: &mut SessionContext,
@@ -16381,3 +16771,37 @@ mod release_audit_sql_tests {
 #[cfg(test)]
 #[path = "session/stream_header_contract_tests.rs"]
 mod stream_header_contract_tests;
+
+#[cfg(test)]
+mod release1202_header_tests {
+    use super::*;
+    #[tokio::test]
+    async fn release1202_cached_and_uncached_metadata_advance_by_physical_frames() {
+        let columns = vec![Column {
+            name: "x".into(),
+            column_type: crate::types::ColumnType::LongLong,
+            source: crate::types::ColumnSource {
+                org_table: "x".repeat(17_000_000),
+                ..Default::default()
+            },
+        }];
+        let metadata = PreparedResultMetadata::from_columns(&columns, 255).unwrap();
+        for caps in [0, CLIENT_DEPRECATE_EOF] {
+            let mut sink = tokio::io::sink();
+            let mut batch = PacketBatchWriter::new(&mut sink);
+            let expected = if caps == 0 { 5 } else { 4 };
+            assert_eq!(
+                write_cached_result_set_header_batched(&mut batch, &metadata, caps, 2, 1)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(
+                write_result_set_header_batched(&mut batch, &columns, caps, true, 255, 2, 1)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}

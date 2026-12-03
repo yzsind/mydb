@@ -81,3 +81,38 @@ async fn release_audit_binlog_replacement_cancels_only_previous_registration() {
     drop(second);
     assert!(manager.registered_replicas().is_empty());
 }
+
+#[test]
+fn release1202_purge_before_only_removes_a_contiguous_prefix() {
+    let tmp=tempfile::tempdir().unwrap();
+    let manager=Arc::new(BinlogSourceManager::open(tmp.path().into(),test_config(tmp.path())).unwrap());
+    manager.rotate().unwrap();manager.rotate().unwrap();
+    let before=manager.binary_logs().unwrap();assert_eq!(before.len(),3);
+    let old=std::time::UNIX_EPOCH+Duration::from_secs(86400*2);
+    std::fs::File::open(manager.dir.join(&before[1].name)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+    manager.purge_before("2000-01-01 00:00:00").unwrap();
+    assert_eq!(manager.binary_logs().unwrap().len(),3);
+    std::fs::File::open(manager.dir.join(&before[0].name)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+    manager.purge_before("2000-01-01 00:00:00").unwrap();
+    assert_eq!(manager.binary_logs().unwrap().len(),1);
+}
+
+#[test]
+fn release1202_reset_master_clears_semi_sync_generation() {
+    let tmp=tempfile::tempdir().unwrap();
+    let manager=Arc::new(BinlogSourceManager::open(tmp.path().into(),test_config(tmp.path())).unwrap());
+    *manager.semi_sync.degraded_at.lock().unwrap()=Some(("mydb-bin.000002".into(),100));
+    manager.reset_master(|| test_reset_wal_boundary(&manager)).unwrap();
+    assert!(manager.semi_sync.degraded_at.lock().unwrap().is_none());
+}
+
+#[test]
+fn release1202_dump_refuses_an_interior_file_gap() {
+    let tmp=tempfile::tempdir().unwrap();
+    let manager=Arc::new(BinlogSourceManager::open(tmp.path().into(),test_config(tmp.path())).unwrap());
+    manager.rotate().unwrap();manager.rotate().unwrap();
+    let first=manager.binary_logs().unwrap()[0].name.clone();
+    manager.state.lock().files.remove(1);
+    let err=manager.events_after(&first,4).unwrap_err();
+    assert_eq!(err.code(),1236);
+}

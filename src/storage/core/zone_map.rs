@@ -7784,6 +7784,12 @@ fn compile_zone_predicate(table: &TableSchema, expr: &Expr) -> Option<ZonePredic
             if !zone_comparison_compatible(table, column, &[expr, low, high]) {
                 return None;
             }
+            if matches!(column.data_type, DataTypeKind::DateTime { .. } | DataTypeKind::Timestamp { .. })
+                && [low.as_ref(), high.as_ref()].iter().any(|bound|
+                    !matches!(bound, Expr::Literal(_) | Expr::BoundValue(_) | Expr::Placeholder(_))
+                        && literal_value(bound).is_some_and(|value| matches!(value, Value::Int(_) | Value::UInt(_)))) {
+                return None;
+            }
             Some(ZonePredicateProgram::Between {
                 column_id: column.column_id,
                 low: zone_query_scalar(

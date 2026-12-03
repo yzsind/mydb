@@ -2924,6 +2924,9 @@ impl<'a> GraphStore<'a> {
             return Err(invalid("Graph element identity changed"));
         }
         self.invalidate_projection(entry.id)?;
+        // Mutation must invalidate both packed and statement-local projections.
+        self.projected_values.remove(&entry.row);
+        self.projection_payloads.remove(&entry.row);
         if label && !entry.node() {
             let code = if value.is_some() {
                 Some(self.intern_edge_label(key)?)

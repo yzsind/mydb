@@ -2151,7 +2151,7 @@ fn ssl_requirement_and_failed_login_policy_are_enforced() {
             Some("caching_sha2_password"),
         )
         .expect_err("REQUIRE SSL must reject plaintext auth");
-    assert_eq!(err.code(), 3159);
+    assert_eq!(err.code(), 1045);
 
     engine
         .execute_with_session(

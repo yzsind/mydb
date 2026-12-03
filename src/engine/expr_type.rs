@@ -2326,7 +2326,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         input
                     }
                 }
-                "CONVERT_USING" if matches!(args.len(), 2 | 3) => {
+                "CONVERT_USING" | "CHAR_USING" if matches!(args.len(), 2 | 3) => {
                     // Octet consumers must bind the target encoding before
                     // constant folding erases the conversion's syntax.
                     let mut descriptor = ExprType::from_column_type(
@@ -2503,7 +2503,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     result.collation_id = Some(crate::charset::BINARY_COLLATION_ID);
                     result
                 }
-                "ST_ASTEXT" | "ST_ASWKT" => {
+                "ST_ASTEXT" | "ST_ASWKT" | "ST_GEOHASH" | "ST_GEOMETRYTYPE" => {
                     let mut result = ExprType::new(
                         String {
                             kind: StringKind::Text,
@@ -2950,6 +2950,22 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                             .saturating_add(2 * u32::from(context.connection_mbmaxlen))
                     });
                     result
+                }
+                "JSON_VALUE"
+                    if matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))
+                    if target.trim().to_ascii_uppercase().starts_with("SIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("UNSIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("DECIMAL")) =>
+                {
+                    let Some(Expr::Literal(Literal::String(target))) = args.get(2) else {
+                        unreachable!()
+                    };
+                    let unsigned = target.trim().to_ascii_uppercase().starts_with("UNSIGNED");
+                    let mut source = ColumnSource::default();
+                    if unsigned {
+                        source.flags |= crate::mysql::protocol::UNSIGNED_FLAG;
+                    }
+                    ExprType::from_column_type(column_type::expr_result_type(expr), &source)
                 }
                 "JSON_VALUE"
                     if matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))

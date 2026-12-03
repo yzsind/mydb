@@ -1420,6 +1420,7 @@ pub use crate::engine::executor::select::aggregate::AggregateKind;
 #[derive(Debug, Clone)]
 pub struct AggregateFinalFilter {
     pub aggregate_index: usize,
+    pub collation_id: Option<u16>,
     pub comparison: AggregateFinalComparison,
     pub literal: Value,
     pub decimal_literal: Option<(i128, u8)>,
@@ -1480,7 +1481,9 @@ impl AggregateFinalFilter {
         if aggregate_index != self.aggregate_index || matches!(value, Value::Null) {
             return Ok(aggregate_index != self.aggregate_index);
         }
-        let ordering = crate::engine::expr::compare_values(value, &self.literal)?;
+        let ordering = crate::engine::expr::with_compare_collation(self.collation_id, || {
+            crate::engine::expr::compare_values(value, &self.literal)
+        })?;
         Ok(match self.comparison {
             AggregateFinalComparison::Eq => ordering == std::cmp::Ordering::Equal,
             AggregateFinalComparison::NotEq => ordering != std::cmp::Ordering::Equal,
@@ -12994,6 +12997,7 @@ mod tests {
                 scale: arena.compressed_i64_decimal_scale.take().unwrap(),
             }],
             Some(&AggregateFinalFilter {
+                collation_id: None,
                 aggregate_index: 0,
                 comparison: AggregateFinalComparison::Gt,
                 literal: Value::DecimalCompact(300, 2),
@@ -13363,6 +13367,7 @@ mod tests {
                 partial(vec![1, 2, 5], vec![25, 200, 50]),
             ],
             Some(&AggregateFinalFilter {
+                collation_id: None,
                 aggregate_index: 0,
                 comparison: AggregateFinalComparison::Gt,
                 literal: Value::DecimalCompact(250, 2),
@@ -14707,6 +14712,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let filter = AggregateFinalFilter {
+            collation_id: None,
             aggregate_index: 0,
             comparison: AggregateFinalComparison::Gt,
             literal: Value::Int(3),
@@ -14847,6 +14853,7 @@ mod tests {
             })]]
         };
         let filter = AggregateFinalFilter {
+            collation_id: None,
             aggregate_index: 0,
             comparison: AggregateFinalComparison::Gt,
             literal: Value::Int(4),
@@ -15065,6 +15072,7 @@ mod tests {
         let (encoder, mut actual_arena) = build();
         let (oracle_encoder, mut oracle_arena) = build();
         let filter = AggregateFinalFilter {
+            collation_id: None,
             aggregate_index: 0,
             comparison: AggregateFinalComparison::Gt,
             literal: Value::Int(150),

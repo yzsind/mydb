@@ -59,10 +59,10 @@ def generated():
                 "true" in block.split("cli:", 1)[1].split(",", 1)[0],
             )
         )
-    for name, env, kind in re.findall(
-        r'spec!\(\s*"([^"]+)",\s*"([^"]+)",\s*(.*?)\s*\),\n', source, re.DOTALL
+    for cli, name, env, kind in re.findall(
+        r'spec!\(\s*(?:(cli)\s*,\s*)?"([^"]+)",\s*"([^"]+)",\s*(.*?)\s*\),\n', source, re.DOTALL
     ):
-        entries.append((name, env, kind, "", False))
+        entries.append((name, env, kind, "", bool(cli)))
     assert len(entries) == source.count("OptionSpec {") + source.count("spec!("), (
         "Unparsed startup option"
     )

@@ -21030,10 +21030,7 @@ fn v10_dense_small_int_bulk_load_accepts_duplicate_runs() {
     );
 }
 
-#[test]
-fn v10_add_index_offline_bulk_dense_small_int_key_smoke() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = open_memory_test_db(dir.path());
+fn assert_offline_bulk_dense_integer_index(db: &Database, total: i64) {
     db.create_table(
         "t",
         vec![
@@ -21078,7 +21075,6 @@ fn v10_add_index_offline_bulk_dense_small_int_key_smoke() {
         vec![],
     )
     .unwrap();
-    let total = 2_500i64;
     let txn = db.begin_txn().unwrap();
     db.insert_rows(
         txn,
@@ -21124,99 +21120,18 @@ fn v10_add_index_offline_bulk_dense_small_int_key_smoke() {
 }
 
 #[test]
+fn v10_add_index_offline_bulk_dense_small_int_key_smoke() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_memory_test_db(dir.path());
+    assert_offline_bulk_dense_integer_index(&db, 2_500);
+}
+
+#[test]
 #[ignore = "large correctness regression: offline index build on 150000 rows with dense duplicate keys"]
 fn v10_add_index_offline_bulk_150k_rows_small_int_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = Database::open(dir.path()).unwrap();
-    db.create_table(
-        "t",
-        vec![
-            ColumnDef {
-                name: "id".into(),
-                data_type: DataType::Int,
-                unsigned: false,
-                zerofill: false,
-                display_width: None,
-                invisible: false,
-                nullable: false,
-                primary_key: true,
-                unique: false,
-                auto_increment: false,
-                default: None,
-                on_update: None,
-                checks: Vec::new(),
-                generated: None,
-                charset: None,
-                collation: None,
-            },
-            ColumnDef {
-                name: "n".into(),
-                data_type: DataType::Int,
-                unsigned: false,
-                zerofill: false,
-                display_width: None,
-                invisible: false,
-                nullable: false,
-                primary_key: false,
-                unique: false,
-                auto_increment: false,
-                default: None,
-                on_update: None,
-                checks: Vec::new(),
-                generated: None,
-                charset: None,
-                collation: None,
-            },
-        ],
-        vec!["id".into()],
-        vec![],
-    )
-    .unwrap();
-    let total = 150_000i64;
-    let txn = db.begin_txn().unwrap();
-    db.insert_rows(
-        txn,
-        "test.t",
-        (0..total)
-            .map(|id| vec![Value::Int(id), Value::Int(id % 25)])
-            .collect(),
-    )
-    .unwrap();
-    db.commit_txn(txn.txn_id).unwrap();
-    db.flush_dirty_data().unwrap();
-
-    db.add_index(
-        "test.t",
-        IndexSchema {
-            predicate: None,
-            readable_from_scn: 0,
-            index_id: 0,
-            name: "n_idx".into(),
-            columns: vec!["n".into()],
-            column_prefix_lengths: Vec::new(),
-            column_directions: Vec::new(),
-            key_expressions: Vec::new(),
-            unique: false,
-            primary: false,
-            included_columns: Vec::new(),
-            state: crate::storage::IndexState::Public,
-            index_type: "BTREE".to_string(),
-            visible: true,
-            comment: String::new(),
-            vector: None,
-            fulltext: None,
-        },
-    )
-    .unwrap();
-
-    // Pick one key value and confirm every matching row comes back.
-    let table = db.table("test.t").unwrap();
-    let index = table.indexes.iter().find(|i| i.name == "n_idx").unwrap();
-    let rows = db
-        .lookup_index(&table, index, IndexKey::from(vec![KeyPart::Int(7)]))
-        .unwrap();
-    // 150_000 / 25 = 6_000 rows per nationkey.
-    assert_eq!(rows.len(), 6_000);
+    assert_offline_bulk_dense_integer_index(&db, 150_000);
 }
 
 /// Functional reject-and-rebuild test: drop a hand-crafted v9 .idx
@@ -31590,7 +31505,7 @@ fn private_heap_page_buffer_alignment_and_capacity() {
     for len in [0, 1, PAGE_SIZE - 1, PAGE_SIZE, 17 * PAGE_SIZE] {
         let mut pages = ShadowPageBuffer::new(len).unwrap();
         assert_eq!(pages.len(), len);
-        assert_eq!(pages.as_ptr() as usize % SHADOW_IO_ALIGNMENT, 0);
+        assert!((pages.as_ptr() as usize).is_multiple_of(SHADOW_IO_ALIGNMENT));
         assert!(pages.capacity() <= len + SHADOW_IO_ALIGNMENT - 1);
         assert!(pages.iter().all(|byte| *byte == 0));
         pages.fill(0x5a);

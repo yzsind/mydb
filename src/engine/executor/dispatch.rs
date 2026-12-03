@@ -574,6 +574,17 @@ pub(super) fn execute_statement(
     statement: Statement,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    let unquote = !session.sysvars.sql_quote_show_create
+        && matches!(
+            &statement,
+            Statement::ShowCreateTable { .. }
+                | Statement::ShowCreateDatabase { .. }
+                | Statement::ShowCreateSequence { .. }
+                | Statement::ShowCreateRoutine { .. }
+                | Statement::ShowCreateTrigger { .. }
+                | Statement::ShowCreateEvent { .. }
+                | Statement::ShowCreateUser { .. }
+        );
     // A stored function may execute DML from a SELECT expression. Its writes
     // must see the complete current maintenance/constraint index set, never
     // the outer read's snapshot-filtered catalog descriptor.
@@ -583,9 +594,23 @@ pub(super) fn execute_statement(
     // Set operations and planned CTEs can open physical scans without ever
     // entering execute_select. Install the registry at the statement boundary
     // before any plan captures its worker context.
-    select::with_session_registry(registry.clone(), || {
+    let mut response = select::with_session_registry(registry.clone(), || {
         execute_statement_inner(db, session, statement, registry, false)
-    })
+    })?;
+    if unquote {
+        if let QueryResponse::ResultSet(result) = &mut response {
+            for row in &mut result.rows {
+                for value in row {
+                    if let Value::String(sql) = value {
+                        if sql.starts_with("CREATE ") {
+                            *sql = crate::engine::show::unquote_show_create_sql(sql);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(response)
 }
 
 fn execute_statement_inner(
@@ -785,13 +810,18 @@ fn execute_statement_inner(
         let sequence_dependent = crate::parser::collect_statement_function_names(&statement)
             .iter()
             .any(|name| crate::storage::sequence::is_sequence_function(name));
+        let user_var_dependent = crate::parser::collect_statement_function_names(&statement)
+            .iter()
+            .any(|name| name == crate::parser::USER_VAR_ASSIGN_FUNCTION);
         let http_dependent = crate::engine::http::statement_has_http(&statement);
         if http_dependent {
             crate::engine::http::activate();
         }
-        let _serial_guard =
-            (function_resolution.needs_serial || sequence_dependent || http_dependent)
-                .then(crate::planner::force_serial_scope);
+        let _serial_guard = (function_resolution.needs_serial
+            || sequence_dependent
+            || user_var_dependent
+            || http_dependent)
+            .then(crate::planner::force_serial_scope);
         // Even a read-only stored function may execute nested DO/SELECT
         // statements. Hold their transaction finalization until the owning
         // statement boundary; otherwise an inner autocommit statement can
@@ -821,7 +851,7 @@ fn execute_statement_inner(
                 &function_resolution.tables,
             )
         };
-        if sequence_dependent {
+        if sequence_dependent || user_var_dependent {
             response.and_then(QueryResponse::materialize)
         } else if http_dependent {
             response.map(crate::engine::http::wrap_response)
@@ -2501,6 +2531,10 @@ fn execute_recyclebin(
             .lock_wait_timeout
             .or_else(crate::engine::api::configured_global_lock_wait_timeout),
     );
+    if session.has_explicit_table_locks() && !matches!(command, Command::Show { .. }) {
+        return Err(crate::error::catalog::ER_LOCK_OR_ACTIVE_TRANSACTION
+            .error("UNLOCK TABLES before restoring or purging the recycle bin"));
+    }
     match command {
         Command::Show { database, pattern } => {
             let rows = db
@@ -3648,7 +3682,7 @@ fn auth_query_required_privileges<'q>(
 /// `KEYRING_*` functions operate on one process-wide key store with no
 /// per-account ownership, so any statement invoking them needs the global
 /// EXECUTE privilege (the MySQL keyring UDF requirement).
-fn statement_calls_keyring_function(statement: &Statement) -> bool {
+pub(in crate::engine::executor) fn statement_calls_keyring_function(statement: &Statement) -> bool {
     struct Find(bool);
     impl crate::parser::visit::AstVisitor for Find {
         fn enter_expr(&mut self, expr: &Expr) {
@@ -5928,9 +5962,19 @@ fn execute_checksum_table(
             scan_view = Some((txn, guard));
             txn
         };
+        let table = db.table(&resolved)?;
         let mut checksum = TableChecksum::new();
         match db.scan_rows_ordered_streaming(&resolved, txn, |values| {
-            checksum.update_row(values);
+            if crate::engine::rls::row_allowed(
+                db,
+                txn,
+                &table,
+                crate::parser::rls::Command::Select,
+                false,
+                values,
+            )? {
+                checksum.update_row(values);
+            }
             Ok(())
         }) {
             Ok(()) => {
@@ -7844,6 +7888,7 @@ fn execute_sql_prepared(
         crate::engine::cbo::trace::redact_external();
     }
     let execute_started = std::time::Instant::now();
+    let examined_before = crate::engine::prepared_counters::examined(session.status.as_ref());
     if using.len() != prepared.parameter_count {
         session.record_sql_prepared_execute(name, execute_started.elapsed(), true);
         return Err(error(
@@ -7936,6 +7981,9 @@ fn execute_sql_prepared(
             &prepared.original_sql,
             prepared.parser_sql_mode_bits,
         );
+    }
+    if let Ok(response) = &mut response {
+        session.track_sql_prepared_result(name, response, examined_before);
     }
     session.record_sql_prepared_execute(name, execute_started.elapsed(), response.is_err());
     response
@@ -11207,6 +11255,10 @@ fn try_vec_window_fast_path(
         None
     };
     let arg_pos = arg_expr.and_then(|arg| expr_column_position(arg, columns));
+    let collation_schema = synthetic_set_op_schema(columns);
+    let arg_collation = arg_expr
+        .and_then(|expr| crate::engine::expr::expr_collation(expr, &collation_schema))
+        .map(|info| info.collation_id);
     let order_positions: Vec<Option<usize>> =
         if matches!(win_fn, WindowFn::Rank | WindowFn::DenseRank) && !order_by.is_empty() {
             order_by
@@ -11293,21 +11345,22 @@ fn try_vec_window_fast_path(
             } else {
                 Vec::new()
             };
-        let order_collations: Vec<Option<u16>> = order_positions
+        let order_collations: Vec<Option<u16>> = order_by
             .iter()
-            .map(|position| {
-                position
-                    .and_then(|position| columns.get(position))
-                    .and_then(|column| column.source.collation_id)
+            .map(|order| {
+                crate::engine::expr::expr_collation(&order.expr, &collation_schema)
+                    .map(|info| info.collation_id)
             })
             .collect();
-        let part_out = crate::engine::executor::vec::window::run_window_partition_with_collations(
-            win_fn,
-            rows_frame,
-            &column_values,
-            &order_keys,
-            &order_collations,
-        )?;
+        let part_out = crate::engine::expr::with_compare_collation(arg_collation, || {
+            crate::engine::executor::vec::window::run_window_partition_with_collations(
+                win_fn,
+                rows_frame,
+                &column_values,
+                &order_keys,
+                &order_collations,
+            )
+        })?;
         Ok(Some(part_out))
     };
 
@@ -11509,6 +11562,14 @@ fn execute_select_calc_found_rows(
     stmt.sql_calc_found_rows = false;
     let _streaming = super::select::force_streaming_response_scope();
     let response = run_select_response(db, session, stmt, registry)?;
+    calc_found_rows_response(response, user_limit, user_offset)
+}
+
+pub(super) fn calc_found_rows_response(
+    response: QueryResponse,
+    user_limit: Option<crate::parser::LimitValue>,
+    user_offset: Option<crate::parser::LimitValue>,
+) -> Result<QueryResponse, QueryError> {
     let offset = crate::engine::executor::select::limit_value_or_zero(user_offset.as_ref())?;
     let limit = crate::engine::executor::select::limit_value_or_max(user_limit.as_ref())?;
     let (columns, mut cursor): (_, Box<dyn ResultCursor>) = match response {

@@ -2,6 +2,31 @@ use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 #[test]
+fn startup_replication_secures_owned_parents_before_initializing_role() {
+    for mode in [0o700, 0o750, 0o755, 0o770, 0o775, 0o777] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let system = dir.path().join("system");
+        fs::create_dir(&system).unwrap();
+        for parent in [dir.path(), system.as_path()] {
+            fs::set_permissions(parent, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let role = crate::repl::role::load_or_init_with_override(dir.path(), None).unwrap();
+        assert_eq!(role.role, crate::repl::role::Role::Standalone);
+        assert_eq!(crate::repl::role::load(dir.path()).unwrap(), Some(role));
+        for parent in [dir.path(), system.as_path()] {
+            assert_eq!(
+                fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+                mode & !0o022
+            );
+        }
+        // The credential path remains usable after native initialization.
+        let state = state();
+        persist_channel(dir.path(), &state).unwrap();
+        validate_existing_channel_metadata(dir.path(), &state.config.channel).unwrap();
+    }
+}
+
+#[test]
 fn wal_fault_native_bootstrap_metadata_is_private_before_engine_open() {
     for first in ["role", "progress", "resync", "slots"] {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();

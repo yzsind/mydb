@@ -14,6 +14,7 @@ Starts or associates an XA branch.
 ## Behavior and Limitations
 
 - mydb supports the basic XA 2PC flow but not JOIN/RESUME; these modifiers return a clear 1235.
+- Creating, dropping, reading, or writing temporary tables in an active XA branch returns error 4091 before mutation. Use permanent tables for recoverable XA work.
 - The XID must be within the permitted length and format, and must not conflict with an active branch.
 
 ## Transaction Identifiers

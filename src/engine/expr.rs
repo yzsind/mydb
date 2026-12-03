@@ -3930,7 +3930,11 @@ pub(crate) fn match_like_pattern_with_info(
     if info.binary || info.case_sensitive {
         return match_like_pattern(value, pattern, escape);
     }
-    if escape.is_none() {
+    if escape.is_none()
+        && !(info.id == crate::charset::UTF8MB4_0900_AI_CI_ID
+            && (crate::charset::has_uca_ascii_ignorables(value)
+                || crate::charset::has_uca_ascii_ignorables(pattern)))
+    {
         let folded = LIKE_FOLD_SCRATCH.with(|cell| {
             let (vbuf, pbuf) = &mut *cell.borrow_mut();
             if !ascii_fold_lower(value, vbuf) || !ascii_fold_lower(pattern, pbuf) {
@@ -5181,6 +5185,8 @@ fn eval_expr_legacy_inner(
                 aggregate_expr_collations(args.iter(), table, "greatest")?
             } else if name.eq_ignore_ascii_case("LEAST") {
                 aggregate_expr_collations(args.iter(), table, "least")?
+            } else if name.eq_ignore_ascii_case("FIND_IN_SET") {
+                aggregate_expr_collations(args.iter(), table, "find_in_set")?
             } else if name.eq_ignore_ascii_case("STRCMP") {
                 aggregate_expr_collations(args.iter(), table, "comparison")?
             } else if xml::is_xml(name) {
@@ -5237,6 +5243,24 @@ fn eval_expr_legacy_inner(
                     }
                 }
             }
+            if name.eq_ignore_ascii_case("ORD") && args.len() == 1 {
+                let value = eval_expr_legacy(&args[0], table, values)?;
+                if !matches!(value, Value::Null | Value::Bytes(_)) {
+                    let charset =
+                        expr_collation(&args[0], table).map_or(connection_charset(), |c| c.charset);
+                    let text = string_value(&value);
+                    let first = text
+                        .chars()
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
+                    let bytes = crate::charset::encode_string(charset, &first)?;
+                    return Ok(Value::Int(
+                        bytes.iter().fold(0i64, |n, b| (n << 8) | i64::from(*b)),
+                    ));
+                }
+                return eval_ord_value(value);
+            }
             let bound_args;
             let args = if name.eq_ignore_ascii_case("WEIGHT_STRING")
                 || name.eq_ignore_ascii_case("WEIGHT_STRING_TYPED")
@@ -5256,6 +5280,10 @@ fn eval_expr_legacy_inner(
             } else {
                 args
             };
+            let binary_conversion = matches!(
+                name.to_ascii_uppercase().as_str(),
+                "CAST" | "CONVERT_USING"
+            ) && matches!(args.get(1),Some(Expr::Literal(Literal::String(target))) if target.eq_ignore_ascii_case("BINARY"));
             let evaluate = || {
                 with_compare_collation(function_collation, || {
                     eval_function(name, args, |arg| {
@@ -5271,7 +5299,15 @@ fn eval_expr_legacy_inner(
                             value,
                             |arg| crate::engine::expr_type::infer_expr_type_in_table(arg, table),
                         )?;
-                        function_arg_with_table_octets(name, arg, table, value)
+                        if binary_conversion
+                            && args.first().is_some_and(|first| std::ptr::eq(first, arg))
+                        {
+                            let charset = expr_collation(arg, table)
+                                .map_or(connection_charset(), |info| info.charset);
+                            value_in_charset_octets(value, charset)
+                        } else {
+                            function_arg_with_table_octets(name, arg, table, value)
+                        }
                     })
                 })
             };
@@ -5519,7 +5555,12 @@ pub(crate) fn bind_column_defaults(
                 }
             })
             .is_err();
-            if depends_on_row {
+            if depends_on_row
+                || crate::parser::visit::any_expr(
+                    &ast,
+                    |node| matches!(node,Expr::Function{name,..} if crate::storage::sequence::is_sequence_function(name)),
+                )
+            {
                 return Ok(Some(ast));
             }
         }
@@ -5996,6 +6037,14 @@ where
             });
         }
     }
+    if name.eq_ignore_ascii_case("FIND_IN_SET") {
+        let operands: Vec<_> = args.iter().collect();
+        let collation = current_compare_collation_id()
+            .or(aggregate_static_expr_collations(&operands, "find_in_set")?);
+        return with_compare_collation(collation, || {
+            eval_function_inner(name, args, &mut eval_arg)
+        });
+    }
     if is_regexp_function(name) {
         let operands: Vec<_> = args.iter().take(2).collect();
         let resolved = aggregate_static_expr_collations(&operands, "regexp")?;
@@ -6123,8 +6172,8 @@ pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Resul
         "KEYRING_KEY_STORE" => expect_arg_count(name, args, 3),
         "KEYRING_KEY_FETCH" => expect_arg_count(name, args, 1),
         "KEYRING_KEY_REMOVE" => expect_arg_count(name, args, 1),
-        "KEYRING_KEY_LENGTH" => expect_arg_count(name, args, 1),
-        "KEYRING_KEY_TYPE" => expect_arg_count(name, args, 1),
+        "KEYRING_KEY_LENGTH" | "KEYRING_KEY_LENGTH_FETCH" => expect_arg_count(name, args, 1),
+        "KEYRING_KEY_TYPE" | "KEYRING_KEY_TYPE_FETCH" => expect_arg_count(name, args, 1),
         "CHAR_USING" => expect_arg_count(name, args, 2),
         "INSERT" => expect_arg_count(name, args, 4),
         "__FIND_IN_SET_SET" | "__FIND_IN_SET_SET_BINARY" => expect_min_args(name, args, 3),
@@ -7024,7 +7073,7 @@ fn eval_function_inner(
                     cast_to_integer(&value, true)
                 }
                 "CHAR" => {
-                    let s = if matches!(value, Value::Geometry(_)) {
+                    let s = if matches!(value, Value::Geometry(_) | Value::Bytes(_)) {
                         match string_value_for_connection(&value) {
                             Ok(text) => text,
                             Err(err) => {
@@ -7320,6 +7369,7 @@ fn eval_function_inner(
             }
             let charset_name = string_value(&eval_arg(&args[1])?);
             let charset = crate::charset::resolve_charset(&charset_name)?;
+            crate::charset::resolve_collation(charset.default_collation)?;
             let value = eval_arg(&args[0])?;
             if matches!(value, Value::Null) {
                 return Ok(Value::Null);
@@ -7415,18 +7465,18 @@ fn eval_function_inner(
                 if binary {
                     let s = value_bytes(&values[0]);
                     let pad = value_bytes(&values[2]);
-                    return Ok(eval_pad_bytes_core(s, target_len, pad, pad_left));
+                    return eval_pad_bytes_core(s, target_len, pad, pad_left);
                 }
                 let s = string_value_for_connection(&values[0])?;
                 let pad = string_value_for_connection(&values[2])?;
-                Ok(eval_pad_core(s, target_len, pad, pad_left))
+                eval_pad_core(s, target_len, pad, pad_left)
             })
         }
         "REPEAT" => {
             expect_arg_count(name, args, 2)?;
             let values = eval_args(args, &mut eval_arg)?;
             null_if_any(values, |values| {
-                Ok(eval_repeat_core(&values[0], string_extent_arg(&values[1])))
+                eval_repeat_core(&values[0], string_extent_arg(&values[1]))
             })
         }
         "SPACE" => {
@@ -7448,7 +7498,7 @@ fn eval_function_inner(
                         crate::engine::api::push_sql_warning(warning);
                     }
                 }
-                Ok(eval_space_core(extent))
+                eval_space_core(extent)
             })
         }
         // P2-B1 — MySQL 8.0 Enterprise data masking functions.
@@ -7572,18 +7622,22 @@ fn eval_function_inner(
                 Ok(Value::Int(if removed { 1 } else { 0 }))
             })
         }
-        "KEYRING_KEY_LENGTH" => {
+        "KEYRING_KEY_LENGTH" | "KEYRING_KEY_LENGTH_FETCH" => {
             expect_arg_count(name, args, 1)?;
             let value = eval_one(name, args, &mut eval_arg)?;
             null_or(value, |value| {
                 let key_id = string_value(&value);
                 Ok(match crate::engine::keyring::length(&key_id) {
-                    Some(n) => Value::Int(n as i64),
+                    Some(n) => Value::Int(if upper == "KEYRING_KEY_LENGTH_FETCH" {
+                        i64::from(n / 8)
+                    } else {
+                        i64::from(n)
+                    }),
                     None => Value::Null,
                 })
             })
         }
-        "KEYRING_KEY_TYPE" => {
+        "KEYRING_KEY_TYPE" | "KEYRING_KEY_TYPE_FETCH" => {
             expect_arg_count(name, args, 1)?;
             let value = eval_one(name, args, &mut eval_arg)?;
             null_or(value, |value| {
@@ -7783,7 +7837,15 @@ fn eval_function_inner(
                 return Ok(Value::Null);
             }
             let binary = upper == "__FIND_IN_SET_SET_BINARY";
-            let ordinal = enum_ordinal_of(&values[0], &values[2..], !binary);
+            let ordinal = if binary {
+                let needle = string_value(&values[0]);
+                values[2..]
+                    .iter()
+                    .position(|value| string_value(value) == needle)
+                    .map_or(0, |index| index as i64 + 1)
+            } else {
+                enum_ordinal_of(&values[0], &values[2..], true)
+            };
             if ordinal <= 0 {
                 return Ok(Value::Int(0));
             }
@@ -7808,7 +7870,7 @@ fn eval_function_inner(
                         if binary {
                             s == needle
                         } else {
-                            default_strings_equal(s, &needle)
+                            find_in_set_strings_equal(s, &needle, current_compare_collation_id())
                         }
                     })
                     .map(|p| p + 1)
@@ -7912,7 +7974,17 @@ fn eval_function_inner(
             if idx < 1 || idx >= values.len() as u64 {
                 Ok(Value::Null)
             } else {
-                Ok(values[idx as usize].clone())
+                let value = &values[idx as usize];
+                Ok(if matches!(value, Value::Null) {
+                    Value::Null
+                } else if values[1..]
+                    .iter()
+                    .any(|value| matches!(value, Value::Bytes(_)))
+                {
+                    Value::Bytes(value_bytes(value))
+                } else {
+                    Value::String(string_value(value))
+                })
             }
         }
         "FORMAT" => {
@@ -8303,7 +8375,7 @@ fn eval_function_inner(
                 };
                 let locale = session_time_locale();
                 Ok(Value::String(
-                    locale.days[dt.weekday().num_days_from_monday() as usize].to_string(),
+                    locale.days[mysql_weekday_monday(dt.date())].to_string(),
                 ))
             })
         }
@@ -9412,7 +9484,7 @@ where
                     .as_bytes()
                     .iter()
                     .copied()
-                    .filter(|&b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+                    .filter(|&b| !b.is_ascii_whitespace() && b != 0x0b)
                     .collect();
                 let config = base64::engine::general_purpose::GeneralPurposeConfig::new()
                     .with_decode_allow_trailing_bits(true);
@@ -9598,6 +9670,8 @@ where
                 }
                 let start_byte = regexp_start_byte(&expr, pos)?;
                 let mut seen = 0;
+                // MySQL INSTR searches a suffix, while SUBSTR keeps the
+                // complete subject when applying the start position.
                 for mat in re.find_iter(&expr[start_byte..]) {
                     seen += 1;
                     if seen == occurrence {
@@ -9643,7 +9717,7 @@ where
                     .unwrap_or(1)
                     .max(1);
                 let start_byte = regexp_start_byte_allow_end(&expr, pos)?;
-                for (idx, mat) in re.find_iter(&expr[start_byte..]).enumerate() {
+                for (idx, mat) in re.find_iter_at(&expr, start_byte).enumerate() {
                     if idx as i64 + 1 == occurrence {
                         return Ok(Value::String(mat.as_str().to_string()));
                     }
@@ -9787,7 +9861,7 @@ where
                 let Some(dt) = parse_temporal_function_datetime(&value, "datetime")? else {
                     return Ok(Value::Null);
                 };
-                Ok(Value::Int(dt.and_utc().timestamp() + 62_167_219_200))
+                Ok(Value::Int(mysql_to_seconds(dt)))
             })
         }
         "GET_FORMAT" => {
@@ -10317,7 +10391,7 @@ where
             if matches!(values[0], Value::Null) {
                 return Ok(Value::Int(-1));
             }
-            let target = numeric(&values[0])?;
+            let target = &values[0];
             let mut idx: i64 = 0;
             for value in values.iter().skip(1) {
                 if matches!(value, Value::Null) {
@@ -10327,7 +10401,13 @@ where
                     idx += 1;
                     continue;
                 }
-                if numeric(value)? <= target {
+                let order = match try_exact_numeric_cmp(value, target) {
+                    Some(order) => order,
+                    None => numeric(value)?
+                        .partial_cmp(&numeric(target)?)
+                        .unwrap_or(Ordering::Greater),
+                };
+                if order != Ordering::Greater {
                     idx += 1;
                 } else {
                     break;
@@ -12925,7 +13005,11 @@ fn sleep_with_cancel(duration: Duration) -> Result<(), QueryError> {
     let _sleeping = crate::engine::cancel::enter_process_stage(
         crate::engine::session_registry::ProcessState::UserSleep,
     );
-    let deadline = std::time::Instant::now() + duration;
+    let deadline = std::time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| {
+            crate::error::catalog::ER_WRONG_ARGUMENTS.error("Incorrect arguments to sleep.")
+        })?;
     loop {
         crate::engine::cancel::check_cancelled()?;
         let now = std::time::Instant::now();
@@ -13212,6 +13296,15 @@ pub(crate) fn mysql_case_char(c: char, upper: bool) -> char {
 /// Full-string equality under the default collation, for the
 /// set-membership functions (`FIND_IN_SET` / `FIELD`). Binary-string
 /// operands must stay on byte equality at the call site.
+pub(crate) fn find_in_set_strings_equal(left: &str, right: &str, collation: Option<u16>) -> bool {
+    let mut info = *collation
+        .and_then(crate::charset::resolve_collation_id)
+        .unwrap_or_else(crate::charset::default_collation_info);
+    info.pad_space = false;
+    info.pad_attribute = "NO PAD";
+    crate::charset::compare_strings_for_info(&info, left, right).is_eq()
+}
+
 pub(crate) fn default_strings_equal(left: &str, right: &str) -> bool {
     crate::charset::default_compare_strings(left, right) == Ordering::Equal
 }
@@ -13227,101 +13320,144 @@ pub(crate) fn default_strings_equal(left: &str, right: &str) -> bool {
 /// text kernel's edge cases: negative `target_len` → NULL, truncation to
 /// `target_len` bytes when input is already long enough, empty pad →
 /// empty string when padding is needed.
+fn append_repeated_bytes(
+    out: &mut Vec<u8>,
+    pattern: &[u8],
+    bytes: usize,
+) -> Result<(), QueryError> {
+    if bytes == 0 || pattern.is_empty() {
+        return Ok(());
+    }
+    let start = out.len();
+    out.extend_from_slice(&pattern[..pattern.len().min(bytes)]);
+    while out.len() - start < bytes {
+        crate::engine::cancel::check_cancelled()?;
+        let count = (out.len() - start)
+            .min(bytes - (out.len() - start))
+            .min(64 * 1024);
+        out.extend_from_within(start..start + count);
+    }
+    Ok(())
+}
+
+fn string_allocation(
+    bytes: usize,
+) -> Result<crate::engine::executor::mem_budget::ControlledMemoryCharge, QueryError> {
+    crate::engine::cancel::check_cancelled()?;
+    crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
+        crate::engine::executor::mem_budget::ControlledMemoryCategory::Executor,
+        bytes,
+    )
+}
+
 pub(crate) fn eval_pad_bytes_core(
     s: Vec<u8>,
     target_len: i64,
     pad: Vec<u8>,
     pad_left: bool,
-) -> Value {
+) -> Result<Value, QueryError> {
     if target_len < 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    let target_len = target_len as usize;
-    if s.len() >= target_len {
-        return Value::Bytes(s[..target_len].to_vec());
+    let target = target_len as usize;
+    if s.len() >= target {
+        return Ok(Value::Bytes(s[..target].to_vec()));
     }
     if pad.is_empty() {
-        return Value::Bytes(Vec::new());
+        return Ok(Value::Bytes(Vec::new()));
     }
-    let need = target_len - s.len();
-    let fill_bytes = need as u64;
     let func = if pad_left { "lpad" } else { "rpad" };
-    if string_result_exceeds_packet(func, s.len() as u64 + fill_bytes) {
-        return Value::Null;
+    if string_result_exceeds_packet(func, target as u64) {
+        return Ok(Value::Null);
     }
-    let mut filler = Vec::with_capacity(need);
-    for i in 0..need {
-        filler.push(pad[i % pad.len()]);
+    let _memory = string_allocation(target)?;
+    let mut out = Vec::with_capacity(target);
+    if !pad_left {
+        out.extend_from_slice(&s);
     }
-    let mut out = Vec::with_capacity(s.len() + filler.len());
+    append_repeated_bytes(&mut out, &pad, target - s.len())?;
     if pad_left {
-        out.extend_from_slice(&filler);
         out.extend_from_slice(&s);
-    } else {
-        out.extend_from_slice(&s);
-        out.extend_from_slice(&filler);
     }
-    Value::Bytes(out)
+    Ok(Value::Bytes(out))
 }
 
-pub(crate) fn eval_pad_core(s: String, target_len: i64, pad: String, pad_left: bool) -> Value {
+pub(crate) fn eval_pad_core(
+    s: String,
+    target_len: i64,
+    pad: String,
+    pad_left: bool,
+) -> Result<Value, QueryError> {
     if target_len < 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    let target_len = target_len as usize;
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() >= target_len {
-        return Value::String(chars[..target_len].iter().collect());
+    let target = target_len as usize;
+    let count = s.chars().count();
+    if count >= target {
+        let end = s
+            .char_indices()
+            .nth(target)
+            .map_or(s.len(), |(index, _)| index);
+        return Ok(Value::String(s[..end].to_string()));
     }
     if pad.is_empty() {
-        return Value::String(String::new());
+        return Ok(Value::String(String::new()));
     }
-    let need = target_len - chars.len();
-    let pad_chars: Vec<char> = pad.chars().collect();
-    // Exact filler byte length without building it: whole pad cycles
-    // plus the leading chars of a partial cycle.
-    let rem = need % pad_chars.len();
-    let rem_bytes: usize = pad_chars[..rem].iter().map(|c| c.len_utf8()).sum();
-    let fill_bytes = (need / pad_chars.len()) as u64 * pad.len() as u64 + rem_bytes as u64;
+    let need = target - count;
+    let pad_chars = pad.chars().count();
+    let rem_bytes: usize = pad.chars().take(need % pad_chars).map(char::len_utf8).sum();
+    let total = ((need / pad_chars) as u64)
+        .checked_mul(pad.len() as u64)
+        .and_then(|n| n.checked_add(rem_bytes as u64))
+        .and_then(|n| n.checked_add(s.len() as u64));
     let func = if pad_left { "lpad" } else { "rpad" };
-    if string_result_exceeds_packet(func, s.len() as u64 + fill_bytes) {
-        return Value::Null;
+    let total = total.unwrap_or(u64::MAX);
+    if string_result_exceeds_packet(func, total) {
+        return Ok(Value::Null);
     }
-    let mut filler = String::with_capacity(fill_bytes as usize);
-    for i in 0..need {
-        filler.push(pad_chars[i % pad_chars.len()]);
+    let total = usize::try_from(total)
+        .map_err(|_| crate::error::catalog::ER_OUTOFMEMORY.error("String result is too large"))?;
+    let _memory = string_allocation(total)?;
+    let mut out = Vec::with_capacity(total);
+    if !pad_left {
+        out.extend_from_slice(s.as_bytes());
     }
-    Value::String(if pad_left { filler + &s } else { s + &filler })
+    append_repeated_bytes(&mut out, pad.as_bytes(), total - s.len())?;
+    if pad_left {
+        out.extend_from_slice(s.as_bytes());
+    }
+    Ok(Value::String(
+        String::from_utf8(out).expect("padding ends at a character boundary"),
+    ))
 }
 
-/// Core of REPEAT: negative count → empty string, over-cap result →
-/// NULL + warning 1301, size checked (incl. u64 overflow) before the
-/// buffer is built.
-pub(crate) fn eval_repeat_core(value: &Value, n: i64) -> Value {
-    let n = n.max(0) as usize;
-    let size_allowed = |len: usize| match (len as u64).checked_mul(n as u64) {
-        Some(total) => !string_result_exceeds_packet("repeat", total),
-        None => {
-            string_result_exceeds_packet("repeat", u64::MAX);
-            false
-        }
-    };
-    // Keep binary operands byte-exact. Converting them to String before
-    // repetition both corrupts invalid UTF-8 and loses the binary descriptor
-    // when constant folding feeds a derived table or CTAS.
-    if let Value::Bytes(bytes) = value {
-        return if size_allowed(bytes.len()) {
-            Value::Bytes(bytes.repeat(n))
-        } else {
-            Value::Null
-        };
-    }
-    let text = string_value(value);
-    if size_allowed(text.len()) {
-        Value::String(text.repeat(n))
+/// Checked sizing and bounded cancellable copies are shared by text/binary
+/// REPEAT and SPACE. The reservation exists for the complete construction.
+pub(crate) fn eval_repeat_core(value: &Value, n: i64) -> Result<Value, QueryError> {
+    let count = n.max(0) as u64;
+    let text;
+    let pattern = if let Value::Bytes(bytes) = value {
+        bytes.as_slice()
     } else {
-        Value::Null
+        text = string_value(value);
+        text.as_bytes()
+    };
+    let bytes = (pattern.len() as u64)
+        .checked_mul(count)
+        .unwrap_or(u64::MAX);
+    if string_result_exceeds_packet("repeat", bytes) {
+        return Ok(Value::Null);
     }
+    let bytes = usize::try_from(bytes)
+        .map_err(|_| crate::error::catalog::ER_OUTOFMEMORY.error("String result is too large"))?;
+    let _memory = string_allocation(bytes)?;
+    let mut out = Vec::with_capacity(bytes);
+    append_repeated_bytes(&mut out, pattern, bytes)?;
+    Ok(if matches!(value, Value::Bytes(_)) {
+        Value::Bytes(out)
+    } else {
+        Value::String(String::from_utf8(out).expect("repeated text is UTF-8"))
+    })
 }
 
 /// P2-B1 — mask_inner(str, m, n[, c]): mask the inner characters of
@@ -13401,12 +13537,17 @@ pub(crate) fn mask_ssn_core(s: &str) -> String {
 
 /// Core of SPACE: negative count → empty string, over-cap → NULL +
 /// warning 1301.
-pub(crate) fn eval_space_core(n: i64) -> Value {
-    let n = n.max(0) as usize;
-    if string_result_exceeds_packet("space", n as u64) {
-        return Value::Null;
+pub(crate) fn eval_space_core(n: i64) -> Result<Value, QueryError> {
+    let bytes = n.max(0) as usize;
+    if string_result_exceeds_packet("space", bytes as u64) {
+        return Ok(Value::Null);
     }
-    Value::String(" ".repeat(n))
+    let _memory = string_allocation(bytes)?;
+    let mut out = Vec::with_capacity(bytes);
+    append_repeated_bytes(&mut out, b" ", bytes)?;
+    Ok(Value::String(
+        String::from_utf8(out).expect("spaces are UTF-8"),
+    ))
 }
 
 /// LOCATE/INSTR/POSITION core over evaluated operands. The expression-aware
@@ -13464,6 +13605,8 @@ fn find_position_collated(haystack: &str, needle: &str, start: i64, collation_id
     if collation_id == crate::charset::default_collation_info().id
         && haystack.is_ascii()
         && needle.is_ascii()
+        && !crate::charset::has_uca_ascii_ignorables(haystack)
+        && !crate::charset::has_uca_ascii_ignorables(needle)
     {
         return find_position_default(haystack, needle, start);
     }
@@ -13495,6 +13638,9 @@ pub(crate) fn match_collation_search_keys(
     needle_key: &[u8],
     start_index: usize,
 ) -> usize {
+    if needle_key.is_empty() && start_index < boundaries.len().saturating_sub(1) {
+        return start_index + 1;
+    }
     for char_index in start_index..boundaries.len().saturating_sub(1) {
         let key_start = boundaries[char_index];
         let Some(key_end) = key_start.checked_add(needle_key.len()) else {
@@ -14128,6 +14274,15 @@ pub(crate) fn mysql_calendar_day_number(year: i32, month: u32, day: u32) -> i64 
         days -= (m * 4 + 23) / 10;
     }
     days + y / 4 - ((y / 100 + 1) * 3) / 4
+}
+
+pub(crate) fn mysql_weekday_monday(date: NaiveDate) -> usize {
+    (mysql_calendar_day_number(date.year(), date.month(), date.day()) + 5).rem_euclid(7) as usize
+}
+pub(crate) fn mysql_to_seconds(dt: NaiveDateTime) -> i64 {
+    (i64::from(dt.date().num_days_from_ce()) + 365 + i64::from(dt.year() == 0 && dt.month() < 3))
+        * 86400
+        + i64::from(dt.time().num_seconds_from_midnight())
 }
 
 pub(crate) fn eval_dayofweek_value(v: &Value) -> Result<Value, QueryError> {
@@ -14978,7 +15133,7 @@ pub(crate) fn mysql_date_format(dt: &NaiveDateTime, format: &str) -> String {
         };
         match spec {
             'a' => {
-                out.push_str(locale.days_abbr[dt.weekday().num_days_from_monday() as usize]);
+                out.push_str(locale.days_abbr[mysql_weekday_monday(dt.date())]);
             }
             'b' => out.push_str(locale.months_abbr[dt.month0() as usize]),
             'D' => {
@@ -15071,9 +15226,13 @@ pub(crate) fn mysql_date_format(dt: &NaiveDateTime, format: &str) -> String {
             'v' => {
                 let _ = write!(out, "{:02}", mysql_calc_week(dt.date(), 3).1);
             }
-            'W' => out.push_str(locale.days[dt.weekday().num_days_from_monday() as usize]),
+            'W' => out.push_str(locale.days[mysql_weekday_monday(dt.date())]),
             'w' => {
-                let _ = write!(out, "{}", dt.weekday().num_days_from_sunday());
+                let _ = write!(
+                    out,
+                    "{}",
+                    ((mysql_weekday_monday(dt.date()) + 1) % 7) as u32
+                );
             }
             'X' => {
                 let _ = write!(out, "{:04}", mysql_calc_week(dt.date(), 2).0);
@@ -17191,9 +17350,6 @@ fn regexp_replace_all_bounded(
     if base == output.len() && !replacement.contains('$') && regexp_replace_has_single_match(re) {
         return regexp_replace_single_into(re, input, replacement, output);
     }
-    if input.is_empty() {
-        return true;
-    }
     let mut last = 0usize;
     let mut search = 0;
     while let Some(captures) = re.captures_at(input, search) {
@@ -17323,9 +17479,6 @@ pub(crate) fn regexp_replace_single_into(
     output: &mut Vec<u8>,
 ) -> bool {
     let base = output.len();
-    if input.is_empty() {
-        return true;
-    }
     if !input.chars().any(|c| {
         matches!(
             c,
@@ -17381,9 +17534,6 @@ pub(crate) fn eval_regexp_replace_values(values: Vec<Value>) -> Result<Value, Qu
         let re = mysql_regex_for_operand(&pat, values.get(5), binary)?;
         let _memory = re.search_scope(&expr)?;
         let start_byte = regexp_start_byte_allow_end(&expr, pos)?;
-        if expr.is_empty() {
-            return Ok(Value::String(expr));
-        }
         let mut parsed_replacement = None;
         let mut bytes = Vec::new();
         let mut copied = 0;
@@ -18295,19 +18445,32 @@ where
 {
     expect_min_args(name, args, 2)?;
     let values = eval_args(args, eval_arg)?;
-    if values.iter().any(|v| matches!(v, Value::Null)) {
+    if mode != "JSON_MERGE_PATCH" && values.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
     }
-    let mut merged = json_doc_owned(&values[0], 1, name)?;
-    for (idx, value) in values.iter().enumerate().skip(1) {
+    let mut merged: Option<OwnedJsonb> = None;
+    for (idx, value) in values.iter().enumerate() {
+        if matches!(value, Value::Null) {
+            merged = None;
+            continue;
+        }
         let rhs = json_doc_owned(value, idx + 1, name)?;
-        if mode == "JSON_MERGE_PATCH" {
-            json_merge_patch(&mut merged, rhs);
+        if idx == 0 {
+            merged = Some(rhs);
+        } else if mode == "JSON_MERGE_PATCH" {
+            if !matches!(rhs, OwnedJsonb::Object(_)) {
+                merged = Some(rhs);
+            } else if let Some(left) = merged.as_mut() {
+                json_merge_patch(left, rhs);
+            }
         } else {
-            merged = json_merge_preserve(merged, rhs);
+            merged = Some(json_merge_preserve(merged.unwrap(), rhs));
         }
     }
-    checked_json_value(merged.encode())
+    match merged {
+        Some(merged) => checked_json_value(merged.encode()),
+        None => Ok(Value::Null),
+    }
 }
 
 fn json_merge_patch(target: &mut OwnedJsonb, patch: OwnedJsonb) {
@@ -18538,12 +18701,25 @@ fn append_json_path_key_leg(key: &str, out: &mut String) {
     if ident {
         out.push_str(key);
     } else {
+        // Escape into the reusable traversal buffer without a temporary key.
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         out.push('"');
-        for c in key.chars() {
-            if matches!(c, '\\' | '"') {
-                out.push('\\');
+        for ch in key.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{8}' => out.push_str("\\b"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\u{c}' => out.push_str("\\f"),
+                '\r' => out.push_str("\\r"),
+                ch if ch <= '\u{1f}' => {
+                    out.push_str("\\u00");
+                    out.push(HEX[(ch as usize) >> 4] as char);
+                    out.push(HEX[(ch as usize) & 15] as char);
+                }
+                ch => out.push(ch),
             }
-            out.push(c);
         }
         out.push('"');
     }
@@ -20863,6 +21039,17 @@ fn expr_collation_checked(
                 coercibility: ty.coercibility,
             });
         }
+        if matches!(
+            name.to_ascii_uppercase().as_str(),
+            "ST_ASTEXT" | "ST_ASWKT" | "ST_GEOMETRYTYPE" | "ST_GEOHASH"
+        ) {
+            let info = connection_collation_info();
+            return Some(ExprCollation {
+                charset: info.charset,
+                collation_id: info.id,
+                coercibility: 4,
+            });
+        }
         if name.eq_ignore_ascii_case("TO_BASE64") {
             let info = connection_collation_info();
             return Some(ExprCollation {
@@ -22626,7 +22813,7 @@ pub(crate) fn expr_is_constant(expr: &Expr) -> bool {
 }
 
 fn function_is_runtime_dependent(upper: &str) -> bool {
-    if xml::is_xml(upper) {
+    if xml::is_xml(upper) || upper.starts_with("KEYRING_") {
         return true;
     }
     if crate::engine::http::is_function(upper) {
@@ -23183,7 +23370,10 @@ fn fold_constant_subexprs_inner_checked(expr: &mut Expr) {
             }
             Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("JSON_VALUE") => {
                 matches!(args.get(2), Some(Expr::Literal(Literal::String(target)))
-                    if target.eq_ignore_ascii_case("JSON"))
+                    if target.eq_ignore_ascii_case("JSON")
+                        || target.trim().to_ascii_uppercase().starts_with("SIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("UNSIGNED")
+                        || target.trim().to_ascii_uppercase().starts_with("DECIMAL"))
             }
             _ => false,
         };
@@ -28917,6 +29107,9 @@ where
             let upper = name.to_ascii_uppercase();
             match upper.as_str() {
                 "CAST" => cast_target_name(args).is_some_and(|target| target == "UNSIGNED"),
+                "JSON_VALUE" => {
+                    matches!(args.get(2), Some(Expr::Literal(Literal::String(target))) if target.trim().to_ascii_uppercase().starts_with("UNSIGNED"))
+                }
                 "MIN" | "MAX" | "ABS" | "ROUND" | "TRUNCATE" | "CEIL" | "CEILING" | "FLOOR" => args
                     .first()
                     .is_some_and(|arg| expr_result_unsigned(arg, resolve_column)),
@@ -30372,15 +30565,23 @@ where
     expect_arg_count(name, args, 2)?;
     let candidate_val = eval_arg(&args[0])?;
     let array_val = eval_arg(&args[1])?;
+    eval_json_member_of_values(&candidate_val, &array_val, expr_is_boolean_typed(&args[0]))
+}
+
+pub(crate) fn eval_json_member_of_values(
+    candidate_val: &Value,
+    array_val: &Value,
+    boolean_candidate: bool,
+) -> Result<Value, QueryError> {
     if matches!(candidate_val, Value::Null) || matches!(array_val, Value::Null) {
         return Ok(Value::Null);
     }
     // Binary path: iterate the array in place, encode the candidate once,
     // compare node-to-node (no per-element DOM re-encode). The candidate is
     // a scalar SQL value → JSON scalar (a string stays a JSON string).
-    let array_bytes = json_doc_bytes(&array_val, 2, "member of")?;
+    let array_bytes = json_doc_bytes(array_val, 2, "member of")?;
     let root = crate::engine::json::JsonbRef::new(&array_bytes)?;
-    let candidate_jsonb = value_to_jsonb_typed(&candidate_val, expr_is_boolean_typed(&args[0]));
+    let candidate_jsonb = value_to_jsonb_typed(candidate_val, boolean_candidate);
     let cand_ref = crate::engine::json::JsonbRef::new(&candidate_jsonb)?;
     let found = if root.is_array() {
         root.array_iter().any(|item| {
@@ -32082,14 +32283,21 @@ where
     };
     let connection_id = current_connection_id_for_lock()?;
 
-    let (mutex, cv) = user_lock_state();
-    let mut state = mutex.lock().unwrap();
-
+    if !timeout_secs.is_finite() {
+        return Err(
+            crate::error::catalog::ER_WRONG_ARGUMENTS.error("Incorrect arguments to get_lock.")
+        );
+    }
+    // Bound the wait before acquiring the process-wide lock. Negative values
+    // retain the indefinite, cancellable wait semantics.
     let deadline = if timeout_secs.is_sign_negative() {
         None
     } else {
-        Some(std::time::Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.0)))
+        std::time::Instant::now()
+            .checked_add(Duration::from_secs_f64(timeout_secs.min(u32::MAX as f64)))
     };
+    let (mutex, cv) = user_lock_state();
+    let mut state = mutex.lock().unwrap();
     let mut waiting_stage = None;
 
     loop {
@@ -33148,6 +33356,7 @@ pub(crate) fn is_charset_octet_function(name: &str) -> bool {
         "HEX",
         "LENGTH",
         "OCTET_LENGTH",
+        "BIT_LENGTH",
         "CRC32",
         "TO_BASE64",
         "ORD",
@@ -33448,6 +33657,31 @@ mod json_search_iterator_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod release1202_path_tests {
+    use super::*;
+    #[test]
+    fn release1202_json_search_key_escaping_matches_json_grammar() {
+        let keys = (0..32)
+            .map(|cp| format!("a{}b", char::from_u32(cp).unwrap()))
+            .chain(
+                ["a b", "\"", "\\", "中", "😀"]
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        for key in keys {
+            let mut path = "$".to_string();
+            append_json_path_key_leg(&key, &mut path);
+            assert_eq!(
+                path,
+                format!("$.{}", serde_json::to_string(&key).unwrap()),
+                "{key:?}"
+            );
+            crate::engine::json::JsonPath::parse(&path).unwrap();
         }
     }
 }

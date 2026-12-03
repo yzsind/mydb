@@ -311,6 +311,7 @@ const BACKUP_FILES: &[&str] = &[
     "system/vector-purges.v1",
     "system/vector-maintenance.jobs",
     "system/commit-clock.v1",
+    "system/sys_config.json",
     "system/storage.control",
 ];
 
@@ -1369,6 +1370,7 @@ const INSTALL_TARGETS: &[&str] = &[
     "schemas",
     "objects",
     "system/catalog",
+    "system/sys_config.json",
     "system/undo",
     "system/object-owners",
     "system/wal",

@@ -1155,6 +1155,10 @@ pub(super) fn xa_start(
     session: &mut SessionContext,
     xid: Xid,
 ) -> Result<(), QueryError> {
+    if session.has_explicit_table_locks() {
+        return Err(crate::error::catalog::ER_LOCK_OR_ACTIVE_TRANSACTION
+            .error("Cannot start XA while holding explicit table locks"));
+    }
     if !session.redo_enabled {
         return Err(error(
             crate::error::catalog::ER_INNODB_REDO_DISABLED,
@@ -1349,6 +1353,15 @@ pub(super) fn xa_commit(
             "XAER_RMFAIL: branch is still bound to this session; PREPARE it first or use ONE PHASE",
         ));
     }
+    if session.current_txn.is_some()
+        || session.explicit_txn
+        || session.active_txn_isolation.is_some()
+    {
+        return Err(xa_err(
+            crate::error::catalog::ER_XAER_RMFAIL,
+            "XAER_RMFAIL: a local transaction is active",
+        ));
+    }
     db.commit_prepared(&xid)?;
     Ok(())
 }
@@ -1387,6 +1400,15 @@ pub(super) fn xa_rollback(
         ));
     }
     // Detached: must be PREPARED in the engine-global registry.
+    if session.current_txn.is_some()
+        || session.explicit_txn
+        || session.active_txn_isolation.is_some()
+    {
+        return Err(xa_err(
+            crate::error::catalog::ER_XAER_RMFAIL,
+            "XAER_RMFAIL: a local transaction is active",
+        ));
+    }
     db.rollback_prepared(&xid)?;
     Ok(())
 }
@@ -1454,10 +1476,18 @@ pub(super) fn execute_select_in_transaction(
 ) -> Result<QueryResponse, QueryError> {
     let _row_lock_timeout = select_lock_wait_timeout_guard(session, &stmt);
     execute_in_transaction_with_session(db, session, |db, session, txn| {
-        if !stmt.for_update && txn.isolation == IsolationLevel::Serializable {
+        if txn.isolation == IsolationLevel::Serializable {
             acquire_serializable_select_table_locks(db, session, txn, &stmt)?;
         }
-        if let Some(response) = super::locking_join::execute(db, txn, &stmt, registry)? {
+        let locking_view = TxnView {
+            snapshot_scn: if txn.isolation.uses_repeatable_snapshot() {
+                session.txn_snapshot_scn.unwrap_or(txn.snapshot_scn)
+            } else {
+                txn.snapshot_scn
+            },
+            ..txn
+        };
+        if let Some(response) = super::locking_join::execute(db, locking_view, &stmt, registry)? {
             return Ok(response);
         }
         let locked_row_ids = lock_select_rows_for_update(db, txn, &stmt)?;
@@ -1501,10 +1531,18 @@ pub(super) fn execute_select_in_transaction_borrowed(
 ) -> Result<QueryResponse, QueryError> {
     let _row_lock_timeout = select_lock_wait_timeout_guard(session, &stmt);
     execute_in_transaction_with_session(db, session, |db, session, txn| {
-        if !stmt.for_update && txn.isolation == IsolationLevel::Serializable {
+        if txn.isolation == IsolationLevel::Serializable {
             acquire_serializable_select_table_locks(db, session, txn, stmt)?;
         }
-        if let Some(response) = super::locking_join::execute(db, txn, stmt, registry)? {
+        let locking_view = TxnView {
+            snapshot_scn: if txn.isolation.uses_repeatable_snapshot() {
+                session.txn_snapshot_scn.unwrap_or(txn.snapshot_scn)
+            } else {
+                txn.snapshot_scn
+            },
+            ..txn
+        };
+        if let Some(response) = super::locking_join::execute(db, locking_view, stmt, registry)? {
             return Ok(response);
         }
         let locked_row_ids = lock_select_rows_for_update(db, txn, stmt)?;

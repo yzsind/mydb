@@ -691,6 +691,13 @@ impl Repository {
     pub(crate) fn base(&self, id: &str) -> Result<(Base, native::Snapshot), QueryError> {
         self.base_impl(id, true)
     }
+    pub(crate) fn verify_base(&self, expected: &Base) -> Result<(), QueryError> {
+        let (stored, _) = self.base(&expected.id)?;
+        if json(&stored)? != json(expected)? {
+            return Err(backup_err("catalog/base identity mismatch"));
+        }
+        Ok(())
+    }
     pub(crate) fn base_for_open(&self, id: &str) -> Result<(Base, native::Snapshot), QueryError> {
         self.base_impl(id, false)
     }
@@ -957,7 +964,7 @@ impl Repository {
         self.visit_live(&position, |_, event| {
             match event {
                 Publication::Base { base } => {
-                    self.base(&base.id)?;
+                    self.verify_base(&base)?;
                 }
                 Publication::Range { range } => super::restore::verify_range(self, &range)?,
                 _ => {}

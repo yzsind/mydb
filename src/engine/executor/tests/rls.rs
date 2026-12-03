@@ -1100,7 +1100,11 @@ fn rls_locking_reads_filter_before_user_predicates_and_apply_reference_commands(
             &mut alice,
             "SELECT id FROM secured ORDER BY id FOR SHARE"
         ),
-        vec![vec![Value::Int(1)]]
+        vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+            vec![Value::Int(3)]
+        ]
     );
 }
 

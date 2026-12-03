@@ -2153,25 +2153,34 @@ pub(crate) fn handle_admin_sql_for_database(
         });
     }
     require_manager()?;
-    let _mutation = db.imported_gtids.mutation.lock();
-    let _apply = import_apply_lease(db)?;
-    let previous = db.imported_gtid_set()?;
-    // Clear the durable baseline before resetting the source manifest. Until
-    // reset succeeds, the source still owns the complete prior executed set.
-    db.persist_imported_gtids("")?;
-    let result = handle_admin_sql_scoped(sql, session, db.global_read_lock_scope(), || {
-        db.reset_binlog_wal_cutoff()
-    });
-    if result.is_err() {
-        if let Err(err) = db.persist_imported_gtids(&previous) {
-            db.quarantine_mvcc(format!(
-                "failed to restore GTID history after RESET MASTER failure: {}",
-                err.message()
-            ));
-            return Err(err);
+    let reset = || {
+        let _mutation = db.imported_gtids.mutation.lock();
+        let _apply = import_apply_lease(db)?;
+        let previous = db.imported_gtid_set()?;
+        // Clear the durable baseline before resetting the source manifest. Until
+        // reset succeeds, the source still owns the complete prior executed set.
+        db.persist_imported_gtids("")?;
+        let result = handle_admin_sql_scoped(sql, session, db.global_read_lock_scope(), || {
+            db.reset_binlog_wal_cutoff()
+        });
+        if result.is_err() {
+            if let Err(err) = db.persist_imported_gtids(&previous) {
+                db.quarantine_mvcc(format!(
+                    "failed to restore GTID history after RESET MASTER failure: {}",
+                    err.message()
+                ));
+                return Err(err);
+            }
         }
+        result
+    };
+    if let Some(manager) = crate::replication::global_manager() {
+        manager.with_gtid_reset(db, reset)
+    } else {
+        let response = reset()?;
+        db.set_replication_property("mysql-replication-executed-gtids", None)?;
+        Ok(response)
     }
-    result
 }
 
 /// Serialize explicit rotation with commit reservation and publication.
@@ -3723,6 +3732,19 @@ impl BinlogSourceManager {
             .iter()
             .position(|info| info.name == file)
             .expect("file existence checked above");
+        // Retention may remove a prefix, never a file inside the stream.
+        for pair in files[file_order..].windows(2) {
+            let next = |name: &str| {
+                name.rsplit_once('.')
+                    .and_then(|(_, n)| n.parse::<u64>().ok())
+            };
+            if next(&pair[0].name).and_then(|n| n.checked_add(1)) != next(&pair[1].name) {
+                return Err(error(
+                    crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG,
+                    "binary log stream contains a missing file",
+                ));
+            }
+        }
         let mut out = Vec::new();
         let mut bytes = 0usize;
         for info in &files[file_order..] {
@@ -3843,7 +3865,12 @@ impl BinlogSourceManager {
     }
 
     pub fn active_file_for_empty_request(&self) -> String {
-        self.state.lock().active_file.clone()
+        let state = self.state.lock();
+        state
+            .files
+            .first()
+            .map(|file| file.name.clone())
+            .unwrap_or_else(|| state.active_file.clone())
     }
 
     pub fn wait_for_new_events(&self) -> tokio::sync::futures::Notified<'_> {
@@ -3985,8 +4012,14 @@ impl BinlogSourceManager {
         state.active_pos = size;
         state.gtid_executed.clear();
         state.gtid_purged.clear();
-        state.next_gno = 1;
+        // Keep this server UUID's allocation watermark. Reusing a GTID
+        // after RESET makes disconnected replicas silently skip new commits.
         state.sequence_number = 0;
+        *self.semi_sync.degraded_at.lock().unwrap() = None;
+        for entry in self.dump_registry.lock().entries.values_mut() {
+            entry.acked_file.clear();
+            entry.acked_pos = 0;
+        }
         self.group_sync
             .groups_since_sync
             .store(0, Ordering::Relaxed);
@@ -4010,7 +4043,7 @@ impl BinlogSourceManager {
 
     /// P2-B2 phase 1: `PURGE BINARY LOGS BEFORE 'YYYY-MM-DD HH:MM:SS'`.
     ///
-    /// Removes every binary log file whose file-system modification
+    /// Removes the oldest contiguous prefix whose file-system modification
     /// time is strictly older than the supplied cut-off. The active
     /// file is preserved regardless — purging it would orphan the
     /// in-flight write position. Used by PITR runbooks (see
@@ -4054,7 +4087,7 @@ impl BinlogSourceManager {
         let mut purge_indices: Vec<usize> = Vec::new();
         for (idx, info) in state.files.iter().enumerate() {
             if info.name == state.active_file {
-                continue;
+                break;
             }
             let path = self.dir.join(&info.name);
             let mtime = match std::fs::metadata(&path).and_then(|m| m.modified()) {
@@ -4062,11 +4095,12 @@ impl BinlogSourceManager {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
-                Err(_) => continue, // missing file: skip silently.
+                Err(err) => return Err(io_error(err)),
             };
-            if mtime < cut_off_epoch {
-                purge_indices.push(idx);
+            if mtime >= cut_off_epoch {
+                break;
             }
+            purge_indices.push(idx);
         }
         if purge_indices.is_empty() {
             return Ok(());
@@ -7998,7 +8032,7 @@ mod tests {
         .unwrap();
         assert!(intent.chunks >= 3);
         manager.rollback_txn(92);
-        prepared::restore(dir.path(), 92, &intent).unwrap();
+        prepared::restore(dir.path(), 92, &intent, false).unwrap();
         assert_eq!(
             encode_pending_ops(&manager.state.lock().pending[&92].ops).unwrap(),
             expected
@@ -8008,13 +8042,13 @@ mod tests {
         let mut bytes = fs::read(&path).unwrap();
         bytes[0] ^= 1;
         fs::write(&path, bytes).unwrap();
-        assert!(prepared::restore(dir.path(), 92, &intent)
+        assert!(prepared::restore(dir.path(), 92, &intent, false)
             .unwrap_err()
             .message()
             .contains("checksum"));
         assert_eq!(manager.txn_len(92), 0);
         fs::remove_file(path).unwrap();
-        assert!(prepared::restore(dir.path(), 92, &intent).is_err());
+        assert!(prepared::restore(dir.path(), 92, &intent, false).is_err());
         assert_eq!(manager.txn_len(92), 0);
     }
     use crate::storage::schema::{ColumnSchema, TableSchema};

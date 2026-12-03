@@ -188,5 +188,10 @@ pub(super) fn restore(statement: &Statement, params: &[Value]) -> Option<Stateme
             *limit = Some(crate::parser::LimitValue::Rows(count(value, params)?));
         }
     }
-    valid.then_some(Statement::Select(select))
+    // Never discard the parameter context while another AST field still
+    // contains a placeholder (ORDER BY, sampling, GRAPH_TABLE, snapshots).
+    let mut restored = Statement::Select(select);
+    let mut remaining = 0;
+    crate::parser::visit::number_statement_placeholders(&mut restored, &mut remaining);
+    (valid && remaining == 0).then_some(restored)
 }

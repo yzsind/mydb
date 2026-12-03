@@ -45,6 +45,11 @@ ALTER TABLE t ADD c VARCHAR(20) DEFAULT '7',
   MODIFY c BIGINT, ADD INDEX ci((c+1)), LOCK=NONE;
 ```
 
+Encoding-compatible column renames on foreign-key tables can be combined with
+metadata actions such as adding a nullable column. Inbound and outbound foreign
+key names follow stable column identities; a failed compound statement restores
+the related references together with the source definition.
+
 The candidate is validated and published once. Unsupported action mixtures
 continue to return an explicit error before any mutation.
 

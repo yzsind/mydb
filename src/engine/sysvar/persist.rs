@@ -186,6 +186,7 @@ impl PersistedVariables {
         user: &str,
         host: &str,
         timestamp_ms: u64,
+        db: &crate::storage::Database,
         apply: F,
     ) -> Result<(), crate::types::QueryError>
     where
@@ -206,9 +207,10 @@ impl PersistedVariables {
                 host: host.to_string(),
             },
         );
-        self.flush_locked(&candidate).map_err(io_error)?;
+        self.flush_locked_with_database(&candidate, Some(db))
+            .map_err(io_error)?;
         if let Err(error) = apply() {
-            if let Err(restore) = self.flush_locked(&guard) {
+            if let Err(restore) = self.flush_locked_with_database(&guard, Some(db)) {
                 *guard = candidate;
                 return Err(super::errors::persist_write_failed(name,
                     format!("runtime update failed: {}; restoring persisted configuration failed: {restore}", error.message())));
@@ -220,23 +222,40 @@ impl PersistedVariables {
     }
 
     /// Remove one entry. Returns true if it was present.
+    #[cfg(test)]
     pub fn remove(&self, name: &str) -> io::Result<bool> {
+        self.remove_with_database(name, None)
+    }
+
+    pub(crate) fn remove_with_database(
+        &self,
+        name: &str,
+        db: Option<&crate::storage::Database>,
+    ) -> io::Result<bool> {
         self.check_writable()?;
         let mut guard = self.entries.lock().unwrap();
         let mut candidate = guard.clone();
         let removed = candidate.remove(&canonical_name(name)).is_some();
         if removed {
-            self.flush_locked(&candidate)?;
+            self.flush_locked_with_database(&candidate, db)?;
             *guard = candidate;
         }
         Ok(removed)
     }
 
     /// Drop every persisted entry, but never overwrite an unreadable file.
+    #[cfg(test)]
     pub fn clear(&self) -> io::Result<()> {
+        self.clear_with_database(None)
+    }
+
+    pub(crate) fn clear_with_database(
+        &self,
+        db: Option<&crate::storage::Database>,
+    ) -> io::Result<()> {
         self.check_writable()?;
         let mut guard = self.entries.lock().unwrap();
-        self.flush_locked(&BTreeMap::new())?;
+        self.flush_locked_with_database(&BTreeMap::new(), db)?;
         guard.clear();
         Ok(())
     }
@@ -266,7 +285,16 @@ impl PersistedVariables {
         &self.path
     }
 
+    #[cfg(test)]
     fn flush_locked(&self, entries: &BTreeMap<String, PersistedEntry>) -> io::Result<()> {
+        self.flush_locked_with_database(entries, None)
+    }
+
+    fn flush_locked_with_database(
+        &self,
+        entries: &BTreeMap<String, PersistedEntry>,
+        db: Option<&crate::storage::Database>,
+    ) -> io::Result<()> {
         let mut mysql_server = BTreeMap::new();
         for (name, entry) in entries {
             mysql_server.insert(
@@ -286,6 +314,10 @@ impl PersistedVariables {
             mysql_server,
         })
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if let Some(db) = db {
+            db.log_persisted_system_file(&self.path, &payload)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+        }
         // Crash-atomic: write to <file>.tmp, fsync data + parent dir, rename
         // over the target so a torn write never leaves a half-written file.
         if let Some(parent) = self.path.parent() {

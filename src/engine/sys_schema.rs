@@ -1082,13 +1082,18 @@ fn mutate_config<R>(
     let path = config_path(db);
     let mut next = with_config(db, Clone::clone)?;
     let result = f(&mut next)?;
-    persist_config(&path, &next)?;
+    persist_config(db, &path, &next)?;
     CONFIG.write().insert(db.data_dir().to_path_buf(), next);
     Ok(result)
 }
 
-fn persist_config(path: &Path, rows: &BTreeMap<String, ConfigRow>) -> Result<(), QueryError> {
+fn persist_config(
+    db: &Database,
+    path: &Path,
+    rows: &BTreeMap<String, ConfigRow>,
+) -> Result<(), QueryError> {
     let bytes = serde_json::to_vec(rows).map_err(|err| config_io_error("serialize", err))?;
+    db.log_persisted_system_file(path, &bytes)?;
     let parent = path.parent().expect("configuration path has parent");
     fs::create_dir_all(parent).map_err(|err| config_io_error("write", err))?;
     let tmp = path.with_extension("json.tmp");
@@ -2286,4 +2291,8 @@ mod func_name_tests {
             );
         }
     }
+}
+
+pub(crate) fn invalidate_config(data_dir: &Path) {
+    CONFIG.write().remove(data_dir);
 }

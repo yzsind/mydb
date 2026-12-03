@@ -92,6 +92,9 @@ struct Inner {
     /// latched, every subsequent `check()` short-circuits on a single
     /// relaxed bool load — no atomic Acquire loads against the session.
     sticky: AtomicBool,
+    /// An opened protocol cursor outlives EXECUTE. Its workers retain
+    /// connection/local cancellation, while FETCH owns statement cancellation.
+    detached_cursor: AtomicBool,
 }
 
 /// Statement-level cancel handle. Cheap to clone; worker threads take a
@@ -125,6 +128,7 @@ impl QueryCancelToken {
                 session: Some(session),
                 parent: None,
                 sticky: AtomicBool::new(false),
+                detached_cursor: AtomicBool::new(false),
             }),
         }
     }
@@ -147,6 +151,7 @@ impl QueryCancelToken {
         inner.base_query_generation == query_generation
             && inner.base_connection_generation == connection_generation
             && !inner.sticky.load(Ordering::Relaxed)
+            && !inner.detached_cursor.load(Ordering::Acquire)
             && inner
                 .session
                 .as_ref()
@@ -164,6 +169,7 @@ impl QueryCancelToken {
                 session: None,
                 parent: None,
                 sticky: AtomicBool::new(false),
+                detached_cursor: AtomicBool::new(false),
             }),
         }
     }
@@ -179,6 +185,7 @@ impl QueryCancelToken {
                 session: None,
                 parent: Some(self.clone()),
                 sticky: AtomicBool::new(false),
+                detached_cursor: AtomicBool::new(false),
             }),
         }
     }
@@ -188,6 +195,37 @@ impl QueryCancelToken {
     /// detached producers stop at the next cancellation point.
     pub fn cancel_local(&self) {
         self.inner.sticky.store(true, Ordering::Release);
+    }
+
+    /// Preserve the command's original generation baseline without sharing
+    /// its reusable root with previously opened cursors.
+    pub(crate) fn isolated_statement(&self) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                base_query_generation: inner.base_query_generation,
+                base_connection_generation: inner.base_connection_generation,
+                session: inner.session.clone(),
+                parent: inner.parent.clone(),
+                sticky: AtomicBool::new(inner.sticky.load(Ordering::Acquire)),
+                detached_cursor: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub(crate) fn detach_open_cursor(&self) -> Result<(), QueryError> {
+        self.check()?;
+        self.inner.detached_cursor.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn is_detached_cursor(&self) -> bool {
+        self.inner.detached_cursor.load(Ordering::Acquire)
+            || self
+                .inner
+                .parent
+                .as_ref()
+                .is_some_and(Self::is_detached_cursor)
     }
 
     /// Check whether the owning session has been KILLed since this
@@ -206,7 +244,8 @@ impl QueryCancelToken {
         }
         if let Some(handle) = &inner.session {
             if handle.is_connection_killed_since(inner.base_connection_generation)
-                || handle.is_query_cancelled_since(inner.base_query_generation)
+                || (!inner.detached_cursor.load(Ordering::Acquire)
+                    && handle.is_query_cancelled_since(inner.base_query_generation))
             {
                 inner.sticky.store(true, Ordering::Relaxed);
                 record_kill_observed();
@@ -243,14 +282,17 @@ pub fn check_cancelled() -> Result<(), QueryError> {
     // before KILL/deadline state so sibling workers cannot overwrite 1037
     // with the generic 1317 interruption while unwinding.
     crate::engine::executor::mem_budget::check_terminal_oom()?;
-    if let Some(deadline) = STATEMENT_DEADLINE.with(|c| c.get()) {
-        if Instant::now() >= deadline {
+    CURRENT_TOKEN.with(|cell| {
+        let token = cell.borrow();
+        let token = token.as_ref();
+        if STATEMENT_DEADLINE
+            .with(Cell::get)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+            && !token.is_some_and(QueryCancelToken::is_detached_cursor)
+        {
             return Err(execution_time_exceeded_error());
         }
-    }
-    CURRENT_TOKEN.with(|cell| match cell.borrow().as_ref() {
-        Some(token) => token.check(),
-        None => Ok(()),
+        token.map_or(Ok(()), QueryCancelToken::check)
     })
 }
 
@@ -294,6 +336,62 @@ pub struct CancellationSnapshot {
     deadline_installed: bool,
 }
 
+thread_local! {
+    static CURSOR_COMMAND: RefCell<Option<CancellationSnapshot>> = const { RefCell::new(None) };
+}
+
+/// A FETCH command owns cancellation/deadline state even when its iterator
+/// re-enters an execution context captured by the earlier EXECUTE command.
+pub(crate) struct CursorCommandScope {
+    previous: Option<CancellationSnapshot>,
+    _scope: CancellationSnapshotScope,
+}
+impl Drop for CursorCommandScope {
+    fn drop(&mut self) {
+        CURSOR_COMMAND.with(|current| current.replace(self.previous.take()));
+    }
+}
+pub(crate) fn enter_cursor_command(
+    token: QueryCancelToken,
+    duration: Duration,
+) -> CursorCommandScope {
+    let current = CancellationSnapshot {
+        token,
+        deadline: (!duration.is_zero()).then(|| Instant::now() + duration),
+        deadline_installed: true,
+    };
+    let previous = CURSOR_COMMAND.with(|slot| slot.replace(Some(current.clone())));
+    CursorCommandScope {
+        previous,
+        _scope: current.enter(),
+    }
+}
+
+/// FETCH may wait on a producer that started during EXECUTE. Poll only in
+/// that command scope so a blocked receive observes its fresh deadline/KILL;
+/// ordinary query pipelines retain their blocking channel fast path.
+pub(crate) fn recv_cursor_command<T>(
+    receiver: &std::sync::mpsc::Receiver<T>,
+    mut check: impl FnMut() -> Result<(), QueryError>,
+) -> Result<Result<T, std::sync::mpsc::RecvError>, QueryError> {
+    if CURSOR_COMMAND.with(|slot| slot.borrow().is_none()) {
+        return Ok(receiver.recv());
+    }
+    loop {
+        check()?;
+        match receiver.recv_timeout(Duration::from_millis(10)) {
+            Ok(value) => {
+                check()?;
+                return Ok(Ok(value));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok(Err(std::sync::mpsc::RecvError))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 impl CancellationSnapshot {
     pub fn capture() -> Self {
         Self {
@@ -305,10 +403,12 @@ impl CancellationSnapshot {
 
     /// Install this statement's cancellation state on the current thread.
     pub fn enter(&self) -> CancellationSnapshotScope {
-        let token_scope = enter(self.token.clone());
-        let previous_deadline = STATEMENT_DEADLINE.with(|cell| cell.replace(self.deadline));
+        let current = CURSOR_COMMAND.with(|slot| slot.borrow().clone());
+        let effective = current.as_ref().unwrap_or(self);
+        let token_scope = enter(effective.token.clone());
+        let previous_deadline = STATEMENT_DEADLINE.with(|cell| cell.replace(effective.deadline));
         let previous_deadline_installed =
-            STATEMENT_DEADLINE_INSTALLED.with(|cell| cell.replace(self.deadline_installed));
+            STATEMENT_DEADLINE_INSTALLED.with(|cell| cell.replace(effective.deadline_installed));
         CancellationSnapshotScope {
             token_scope: Some(token_scope),
             previous_deadline,
@@ -350,13 +450,16 @@ impl CancellationSnapshot {
     /// Check captured cancellation state without relying on the caller's
     /// thread-locals. Cursors call this before returning buffered rows.
     pub fn check(&self) -> Result<(), QueryError> {
-        if self
+        let current = CURSOR_COMMAND.with(|slot| slot.borrow().clone());
+        let effective = current.as_ref().unwrap_or(self);
+        if effective
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
+            && !effective.token.is_detached_cursor()
         {
             return Err(execution_time_exceeded_error());
         }
-        self.token.check()
+        effective.token.check()
     }
 }
 
@@ -706,5 +809,94 @@ mod tests {
         let after = snapshot_kill_stats();
         assert_eq!(after.killed_queries - before.killed_queries, 2);
         assert_eq!(after.killed_connections - before.killed_connections, 1);
+    }
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+
+    #[test]
+    fn release1202_open_cursor_workers_ignore_later_query_kills_and_execute_deadline() {
+        let registry = crate::engine::session_registry::SessionRegistry::new();
+        let handle = registry.register(901, "root".into(), "localhost".into(), "test".into());
+        let reused = QueryCancelToken::from_session(handle.clone());
+        let execute = reused.isolated_statement();
+        let worker = {
+            let _token = enter(execute.clone());
+            let _deadline = install_statement_deadline(Duration::from_nanos(1));
+            CancellationSnapshot::capture().fork_local()
+        };
+        execute.detach_open_cursor().unwrap();
+        assert!(!execute.is_reusable_for(
+            &handle,
+            handle.query_cancel_generation(),
+            handle.connection_kill_generation()
+        ));
+        registry.kill_query(901).unwrap();
+        assert_eq!(reused.check().unwrap_err().code(), 1317);
+        let snapshot = worker.clone();
+        crate::util::thread_spawn::spawn(move || {
+            let _scope = snapshot.enter();
+            snapshot.check().unwrap();
+            check_cancelled().unwrap();
+        })
+        .join()
+        .unwrap();
+        // The next FETCH is independently cancellable and does not inherit
+        // either the idle cursor's old baseline or its expired EXECUTE deadline.
+        let fetch = QueryCancelToken::from_session(handle.clone());
+        {
+            let _fetch = enter_cursor_command(fetch.clone(), Duration::ZERO);
+            let _saved = worker.enter();
+            check_cancelled().unwrap();
+            registry.kill_query(901).unwrap();
+            assert_eq!(check_cancelled().unwrap_err().code(), 1317);
+        }
+        worker.check().unwrap();
+        registry.kill_connection(901).unwrap();
+        assert_eq!(worker.check().unwrap_err().code(), 1317);
+    }
+
+    #[test]
+    fn release1202_cursor_isolation_keeps_pending_kill_and_local_worker_cancel() {
+        let registry = crate::engine::session_registry::SessionRegistry::new();
+        let handle = registry.register(902, "root".into(), "localhost".into(), "test".into());
+        let original = QueryCancelToken::from_session(handle.clone());
+        registry.kill_query(902).unwrap();
+        let isolated = original.isolated_statement();
+        assert_eq!(isolated.detach_open_cursor().unwrap_err().code(), 1317);
+        let cursor = QueryCancelToken::from_session(handle);
+        cursor.detach_open_cursor().unwrap();
+        let child = cursor.fork_local();
+        child.cancel_local();
+        assert_eq!(child.check().unwrap_err().code(), 1317);
+        cursor.check().unwrap();
+    }
+
+    #[test]
+    fn release1202_fetch_rebinds_saved_context_to_its_own_deadline_and_token() {
+        let old_token = QueryCancelToken::noop();
+        let old = {
+            let _token = enter(old_token.clone());
+            CancellationSnapshot::capture()
+        };
+        old_token.cancel_local();
+        assert!(old.check().is_err());
+        {
+            let _fetch = enter_cursor_command(QueryCancelToken::noop(), Duration::ZERO);
+            let _saved = old.enter();
+            old.check().unwrap();
+            check_cancelled().unwrap();
+            {
+                let _expired =
+                    enter_cursor_command(QueryCancelToken::noop(), Duration::from_nanos(1));
+                let _saved = old.enter();
+                assert_eq!(check_cancelled().unwrap_err().code(), 3024);
+                assert_eq!(old.check().unwrap_err().code(), 3024);
+            }
+            old.check().unwrap();
+        }
+        assert_eq!(old.check().unwrap_err().code(), 1317);
     }
 }

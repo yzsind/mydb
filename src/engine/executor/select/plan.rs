@@ -2749,8 +2749,21 @@ pub(super) fn execute_plan_rows_inner(
                 }
             };
             let vector_col = table.schema.column_index(&index.columns[0])?;
-            let query_vector =
-                resolve_knn_query_vector(table, vector_col, query_vector, query_vector_expr)?;
+            let Some(query_vector) =
+                resolve_knn_query_vector(table, vector_col, query_vector, query_vector_expr)?
+            else {
+                return scan::execute_ordered_vector_fallback(
+                    db,
+                    txn,
+                    table,
+                    filter,
+                    order_by,
+                    k,
+                    projected_columns
+                        .as_deref()
+                        .map(|columns| columns.as_slice()),
+                );
+            };
             let metric = crate::engine::vector::Metric::parse(metric).unwrap_or_default();
             validate_knn_query_vector(&query_vector, metric)?;
             execute_vector_index_scan(
@@ -2789,12 +2802,18 @@ pub(super) fn execute_plan_rows_inner(
             k,
             baked_offset,
             binding,
+            order_by,
             ..
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
             let (k, _) = binding.resolve_k_offset(*k, *baked_offset);
-            let query_vector =
-                resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?;
+            let Some(query_vector) =
+                resolve_knn_query_vector(table, *column_index, query_vector, query_vector_expr)?
+            else {
+                return scan::execute_ordered_vector_fallback(
+                    db, txn, table, &None, order_by, k, None,
+                );
+            };
             let metric = crate::engine::vector::Metric::parse(metric).unwrap_or_default();
             validate_knn_query_vector(&query_vector, metric)?;
             execute_vector_brute_scan(db, txn, table, *column_index, &query_vector, metric, k)
@@ -3727,7 +3746,9 @@ impl LimitedSeqScanStream {
                         alias: table.alias.clone(),
                         column: table.schema.columns[i].name.clone(),
                         column_type: table.schema.result_type(i),
-                        source: Default::default(),
+                        source: table
+                            .schema
+                            .wire_column_source_with_alias(i, table.alias.as_deref()),
                     }),
                     value: Value::Null,
                 })
@@ -5371,12 +5392,18 @@ fn execute_incremental_sort(
         return super::external_sort::sort_plan_rows(db.data_dir(), rows, order_by);
     }
     let prefix_order = &order_by[..presorted_prefix];
-    let prefix_fields = crate::engine::executor::sort::fields_from_order_by(prefix_order);
+    let mut prefix_fields = crate::engine::executor::sort::fields_from_order_by(prefix_order);
     let mut out = Vec::new();
     let mut group = Vec::new();
     let mut current_prefix: Option<Vec<Value>> = None;
     for row in execute_plan_rows(db, txn, input)? {
         crate::engine::cancel::check_cancelled()?;
+        if current_prefix.is_none() {
+            for (field, order) in prefix_fields.iter_mut().zip(prefix_order) {
+                field.collation_id =
+                    super::eval::plan_expr_collation(&order.expr, &row).map(|info| info.id);
+            }
+        }
         let prefix = precompute_order_keys(&row, prefix_order)?;
         let same_group = current_prefix.as_ref().is_some_and(|current| {
             crate::engine::executor::sort::compare_sort_keys(&prefix_fields, current, &prefix)

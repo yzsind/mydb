@@ -753,7 +753,7 @@ fn charset_introducers_parse_and_apply() {
     // CONVERT(bytes USING charset) uses the same decoding path.
     let row = one_row(
         &engine,
-        "SELECT CONVERT(X'E9' USING latin1), CONVERT(X'D6D0' USING gbk)",
+        "SELECT CONVERT(X'E9' USING latin1), CONVERT(X'4E2D' USING utf16)",
     );
     assert_eq!(crate::storage::value_to_string(&row[0]), "é");
     assert_eq!(crate::storage::value_to_string(&row[1]), "中");
@@ -883,16 +883,16 @@ fn byte_functions_over_convert_using_use_target_encoding() {
 
     let row = one_row(
         &engine,
-        "SELECT LENGTH(CONVERT('中' USING gbk)), OCTET_LENGTH(CONVERT('中' USING gbk)), \
-         BIT_LENGTH(CONVERT('中' USING gbk)), HEX(CONVERT('中' USING gbk)), \
-         ASCII(CONVERT('中' USING gbk)), CHAR_LENGTH(CONVERT('中' USING gbk)), \
+        "SELECT LENGTH(CONVERT('中' USING utf16)), OCTET_LENGTH(CONVERT('中' USING utf16)), \
+         BIT_LENGTH(CONVERT('中' USING utf16)), HEX(CONVERT('中' USING utf16)), \
+         ASCII(CONVERT('中' USING utf16)), CHAR_LENGTH(CONVERT('中' USING utf16)), \
          LENGTH(CONVERT(X'E9' USING latin1)), LENGTH('中')",
     );
-    assert_eq!(row[0], Value::Int(2), "gbk bytes");
+    assert_eq!(row[0], Value::Int(2), "utf16 bytes");
     assert_eq!(row[1], Value::Int(2));
     assert_eq!(row[2], Value::Int(16));
-    assert_eq!(row[3], Value::String("D6D0".into()));
-    assert_eq!(row[4], Value::Int(0xD6), "first target-encoding byte");
+    assert_eq!(row[3], Value::String("4E2D".into()));
+    assert_eq!(row[4], Value::Int(0x4E), "first target-encoding byte");
     assert_eq!(
         row[5],
         Value::Int(1),
@@ -905,8 +905,15 @@ fn byte_functions_over_convert_using_use_target_encoding() {
         "plain literals keep UTF-8 byte length"
     );
 
-    let row = one_row(&engine, "SELECT LENGTH(CONVERT(NULL USING gbk))");
+    let row = one_row(&engine, "SELECT LENGTH(CONVERT(NULL USING utf16))");
     assert_eq!(row[0], Value::Null);
+    // Encoding support cannot make an unimplemented default comparison collation usable.
+    for sql in [
+        "SELECT CONVERT('中' USING gbk)",
+        "SELECT CONVERT('啊' USING gbk)<CONVERT('中' USING gbk)",
+    ] {
+        assert_eq!(engine.execute(sql).unwrap_err().code(), 1235, "{sql}");
+    }
 }
 
 /// Binary strings are byte sequences, not lossy UTF-8 strings, when assigned

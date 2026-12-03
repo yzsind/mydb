@@ -47,6 +47,12 @@ pub(super) struct ColumnOptionScope<'a> {
     previous: bool,
 }
 impl<'a> ColumnOptionScope<'a> {
+    pub(super) fn suspend(active: &'a std::cell::Cell<bool>) -> Self {
+        Self {
+            active,
+            previous: active.replace(false),
+        }
+    }
     pub(super) fn enter(active: &'a std::cell::Cell<bool>) -> Self {
         Self {
             active,

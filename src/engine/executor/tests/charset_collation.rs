@@ -673,7 +673,17 @@ fn sha2_protocol_metadata_tracks_digest_width_and_connection_charset() {
         ("latin1", 8, 56, 0),
     ] {
         engine
-            .execute_with_session(&mut session, &format!("SET NAMES {charset}"))
+            .execute_with_session(
+                &mut session,
+                &format!(
+                    "SET NAMES {charset}{}",
+                    if charset == "gbk" {
+                        " COLLATE gbk_bin"
+                    } else {
+                        ""
+                    }
+                ),
+            )
             .unwrap();
         let QueryResponse::ResultSet(result) = engine
             .execute_with_session(&mut session, "SELECT SHA2('1', 224)")
@@ -861,8 +871,8 @@ fn distinct_explicit_collations_are_always_an_illegal_mix() {
     let engine = open_test_engine(dir.path());
 
     for sql in [
-        "SELECT '1' COLLATE latin1_swedish_ci = '1' COLLATE latin1_general_ci",
-        "SELECT 'a' COLLATE latin1_general_ci = 'A' COLLATE latin1_bin",
+        "SELECT _latin1'1' COLLATE latin1_swedish_ci = _latin1'1' COLLATE latin1_general_ci",
+        "SELECT _latin1'a' COLLATE latin1_general_ci = _latin1'A' COLLATE latin1_bin",
     ] {
         let err = engine.execute(sql).expect_err(sql);
         assert_eq!(err.code(), 1267, "{sql}: {err:?}");
@@ -1099,7 +1109,17 @@ fn audit1123_non_utf8_literal_binary_comparison() {
         ("utf8mb4", "中文", "E4B8ADE69687"),
     ] {
         engine
-            .execute_with_session(&mut session, &format!("SET NAMES {charset}"))
+            .execute_with_session(
+                &mut session,
+                &format!(
+                    "SET NAMES {charset}{}",
+                    if charset == "gbk" {
+                        " COLLATE gbk_bin"
+                    } else {
+                        ""
+                    }
+                ),
+            )
             .unwrap();
         for sql in [
             format!("SELECT '{text}'=0x{hex},0x{hex}='{text}','{text}'<=>0x{hex}"),
@@ -1131,7 +1151,17 @@ fn audit1123_cached_text_shape_keeps_non_utf8_binary_derivation() {
         ("utf8mb4", "中文", "中文".as_bytes().to_vec()),
     ] {
         engine
-            .execute_with_session(&mut session, &format!("SET NAMES {charset}"))
+            .execute_with_session(
+                &mut session,
+                &format!(
+                    "SET NAMES {charset}{}",
+                    if charset == "gbk" {
+                        " COLLATE gbk_bin"
+                    } else {
+                        ""
+                    }
+                ),
+            )
             .unwrap();
         let parsed = engine.parse_cached_statement(&session, shape).unwrap();
         let oracle_params = vec![

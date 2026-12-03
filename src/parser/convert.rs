@@ -642,13 +642,14 @@ fn convert_set_statement(sql: &str, set: sqlparser::ast::Set) -> Result<Statemen
             // list (`SET GLOBAL a=1, b=2`). sqlparser attaches the modifier
             // only to the first assignment, so carry it to unqualified
             // siblings while retaining any explicit per-assignment scope.
-            if let Some(inherited_scope) = assignments.iter().find_map(|item| item.scope) {
+            if let Some(inherited_scope) = assignments.first().and_then(|item| item.scope) {
                 for item in &mut assignments {
-                    if item.scope.is_none() {
+                    if item.scope.is_none() && !item.name.starts_with('@') {
                         item.scope = Some(inherited_scope);
                     }
                 }
             }
+            for assignment in &mut assignments { normalize_set_assignment(assignment); }
             Ok(Statement::Set(assignments))
         }
         sqlparser::ast::Set::SingleAssignment {
@@ -663,13 +664,14 @@ fn convert_set_statement(sql: &str, set: sqlparser::ast::Set) -> Result<Statemen
                     sql: sql.to_string(),
                 });
             }
-            let name = object_name_to_string(variable)?;
+            let name = set_variable_name(&variable)?;
             validate_set_qualifier(convert_set_scope(scope), &name)?;
-            Ok(Statement::Set(vec![SetAssignment {
-                scope: convert_set_scope(scope),
-                name,
+            let mut assignment = SetAssignment {
+                scope: convert_set_scope(scope), name,
                 value: convert_expr(&values.into_iter().next().unwrap())?,
-            }]))
+            };
+            normalize_set_assignment(&mut assignment);
+            Ok(Statement::Set(vec![assignment]))
         }
         sqlparser::ast::Set::ParenthesizedAssignments { .. } => Ok(Statement::Unsupported {
             kind: "SET parenthesized assignments".to_string(),
@@ -727,8 +729,37 @@ fn validate_set_qualifier(scope: Option<SetScope>, name: &str) -> Result<(), Par
     Ok(())
 }
 
+fn set_variable_name(name: &ObjectName) -> Result<String, ParseError> {
+    name.0
+        .iter()
+        .map(|part| {
+            part.as_ident()
+                .map(|ident| ident.value.clone())
+                .ok_or_else(|| parse_error_at_zero("expected variable name"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parts| parts.join("."))
+}
+fn normalize_set_assignment(assignment: &mut SetAssignment) {
+    let Some(rest) = assignment.name.strip_prefix("@@") else {
+        return;
+    };
+    let Some((prefix, name)) = rest.split_once('.') else {
+        return;
+    };
+    let scope = match prefix.to_ascii_uppercase().as_str() {
+        "GLOBAL" => SetScope::Global,
+        "SESSION" | "LOCAL" => SetScope::Session,
+        "PERSIST" => SetScope::Persist,
+        "PERSIST_ONLY" => SetScope::PersistOnly,
+        _ => return,
+    };
+    assignment.scope = Some(scope);
+    assignment.name = name.to_owned();
+}
+
 fn convert_set_assignment(assign: SqlSetAssignment) -> Result<SetAssignment, ParseError> {
-    let name = object_name_to_string(assign.name)?;
+    let name = set_variable_name(&assign.name)?;
     validate_set_qualifier(convert_set_scope(assign.scope), &name)?;
     Ok(SetAssignment {
         scope: convert_set_scope(assign.scope),
@@ -6755,6 +6786,9 @@ enum DmlKind {
 /// Both DML forms share the supported join shapes and validation order.
 /// RIGHT and NATURAL/USING normalization remains in the executor.
 fn unsupported_dml_join(kind: DmlKind, target: &TableRef, joins: &[Join]) -> Option<&'static str> {
+    if target.sample.is_some() || joins.iter().any(|join| join.table.sample.is_some()) {
+        return Some("TABLESAMPLE on a DML target or source");
+    }
     if target.graph_table.is_some() || joins.iter().any(|join| join.table.graph_table.is_some()) {
         return Some("GRAPH_TABLE is a read-only SELECT source");
     }
@@ -7195,27 +7229,17 @@ fn convert_table_factor(
                         if inner
                             .projection
                             .iter()
-                            .any(|it| !matches!(it, SelectItem::Expr { .. }))
+                            .all(|item| matches!(item, SelectItem::Expr { .. }))
+                            && alias_columns.len() != inner.projection.len()
                         {
-                            deferred_aliases = alias_columns.clone();
+                            return Err(format!(
+                                "derived table has {} columns but {} column aliases",
+                                inner.projection.len(),
+                                alias_columns.len()
+                            )
+                            .into());
                         }
-                        if deferred_aliases.is_empty() {
-                            let width = inner.projection.len();
-                            if alias_columns.len() != width {
-                                return Err(format!(
-                                    "derived table has {width} columns but {} column aliases",
-                                    alias_columns.len()
-                                )
-                                .into());
-                            }
-                            for (item, new_name) in
-                                inner.projection.iter_mut().zip(alias_columns.into_iter())
-                            {
-                                if let SelectItem::Expr { alias, .. } = item {
-                                    *alias = Some(new_name);
-                                }
-                            }
-                        }
+                        deferred_aliases = alias_columns;
                     }
                     None => {
                         deferred_aliases = alias_columns;

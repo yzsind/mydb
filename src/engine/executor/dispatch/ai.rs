@@ -111,20 +111,21 @@ pub(in crate::engine::executor) fn validate_shape(statement: &Statement) -> Resu
         }
         fn enter_expr(&mut self, e: &Expr) {
             if let Expr::Function { name, .. } = e {
-                self.bad |= [
-                    "__set_user_var",
-                    "NEXTVAL",
-                    "SETVAL",
-                    "GET_LOCK",
-                    "RELEASE_LOCK",
-                    "RELEASE_ALL_LOCKS",
-                    "LAST_INSERT_ID",
-                    "SLEEP",
-                    "BENCHMARK",
-                    "LOAD_FILE",
-                ]
-                .iter()
-                .any(|f| name.eq_ignore_ascii_case(f))
+                self.bad |= crate::engine::http::is_function(name)
+                    || [
+                        "__set_user_var",
+                        "NEXTVAL",
+                        "SETVAL",
+                        "GET_LOCK",
+                        "RELEASE_LOCK",
+                        "RELEASE_ALL_LOCKS",
+                        "LAST_INSERT_ID",
+                        "SLEEP",
+                        "BENCHMARK",
+                        "LOAD_FILE",
+                    ]
+                    .iter()
+                    .any(|f| name.eq_ignore_ascii_case(f))
                     || (!crate::engine::cbo::function_cost::is_known_builtin_function(name)
                         && !crate::parser::is_aggregate_function(name));
             }
@@ -684,6 +685,7 @@ pub(super) fn project(
         unreachable!()
     };
     crate::planner::resolve_join_using_natural(db, &mut s)?;
+    crate::planner::rewrite_enum_set_numeric_semantics(db, &mut s);
     let calls = ai::runtime::prepare_calls(db.clone(), session)?;
     bind_models_from_catalog(db, session, &s, calls.catalog())?;
     let mut output_columns = super::super::select::describe_statement_columns(
@@ -734,13 +736,10 @@ pub(super) fn project(
         };
         crate::parser::visit::try_rewrite_value_expr(expr, |node| {
             if !expr_has_ai(node)
-                && !matches!(
+                && (matches!(
                     node,
-                    Expr::UserVariable(_)
-                        | Expr::SystemVariable { .. }
-                        | Expr::Placeholder(_)
-                        | Expr::Literal(_)
-                )
+                    Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::WindowFunction { .. }
+                ) || matches!(node, Expr::Function { name, .. } if crate::parser::is_aggregate_function(name)))
             {
                 let index = inputs
                     .iter()

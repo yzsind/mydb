@@ -777,6 +777,9 @@ impl Database {
         }
         self.check_dml_allowed(txn)?;
         self.check_disk_write()?;
+        if self.cached_persistent_dml_prepared(txn.txn_id).is_none() {
+            self.enable_txn_wal_buffering_for_write(txn.txn_id)?;
+        }
         Ok(())
     }
 
@@ -1531,6 +1534,12 @@ impl Database {
                         record.txn_id
                     ),
                 ));
+            }
+            // Successful DROP TEMPORARY is not rolled back. Its unique storage
+            // IDs have been retired; only their volatile undo can be skipped.
+            if is_temp_table_id(record.table_id) && self.table_by_id_checked(record.table_id)?.is_none() {
+                undo_ptr = record.prev_undo_ptr;
+                continue;
             }
             batch_records += 1;
             batch_bytes = batch_bytes.saturating_add(if record.cached_size != 0 {
