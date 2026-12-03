@@ -28,7 +28,7 @@ IMAGES = {
     'centos7': 'quay.io/centos/centos@sha256:e4ca2ed0202e76be184e75fb26d14bf974193579039d5573fb2348664deef76e',
     'centos8': 'quay.io/centos/centos@sha256:96a58892e20a62e264ccf432da7007871a427103804d82cb5029df5499f1d82f',
     'stream8': 'quay.io/centos/centos@sha256:20da069d4f8126c4517ee563e6e723d4cbe79ff62f6c4597f753478af91a09a3',
-    'centos9': 'quay.io/centos/centos@sha256:b21ca3f04d21894422b5c3e2ce580b0e64f80cd104697438d73f0cb27e3900f8',
+    'centos9': 'quay.io/centos/centos@sha256:bd00b4943722a8cafa920edb436318462d45437ec20fd6fa7abce842c4ec34d3',
     'stream10': 'quay.io/centos/centos@sha256:763d8c404e02cd772b43be5447a12c5370d9b788850393c4e5523a9e0e59ac18',
 }
 
