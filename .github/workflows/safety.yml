@@ -28,12 +28,13 @@ jobs:
     name: All fuzz targets (ASan)
     runs-on: ubuntu-24.04
     # Leave room for the cold sanitizer build before the PR fuzz campaign.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || (github.event_name == 'pull_request' && 30 || 15) }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || (github.event_name == 'pull_request' && 45 || 15) }}
     env:
       # Strip debug info and incremental state from the sanitizer build: the
       # path-depended mydb crate is recompiled from scratch on every pull
       # request anyway, and both settings dominate ASan compile/link time.
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '1'
       CARGO_INCREMENTAL: '0'
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
@@ -58,6 +59,8 @@ jobs:
           key: safety-corpus-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: safety-corpus-
       - name: Seed and fuzz every declared target
+        # Leave time to upload the build and fuzz logs after a PR step timeout.
+        timeout-minutes: ${{ github.event_name == 'schedule' && 90 || (github.event_name == 'pull_request' && 38 || 15) }}
         # sql_execution_differential spends ~50 s per input under ASan, so even
         # its seeded corpus replay cannot fit a pull-request budget; its
         # deterministic all-family regression runs in fuzz-regressions and the
@@ -74,6 +77,8 @@ jobs:
           path: |
             /tmp/mydb/fuzz/*.log
             /tmp/mydb/fuzz/results.json
+            /tmp/mydb/fuzz/build.json
+            /tmp/mydb/fuzz/manifest.json
             /tmp/mydb/fuzz/artifacts
           retention-days: 14
       - if: always() && github.event_name == 'schedule'
