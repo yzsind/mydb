@@ -27,7 +27,8 @@ jobs:
   fuzz:
     name: All fuzz targets (ASan)
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 15 }}
+    # Leave room for the cold sanitizer build before the PR fuzz campaign.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || (github.event_name == 'pull_request' && 30 || 15) }}
     env:
       # Strip debug info and incremental state from the sanitizer build: the
       # path-depended mydb crate is recompiled from scratch on every pull
