@@ -897,7 +897,16 @@ fn append_list_runtime_value(out: &mut Vec<u8>, value: &Value, collation: Option
         Value::Null => (0u8, Vec::new()),
         Value::Int(value) => (1, i128::from(*value).to_le_bytes().to_vec()),
         Value::UInt(value) => (1, i128::from(*value).to_le_bytes().to_vec()),
-        Value::Year(value) => (1, i128::from(*value).to_le_bytes().to_vec()),
+        Value::Year(value) => (
+            1,
+            (if *value == 0 {
+                0i128
+            } else {
+                1900 + i128::from(*value)
+            })
+            .to_le_bytes()
+            .to_vec(),
+        ),
         Value::String(value) => (2, list_runtime_string_weight(value, collation)),
         Value::SmallString(value) => (
             2,

@@ -1,3 +1,7 @@
+#[path = "charset/legacy_swedish.rs"]
+mod legacy_swedish;
+#[path = "charset_uca4.rs"]
+mod uca4;
 #[path = "charset_uca9.rs"]
 mod uca9;
 
@@ -13,6 +17,37 @@ use unicode_normalization::{is_nfkd_quick, IsNormalized, UnicodeNormalization};
 
 use crate::mysql::errors as mysql_errors;
 use crate::types::{QueryError, Value};
+
+fn legacy_primary(info: &CollationInfo) -> bool {
+    matches!(
+        info.name,
+        "utf8mb4_unicode_ci"
+            | "utf8mb3_unicode_ci"
+            | "ucs2_unicode_ci"
+            | "utf16_unicode_ci"
+            | "utf32_unicode_ci"
+            | "latin1_swedish_ci"
+    )
+}
+fn legacy_scalar(info: &CollationInfo, ch: char, out: &mut impl FnMut(u8)) {
+    if info.name == "latin1_swedish_ci" {
+        let mut buffer = [0; 4];
+        let text = ch.encode_utf8(&mut buffer);
+        let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(text);
+        let byte = if encoded.len() == 1 { encoded[0] } else { b'?' };
+        out(legacy_swedish::WEIGHTS[byte as usize]);
+    } else {
+        uca4::scalar(ch, &mut |weight| {
+            for byte in weight.to_be_bytes() {
+                out(byte);
+            }
+        });
+    }
+}
+/// ASCII controls with an empty UCA primary weight cannot use byte folding.
+pub(crate) fn has_uca_ascii_ignorables(value: &str) -> bool {
+    value.bytes().any(|b| matches!(b, 0..=8 | 14..=31 | 127))
+}
 
 pub const DEFAULT_CHARSET: &str = "utf8mb4";
 pub const DEFAULT_COLLATION: &str = "utf8mb4_0900_ai_ci";
@@ -561,7 +596,7 @@ fn add_uca_family(out: &mut Vec<CollationInfo>, charset: &'static str, first_id:
             charset,
             id,
             is_default: false,
-            is_compiled: true,
+            is_compiled: matches!(*suffix, "unicode_ci" | "german2_ci"),
             sort_len: 8,
             pad_attribute: "PAD SPACE",
             case_sensitive: false,
@@ -583,7 +618,13 @@ fn seed_to_collation(seed: CollationSeed) -> CollationInfo {
         charset: seed.charset,
         id: seed.id,
         is_default: default_collation_name(seed.charset) == Some(seed.name),
-        is_compiled: true,
+        is_compiled: !matches!(
+            seed.name,
+            "gbk_chinese_ci"
+                | "gb18030_chinese_ci"
+                | "gb18030_unicode_520_ci"
+                | "latin1_general_cs"
+        ),
         sort_len: match seed.name {
             "latin2_czech_cs" | "tis620_thai_ci" => 4,
             "latin1_german2_ci" | "cp1250_czech_cs" | "gb18030_chinese_ci" => 2,
@@ -700,13 +741,22 @@ pub fn like_chars_equal_for_info(info: &CollationInfo, a: char, b: char) -> bool
         return uca9::weights(a.encode_utf8(&mut a_buf))
             .eq(uca9::weights(b.encode_utf8(&mut b_buf)));
     }
+    if matches!(info.name, "utf8mb4_general_ci" | "utf8mb3_general_ci") {
+        return legacy_general::primary(a) == legacy_general::primary(b);
+    }
+    if legacy_primary(info) {
+        let mut abuf = [0; 4];
+        let mut bbuf = [0; 4];
+        return CollationWeights::new(info, a.encode_utf8(&mut abuf))
+            .eq(CollationWeights::new(info, b.encode_utf8(&mut bbuf)));
+    }
     if a.is_ascii() && b.is_ascii() {
         return !info.case_sensitive && a.eq_ignore_ascii_case(&b);
     }
     let mut abuf = [0u8; 4];
     let mut bbuf = [0u8; 4];
-    compare_strings_for_info(info, a.encode_utf8(&mut abuf), b.encode_utf8(&mut bbuf))
-        == Ordering::Equal
+    CollationWeights::new(info, a.encode_utf8(&mut abuf))
+        .eq(CollationWeights::new(info, b.encode_utf8(&mut bbuf)))
 }
 
 /// Literal-side state of the character-at-a-time LIKE comparator. This uses
@@ -729,7 +779,7 @@ enum LikeCharKey {
 impl PreparedLikeChar {
     pub(crate) fn new(info: &CollationInfo, character: char) -> Self {
         let mut buf = [0; 4];
-        let text = trim_for_pad(info, character.encode_utf8(&mut buf));
+        let text = character.encode_utf8(&mut buf);
         let key = if info.binary {
             LikeCharKey::Binary
         } else if info.id == UTF8MB4_0900_AI_CI_ID {
@@ -774,13 +824,12 @@ impl PreparedLikeChar {
                 equal && expected.next().is_none()
             }
             LikeCharKey::General(key) => {
-                let actual =
-                    (!(info.pad_space && value == ' ')).then(|| legacy_general::primary(value));
+                let actual = Some(legacy_general::primary(value));
                 actual == *key
             }
             LikeCharKey::Unicode(key) => {
                 let mut buf = [0; 4];
-                let text = trim_for_pad(info, value.encode_utf8(&mut buf));
+                let text = value.encode_utf8(&mut buf);
                 CollationWeights::new(info, text).eq(key.iter().copied())
             }
         }
@@ -809,6 +858,9 @@ pub(crate) fn like_char_equals_ascii_for_info(
         let pattern = [pattern];
         return uca9::weights(value.encode_utf8(&mut buf))
             .eq(uca9::weights(std::str::from_utf8(&pattern).unwrap()));
+    }
+    if legacy_primary(info) {
+        return like_chars_equal_for_info(info, value, pattern as char);
     }
     if value.is_ascii() {
         let value = value as u8;
@@ -840,6 +892,19 @@ pub(crate) fn like_char_equals_ascii_for_info(
 /// Callers matching a compiled ASCII LIKE pattern may memoize this result by
 /// `(collation, value)` and compare it with different pattern bytes.
 pub(crate) fn like_char_ascii_weight_for_info(info: &CollationInfo, value: char) -> Option<u8> {
+    if legacy_primary(info) {
+        let mut buf = [0; 4];
+        let value = value.encode_utf8(&mut buf);
+        return (0u8..128)
+            .find(|b| {
+                let bytes = [*b];
+                CollationWeights::new(info, value).eq(CollationWeights::new(
+                    info,
+                    std::str::from_utf8(&bytes).unwrap(),
+                ))
+            })
+            .map(|b| b.to_ascii_lowercase());
+    }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         let mut buf = [0; 4];
         let mut weights = uca9::weights(value.encode_utf8(&mut buf));
@@ -1450,6 +1515,9 @@ pub(crate) fn compare_strings_for_info(info: &CollationInfo, left: &str, right: 
     if info.binary {
         return left.as_bytes().cmp(right.as_bytes());
     }
+    if legacy_primary(info) {
+        return CollationWeights::new(info, left).cmp(CollationWeights::new(info, right));
+    }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         return uca9::compare(left, right);
     }
@@ -1570,6 +1638,10 @@ impl<'a> CollationWeights<'a> {
             });
             return;
         }
+        if legacy_primary(info) {
+            legacy_scalar(info, ch, &mut |b| pending.push(b));
+            return;
+        }
         let mut emit = |bytes: &[u8]| pending.extend_from_slice(bytes);
         let (tailored, len) = if info.german_phonebook {
             german_phonebook_expansion(ch)
@@ -1613,7 +1685,7 @@ impl Iterator for CollationWeights<'_> {
             if is_uca_0900_collation(info) && ch == '\0' {
                 continue;
             }
-            if info.id == UTF8MB4_0900_AI_CI_ID {
+            if info.id == UTF8MB4_0900_AI_CI_ID || legacy_primary(info) {
                 self.refill(ch);
                 continue;
             }
@@ -1641,6 +1713,9 @@ pub(crate) fn strings_equal_for_info(info: &CollationInfo, left: &str, right: &s
     let right = trim_for_pad(info, right);
     if info.binary {
         return left.as_bytes() == right.as_bytes();
+    }
+    if legacy_primary(info) {
+        return CollationWeights::new(info, left).eq(CollationWeights::new(info, right));
     }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         return uca9::compare(left, right) == Ordering::Equal;
@@ -1675,6 +1750,9 @@ pub(crate) fn string_equals_empty_for_info(info: &CollationInfo, value: &str) ->
     }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         return uca9::weights(value).next().is_none();
+    }
+    if legacy_primary(info) {
+        return CollationWeights::new(info, value).next().is_none();
     }
     let ignore_nul = is_uca_0900_collation(info);
     if info.accent_sensitive {
@@ -1924,6 +2002,10 @@ pub(crate) fn collation_key_prefix_by_id_into(
     if max_bytes == 0 {
         return;
     }
+    if legacy_primary(info) {
+        out.extend(CollationWeights::new(info, value).take(max_bytes));
+        return;
+    }
     if matches!(info.name, "utf8mb4_general_ci" | "utf8mb3_general_ci") {
         out.extend(
             value
@@ -2086,6 +2168,11 @@ pub(crate) fn pack_short_collation_key_for_info(info: &CollationInfo, value: &st
         }
         Some(packed)
     };
+    if legacy_primary(info) {
+        let bytes: smallvec::SmallVec<[u8; 6]> =
+            CollationWeights::new(info, value).take(7).collect();
+        return pack(&bytes);
+    }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         let mut bytes = smallvec::SmallVec::<[u8; 6]>::new();
         for byte in uca9::key_bytes(value) {
@@ -2161,6 +2248,12 @@ pub(crate) fn ascii_collation_sort_key_size(id: u16, text: &str) -> (usize, usiz
         length += 1;
         zeros += usize::from(byte == 0);
     };
+    if legacy_primary(info) {
+        for byte in CollationWeights::new(info, text) {
+            count(byte);
+        }
+        return (length, zeros);
+    }
     if info.id == UTF8MB4_0900_AI_CI_ID {
         return (uca9::ascii_key_size(text), 0);
     } else if matches!(info.name, "utf8mb4_general_ci" | "utf8mb3_general_ci") {
@@ -2211,6 +2304,9 @@ mod legacy_general;
 pub fn weight_string(value: &str, collation: Option<&str>) -> Vec<u8> {
     let info = resolve_collation(collation.unwrap_or(DEFAULT_COLLATION))
         .unwrap_or_else(|_| default_collation_info());
+    if legacy_primary(info) {
+        return CollationWeights::new(info, value).collect();
+    }
     if info.name == "utf8mb4_0900_ai_ci" {
         return uca9::primary(value);
     }
@@ -2374,6 +2470,11 @@ fn is_uca_0900_collation(info: &CollationInfo) -> bool {
 /// existing `ascii_fast_path_matches_unicode_path_*` tests).
 #[inline]
 fn write_collation_key_unicode_or_ascii(info: &CollationInfo, value: &str, out: &mut Vec<u8>) {
+    if legacy_primary(info) {
+        out.extend(CollationWeights::new(info, value));
+        return;
+    }
+
     if info.id == UTF8MB4_0900_AI_CI_ID {
         uca9::key_into(value, out);
         return;
@@ -2416,6 +2517,11 @@ fn write_collation_key_for_info(info: &CollationInfo, value: &str, out: &mut Vec
 }
 
 fn write_collation_key_unicode(info: &CollationInfo, value: &str, out: &mut Vec<u8>) {
+    if legacy_primary(info) {
+        out.extend(CollationWeights::new(info, value));
+        return;
+    }
+
     if info.id == UTF8MB4_0900_AI_CI_ID {
         uca9::key_into(value, out);
         return;
@@ -2590,6 +2696,11 @@ fn strip_accents(value: &str) -> String {
 
 #[cfg(test)]
 fn write_collation_key_unicode_reference(info: &CollationInfo, value: &str, out: &mut Vec<u8>) {
+    if legacy_primary(info) {
+        out.extend(CollationWeights::new(info, value));
+        return;
+    }
+
     if info.id == UTF8MB4_0900_AI_CI_ID {
         uca9::key_into(value, out);
         return;
@@ -3471,3 +3582,37 @@ pub(crate) fn encode_file_text(
 #[cfg(test)]
 #[path = "charset/encoding_tests.rs"]
 mod encoding_tests;
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_legacy_primary_order_and_like_do_not_trim_characters() {
+        let swedish = resolve_collation("latin1_swedish_ci").unwrap();
+        let unicode = resolve_collation("utf8mb4_unicode_ci").unwrap();
+        assert_eq!(compare_strings_for_info(swedish, "a", "ä"), Ordering::Less);
+        assert_eq!(compare_strings_for_info(swedish, "y", "ü"), Ordering::Equal);
+        assert_eq!(compare_strings_for_info(swedish, "z", "ä"), Ordering::Less);
+        assert_eq!(compare_strings_for_info(unicode, "{", "a"), Ordering::Less);
+        assert_eq!(
+            compare_strings_for_info(unicode, "æ", "ae"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_strings_for_info(unicode, "😀", "😁"),
+            Ordering::Equal
+        );
+        assert!(!like_chars_equal_for_info(unicode, ' ', '\u{301}'));
+        for info in [swedish, unicode] {
+            for text in ["a", "ä", "y", "ü", "abc ", "\0", "æ", "ae", "😀"] {
+                let key = collation_key_for_info_bytes(info, text);
+                let mut prefix = Vec::new();
+                collation_key_prefix_by_id_into(info.id, text, 6, &mut prefix);
+                assert_eq!(prefix, &key[..key.len().min(6)]);
+                let mut streamed = Vec::new();
+                write_collation_key_unicode(info, trim_for_pad(info, text), &mut streamed);
+                assert_eq!(streamed, key);
+            }
+        }
+    }
+}

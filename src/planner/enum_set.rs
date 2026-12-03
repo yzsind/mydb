@@ -252,6 +252,31 @@ pub(super) fn rewrite_enum_set_function_numeric_args(expr: &mut Expr, columns: &
                 rewrite_enum_set_function_numeric_args(arg, columns);
             }
         }
+        Expr::WindowFunction {
+            name, args, spec, ..
+        } => {
+            let mut call = Expr::Function {
+                name: name.clone(),
+                args: std::mem::take(args),
+                distinct: false,
+            };
+            rewrite_enum_set_function_numeric_args(&mut call, columns);
+            if let Expr::Function {
+                args: rewritten, ..
+            } = call
+            {
+                *args = rewritten;
+            }
+            for order in &mut spec.order_by {
+                rewrite_enum_set_function_numeric_args(&mut order.expr, columns);
+                if let Some(entry) = columns.resolve(&order.expr) {
+                    order.expr = ordinal_call(order.expr.clone(), &entry);
+                }
+            }
+            for partition in &mut spec.partition_by {
+                rewrite_enum_set_function_numeric_args(partition, columns);
+            }
+        }
         Expr::Unary { expr, op } => {
             if matches!(
                 op,

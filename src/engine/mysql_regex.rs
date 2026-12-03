@@ -387,8 +387,10 @@ impl LineProgram {
                     .multi_line(self.multiline)
                     .dot_matches_new_line(self.dotall),
             );
-            let fold =
-                fold::prepare(&self.pattern, self.insensitive).expect("validated regex syntax");
+            let fold = fold::prepare(&self.pattern, self.insensitive).ok_or_else(|| {
+                crate::error::catalog::ER_REGEXP_INTERNAL_ERROR
+                    .error("regular expression exceeded the implementation nesting limit")
+            })?;
             let nfa = compiler.build(&fold.pattern).map_err(|_| {
                 crate::error::catalog::ER_REGEXP_INTERNAL_ERROR
                     .error("regular expression exceeded the implementation resource limit")

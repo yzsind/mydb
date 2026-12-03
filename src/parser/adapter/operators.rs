@@ -62,6 +62,7 @@ pub(in crate::parser) fn parse_sql(
     }
     super::literals::concatenate(&mut tokens);
     validate_complexity(&tokens)?;
+    lower_table_queries(&mut tokens);
     super::table_groups::lower(&mut tokens);
     super::locks::expand_lists(&mut tokens);
     if let Some(graph) = graph {
@@ -96,6 +97,7 @@ fn parse_ordinary_sql(
     }
     super::literals::concatenate(&mut tokens);
     validate_complexity(&tokens)?;
+    lower_table_queries(&mut tokens);
     super::table_groups::lower(&mut tokens);
     super::locks::expand_lists(&mut tokens);
     if let Some(graph) = graph {
@@ -109,6 +111,71 @@ fn parse_ordinary_sql(
         .with_recursion_limit(UPSTREAM_RECURSION_LIMIT)
         .with_tokens_with_locations(tokens)
         .parse_statements()
+}
+
+fn lower_table_queries(tokens: &mut Vec<TokenWithSpan>) {
+    use sqlparser::{keywords::Keyword, tokenizer::Word};
+    let significant = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| !matches!(token.token, Token::Whitespace(_)))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let mut positions = Vec::new();
+    for (position, &index) in significant.iter().enumerate() {
+        if !matches!(&tokens[index].token,Token::Word(word) if word.keyword==Keyword::TABLE) {
+            continue;
+        }
+        let keyword = |offset: usize| {
+            position
+                .checked_sub(offset)
+                .and_then(|pos| significant.get(pos))
+                .and_then(|index| {
+                    if let Token::Word(word) = &tokens[*index].token {
+                        Some(word.keyword)
+                    } else {
+                        None
+                    }
+                })
+        };
+        let query_position = position == 0
+            || position
+                .checked_sub(1)
+                .is_some_and(|pos| tokens[significant[pos]].token == Token::LParen)
+            || matches!(
+                keyword(1),
+                Some(Keyword::UNION | Keyword::INTERSECT | Keyword::EXCEPT | Keyword::AS)
+            )
+            || (matches!(keyword(1), Some(Keyword::ALL | Keyword::DISTINCT))
+                && matches!(
+                    keyword(2),
+                    Some(Keyword::UNION | Keyword::INTERSECT | Keyword::EXCEPT)
+                ));
+        if query_position {
+            positions.push(index);
+        }
+    }
+    for index in positions.into_iter().rev() {
+        let span = tokens[index].span;
+        let word = |value: &str, keyword| {
+            TokenWithSpan::new(
+                Token::Word(Word {
+                    value: value.into(),
+                    quote_style: None,
+                    keyword,
+                }),
+                span,
+            )
+        };
+        tokens.splice(
+            index..=index,
+            [
+                word("SELECT", Keyword::SELECT),
+                TokenWithSpan::new(Token::Mul, span),
+                word("FROM", Keyword::FROM),
+            ],
+        );
+    }
 }
 
 fn current_lex_mode() -> SqlLexMode {

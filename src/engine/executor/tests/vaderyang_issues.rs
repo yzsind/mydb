@@ -296,7 +296,7 @@ fn issue_23_binary_join_preserves_character_source_octets() {
     for charset in ["latin1", "utf16", "utf16le", "utf32", "gbk"] {
         engine
             .execute(&format!(
-                "CREATE TABLE a(s VARCHAR(10) CHARACTER SET {charset})"
+                "CREATE TABLE a(s VARCHAR(10) CHARACTER SET {charset} COLLATE {charset}_bin)"
             ))
             .unwrap();
         engine.execute("INSERT INTO a VALUES ('é')").unwrap();

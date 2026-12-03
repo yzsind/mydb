@@ -13,8 +13,27 @@ enum Token {
     End,
 }
 
+fn skip_trivia(mut input: &str) -> &str {
+    loop {
+        input = input.trim_start();
+        if let Some(rest) = input.strip_prefix("/*") {
+            if let Some(end) = rest.find("*/") {
+                input = &rest[end + 2..];
+                continue;
+            }
+        } else if input.starts_with("//") {
+            if let Some(end) = input.find('\n') {
+                input = &input[end + 1..];
+                continue;
+            }
+            return "";
+        }
+        return input;
+    }
+}
+
 fn word(input: &str) -> Option<&str> {
-    let input = input.trim_start();
+    let input = skip_trivia(input);
     let n = input
         .bytes()
         .take_while(|c| c.is_ascii_alphabetic() || *c == b'_')
@@ -26,7 +45,7 @@ fn word(input: &str) -> Option<&str> {
 // Recognize only the GQL forms before dispatching to the GQL lexer.
 pub(crate) fn parse(sql: &str, head: Option<&[u8]>) -> Option<Result<Command>> {
     let head = head?;
-    let rest = sql.get(head.len()..)?.trim_start();
+    let rest = skip_trivia(sql.get(head.len()..)?);
     let next = word(rest).unwrap_or_default();
     let first = |name: &[u8]| head.eq_ignore_ascii_case(name);
     let second = |name: &str| next.eq_ignore_ascii_case(name);

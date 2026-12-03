@@ -21,3 +21,10 @@ function_fixture_test!(
     "VALIDATE_PASSWORD_STRENGTH",
     FIXTURE
 );
+
+function_fixture_test!(
+    keyring_key_length_fetch,
+    "KEYRING_KEY_LENGTH_FETCH",
+    FIXTURE
+);
+function_fixture_test!(keyring_key_type_fetch, "KEYRING_KEY_TYPE_FETCH", FIXTURE);

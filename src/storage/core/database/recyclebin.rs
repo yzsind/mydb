@@ -557,6 +557,9 @@ impl Database {
         {
             constraint.name = name.clone();
         }
+        if restored.name != entry.origin_table {
+            regenerate_check_constraint_names(&mut restored.check_constraints, &restored.name);
+        }
         {
             let catalog = self.catalog_read()?;
             let names = check_constraint_names_in_schema(&catalog, &restored.database, None);

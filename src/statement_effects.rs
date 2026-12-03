@@ -206,6 +206,16 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
         }
         S::DeclareSqlCursor { query, .. } => query_effects(query.into()),
 
+        S::LockTables(tables) => {
+            if tables
+                .iter()
+                .any(|table| table.mode == crate::parser::LockTableMode::Write)
+            {
+                LOCKING_READ
+            } else {
+                READ_ONLY
+            }
+        }
         S::Set(assignments) => {
             let persists = assignments.iter().any(|assignment| {
                 matches!(
@@ -248,7 +258,6 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
         | S::DeallocatePrepared { .. }
         | S::SetAutocommit(_)
         | S::SetTransactionIsolation { .. }
-        | S::LockTables(_)
         | S::UnlockTables
         | S::ShowCreateSequence { .. }
         | S::ShowSequences { .. }
@@ -578,4 +587,21 @@ pub(crate) fn requires_capture_exclusion(statement: &Statement) -> bool {
             }),
             _ => false,
         }
+}
+
+#[cfg(test)]
+#[test]
+fn audit93_replica_table_lock_modes() {
+    for (sql, forbidden) in [
+        ("LOCK TABLES t READ", false),
+        ("LOCK TABLES t WRITE", true),
+        ("LOCK TABLES t READ,u WRITE", true),
+    ] {
+        let statement = crate::parser::parse_statement(sql).unwrap();
+        assert_eq!(
+            statement_effects(&statement).replica_forbidden,
+            forbidden,
+            "{sql}"
+        );
+    }
 }

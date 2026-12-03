@@ -11652,7 +11652,7 @@ impl IndexFile {
                             "corrupt index: slot length mismatch",
                         ));
                     }
-                    values.push(key.to_value(data_type));
+                    values.push(key.try_to_value(data_type)?);
                     if values.len() == CHUNK {
                         visitor(&values)?;
                         values.clear();

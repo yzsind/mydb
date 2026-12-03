@@ -27,6 +27,15 @@ SELECT nextval('descending_ids');
 
 `currval` is the last value used for that object in the current session; `lastval` refers to the object most recently used by nextval. Both fail explicitly if uninitialized. Recreating an object with the same name after DROP does not inherit its old session values. Session history is neither persisted nor replicated.
 
+Sequence calls support both `DEFAULT (nextval('order_ids'))` and the bare
+`DEFAULT nextval('order_ids')` form. Sequence defaults are evaluated once for
+each row that needs the default.
+Explicitly supplied values do not evaluate an unused sequence default. VALUES
+expressions, prepared statements, conflict handling, and view CHECK OPTION use
+the same generated value. An explicit `DEFAULT(column)` expression is a separate
+function evaluation. Sequence allocation remains nontransactional: failed writes
+and rollbacks can leave gaps.
+
 ## Caching and Resets
 
 CACHE defaults to 1. When CACHE is greater than 1, each connection preallocates a contiguous range; unused values are discarded when the connection closes. Values returned by different connections may interleave and are not guaranteed to increase in response order.

@@ -383,6 +383,7 @@ pub(crate) struct PreparedStatementSnapshot {
     pub min_timer_execute: u64,
     pub max_timer_execute: u64,
     pub sum_errors: u64,
+    pub counters: Arc<super::prepared_counters::PreparedCounters>,
     pub memory_bytes: u64,
 }
 
@@ -409,6 +410,7 @@ impl PreparedStatementSnapshot {
             min_timer_execute: 0,
             max_timer_execute: 0,
             sum_errors: 0,
+            counters: Arc::new(Default::default()),
             memory_bytes,
         }
     }

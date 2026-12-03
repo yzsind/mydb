@@ -149,6 +149,7 @@ pub struct CursorSnapshot {
 #[derive(Debug)]
 struct CursorEntry {
     expired: AtomicBool,
+    fetching: Mutex<bool>,
     sql: Arc<str>,
     columns: u32,
     rows_fetched: AtomicU64,
@@ -173,6 +174,10 @@ impl CursorIdleCheck {
     }
 
     fn mark_idle(&self, entry: &CursorEntry) -> bool {
+        let fetching = entry.fetching.lock();
+        if *fetching {
+            return false;
+        }
         let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
         let idle_ms = self.now_ms.saturating_sub(last).max(0) as u64;
         idle_ms >= self.timeout_ms && !entry.expired.swap(true, Ordering::Relaxed)
@@ -308,6 +313,7 @@ impl CursorRegistry {
         }
         let entry = Arc::new(CursorEntry {
             expired: AtomicBool::new(false),
+            fetching: Mutex::new(false),
             sql,
             columns,
             rows_fetched: AtomicU64::new(0),
@@ -383,6 +389,16 @@ pub struct CursorHandle {
 }
 
 impl CursorHandle {
+    pub(crate) fn begin_fetch(&self) -> Option<CursorActivity> {
+        let entry = self.entry.as_ref()?;
+        let mut fetching = entry.fetching.lock();
+        if entry.expired.load(Ordering::Relaxed) {
+            return None;
+        }
+        *fetching = true;
+        Some(CursorActivity(Arc::clone(entry)))
+    }
+
     pub(crate) fn expire_if_idle(&self, check: &CursorIdleCheck) -> bool {
         let Some(entry) = self.entry.as_ref() else {
             return true;
@@ -420,6 +436,17 @@ impl CursorHandle {
                 .last_active_unix_ms
                 .store(now_unix_ms() as u64, Ordering::Relaxed);
         }
+    }
+}
+
+pub(crate) struct CursorActivity(Arc<CursorEntry>);
+impl Drop for CursorActivity {
+    fn drop(&mut self) {
+        let mut fetching = self.0.fetching.lock();
+        self.0
+            .last_active_unix_ms
+            .store(now_unix_ms() as u64, Ordering::Relaxed);
+        *fetching = false;
     }
 }
 
@@ -554,6 +581,33 @@ mod tests {
         assert_eq!(registry.stats.evicted_idle_total.load(Ordering::Relaxed), 1);
         drop(handle);
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn active_fetch_prevents_idle_expiry_and_keeps_capacity_charged() {
+        let (registry, _guard) = fresh_registry();
+        let key = CursorKey {
+            connection_id: 13,
+            statement_id: 1,
+        };
+        let handle = registry
+            .try_register(key, Arc::from("SELECT 1"), 1)
+            .unwrap();
+        let activity = handle.begin_fetch().unwrap();
+        let check = CursorIdleCheck {
+            now_ms: i64::MAX,
+            timeout_ms: 1,
+        };
+        assert!(!handle.expire_if_idle(&check));
+        assert_eq!(registry.active_count(), 1);
+        drop(activity);
+        assert!(handle.expire_if_idle(&check));
+        assert!(handle.begin_fetch().is_none());
+        assert_eq!(registry.active_count(), 1);
+        drop(handle);
+        assert_eq!(registry.active_count(), 0);
+        assert_eq!(registry.stats.evicted_idle_total.load(Ordering::Relaxed), 1);
+        assert_eq!(registry.stats.closed_total.load(Ordering::Relaxed), 1);
     }
 
     /// Minimal `ResultCursor` for named-cursor tests — yields a finite

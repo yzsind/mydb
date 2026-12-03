@@ -1234,10 +1234,30 @@ fn prepared_statements_instances_rows(registry: &SessionRegistry) -> Vec<Vec<Val
                 uval(prepared.max_timer_execute),
                 uval(0),
                 uval(prepared.sum_errors),
-                uval(0),
-                uval(0),
-                uval(0),
-                uval(0),
+                uval(
+                    prepared
+                        .counters
+                        .warnings
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                uval(
+                    prepared
+                        .counters
+                        .rows_affected
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                uval(
+                    prepared
+                        .counters
+                        .rows_sent
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                uval(
+                    prepared
+                        .counters
+                        .rows_examined
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
                 uval(0),
                 uval(0),
                 uval(0),

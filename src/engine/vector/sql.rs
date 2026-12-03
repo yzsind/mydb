@@ -69,10 +69,7 @@ pub(crate) fn eval(upper: &str, name: &str, values: &[Value]) -> Result<Value, Q
             if let Value::Vector(value) = &values[0] {
                 return codec::convert_value(value, datatype, None).map(Value::Vector);
             }
-            Ok(Value::Vector(codec::parse_typed_text(
-                &string_arg(&values[0], name)?,
-                datatype,
-            )?))
+            codec::coerce_value(values[0].clone(), datatype, None).map(Value::Vector)
         }
         "VECTOR_FROM_BINARY" => {
             let datatype = datatype_arg(&values[1], name)?;
@@ -180,8 +177,16 @@ pub(crate) fn eval(upper: &str, name: &str, values: &[Value]) -> Result<Value, Q
             let binary = explicit_binary
                 || matches!(&values[0], Value::Vector(v) if v.datatype == VectorDataType::Binary)
                 || matches!(&values[1], Value::Vector(v) if v.datatype == VectorDataType::Binary);
-            let a = vector_operand(&values[0], name, binary)?;
-            let b = vector_operand(&values[1], name, binary)?;
+            let context = (
+                if binary {
+                    VectorDataType::Binary
+                } else {
+                    VectorDataType::Float32
+                },
+                None,
+            );
+            let a = vector_operand(&values[0], name, context.0, context.1)?;
+            let b = vector_operand(&values[1], name, context.0, context.1)?;
             let metric = match upper {
                 "L2_DISTANCE" => Metric::L2,
                 "COSINE_DISTANCE" => Metric::Cosine,
@@ -229,24 +234,22 @@ fn datatype_arg(value: &Value, name: &str) -> Result<VectorDataType, QueryError>
 }
 
 fn vector_value<'a>(v: &'a Value, name: &str) -> Result<Cow<'a, VectorValue>, QueryError> {
-    vector_operand(v, name, false)
+    vector_operand(v, name, VectorDataType::Float32, None)
 }
 fn vector_operand<'a>(
     v: &'a Value,
     name: &str,
-    binary: bool,
+    datatype: VectorDataType,
+    dimension: Option<u32>,
 ) -> Result<Cow<'a, VectorValue>, QueryError> {
     if let Value::Vector(v) = v {
         return Ok(Cow::Borrowed(v));
     }
-    let text = string_arg(v, name)?;
-    Ok(Cow::Owned(codec::parse_typed_text(
-        &text,
-        if binary {
-            VectorDataType::Binary
-        } else {
-            VectorDataType::Float32
-        },
+    let _ = name;
+    Ok(Cow::Owned(codec::coerce_value(
+        v.clone(),
+        datatype,
+        dimension,
     )?))
 }
 

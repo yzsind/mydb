@@ -16,7 +16,7 @@ TO_VECTOR(value [, datatype])
 
 | Parameter | Required | Accepted Types | Description |
 | --- | --- | --- | --- |
-| `value` | Yes | Vector array text or native VECTOR | Input coordinates or numeric datatype conversion |
+| `value` | Yes | Vector array text, native payload bytes, or native VECTOR | Input coordinates, typed payload, or numeric datatype conversion |
 | `datatype` | No | Case-insensitive datatype string | FLOAT32 (default), FLOAT16, BFLOAT16, INT8 or BINARY |
 
 ## Return Value
@@ -42,7 +42,8 @@ FLOAT16	3
 ## Notes
 
 - Floating elements must remain finite after conversion. Reduced float types round to their precision; INT8 requires integers in [-128,127] and BINARY requires 0/1.
-- Raw payloads require VECTOR_FROM_BINARY(payload,datatype,dimension); raw byte length is not a datatype guess. Numeric casts also support CAST(value AS VECTOR(n,datatype)).
+- Raw payload bytes use the supplied datatype (FLOAT32 when omitted); their length must fit that datatype. Use VECTOR_FROM_BINARY(payload,datatype,dimension) to validate an explicit dimension. Numeric casts also support CAST(value AS VECTOR(n,datatype)).
+- Distance functions interpret raw payloads using the native datatype/dimension of the other vector operand. HAMMING_DISTANCE and JACCARD_DISTANCE supply a BINARY context when neither operand is already typed. A two-byte BINARY payload therefore requires a BINARY context; an untyped CAST AS VECTOR still defaults to FLOAT32.
 - See [native datatype limits](README.md#native-datatype-limits) for dimensions, payload layout and the default NATIVE client display. Use VECTOR_TO_STRING to display coordinates as text.
 
 ## Related Functions

@@ -718,7 +718,14 @@ fn compile_descriptor_lob_projection(
             "LENGTH" | "OCTET_LENGTH" => {
                 let [arg] = args.as_slice() else { return None };
                 let column = expr_column_index(arg, table)?;
-                if !table.row_codec.is_text_or_binary_lob_column(column) {
+                if !table.row_codec.is_text_or_binary_lob_column(column)
+                    || table.columns[column]
+                        .charset
+                        .as_deref()
+                        .is_some_and(|charset| {
+                            !matches!(charset, "binary" | "utf8mb4" | "utf8mb3" | "utf8")
+                        })
+                {
                     return None;
                 }
                 DescriptorLobProjection::Length { column }

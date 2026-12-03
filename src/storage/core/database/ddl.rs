@@ -2908,6 +2908,7 @@ impl Database {
         self.reject_policy_dependency_column_ddl(&snapshot)?;
         reject_column_referenced_by_check(&snapshot, column_name)?;
         reject_column_referenced_by_generated(&snapshot, column_name)?;
+        reject_column_referenced_by_default(&snapshot, column_name)?;
         let (drop_indexes, rebuild_indexes) =
             plan_index_cascade_for_drop_column(&snapshot, column_name)?;
         if snapshot.primary_key.iter().any(|name| name.eq_ignore_ascii_case(column_name)) {
@@ -3897,6 +3898,7 @@ impl Database {
                     candidate.column_index(column_name).map_err(|_| error(crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY, format!("Can't DROP '{column_name}'; check that column/key exists")))?;
                     reject_column_referenced_by_check(&candidate, column_name)?;
                     reject_column_referenced_by_generated(&candidate, column_name)?;
+                    reject_column_referenced_by_default(&candidate, column_name)?;
                     // P0-8 — same partition-column guard as the single-action
                     // DROP COLUMN path (see drop_column) so multi-action ALTER
                     // TABLE fails early before any physical work is scheduled.
@@ -4195,12 +4197,9 @@ impl Database {
     /// of any *other* table — i.e. it is reversible simply by re-publishing
     /// the pre-ALTER schema. Used to make an all-metadata multi-action ALTER
     /// statement atomic (snapshot up front, restore on any mid-loop
-    /// failure). Anything that rewrites the heap (COPY), builds/drops/renames
-    /// an index / heap / LOB file, or propagates into another table
-    /// (RENAME COLUMN rewrites inbound FK `referenced_columns`) is **not**
-    /// reversible this way and deliberately keeps the sequential path — a
-    /// schema-only restore after an irreversible physical mutation would
-    /// corrupt, which is exactly the failure mode we refuse to introduce.
+    /// failure). Stable column identities also restore inbound FK names
+    /// changed by RENAME COLUMN. Heap rewrites and index file mutations
+    /// require a separate candidate-generation publication.
     pub fn alter_action_is_metadata_reversible(
         &self,
         table_name: &str,
@@ -4230,15 +4229,6 @@ impl Database {
             // (catalog + row-layout only). A COPY rewrite is irreversible by
             // schema restore.
             A::AddColumn(_) | A::ModifyColumn(_) | A::ChangeColumn { .. } => {
-                if let A::ChangeColumn { old_name, new_def } = action {
-                    if !old_name.eq_ignore_ascii_case(&new_def.name) {
-                        let table = self.table(table_name)?;
-                        if !table.foreign_keys.is_empty() || !table.fk_referenced_by.is_empty() {
-                            // Schema-only rollback cannot restore other tables' FK names.
-                            return Ok(false);
-                        }
-                    }
-                }
                 !self.alter_action_requires_copy(table_name, action)?
                     || self.alter_action_validation_only(table_name, action)?
             }
@@ -4247,10 +4237,7 @@ impl Database {
                 let (drop, rebuild) = plan_index_cascade_for_drop_column(&table, name)?;
                 drop.is_empty() && rebuild.is_empty()
             }
-            A::RenameColumn { .. } => {
-                let table = self.table(table_name)?;
-                table.foreign_keys.is_empty() && table.fk_referenced_by.is_empty()
-            }
+            A::RenameColumn { .. } => true,
             // Everything else touches a physical file or another table.
             _ => false,
         })
@@ -4298,16 +4285,6 @@ impl Database {
         let _internal_compensation = crate::binlog::suspend_ddl_txn_context();
         let current = self.snapshot_table_schema(table_name)?;
         self.rebind_index_runtime_names(&current, &snapshot);
-        if !current.foreign_keys.is_empty() {
-            // RENAME INDEX also changes derived inbound backing-index names.
-            // Restore them together with the child's descriptor on rollback.
-            let mut catalog = self.catalog_write()?;
-            catalog.tables.insert(
-                table_key(&snapshot.database, &snapshot.name),
-                snapshot.clone(),
-            );
-            build_fk_runtime(&mut catalog);
-        }
         let result = self.replace_table_schema_in_catalog(table_name, snapshot.as_ref().clone());
         if let Err(err) = &result {
             self.quarantine_mvcc(format!("metadata ALTER rollback failed: {}", err.message()));
@@ -5404,6 +5381,7 @@ impl Database {
         self.reject_policy_dependency_column_ddl(&snapshot)?;
         reject_column_referenced_by_check(&snapshot, column_name)?;
         reject_column_referenced_by_generated(&snapshot, column_name)?;
+        reject_column_referenced_by_default(&snapshot, column_name)?;
         // P0-8 — a column referenced by the table's PARTITION BY /
         // SUBPARTITION BY clause cannot be dropped without desynchronizing
         // the partition definition. Reject cleanly before any physical
@@ -7012,6 +6990,7 @@ impl Database {
                     }
                     reject_column_referenced_by_check(&candidate, column_name)?;
                     reject_column_referenced_by_generated(&candidate, column_name)?;
+                    reject_column_referenced_by_default(&candidate, column_name)?;
                     reject_column_referenced_by_partitioning(&candidate, column_name)?;
                     self.fk_reject_column_referenced(&candidate, column_name)?;
                     let (drop_names, rebuilt) =
@@ -7308,7 +7287,7 @@ impl Database {
         let pos = table
             .columns
             .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&new_schema.name))
+            .position(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
             .ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_BAD_FIELD_ERROR,
@@ -7367,7 +7346,7 @@ impl Database {
             && table
                 .columns
                 .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&new_schema.name))
+                .any(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
         {
             return Err(error(
                 crate::error::catalog::ER_DUP_FIELDNAME,
@@ -7563,13 +7542,11 @@ impl Database {
         let source = self.table(table_name)?;
         let rebuild_fk = !source.foreign_keys.is_empty() || !source.fk_referenced_by.is_empty()
             || !candidate.foreign_keys.is_empty() || !candidate.fk_referenced_by.is_empty();
-        let renames: Vec<_> = source
-            .columns
-            .iter()
-            .zip(&candidate.columns)
-            .filter(|(old, new)| old.column_id == new.column_id && old.name != new.name)
-            .map(|(old, new)| (old.name.clone(), new.name.clone()))
-            .collect();
+        let target_names: HashMap<_, _> = candidate.columns.iter().map(|c| (c.column_id, &c.name)).collect();
+        let renames: Vec<_> = source.columns.iter().filter_map(|old| {
+            let new = target_names.get(&old.column_id)?;
+            (old.name != **new).then(|| (old.name.clone(), (*new).clone()))
+        }).collect();
         let dependent_keys: BTreeSet<_> = if renames.is_empty() {
             BTreeSet::new()
         } else {

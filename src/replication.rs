@@ -3077,7 +3077,16 @@ impl ChannelRunner {
             EventData::FormatDescriptionEvent(_) | EventData::PreviousGtidsEvent(_) => {}
             EventData::RotateEvent(ev) => {
                 *current_file = decode_binlog_file_name(ev.name_raw())?;
-                if !ev.is_fake() {
+                // MySQL's synthetic dump/reconnect Rotate carries the target
+                // position (often 4) in its body. The library's is_fake()
+                // checks only that body position, so inspect the header too.
+                let header = event.header();
+                let synthetic = ev.is_fake()
+                    || header
+                        .flags()
+                        .contains(mysql_common::binlog::consts::EventFlags::LOG_EVENT_ARTIFICIAL_F)
+                    || (header.timestamp() == 0 && header.log_pos() == 0);
+                if !synthetic {
                     if txn.active || txn.event_count != 0 || txn.gtid.is_some() {
                         return Err(error(
                             crate::error::catalog::ER_BINLOG_FATAL_ERROR,
@@ -4128,7 +4137,53 @@ impl ChannelRunner {
                     });
                     continue;
                 }
-                let targets = extract_ddl_target_tables(sql, database);
+                let mut targets = extract_ddl_target_tables(sql, database);
+                // DROP TRIGGER has no table name in the QUERY_EVENT. Retain the
+                // source CREATE's owner even when the trigger was filtered out.
+                // Catalog properties are WAL-backed and survive receiver restart.
+                if let Ok(statement) = crate::parser::parse_statement(sql) {
+                    let channel = self.status_snapshot().channel;
+                    let db = self.engine.db_handle();
+                    let identity = |name: &str| {
+                        let (schema, trigger) = split_qualified(name, database);
+                        replication_property_key(
+                            "trigger-owner",
+                            &channel,
+                            format!(
+                                "{}.{}",
+                                schema.to_ascii_lowercase(),
+                                trigger.to_ascii_lowercase()
+                            )
+                            .as_bytes(),
+                        )
+                    };
+                    match statement {
+                        Statement::CreateTrigger(trigger) => {
+                            let owner = split_qualified(&trigger.table, database);
+                            let encoded = serde_json::to_string(&owner)
+                                .map_err(|err| xa_relay_error(err.to_string()))?;
+                            db.set_replication_property(&identity(&trigger.name), Some(&encoded))?;
+                        }
+                        Statement::DropTrigger { name, .. } => {
+                            let owner = match db.replication_property(&identity(&name))? {
+                                Some(value) => {
+                                    Some(serde_json::from_str::<(String, String)>(&value).map_err(
+                                        |err| {
+                                            xa_relay_error(format!("invalid trigger owner: {err}"))
+                                        },
+                                    )?)
+                                }
+                                None => db
+                                    .trigger_definition(database, &name)
+                                    .map(|trigger| (trigger.table_database, trigger.table_name)),
+                            };
+                            if let Some(owner) = owner {
+                                targets = vec![owner];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if !targets.is_empty() {
                     // db-level was already checked against the *default* schema
                     // above; DDL must apply only the table-level rules to the
@@ -6115,12 +6170,16 @@ fn parse_change_source_onto(
             }
             "SOURCE_PORT" | "MASTER_PORT" => {
                 endpoint_specified = true;
-                cfg.source_port = value.parse().map_err(|_| {
-                    error(
-                        crate::error::catalog::ER_PARSE_ERROR,
-                        format!("invalid source port '{value}'"),
-                    )
-                })?
+                cfg.source_port = value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| {
+                        error(
+                            crate::error::catalog::ER_PARSE_ERROR,
+                            format!("invalid source port '{value}'"),
+                        )
+                    })?
             }
             "SOURCE_USER" | "MASTER_USER" => cfg.source_user = value,
             "SOURCE_PASSWORD" | "MASTER_PASSWORD" => cfg.source_password = value,
@@ -6319,6 +6378,11 @@ fn parse_change_source_onto(
                 ))
             }
         }
+    }
+    if cfg.auto_position && (file_specified || pos_specified) {
+        return Err(crate::error::catalog::ER_WRONG_ARGUMENTS.error(
+            "SOURCE_AUTO_POSITION=1 cannot be combined with SOURCE_LOG_FILE or SOURCE_LOG_POS",
+        ));
     }
     validate_channel_name(&cfg.channel)?;
     // Explicit endpoint changes discard coordinates from the previous source,
@@ -7072,6 +7136,26 @@ fn ddl_filter_tokens(sql: &str) -> Vec<String> {
 /// shapes we cannot decompose (in which case the caller must fall back to
 /// applying the statement unconditionally rather than filtering it).
 fn extract_ddl_target_tables(sql: &str, default_db: &str) -> Vec<(String, String)> {
+    if let Ok(statement) = crate::parser::parse_statement(sql) {
+        match statement {
+            Statement::DropView { names, .. } => {
+                return names
+                    .iter()
+                    .map(|name| split_qualified(&name.to_string(), default_db))
+                    .collect()
+            }
+            Statement::AlterTable(alter) => {
+                let mut targets = vec![split_qualified(&alter.table, default_db)];
+                for action in alter.actions {
+                    if let crate::parser::AlterAction::RenameTable { new_name } = action {
+                        targets.push(split_qualified(&new_name, &targets[0].0));
+                    }
+                }
+                return targets;
+            }
+            _ => {}
+        }
+    }
     let stripped = strip_leading_sql_comments(sql);
     let owned_tokens = ddl_filter_tokens(&stripped);
     let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
@@ -7445,7 +7529,9 @@ fn replication_dir(data_dir: &Path) -> PathBuf {
 
 /// Native bootstrap can create this shared directory before Database::open.
 /// Use the same no-follow, server-owner and private-mode policy as channels.
-pub(crate) fn prepare_private_metadata_directory(data_dir: &Path) -> std::io::Result<()> {
+/// Writable process startup calls this under the data-directory lock before
+/// recovery, so unsupported filesystem permissions fail before expensive I/O.
+pub fn prepare_private_metadata_directory(data_dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(data_dir)?;
     private_metadata::ChannelDirectory::prepare_replication(data_dir)
 }
@@ -8813,6 +8899,7 @@ mod tests {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
         let (runtime, runner) = make_split_runner(dir.path(), engine);
+        let initial_status = runner.status_snapshot();
         for checksum in [
             BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_CRC32,
             BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF,
@@ -8845,8 +8932,8 @@ mod tests {
                     .unwrap();
                 assert_eq!(file, name);
                 let status = runtime.status.lock().unwrap();
-                assert_eq!(status.source_log_file, name);
-                assert_eq!(status.source_log_pos, 4);
+                assert_eq!(status.source_log_file, initial_status.source_log_file);
+                assert_eq!(status.source_log_pos, initial_status.source_log_pos);
             }
         }
         let mut bytes = initial_rotate_bytes(
@@ -9585,7 +9672,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, 0);
-        let bytes = initial_rotate_bytes(b"bin.000002", BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF);
+        let mut bytes =
+            initial_rotate_bytes(b"bin.000002", BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF);
+        // A persisted source rotation has a real timestamp and no artificial flag.
+        bytes[..4].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[17..19].copy_from_slice(&0_u16.to_le_bytes());
         let mut reader = EventStreamReader::new(BinlogVersion::Version4);
         let event = reader.read(bytes.as_slice()).unwrap().unwrap();
         runner
@@ -9627,6 +9718,51 @@ mod tests {
         );
         assert!(status.executed_gtid_set.is_empty());
         assert_eq!(status.applied_events, 0);
+    }
+
+    #[test]
+    fn synthetic_reconnect_rotation_cannot_rewind_durable_progress() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine);
+        runner
+            .append_relay(
+                "bin.000002",
+                1285068,
+                None,
+                &RelayOp::TxnCommit {
+                    event_count: 0,
+                    commit_ts: 0,
+                },
+            )
+            .unwrap();
+        runner.finish_io_attempt().unwrap();
+        let durable = runtime.relay_gate.lock().unwrap().durable_offset;
+        runner.sql_apply_available(durable).unwrap();
+        for checksum in [
+            BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_OFF,
+            BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_CRC32,
+        ] {
+            let bytes = initial_rotate_bytes(b"bin.000002", checksum);
+            let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+            reader.set_checksum_alg(checksum);
+            let event = reader.read(bytes.as_slice()).unwrap().unwrap();
+            runner
+                .handle_source_event(
+                    &event,
+                    &mut "bin.000001".to_string(),
+                    0,
+                    &mut HashMap::new(),
+                    &mut TxnBuffer::default(),
+                )
+                .unwrap();
+            runner.finish_io_attempt().unwrap();
+            assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, durable);
+            runner.sql_apply_available(durable).unwrap();
+            let status = runtime.status.lock().unwrap();
+            assert_eq!(status.exec_source_log_file, "bin.000002");
+            assert_eq!(status.exec_source_log_pos, 1285068);
+        }
     }
 
     #[test]
@@ -11695,5 +11831,21 @@ mod audit1031_json_diff_tests {
         let err = binlog_value_to_mydb(&event, &DataTypeKind::Json, false, None, Some(&base))
             .unwrap_err();
         assert!(err.message().contains("invalid UTF-8"));
+    }
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_view_and_alter_rename_targets_use_full_table_filters() {
+        assert_eq!(
+            extract_ddl_target_tables("DROP VIEW IF EXISTS app.v1,app.v2", "test"),
+            vec![("app".into(), "v1".into()), ("app".into(), "v2".into())]
+        );
+        assert_eq!(
+            extract_ddl_target_tables("ALTER TABLE app.t RENAME TO ignored", "test"),
+            vec![("app".into(), "t".into()), ("app".into(), "ignored".into())]
+        );
     }
 }

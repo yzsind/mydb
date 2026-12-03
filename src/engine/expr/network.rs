@@ -104,9 +104,9 @@ impl NetworkFunction {
                 }
             }
             Self::InetNtoa => {
-                let number = match value {
-                    Value::UInt(n) if *n <= u32::MAX as u64 => *n as u32,
-                    Value::Int(n) if (0..=u32::MAX as i64).contains(n) => *n as u32,
+                let integer = cast_to_integer(value, false)?;
+                let number = match integer {
+                    Value::Int(n) if (0..=u32::MAX as i64).contains(&n) => n as u32,
                     _ => {
                         return invalid_string_function_value(
                             "integer",
@@ -292,8 +292,7 @@ pub(crate) fn append_ipv6(octets: [u8; 16], out: &mut Vec<u8>) {
 
     // MySQL renders IPv4-compatible and IPv4-mapped addresses with a dotted
     // tail, including the legacy all-zero prefix form.
-    let ipv4_tail = u32::from_be_bytes([octets[12], octets[13], octets[14], octets[15]]);
-    if words[..6].iter().all(|word| *word == 0) && ipv4_tail > 1 {
+    if words[..6].iter().all(|word| *word == 0) && words[6] != 0 {
         out.extend_from_slice(b"::");
         append_ipv4(octets[12..].try_into().expect("four octets"), out);
         return;
@@ -359,8 +358,7 @@ mod tests {
 
         // MySQL renders IPv4-compatible and IPv4-mapped addresses with a dotted
         // tail, including the legacy all-zero prefix form.
-        let ipv4_tail = u32::from_be_bytes([octets[12], octets[13], octets[14], octets[15]]);
-        if words[..6].iter().all(|word| *word == 0) && ipv4_tail > 1 {
+        if words[..6].iter().all(|word| *word == 0) && words[6] != 0 {
             return format!(
                 "::{}.{}.{}.{}",
                 octets[12], octets[13], octets[14], octets[15]

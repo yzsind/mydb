@@ -352,12 +352,16 @@ pub(super) fn execute(
     // it would acquire locks for a statement that cannot return any rows.
     let skip_locked = skip_locked && output_limit != Some(0);
     let mut held = HashSet::new();
+    let mut newly_held = HashSet::new();
     let mut skipped = HashSet::new();
     loop {
         crate::engine::cancel::check_cancelled()?;
-        let (mut current, _snapshot) =
-            db.session_statement_view_with_guard(txn.txn_id, txn.isolation, None, false);
-        current.snapshot_scn = u64::MAX;
+        let (current, _snapshot) = db.session_statement_view_with_guard(
+            txn.txn_id,
+            txn.isolation,
+            Some(txn.snapshot_scn),
+            false,
+        );
         let mut query = stmt.clone();
         query.for_update = false;
         query.lock_clause = None;
@@ -406,13 +410,22 @@ pub(super) fn execute(
         let alias = visible_name(&query.from[0]);
         let token = bind_source(
             db,
-            current,
+            if clauses[0].is_some() {
+                TxnView {
+                    snapshot_scn: u64::MAX,
+                    ..current
+                }
+            } else {
+                current
+            },
             &mut query.from[0],
             &mut query.derived,
             &mut sources,
             &mut stores,
             &skipped,
-            clauses[0].is_some(),
+            clauses[0]
+                .as_ref()
+                .is_some_and(|clause| clause.mode == crate::parser::LockClauseMode::ForUpdate),
         )?;
         query.table = Some(query.from[0].name.clone());
         query.projection.push(SelectItem::Expr {
@@ -423,13 +436,22 @@ pub(super) fn execute(
             let alias = visible_name(&join.table);
             let token = bind_source(
                 db,
-                current,
+                if clauses[index + 1].is_some() {
+                    TxnView {
+                        snapshot_scn: u64::MAX,
+                        ..current
+                    }
+                } else {
+                    current
+                },
                 &mut join.table,
                 &mut join.derived,
                 &mut sources,
                 &mut stores,
                 &skipped,
-                clauses[index + 1].is_some(),
+                clauses[index + 1]
+                    .as_ref()
+                    .is_some_and(|clause| clause.mode == crate::parser::LockClauseMode::ForUpdate),
             )?;
             query.projection.push(SelectItem::Expr {
                 expr: Expr::CompoundIdentifier(vec![alias, token.clone()]),
@@ -505,6 +527,26 @@ pub(super) fn execute(
             if skip_locked && output_offset > 0 {
                 result.rows.drain(..output_offset.min(result.rows.len()));
             }
+            if skip_locked && !aggregate {
+                let mut needed = HashSet::new();
+                for row in &result.rows {
+                    for (index, source) in sources.iter().enumerate() {
+                        let position = match &row[token_offset + index] {
+                            Value::UInt(n) => Some(*n as usize),
+                            Value::Int(n) => Some(*n as usize),
+                            _ => None,
+                        };
+                        if let Some(position) = position {
+                            needed.insert((index, source.rows[position]));
+                        }
+                    }
+                }
+                for &(index, origin) in &newly_held {
+                    if !needed.contains(&(index, origin)) {
+                        db.release_new_row_lock(txn.txn_id, origin.storage_id, origin.row_id);
+                    }
+                }
+            }
             result.columns.truncate(visible_width);
             for row in &mut result.rows {
                 row.truncate(visible_width);
@@ -519,9 +561,19 @@ pub(super) fn execute(
             };
             let source = &sources[i];
             let rows = candidates[i].iter().copied().collect::<Vec<_>>();
+            let previously_held = rows
+                .iter()
+                .copied()
+                .filter(|origin| {
+                    db.txn_holds_row_lock(txn.txn_id, origin.storage_id, origin.row_id)
+                })
+                .collect::<HashSet<_>>();
             let acquired =
                 super::dml::apply_lock_clause(db, current, &source.table, &rows, clause)?;
             for row in &acquired {
+                if !previously_held.contains(row) {
+                    newly_held.insert((i, *row));
+                }
                 held.insert((i, *row));
             }
             for row in rows {

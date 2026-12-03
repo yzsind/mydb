@@ -1317,7 +1317,8 @@ pub(crate) fn repair_entry_live_for(
     state: Option<(TxnStatus, Option<u64>)>,
     durable_commit_scn: impl FnOnce(u64) -> Option<u64>,
 ) -> bool {
-    writer != txn.txn_id
+    !txn.dirty_read
+        && writer != txn.txn_id
         && match state {
             None => durable_commit_scn(writer).is_some_and(|scn| scn > txn.snapshot_scn),
             Some((TxnStatus::Active | TxnStatus::Prepared, _)) => true,
@@ -3792,6 +3793,48 @@ impl LockManager {
 
     pub(crate) fn row_lock_held_by_txn(&self, txn_id: u64, table_id: u64, row_id: RowId) -> bool {
         Self::row_lock_held_by(&self.locks, table_id, row_id, txn_id)
+    }
+
+    pub(crate) fn release_new_exact_row(
+        &mut self,
+        txn_id: u64,
+        table_id: u64,
+        row_id: RowId,
+    ) -> bool {
+        let Some(log) = self.lock_log.get_mut(&txn_id) else {
+            return false;
+        };
+        let mut found = false;
+        let length = log.entries.len();
+        let mut released_tail = false;
+        for (index, held) in log.entries.iter_mut().enumerate().rev() {
+            match held {
+                HeldLock::Row(table, row) | HeldLock::RowMode(table, row, _)
+                    if *table == table_id && *row == row_id =>
+                {
+                    *held = HeldLock::Rows(table_id, Vec::new());
+                    found = true;
+                    released_tail = index + 1 == length;
+                    break;
+                }
+                HeldLock::Rows(table, rows) if *table == table_id => {
+                    if let Some(index) = rows.iter().position(|row| *row == row_id) {
+                        rows.remove(index);
+                        found = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if released_tail {
+            log.entries.pop();
+        }
+        if found {
+            Self::release_row_owner(&mut self.locks, table_id, row_id, txn_id);
+            self.clear_unblocked_waits_for_owner(txn_id);
+        }
+        found
     }
 
     pub(crate) fn release_last_exact_row(

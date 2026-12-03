@@ -30,6 +30,29 @@ pub(super) fn lock_select_rows_for_update(
     txn: TxnView,
     stmt: &Select,
 ) -> Result<Option<Vec<crate::storage::DmlRowRef>>, QueryError> {
+    lock_select_rows_with_policy(db, txn, stmt, true)
+}
+fn lock_select_rows_with_policy(
+    db: &Arc<Database>,
+    txn: TxnView,
+    stmt: &Select,
+    enforce_rls: bool,
+) -> Result<Option<Vec<crate::storage::DmlRowRef>>, QueryError> {
+    loop {
+        crate::engine::cancel::check_cancelled()?;
+        match lock_select_rows_attempt(db, txn, stmt, enforce_rls) {
+            Err(err) if err.is_internal(crate::error::InternalErrorKind::OrderChanged) => continue,
+            result => return result,
+        }
+    }
+}
+
+fn lock_select_rows_attempt(
+    db: &Arc<Database>,
+    txn: TxnView,
+    stmt: &Select,
+    enforce_rls: bool,
+) -> Result<Option<Vec<crate::storage::DmlRowRef>>, QueryError> {
     if stmt.for_update && stmt.derived.is_some() {
         return Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -71,19 +94,23 @@ pub(super) fn lock_select_rows_for_update(
             .error("Row locking is not supported for virtual system catalog tables"));
     }
     let table = db.table(stmt.table.as_deref().unwrap_or_default())?;
+    let rls_command = if stmt
+        .lock_clause
+        .as_ref()
+        .is_some_and(|clause| clause.mode == crate::parser::LockClauseMode::ForShare)
+    {
+        crate::parser::rls::Command::Select
+    } else {
+        crate::parser::rls::Command::Update
+    };
     let secured;
-    let stmt = if crate::engine::rls::might_require_binding(db, &table)
-        && crate::engine::rls::binding(db, &table, crate::parser::rls::Command::Update, false)?
-            .is_some()
+    let stmt = if enforce_rls
+        && crate::engine::rls::might_require_binding(db, &table)
+        && crate::engine::rls::binding(db, &table, rls_command, false)?.is_some()
     {
         let mut select = stmt.clone();
-        select.selection = super::rls::dml_filter(
-            db,
-            &table,
-            crate::parser::rls::Command::Update,
-            true,
-            select.selection.take(),
-        )?;
+        select.selection =
+            super::rls::dml_filter(db, &table, rls_command, true, select.selection.take())?;
         secured = select;
         &secured
     } else {
@@ -145,7 +172,10 @@ pub(super) fn lock_select_rows_for_update(
             }
         }
     }
-    if fulltext.is_empty() && stmt.from[0].sample.is_none() {
+    if fulltext.is_empty()
+        && stmt.from[0].sample.is_none()
+        && (stmt.order_by.is_empty() || stmt.limit.is_none())
+    {
         if let Some(row_ids) = ordered_select_for_update_candidates(db, txn, &table, stmt)? {
             return Ok(Some(row_ids));
         }
@@ -225,6 +255,7 @@ pub(super) fn lock_select_rows_for_update(
     let offset = select_offset(stmt)?;
     let limit = select_limit(stmt)?.unwrap_or(usize::MAX);
     let mut locked = Vec::new();
+    let mut new_locks = Vec::new();
     let mut matched_count = 0usize;
     for row in matched {
         if locked.len() >= limit {
@@ -235,8 +266,41 @@ pub(super) fn lock_select_rows_for_update(
         if apply_lock_clause(db, txn, &table, &[row_ref], lock_clause.clone())?.is_empty() {
             continue;
         }
+        if !held {
+            new_locks.push(row_ref);
+        }
         let current = db.dml_candidate_row_at_for_write(&table, row_ref, txn)?;
         let matches = if let Some(current) = current {
+            let mut changed = false;
+            if stmt.limit.is_some() && row.values != current.values {
+                for item in &stmt.order_by {
+                    let before = eval_expr(&item.expr, &table, &row.values)?;
+                    let after = eval_expr(&item.expr, &table, &current.values)?;
+                    let mut field = crate::engine::executor::sort::SortField::from_order_by(item);
+                    field.collation_id = crate::engine::expr::expr_collation(&item.expr, &table)
+                        .map(|info| info.collation_id);
+                    changed |= !crate::engine::executor::sort::compare_value_for_sort(
+                        &before, &after, field,
+                    )
+                    .is_eq();
+                }
+            }
+            if changed {
+                for origin in new_locks.into_iter().rev() {
+                    db.release_new_row_lock(txn.txn_id, origin.storage_id, origin.row_id);
+                }
+                if crate::engine::http::sent() {
+                    return Err(crate::engine::http::error(
+                        "ER_HTTP_REPLAY_FORBIDDEN",
+                        "ordered lock recheck requires replay after an HTTP send",
+                    ));
+                }
+                return Err(QueryError::internal_control(
+                    crate::error::InternalErrorKind::OrderChanged,
+                    crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+                    "ordered candidates changed while acquiring locks",
+                ));
+            }
             let _rowid = crate::storage::rowid::RowScope::enter(&table, row_ref)?;
             let _scores = fulltext.enter(row_ref);
             stmt.selection
@@ -249,12 +313,14 @@ pub(super) fn lock_select_rows_for_update(
         };
         if !matches {
             if !held {
-                db.release_new_point_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
+                db.release_new_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
             }
             continue;
         }
         if matched_count >= offset {
             locked.push(row_ref);
+        } else if !held {
+            db.release_new_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
         }
         matched_count += 1;
     }
@@ -420,7 +486,15 @@ pub(super) fn execute_locked_single_table_select(
             db,
             txn,
             &table,
-            crate::parser::rls::Command::Update,
+            if stmt
+                .lock_clause
+                .as_ref()
+                .is_some_and(|clause| clause.mode == crate::parser::LockClauseMode::ForShare)
+            {
+                crate::parser::rls::Command::Select
+            } else {
+                crate::parser::rls::Command::Update
+            },
             false,
             &row.values,
         )? {
@@ -447,7 +521,11 @@ pub(super) fn execute_locked_single_table_select(
     if !stmt.order_by.is_empty() {
         // Resolve NULL placement (which reads the MYDB_ORDER_BY_NULLS env
         // default) exactly once per sort, not once per comparison.
-        let sort_fields = crate::engine::executor::sort::fields_from_order_by(&stmt.order_by);
+        let mut sort_fields = crate::engine::executor::sort::fields_from_order_by(&stmt.order_by);
+        for (field, item) in sort_fields.iter_mut().zip(&stmt.order_by) {
+            field.collation_id = crate::engine::expr::expr_collation(&item.expr, &table)
+                .map(|info| info.collation_id);
+        }
         rows.sort_by(|left, right| {
             crate::engine::executor::sort::compare_sort_keys(&sort_fields, &left.1, &right.1)
         });
@@ -482,6 +560,14 @@ pub(super) fn execute_update(
     mut stmt: Update,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    if txn.isolation == IsolationLevel::Serializable {
+        acquire_serializable_select_table_locks(
+            db,
+            session,
+            txn,
+            &Statement::Update(stmt.clone()),
+        )?;
+    }
     let _dml_expression_guard = crate::engine::expr::DmlExpressionGuard::new();
     let _ignore_coercion = crate::storage::DmlIgnoreCoercionGuard::new(stmt.ignore);
     crate::engine::cancel::check_cancelled()?;
@@ -1686,6 +1772,14 @@ pub(super) fn execute_delete(
     mut stmt: Delete,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    if txn.isolation == IsolationLevel::Serializable {
+        acquire_serializable_select_table_locks(
+            db,
+            session,
+            txn,
+            &Statement::Delete(stmt.clone()),
+        )?;
+    }
     let _dml_expression_guard = crate::engine::expr::DmlExpressionGuard::new();
     crate::engine::cancel::check_cancelled()?;
     // `sql_safe_updates` guard — same MySQL semantics as UPDATE.
@@ -1761,7 +1855,7 @@ pub(super) fn execute_delete(
             .flatten(),
         &stmt.order_by,
         stmt.limit.as_ref(),
-        false,
+        !selection_is_correlated && !stmt.ignore,
     )?;
     let has_delete_triggers = table_has_delete_triggers(db, &stmt.table);
     if let Some(candidate_set) = ordered_limited_candidates {
@@ -2219,6 +2313,37 @@ pub(super) fn ordered_limited_dml_candidates(
     limit: Option<&LimitValue>,
     limit_counts_matches: bool,
 ) -> Result<Option<DmlCandidateSet>, QueryError> {
+    if !order_by.is_empty() && limit.is_some() {
+        let source = crate::parser::TableRef {
+            name: table.qualified_name(),
+            alias: None,
+            system_time: None,
+            sample: None,
+            index_hints: Vec::new(),
+            partitions: Vec::new(),
+            column_aliases: Vec::new(),
+            generate_series: None,
+            graph_table: None,
+        };
+        let select = Select {
+            table: Some(source.name.clone()),
+            from: vec![source],
+            selection: selection.cloned(),
+            order_by: order_by.to_vec(),
+            limit: if limit_counts_matches {
+                limit.cloned()
+            } else {
+                Some(LimitValue::Rows(usize::MAX))
+            },
+            for_update: true,
+            ..Select::default()
+        };
+        let rows = lock_select_rows_with_policy(db, txn, &select, false)?.unwrap_or_default();
+        return Ok(Some(DmlCandidateSet {
+            rows,
+            limit: optional_limit_value(limit)?,
+        }));
+    }
     let fulltext = dml_fulltext_providers(db, txn, table, selection, order_by)?;
     if order_by.is_empty() && limit.is_none() && fulltext.is_empty() {
         return Ok(None);
@@ -2738,11 +2863,7 @@ fn ordered_index_limited_dml_candidates_with_lock(
                     .unwrap_or(false);
                 if !matches {
                     if !held {
-                        db.release_new_point_row_lock(
-                            txn.txn_id,
-                            row_ref.storage_id,
-                            row_ref.row_id,
-                        );
+                        db.release_new_row_lock(txn.txn_id, row_ref.storage_id, row_ref.row_id);
                     }
                     continue;
                 }

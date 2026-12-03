@@ -71,7 +71,17 @@ fn binary_column(c: &Column) -> bool {
         || matches!(c.column_type, ColumnType::Blob | ColumnType::VarString)
             && c.source.collation_id == Some(crate::charset::BINARY_COLLATION_ID)
 }
+pub fn validate_param(raw: &RawValue, s: &SessionContext) -> std::result::Result<(), QueryError> {
+    decode_param(raw, s, false).map(|_| ())
+}
 pub fn param(raw: &RawValue, s: &SessionContext) -> std::result::Result<Value, QueryError> {
+    decode_param(raw, s, true)
+}
+fn decode_param(
+    raw: &RawValue,
+    s: &SessionContext,
+    convert_temporal: bool,
+) -> std::result::Result<Value, QueryError> {
     let text = raw.get();
     let j: Json = serde_json::from_str(text).map_err(|_| invalid())?;
     match j {
@@ -157,6 +167,9 @@ pub fn param(raw: &RawValue, s: &SessionContext) -> std::result::Result<Value, Q
                     }
                 }
                 "date" | "datetime" | "time" | "timestamp" => {
+                    if !convert_temporal {
+                        return Ok(Value::String(string()?.into()));
+                    }
                     let kind = match t.kind.as_str() {
                         "date" => "DATE",
                         "time" => "TIME(6)",

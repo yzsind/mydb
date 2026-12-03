@@ -28,6 +28,21 @@ pub(in crate::engine::executor) fn ensure_xa_statement_allowed(
         return Ok(());
     };
     if branch.state == crate::xa::XaBranchState::Active {
+        let creates_temp = match statement {
+            Statement::CreateTable(table) => table.temporary,
+            Statement::CreateTableAsSelect { table, .. } => table.temporary,
+            Statement::CreateTableLike { temporary, .. }
+            | Statement::DropTable { temporary, .. } => *temporary,
+            _ => false,
+        };
+        if creates_temp
+            || collect_statement_table_uses(statement)
+                .iter()
+                .any(|usage| session.has_temp_table(&usage.table))
+        {
+            return Err(crate::error::catalog::ER_XA_TEMP_TABLE
+                .error("Temporary tables cannot be accessed by an XA transaction"));
+        }
         return Ok(());
     }
     let xa = matches!(
@@ -322,6 +337,20 @@ pub(in crate::engine::executor) fn execute_set_statement(
     session: &mut SessionContext,
     assignments: &[SetAssignment],
 ) -> Result<QueryResponse, QueryError> {
+    let previous = session.user_variables.clone();
+    let result = execute_set_statement_validated(db, session, assignments);
+    if result.is_err() {
+        session.user_variables = previous;
+        session.mark_pfs_variables_dirty();
+    }
+    result
+}
+
+fn execute_set_statement_validated(
+    db: &Arc<Database>,
+    session: &mut SessionContext,
+    assignments: &[SetAssignment],
+) -> Result<QueryResponse, QueryError> {
     use crate::engine::sysvar;
 
     // Two-phase atomic execution for SYSTEM variables (MySQL 8.0
@@ -433,7 +462,33 @@ pub(in crate::engine::executor) fn execute_set_statement(
                 && registry.get(&name).is_some_and(|var| {
                     var.scope() == sysvar::Scope::Both && !var.def.compiled_session_default
                 }) {
-                registry.read(&name, sysvar::Scope::Global, None, Some(db.as_ref()))?
+                prepared
+                    .iter()
+                    .rev()
+                    .find_map(|step| match step {
+                        PreparedSet::SystemValue {
+                            name: prior,
+                            set_scope,
+                            coerced,
+                        }
+                        | PreparedSet::SystemDefault {
+                            name: prior,
+                            set_scope,
+                            coerced,
+                        } if prior == &name
+                            && matches!(
+                                set_scope,
+                                sysvar::SetScope::Global | sysvar::SetScope::Persist
+                            ) =>
+                        {
+                            Some(coerced.clone())
+                        }
+                        _ => None,
+                    })
+                    .map(Ok)
+                    .unwrap_or_else(|| {
+                        registry.read(&name, sysvar::Scope::Global, None, Some(db.as_ref()))
+                    })?
             } else {
                 registry
                     .compiled_default(&name)

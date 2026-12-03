@@ -60,9 +60,13 @@ Channel configuration contains the source password and is stored under
 are server-owned regular files with no group/other access (new files use `0600`),
 and the `replication` and `channels` directories must be server-owned and private
 (`0700` when created or secured by a writer). The data root and `system` directory
-must be server-owned and not writable by group/other users. Reads, restart loading,
-and validation before CHANGE reject unsafe permissions; correct ownership and
-permissions before retrying. Symbolic links below the configured data root and
+must be server-owned and not writable by group/other users. Writable startup and
+metadata writers remove group/other write bits from these two directories,
+preserving other bits, and verify permission changes on opened directories.
+Reads, channel restart loading, and validation before CHANGE reject unsafe
+permissions without changing them; correct ownership and permissions before
+retrying. Filesystems that cannot enforce these permissions are rejected; see
+the [WSL guide](../../wsl.md). Symbolic links below the configured data root and
 hard-linked credential files are rejected. A configured data-root alias is allowed.
 On Windows, protect the data root with an appropriate server-account ACL; metadata
 paths below it reject reparse points. Configuration writes use private temporary

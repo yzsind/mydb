@@ -13,6 +13,7 @@ Resets binlog files and GTID execution state; RESET MASTER is a deprecated alias
 ## Behavior, Prerequisites, and Limitations
 
 - High-impact operation: deletes/rebuilds the source's binlog history and resets GTID state; existing replicas may have to be reconfigured.
+- Clearing GTID execution history does not rewind this server UUID's GTID allocation watermark. New transactions receive fresh GTIDs, including after restart, so a disconnected GTID replica cannot silently skip them as reused identifiers. This is a deliberate safety difference from restarting the sequence at 1.
 - Executes under the commit gate and requires administrative privileges; the deprecated alias produces a warning.
 
 ## Privileges, Results, and Operational Details

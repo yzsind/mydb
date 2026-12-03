@@ -2976,6 +2976,8 @@ pub(crate) fn typed_ordering_distance<
             Metric::Cosine => {
                 if na == 0 || nb == 0 {
                     f64::NAN
+                } else if dot == na && na == nb {
+                    0.0
                 } else {
                     1.0 - ((dot as f64) / ((na as f64).sqrt() * (nb as f64).sqrt()))
                         .clamp(-1.0, 1.0)
@@ -2997,9 +2999,12 @@ pub(crate) fn typed_ordering_distance<
             Metric::L2 => sum += ordering_distance(l, r, Metric::L2),
             Metric::Dot => sum += ordering_distance(l, r, Metric::Dot),
             Metric::Cosine => {
-                sum -= ordering_distance(l, r, Metric::Dot);
-                na -= ordering_distance(l, l, Metric::Dot);
-                nb -= ordering_distance(r, r, Metric::Dot);
+                for (&left, &right) in l.iter().zip(r) {
+                    let (left, right) = (f64::from(left), f64::from(right));
+                    sum += left * right;
+                    na += left * left;
+                    nb += right * right;
+                }
             }
             _ => unreachable!(),
         }
@@ -3009,6 +3014,8 @@ pub(crate) fn typed_ordering_distance<
         Metric::Cosine => {
             if na == 0.0 || nb == 0.0 {
                 f64::NAN
+            } else if sum == na && na == nb {
+                0.0
             } else {
                 1.0 - (sum / (na.sqrt() * nb.sqrt())).clamp(-1.0, 1.0)
             }
@@ -3025,6 +3032,7 @@ pub(crate) struct PreparedNativeDistance {
     metric: Metric,
     stored_datatype: crate::vector::VectorDataType,
     query_norm: f64,
+    query_squared: f64,
 }
 
 impl PreparedNativeDistance {
@@ -3048,13 +3056,16 @@ impl PreparedNativeDistance {
         for (index, block) in decoded.chunks_mut(64).enumerate() {
             decode_native_block(query, index * 64, block);
             if metric == Metric::Cosine {
-                query_squared -= ordering_distance(block, block, Metric::Dot);
+                for &value in block.iter() {
+                    query_squared += f64::from(value) * f64::from(value);
+                }
             }
         }
         Some(Self {
             query: decoded,
             metric,
             stored_datatype,
+            query_squared,
             query_norm: if metric == Metric::Cosine {
                 query_squared.sqrt()
             } else {
@@ -3092,8 +3103,11 @@ impl PreparedNativeDistance {
                 Metric::L2 => sum += ordering_distance(query, candidate, Metric::L2),
                 Metric::Dot => sum += ordering_distance(query, candidate, Metric::Dot),
                 Metric::Cosine => {
-                    sum -= ordering_distance(query, candidate, Metric::Dot);
-                    squared -= ordering_distance(candidate, candidate, Metric::Dot);
+                    for (&query, &candidate) in query.iter().zip(candidate.iter()) {
+                        let (query, candidate) = (f64::from(query), f64::from(candidate));
+                        sum += query * candidate;
+                        squared += candidate * candidate;
+                    }
                 }
                 _ => unreachable!(),
             }
@@ -3103,6 +3117,8 @@ impl PreparedNativeDistance {
             Metric::Cosine => {
                 if self.query_norm == 0.0 || squared == 0.0 {
                     f64::NAN
+                } else if sum == self.query_squared && self.query_squared == squared {
+                    0.0
                 } else {
                     1.0 - (sum / (self.query_norm * squared.sqrt())).clamp(-1.0, 1.0)
                 }

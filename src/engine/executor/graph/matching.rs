@@ -1769,10 +1769,10 @@ fn match_pattern<'p>(
                     continue;
                 }
             }
-            if pattern.shortest {
-                selected.insert(walk.node);
-            }
             if passes(store, atoms, &walk.row, predicate)? {
+                if pattern.shortest {
+                    selected.insert(walk.node);
+                }
                 reserve_binding(store, &walk.row)?;
                 out.push(walk.row);
             }

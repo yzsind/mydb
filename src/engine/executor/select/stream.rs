@@ -147,7 +147,10 @@ impl super::plan::PlanStream for ChannelPlanStream {
             if let Some(row) = self.current.next() {
                 return Ok(Some(row));
             }
-            match self.rx.as_ref().expect("stream receiver present").recv() {
+            match crate::engine::cancel::recv_cursor_command(
+                self.rx.as_ref().expect("stream receiver present"),
+                || self.cancellation.check(),
+            )? {
                 Ok(Ok(batch)) => self.current = batch.into_iter(),
                 Ok(Err(err)) => return Err(err),
                 Err(_) => {
@@ -957,7 +960,14 @@ impl crate::engine::api::ResultCursor for PlanStreamCursor {
                 return Ok(Some(ResultChunk::Columnar(owned)));
             }
         }
-        match self.rx.as_ref().expect("stream receiver present").recv() {
+        match crate::engine::cancel::recv_cursor_command(
+            self.rx.as_ref().expect("stream receiver present"),
+            || {
+                self.cancellation
+                    .check()
+                    .map_err(|error| self.budget.terminal_oom().unwrap_or(error))
+            },
+        )? {
             Ok(Ok(chunk)) => return Ok(Some(chunk)),
             Ok(Err(err)) => return Err(self.budget.terminal_oom().unwrap_or(err)),
             Err(_) => {
@@ -1203,7 +1213,9 @@ impl super::plan::PlanStream for ParallelExchangeStream {
             if let Some(row) = self.current.next() {
                 return Ok(Some(row));
             }
-            match self.rx.recv() {
+            match crate::engine::cancel::recv_cursor_command(&self.rx, || {
+                self.cancellation.check()
+            })? {
                 Ok(Ok(batch)) => {
                     self.current = batch.into_iter();
                 }

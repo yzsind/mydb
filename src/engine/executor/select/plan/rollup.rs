@@ -139,12 +139,13 @@ pub(in crate::engine::executor::select) fn rollup_emit_from_vec_finest(
     having: Option<&Expr>,
 ) -> Result<Vec<PlanRow>, QueryError> {
     if let Some(compact) = finest.compact.take() {
-        return emit_compact_rollup_finest(compact, group_by, slots, having);
+        return emit_compact_rollup_finest(compact, group_by, slots, having, &finest.collations);
     }
     use super::vec_bridge::{VecRollupAggState, VecRollupFinestGroup};
     use crate::engine::expr::ValueKey;
     let group_by_len = group_by.len();
     let mut out = RollupEmitTarget::new(group_by, group_by_len, slots);
+    out.bind_collations(&finest.collations);
     // Empty input has no groups to roll up: MySQL emits no grand-total row.
     if finest.groups.is_empty() {
         return Ok(out.into_rows());
@@ -193,7 +194,8 @@ pub(in crate::engine::executor::select) fn rollup_emit_from_vec_finest(
     let merge = |target: &mut [VecRollupAggState],
                  source: &[VecRollupAggState]|
      -> Result<(), QueryError> {
-        for ((target, source), name) in target.iter_mut().zip(source).zip(&names) {
+        for (((target, source), name), slot) in target.iter_mut().zip(source).zip(&names).zip(slots)
+        {
             match name.as_str() {
                 "SUM" | "AVG" => {
                     super::aggregate::merge_numeric_state(&mut target.sum, source.sum.clone());
@@ -210,7 +212,10 @@ pub(in crate::engine::executor::select) fn rollup_emit_from_vec_finest(
                         let replace = match target.as_ref() {
                             None => true,
                             Some(current) => {
-                                let order = crate::engine::expr::compare_values(value, current)?;
+                                let order = crate::engine::expr::with_optional_compare_collation(
+                                    slot.comparison_collation,
+                                    || crate::engine::expr::compare_values(value, current),
+                                )?;
                                 if name == "MIN" {
                                     order == std::cmp::Ordering::Less
                                 } else {
@@ -436,6 +441,7 @@ struct RollupTopKCollector {
     group_by_len: usize,
     slots: Vec<super::aggregate::AggregateSlot>,
     sort_fields: Vec<crate::engine::executor::sort::SortField>,
+    partition_collations: Vec<Option<u16>>,
     partitions: hashbrown::HashMap<Vec<ValueKey>, RollupTopKBucket, ahash::RandomState>,
 }
 
@@ -475,6 +481,7 @@ fn emit_compact_rollup_finest(
     group_by: &[Expr],
     slots: &[super::aggregate::AggregateSlot],
     having: Option<&Expr>,
+    collations: &[Option<u16>],
 ) -> Result<Vec<PlanRow>, QueryError> {
     use crate::engine::executor::vec::hash_agg::{CompactRollupFinest, CompactRollupGroup};
     if having.is_some() || !compact_rollup_topk_applicable(group_by, slots) {
@@ -483,6 +490,7 @@ fn emit_compact_rollup_finest(
     }
     let hint = current_rollup_window_topk_hint().expect("compact rank contract checked");
     let mut collector = RollupTopKCollector::new(hint, group_by, group_by.len(), slots);
+    collector.bind_collations(collations);
     let mut live: Vec<Option<CompactRollupGroup>> = vec![None; group_by.len()];
     let mut previous = None;
     let fold = |live: &mut [Option<CompactRollupGroup>],
@@ -549,7 +557,15 @@ impl RollupTopKCollector {
             .as_ref()
             .expect("compact partition checked")
             .iter()
-            .map(|key| value(key).map(|value| ValueKey::from(&value)))
+            .enumerate()
+            .map(|(i, key)| {
+                value(key).map(|value| {
+                    ValueKey::from_with_collation(
+                        &value,
+                        self.partition_collations.get(i).copied().flatten(),
+                    )
+                })
+            })
             .collect::<Result<smallvec::SmallVec<[_; 2]>, _>>()?;
         let order = self
             .order_keys
@@ -629,7 +645,26 @@ impl RollupTopKCollector {
             group_by_len,
             slots: slots.to_vec(),
             sort_fields,
+            partition_collations: Vec::new(),
             partitions: hashbrown::HashMap::with_hasher(ahash::RandomState::new()),
+        }
+    }
+
+    fn bind_collations(&mut self, groups: &[Option<u16>]) {
+        let collation = |key: &CompactRollupKey| match key {
+            CompactRollupKey::Group(i) => groups.get(*i).copied().flatten(),
+            CompactRollupKey::Aggregate(i) => {
+                self.slots.get(*i).and_then(|s| s.comparison_collation)
+            }
+        };
+        self.partition_collations = self
+            .partition_keys
+            .as_ref()
+            .map_or_else(Vec::new, |keys| keys.iter().map(collation).collect());
+        if let Some(keys) = &self.order_keys {
+            for (field, key) in self.sort_fields.iter_mut().zip(keys) {
+                field.collation_id = collation(key);
+            }
         }
     }
 
@@ -638,7 +673,15 @@ impl RollupTopKCollector {
             .hint
             .partition_by
             .iter()
-            .map(|expr| eval_aggregate_expr(expr, &[], &row).map(|v| ValueKey::from(&v)))
+            .enumerate()
+            .map(|(i, expr)| {
+                eval_aggregate_expr(expr, &[], &row).map(|v| {
+                    ValueKey::from_with_collation(
+                        &v,
+                        self.partition_collations.get(i).copied().flatten(),
+                    )
+                })
+            })
             .collect::<Result<smallvec::SmallVec<[_; 2]>, _>>()?;
         let order_key = self
             .hint
@@ -816,9 +859,14 @@ impl RollupTopKCollector {
         self.partition_keys
             .as_ref()?
             .iter()
-            .map(|key| {
-                Self::eval_compact_key(*key, prefix_len, key_values, agg_values)
-                    .map(|value| ValueKey::from(&value))
+            .enumerate()
+            .map(|(i, key)| {
+                Self::eval_compact_key(*key, prefix_len, key_values, agg_values).map(|value| {
+                    ValueKey::from_with_collation(
+                        &value,
+                        self.partition_collations.get(i).copied().flatten(),
+                    )
+                })
             })
             .collect()
     }
@@ -969,6 +1017,12 @@ enum RollupEmitTarget {
 }
 
 impl RollupEmitTarget {
+    fn bind_collations(&mut self, collations: &[Option<u16>]) {
+        if let Self::TopK(collector) = self {
+            collector.bind_collations(collations);
+        }
+    }
+
     fn new(
         group_by: &[Expr],
         group_by_len: usize,
@@ -1103,11 +1157,13 @@ pub(in crate::engine::executor::select) fn emit_parallel_rollup_group_states(
     group_by_len: usize,
     mut states: Vec<RollupGroupState>,
     having: Option<&Expr>,
+    collations: &[Option<u16>],
     topk_hint: Option<RollupWindowTopKHint>,
 ) -> Result<Vec<PlanRow>, QueryError> {
     let _topk_guard = super::set_rollup_window_topk_hint(topk_hint);
     sort_rollup_states(&mut states)?;
     let mut out = RollupEmitTarget::new(group_by, group_by_len, slots);
+    out.bind_collations(collations);
     for state in states {
         out.push_state(slots, group_by_len, state, having)?;
     }
@@ -1314,6 +1370,7 @@ pub(in crate::engine::executor::select) fn aggregate_rollup_plan_rows(
         .iter()
         .map(|expr| super::eval::plan_expr_collation(expr, &input_rows[0]).map(|c| c.id))
         .collect();
+    out.bind_collations(&collations);
     let input_schema = super::eval::input_schema_for_plan_row(&input_rows[0]);
     let compiled_group_by: Vec<super::eval::CompiledPlanExpr> = group_by
         .iter()
@@ -1751,6 +1808,13 @@ pub(in crate::engine::executor::select) fn aggregate_rollup_plan_stream_sorted(
     let mut row = PlanRow::default();
     while stream.next_into(&mut row)? {
         crate::engine::cancel::check_cancelled()?;
+        if prev_full.is_none() {
+            let collations: Vec<_> = group_by
+                .iter()
+                .map(|expr| super::eval::plan_expr_collation(expr, &row).map(|c| c.id))
+                .collect();
+            out.bind_collations(&collations);
+        }
         if prev_full.is_none()
             && having.is_none()
             && !needs_sample_fields
@@ -2568,7 +2632,7 @@ mod bounded_rollup_input_tests {
             let compact = try_compact_rollup(&mut parts, &[None, None], &specs)
                 .unwrap()
                 .expect("fixture must exercise dictionary-code prefix derivation");
-            emit_compact_rollup_finest(compact, groups, slots, None).unwrap()
+            emit_compact_rollup_finest(compact, groups, slots, None, &[]).unwrap()
         })
     }
 

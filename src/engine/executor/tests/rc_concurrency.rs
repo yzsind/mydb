@@ -449,9 +449,8 @@ fn check_mdl_deadlock_releases_lazy_read_transaction(detect: bool) {
     assert_eq!(result.unwrap_err().code(), 1213);
     assert!(started.elapsed() < Duration::from_secs(1));
     other.unwrap();
-    // Like MySQL, the deadlock rolls the transaction back but keeps the
-    // session inside BEGIN: the next statement opens a new transaction.
-    assert!(a.explicit_txn && a.current_txn.is_none());
+    // A deadlock ends BEGIN; autocommit applies to the next statement.
+    assert!(!a.explicit_txn && a.current_txn.is_none());
     assert!(e.db.metadata_lock_snapshot().is_empty());
 }
 
@@ -981,7 +980,7 @@ fn select_first_write_transaction_enables_wal_batching_without_losing_savepoint(
 }
 
 #[test]
-fn rc_deadlock_victim_stays_in_begin_so_rollback_undoes_later_writes() {
+fn rc_deadlock_victim_ends_begin_and_later_autocommit_survives_rollback() {
     let (_dir, e) = fixture();
     e.execute("INSERT INTO t VALUES (3, 3)").unwrap();
     let mut a = session();
@@ -1003,8 +1002,8 @@ fn rc_deadlock_victim_stays_in_begin_so_rollback_undoes_later_writes() {
     assert_eq!(victim.unwrap_err().code(), 1213);
     waiter.unwrap();
     sql(&e, &mut a, "ROLLBACK");
-    // MySQL keeps the victim inside BEGIN: this write opens a new transaction
-    // that the following ROLLBACK must undo instead of autocommitting it.
+    // The victim has left BEGIN. Its next write commits independently.
+    assert!(!b.explicit_txn && b.current_txn.is_none());
     sql(&e, &mut b, "UPDATE t SET v=100 WHERE id=3");
     sql(&e, &mut b, "ROLLBACK");
     let mut c = session();
@@ -1013,7 +1012,7 @@ fn rc_deadlock_victim_stays_in_begin_so_rollback_undoes_later_writes() {
         vec![
             vec![Value::Int(1), Value::Int(1)],
             vec![Value::Int(2), Value::Int(2)],
-            vec![Value::Int(3), Value::Int(3)],
+            vec![Value::Int(3), Value::Int(100)],
         ]
     );
 }

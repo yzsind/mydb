@@ -656,6 +656,17 @@ fn validate_check_expr_supported(table: &TableSchema, expr: &Expr) -> Result<(),
 }
 
 fn validate_and_prepare_generated_columns(table: &mut TableSchema) -> Result<(), QueryError> {
+    if table.column_index("ROWID").is_err() {
+        for (_,column) in table.iter_visible_columns() {
+            if let Some(sql)=&column.default_expr {
+                let expr=crate::parser::parse_catalog_expr(sql).map_err(|_|crate::error::catalog::ER_GET_ERRNO.error("invalid persisted DEFAULT expression"))?;
+                if crate::parser::visit::any_expr(&expr,|expr|matches!(expr,Expr::Identifier(name) if name.eq_ignore_ascii_case("ROWID"))
+                    || matches!(expr,Expr::CompoundIdentifier(parts) if parts.last().is_some_and(|name|name.eq_ignore_ascii_case("ROWID")))) {
+                    return Err(crate::error::catalog::ER_BAD_FIELD_ERROR.error("ROWID pseudocolumn is not allowed in column defaults"));
+                }
+            }
+        }
+    }
     validate_primary_generated_columns(&table.primary_key, &table.columns)?;
     for index in &table.indexes {
         validate_index_prefix_columns(table, index, &index.column_prefix_lengths)?;
@@ -967,6 +978,23 @@ fn reject_column_referenced_by_check(
             crate::error::catalog::ER_DEPENDENT_BY_CHECK_CONSTRAINT,
             format!("cannot drop column '{column_name}' used by a CHECK constraint"),
         ));
+    }
+    Ok(())
+}
+
+fn reject_column_referenced_by_default(table: &TableSchema, name: &str) -> Result<(), QueryError> {
+    for (_, column) in table.iter_visible_columns() {
+        if column.name.eq_ignore_ascii_case(name) { continue; }
+        if let Some(sql) = &column.default_expr {
+            let expr = crate::parser::parse_catalog_expr(sql).map_err(|_| crate::error::catalog::ER_GET_ERRNO.error("invalid persisted DEFAULT expression"))?;
+            if crate::parser::visit::any_expr(&expr, |expr| match expr {
+                Expr::Identifier(column) => column.eq_ignore_ascii_case(name),
+                Expr::CompoundIdentifier(parts) => parts.last().is_some_and(|column| column.eq_ignore_ascii_case(name)),
+                _ => false,
+            }) {
+                return Err(crate::error::catalog::ER_DEPENDENT_BY_DEFAULT_GENERATED_VALUE.error(format!("cannot drop column '{name}' referenced by DEFAULT of '{}'", column.name)));
+            }
+        }
     }
     Ok(())
 }
@@ -5058,6 +5086,7 @@ fn validate_column_default_functions(column_name: &str, default: Option<&Expr>) 
         crate::parser::visit::any_expr(expr, |node| {
             if let crate::parser::Expr::Function { name, .. } = node {
                 if name != crate::parser::DEFAULT_EXPR_SENTINEL
+                    && !crate::storage::sequence::is_sequence_function(name)
                     && !crate::engine::cbo::function_cost::is_known_builtin_function(name)
                 {
                     disallowed = Some(name.clone());
@@ -5135,6 +5164,10 @@ fn column_def_to_schema(mut column: ColumnDef, default_charset: &str) -> Result<
             if let crate::parser::Expr::Function { name, args, .. } = expr {
                 if name == crate::parser::DEFAULT_EXPR_SENTINEL && args.len() == 1 {
                     return Ok(Some(encode_catalog_expr(&args[0])?));
+                }
+                // Sequence calls also use their PostgreSQL-style bare form.
+                if crate::storage::sequence::is_sequence_function(name) {
+                    return Ok(Some(encode_catalog_expr(expr)?));
                 }
             }
             // Bare `DEFAULT CURRENT_TIMESTAMP[(fsp)]` follows the same MySQL

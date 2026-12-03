@@ -263,6 +263,16 @@ fn encode_document(text: &str, dom: &serde_json::Value) -> Result<Vec<u8>, Query
                     && text.parse::<i64>().is_err()
                     && text.parse::<u64>().is_err() =>
             {
+                if text.trim_start_matches('-').len() > 65 {
+                    let value: f64 = text.parse().map_err(|_| invalid_json_text(1, "JSON"))?;
+                    if !value.is_finite() {
+                        return Err(invalid_json_text(1, "JSON"));
+                    }
+                    return Ok(jsonb::encode_text_dom(&serde_json::Value::Number(
+                        serde_json::Number::from_f64(value)
+                            .ok_or_else(|| invalid_json_text(1, "JSON"))?,
+                    )));
+                }
                 let mut out = Vec::with_capacity(text.len() + 6);
                 jsonb::write_text_scalar(jsonb::T_DECIMAL, text, &mut out);
                 Ok(out)

@@ -32,3 +32,8 @@ PURGE BINARY LOGS BEFORE '2026-08-01 00:00:00';
 - [Replication and binlog index](README.md)
 - [Native replication deployment](../../native-replication.md)
 - [Syntax conventions](../syntax-conventions.md)
+
+`BEFORE` removes a contiguous oldest prefix and stops at the first file whose
+modification time is at or after the cutoff. Out-of-order modification times
+cannot remove an interior file. Dump readers reject an interior filename gap
+with error 1236.

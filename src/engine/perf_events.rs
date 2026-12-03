@@ -1244,6 +1244,17 @@ pub(crate) fn record_statement(
         && one_connection_thread_enabled()
         && crate::engine::perf_setup::actor_enabled(&session.user, &session.host);
 
+    let warning_count = if matches!(
+        event_class.name,
+        "statement/sql/show_warnings" | "statement/sql/show_errors"
+    ) {
+        0
+    } else {
+        session
+            .warnings
+            .total_len()
+            .saturating_sub(session.warnings.error_count()) as u64
+    };
     let (rows_affected, rows_sent) = match result {
         Ok(response) => (response_affected_rows(response), response.found_rows()),
         Err(_) => (0, 0),
@@ -1263,7 +1274,7 @@ pub(crate) fn record_statement(
                 digest_hash,
                 elapsed,
                 result.is_err(),
-                session.warnings.len() as u64,
+                warning_count,
                 ps_to_ms(lock_wait_ps),
                 rows_affected,
                 rows_sent,
@@ -1328,7 +1339,7 @@ pub(crate) fn record_statement(
             returned_sqlstate: sql_state,
             message_text: message,
             errors: result.is_err() as u64,
-            warnings: session.warnings.len() as u64,
+            warnings: warning_count,
             rows_affected,
             rows_sent,
             rows_examined: metadata.rows_examined,

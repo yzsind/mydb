@@ -66,8 +66,9 @@ This returns `(1, 10, 20)`. Historical base tables can appear in joins,
 subqueries, CTEs, set operations and view definitions within the ordinary
 query's supported shapes. A view definition
 can contain historical base references; an AS OF suffix on a view itself is
-not supported. Current transaction writes are not retroactively committed into
-an earlier historical read.
+not supported. A view containing historical references is read-only, including
+through nested views: locking reads, UPDATE and DELETE cannot target it. Current
+transaction writes are not retroactively committed into an earlier historical read.
 
 ## Schema and execution boundaries
 

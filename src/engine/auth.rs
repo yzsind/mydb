@@ -844,6 +844,29 @@ pub fn verify_cached_caching_sha2(
 /// The cache itself stores the `AccountKey` of the matched account (which
 /// uses the host pattern, not the peer IP). This helper does the lookup so
 /// session.rs doesn't need to peek into the catalog.
+pub(crate) fn auth_cache_complete_for(
+    catalog: &AuthCatalog,
+    username: &str,
+    peer_host: &str,
+) -> bool {
+    let Some(account) = catalog.match_account(username, peer_host) else {
+        return false;
+    };
+    let Ok(cache) = auth_cache().lock() else {
+        return false;
+    };
+    let Some(entries) = cache.get(&account.key) else {
+        return false;
+    };
+    std::iter::once(account.authentication_string.as_str())
+        .chain(account.secondary_authentication_string.as_deref())
+        .all(|hash| {
+            entries
+                .iter()
+                .any(|entry| entry.authentication_string == hash)
+        })
+}
+
 pub fn auth_cache_contains_for(catalog: &AuthCatalog, username: &str, peer_host: &str) -> bool {
     let Some(account) = catalog.match_account(username, peer_host) else {
         return false;
@@ -3251,8 +3274,17 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
             .map(|ip| ip.is_loopback())
             .unwrap_or(false);
     }
-    // Netmask form: 'ip/mask'.
+    // Netmask and IPv4 CIDR account hosts share the same address domain.
     if let Some((net, mask)) = pattern.split_once('/') {
+        if let (Some(net), Some(host), Ok(bits)) =
+            (parse_ipv4(net), parse_ipv4(host), mask.parse::<u32>())
+        {
+            if bits <= 32 {
+                let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                return u32::from_be_bytes(net) & mask == u32::from_be_bytes(host) & mask;
+            }
+            return false;
+        }
         if let (Some(net_v4), Some(mask_v4), Some(host_v4)) =
             (parse_ipv4(net), parse_ipv4(mask), parse_ipv4(host))
         {

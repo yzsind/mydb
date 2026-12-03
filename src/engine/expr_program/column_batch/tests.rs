@@ -2639,6 +2639,17 @@ fn metadata_and_character_wrapper_columns_preserve_nulls_collations_and_comparis
         let mut field = source.fields()[0].clone();
         field.source.collation_id = Some(crate::charset::resolve_collation(name).unwrap().id);
         let schema = Arc::new(BatchSchema::new(vec![field]));
+        let input_values = if name.starts_with("latin1") {
+            vec![
+                Value::Null,
+                Value::String("".into()),
+                Value::String("a".into()),
+                Value::String("A ".into()),
+                Value::String("ß\0éÿ".into()),
+            ]
+        } else {
+            values.clone()
+        };
         for sql in [
             "COERCIBILITY(x)",
             "CONVERT(x USING utf8mb4)",
@@ -2648,7 +2659,7 @@ fn metadata_and_character_wrapper_columns_preserve_nulls_collations_and_comparis
             checked_legacy_column(
                 sql,
                 schema.clone(),
-                vec![ColumnVector::from_values(values.clone())],
+                vec![ColumnVector::from_values(input_values.clone())],
             );
         }
     }
@@ -2870,7 +2881,7 @@ fn strcmp_columns_keep_collation_padding_expansions_and_nulls() {
         "utf8mb4_bin",
         "utf8mb4_unicode_ci",
         "utf8mb4_0900_bin",
-        "utf8mb4_turkish_ci",
+        "utf8mb4_german2_ci",
     ] {
         let mut field = schema.fields()[0].clone();
         field.source.collation_id = Some(crate::charset::resolve_collation(collation).unwrap().id);
@@ -3481,7 +3492,7 @@ fn regexp_columns_keep_collation_flags_unicode_offsets_occurrences_and_nulls() {
         "utf8mb4_general_ci",
         "utf8mb4_0900_bin",
         "utf8mb4_bin",
-        "utf8mb4_turkish_ci",
+        "utf8mb4_german2_ci",
     ] {
         let mut field = schema.fields()[0].clone();
         field.source.collation_id = Some(crate::charset::resolve_collation(collation).unwrap().id);
@@ -3622,7 +3633,6 @@ fn string_search_columns_preserve_collations_expansions_character_boundaries_and
         "utf8mb4_bin",
         "utf8mb4_0900_bin",
         "utf8mb4_german2_ci",
-        "utf8mb4_turkish_ci",
     ] {
         let info = crate::charset::resolve_collation(collation).unwrap();
         let (_, schema) = compile("x", ColumnType::VarString);

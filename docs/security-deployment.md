@@ -59,8 +59,10 @@ For logical channel metadata, protect the entire path and copies of the files:
 Unix credential files must be server-owned regular files without group/other
 access or hard links, and private metadata directories must not be symlinks.
 Windows deployments require server-account ACLs and reject reparse points below
-the data root. A configured data-root alias is allowed. Unsafe metadata is
-rejected during configuration or restart; repair permissions before retrying.
+the data root. A configured data-root alias is allowed. Writable startup and
+metadata writers harden server-owned directories and verify the resulting
+permissions. Unsafe credential files, wrong ownership, and filesystems that
+cannot enforce permissions remain errors; see the [WSL guide](wsl.md).
 Rehearse reopening encrypted credentials after restart and recovery before
 retiring old keys. Never paste secret material into issue reports or SQL logs.
 

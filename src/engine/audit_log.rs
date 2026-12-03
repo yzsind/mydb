@@ -187,6 +187,38 @@ pub fn record_connect(user: &str, host: &str, connection_id: u32, err: Option<&Q
     });
 }
 
+/// Records protocol identity changes even when authentication is abandoned.
+#[derive(Serialize)]
+pub(crate) struct ChangeUserAudit {
+    event_time: String,
+    event: &'static str,
+    pub(crate) user: String,
+    pub(crate) target_user: String,
+    pub(crate) host: String,
+    pub(crate) connection_id: u32,
+    pub(crate) success: bool,
+}
+impl ChangeUserAudit {
+    pub(crate) fn new(user: String, host: String, connection_id: u32) -> Self {
+        Self {
+            event_time: now_iso(),
+            event: "change_user",
+            user,
+            target_user: String::new(),
+            host,
+            connection_id,
+            success: false,
+        }
+    }
+}
+impl Drop for ChangeUserAudit {
+    fn drop(&mut self) {
+        if let Some(service) = active() {
+            service.append_line(self);
+        }
+    }
+}
+
 pub fn record_disconnect(user: &str, host: &str, connection_id: u32) {
     let Some(svc) = active() else { return };
     svc.append_line(&AuditDisconnect {

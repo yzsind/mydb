@@ -9,6 +9,12 @@ Native replication is a mydb→mydb WAL stream independent of the MySQL binlog. 
 
 The local WAL tail cannot be inferred as applied within the process. After an apply failure, reconnection requests data from the last `durable_applied_lsn + 1`; a Database still alive within the same process skips the prefix it has already applied successfully, preventing a repeated BEGIN from temporarily overriding the visibility of already-committed transactions. Reconnect reconciles the progress watermark with the minimum of the engine's successfully applied position and the locally durable WAL position; received but failed records are retried. Restartpoints also preserve the WAL needed by the persisted progress file. After a process restart, recovery redoes the local WAL before advancing progress.
 
+Prepared XA branches remain recoverable after promotion. Branches imported from
+the former source can be resolved with local binlog disabled; their retained
+intent files remain subject to recovery validation. The promotion boundary
+separates imported branches from new local logging obligations. The base seed
+and subsequent WAL also retain `sys.sys_config` settings.
+
 ## Local two-node rehearsal
 
 Use a disposable directory tree and two terminals. The SQL ports are 14837/14838;

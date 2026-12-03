@@ -66,7 +66,7 @@ pub(super) fn try_compact_order_scan<'a>(
         let scan_pos = scan_columns.iter().position(|idx| *idx == table_col)?;
         key_positions.push(scan_pos);
     }
-    let templates = scan_columns
+    let templates: Vec<PlanField> = scan_columns
         .iter()
         .map(|&idx| {
             let column = &table.schema.columns[idx];
@@ -77,18 +77,22 @@ pub(super) fn try_compact_order_scan<'a>(
                     alias: table.alias.clone(),
                     column: column.name.clone(),
                     column_type: table.schema.result_type(idx),
-                    source: Default::default(),
+                    source: table
+                        .schema
+                        .wire_column_source_with_alias(idx, table.alias.as_deref()),
                 }),
                 value: Value::Null,
             }
         })
         .collect();
+    let template = PlanRow::from_fields(templates.clone());
+    let fields = order_fields_for_row(order_by, &template);
     Some(CompactOrderScan {
         table,
         scan_columns,
         key_positions,
         templates,
-        fields: crate::engine::executor::sort::fields_from_order_by(order_by),
+        fields,
     })
 }
 
@@ -499,6 +503,7 @@ pub(in crate::engine::executor::select) fn execute_topk(
     let fields = crate::engine::executor::sort::fields_from_order_by(order_by);
     let mut topk = crate::engine::executor::sort::BoundedTopK::new(&fields, k)?;
     let mut stream = execute_plan_stream(db, txn, input)?;
+    let mut bound_collations = false;
     // Scratch buffer for the candidate's sort keys. We reuse it across
     // rows so a stream of N rows allocates O(K) key buffers instead of
     // O(N) — only winners' keys are cloned into the heap. For the common
@@ -507,6 +512,15 @@ pub(in crate::engine::executor::select) fn execute_topk(
     let mut scratch: Vec<Value> = Vec::with_capacity(order_by.len());
     let mut prepared_rows = 0u64;
     while let Some(row) = stream.next()? {
+        if !bound_collations {
+            topk = topk.with_collations(
+                order_fields_for_row(order_by, &row)
+                    .iter()
+                    .map(|f| f.collation_id)
+                    .collect(),
+            );
+            bound_collations = true;
+        }
         crate::engine::cancel::check_cancelled()?;
         scratch.clear();
         for item in order_by {
@@ -1174,7 +1188,7 @@ pub(in crate::engine::executor::select) fn execute_topwindow(
         return Ok(Vec::new());
     }
     let end = offset.saturating_add(limit).min(rows.len());
-    let fields = crate::engine::executor::sort::fields_from_order_by(order_by);
+    let fields = order_fields_for_row(order_by, &rows[0]);
     let key_charge_bytes = rows
         .len()
         .saturating_mul(order_by.len().max(1))
@@ -1588,4 +1602,16 @@ pub(super) fn projected_dedup_key_into(
         }
     }
     Ok(())
+}
+
+fn order_fields_for_row(
+    order_by: &[OrderBy],
+    row: &PlanRow,
+) -> Vec<crate::engine::executor::sort::SortField> {
+    let mut fields = crate::engine::executor::sort::fields_from_order_by(order_by);
+    for (field, item) in fields.iter_mut().zip(order_by) {
+        field.collation_id =
+            super::super::eval::plan_expr_collation(&item.expr, row).map(|info| info.id);
+    }
+    fields
 }

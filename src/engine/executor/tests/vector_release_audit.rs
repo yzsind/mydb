@@ -101,7 +101,9 @@ fn vector_release_assignment_and_diagnostics() {
             .to_display_string(),
         "[10,20,30]"
     );
-    engine.execute("UPDATE t SET v=b").unwrap();
+    engine
+        .execute("UPDATE t SET v=CONVERT(b USING utf8mb4)")
+        .unwrap();
     assert_eq!(
         query_rows(
             &engine,

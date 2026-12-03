@@ -31505,7 +31505,7 @@ fn private_heap_page_buffer_alignment_and_capacity() {
     for len in [0, 1, PAGE_SIZE - 1, PAGE_SIZE, 17 * PAGE_SIZE] {
         let mut pages = ShadowPageBuffer::new(len).unwrap();
         assert_eq!(pages.len(), len);
-        assert_eq!(pages.as_ptr() as usize % SHADOW_IO_ALIGNMENT, 0);
+        assert!((pages.as_ptr() as usize).is_multiple_of(SHADOW_IO_ALIGNMENT));
         assert!(pages.capacity() <= len + SHADOW_IO_ALIGNMENT - 1);
         assert!(pages.iter().all(|byte| *byte == 0));
         pages.fill(0x5a);

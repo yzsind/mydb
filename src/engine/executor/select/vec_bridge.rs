@@ -1278,10 +1278,12 @@ fn try_build_row_storage_batch<'a>(
                 query_vector,
                 query_vector_expr,
             )?;
-            super::plan::validate_knn_query_vector(
-                &query,
-                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-            )?;
+            if let Some(query) = query {
+                super::plan::validate_knn_query_vector(
+                    &query,
+                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                )?;
+            }
         }
         PhysicalPlan::VectorBruteScan {
             table,
@@ -1305,10 +1307,12 @@ fn try_build_row_storage_batch<'a>(
                 query_vector,
                 query_vector_expr,
             )?;
-            super::plan::validate_knn_query_vector(
-                &query,
-                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-            )?;
+            if let Some(query) = query {
+                super::plan::validate_knn_query_vector(
+                    &query,
+                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                )?;
+            }
         }
         _ => {}
     }
@@ -1363,10 +1367,14 @@ pub(super) fn preflight_runtime_parameters(plan: &PhysicalPlan) -> Result<(), Qu
                     )
                 })
                 .and_then(|query| {
-                    super::plan::validate_knn_query_vector(
-                        &query,
-                        crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-                    )
+                    query
+                        .map(|query| {
+                            super::plan::validate_knn_query_vector(
+                                &query,
+                                crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                            )
+                        })
+                        .unwrap_or(Ok(()))
                 }),
             PhysicalPlan::VectorBruteScan {
                 table,
@@ -1390,10 +1398,14 @@ pub(super) fn preflight_runtime_parameters(plan: &PhysicalPlan) -> Result<(), Qu
                 query_vector_expr,
             )
             .and_then(|query| {
-                super::plan::validate_knn_query_vector(
-                    &query,
-                    crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
-                )
+                query
+                    .map(|query| {
+                        super::plan::validate_knn_query_vector(
+                            &query,
+                            crate::engine::vector::Metric::parse(metric).unwrap_or_default(),
+                        )
+                    })
+                    .unwrap_or(Ok(()))
             }),
             _ => Ok(()),
         };
@@ -3132,12 +3144,10 @@ impl crate::engine::api::ResultCursor for NativePlanBatchCursor {
             }
         }
         self.current_charge = None;
-        match self
-            .rx
-            .as_ref()
-            .expect("native batch receiver present")
-            .recv()
-        {
+        match crate::engine::cancel::recv_cursor_command(
+            self.rx.as_ref().expect("native batch receiver present"),
+            || self.check_cancelled(),
+        )? {
             Ok(Ok(QueuedScanBatch { batch, _charge })) => {
                 Ok(Some(ResultChunk::Columnar(ResultBatch {
                     batch,
@@ -3168,12 +3178,10 @@ impl crate::engine::api::ResultCursor for NativePlanBatchCursor {
             // queued and current batches both retain their real reservations.
             self.current = None;
             self.current_charge = None;
-            match self
-                .rx
-                .as_ref()
-                .expect("native batch receiver present")
-                .recv()
-            {
+            match crate::engine::cancel::recv_cursor_command(
+                self.rx.as_ref().expect("native batch receiver present"),
+                || self.check_cancelled(),
+            )? {
                 Ok(Ok(queued)) => {
                     let QueuedScanBatch { batch, _charge } = queued;
                     self.current_charge = Some(_charge);

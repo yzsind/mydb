@@ -146,25 +146,25 @@ const MYSQL_TYPE_LONG: u8 = 0x03;
 const MYSQL_TYPE_FLOAT: u8 = 0x04;
 const MYSQL_TYPE_DOUBLE: u8 = 0x05;
 const MYSQL_TYPE_NULL: u8 = 0x06;
-const MYSQL_TYPE_TIMESTAMP: u8 = 0x07;
+pub(crate) const MYSQL_TYPE_TIMESTAMP: u8 = 0x07;
 const MYSQL_TYPE_LONGLONG: u8 = 0x08;
 /// 3-byte signed integer (MEDIUMINT). MySQL puts the value in 4 bytes
 /// LE on the wire, but advertises the column with the INT24 type byte
 /// so clients/JDBC pick the right column metadata width.
 const MYSQL_TYPE_INT24: u8 = 0x09;
-const MYSQL_TYPE_DATE: u8 = 0x0a;
-const MYSQL_TYPE_TIME: u8 = 0x0b;
+pub(crate) const MYSQL_TYPE_DATE: u8 = 0x0a;
+pub(crate) const MYSQL_TYPE_TIME: u8 = 0x0b;
 const MYSQL_TYPE_DATETIME: u8 = 0x0c;
 /// 2-byte unsigned integer (YEAR), advertised as MYSQL_TYPE_YEAR so
 /// JDBC's ResultSetMetaData reports the correct column type — the
 /// previous code borrowed MYSQL_TYPE_TINY, making clients interpret
 /// `YEAR` as `TINYINT`.
 const MYSQL_TYPE_YEAR: u8 = 0x0d;
-const MYSQL_TYPE_NEWDATE: u8 = 0x0e;
+pub(crate) const MYSQL_TYPE_NEWDATE: u8 = 0x0e;
 const MYSQL_TYPE_VARCHAR: u8 = 0x0f;
-const MYSQL_TYPE_TIMESTAMP2: u8 = 0x11;
+pub(crate) const MYSQL_TYPE_TIMESTAMP2: u8 = 0x11;
 const MYSQL_TYPE_DATETIME2: u8 = 0x12;
-const MYSQL_TYPE_TIME2: u8 = 0x13;
+pub(crate) const MYSQL_TYPE_TIME2: u8 = 0x13;
 const MYSQL_TYPE_SHORT: u8 = 0x02;
 const MYSQL_TYPE_TINY: u8 = 0x01;
 /// `MYSQL_TYPE_BIT` — the wire type for `BIT(M)` columns. The value is
@@ -1598,7 +1598,7 @@ pub fn binary_row_packet_into_with_charset(
             }
             Value::Year(y) => {
                 let year_u16 = if *y == 0 { 0 } else { 1900 + *y as u16 };
-                payload.extend_from_slice(&year_u16.to_le_bytes());
+                write_binary_unsigned_integer(payload, column_type, u64::from(year_u16));
             }
             // JSON: length-encoded canonical text, like VARCHAR.
             Value::Json(b) => write_json_result(payload, b, charset),
@@ -1989,6 +1989,10 @@ pub enum StmtParamValue {
     Bytes(Vec<u8>),
     Binary(Vec<u8>),
     String(String),
+    Temporal {
+        kind: u8,
+        text: String,
+    },
     /// Pre-parsed `DECIMAL` parameter. JDBC sends `setBigDecimal` as
     /// `MYSQL_TYPE_NEWDECIMAL`, which arrives on the wire as ASCII.
     /// Parsing it once here (rather than once per arithmetic / codec
@@ -2165,10 +2169,10 @@ match $ty {
             | MYSQL_TYPE_TIMESTAMP
             | MYSQL_TYPE_TIMESTAMP2
             | MYSQL_TYPE_DATETIME2 => {
-                StmtParamValue::String(parse_binary_temporal($temporal_cursor)?)
+                StmtParamValue::Temporal { kind: $ty, text: parse_binary_temporal($temporal_cursor)? }
             }
             MYSQL_TYPE_TIME | MYSQL_TYPE_TIME2 => {
-                StmtParamValue::String(parse_binary_time($temporal_cursor)?)
+                StmtParamValue::Temporal { kind: $ty, text: parse_binary_time($temporal_cursor)? }
             }
             MYSQL_TYPE_NULL => StmtParamValue::Null,
             MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL => {
@@ -2430,7 +2434,10 @@ fn parse_param_decimal(bytes: &[u8]) -> Option<(i64, u8)> {
     if i < bytes.len() && bytes[i] == b'.' {
         i += 1;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
-            if scale < 30 {
+            if scale >= 30 {
+                return None;
+            }
+            {
                 magnitude = magnitude.checked_mul(10)?;
                 magnitude = magnitude.checked_add((bytes[i] - b'0') as u128)?;
                 scale += 1;
@@ -2480,6 +2487,15 @@ fn parse_binary_temporal(cursor: &mut Cursor<'_>) -> Result<String, String> {
         return Ok("0000-00-00".to_string());
     }
     let b = cursor.read_bytes(len)?;
+    if matches!(len, 4 | 7 | 11)
+        && (u16::from_le_bytes([b[0], b[1]]) > 9999
+            || b[2] > 12
+            || b[3] > 31
+            || (len >= 7 && (b[4] > 23 || b[5] > 59 || b[6] > 59))
+            || (len == 11 && u32::from_le_bytes(b[7..11].try_into().unwrap()) > 999999))
+    {
+        return Err("temporal parameter field out of range".to_string());
+    }
     match len {
         4 => {
             // YYYY-MM-DD: exactly 10 bytes, allocate once.
@@ -2527,6 +2543,14 @@ fn parse_binary_time(cursor: &mut Cursor<'_>) -> Result<String, String> {
     let b = cursor.read_bytes(len)?;
     if !matches!(len, 8 | 12) {
         return Err("invalid time parameter length".to_string());
+    }
+    if b[0] > 1
+        || b[5] > 23
+        || b[6] > 59
+        || b[7] > 59
+        || (len == 12 && u32::from_le_bytes(b[8..12].try_into().unwrap()) > 999999)
+    {
+        return Err("time parameter field out of range".to_string());
     }
     let negative = b[0] != 0;
     let days = u32::from_le_bytes([b[1], b[2], b[3], b[4]]);
@@ -2605,6 +2629,17 @@ pub fn stmt_param_to_sql(value: &StmtParamValue, no_backslash_escapes: bool) -> 
                 out
             }
         },
+        StmtParamValue::Temporal { kind, text } => {
+            let target = match *kind {
+                MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => "DATE",
+                MYSQL_TYPE_TIME | MYSQL_TYPE_TIME2 => "TIME(6)",
+                _ => "DATETIME(6)",
+            };
+            format!(
+                "CAST({} AS {target})",
+                quote_sql_string(text, no_backslash_escapes)
+            )
+        }
         StmtParamValue::String(value) => quote_sql_string(value, no_backslash_escapes),
         // SQL literal-rewriting path only used for unrecognised
         // statements (rare). Emit the canonical decimal form.
@@ -2992,6 +3027,12 @@ pub fn column_definition_packet_full_into_with_fallback(
     fallback_collation: u16,
 ) {
     payload.clear();
+    // MySQL limits result labels to 256 characters, including explicit aliases.
+    let name = name
+        .char_indices()
+        .nth(256)
+        .map_or(name, |(end, _)| &name[..end]);
+
     write_lenenc_string(payload, b"def");
     // Metadata identifiers obey character_set_results even for numeric and
     // binary result columns, whose value collation is always binary.
@@ -4255,7 +4296,7 @@ mod tests {
         let source = crate::types::ColumnSource::default();
         for (collation, text, expected) in [
             ("latin1_swedish_ci", "ä", vec![0xe4]),
-            ("gbk_chinese_ci", "列", vec![0xc1, 0xd0]),
+            ("gbk_bin", "列", vec![0xc1, 0xd0]),
             ("utf8mb4_0900_ai_ci", "ä", vec![0xc3, 0xa4]),
         ] {
             let payload = column_definition_packet_full_with_fallback(
@@ -5136,5 +5177,80 @@ mod audit1031_json_charset_tests {
             Some(crate::charset::resolve_charset("utf8mb3").unwrap()),
         );
         assert_eq!(&wire[1..], br#"{"a": "?"}"#);
+    }
+}
+
+#[cfg(test)]
+mod release1202_tests {
+    use super::*;
+    #[test]
+    fn release1202_year_binary_width_follows_declared_type() {
+        for (ty, width) in [
+            (ColumnType::Year, 2),
+            (ColumnType::Long, 4),
+            (ColumnType::LongLong, 8),
+            (ColumnType::Double, 8),
+        ] {
+            let columns = vec![
+                Column {
+                    name: "y".into(),
+                    column_type: ty,
+                    source: Default::default(),
+                },
+                Column {
+                    name: "tail".into(),
+                    column_type: ColumnType::LongLong,
+                    source: Default::default(),
+                },
+            ];
+            let packet = binary_row_packet(&columns, &[Value::Year(124), Value::Int(42)]);
+            assert_eq!(packet.len(), 2 + width + 8);
+            assert_eq!(&packet[2 + width..], &42i64.to_le_bytes());
+        }
+    }
+    #[test]
+    fn release1202_binary_temporal_components_are_never_modulo_truncated() {
+        let mut valid = vec![11];
+        valid.extend_from_slice(&2024u16.to_le_bytes());
+        valid.extend_from_slice(&[2, 29, 23, 59, 59]);
+        valid.extend_from_slice(&999999u32.to_le_bytes());
+        assert_eq!(
+            parse_binary_temporal(&mut Cursor::new(&valid)).unwrap(),
+            "2024-02-29 23:59:59.999999"
+        );
+        for (offset, value) in [
+            (2, 255),
+            (3, 105),
+            (4, 115),
+            (5, 112),
+            (6, 130),
+            (7, 145),
+            (10, 255),
+        ] {
+            let mut bad = valid.clone();
+            bad[offset] = value;
+            assert!(
+                parse_binary_temporal(&mut Cursor::new(&bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(parse_param_decimal(b"12.50"), Some((1250, 2)));
+        assert!(parse_param_decimal(b"0.0000000000000000000000000000009").is_none());
+    }
+    #[test]
+    fn release1202_long_expression_labels_keep_utf8_boundaries() {
+        let label = "中".repeat(100);
+        let packet = column_definition_packet_full_with_fallback(
+            &label,
+            ColumnType::LongLong,
+            &Default::default(),
+            255,
+        );
+        let mut cursor = Cursor::new(&packet);
+        for _ in 0..4 {
+            cursor.read_lenenc_bytes().unwrap();
+        }
+        let name = cursor.read_lenenc_bytes().unwrap();
+        assert!(std::str::from_utf8(name).unwrap().chars().count() <= 256);
     }
 }
