@@ -6451,6 +6451,7 @@ impl Database {
         let (database, table) = split_table_name(DEFAULT_DATABASE, table_name);
         let started = Instant::now();
         let mut stage = None;
+        let mut wait = None;
         let result = (|| loop {
             check()?;
             self.ensure_operational()?;
@@ -6478,6 +6479,13 @@ impl Database {
                             "ALTER timed out waiting for metadata lock",
                         ));
                     }
+                    wait.get_or_insert_with(|| {
+                        crate::engine::cancel::enter_wait_since(
+                            crate::engine::process_diagnostics::WaitEvent::MetadataLock,
+                            crate::engine::process_diagnostics::WaitTarget::MetadataOwner(owner),
+                            None,
+                        )
+                    });
                     self.wait_for_ddl_signal(timeout.saturating_sub(started.elapsed()))?;
                 }
                 Err(err) => return Err(err),
@@ -8242,6 +8250,8 @@ impl Database {
         let _copying = crate::engine::cancel::enter_process_stage(
             crate::engine::session_registry::ProcessState::CopyToTmpTable,
         );
+        let mut process_progress =
+            crate::engine::cancel::enter_work("table_copy", "rows_copied", None);
         DDL_COPY_TOTAL.fetch_add(1, Ordering::Relaxed);
         let owns_job = existing_job.is_none();
         let job = existing_job.unwrap_or_else(|| self.register_alter_copy_job(&old_table));
@@ -8477,6 +8487,9 @@ impl Database {
                         index_elapsed_us = index_elapsed_us.saturating_add(feed_us);
                         copied_rows = copied_rows.saturating_add(batch_len);
                         Self::advance_alter_copy_job_copied_by(&job, batch_len);
+                        if let Some(progress) = process_progress.as_mut() {
+                            progress.advance(batch_len);
+                        }
                         pending_bytes = 0;
                     }
 
@@ -8553,6 +8566,9 @@ impl Database {
                     index_elapsed_us = index_elapsed_us.saturating_add(feed_us);
                     copied_rows = copied_rows.saturating_add(batch_len);
                     Self::advance_alter_copy_job_copied_by(&job, batch_len);
+                    if let Some(progress) = process_progress.as_mut() {
+                        progress.advance(batch_len);
+                    }
                 }
                 Ok(())
             })?;
@@ -8562,6 +8578,7 @@ impl Database {
             // Copy progress is a row count, not a replay SCN. Keep the
             // watermark absent until an incremental replay publishes one.
 
+            drop(process_progress.take());
             Self::set_alter_copy_job_state(&job, "INDEX_BUILD");
             DDL_COPY_INDEX_FEED_US.fetch_add(index_elapsed_us, Ordering::Relaxed);
             let index_started = Instant::now();

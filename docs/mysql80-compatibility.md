@@ -1293,6 +1293,13 @@ metadata lock waits, `Waiting on cond`, `Rolling back`, `Sending to client`,
 Row-lock waits reuse the current DML state (for example `updating`), consistent
 with MySQL 8.0.
 
+The mydb SQL forms of `SHOW [FULL] PROCESSLIST` append nullable live statement
+diagnostics after the eight MySQL columns. For foreground SQL older than one
+second, they can report elapsed milliseconds, stage progress, and the current
+wait. Applications using the legacy `COM_PROCESS_INFO` command or the system
+views receive their existing column layouts. See
+[SHOW PROCESSLIST](statement/metadata/show-processlist.md).
+
 Only service threads visible in the MySQL process list are shown in the
 background: the event scheduler and its execution workers, Binlog Dump, and the
 replication IO/SQL threads. Replication states use MySQL 8.0.26+

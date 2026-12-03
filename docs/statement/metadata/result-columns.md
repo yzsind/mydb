@@ -326,6 +326,24 @@ individual metrics are available from `information_schema.MYDB_ENGINE_STATUS`
 | `State` | VARCHAR |
 | `Info` | VARCHAR |
 
+The following nullable columns follow `Info` in both SQL forms.
+
+| Column | Wire type |
+| --- | --- |
+| Statement_id | BIGINT UNSIGNED |
+| Elapsed_ms | BIGINT UNSIGNED |
+| Stage | VARCHAR |
+| Stage_id | BIGINT UNSIGNED |
+| Progress_unit | VARCHAR |
+| Progress_done | BIGINT UNSIGNED |
+| Progress_total | BIGINT UNSIGNED |
+| Progress_pct | TINYINT UNSIGNED |
+| Wait_event | VARCHAR |
+| Wait_ms | BIGINT UNSIGNED |
+| Wait_object | VARCHAR |
+| Blocking_id | BIGINT UNSIGNED |
+
+
 ## SHOW MYDB MEMORY SESSIONS
 
 | Column | Wire type |

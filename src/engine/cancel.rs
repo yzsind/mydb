@@ -103,6 +103,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct QueryCancelToken {
     inner: Arc<Inner>,
+    statement: u64,
 }
 
 impl std::fmt::Debug for QueryCancelToken {
@@ -122,6 +123,7 @@ impl QueryCancelToken {
         let base_query_generation = session.query_cancel_generation();
         let base_connection_generation = session.connection_kill_generation();
         Self {
+            statement: session.process_statement(),
             inner: Arc::new(Inner {
                 base_query_generation,
                 base_connection_generation,
@@ -163,6 +165,7 @@ impl QueryCancelToken {
     /// `Default` of `SessionContext` before the session is bound.
     pub fn noop() -> Self {
         Self {
+            statement: 0,
             inner: Arc::new(Inner {
                 base_query_generation: 0,
                 base_connection_generation: 0,
@@ -179,6 +182,7 @@ impl QueryCancelToken {
     /// not change the parent statement token.
     pub fn fork_local(&self) -> Self {
         Self {
+            statement: self.statement,
             inner: Arc::new(Inner {
                 base_query_generation: 0,
                 base_connection_generation: 0,
@@ -188,6 +192,20 @@ impl QueryCancelToken {
                 detached_cursor: AtomicBool::new(false),
             }),
         }
+    }
+
+    fn process_handle(&self) -> Option<&Arc<SessionHandle>> {
+        self.inner
+            .session
+            .as_ref()
+            .or_else(|| self.inner.parent.as_ref().and_then(Self::process_handle))
+    }
+
+    fn bind_process_statement(mut self) -> Self {
+        self.statement = self
+            .process_handle()
+            .map_or(0, |handle| handle.process_statement());
+        self
     }
 
     /// Cancel work that shares this token without recording a user-issued
@@ -202,6 +220,7 @@ impl QueryCancelToken {
     pub(crate) fn isolated_statement(&self) -> Self {
         let inner = &*self.inner;
         Self {
+            statement: self.statement,
             inner: Arc::new(Inner {
                 base_query_generation: inner.base_query_generation,
                 base_connection_generation: inner.base_connection_generation,
@@ -302,26 +321,83 @@ pub fn current_token() -> Option<QueryCancelToken> {
     CURRENT_TOKEN.with(|cell| cell.borrow().clone())
 }
 
-/// Enter an observable MySQL process-list phase for the current statement.
-/// Parallel workers inherit the same session through their cancellation
-/// token, so their overlapping phases are merged by fixed counters.
+/// Enter an observable MySQL process-list phase for this worker's statement.
 pub(crate) fn enter_process_stage(state: ProcessState) -> Option<ProcessStageGuard> {
     CURRENT_TOKEN.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .and_then(|token| token.inner.session.as_ref())
-            .map(|handle| handle.enter_stage(state))
+        let slot = cell.borrow();
+        let token = slot.as_ref()?;
+        token
+            .inner
+            .session
+            .as_ref()?
+            .try_enter_stage(state, Some(token.statement))
     })
 }
 
 pub(crate) fn set_process_base_state(state: ProcessState) {
     CURRENT_TOKEN.with(|cell| {
-        if let Some(handle) = cell
-            .borrow()
-            .as_ref()
-            .and_then(|token| token.inner.session.as_ref())
-        {
-            handle.set_base_state(state);
+        if let Some(token) = cell.borrow().as_ref() {
+            if let Some(handle) = token.inner.session.as_ref() {
+                handle.set_statement_base_state(token.statement, state);
+            }
+        }
+    });
+}
+
+pub(crate) fn enter_wait(
+    event: super::process_diagnostics::WaitEvent,
+) -> Option<super::process_diagnostics::WaitGuard> {
+    enter_wait_since(event, super::process_diagnostics::WaitTarget::None, None)
+}
+
+pub(crate) fn enter_wait_since(
+    event: super::process_diagnostics::WaitEvent,
+    target: super::process_diagnostics::WaitTarget,
+    started: Option<Instant>,
+) -> Option<super::process_diagnostics::WaitGuard> {
+    CURRENT_TOKEN.with(|cell| {
+        let slot = cell.borrow();
+        let token = slot.as_ref().filter(|token| token.statement != 0)?;
+        token.process_handle()?.enter_process_wait(
+            token.statement,
+            event,
+            target,
+            started.unwrap_or_else(Instant::now),
+        )
+    })
+}
+
+pub(crate) fn enter_work(
+    stage: &'static str,
+    unit: &'static str,
+    total: Option<u64>,
+) -> Option<super::process_diagnostics::WorkGuard> {
+    CURRENT_TOKEN.with(|cell| {
+        let slot = cell.borrow();
+        let token = slot.as_ref().filter(|token| token.statement != 0)?;
+        token
+            .process_handle()?
+            .enter_process_work(token.statement, stage, unit, total)
+    })
+}
+
+pub(crate) fn add_stage_work(stage: Option<&str>, unit: &'static str, amount: u64) {
+    CURRENT_TOKEN.with(|cell| {
+        let slot = cell.borrow();
+        if let Some(token) = slot.as_ref().filter(|token| token.statement != 0) {
+            if let Some(handle) = token.process_handle() {
+                handle.add_stage_process_work(token.statement, stage, unit, amount);
+            }
+        }
+    });
+}
+
+pub(crate) fn set_diagnostic_stage(stage: &'static str) {
+    CURRENT_TOKEN.with(|cell| {
+        if let Some(token) = cell.borrow().as_ref().filter(|token| token.statement != 0) {
+            if let Some(handle) = token.process_handle() {
+                handle.set_diagnostic_stage(token.statement, stage);
+            }
         }
     });
 }
@@ -356,7 +432,7 @@ pub(crate) fn enter_cursor_command(
     duration: Duration,
 ) -> CursorCommandScope {
     let current = CancellationSnapshot {
-        token,
+        token: token.bind_process_statement(),
         deadline: (!duration.is_zero()).then(|| Instant::now() + duration),
         deadline_installed: true,
     };
@@ -374,7 +450,24 @@ pub(crate) fn recv_cursor_command<T>(
     receiver: &std::sync::mpsc::Receiver<T>,
     mut check: impl FnMut() -> Result<(), QueryError>,
 ) -> Result<Result<T, std::sync::mpsc::RecvError>, QueryError> {
-    if CURSOR_COMMAND.with(|slot| slot.borrow().is_none()) {
+    let cursor = CURSOR_COMMAND.with(|slot| slot.borrow().is_some());
+    if cursor {
+        check()?;
+    }
+    match receiver.try_recv() {
+        Ok(value) => {
+            if cursor {
+                check()?;
+            }
+            return Ok(Ok(value));
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            return Ok(Err(std::sync::mpsc::RecvError))
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+    }
+    let _wait = enter_wait(super::process_diagnostics::WaitEvent::ParallelWorker);
+    if !cursor {
         return Ok(receiver.recv());
     }
     loop {
@@ -560,7 +653,7 @@ pub fn install_session_cancel_context(session: &crate::engine::api::SessionConte
         .current_cancel_token()
         .cloned()
         .unwrap_or_else(QueryCancelToken::noop);
-    enter(token)
+    enter(token.bind_process_statement())
 }
 
 #[cfg(test)]

@@ -3472,6 +3472,9 @@ impl LogManager {
                 Arc::clone(&log_guard.write_gate),
             )
         };
+        let _wait = crate::engine::cancel::enter_wait(
+            crate::engine::process_diagnostics::WaitEvent::WalSync,
+        );
         let _sync_guard = sync_gate.lock();
         let write_guard = write_gate.lock();
         let (mut pending_write, sync_files, high_water) = {

@@ -4899,6 +4899,7 @@ fn execute_parsed_statement_in_routine(
                 params::with_params(params.to_vec(), || {
                     let started = std::time::Instant::now();
                     let mut stats = super::LockWaitStats::default();
+                    let mut process_wait = None;
                     let mut waited = false;
                     let mut next_statement = Some(statement);
                     // Child SQL owns its statement savepoint. Keep the
@@ -4927,7 +4928,11 @@ fn execute_parsed_statement_in_routine(
                                     ));
                                 }
                                 if let Err(err) = super::wait_for_lock_signal_or_cancel(
-                                    db, session, started, &mut stats,
+                                    db,
+                                    session,
+                                    started,
+                                    &mut stats,
+                                    &mut process_wait,
                                 ) {
                                     super::clear_session_lock_wait(db, session);
                                     break Err(err);

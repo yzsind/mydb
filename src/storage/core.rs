@@ -2488,6 +2488,15 @@ impl ShardedTableLocks {
             .is_some_and(|state| state.holders.contains_key(&txn_id))
     }
 
+    fn try_holds(&self, txn_id: u64, table_id: u64) -> Option<bool> {
+        Some(
+            self.table_shard(table_id)
+                .try_lock()?
+                .get(&table_id)
+                .is_some_and(|state| state.holders.contains_key(&txn_id)),
+        )
+    }
+
     fn holds_exclusive(&self, txn_id: u64, table_id: u64) -> bool {
         self.table_shard(table_id)
             .lock()

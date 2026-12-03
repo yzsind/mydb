@@ -684,6 +684,7 @@ fn sort_plan_input_stream_with_limit<'a>(
     if order_by.is_empty() {
         return Ok(input);
     }
+    let mut progress = crate::engine::cancel::enter_work("sort", "rows_consumed", None);
     let budget = current_budget();
     let run_bytes = run_bytes_for_budget(budget.as_deref());
     let mut fields = crate::engine::executor::sort::fields_from_order_by(order_by);
@@ -755,6 +756,11 @@ fn sort_plan_input_stream_with_limit<'a>(
             {
                 chunk.push(KeyedRow { keys, row, ordinal });
                 ordinal = ordinal.saturating_add(1);
+                if ordinal & 4095 == 0 {
+                    if let Some(progress) = progress.as_mut() {
+                        progress.advance(4096);
+                    }
+                }
                 chunk_bytes = chunk_bytes.saturating_add(row_bytes);
                 metrics.peak_memory_bytes = metrics.peak_memory_bytes.max(chunk_bytes as u64);
                 continue;
@@ -831,6 +837,11 @@ fn sort_plan_input_stream_with_limit<'a>(
         }
         chunk.push(KeyedRow { keys, row, ordinal });
         ordinal = ordinal.saturating_add(1);
+        if ordinal & 4095 == 0 {
+            if let Some(progress) = progress.as_mut() {
+                progress.advance(4096);
+            }
+        }
         chunk_bytes = chunk_bytes.saturating_add(row_bytes);
         metrics.peak_memory_bytes = metrics.peak_memory_bytes.max(chunk_bytes as u64);
         if (matches!(
@@ -852,6 +863,9 @@ fn sort_plan_input_stream_with_limit<'a>(
         }
     }
 
+    if let Some(progress) = progress.as_mut() {
+        progress.advance(ordinal % 4096);
+    }
     let Some(tmp) = tmp else {
         report_spill_metrics(plan, &metrics);
         sort_keyed_rows(&mut chunk, &fields)?;
@@ -1110,13 +1124,24 @@ fn flush_sort_run(
     let keys_path = tmp.path().join(format!("{prefix}-{idx}.keys"));
     let mut row_writer = PartitionWriter::create_charged(&rows_path, tmp.charger())?;
     let mut key_writer = SortKeyWriter::create(&keys_path, fields.len(), tmp.charger(), 2)?;
-    for keyed in chunk.drain(..) {
+    let total = chunk.len() as u64;
+    let mut progress =
+        crate::engine::cancel::enter_work("sort_run", "rows_serialized", Some(total));
+    for (index, keyed) in chunk.drain(..).enumerate() {
         crate::engine::cancel::check_cancelled()?;
         key_writer.append_keys(&keyed.keys)?;
         row_writer.append_row(&keyed.row)?;
+        if (index + 1) & 4095 == 0 {
+            if let Some(progress) = progress.as_mut() {
+                progress.advance(4096);
+            }
+        }
     }
     let row_bytes = row_writer.finish()?;
     let key_bytes = key_writer.finish()?;
+    if let Some(progress) = progress.as_mut() {
+        progress.advance(total % 4096);
+    }
     Ok(SortRun {
         rows_path,
         keys_path,

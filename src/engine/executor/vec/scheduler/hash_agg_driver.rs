@@ -369,6 +369,7 @@ where
 
     crate::util::thread_spawn::scope(|scope| -> Result<Vec<HashAggSink>, QueryError> {
         let mut handles = Vec::with_capacity(worker_count);
+        let progress = crate::engine::cancel::enter_work("aggregate", "rows_consumed", None);
         for receiver in receivers {
             let groups = group_columns.to_vec();
             let worker_aggs = aggs.to_vec();
@@ -378,6 +379,7 @@ where
             let abort = Arc::clone(&abort);
             let prepare_batch = &prepare_batch;
             let params = params_snapshot.clone();
+            let mut meter = progress.as_ref().map(|progress| progress.worker_meter());
             handles.push(scope.spawn(move || {
                 let mut abort_guard = WorkerAbortGuard::new(abort);
                 let _cancel_guard = token.map(crate::engine::cancel::enter);
@@ -389,7 +391,13 @@ where
                                 agg: make_parallel_worker_agg(groups, worker_aggs, spill.as_ref()),
                             };
                             while let Ok(batch) = receiver.recv() {
-                                prepare_batch(batch, &mut |batch| sink.agg.consume_batch(&batch))?;
+                                prepare_batch(batch, &mut |batch| {
+                                    sink.agg.consume_batch(&batch)?;
+                                    if let Some(meter) = meter.as_mut() {
+                                        meter.advance(batch.visible_rows() as u64);
+                                    }
+                                    Ok(())
+                                })?;
                             }
                             Ok::<_, QueryError>(sink)
                         };

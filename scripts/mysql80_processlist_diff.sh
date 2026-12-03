@@ -108,7 +108,7 @@ snapshot() {
 
 show_snapshot() {
     local endpoint="$1"
-    query "$endpoint" -e "SHOW FULL PROCESSLIST" | normalize
+    query "$endpoint" -e "SHOW FULL PROCESSLIST" | cut -f1-8 | normalize
 }
 
 wait_for_state() {

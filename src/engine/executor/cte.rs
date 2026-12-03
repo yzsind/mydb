@@ -4138,6 +4138,8 @@ fn materialize_recursive(
             };
             return with_cte_materialization(|| {
                 let mut depth = 0;
+                let mut progress =
+                    crate::engine::cancel::enter_work("recursive_cte", "iterations", None);
                 loop {
                     // Use the same bounded polling interval as scalar batch
                     // kernels. Recheck before depth errors and result return.
@@ -4194,6 +4196,11 @@ fn materialize_recursive(
                     }
                     std::mem::swap(&mut row, &mut next);
                     depth += 1;
+                    if depth & 1023 == 0 {
+                        if let Some(progress) = progress.as_mut() {
+                            progress.advance(1024);
+                        }
+                    }
                 }
                 crate::engine::cancel::check_cancelled()?;
                 total_builder.finish()
@@ -4203,6 +4210,15 @@ fn materialize_recursive(
     // Step 2: iterate.
     let mut depth: u32 = 0;
     let depth_first = union_all && recursive_selects.len() > 1;
+    let mut progress = crate::engine::cancel::enter_work(
+        "recursive_cte",
+        if depth_first {
+            "branches_expanded"
+        } else {
+            "iterations"
+        },
+        None,
+    );
     let mut pending = Vec::<(Arc<CteResult>, u32, usize)>::new();
     let mut branch_start = 0usize;
     loop {
@@ -4435,6 +4451,9 @@ fn materialize_recursive(
         working = next;
         branch_start = 0;
         depth += 1;
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(1);
+        }
     }
     total_builder.finish()
 }

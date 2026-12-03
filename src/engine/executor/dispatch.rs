@@ -8230,6 +8230,7 @@ pub(super) fn execute_qualified_statement(
             Ok(QueryResponse::Ok)
         }
         Statement::Commit { chain, release } => {
+            crate::engine::cancel::set_diagnostic_stage("commit");
             ensure_no_xa_branch_for_local_txn(session, "COMMIT")?;
             finish_transaction_with_completion(db, session, chain, release, false)?;
             Ok(QueryResponse::Ok)
@@ -8515,6 +8516,7 @@ pub(super) fn execute_qualified_statement(
             let requests = drop_database_mdl_requests(db, &name);
             let started = Instant::now();
             let mut waits = LockWaitStats::default();
+            let mut process_wait = None;
             loop {
                 match db.acquire_cached_mdl(
                     session.connection_id as u64,
@@ -8529,7 +8531,13 @@ pub(super) fn execute_qualified_statement(
                         // waiting. Returning pending through statement cleanup
                         // would erase the ticket and misclassify this as a row
                         // wait (with the wrong timeout) on the outer retry.
-                        wait_for_lock_signal_or_cancel(db, session, started, &mut waits)?;
+                        wait_for_lock_signal_or_cancel(
+                            db,
+                            session,
+                            started,
+                            &mut waits,
+                            &mut process_wait,
+                        )?;
                     }
                     Err(err) => return Err(err),
                 }

@@ -709,8 +709,24 @@ fn show_processlist_scopes_by_process_privilege_and_truncates_info_safely() {
         crate::engine::session_registry::ProcessState::WaitingForNextActivation,
         None,
     );
+    use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
     let long_info = "中".repeat(150);
     bob_h.mark_busy("Query", Some(long_info.clone()), "test");
+
+    bob_h.age_process_statement(std::time::Duration::from_secs(2));
+    let statement = bob_h.process_statement();
+    let mut progress = bob_h
+        .enter_process_work(statement, "load_data", "rows_loaded", Some(4))
+        .unwrap();
+    progress.advance(2);
+    let _wait = bob_h
+        .enter_process_wait(
+            statement,
+            WaitEvent::UserLock,
+            WaitTarget::Connection(3),
+            std::time::Instant::now(),
+        )
+        .unwrap();
 
     // bob (no PROCESS privilege) sees only his own thread.
     let mut bob = SessionContext::default();
@@ -736,6 +752,16 @@ fn show_processlist_scopes_by_process_privilege_and_truncates_info_safely() {
         100,
         "Info must be truncated to 100 chars"
     );
+
+    assert_eq!(rs.columns.len(), 20);
+    assert_eq!(bob_row[8], Value::UInt(statement));
+    assert_eq!(bob_row[10], Value::String("load_data".into()));
+    assert_eq!(bob_row[12], Value::String("rows_loaded".into()));
+    assert_eq!(bob_row[13], Value::UInt(2));
+    assert_eq!(bob_row[14], Value::UInt(4));
+    assert_eq!(bob_row[15], Value::UInt(50));
+    assert_eq!(bob_row[16], Value::String("user_lock".into()));
+    assert_eq!(bob_row[19], Value::Null);
 
     // FULL keeps the whole Info untruncated.
     let QueryResponse::ResultSet(full_rs) =
@@ -774,6 +800,22 @@ fn show_processlist_scopes_by_process_privilege_and_truncates_info_safely() {
     assert_eq!(eve_row[3], Value::Null);
     assert_eq!(eve_row[6], Value::Null);
 
+    assert!(eve_row[8..].iter().all(|value| *value == Value::Null));
+    let root_bob = root_rs
+        .rows
+        .iter()
+        .find(|row| row[0] == Value::UInt(2))
+        .unwrap();
+    assert_eq!(root_bob[19], Value::UInt(3));
+
+    let QueryResponse::ResultSet(legacy) =
+        crate::engine::show::processlist_result(&engine.db, &root, &registry, false, false)
+    else {
+        panic!("expected legacy result set")
+    };
+    assert_eq!(legacy.columns.len(), 8);
+    assert!(legacy.rows.iter().all(|row| row.len() == 8));
+
     // Granting PROCESS lifts the scoping for bob.
     exec(&engine, &mut root, "GRANT PROCESS ON *.* TO 'bob'@'%'").unwrap();
     bob.auth_epoch = engine.db.auth_catalog().epoch;
@@ -788,6 +830,84 @@ fn show_processlist_scopes_by_process_privilege_and_truncates_info_safely() {
         bob2_users.contains("eve"),
         "after GRANT PROCESS, bob sees other users' threads; got {bob2_users:?}"
     );
+}
+
+#[test]
+fn show_processlist_reports_live_row_blocker_without_catalog_admission() {
+    use crate::engine::api::QueryEngine;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = Arc::new(open_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE blocking_demo(id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO blocking_demo VALUES (1, 0)")
+        .unwrap();
+
+    let holder_handle =
+        engine
+            .registry()
+            .register(71, "root".into(), "localhost".into(), "test".into());
+    let mut holder = SessionContext::default();
+    holder.connection_id = 71;
+    holder.set_cancel_handle(Some(holder_handle.cancel_handle()));
+    exec(&engine, &mut holder, "BEGIN").unwrap();
+    exec(
+        &engine,
+        &mut holder,
+        "UPDATE blocking_demo SET v=1 WHERE id=1",
+    )
+    .unwrap();
+
+    let worker_handle =
+        engine
+            .registry()
+            .register(72, "root".into(), "localhost".into(), "test".into());
+    let sql = "UPDATE blocking_demo SET v=2 WHERE id=1";
+    worker_handle.mark_busy("Query", Some(sql.into()), "test");
+    worker_handle.age_process_statement(Duration::from_secs(2));
+    let mut worker = SessionContext::default();
+    worker.connection_id = 72;
+    worker.set_cancel_handle(Some(worker_handle.cancel_handle()));
+    let worker_engine = Arc::clone(&engine);
+    let worker_thread =
+        crate::util::thread_spawn::spawn(move || exec(&worker_engine, &mut worker, sql));
+
+    // The catalog writer takes the same gate that ordinary connection
+    // dispatch would await. Reading a selected wait must not need that gate.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut observer = SessionContext::default();
+    observer.connection_id = 73;
+    let observed = loop {
+        let catalog = engine.db.catalog_admission().write();
+        let response =
+            engine.processlist_snapshot(&mut observer, "SHOW FULL PROCESSLIST", true, true);
+        drop(catalog);
+        let Some(Ok(QueryResponse::ResultSet(response))) = response else {
+            panic!("expected live process snapshot")
+        };
+        let row = response
+            .rows
+            .into_iter()
+            .find(|row| row[0] == Value::UInt(72))
+            .unwrap();
+        if row[16] == Value::String("row_lock".into()) && row[19] == Value::UInt(71) {
+            break row;
+        }
+        if Instant::now() >= deadline {
+            break row;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    exec(&engine, &mut holder, "ROLLBACK").unwrap();
+    worker_thread.join().unwrap().unwrap();
+    worker_handle.mark_idle("test");
+    assert_eq!(observed[16], Value::String("row_lock".into()));
+    assert_eq!(observed[18], Value::String("`test`.`blocking_demo`".into()));
+    assert_eq!(observed[19], Value::UInt(71));
 }
 
 // ---------------------------------------------------------------------------

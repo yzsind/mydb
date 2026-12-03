@@ -85,6 +85,7 @@ pub(crate) mod perf_schema;
 pub(crate) mod perf_setup;
 mod perf_statement_stats;
 pub(crate) mod performance_schema_mysql80_generated;
+pub(crate) mod process_diagnostics;
 pub mod session_registry;
 pub(crate) mod show;
 pub(crate) mod status_counters;

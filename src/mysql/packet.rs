@@ -758,6 +758,9 @@ where
     compression: Option<&'a mut CompressionState>,
     status: Option<std::sync::Arc<crate::engine::status_counters::SessionStatus>>,
     pending_status_bytes: u64,
+    result_rows: Option<crate::engine::process_diagnostics::WorkGuard>,
+    pending_result_rows: u64,
+    counting_result_rows: bool,
 }
 
 impl<'a, W> PacketBatchWriter<'a, W>
@@ -787,7 +790,22 @@ where
             compression,
             status,
             pending_status_bytes: 0,
+            result_rows: None,
+            pending_result_rows: 0,
+            counting_result_rows: false,
         }
+    }
+
+    pub(crate) fn track_result_rows(
+        &mut self,
+        progress: Option<crate::engine::process_diagnostics::WorkGuard>,
+    ) {
+        self.counting_result_rows = progress.is_some();
+        self.result_rows = progress;
+    }
+
+    pub(crate) fn end_result_rows(&mut self) {
+        self.counting_result_rows = false;
     }
 
     /// Publish the first row block promptly, then amortize steady-state writes.
@@ -830,6 +848,9 @@ where
         self.buffer.extend_from_slice(&header);
         self.buffer.extend_from_slice(payload);
         self.pending_status_bytes = self.pending_status_bytes.saturating_add(frame_len as u64);
+        if self.counting_result_rows {
+            self.pending_result_rows += 1;
+        }
         Some(sequence_id.wrapping_add(1))
     }
 
@@ -852,6 +873,9 @@ where
             .extend_from_slice(&[payload_len as u8, 0, 0, seq, 0, 0, bytes.len() as u8]);
         self.buffer.extend_from_slice(bytes);
         self.pending_status_bytes = self.pending_status_bytes.saturating_add(frame_len as u64);
+        if self.counting_result_rows {
+            self.pending_result_rows += 1;
+        }
         Some(seq.wrapping_add(1))
     }
 
@@ -869,6 +893,9 @@ where
             || required > self.buffer.capacity()
         {
             return None;
+        }
+        if self.counting_result_rows {
+            self.pending_result_rows += rows.len() as u64;
         }
         for row in rows {
             if let Some(value) = row {
@@ -910,6 +937,11 @@ where
                     frame_len as u64,
                 );
             }
+            if self.counting_result_rows {
+                if let Some(progress) = &mut self.result_rows {
+                    progress.advance(1);
+                }
+            }
             self.restore_steady_flush_threshold();
             return Ok(next);
         }
@@ -940,6 +972,9 @@ where
         }
         let next = write_packet_frame_into(sequence_id, payload, &mut self.buffer)?;
         self.pending_status_bytes = self.pending_status_bytes.saturating_add(frame_len as u64);
+        if self.counting_result_rows {
+            self.pending_result_rows += 1;
+        }
         if self.buffer.len() >= self.flush_threshold {
             self.flush_buffer().await?;
         }
@@ -983,6 +1018,11 @@ where
                     crate::engine::status_counters::SessionCounter::BytesSent,
                     self.pending_status_bytes,
                 );
+            }
+            if self.pending_result_rows != 0 {
+                if let Some(progress) = &mut self.result_rows {
+                    progress.advance(std::mem::take(&mut self.pending_result_rows));
+                }
             }
             self.pending_status_bytes = 0;
             self.buffer.clear();

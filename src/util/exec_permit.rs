@@ -288,11 +288,17 @@ impl ParallelReadGate {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut wait = None;
+        let mut process_wait = None;
         loop {
             check_cancelled()?;
             if active.by_query.contains_key(&query_id) || active.by_query.len() < self.limit {
                 break;
             }
+            process_wait.get_or_insert_with(|| {
+                crate::engine::cancel::enter_wait(
+                    crate::engine::process_diagnostics::WaitEvent::ExecutionAdmission,
+                )
+            });
             wait.get_or_insert_with(|| ParallelReadWait(Instant::now()));
             // KILL, deadlines, cursor-local cancellation and terminal OOM do not
             // notify this gate. Bound the sleep so each is observed even if all

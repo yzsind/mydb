@@ -7506,12 +7506,16 @@ impl HashAggregateCore {
     }
 
     pub fn consume_stream(&mut self, stream: &mut dyn BatchOperator) -> Result<(), QueryError> {
+        let mut progress = crate::engine::cancel::enter_work("aggregate", "rows_consumed", None);
         while let Some(batch) = stream.next_batch()? {
             // Cooperative KILL QUERY / max_execution_time point: the build
             // phase can ingest millions of rows before it ever yields a
             // result batch, so check once per input batch.
             crate::engine::cancel::check_cancelled()?;
             self.consume_batch(&batch)?;
+            if let Some(progress) = progress.as_mut() {
+                progress.advance(batch.visible_rows() as u64);
+            }
         }
         Ok(())
     }

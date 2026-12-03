@@ -849,6 +849,7 @@ fn collect_build_payload_impl(
     // sentinel error → bridge falls back to the row-based grace join.
     let cap = current_vec_build_cap();
     let mut build_bytes: u64 = 0;
+    let mut progress = crate::engine::cancel::enter_work("hash_build", "rows_consumed", None);
     while let Some(batch) = build.next_batch()? {
         crate::engine::cancel::check_cancelled()?;
         fill_visible(&batch, &mut visible);
@@ -918,6 +919,9 @@ fn collect_build_payload_impl(
                 }
             }
         }
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(batch.visible_rows() as u64);
+        }
     }
     let i64_index = build_i64_index(&columns, build_keys, null_safe, key_collations);
     let i64_pair_index = i64_only
@@ -953,6 +957,7 @@ pub(crate) fn collect_full_build_payload(
     let mut next_row_idx = 0u32;
     let cap = current_vec_build_cap();
     let mut build_bytes = 0u64;
+    let mut progress = crate::engine::cancel::enter_work("hash_build", "rows_consumed", None);
     while let Some(batch) = build.next_batch()? {
         crate::engine::cancel::check_cancelled()?;
         fill_visible(&batch, &mut visible);
@@ -994,6 +999,9 @@ pub(crate) fn collect_full_build_payload(
                 }
             }
         }
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(batch.visible_rows() as u64);
+        }
     }
     let i64_index = build_i64_index(&columns, build_keys, null_safe, key_collations);
     let i64_pair_index = build_i64_pair_index(&columns, build_keys, null_safe, key_collations);
@@ -1024,6 +1032,7 @@ pub(crate) fn collect_full_build_payload_i64_pair_only(
     let mut bytes = 0u64;
     let mut next_row = 0u32;
     let mut visible = Vec::new();
+    let mut progress = crate::engine::cancel::enter_work("hash_build", "rows_consumed", None);
     while let Some(batch) = build.next_batch()? {
         crate::engine::cancel::check_cancelled()?;
         fill_visible(&batch, &mut visible);
@@ -1070,6 +1079,9 @@ pub(crate) fn collect_full_build_payload_i64_pair_only(
                 return Err(vec_build_overflow_error());
             }
         }
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(batch.visible_rows() as u64);
+        }
     }
     Ok(BuildPayload {
         columns,
@@ -1095,6 +1107,7 @@ fn collect_build_keyset_with_collations(
     // sentinel → bridge falls back to the row-based join.
     let cap = current_vec_build_cap();
     let mut set_bytes: u64 = 0;
+    let mut progress = crate::engine::cancel::enter_work("hash_build", "rows_consumed", None);
     while let Some(batch) = build.next_batch()? {
         crate::engine::cancel::check_cancelled()?;
         fill_visible(&batch, &mut visible);
@@ -1122,6 +1135,9 @@ fn collect_build_keyset_with_collations(
                     }
                 }
             }
+        }
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(batch.visible_rows() as u64);
         }
     }
     Ok(set)

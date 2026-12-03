@@ -2393,6 +2393,9 @@ impl DurabilityWorker {
         if wake_worker {
             self.shared.ready.notify_one();
         }
+        let _wait = crate::engine::cancel::enter_wait(
+            crate::engine::process_diagnostics::WaitEvent::WalSync,
+        );
         match signal {
             DurabilitySignal::Private(signal) => signal.wait(),
             #[cfg(target_os = "linux")]

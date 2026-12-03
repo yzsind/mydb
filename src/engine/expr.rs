@@ -13005,6 +13005,8 @@ fn sleep_with_cancel(duration: Duration) -> Result<(), QueryError> {
     let _sleeping = crate::engine::cancel::enter_process_stage(
         crate::engine::session_registry::ProcessState::UserSleep,
     );
+    let _wait =
+        crate::engine::cancel::enter_wait(crate::engine::process_diagnostics::WaitEvent::Sleep);
     let deadline = std::time::Instant::now()
         .checked_add(duration)
         .ok_or_else(|| {
@@ -32299,6 +32301,8 @@ where
     let (mutex, cv) = user_lock_state();
     let mut state = mutex.lock().unwrap();
     let mut waiting_stage = None;
+    let mut waiting_owner = None;
+    let mut wait = None;
 
     loop {
         crate::engine::cancel::check_cancelled()?;
@@ -32323,7 +32327,16 @@ where
                     .insert(lock_name, 1);
                 return Ok(Value::Int(1));
             }
-            Some(_) => {
+            Some((owner, _)) => {
+                if waiting_owner != Some(owner) {
+                    drop(wait.take());
+                    wait = crate::engine::cancel::enter_wait_since(
+                        crate::engine::process_diagnostics::WaitEvent::UserLock,
+                        crate::engine::process_diagnostics::WaitTarget::Connection(owner),
+                        None,
+                    );
+                    waiting_owner = Some(owner);
+                }
                 if waiting_stage.is_none() {
                     waiting_stage = crate::engine::cancel::enter_process_stage(
                         crate::engine::session_registry::ProcessState::UserLock,

@@ -1050,7 +1050,12 @@ impl Write for ProtocolSpillFile {
 
 impl Read for ProtocolSpillFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.file.read(buf)?;
+        let read = {
+            let _wait = crate::engine::cancel::enter_wait(
+                crate::engine::process_diagnostics::WaitEvent::SpillIo,
+            );
+            self.inner.file.read(buf)?
+        };
         self.inner.position = self.inner.position.saturating_add(read as u64);
         crate::engine::executor::spill_hint::record_read(read as u64);
         Ok(read)
@@ -1084,7 +1089,12 @@ impl Write for QuotaFile {
             .charger
             .reserve_write(reserved_extension, requested)
             .map_err(quota_as_io)?;
-        let result = self.file.write(buf);
+        let result = {
+            let _wait = crate::engine::cancel::enter_wait(
+                crate::engine::process_diagnostics::WaitEvent::SpillIo,
+            );
+            self.file.write(buf)
+        };
         drop(reservation);
         match result {
             Ok(written) => {
@@ -1512,6 +1522,9 @@ impl Read for TrackedReadFile {
             .max(1)
             .saturating_mul(manifest::CHECKSUM_BLOCK_BYTES);
         let count = (self.length - start).min(capacity as u64) as usize;
+        let wait = crate::engine::cancel::enter_wait(
+            crate::engine::process_diagnostics::WaitEvent::SpillIo,
+        );
         if start != self.position {
             self.file.seek(SeekFrom::Start(start))?;
         }
@@ -1532,6 +1545,7 @@ impl Read for TrackedReadFile {
             }
             filled += read;
         }
+        drop(wait);
         self.position = start + count as u64;
         if let Err(error) = self._record.validate_blocks(start, &buf[..count]) {
             self.failed = true;

@@ -987,6 +987,11 @@ impl<E: QueryEngine> Output<E> {
                 "REST response deadline exceeded",
             ));
         }
+        let _wait = (self.tx.capacity() == 0).then(|| {
+            crate::engine::cancel::enter_wait(
+                crate::engine::process_diagnostics::WaitEvent::ClientWrite,
+            )
+        });
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
         tokio::runtime::Handle::current().block_on(async move {
@@ -1170,6 +1175,11 @@ fn emit<E: QueryEngine>(
     output.event(json!({"type":"result_start","statement_index":statement,"result_index":current,"columns":metadata}))?;
     let mut rows = Vec::new();
     let mut row_count = 0u64;
+    let mut progress = if output.stream {
+        crate::engine::cancel::enter_work("send_result", "rows_sent", None)
+    } else {
+        None
+    };
     let mut batch_bytes = 0usize;
     let mut batch_memory = output.state.memory(0)?;
     let cursor = cursor.as_mut().unwrap();
@@ -1192,14 +1202,22 @@ fn emit<E: QueryEngine>(
         batch_bytes += size;
         row_count += 1;
         if output.stream && batch_bytes >= 32768 {
+            let count = rows.len() as u64;
             output.event(json!({"type":"rows","statement_index":statement,"result_index":current,"rows":std::mem::take(&mut rows)}))?;
+            if let Some(progress) = progress.as_mut() {
+                progress.advance(count);
+            }
             batch_memory = output.state.memory(0)?;
             batch_bytes = 0;
         }
     }
     ctx.warnings.extend(cursor.take_warnings());
     if output.stream && !rows.is_empty() {
+        let count = rows.len() as u64;
         output.event(json!({"type":"rows","statement_index":statement,"result_index":current,"rows":std::mem::take(&mut rows)}))?;
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(count);
+        }
     }
     let end = json!({"statement_index":statement,"result_index":current,"row_count":row_count.to_string(),"diagnostics":diagnostics(ctx)});
     output.event(json!({"type":"result_end","result":end}))?;
@@ -1375,6 +1393,12 @@ fn perform<E: QueryEngine>(
                 "API key expired or revoked",
             ));
         }
+        session.handle.mark_busy(
+            "Query",
+            Some(crate::engine::logging::redact_sql_for_log(&item.sql)),
+            &ctx.current_database,
+        );
+        let _process_context = crate::engine::cancel::install_session_cancel_context(ctx);
         // Reparse subsequent statements under the SQL mode changed by previous SQL.
         let (statement, params) = if i == 0 || atomic {
             prepared[i].clone()
@@ -1386,11 +1410,6 @@ fn perform<E: QueryEngine>(
                 "Explicit transactions require a persistent session",
             ));
         }
-        session.handle.mark_busy(
-            "Query",
-            Some(crate::engine::logging::redact_sql_for_log(&item.sql)),
-            &ctx.current_database,
-        );
         crate::mysql::connection_manager::record_statement();
         state.executed.fetch_add(1, Ordering::Relaxed);
         *started = true;
@@ -1413,6 +1432,12 @@ fn perform<E: QueryEngine>(
     }
     if atomic {
         *failed_at = items.len();
+        session
+            .handle
+            .mark_busy("Query", Some("COMMIT".into()), &ctx.current_database);
+        session
+            .handle
+            .set_diagnostic_stage(session.handle.process_statement(), "commit");
         state.engine.execute(ctx, "COMMIT")?;
     }
     Ok(())
