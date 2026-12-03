@@ -92,9 +92,11 @@ jobs:
   fuzz-regressions:
     name: Deterministic fuzz-feature regressions
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - run: mkdir -p /tmp/mydb
@@ -105,7 +107,13 @@ jobs:
         with:
           key: safety-fuzz-regressions
       - uses: ./.github/actions/install-nextest
-      - run: cargo nextest run --locked --features fuzzing fuzz --no-fail-fast
+      # Use the built fuzzing test harness for setup as well as the tests.
+      - run: cargo nextest archive --locked --features fuzzing --archive-file /tmp/mydb/fuzz-tests.tar.zst
+      - run: >-
+          python3 scripts/run_ci_tests.py
+          --archive /tmp/mydb/fuzz-tests.tar.zst
+          --output /tmp/mydb/fuzz-test-run
+          -- fuzz --no-fail-fast
 
   jepsen:
     name: RC, crash and replication histories
@@ -202,6 +210,11 @@ jobs:
               --binlog-checksum "$checksum_mode" \
               --output "/tmp/mydb/safety/receiver/$checksum_mode"
           done
+          python3 tests/jepsen/scripts/run_mysql_receiver_local.py \
+            --mysqld "$(command -v mysqld)" \
+            --binary target/debug/mydb \
+            --semi-sync \
+            --output /tmp/mydb/safety/receiver/semi-sync
       - if: always()
         uses: actions/upload-artifact@v4
         with:

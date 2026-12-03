@@ -24,6 +24,8 @@ def main():
     ap.add_argument("--source-password", default="")
     ap.add_argument("--replica-port", type=int, default=4932)
     ap.add_argument("--bench-only", action="store_true")
+    ap.add_argument("--semi-sync", action="store_true",
+                    help="check durable ACKs against a dedicated MySQL source with semi-sync enabled")
     ap.add_argument("--bench-rows", type=int, default=20000)
     ap.add_argument("--bench-rounds", type=int, default=3)
     ap.add_argument("--output", type=Path, help="new evidence directory below /tmp/mydb")
@@ -89,6 +91,20 @@ def main():
                 raise
             return m("SHOW MASTER STATUS")[0][:2]
 
+    def source_semi_sync_status():
+        return dict(m("SHOW GLOBAL STATUS WHERE Variable_name IN "
+                      "('Rpl_semi_sync_source_status','Rpl_semi_sync_source_clients',"
+                      "'Rpl_semi_sync_source_yes_tx')"))
+
+    def wait_for_semi_sync_client():
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            counters = source_semi_sync_status()
+            if counters.get("Rpl_semi_sync_source_clients") == "1":
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"semi-sync client did not connect: {status()}")
+
     def caught_up(timeout=30):
         want = m("SELECT @@GLOBAL.gtid_executed")[0][0]
         end = time.monotonic() + timeout
@@ -115,9 +131,14 @@ def main():
         assert m("SELECT @@binlog_format,@@binlog_row_image")[0] == ("ROW", "FULL")
         file, pos = file_position()
         start()
+        if args.semi_sync:
+            assert m("SELECT @@GLOBAL.rpl_semi_sync_source_enabled") == ((1,),)
+            r("SET PERSIST rpl_semi_sync_replica_enabled=ON")
         r("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%s, SOURCE_USER=%s, SOURCE_PASSWORD=%s, SOURCE_AUTO_POSITION=0, SOURCE_LOG_FILE=%s, SOURCE_LOG_POS=%s",
           (args.source_port, args.source_user, args.source_password, file, pos))
         r("START REPLICA")
+        if args.semi_sync:
+            wait_for_semi_sync_client()
         m(f"CREATE DATABASE {db}")
         caught_up()
         if not args.bench_only:
@@ -127,6 +148,39 @@ def main():
             except pymysql.Error as err:
                 assert err.args[0] == 3081, err
             passed("CODE-3: running channel returns 3081")
+
+            m(f"CREATE TABLE {db}.parenthesized_parent(id INT PRIMARY KEY)")
+            m(f"CREATE TABLE {db}.parenthesized_child(id INT PRIMARY KEY, pid INT)")
+            m(f"INSERT INTO {db}.parenthesized_child VALUES(1,2)")
+            m(f"CREATE DEFINER='root'@'localhost' VIEW {db}.parenthesized_view AS SELECT c.id AS id "
+              f"FROM ({db}.parenthesized_child c LEFT JOIN {db}.parenthesized_parent p ON p.id=c.pid)")
+            m(f"CREATE PROCEDURE {db}.p_read() SQL SECURITY INVOKER SELECT COUNT(*) FROM {db}.parenthesized_view")
+            m(f"CREATE PROCEDURE {db}.p_write() DELETE FROM {db}.parenthesized_child")
+            caught_up()
+            equal("parenthesized_view", "CAST(id AS CHAR)")
+            assert r(f"CALL {db}.p_read()") == ((1,),)
+            for statement in [f"CALL {db}.p_write()", "SET GLOBAL mydb_replica_read_only=OFF"]:
+                try:
+                    r(statement)
+                except pymysql.Error as err:
+                    assert err.args[0] == 1290, err
+                else:
+                    raise AssertionError(f"active receiver allowed {statement}")
+            passed("parenthesized JOIN view, read-only CALL and active receiver write guard")
+
+            if args.semi_sync:
+                r("STOP REPLICA SQL_THREAD")
+                before = int(source_semi_sync_status()["Rpl_semi_sync_source_yes_tx"])
+                m(f"INSERT INTO {db}.parenthesized_child VALUES(2,3)")
+                counters = source_semi_sync_status()
+                assert counters["Rpl_semi_sync_source_status"] == "ON", counters
+                assert int(counters["Rpl_semi_sync_source_yes_tx"]) == before + 1, counters
+                assert r(f"SELECT CAST(id AS CHAR) FROM {db}.parenthesized_view") == (("1",),)
+                crash_restart()
+                wait_for_semi_sync_client()
+                caught_up()
+                equal("parenthesized_view", "CAST(id AS CHAR)")
+                passed("semi-sync ACK survives receiver crash before SQL apply")
 
             m(f"CREATE TABLE {db}.j(id INT PRIMARY KEY,j JSON)")
             expressions = [
@@ -284,11 +338,14 @@ def main():
             m(f"CREATE TABLE {db}.drift(id INT PRIMARY KEY,v INT)")
             m(f"INSERT INTO {db}.drift VALUES(1,10)")
             caught_up()
-            # Deliberately create drift in this disposable replica while its
-            # SQL thread is already tailing live input (not recovery replay).
+            # Arrange drift while stopped, then exercise STRICT on live input.
+            r("STOP REPLICA")
             r("SET GLOBAL mydb_replica_read_only=0")
             r(f"DELETE FROM {db}.drift")
             r(f"INSERT INTO {db}.drift VALUES(2,20)")
+            r("START REPLICA")
+            caught_up()
+            assert r("SELECT @@GLOBAL.mydb_replica_read_only") == ((1,),)
             m(f"UPDATE {db}.drift SET id=2,v=20 WHERE id=1")
             for _ in range(150):
                 st = status()

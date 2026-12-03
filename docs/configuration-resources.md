@@ -974,9 +974,13 @@ the metadata are installed in durable order, and startup after a crash finishes 
 unfinished reclaim. When the SQL thread lags or stops, unapplied events must still
 be retained, so disk demand depends on the replication backlog.
 
-After `MYDB_BINLOG_RETENTION_BYTES` or `MYDB_BINLOG_RETENTION_HOURS` is set, a
-background task checks retention every 60 seconds; only inactive files are
-deleted, and an hour count of 0 means no time-based expiry. After a semi-sync
+`binlog_expire_logs_seconds` defaults to 2592000 (30 days).
+`MYDB_BINLOG_RETENTION_HOURS` overrides the startup default, and
+`SET GLOBAL binlog_expire_logs_seconds` changes it until the next process restart. Zero disables
+time-based expiry. The background task checks at least every 60 seconds while
+binary logging is enabled and wakes when the expiry setting changes. Age-based
+cleanup keeps the active writer file and files still being streamed by a dump.
+`MYDB_BINLOG_RETENTION_BYTES` separately controls the byte limit. After a semi-sync
 wait times out, the source temporarily degrades to asynchronous to keep later
 commits from waiting repeatedly; semi-sync resumes once enough replica ACKs cover
 the timed-out position, and `Rpl_semi_sync_source_status` reflects the degraded
@@ -987,8 +991,8 @@ and `N>1` syncs every N groups. Rotation closes the outstanding sync interval
 when syncing is enabled. `SET GLOBAL max_binlog_size` changes the soft rotation
 threshold immediately (4096–1073741824 bytes); one transaction is never split
 across files. `expire_logs_days`, `max_binlog_cache_size`, and
-`max_binlog_stmt_cache_size` are read-only: retention is configured through
-the startup retention options, and transaction memory uses mydb's memory
+`max_binlog_stmt_cache_size` are read-only. `expire_logs_days` reports the
+current expiry interval in whole days. Transaction memory uses mydb's memory
 governor rather than an independent MySQL binlog cache limit.
 
 With `rpl_semi_sync_source_wait_no_replica=ON`, a commit waits for the configured

@@ -103,6 +103,18 @@ impl Default for ReplicationChannelConfig {
     }
 }
 
+fn default_channel_server_id(channel: &str) -> u32 {
+    if channel == DEFAULT_CHANNEL {
+        return crate::binlog::server_id();
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(crate::binlog::config_snapshot().server_uuid);
+    hasher.update(channel);
+    let hash = hasher.finalize();
+    u32::from_le_bytes(hash[..4].try_into().unwrap()) | (1 << 31)
+}
+
 impl ReplicationChannelConfig {
     pub fn from_env() -> Option<Self> {
         let source_host = crate::util::env::var("MYDB_REPL_SOURCE_HOST").ok()?;
@@ -112,7 +124,6 @@ impl ReplicationChannelConfig {
             source_user: crate::util::env::var("MYDB_REPL_USER")
                 .unwrap_or_else(|_| "root".to_string()),
             source_password: crate::util::env::var("MYDB_REPL_PASSWORD").unwrap_or_default(),
-            server_id: env_parse("MYDB_REPL_SERVER_ID", crate::binlog::server_id()),
             source_log_file: crate::util::env::var("MYDB_REPL_SOURCE_LOG_FILE").unwrap_or_default(),
             source_log_pos: env_parse("MYDB_REPL_SOURCE_LOG_POS", 4),
             auto_position: env_bool("MYDB_REPL_AUTO_POSITION"),
@@ -121,6 +132,10 @@ impl ReplicationChannelConfig {
                 .unwrap_or_else(|_| DEFAULT_CHANNEL.to_string()),
             ..Self::default()
         };
+        cfg.server_id = env_parse(
+            "MYDB_REPL_SERVER_ID",
+            default_channel_server_id(&cfg.channel),
+        );
         cfg.do_databases = env_csv("MYDB_REPL_DO_DB");
         cfg.ignore_databases = env_csv("MYDB_REPL_IGNORE_DB");
         if let Ok(mode) = crate::util::env::var("MYDB_REPL_SSL_MODE") {
@@ -717,6 +732,36 @@ pub enum UntilCondition {
     SqlAfterMtsGaps,
 }
 
+// Serialize the operator's read-only transition with worker admission.
+static REPLICA_START_GATE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn change_replica_read_only(enabled: bool) -> Result<(), QueryError> {
+    let _start = REPLICA_START_GATE.lock().map_err(|_| relay_lock_error())?;
+    if !enabled && replica_read_only() {
+        if let Some(manager) = global_manager() {
+            let channels = manager
+                .channels
+                .lock()
+                .map_err(|_| relay_lock_error())?
+                .clone();
+            for (channel, runtime) in &channels {
+                for (thread, slot) in [("IO", &runtime.io_join), ("SQL", &runtime.sql_join)] {
+                    if slot.try_lock().map_or(true, |worker| {
+                        worker.as_ref().is_some_and(|handle| !handle.is_finished())
+                    }) {
+                        return Err(error(
+                            crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
+                            format!("cannot disable mydb_replica_read_only while channel '{channel}' has an active {thread} thread; run STOP REPLICA first"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    set_replica_read_only(enabled);
+    Ok(())
+}
+
 pub struct ReplicationManager {
     data_dir: PathBuf,
     engine: Arc<StorageQueryEngine>,
@@ -747,13 +792,23 @@ pub fn global_manager() -> Option<Arc<ReplicationManager>> {
 pub fn enforce_replica_read_only(statement: &Statement) -> Result<(), QueryError> {
     if !replica_read_only()
         || replication_applier_active()
+        || matches!(statement, Statement::Call(_))
         || !is_replica_write_statement(statement)
     {
         return Ok(());
     }
-    Err(error(crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
-        "mydb is running with mydb_replica_read_only=ON; stop replication or SET GLOBAL mydb_replica_read_only=0 before local writes",
-    ))
+    Err(replica_read_only_error("local write"))
+}
+
+pub(crate) fn replica_read_only_error(operation: &str) -> QueryError {
+    error(
+        crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
+        format!("{operation} is blocked by mydb_replica_read_only=ON; stop replication before disabling the guard"),
+    )
+}
+
+pub(crate) fn local_replica_read_only() -> bool {
+    replica_read_only() && !replication_applier_active()
 }
 
 pub fn maybe_start_from_env(manager: &Arc<ReplicationManager>) -> Result<(), QueryError> {
@@ -987,6 +1042,7 @@ impl ReplicationManager {
         }
         ReplicationChannelConfig {
             channel: channel.to_string(),
+            server_id: default_channel_server_id(channel),
             ..ReplicationChannelConfig::default()
         }
     }
@@ -1142,6 +1198,7 @@ impl ReplicationManager {
         until: Option<UntilCondition>,
         sel: ReplThreadSel,
     ) -> Result<(), QueryError> {
+        let _start = REPLICA_START_GATE.lock().map_err(|_| relay_lock_error())?;
         let runtime = self.ensure_channel(channel)?;
         // A timed-out STOP retains its handle. Do not claim START succeeded
         // or reset shared state while that previous generation is stopping.
@@ -1266,6 +1323,9 @@ impl ReplicationManager {
                     return Err(err);
                 }
             }
+        }
+        if env_bool_default("MYDB_REPLICA_READ_ONLY", true) {
+            set_replica_read_only(true);
         }
         if matches!(sel, ReplThreadSel::Both | ReplThreadSel::Io) {
             self.spawn_io_thread(&runtime);
@@ -1746,6 +1806,48 @@ impl ReplicationManager {
             },
         )
     }
+}
+
+// Two channels pulling one GTID stream can otherwise race to publish the
+// same transactions or disagree on which filtered transactions were applied.
+type SourceClaims = HashMap<(PathBuf, String), std::sync::Weak<ChannelRuntime>>;
+static SOURCE_CLAIMS: std::sync::LazyLock<Mutex<SourceClaims>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn claim_replication_source(
+    data_dir: &Path,
+    identity: String,
+    channel: &str,
+    runtime: &Arc<ChannelRuntime>,
+) -> Result<(), QueryError> {
+    let mut claims = SOURCE_CLAIMS.lock().map_err(|_| relay_lock_error())?;
+    // Keep a claim through reconnects and while a SQL-only thread drains the
+    // relay. Worker slots under STOP retain ownership until their joins end.
+    let key = (data_dir.to_path_buf(), identity);
+    claims.retain(|claim, owner| {
+        owner.upgrade().is_some_and(|owner| {
+            if Arc::ptr_eq(&owner, runtime) {
+                return claim == &key;
+            }
+            [&owner.io_join, &owner.sql_join].iter().any(|slot| {
+                slot.try_lock().map_or(true, |thread| {
+                    thread.as_ref().is_some_and(|handle| !handle.is_finished())
+                })
+            })
+        })
+    });
+    if let Some(owner) = claims.get(&key).and_then(std::sync::Weak::upgrade) {
+        if !Arc::ptr_eq(&owner, runtime) {
+            let active = owner.config.lock().map_err(|_| relay_lock_error())?;
+            mark_io_error_fatal();
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                format!("replication source is already in use by channel '{}'; channel '{channel}' cannot use the same source", active.channel),
+            ));
+        }
+    }
+    claims.insert(key, Arc::downgrade(runtime));
+    Ok(())
 }
 
 struct ChannelRunner {
@@ -2955,6 +3057,11 @@ impl ChannelRunner {
             self.update_status(|status| status.source_uuid.clear());
         }
 
+        let source = probed_uuid.filter(|uuid| !uuid.is_empty()).map_or_else(
+            || format!("endpoint:{}", cfg.source_label().to_ascii_lowercase()),
+            |uuid| format!("uuid:{}", uuid.to_ascii_lowercase()),
+        );
+        claim_replication_source(&self.data_dir, source, &cfg.channel, &self.runtime)?;
         let (file, pos) = self.start_position(cfg)?;
         {
             let mut durable = self
@@ -2977,14 +3084,39 @@ impl ChannelRunner {
             crate::engine::session_registry::ProcessState::WaitingForSourceEvent,
         );
         let request = self.build_binlog_request(cfg, &file, pos)?;
-        let mut stream = conn
-            .get_binlog_stream_with_checksum(request, checksum)
-            .map_err(|err| source_io_error("request binlog stream", err))?;
+        let semi_sync_settings: Vec<(String, String)> = conn
+            .query("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('rpl_semi_sync_source_enabled','rpl_semi_sync_master_enabled')")
+            .map_err(|err| source_io_error("probe source semi-sync support", err))?;
+        let receiver_enabled = crate::binlog::semi_sync_replica_enabled();
+        let semi_sync = receiver_enabled && !semi_sync_settings.is_empty();
+        if (!receiver_enabled
+            && semi_sync_settings
+                .iter()
+                .any(|(_, value)| value.eq_ignore_ascii_case("ON") || value == "1"))
+            || (receiver_enabled && !semi_sync)
+        {
+            log_message(format_args!(
+                "[replication:{}] streaming asynchronously: {}",
+                cfg.channel,
+                if receiver_enabled {
+                    "source does not expose a semi-sync plugin"
+                } else {
+                    "source enables semi-sync but rpl_semi_sync_replica_enabled is OFF"
+                },
+            ));
+        }
+        let mut stream = if semi_sync {
+            conn.get_semi_sync_binlog_stream(request, checksum)
+        } else {
+            conn.get_binlog_stream_with_checksum(request, checksum)
+        }
+        .map_err(|err| source_io_error("request binlog stream", err))?;
 
         stream.set_table_map_cache_enabled(false);
         let mut table_maps: HashMap<u64, CachedTableMap> = HashMap::new();
         let mut txn = TxnBuffer::default();
         let mut current_file = file;
+        let mut pending_ack = None;
         self.update_status(|status| {
             status.io_state = "reading source binlog".to_string();
             status.sql_state = "waiting for transaction".to_string();
@@ -3032,6 +3164,9 @@ impl ChannelRunner {
                 ));
             }
 
+            if stream.ack_requested() && next_pos != 0 {
+                pending_ack = Some((current_file.clone(), next_pos));
+            }
             txn.last_ts = event_ts;
             self.set_process_state(
                 crate::engine::session_registry::ProcessState::QueueingSourceEvent,
@@ -3043,6 +3178,26 @@ impl ChannelRunner {
                 &mut table_maps,
                 &mut txn,
             )?;
+            if let Some((file, pos)) = &pending_ack {
+                self.sync_pending_relay(true)?;
+                let ready = {
+                    let durable = self
+                        .runtime
+                        .durable_io_progress
+                        .lock()
+                        .map_err(|_| relay_lock_error())?;
+                    crate::binlog::binlog_pos_ge(
+                        (&durable.source_file, durable.source_pos),
+                        (file, *pos),
+                    )
+                };
+                if ready {
+                    stream
+                        .send_semi_sync_ack(file, *pos)
+                        .map_err(|err| source_io_error("send semi-sync ACK", err))?;
+                    pending_ack = None;
+                }
+            }
             self.set_process_state(
                 crate::engine::session_registry::ProcessState::WaitingForSourceEvent,
             );
@@ -3904,6 +4059,12 @@ impl ChannelRunner {
                 .append(true)
                 .open(&path)
                 .map_err(|err| io_error("open relay log", err))?;
+            // Recovery must be able to find this file after acknowledging
+            // the first fsynced transaction it contains.
+            if let Some(parent) = path.parent() {
+                crate::platform::fs::sync_path(parent)
+                    .map_err(|err| io_error("sync relay directory", err))?;
+            }
             *slot = Some(std::io::BufWriter::with_capacity(64 * 1024, file));
         }
         let writer = slot.as_mut().unwrap();

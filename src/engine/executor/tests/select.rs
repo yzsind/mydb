@@ -22883,6 +22883,44 @@ fn describe_inner_join_columns_matches_physical_metadata_oracle() {
 }
 
 #[test]
+fn parenthesized_join_keeps_leaf_metadata_for_views_and_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE nested_metadata_left (id INT PRIMARY KEY)")
+        .unwrap();
+    engine
+        .execute("CREATE TABLE nested_metadata_right (id BIGINT UNSIGNED PRIMARY KEY)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO nested_metadata_left VALUES (1)")
+        .unwrap();
+    let from = "FROM (nested_metadata_left l LEFT JOIN nested_metadata_right r ON l.id=r.id)";
+    let select = format!("SELECT l.id AS left_id, r.id AS right_id {from}");
+    let crate::parser::Statement::Select(stmt) = crate::parser::parse_statement(&select).unwrap()
+    else {
+        panic!("expected SELECT");
+    };
+    let columns =
+        crate::engine::executor::select::describe_select_columns(&engine.db, &stmt).unwrap();
+    use crate::mysql::protocol::{NOT_NULL_FLAG, UNSIGNED_FLAG};
+    assert_ne!(columns[0].source.flags & NOT_NULL_FLAG, 0);
+    assert_eq!(columns[1].source.flags & NOT_NULL_FLAG, 0);
+    assert_ne!(columns[1].source.flags & UNSIGNED_FLAG, 0);
+    assert_eq!(columns[1].source.org_table, "nested_metadata_right");
+    engine
+        .execute(&format!("CREATE VIEW nested_metadata_view AS {select}"))
+        .unwrap();
+    let rows = collect_select_response_rows(
+        engine
+            .execute("SELECT * FROM nested_metadata_view")
+            .unwrap(),
+    );
+    assert_eq!(rows, vec![vec![Value::Int(1), Value::Null]]);
+    engine.execute("CREATE VIEW nested_metadata_right_group AS SELECT r.id FROM nested_metadata_left b JOIN (nested_metadata_left l LEFT JOIN nested_metadata_right r ON l.id=r.id) ON b.id=l.id").unwrap();
+}
+
+#[test]
 fn homogeneous_point_batch_preserves_unaffected_foreign_keys_and_sparse_rows() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

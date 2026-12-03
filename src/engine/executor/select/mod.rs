@@ -1500,33 +1500,41 @@ fn intern_source_metas(source: &MaterializedSource, bare_table: &str) -> Vec<pla
     source
         .columns
         .iter()
-        .map(|col| {
-            let preserve_nested_qualifier =
-                source.table_name == "$nested_join_preserve" && !col.source.table.is_empty();
-            let table = if preserve_nested_qualifier {
-                if col.source.org_table.is_empty() {
-                    col.source.table.clone()
-                } else {
-                    col.source.org_table.clone()
-                }
-            } else {
-                bare_table.to_string()
-            };
-            let alias = if preserve_nested_qualifier {
-                Some(col.source.table.clone())
-            } else {
-                Some(source.alias.clone())
-            };
-            crate::engine::executor::select::plan::intern_col_meta(ColMeta {
-                invisible: false,
-                table,
-                alias,
-                column: col.name.clone(),
-                column_type: col.column_type,
-                source: col.source.clone(),
-            })
+        .map(|column| {
+            plan::intern_col_meta(join_source_column_meta(
+                column,
+                &source.table_name,
+                bare_table,
+                &source.alias,
+            ))
         })
         .collect()
+}
+
+fn join_source_column_meta(
+    column: &Column,
+    source: &str,
+    bare_table: &str,
+    alias: &str,
+) -> ColMeta {
+    let (table, alias) = if source == "$nested_join_preserve" && !column.source.table.is_empty() {
+        let table = if column.source.org_table.is_empty() {
+            &column.source.table
+        } else {
+            &column.source.org_table
+        };
+        (table.as_str(), column.source.table.as_str())
+    } else {
+        (bare_table, alias)
+    };
+    ColMeta {
+        invisible: false,
+        table: table.to_owned(),
+        alias: Some(alias.to_owned()),
+        column: column.name.clone(),
+        column_type: column.column_type,
+        source: column.source.clone(),
+    }
 }
 
 fn source_to_plan_rows(
@@ -5236,6 +5244,14 @@ pub(super) fn describe_select_columns(
     if let Some(source) = &stmt.json_table {
         return Ok(json_table_columns(source));
     }
+    if stmt
+        .from
+        .iter()
+        .chain(stmt.joins.iter().map(|join| &join.table))
+        .any(|table| table.name == "$nested_join_preserve")
+    {
+        return describe_nested_join_columns(db, stmt);
+    }
     // Describing only the base derived relation loses every joined column.
     // Conversely, sending a JOIN-side derived relation straight to the planner
     // treats its placeholder name as a catalog table. Expose all independent
@@ -5243,14 +5259,6 @@ pub(super) fn describe_select_columns(
     // Internal identities keep sibling/nested SQL aliases from shadowing CTEs.
     if !stmt.joins.is_empty()
         && (stmt.derived.is_some() || stmt.joins.iter().any(|join| join.derived.is_some()))
-        && !stmt
-            .from
-            .iter()
-            .any(|table| table.name == "$nested_join_preserve")
-        && !stmt
-            .joins
-            .iter()
-            .any(|join| join.table.name == "$nested_join_preserve")
     {
         let mut described = stmt.clone();
         let mut stubs = std::collections::HashMap::new();
@@ -5474,6 +5482,66 @@ pub(super) fn describe_select_columns(
     }
     let planned = planner::plan_select(db, stmt)?;
     empty_result_columns(stmt, &planned.physical)
+}
+
+fn describe_nested_join_columns(db: &Database, stmt: &Select) -> Result<Vec<Column>, QueryError> {
+    use crate::parser::JoinType;
+    fn describe_source(
+        db: &Database,
+        table: &TableRef,
+        derived: Option<&SubQuery>,
+    ) -> Result<Vec<ColMeta>, QueryError> {
+        let mut columns = if let Some(derived) = derived {
+            describe_subquery_columns(db, derived)?
+        } else {
+            describe_select_columns(
+                db,
+                &Select {
+                    table: Some(table.name.clone()),
+                    from: vec![table.clone()],
+                    projection: vec![SelectItem::Wildcard],
+                    ..Select::default()
+                },
+            )?
+        };
+        if derived.is_some() {
+            planner::apply_derived_column_aliases(table, columns.iter_mut().map(|c| &mut c.name))?;
+        }
+        let bare_table = table.name.rsplit('.').next().unwrap_or(&table.name);
+        let alias = table.alias.as_deref().unwrap_or(bare_table);
+        Ok(columns
+            .iter()
+            .map(|column| join_source_column_meta(column, &table.name, bare_table, alias))
+            .collect())
+    }
+
+    planner::validate_select_column_references(db, stmt)?;
+    let mut fields = describe_source(db, &stmt.from[0], stmt.derived.as_ref())?;
+    for join in &stmt.joins {
+        let bound;
+        let mut derived = join.derived.as_ref();
+        if let Some(subquery) = derived.filter(|_| join.lateral) {
+            let preceding = PlanRow {
+                fields: fields
+                    .iter()
+                    .map(|meta| PlanField {
+                        meta: plan::intern_col_meta(meta.clone()),
+                        value: Value::Null,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            bound = eval::bind_correlated_subquery_tree(db, subquery, &preceding);
+            derived = Some(&bound);
+        }
+        let right = describe_source(db, &join.table, derived)?;
+        if !matches!(join.join_type, JoinType::Semi | JoinType::Anti) {
+            let right_start = fields.len();
+            fields.extend(right);
+            plan::mark_outer_join_fields(&mut fields, right_start, &join.join_type);
+        }
+    }
+    plan::empty_result_columns_from_fields(stmt, fields)
 }
 
 #[cfg(test)]

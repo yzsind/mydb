@@ -153,7 +153,7 @@ The default build can emit MySQL row-based binlog, supporting GTID, checksums, r
 
 ### 7.2 MySQL as source, mydb as replica
 
-Every build includes the MySQL replica receiver. The IO thread pulls binlog into the relay log and the SQL thread applies it in order; they can be started and stopped independently and support file/position and GTID sources, filtering, `SOURCE_DELAY`, UNTIL, TLS, and status queries. The source must use ROW/FULL with `binlog_row_value_options=''`. There is currently a single SQL applier; MySQL MTS parallel apply is not implemented.
+Every build includes the MySQL replica receiver. The IO thread pulls binlog into the relay log and the SQL thread applies it in order; they can be started and stopped independently and support file/position and GTID sources, filtering, `SOURCE_DELAY`, UNTIL, TLS, and status queries. The source must use ROW/FULL; `binlog_row_value_options` may be empty or `PARTIAL_JSON` (the receiver applies JSON_DIFF to the full before-image). There is currently a single SQL applier; MySQL MTS parallel apply is not implemented.
 
 ### 7.3 Native mydb physical replication
 

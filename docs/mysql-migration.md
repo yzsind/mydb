@@ -76,7 +76,7 @@ MyDB applies it. Compare counts, key ranges and canonical ordered content digest
 at this common boundary. Include multilingual text, bytes, exact DECIMAL, temporal
 precision, JSON, FK relationships and application transactions. After stopping the receiver at the validated boundary, exercise imported
 routines/triggers/events separately, with events running on only one writer.
-The receiver's read-only protection can reject CALL even for a read-only procedure.
+The receiver allows CALL while read-only protection is active when it can verify that the procedure is read-only. Writes and dynamic SQL inside routines are blocked.
 After confirming all relevant IO/SQL threads have stopped at the common boundary,
 inspect `@@GLOBAL.mydb_replica_read_only`; STOP alone can leave it ON. For the
 planned cutover, explicitly enable local execution:
@@ -87,7 +87,7 @@ SHOW REPLICA STATUS FOR CHANNEL 'migration';
 SET GLOBAL mydb_replica_read_only = OFF;
 ```
 
-Do not disable this guard while a receiver is still applying. Preserve the final
+Disabling the guard requires all receiver IO and SQL threads to stop. START REPLICA enables it again by default. Finish or roll back local write transactions before resuming replication. Preserve the final
 status and configure `skip_replica_start=ON` for subsequent starts if retaining
 the channel, or explicitly remove its configuration after recording recovery
 coordinates. A process restart must not restart source apply over local writes.

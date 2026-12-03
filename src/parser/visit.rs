@@ -226,6 +226,7 @@ pub(crate) fn collect_system_time_bindings(
 pub(crate) trait AstVisitorMut {
     fn enter_statement(&mut self, _statement: &mut Statement) {}
     fn exit_statement(&mut self, _statement: &mut Statement) {}
+    fn enter_routine_stmt(&mut self, _statement: &mut RoutineStmt) {}
     fn enter_query(&mut self, _query: &mut QueryExpr) {}
     fn exit_query(&mut self, _query: &mut QueryExpr) {}
     fn walk_query_children(&self, _query: &QueryExpr) -> bool {
@@ -292,6 +293,7 @@ pub(crate) use mutable::walk_statement as visit_statement_mut;
 pub(crate) trait AstVisitor {
     fn enter_statement(&mut self, _statement: &Statement) {}
     fn exit_statement(&mut self, _statement: &Statement) {}
+    fn enter_routine_stmt(&mut self, _statement: &RoutineStmt) {}
     fn enter_query(&mut self, _query: &QueryExpr) {}
     fn exit_query(&mut self, _query: &QueryExpr) {}
     fn walk_query_children(&self, _query: &QueryExpr) -> bool {

@@ -359,6 +359,14 @@ impl PacketCodec {
         self.inner.reset_seq_id();
     }
 
+    /// Sets the sequence for an uncompressed stream, returning the previous value.
+    pub fn replace_plain_seq_id(&mut self, seq_id: u8) -> Option<u8> {
+        match &mut self.inner {
+            PacketCodecInner::Plain(codec) => Some(std::mem::replace(&mut codec.seq_id, seq_id)),
+            PacketCodecInner::Comp(_) => None,
+        }
+    }
+
     /// Overwrites plain sequence id with compressed sequence id.
     pub fn sync_seq_id(&mut self) {
         self.inner.sync_seq_id();

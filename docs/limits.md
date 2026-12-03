@@ -518,7 +518,8 @@ has its own bounded request limits, independent of the SQL engine.
   (1 – 1 TiB).
 - Binlog: single-file position limit 4,294,967,295; row events default 64 MiB clamped 1,024 – 4,294,967,295−64; rotation governed by `MYDB_BINLOG_ROTATE_BYTES`
   (default: no size rotation) and retention by
-  `MYDB_BINLOG_RETENTION_{HOURS,BYTES}` (default: none).
+  `MYDB_BINLOG_RETENTION_HOURS` (default: 720 hours) and
+  `MYDB_BINLOG_RETENTION_BYTES` (default: unset).
   `max_binlog_size` is a real GLOBAL runtime control for transaction-boundary
   rotation, range 4,096–1,073,741,824 bytes; `SET GLOBAL` updates the live
   threshold without splitting transactions.

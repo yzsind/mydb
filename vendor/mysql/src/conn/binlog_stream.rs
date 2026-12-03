@@ -25,6 +25,8 @@ use crate::Conn;
 pub struct BinlogStream {
     conn: Option<Conn>,
     esr: EventStreamReader,
+    semi_sync: bool,
+    ack_requested: bool,
 }
 
 impl BinlogStream {
@@ -33,7 +35,11 @@ impl BinlogStream {
         self.esr.set_table_map_cache_enabled(enabled);
     }
     /// `conn` is a `Conn` with `request_binlog` executed on it.
-    pub(super) fn new(conn: Conn, checksum_alg: Option<BinlogChecksumAlg>) -> Self {
+    pub(super) fn new(
+        conn: Conn,
+        checksum_alg: Option<BinlogChecksumAlg>,
+        semi_sync: bool,
+    ) -> Self {
         let mut esr = EventStreamReader::new(Version4);
         if let Some(algorithm) = checksum_alg {
             esr.set_checksum_alg(algorithm);
@@ -41,7 +47,39 @@ impl BinlogStream {
         BinlogStream {
             conn: Some(conn),
             esr,
+            semi_sync,
+            ack_requested: false,
         }
+    }
+
+    /// Whether the last decoded event requested a semi-sync acknowledgement.
+    pub fn ack_requested(&self) -> bool {
+        self.ack_requested
+    }
+
+    /// Acknowledge a binlog position after the consumer has made it durable.
+    pub fn send_semi_sync_ack(&mut self, file: &str, position: u64) -> crate::Result<()> {
+        if !self.semi_sync {
+            return Err(crate::error::DriverError::UnexpectedPacket.into());
+        }
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or(crate::error::DriverError::UnexpectedPacket)?;
+        let mut payload = Vec::with_capacity(9 + file.len());
+        payload.push(0xef);
+        payload.extend_from_slice(&position.to_le_bytes());
+        payload.extend_from_slice(file.as_bytes());
+        // ACK frames have their own sequence space, even when the ACK is
+        // deferred until a later event makes the requested position durable.
+        let previous = conn
+            .stream_mut()
+            .codec_mut()
+            .replace_plain_seq_id(0)
+            .ok_or(crate::error::DriverError::UnexpectedPacket)?;
+        let result = conn.write_packet(&mut payload.as_slice());
+        conn.stream_mut().codec_mut().replace_plain_seq_id(previous);
+        result
     }
 
     /// Returns a table map event for the given table id.
@@ -54,6 +92,7 @@ impl Iterator for BinlogStream {
     type Item = crate::Result<Event>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.ack_requested = false;
         let conn = self.conn.as_mut()?;
 
         let packet = match conn.read_packet() {
@@ -84,7 +123,20 @@ impl Iterator for BinlogStream {
         }
 
         if first_byte == Some(0) {
-            let event_data = &packet[1..];
+            let mut event_data = &packet[1..];
+            if self.semi_sync {
+                let [0xef, flags, data @ ..] = event_data else {
+                    self.conn = None;
+                    return Some(Err(crate::error::DriverError::UnexpectedPacket.into()));
+                };
+                self.ack_requested = flags & 1 != 0;
+                if self.ack_requested {
+                    // The sender restarts its sequence immediately after a
+                    // frame requesting an ACK, independently of ACK arrival.
+                    conn.stream_mut().codec_mut().replace_plain_seq_id(1);
+                }
+                event_data = data;
+            }
             match self.esr.read(event_data) {
                 Ok(event) => Some(Ok(event?)),
                 Err(err) => Some(Err(err.into())),

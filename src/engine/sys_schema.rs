@@ -1285,6 +1285,13 @@ pub(crate) fn execute_call(
     {
         return None;
     }
+    if crate::replication::local_replica_read_only()
+        && !proc_name.eq_ignore_ascii_case("table_exists")
+    {
+        return Some(Err(crate::replication::replica_read_only_error(&format!(
+            "CALL sys.{proc_name}"
+        ))));
+    }
     Some(match proc_name.to_ascii_lowercase().as_str() {
         "table_exists" => execute_table_exists(db, session, &call.args),
         "ps_setup_enable_consumer" => setup_toggle("setup_consumers", &call.args, "ENABLED", true)
