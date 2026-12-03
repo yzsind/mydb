@@ -12,12 +12,19 @@ Lists current connections, commands, run time, state, and SQL summary.
 
 ## Behavior, Privileges, and Results
 
-- Without `PROCESS`, the current connection and foreground connections with the same login user name are visible. With `PROCESS`, all registered connections are visible. Non-FULL Info is truncated to 100 Unicode characters; FULL keeps the complete available SQL text.
-- Connection IDs can be used with KILL or EXPLAIN FOR CONNECTION; the result is an instantaneous snapshot.
+- Without `PROCESS`, the current connection and foreground connections with the same login user name are visible. With `PROCESS`, all registered connections are visible. Non-FULL `Info` is truncated to 100 Unicode characters. FULL keeps the complete available SQL text.
+- Connection IDs identify sessions for `KILL` and `EXPLAIN FOR CONNECTION`. Each result is a live snapshot. A statement can finish or change phases immediately after it is observed.
+- The first eight columns match the MySQL result layout. Both SQL forms then return fixed mydb diagnostics columns. `COM_PROCESS_INFO` and the MySQL-compatible system views retain their own result layouts.
 
-## Result and Visibility Details
+## Live statement diagnostics
 
-Id is an unsigned connection identifier. Time is elapsed command time in seconds. db, State and Info can be NULL; FULL only changes SQL truncation. The snapshot can race with KILL/EXPLAIN FOR CONNECTION. PROCESS widens visibility but is not the authority to terminate another account's connection.
+The additional fields are SQL `NULL` for elapsed times up to and including one second, idle connections, and background service threads. Active statements use an independent monotonic clock covering scheduling, planning, execution, commit, and result delivery. `Time` retains its existing whole-second state time. The SQL text in `Info` follows the server's existing redaction rules.
+
+- Use `Id` and `Statement_id` together when polling. A new statement, a new cursor fetch, and each separately executed member of a multi-statement request get a new ID. A physically coalesced DML batch is tracked as one `dml_batch`.
+- `Stage` is a stable English identifier. Use `Stage_id` to correlate progress for the same stage instance. `Progress_done` counts completed work in `Progress_unit`. A change in unit or a new stage calls for a new comparison. For example, scans may report `rows_examined`, and a recursive CTE may report `iterations` or `states_expanded`.
+- `Progress_total` and `Progress_pct` are populated when the instrumented stage has a fixed, reliable total. A percentage of 100 refers to the current stage. Stages without a measured counter return NULL for the progress fields.
+- `Wait_event` reports the representative active wait and `Wait_ms` measures that wait. A NULL event means the snapshot saw no instrumented wait. Examples include `row_lock`, `table_lock`, `metadata_lock`, `transaction_admission`, `wal_sync`, `client_write`, and `sleep`. With concurrent waits, lock waits take precedence, then admission, commit, I/O, and pipeline waits. Equal priority favors the oldest wait.
+- With `PROCESS`, `Wait_object` can identify a lock object and `Blocking_id` can identify a unique direct blocking connection. Both are best-effort and can be NULL during contention or when no unique connection can be attributed.
 
 See [ordered columns and wire types](result-columns.md#show-processlist). Reading this metadata does not itself commit user DML.
 
@@ -26,6 +33,8 @@ See [ordered columns and wire types](result-columns.md#show-processlist). Readin
 ```sql
 SHOW FULL PROCESSLIST;
 ```
+
+For a live row-lock wait, `Stage` can be `update`, `Wait_event` can be `row_lock`, and `Blocking_id` can identify the session holding the conflicting lock.
 
 ## See Also
 

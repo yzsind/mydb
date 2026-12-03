@@ -263,6 +263,27 @@ impl MdlStateLatch {
         self.objects(mask, smallvec::smallvec![(index, directory)])
     }
 
+    pub(super) fn try_lock_owner(&self, owner: u64) -> Option<MdlState<'_>> {
+        let index = owner as usize % SHARDS;
+        let directory = self.owners[index].try_lock()?;
+        if !directory.complete {
+            return None;
+        }
+        let mask = *directory.masks.get(&owner)?;
+        let mut guards = ObjectGuards::new();
+        for index in (0..SHARDS).filter(|index| mask & (1 << index) != 0) {
+            guards.push((index, self.objects[index].try_lock()?));
+        }
+        Some(MdlState {
+            objects: MdlObjects {
+                hash: &self.hash,
+                guards,
+            },
+            owners: smallvec::smallvec![(index, directory)],
+            next_ticket_id: &self.next_ticket,
+        })
+    }
+
     /// Release operations need a stable owner directory, but do not need to
     /// hold every object shard at once. In particular, a busy table must not
     /// extend the GLOBAL shard's critical section across the whole recipe.

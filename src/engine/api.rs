@@ -1910,6 +1910,18 @@ pub trait QueryEngine: Send + Sync + 'static {
     fn execute(&self, session: &mut SessionContext, sql: &str)
         -> Result<QueryResponse, QueryError>;
 
+    /// Read the operational process list directly when the engine supports a
+    /// published authorization and session snapshot.
+    fn processlist_snapshot(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _full: bool,
+        _diagnostics: bool,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        None
+    }
+
     /// None means no statement was executed; the protocol uses its general
     /// sequential path. A handled batch retains successful-prefix metadata.
     fn execute_text_dml_batch(

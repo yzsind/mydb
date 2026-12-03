@@ -87,6 +87,79 @@ pub(crate) struct EngineMonitorWait {
 }
 
 impl Database {
+    // Probe only the selected wait. This path is also called on a connection
+    // reactor, so it may not queue behind a storage or catalog writer.
+    pub(crate) fn process_data_lock_detail(
+        &self,
+        txn: u64,
+        expected: crate::engine::process_diagnostics::WaitEvent,
+    ) -> Option<(Option<String>, Option<u64>)> {
+        use crate::engine::process_diagnostics::WaitEvent;
+        let locks = self.lock_manager.try_read()?;
+        let wait = locks.waits_for.get(&txn)?;
+        let (event, table_id) = match &wait.resource {
+            LockWaitResource::Row(table, _) => (WaitEvent::RowLock, *table),
+            LockWaitResource::Table(table) => (WaitEvent::TableLock, *table),
+            LockWaitResource::Unique(key) => (WaitEvent::UniqueKeyLock, key.table_id()),
+        };
+        if event != expected || wait.owners.len() > 16 {
+            return None;
+        }
+        let blocker = match &wait.resource {
+            LockWaitResource::Row(table, row) if row_lock_sharding_enabled() => {
+                let owners = self.row_locks_sharded.try_diagnostic_blockers(
+                    txn,
+                    *table,
+                    *row,
+                    wait.mode.unwrap_or(LockMode::Exclusive),
+                )?;
+                if owners.is_empty() {
+                    return None;
+                }
+                (owners.len() == 1).then(|| owners[0])
+            }
+            LockWaitResource::Table(table) => {
+                let mut owners = LockBlockers::new();
+                for &owner in &wait.owners {
+                    if self.table_locks_sharded.try_holds(owner, *table)?
+                        || locks.lock_wait_owner_still_blocks(txn, wait, owner)
+                    {
+                        owners.push(owner);
+                    }
+                }
+                if owners.is_empty() {
+                    return None;
+                }
+                (owners.len() == 1).then(|| owners[0])
+            }
+            _ => {
+                let mut owners = wait
+                    .owners
+                    .iter()
+                    .copied()
+                    .filter(|&owner| locks.lock_wait_owner_still_blocks(txn, wait, owner));
+                let first = owners.next()?;
+                owners.next().is_none().then_some(first)
+            }
+        };
+        drop(locks);
+        let object = self
+            .catalog
+            .try_object_name(table_id)
+            .map(|(schema, name)| {
+                format!(
+                    "`{}`.`{}`",
+                    schema.replace('`', "``"),
+                    name.replace('`', "``")
+                )
+            });
+        Some((object, blocker))
+    }
+
+    pub(crate) fn process_metadata_lock_detail(&self, owner: u64) -> Option<(String, Option<u32>)> {
+        self.mdl.try_process_wait_detail(owner)
+    }
+
     /// The graph records pending resources; actual holders live in the row
     /// and table shards. Probe one resource in the diagnostic lock order
     /// (graph -> shard), also excluding edges whose owners already released.

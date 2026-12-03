@@ -146,6 +146,7 @@ impl Drop for LoadDataProgressGuard<'_> {
 /// `load_data_rows_loaded` counter for SHOW ENGINE MYDB STATUS.
 fn bump_load_data_rows(db: &Database, n: u64) {
     db.dml_stats().record_load_data_rows(n);
+    crate::engine::cancel::add_stage_work(Some("load_data"), "rows_loaded", n);
 }
 
 // G8 — per-statement LOAD DATA counters feeding the MySQL
@@ -251,6 +252,7 @@ pub(super) fn execute_load_data_with_reader(
     // (see `bump_load_data_rows` calls inside the various execute_*
     // helpers below).
     let _progress_guard = LoadDataProgressGuard::new(db);
+    let _process_progress = crate::engine::cancel::enter_work("load_data", "rows_loaded", None);
     reset_load_counters();
     let table_name = qualify_table_name(session, &stmt.table);
     let table = db

@@ -5,6 +5,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::Notify;
 
+use super::process_diagnostics::{
+    Diagnostics, Snapshot, WaitEvent, WaitGuard, WaitTarget, WorkGuard, WorkTicket,
+};
 use crate::engine::status_counters::SessionStatusValues;
 use crate::storage::error;
 use crate::types::QueryError;
@@ -191,6 +194,31 @@ impl ProcessState {
         }
     }
 
+    fn diagnostic_stage(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Starting => "starting",
+            Self::CheckingPermissions => "checking_permissions",
+            Self::OpeningTables => "opening_tables",
+            Self::Optimizing => "optimizing",
+            Self::Preparing => "preparing",
+            Self::Executing => "executing",
+            Self::Update | Self::Updating => "update",
+            Self::SortingForOrder | Self::SortingForGroup => "sort",
+            Self::RemovingDuplicates => "distinct",
+            Self::CreatingTable => "create_table",
+            Self::CreatingIndex => "index_build",
+            Self::AlteringTable => "alter_table",
+            Self::CopyToTmpTable => "table_copy",
+            Self::Analyzing => "analyze",
+            Self::CheckingTable => "check_table",
+            Self::RollingBack => "rollback",
+            Self::SendingToClient => "send_result",
+            Self::QueryEnd => "query_end",
+            Self::Killed => "killed",
+            _ => return None,
+        })
+    }
+
     /// Activity phases can overlap (parallel workers) or nest. The most
     /// specific phase wins, independently of entry/exit order.
     const fn priority(self) -> u8 {
@@ -253,6 +281,7 @@ pub struct SessionHandle {
     entry: Mutex<SessionEntry>,
     _background_memory_charge: Option<crate::engine::executor::mem_budget::ControlledMemoryCharge>,
     statement_active: AtomicBool,
+    process_statement: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -298,6 +327,8 @@ struct SessionEntry {
     effective_state: Option<ProcessState>,
     active_stages: [u16; ProcessState::COUNT],
     active_stage_total: u32,
+    command_generation: u64,
+    diagnostics: Diagnostics,
     killed: bool,
     /// Replication SQL threads use MySQL's special TIME semantics: seconds
     /// since the source event most recently applied, rather than state age.
@@ -313,6 +344,20 @@ struct SessionEntry {
     // Keep the identity alongside the weak reference: detaching a finishing
     // query must not temporarily own (and possibly destroy) its replacement.
     active_query_memory: Option<(u64, Weak<crate::engine::executor::mem_budget::MemBudget>)>,
+}
+
+pub(crate) struct ProcessListEntry {
+    pub(crate) id: u32,
+    pub(crate) user: String,
+    pub(crate) host: String,
+    pub(crate) database: Option<String>,
+    pub(crate) command: &'static str,
+    pub(crate) time_secs: u64,
+    pub(crate) state: Option<&'static str>,
+    pub(crate) info: Option<String>,
+    pub(crate) current_txn: u64,
+    pub(crate) statement: u64,
+    pub(crate) diagnostics: Option<Snapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -573,6 +618,7 @@ pub(super) fn normalize_status_host(host: &str) -> String {
 pub(crate) struct ProcessStageGuard {
     handle: Arc<SessionHandle>,
     state: ProcessState,
+    generation: u64,
 }
 
 pub(crate) struct BackgroundProcessGuard {
@@ -689,6 +735,8 @@ impl SessionRegistry {
             effective_state: state,
             active_stages: [0; ProcessState::COUNT],
             active_stage_total: 0,
+            command_generation: 0,
+            diagnostics: Diagnostics::default(),
             killed: false,
             time_reference_unix_secs: None,
             connection_attrs: std::collections::BTreeMap::new(),
@@ -713,6 +761,7 @@ impl SessionRegistry {
             notify: Notify::new(),
             entry: Mutex::new(entry),
             statement_active: AtomicBool::new(command != "Sleep"),
+            process_statement: AtomicU64::new(0),
             _background_memory_charge: background_memory_charge,
         });
         self.sessions
@@ -1094,6 +1143,81 @@ impl SessionRegistry {
             .then(|| format!("{}@{}", entry.user, normalize_status_host(&entry.host)))
     }
 
+    pub(crate) fn processlist_snapshot(
+        &self,
+        observer: u32,
+        user: &str,
+        see_all: bool,
+        full: bool,
+        diagnostics: bool,
+    ) -> Vec<ProcessListEntry> {
+        let sessions = self.sessions.read();
+        let now = Instant::now();
+        let unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        sessions
+            .iter()
+            .filter_map(|(&id, handle)| {
+                let entry = handle.entry.lock();
+                if !see_all
+                    && id != observer
+                    && (entry.kind != ProcessKind::Foreground || entry.user != user)
+                {
+                    return None;
+                }
+                let info = entry.info.as_ref().map(|info| {
+                    let text = info.as_str();
+                    let end = if full || text.len() <= 100 {
+                        text.len()
+                    } else {
+                        text.char_indices()
+                            .nth(100)
+                            .map_or(text.len(), |(offset, _)| offset)
+                    };
+                    text[..end].to_owned()
+                });
+                Some(ProcessListEntry {
+                    id,
+                    user: entry.user.clone(),
+                    host: entry.host.clone(),
+                    database: entry.database.clone(),
+                    command: entry.command,
+                    time_secs: entry.time_reference_unix_secs.map_or_else(
+                        || now.saturating_duration_since(entry.started_at).as_secs(),
+                        |reference| unix_secs.saturating_sub(reference),
+                    ),
+                    state: entry.effective_state.map(ProcessState::as_str),
+                    info,
+                    current_txn: handle.current_txn.load(Ordering::Relaxed),
+                    statement: handle.process_statement(),
+                    diagnostics: diagnostics
+                        .then(|| entry.diagnostics.snapshot(now))
+                        .flatten(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn process_wait_is_active(
+        &self,
+        connection: u32,
+        statement: u64,
+        wait: u64,
+    ) -> bool {
+        let Some(handle) = self
+            .sessions
+            .try_read()
+            .and_then(|sessions| sessions.get(&connection).cloned())
+        else {
+            return false;
+        };
+        handle.entry.try_lock().is_some_and(|entry| {
+            handle.process_statement() == statement && entry.diagnostics.wait_is_active(wait)
+        })
+    }
+
     pub fn snapshot(&self) -> Vec<ProcessInfo> {
         let sessions = self.sessions.read();
         let now = Instant::now();
@@ -1297,8 +1421,18 @@ impl SessionHandle {
     /// COM_INIT_DB. Avoids allocating for the common case where
     /// `database` matches the cached value.
     pub fn mark_busy(&self, command: &'static str, info: Option<String>, database: &str) {
+        let started = (matches!(command, "Query" | "Execute" | "Fetch")
+            && info.as_deref() != Some("COM_PROCESS_KILL"))
+        .then(Instant::now);
         let mut entry = self.entry.lock();
         self.statement_active.store(true, Ordering::Release);
+        entry.command_generation += 1;
+        let started = started.filter(|_| entry.kind == ProcessKind::Foreground);
+        entry.diagnostics.reset(started);
+        self.process_statement.store(
+            started.map_or(0, |_| entry.command_generation),
+            Ordering::Relaxed,
+        );
         entry.command = command;
         entry.info = info.map(|sql| {
             ProcessSqlText::Owned(
@@ -1329,6 +1463,9 @@ impl SessionHandle {
     pub fn mark_idle(&self, database: &str) {
         let mut entry = self.entry.lock();
         self.statement_active.store(false, Ordering::Release);
+        entry.command_generation += 1;
+        self.process_statement.store(0, Ordering::Relaxed);
+        entry.diagnostics.end();
         entry.command = "Sleep";
         entry.info = None;
         entry.killed = false;
@@ -1338,6 +1475,115 @@ impl SessionHandle {
         entry.effective_state = None;
         entry.started_at = crate::util::coarse_clock::coarse_instant();
         Self::update_database(&mut entry.database, database);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn age_process_statement(&self, age: std::time::Duration) {
+        self.entry.lock().diagnostics.age_for_test(age);
+    }
+
+    pub(crate) fn process_statement(&self) -> u64 {
+        self.process_statement.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn enter_process_wait(
+        self: &Arc<Self>,
+        statement: u64,
+        event: WaitEvent,
+        target: WaitTarget,
+        started: Instant,
+    ) -> Option<WaitGuard> {
+        if statement == 0 {
+            return None;
+        }
+        let mut entry = self.entry.lock();
+        if self.process_statement() != statement {
+            return None;
+        }
+        let id = entry.diagnostics.push_wait(event, target, started);
+        Some(WaitGuard {
+            handle: Arc::clone(self),
+            statement,
+            id,
+        })
+    }
+
+    pub(crate) fn wait(self: &Arc<Self>, event: WaitEvent) -> Option<WaitGuard> {
+        let statement = self.process_statement();
+        if statement == 0 {
+            return None;
+        }
+        self.enter_process_wait(statement, event, WaitTarget::None, Instant::now())
+    }
+
+    pub(super) fn leave_process_wait(&self, statement: u64, id: u64) {
+        let mut entry = self.entry.lock();
+        if self.process_statement() == statement {
+            entry.diagnostics.pop_wait(id);
+        }
+    }
+
+    pub(crate) fn enter_process_work(
+        self: &Arc<Self>,
+        statement: u64,
+        stage: &'static str,
+        unit: &'static str,
+        total: Option<u64>,
+    ) -> Option<WorkGuard> {
+        if statement == 0 {
+            return None;
+        }
+        let mut entry = self.entry.lock();
+        if self.process_statement() != statement {
+            return None;
+        }
+        let id = entry.diagnostics.push_work(stage, unit, total);
+        Some(WorkGuard::new(WorkTicket {
+            handle: Arc::clone(self),
+            statement,
+            id,
+        }))
+    }
+
+    pub(super) fn add_process_work(&self, statement: u64, id: u64, amount: u64) {
+        let mut entry = self.entry.lock();
+        if self.process_statement() == statement {
+            entry.diagnostics.add_work(id, amount);
+        }
+    }
+
+    pub(crate) fn add_stage_process_work(
+        &self,
+        statement: u64,
+        stage: Option<&str>,
+        unit: &'static str,
+        amount: u64,
+    ) {
+        let mut entry = self.entry.lock();
+        if statement != 0 && self.process_statement() == statement {
+            entry.diagnostics.add_stage_work(stage, unit, amount);
+        }
+    }
+
+    pub(super) fn leave_process_work(&self, statement: u64, id: u64) {
+        let mut entry = self.entry.lock();
+        if self.process_statement() == statement {
+            entry.diagnostics.pop_work(id);
+        }
+    }
+
+    pub(crate) fn set_diagnostic_stage(&self, statement: u64, stage: &'static str) {
+        let mut entry = self.entry.lock();
+        if statement != 0 && self.process_statement() == statement {
+            entry.diagnostics.set_stage(stage);
+        }
+    }
+
+    pub(crate) fn set_statement_base_state(&self, statement: u64, state: ProcessState) {
+        let mut entry = self.entry.lock();
+        if self.process_statement() == statement {
+            Self::update_base_state(&mut entry, state);
+        }
     }
 
     pub(crate) fn set_base_state(&self, state: ProcessState) {
@@ -1393,7 +1639,20 @@ impl SessionHandle {
     }
 
     pub(crate) fn enter_stage(self: &Arc<Self>, state: ProcessState) -> ProcessStageGuard {
+        self.try_enter_stage(state, None)
+            .expect("unconditional stage entry")
+    }
+
+    pub(crate) fn try_enter_stage(
+        self: &Arc<Self>,
+        state: ProcessState,
+        statement: Option<u64>,
+    ) -> Option<ProcessStageGuard> {
         let mut entry = self.entry.lock();
+        if statement.is_some_and(|statement| self.process_statement() != statement) {
+            return None;
+        }
+        let generation = entry.command_generation;
         let count = &mut entry.active_stages[state as usize];
         let first = *count == 0;
         *count = count.saturating_add(1);
@@ -1415,14 +1674,18 @@ impl SessionHandle {
             }
         }
         drop(entry);
-        ProcessStageGuard {
+        Some(ProcessStageGuard {
             handle: Arc::clone(self),
             state,
-        }
+            generation,
+        })
     }
 
-    fn leave_stage(&self, state: ProcessState) {
+    fn leave_stage(&self, state: ProcessState, generation: u64) {
         let mut entry = self.entry.lock();
+        if entry.command_generation != generation {
+            return;
+        }
         let index = state as usize;
         let was_active = entry.active_stages[index] != 0;
         entry.active_stages[index] = entry.active_stages[index].saturating_sub(1);
@@ -1464,6 +1727,9 @@ impl SessionHandle {
     fn set_effective_state(entry: &mut SessionEntry, next: Option<ProcessState>) {
         if next != entry.effective_state {
             entry.effective_state = next;
+            if let Some(stage) = next.and_then(ProcessState::diagnostic_stage) {
+                entry.diagnostics.set_stage(stage);
+            }
             entry.started_at = crate::util::coarse_clock::coarse_instant();
         }
     }
@@ -1656,7 +1922,7 @@ impl SessionHandle {
 
 impl Drop for ProcessStageGuard {
     fn drop(&mut self) {
-        self.handle.leave_stage(self.state);
+        self.handle.leave_stage(self.state, self.generation);
     }
 }
 
@@ -1743,6 +2009,49 @@ mod tests {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    #[test]
+    fn processlist_ignores_late_workers_after_new_statement() {
+        let registry = SessionRegistry::new();
+        let handle = registry.register(7, "root".into(), "localhost".into(), "test".into());
+        handle.mark_busy("Query", Some("SELECT 1".into()), "test");
+        let first = handle.process_statement();
+        let old_wait = handle.wait(WaitEvent::Sleep).unwrap();
+        let old_stage = handle.enter_stage(ProcessState::SortingForOrder);
+        let mut old_progress = handle
+            .enter_process_work(first, "sort", "rows", None)
+            .unwrap();
+        handle.mark_idle("test");
+        handle.mark_busy("Execute", Some("SELECT 2".into()), "test");
+        handle.age_process_statement(std::time::Duration::from_secs(2));
+        let second = handle.process_statement();
+        let current_wait = handle.wait(WaitEvent::WalSync).unwrap();
+        let current_stage = handle.enter_stage(ProcessState::SortingForOrder);
+        assert!(second > first);
+        assert!(handle
+            .enter_process_wait(first, WaitEvent::RowLock, WaitTarget::None, Instant::now())
+            .is_none());
+        old_progress.advance(123);
+        drop(old_progress);
+        drop(old_wait);
+        drop(old_stage);
+        let row = registry
+            .processlist_snapshot(7, "root", true, true, true)
+            .pop()
+            .unwrap();
+        assert_eq!(row.statement, second);
+        assert_eq!(row.state, Some("Sorting for order"));
+        let diagnostics = row.diagnostics.unwrap();
+        assert_eq!(diagnostics.wait.unwrap().event, WaitEvent::WalSync);
+        assert_eq!(diagnostics.done, None);
+        drop((current_wait, current_stage));
+        handle.mark_idle("test");
+        let row = registry
+            .processlist_snapshot(7, "root", true, true, true)
+            .pop()
+            .unwrap();
+        assert!(row.diagnostics.is_none());
     }
 
     #[test]

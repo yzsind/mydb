@@ -799,6 +799,9 @@ impl BitmapWalk<'_> {
         history: &mut PackedRows,
         visited: &mut u64,
     ) -> Result<(), QueryError> {
+        let mut progress =
+            crate::engine::cancel::enter_work("recursive_cte", "states_expanded", None);
+        let mut expanded = 0u64;
         let mut remaining = [0u64; MAX_TEXT_BYTES];
         let mut original = [0u8; MAX_TEXT_BYTES];
         for text in current.chunks_exact_mut(width) {
@@ -823,6 +826,13 @@ impl BitmapWalk<'_> {
                 text[self.positions[depth]] = self.step.domain[candidate];
                 let child = depth + 1;
                 *visited = visited.saturating_add(1);
+                expanded += 1;
+                if expanded == 1024 {
+                    if let Some(progress) = progress.as_mut() {
+                        progress.advance(expanded);
+                    }
+                    expanded = 0;
+                }
                 let position = self.positions.get(child).map_or(0, |p| *p as i64 + 1);
                 if self.output.keeps(position) {
                     self.append(history, text, position)?;
@@ -833,6 +843,9 @@ impl BitmapWalk<'_> {
                     remaining[depth] = self.candidates(depth, text);
                 }
             }
+        }
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(expanded);
         }
         Ok(())
     }
@@ -951,6 +964,7 @@ pub(super) fn try_execute(
     let mut next = Vec::<u8>::new();
     let mut masks = Vec::<u64>::new();
     let mut visited = 0u64;
+    let mut progress = crate::engine::cancel::enter_work("recursive_cte", "iterations", None);
     for depth in 0..=positions.len() {
         if current.is_empty() {
             break;
@@ -1028,6 +1042,9 @@ pub(super) fn try_execute(
         masks.clear();
         current.clear();
         std::mem::swap(&mut current, &mut next);
+        if let Some(progress) = progress.as_mut() {
+            progress.advance(1);
+        }
     }
     #[cfg(test)]
     BITMAP_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

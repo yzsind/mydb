@@ -6896,6 +6896,7 @@ impl BufferPool {
         // OLTP workloads that converts a per-page-IO syscall into a
         // syscall paid only on the cold Loading branch.
         let mut started: Option<Instant> = None;
+        let mut wait = None;
         loop {
             match FrameIoState::from_u8(frame.state.load(Ordering::Acquire)) {
                 FrameIoState::Ready | FrameIoState::Flushing => return Ok(()),
@@ -6907,6 +6908,13 @@ impl BufferPool {
                 }
                 FrameIoState::Loading => {
                     let deadline_started = *started.get_or_insert_with(Instant::now);
+                    wait.get_or_insert_with(|| {
+                        crate::engine::cancel::enter_wait_since(
+                            crate::engine::process_diagnostics::WaitEvent::BufferRead,
+                            crate::engine::process_diagnostics::WaitTarget::None,
+                            Some(deadline_started),
+                        )
+                    });
                     if deadline_started.elapsed() > self.lock_wait {
                         return Err(error(
                             crate::error::catalog::ER_GET_ERRNO,
@@ -8423,6 +8431,9 @@ impl BufferPool {
 /// read. The scratch allocation remains governed and has ordinary Vec
 /// ownership: only a suitably aligned subslice is passed to the kernel.
 fn read_cached_page_at(file: &CachedFile, buf: &mut [u8], offset: u64) -> std::io::Result<u64> {
+    let _wait = crate::engine::cancel::enter_wait(
+        crate::engine::process_diagnostics::WaitEvent::BufferRead,
+    );
     #[cfg(target_os = "linux")]
     if let Some(direct) = file
         .direct_read
@@ -8487,6 +8498,9 @@ fn read_cached_pages_at(
     if pages.len() == 1 {
         return read_cached_page_at(file, pages[0], offset);
     }
+    let _wait = crate::engine::cancel::enter_wait(
+        crate::engine::process_diagnostics::WaitEvent::BufferRead,
+    );
     #[cfg(target_os = "linux")]
     if let Some(direct) = file
         .direct_read

@@ -3895,6 +3895,37 @@ impl QueryEngine for StorageQueryEngine {
         self.db.is_operational()
     }
 
+    fn processlist_snapshot(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        full: bool,
+        diagnostics: bool,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        Some((|| {
+            self.db.ensure_operational()?;
+            session.check_cancelled()?;
+            let started = Instant::now();
+            let preserve = begin_statement_diagnostics(&self.db, session, sql);
+            let result = Ok(crate::engine::show::processlist_result(
+                &self.db,
+                session,
+                &self.registry,
+                full,
+                diagnostics,
+            ));
+            finish_statement_diagnostics(&self.db, session, preserve, &result);
+            self.log_query(
+                session,
+                sql,
+                started.elapsed(),
+                QueryLogMetadata::default(),
+                &result,
+            );
+            result
+        })())
+    }
+
     fn execute(
         &self,
         session: &mut SessionContext,
@@ -3960,6 +3991,7 @@ impl QueryEngine for StorageQueryEngine {
             if let Err(err) = self.db.ensure_operational() {
                 return (Err(err), QueryLogMetadata::default());
             }
+            crate::engine::cancel::set_diagnostic_stage("dml_batch");
             self.execute_text_prepared_dml_batch(session, sql, params, batch, Some(&mut statements))
         });
         if result.is_err() {
@@ -5749,6 +5781,7 @@ impl StorageQueryEngine {
         self.db.record_prepared_dml_reuse();
         let connection_id = session.connection_id as u64;
         let mut wait_stats = LockWaitStats::default();
+        let mut process_wait = None;
         let mut waited_for_lock = false;
         let _sql_log_bin_guard = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
         let _lock_wait_guard = crate::storage::LockWaitTimeoutGuard::new(Some(
@@ -5820,9 +5853,13 @@ impl StorageQueryEngine {
                 }
                 Err(err) if is_lock_wait_pending(&err) => {
                     waited_for_lock = true;
-                    if let Err(err) =
-                        wait_for_lock_signal_or_cancel(&self.db, session, started, &mut wait_stats)
-                    {
+                    if let Err(err) = wait_for_lock_signal_or_cancel(
+                        &self.db,
+                        session,
+                        started,
+                        &mut wait_stats,
+                        &mut process_wait,
+                    ) {
                         clear_session_lock_wait(&self.db, session);
                         if let Err(rollback_err) =
                             self.finalize_failed_statement_transaction(session, &err)
@@ -7126,6 +7163,7 @@ impl StorageQueryEngine {
         let started = Instant::now();
         let mut waited_for_lock = false;
         let mut wait_stats = LockWaitStats::default();
+        let mut process_wait = None;
         let mut next_statement = Some(statement);
         loop {
             if let Err(err) = session.check_cancelled() {
@@ -7193,9 +7231,13 @@ impl StorageQueryEngine {
                 Err(err) if is_lock_wait_pending(&err) => {
                     waited_for_lock = true;
                     next_statement = retry_clone;
-                    if let Err(err) =
-                        wait_for_lock_signal_or_cancel(&self.db, session, started, &mut wait_stats)
-                    {
+                    if let Err(err) = wait_for_lock_signal_or_cancel(
+                        &self.db,
+                        session,
+                        started,
+                        &mut wait_stats,
+                        &mut process_wait,
+                    ) {
                         clear_session_lock_wait(&self.db, session);
                         if let Err(rollback_err) =
                             self.finalize_failed_statement_transaction(session, &err)
@@ -7684,24 +7726,36 @@ fn slow_sql_log_line(
     )
 }
 
+#[derive(PartialEq, Eq)]
+enum RetryWaitResource {
+    Metadata(u64),
+    Transaction(u64, crate::storage::LockWaitResource),
+}
+
+struct RetryProcessWait {
+    resource: RetryWaitResource,
+    _wait: Option<crate::engine::process_diagnostics::WaitGuard>,
+}
+
 fn wait_for_lock_signal_or_cancel(
     db: &Arc<Database>,
     session: &SessionContext,
     started: Instant,
     stats: &mut LockWaitStats,
+    process_wait: &mut Option<RetryProcessWait>,
 ) -> Result<(), QueryError> {
     session.check_cancelled()?;
     if crate::storage::lock_waits_nonblocking() {
         return Err(crate::storage::lock_would_block_error());
     }
-    let metadata_wait_state = db
-        .metadata_lock_snapshot()
-        .into_iter()
-        .find(|row| {
-            row.lock_status == "PENDING"
-                && row.owner_thread_id == Some(session.connection_id as u64)
-        })
-        .map(|row| match row.object_type {
+    let _process_context = crate::engine::cancel::install_session_cancel_context(session);
+    use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
+    use crate::storage::LockWaitResource;
+    let owner = u64::from(session.connection_id);
+    let metadata = db.metadata_lock_snapshot().into_iter().find(|row| {
+        row.lock_status == "PENDING" && row.owner_thread_id == Some(session.connection_id as u64)
+    });
+    let metadata_wait_state = metadata.as_ref().map(|row| match row.object_type {
             "SCHEMA" => crate::engine::session_registry::ProcessState::WaitingSchemaMetadataLock,
             "EVENT" => crate::engine::session_registry::ProcessState::WaitingEventMetadataLock,
             "FUNCTION" => {
@@ -7716,6 +7770,40 @@ fn wait_for_lock_signal_or_cancel(
             }
             _ => crate::engine::session_registry::ProcessState::WaitingTableMetadataLock,
         });
+    let resource = if let Some(metadata) = metadata {
+        Some((
+            RetryWaitResource::Metadata(metadata.object_instance),
+            WaitEvent::MetadataLock,
+            WaitTarget::MetadataOwner(owner),
+        ))
+    } else {
+        session.current_txn.and_then(|txn| {
+            let resource = db.process_lock_wait_resource(txn)?;
+            let event = match &resource {
+                LockWaitResource::Row(..) => WaitEvent::RowLock,
+                LockWaitResource::Table(_) => WaitEvent::TableLock,
+                LockWaitResource::Unique(_) => WaitEvent::UniqueKeyLock,
+            };
+            Some((
+                RetryWaitResource::Transaction(txn, resource),
+                event,
+                WaitTarget::Transaction(txn),
+            ))
+        })
+    };
+    if let Some((resource, event, target)) = resource {
+        if process_wait
+            .as_ref()
+            .is_none_or(|old| old.resource != resource)
+        {
+            *process_wait = Some(RetryProcessWait {
+                resource,
+                _wait: crate::engine::cancel::enter_wait_since(event, target, None),
+            });
+        }
+    } else {
+        *process_wait = None;
+    }
     // Row-lock waits deliberately keep the base DML state (`updating`), as
     // MySQL 8.0 does. Only an actual pending MDL ticket overlays it.
     let _metadata_wait = metadata_wait_state.and_then(crate::engine::cancel::enter_process_stage);

@@ -656,6 +656,18 @@ impl CatalogManager {
         self.publish();
     }
 
+    pub(super) fn try_object_name(&self, table_id: u64) -> Option<(String, String)> {
+        let key = self
+            .table_keys_by_id
+            .try_read()
+            .ok()?
+            .get(&table_id)?
+            .clone();
+        let headers = self.table_headers.try_read().ok()?;
+        let table = headers.get(&key)?;
+        Some((table.database.clone(), table.name.clone()))
+    }
+
     fn read(&self) -> std::sync::LockResult<RwLockReadGuard<'_, Catalog>> {
         self.live.read()
     }

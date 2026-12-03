@@ -783,6 +783,8 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, QueryError> {
         }
     }
     let _abort = Abort { job, flag: aborted };
+    let wait =
+        crate::engine::cancel::enter_wait(crate::engine::process_diagnostics::WaitEvent::Http);
     let (result, mut memory) = loop {
         crate::engine::cancel::check_cancelled()?;
         match rx.recv_timeout(Duration::from_millis(10)) {
@@ -791,6 +793,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, QueryError> {
             Err(_) => return Err(error("ER_HTTP_TRANSPORT", "HTTP worker stopped")),
         }
     };
+    drop(wait);
     let elapsed = began.elapsed().as_millis().min(u64::MAX as u128) as u64;
     ELAPSED.fetch_add(elapsed, Ordering::Relaxed);
     let mut envelope = match result {

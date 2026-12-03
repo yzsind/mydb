@@ -1,3 +1,4 @@
+use crate::engine::process_diagnostics::{WaitEvent as ProcessWait, WaitGuard, WaitTarget};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,6 +60,22 @@ mod routine_results;
 pub(crate) mod tls_names;
 
 // Keep common metadata setup in the caller's async frame and field borrows.
+fn result_rows_progress(
+    handle: Option<&Arc<SessionHandle>>,
+    total: Option<u64>,
+) -> Option<crate::engine::process_diagnostics::WorkGuard> {
+    if total.is_some_and(|rows| rows <= 1) {
+        return None;
+    }
+    let handle = handle?;
+    handle.enter_process_work(
+        handle.process_statement(),
+        "send_result",
+        "rows_sent",
+        total,
+    )
+}
+
 macro_rules! begin_streaming_result {
     ($session:ident, $result:ident, $encoding:expr, $server_status:expr, $first_sequence_id:expr) => {{
         let encoding = $encoding.with_vector_text($session.context.vector_result_format_text);
@@ -71,6 +88,7 @@ macro_rules! begin_streaming_result {
         let client_capabilities = $session.client_capabilities();
         let kill_notify = $session.handle.as_ref().map(Arc::clone);
         let fallback_collation = $session.result_fallback_collation_id();
+        let rows_progress = result_rows_progress($session.handle.as_ref(), None);
         let mut batch = $session.codec.batch_writer(&mut $session.stream);
         let sequence_id = write_result_set_header_batched(
             &mut batch,
@@ -84,6 +102,7 @@ macro_rules! begin_streaming_result {
         .await?;
         batch.flush().await?;
         batch.begin_streaming_rows();
+        batch.track_result_rows(rows_progress);
         (encoding, client_capabilities, kill_notify, batch, sequence_id)
     }};
 }
@@ -1577,7 +1596,10 @@ where
             connection_id,
             blocking_affinity: crate::util::blocking_pool::Affinity::configured(),
             peer_addr,
-            stream: MysqlStream::Plain(BufReader::with_capacity(inbound_capacity, stream)),
+            stream: MysqlStream::new(MysqlTransport::Plain(BufReader::with_capacity(
+                inbound_capacity,
+                stream,
+            ))),
             codec: PacketCodec::plain_with_status(status),
             tls_acceptor,
             engine,
@@ -1691,6 +1713,7 @@ where
         handle.set_connection_attrs(self.context.connection_attrs.clone());
         self.kill_flag = Arc::clone(handle.kill_flag());
         self.context.set_cancel_handle(Some(handle.cancel_handle()));
+        self.stream.process = Some(Arc::downgrade(&handle));
         self.handle = Some(handle);
         self.publish_pfs_variables();
         self.engine.log_general_event(
@@ -1801,8 +1824,10 @@ where
         }
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let (context, result) =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let (context, result) = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = execute_init_connect_sql(engine.as_ref(), &mut context, &sql);
                 (context, result)
             })
@@ -1961,7 +1986,7 @@ where
                     }
                 };
                 if crate::engine::sysvar::builtin::orm_stubs::require_secure_transport()
-                    && !matches!(self.stream, MysqlStream::Tls(_))
+                    && !matches!(self.stream.transport, MysqlTransport::Tls(_))
                 {
                     let err = crate::error::catalog::ER_SECURE_TRANSPORT_REQUIRED.error(
                         "Connections using insecure transport are prohibited while require_secure_transport=ON".to_string());
@@ -2225,7 +2250,7 @@ where
             auth_plugin,
             nonce: &self.handshake_nonce,
             client_capabilities: self.client_capabilities(),
-            tls_established: matches!(self.stream, MysqlStream::Tls(_)),
+            tls_established: matches!(self.stream.transport, MysqlTransport::Tls(_)),
             tls_cipher: self.context.ssl_cipher.as_deref(),
             tls_version: self.context.ssl_version.as_deref(),
             x509_subject: self.context.x509_subject.as_deref(),
@@ -2376,20 +2401,20 @@ where
 
         // Only TLS can carry a plaintext full-auth password. Cleartext TCP
         // must supply a valid RSA ciphertext, regardless of its length.
-        let mut decrypted: Vec<u8> = if matches!(self.stream, MysqlStream::Tls(_)) && !requested_key
-        {
-            // Plaintext path.
-            rsa_blob.clone()
-        } else {
-            match rsa_keys::decrypt_either(&rsa_blob) {
-                Ok(plain) => {
-                    let mut buf = plain;
-                    xor_password_with_seed(&mut buf, &self.handshake_nonce);
-                    buf
+        let mut decrypted: Vec<u8> =
+            if matches!(self.stream.transport, MysqlTransport::Tls(_)) && !requested_key {
+                // Plaintext path.
+                rsa_blob.clone()
+            } else {
+                match rsa_keys::decrypt_either(&rsa_blob) {
+                    Ok(plain) => {
+                        let mut buf = plain;
+                        xor_password_with_seed(&mut buf, &self.handshake_nonce);
+                        buf
+                    }
+                    Err(_) => return Err(access_denied(username, client_host)),
                 }
-                Err(_) => return Err(access_denied(username, client_host)),
-            }
-        };
+            };
         if decrypted.last() == Some(&0) {
             decrypted.pop();
         }
@@ -2447,7 +2472,8 @@ where
             initial_response.to_vec()
         };
 
-        let mut plain = if matches!(self.stream, MysqlStream::Tls(_)) && initial_response != [0x01]
+        let mut plain = if matches!(self.stream.transport, MysqlTransport::Tls(_))
+            && initial_response != [0x01]
         {
             // TLS protects the plaintext password.
             rsa_blob
@@ -2469,9 +2495,9 @@ where
     }
 
     async fn upgrade_to_tls(&mut self, tls_acceptor: TlsAcceptor) -> io::Result<()> {
-        let stream = std::mem::replace(&mut self.stream, MysqlStream::Upgrading);
-        let MysqlStream::Plain(stream) = stream else {
-            self.stream = stream;
+        let stream = std::mem::replace(&mut self.stream.transport, MysqlTransport::Upgrading);
+        let MysqlTransport::Plain(stream) = stream else {
+            self.stream.transport = stream;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "connection is not in plaintext state",
@@ -2498,11 +2524,11 @@ where
                             Some(tls_names::distinguished_name(parsed.issuer()));
                     }
                 }
-                self.stream = MysqlStream::Tls(Box::new(tls_stream));
+                self.stream.transport = MysqlTransport::Tls(Box::new(tls_stream));
                 Ok(())
             }
             Err(err) => {
-                self.stream = MysqlStream::Upgrading;
+                self.stream.transport = MysqlTransport::Upgrading;
                 Err(err)
             }
         }
@@ -2539,6 +2565,10 @@ where
         }
 
         // A blocked command must still release its session on KILL or disconnect.
+        let _wait = self
+            .handle
+            .as_ref()
+            .and_then(|handle| handle.wait(ProcessWait::CatalogAdmission));
         tokio::select! {
             biased;
             _ = wait_for_statement_cancellation(self.handle.as_deref(), self.context.current_cancel_token()) => {
@@ -2548,17 +2578,20 @@ where
         }
     }
 
-    fn mark_busy(&self, command: &'static str, info: Option<String>) {
+    fn mark_busy(&mut self, command: &'static str, info: Option<String>) {
+        self.stream.clear_waits();
         if let Some(handle) = &self.handle {
             handle.mark_busy(
                 command,
                 info,
                 self.process_database.as_deref().unwrap_or(""),
             );
+            self.stream.track_io = handle.process_statement() != 0;
         }
     }
 
-    fn mark_idle(&self) {
+    fn mark_idle(&mut self) {
+        self.stream.clear_waits();
         if let Some(handle) = &self.handle {
             handle.mark_idle(self.process_database.as_deref().unwrap_or(""));
         }
@@ -3148,7 +3181,10 @@ where
                 .write_packet(&mut self.stream, self.command_response_sequence, &err)
                 .await;
         }
-        let result = self.engine.execute(&mut self.context, "SHOW PROCESSLIST");
+        let result = self
+            .engine
+            .processlist_snapshot(&mut self.context, "SHOW PROCESSLIST", false, false)
+            .unwrap_or_else(|| self.engine.execute(&mut self.context, "SHOW PROCESSLIST"));
         self.write_query_response(result).await
     }
 
@@ -3276,8 +3312,10 @@ where
 
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let reset =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let reset = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = engine.reset_session(&mut context);
                 (context, result)
             })
@@ -4111,8 +4149,9 @@ where
         } else {
             let engine = Arc::clone(&self.engine);
             let mut context = self.park_context();
-            let (context, sql, batch) = crate::util::blocking_pool::spawn_session(
+            let (context, sql, batch) = crate::util::blocking_pool::spawn_session_observed(
                 self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
                 move || {
                     let batch = engine.execute_text_dml_batch(&mut context, &sql);
                     (context, sql, batch)
@@ -4231,6 +4270,7 @@ where
                 crate::engine::status_counters::record_session_com(&self.context, kind);
             }
             self.context.refresh_cancel_generations();
+            self.mark_busy("Query", Some(child.clone()));
             self.handle_single_query(child).await?;
             executed += 1;
             if self.text_batch.as_ref().unwrap().failed
@@ -4344,10 +4384,17 @@ where
         // make it unobservable precisely when every worker is occupied by a
         // long SLEEP/lock wait. Execute it on the connection task instead;
         // no storage I/O or row scan is involved.
-        if is_show_processlist_sql(&sql) {
-            let result = match self.catalog_read_permit().await {
-                Ok(_permit) => self.engine.execute(&mut self.context, &sql),
-                Err(err) => Err(err),
+        if let Some(full) = show_processlist_full(&sql) {
+            let result = if let Some(snapshot) =
+                self.engine
+                    .processlist_snapshot(&mut self.context, &sql, full, true)
+            {
+                snapshot
+            } else {
+                match self.catalog_read_permit().await {
+                    Ok(_permit) => self.engine.execute(&mut self.context, &sql),
+                    Err(err) => Err(err),
+                }
             };
             return self.write_query_response(result).await;
         }
@@ -5037,8 +5084,9 @@ where
 
             let engine = Arc::clone(&self.engine);
             let mut context = self.park_context();
-            let join_result = crate::util::blocking_pool::spawn_affine(
+            let join_result = crate::util::blocking_pool::spawn_affine_observed(
                 self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
                 move || {
                     let statement = Statement::LoadData(load_stmt);
                     let result = engine
@@ -5099,8 +5147,10 @@ where
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
         let input_cancel = context.current_cancel_token().cloned();
-        let execution =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let execution = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let statement = Statement::LoadData(load_stmt);
                 let reader: Box<dyn std::io::Read + Send> = Box::new(std_reader);
                 let result = engine
@@ -5934,13 +5984,15 @@ where
                             (context, state, params, result)
                         };
                         let job = if needs_async_progress {
-                            crate::util::blocking_pool::spawn_affine(
+                            crate::util::blocking_pool::spawn_affine_observed(
                                 self.blocking_affinity.as_ref(),
+                                self.handle.as_ref(),
                                 work,
                             )
                         } else {
-                            crate::util::blocking_pool::spawn_session(
+                            crate::util::blocking_pool::spawn_session_observed(
                                 self.blocking_affinity.as_ref(),
+                                self.handle.as_ref(),
                                 work,
                             )
                         };
@@ -6467,6 +6519,7 @@ where
             self.text_result_metadata = None;
             self.text_result_metadata = TextResultMetadata::try_new(columns, fallback_collation);
         }
+        let rows_progress = result_rows_progress(self.handle.as_ref(), Some(rows.len() as u64));
         let mut batch = self.codec.batch_writer(&mut self.stream);
         let mut sequence_id = if let Some(cached) = &self.text_result_metadata {
             if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0
@@ -6509,6 +6562,7 @@ where
             }
             StreamRowEncoding::Binary(_) => None,
         };
+        batch.track_result_rows(rows_progress);
         for row in rows {
             if let Some(err) = self.context.cancelled_error() {
                 return finish_failed_stream(batch, sequence_id, &err, &mut self.text_batch).await;
@@ -6522,6 +6576,7 @@ where
             );
             sequence_id = batch.write_packet_seq(sequence_id, &row_payload).await?;
         }
+        batch.end_result_rows();
         write_result_set_terminator_batched(
             &mut batch,
             sequence_id,
@@ -6636,6 +6691,7 @@ where
         let row_payload = std::mem::take(&mut self.binary_row_scratch);
         let server_status = self.server_status();
         let client_capabilities = self.client_capabilities();
+        let rows_progress = result_rows_progress(self.handle.as_ref(), Some(rows.len() as u64));
         let mut row_payload = ReusableByteScratch::new(&mut self.binary_row_scratch, row_payload);
         let mut batch = self.codec.batch_writer(&mut self.stream);
         let mut sequence_id = if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0
@@ -6658,6 +6714,7 @@ where
             )
             .await?
         };
+        batch.track_result_rows(rows_progress);
         for chunk in rows.chunks(256) {
             if bigint_rows {
                 if let Some(err) = self.context.cancelled_error() {
@@ -6698,6 +6755,7 @@ where
                     .await?;
             }
         }
+        batch.end_result_rows();
         write_result_set_terminator_batched(
             &mut batch,
             sequence_id,
@@ -6983,7 +7041,11 @@ where
                 } else if external {
                     crate::engine::ai::runtime::spawn_coordinator(work)
                 } else {
-                    crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
+                    crate::util::blocking_pool::spawn_session_observed(
+                        self.blocking_affinity.as_ref(),
+                        self.handle.as_ref(),
+                        work,
+                    )
                 }
                 .await;
                 let (
@@ -7365,7 +7427,11 @@ where
         } else if external {
             crate::engine::ai::runtime::spawn_coordinator(work)
         } else {
-            crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_session_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         }
         .await;
         let first = match peek {
@@ -7616,6 +7682,9 @@ where
         let columns = prepared_cursor.columns.clone();
         let mut remaining = count;
         let mut sequence_id = self.command_response_sequence;
+        let mut progress = self.handle.as_ref().and_then(|handle| {
+            handle.enter_process_work(handle.process_statement(), "fetch", "rows_sent", None)
+        });
         let mut fetch_err: Option<QueryError> = None;
         let mut exhausted = false;
         while remaining != 0 && !exhausted {
@@ -7720,7 +7789,11 @@ where
             } else if external {
                 crate::engine::ai::runtime::spawn_coordinator(work)
             } else {
-                crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
+                crate::util::blocking_pool::spawn_session_observed(
+                    self.blocking_affinity.as_ref(),
+                    self.handle.as_ref(),
+                    work,
+                )
             }
             .await;
             let (returned_cursor, encoded, err, _encoded_charge, mut warnings) = match join_result {
@@ -7747,6 +7820,9 @@ where
             let produced = encoded.len();
             if produced != 0 {
                 sequence_id = self.write_binary_fetch_chunk(&encoded, sequence_id).await?;
+                if let Some(progress) = progress.as_mut() {
+                    progress.advance(encoded.len() as u64);
+                }
                 if let Some(prepared) = self.prepared.get(&statement_id) {
                     prepared
                         .counters
@@ -8101,6 +8177,10 @@ where
         self.txn_admission = match first {
             std::task::Poll::Ready(permit) => permit,
             std::task::Poll::Pending => {
+                let _wait = self
+                    .handle
+                    .as_ref()
+                    .and_then(|handle| handle.wait(ProcessWait::TransactionAdmission));
                 let _waiting = self
                     .handle
                     .as_ref()
@@ -8153,8 +8233,10 @@ where
         // HTTP/AI execution. Keep the affine handoff and context recovery.
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let (context, result) =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let (context, result) = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = engine.execute(&mut context, &sql);
                 (context, result)
             })
@@ -8210,7 +8292,11 @@ where
         } else if ai {
             crate::engine::ai::runtime::spawn_coordinator(work)
         } else {
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_affine_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         };
         let (context, result) = self
             .finish_routine_job(job, receiver)
@@ -8269,9 +8355,17 @@ where
         } else if ai {
             crate::engine::ai::runtime::spawn_coordinator(work)
         } else if needs_async_progress {
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_affine_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         } else {
-            crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_session_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         };
         let (context, result) = job.await.map_err(|err| self.recover_join_error(err))?;
         self.restore_context(context);
@@ -8453,8 +8547,9 @@ where
         let params = params.to_vec();
         let shape_sql = Arc::clone(shape_sql);
         let mut state = dml_state;
-        match crate::util::blocking_pool::spawn_session(
+        match crate::util::blocking_pool::spawn_session_observed(
             self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
             move || {
                 let result = crate::engine::perf_events::with_statement_digest_sql_override(
                     shape_sql,
@@ -8501,8 +8596,10 @@ where
     ) {
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let joined =
-            crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), move || {
+        let joined = crate::util::blocking_pool::spawn_session_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = crate::engine::api::with_shared_result_metadata(|| {
                     // Same shape-scoped digest binding as the inline route; the
                     // `execute_parsed_with_params` fallback installs it itself, so
@@ -8572,8 +8669,10 @@ where
         let (sink, receiver) = self.routine_packet_stream(&sql, false);
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let job =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let job = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let _override =
                     crate::parser::ParserSqlModeOverrideGuard::activate(parser_sql_mode_bits);
                 let result =
@@ -8598,8 +8697,10 @@ where
     ) -> Result<(Arc<Statement>, Vec<Column>), QueryError> {
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let (context, result) =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let (context, result) = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = engine
                     .prepare_cached(&mut context, &sql, expected_param_count)
                     .and_then(|parsed| {
@@ -8666,8 +8767,10 @@ where
         let sql = Arc::clone(sql);
         let stmt = Arc::clone(statement);
         let texts = texts.clone();
-        let job =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let job = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result =
                     crate::engine::perf_events::with_prepared_statement_texts(&texts, || {
                         engine.execute_prepared_statement(&mut context, &sql, (*stmt).clone())
@@ -8895,9 +8998,17 @@ where
         } else if ai {
             crate::engine::ai::runtime::spawn_coordinator(work)
         } else if graph_read {
-            crate::util::blocking_pool::spawn_session(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_session_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         } else {
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), work)
+            crate::util::blocking_pool::spawn_affine_observed(
+                self.blocking_affinity.as_ref(),
+                self.handle.as_ref(),
+                work,
+            )
         };
         match self.finish_routine_job(job, receiver).await {
             Ok((context, result)) => {
@@ -8937,6 +9048,14 @@ where
         let deadline = tokio::time::Instant::now() + ASYNC_ROW_LOCK_WAIT_SLICE;
         for _ in 0..ASYNC_ROW_LOCK_RETRY_LIMIT {
             while !self.engine.row_lock_async_ready(&signal) {
+                let _wait = self.handle.as_ref().and_then(|handle| {
+                    handle.enter_process_wait(
+                        handle.process_statement(),
+                        ProcessWait::RowLock,
+                        WaitTarget::Transaction(signal.target.txn_id),
+                        std::time::Instant::now(),
+                    )
+                });
                 match tokio::time::timeout_at(deadline, signal.changed()).await {
                     Ok(Ok(())) => {
                         ASYNC_ROW_LOCK_WAKEUPS.fetch_add(1, Ordering::Relaxed);
@@ -9007,8 +9126,9 @@ where
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
         let mut state = dml_state;
-        match crate::util::blocking_pool::spawn_session(
+        match crate::util::blocking_pool::spawn_session_observed(
             self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
             move || {
                 let result =
                     crate::engine::perf_events::with_prepared_statement_texts(&perf_texts, || {
@@ -9134,8 +9254,10 @@ where
         }
         let engine = Arc::clone(&self.engine);
         let mut context = self.park_context();
-        let (context, result) =
-            crate::util::blocking_pool::spawn_affine(self.blocking_affinity.as_ref(), move || {
+        let (context, result) = crate::util::blocking_pool::spawn_affine_observed(
+            self.blocking_affinity.as_ref(),
+            self.handle.as_ref(),
+            move || {
                 let result = engine.close_session(&mut context);
                 (context, result)
             })
@@ -9805,6 +9927,7 @@ impl StreamCompletion {
         }
         context.found_rows = self.found_rows.unwrap_or(self.sent_rows);
         context.warnings.append(&mut cursor.take_warnings());
+        batch.end_result_rows();
         write_result_set_terminator_batched(
             &mut batch,
             self.sequence_id,
@@ -10384,6 +10507,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let payload = crate::mysql::protocol::err_packet(err);
+    batch.end_result_rows();
     batch.write_packet(sequence_id, &payload).await?;
     batch.finish().await
 }
@@ -10862,13 +10986,13 @@ impl AsyncWrite for TlsTransport {
     }
 }
 
-enum MysqlStream {
+enum MysqlTransport {
     Plain(PlainStream),
     Tls(Box<SecureStream>),
     Upgrading,
 }
 
-impl MysqlStream {
+impl MysqlTransport {
     /// Share the underlying transport without consuming buffered commands or
     /// TLS records. The peer observer only watches closure/error readiness.
     fn tcp_stream(&self) -> io::Result<&TcpStream> {
@@ -10883,16 +11007,16 @@ impl MysqlStream {
     }
 }
 
-impl AsyncRead for MysqlStream {
+impl AsyncRead for MysqlTransport {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            MysqlStream::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
-            MysqlStream::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
-            MysqlStream::Upgrading => Poll::Ready(Err(io::Error::new(
+            MysqlTransport::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            MysqlTransport::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+            MysqlTransport::Upgrading => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
@@ -10900,7 +11024,7 @@ impl AsyncRead for MysqlStream {
     }
 }
 
-impl AsyncBufRead for MysqlStream {
+impl AsyncBufRead for MysqlTransport {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_fill_buf(cx),
@@ -10921,16 +11045,16 @@ impl AsyncBufRead for MysqlStream {
     }
 }
 
-impl AsyncWrite for MysqlStream {
+impl AsyncWrite for MysqlTransport {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
         match self.get_mut() {
-            MysqlStream::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
-            MysqlStream::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
-            MysqlStream::Upgrading => Poll::Ready(Err(io::Error::new(
+            MysqlTransport::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            MysqlTransport::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
+            MysqlTransport::Upgrading => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
@@ -10939,9 +11063,9 @@ impl AsyncWrite for MysqlStream {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
         match self.get_mut() {
-            MysqlStream::Plain(stream) => Pin::new(stream).poll_flush(cx),
-            MysqlStream::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
-            MysqlStream::Upgrading => Poll::Ready(Err(io::Error::new(
+            MysqlTransport::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            MysqlTransport::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+            MysqlTransport::Upgrading => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
@@ -10950,13 +11074,144 @@ impl AsyncWrite for MysqlStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
         match self.get_mut() {
-            MysqlStream::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
-            MysqlStream::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
-            MysqlStream::Upgrading => Poll::Ready(Err(io::Error::new(
+            MysqlTransport::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            MysqlTransport::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+            MysqlTransport::Upgrading => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "connection is upgrading to TLS",
             ))),
         }
+    }
+}
+
+struct MysqlStream {
+    transport: MysqlTransport,
+    process: Option<std::sync::Weak<SessionHandle>>,
+    read_wait: Option<WaitGuard>,
+    write_wait: Option<WaitGuard>,
+    track_io: bool,
+}
+
+impl MysqlStream {
+    fn new(transport: MysqlTransport) -> Self {
+        Self {
+            transport,
+            process: None,
+            read_wait: None,
+            write_wait: None,
+            track_io: false,
+        }
+    }
+
+    fn tcp_stream(&self) -> io::Result<&TcpStream> {
+        self.transport.tcp_stream()
+    }
+
+    fn clear_waits(&mut self) {
+        self.track_io = false;
+        self.read_wait = None;
+        self.write_wait = None;
+    }
+
+    fn track<T>(
+        result: Poll<T>,
+        owner: &Option<std::sync::Weak<SessionHandle>>,
+        wait: &mut Option<WaitGuard>,
+        event: ProcessWait,
+    ) -> Poll<T> {
+        if result.is_ready() {
+            if wait.is_some() {
+                *wait = None;
+            }
+        } else if wait.is_none() {
+            *wait = owner
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .and_then(|handle| handle.wait(event));
+        }
+        result
+    }
+}
+
+impl AsyncRead for MysqlStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let stream = self.get_mut();
+        let result = Pin::new(&mut stream.transport).poll_read(cx, buf);
+        if stream.track_io {
+            Self::track(
+                result,
+                &stream.process,
+                &mut stream.read_wait,
+                ProcessWait::ClientRead,
+            )
+        } else {
+            result
+        }
+    }
+}
+
+impl AsyncBufRead for MysqlStream {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        let stream = self.get_mut();
+        let result = Pin::new(&mut stream.transport).poll_fill_buf(cx);
+        if stream.track_io {
+            Self::track(
+                result,
+                &stream.process,
+                &mut stream.read_wait,
+                ProcessWait::ClientRead,
+            )
+        } else {
+            result
+        }
+    }
+
+    fn consume(self: Pin<&mut Self>, amount: usize) {
+        Pin::new(&mut self.get_mut().transport).consume(amount);
+    }
+}
+
+impl AsyncWrite for MysqlStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let stream = self.get_mut();
+        let result = Pin::new(&mut stream.transport).poll_write(cx, buf);
+        if stream.track_io {
+            Self::track(
+                result,
+                &stream.process,
+                &mut stream.write_wait,
+                ProcessWait::ClientWrite,
+            )
+        } else {
+            result
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let stream = self.get_mut();
+        let result = Pin::new(&mut stream.transport).poll_flush(cx);
+        if stream.track_io {
+            Self::track(
+                result,
+                &stream.process,
+                &mut stream.write_wait,
+                ProcessWait::ClientWrite,
+            )
+        } else {
+            result
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().transport).poll_shutdown(cx)
     }
 }
 
@@ -11136,25 +11391,15 @@ fn is_simple_session_set_sql(sql: &str) -> bool {
         })
 }
 
-fn is_show_processlist_sql(sql: &str) -> bool {
-    let trimmed = sql.trim().trim_end_matches(';').trim_end();
-    let mut words = trimmed.split_ascii_whitespace();
-    if !words
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("SHOW"))
-    {
-        return false;
+fn show_processlist_full(sql: &str) -> Option<bool> {
+    let mut words = sql.trim().trim_end_matches(';').split_ascii_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("SHOW") {
+        return None;
     }
-    match words.next() {
-        Some(word) if word.eq_ignore_ascii_case("PROCESSLIST") => words.next().is_none(),
-        Some(word) if word.eq_ignore_ascii_case("FULL") => {
-            words
-                .next()
-                .is_some_and(|word| word.eq_ignore_ascii_case("PROCESSLIST"))
-                && words.next().is_none()
-        }
-        _ => false,
-    }
+    let next = words.next()?;
+    let full = next.eq_ignore_ascii_case("FULL");
+    let command = if full { words.next()? } else { next };
+    (command.eq_ignore_ascii_case("PROCESSLIST") && words.next().is_none()).then_some(full)
 }
 
 fn apply_client_ignore_space(capabilities: NegotiatedCapabilities, context: &mut SessionContext) {
@@ -12201,7 +12446,7 @@ mod tests {
             .await
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
-        let mut stream = MysqlStream::Plain(BufReader::new(server));
+        let mut stream = MysqlStream::new(MysqlTransport::Plain(BufReader::new(server)));
         let peer = super::super::peer_monitor::PeerCloseMonitor::new(stream.tcp_stream().unwrap())
             .unwrap();
         client.write_all(b"queued command").await.unwrap();

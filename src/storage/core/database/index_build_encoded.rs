@@ -5077,6 +5077,9 @@ impl Database {
             .iter()
             .all(|program| program.direct_parts.is_some());
         let page_count = self.with_heap_read(table.id, |heap| Ok(heap.page_count_relaxed()))?;
+        let mut process_progress =
+            crate::engine::cancel::enter_work("index_build", "rows_encoded", None);
+        let cancellation = crate::engine::cancel::CancellationSnapshot::capture();
         const ENCODED_SCAN_CHUNK_ROWS: usize = 4096;
         const ENCODED_SCAN_BATCH_BYTES: usize = 4 * 1024 * 1024;
         let scan_degree = if projected_parallel {
@@ -5282,11 +5285,14 @@ impl Database {
                         let strides = &strides;
                         let needed_columns = &needed_columns;
                         let mut scan_charge = scan_charges.pop().expect("prepaid scan worker lease");
+                        let mut meter = process_progress.as_ref().map(|progress| progress.worker_meter());
+                        let cancellation = cancellation.clone();
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
                                 .name(format!("mydb-encoded-index-scan-{worker}"))
                                 .stack_size(4 * 1024 * 1024)
                                 .spawn_scoped(scope, move || -> Result<u64, QueryError> {
+                                    let _context = cancellation.enter();
                                     let _worker_guard = enter_index_build_worker();
                                     let mut projected = vec![
                                         OfflineProjectedScalar::Missing;
@@ -5383,7 +5389,10 @@ impl Database {
                                                     debug_assert_eq!(chunk.len() - start, *stride);
                                                 }
                                                 visible = visible.saturating_add(1);
-                                                if online && visible % 4096 == 0 { self.report_index_build_progress(table.id, 4096); }
+                                                if visible % 4096 == 0 {
+                                                    if online { self.report_index_build_progress(table.id, 4096); }
+                                                    if let Some(meter) = meter.as_mut() { meter.advance(4096); }
+                                                }
                                                 chunk_rows += 1;
                                                 if chunk_rows >= ENCODED_SCAN_CHUNK_ROWS {
                                                     flush(&mut chunks)?;
@@ -5397,6 +5406,7 @@ impl Database {
                                         flush(&mut chunks)?;
                                     }
                                     if online { self.report_index_build_progress(table.id, visible % 4096); }
+                                    if let Some(meter) = meter.as_mut() { meter.advance(visible % 4096); }
                                     Ok(visible)
                                 })
                                 .map_err(|err| {
@@ -5440,11 +5450,14 @@ impl Database {
                         let next_page = &next_page;
                         let programs = &programs;
                         let needed_columns = &needed_columns;
+                        let mut meter = process_progress.as_ref().map(|progress| progress.worker_meter());
+                        let cancellation = cancellation.clone();
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
                                 .name(format!("mydb-encoded-variable-scan-{worker}"))
                                 .stack_size(4 * 1024 * 1024)
                                 .spawn_scoped(scope, move || -> Result<u64, QueryError> {
+                                    let _context = cancellation.enter();
                                     let _worker_guard = enter_index_build_worker();
                                     let mut chunks = programs
                                         .iter()
@@ -5494,7 +5507,10 @@ impl Database {
                                                     ));
                                                 }
                                                 visible = visible.saturating_add(1);
-                                                if online && visible % 4096 == 0 { self.report_index_build_progress(table.id, 4096); }
+                                                if visible % 4096 == 0 {
+                                                    if online { self.report_index_build_progress(table.id, 4096); }
+                                                    if let Some(meter) = meter.as_mut() { meter.advance(4096); }
+                                                }
                                                 chunk_rows += 1;
                                                 if chunk_rows >= ENCODED_SCAN_CHUNK_ROWS {
                                                     flush(&mut chunks)?;
@@ -5512,6 +5528,7 @@ impl Database {
                                         flush(&mut chunks)?;
                                     }
                                     if online { self.report_index_build_progress(table.id, visible % 4096); }
+                                    if let Some(meter) = meter.as_mut() { meter.advance(visible % 4096); }
                                     Ok(visible)
                                 })
                                 .map_err(|err| {
@@ -5543,8 +5560,13 @@ impl Database {
                         return Ok(false);
                     }
                     visible_rows = visible_rows.saturating_add(1);
-                    if online && visible_rows % 4096 == 0 {
-                        self.report_index_build_progress(table.id, 4096);
+                    if visible_rows % 4096 == 0 {
+                        if online {
+                            self.report_index_build_progress(table.id, 4096);
+                        }
+                        if let Some(progress) = process_progress.as_mut() {
+                            progress.advance(4096);
+                        }
                     }
                     for sorter in &mut sorters {
                         sorter.push_row(self.data_dir(), table, &row.values, row.row_id)?;
@@ -5559,6 +5581,9 @@ impl Database {
             })?;
             if online {
                 self.report_index_build_progress(table.id, visible_rows % 4096);
+            }
+            if let Some(progress) = process_progress.as_mut() {
+                progress.advance(visible_rows % 4096);
             }
         }
         for sorter in &mut sorters {

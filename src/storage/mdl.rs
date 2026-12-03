@@ -1001,6 +1001,69 @@ impl MdlManager {
         released
     }
 
+    pub(crate) fn try_process_wait_detail(&self, owner: u64) -> Option<(String, Option<u32>)> {
+        let state = self.state.try_lock_owner(owner)?;
+        let mut budget = 256usize;
+        for object in state.objects.values() {
+            budget = budget.checked_sub(object.granted.len() + object.waiting.len() + 1)?;
+            let Some((position, waiter)) = object
+                .waiting
+                .iter()
+                .enumerate()
+                .find(|(_, waiter)| waiter.owner_id == owner)
+            else {
+                continue;
+            };
+            if waiter.key.object_type == MdlObjectType::Account {
+                // Account lock keys may contain credentials-related identifiers.
+                return None;
+            }
+            let mut blockers = object
+                .granted
+                .iter()
+                .filter(|held| {
+                    held.owner_id != owner && !compatible(held.lock_type, waiter.lock_type)
+                })
+                .chain(object.waiting[..position].iter().filter(|earlier| {
+                    waiting_ticket_blocks_owner(object, earlier, owner, waiter.lock_type)
+                }));
+            let mut connection = None;
+            let mut ambiguous = self
+                .fast
+                .try_read()?
+                .get(&waiter.key)
+                .is_some_and(|slot| !slot.compatible_with(waiter.lock_type));
+            for blocker in &mut blockers {
+                match blocker
+                    .owner_thread_id
+                    .and_then(|id| u32::try_from(id).ok())
+                {
+                    Some(thread) if connection.is_none_or(|previous| previous == thread) => {
+                        connection = Some(thread);
+                    }
+                    _ => ambiguous = true,
+                }
+            }
+            if connection.is_none() && !ambiguous {
+                return None;
+            }
+            let mut name = waiter.key.object_type.as_str().to_owned();
+            for (separator, component) in [
+                (" ", waiter.key.schema.as_ref()),
+                (".", waiter.key.name.as_ref()),
+            ] {
+                if let Some(component) = component {
+                    name.push_str(separator);
+                    name.push('`');
+                    name.push_str(&component.replace('`', "``"));
+                    name.push('`');
+                }
+            }
+            return Some((name, if ambiguous { None } else { connection }));
+        }
+        None
+    }
+
     pub fn snapshot(&self) -> Vec<MetadataLockRow> {
         let state = self.state.lock();
         let mut rows = Vec::new();

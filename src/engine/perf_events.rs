@@ -646,16 +646,27 @@ impl RowsExaminedBatch {
 
     #[inline]
     pub(crate) fn add(&self, n: u64) {
-        self.rows.set(self.rows.get().saturating_add(n));
+        let previous = self.rows.get();
+        let next = previous.saturating_add(n);
+        self.rows.set(next);
+        publish_examined_checkpoints(previous, next);
     }
 }
 
 impl Drop for RowsExaminedBatch {
     fn drop(&mut self) {
+        let rows = self.rows.get();
         if self.sequential {
-            record_scan_rows_examined(self.rows.get());
-        } else {
-            record_rows_examined(self.rows.get());
+            THREAD_SCAN_ROWS_EXAMINED.with(|cell| cell.set(cell.get().saturating_add(rows)));
+        }
+        THREAD_ROWS_EXAMINED.with(|cell| cell.set(cell.get().saturating_add(rows)));
+        // Keep the tail of a completed scan visible even if it never reached
+        // the next publication checkpoint.
+        if rows >= 4096 {
+            let tail = rows % 4096;
+            if tail != 0 {
+                crate::engine::cancel::add_stage_work(None, "rows_examined", tail);
+            }
         }
     }
 }
@@ -692,7 +703,26 @@ pub(crate) fn record_rows_examined(n: u64) {
     if n == 0 {
         return;
     }
-    THREAD_ROWS_EXAMINED.with(|cell| cell.set(cell.get().saturating_add(n)));
+    THREAD_ROWS_EXAMINED.with(|cell| {
+        let previous = cell.get();
+        let next = previous.saturating_add(n);
+        cell.set(next);
+        if previous / 4096 != next / 4096 {
+            // This counter also contains separately published scan batches.
+            // Attribute only the work completed by this call.
+            crate::engine::cancel::add_stage_work(None, "rows_examined", next - previous);
+        }
+    });
+}
+
+#[inline]
+fn publish_examined_checkpoints(previous: u64, next: u64) {
+    // A point probe and other short scans share this path. Only publish
+    // completed work at scan-sized checkpoints.
+    let published = (next & !4095) - (previous & !4095);
+    if published != 0 {
+        crate::engine::cancel::add_stage_work(None, "rows_examined", published);
+    }
 }
 
 pub(crate) fn record_scan_rows_examined(n: u64) {

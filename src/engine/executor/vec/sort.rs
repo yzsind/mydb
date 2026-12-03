@@ -1400,6 +1400,7 @@ impl<'a> ExternalSortBatchOperator<'a> {
         let topk_limit = crate::engine::executor::mem_budget::current_budget()
             .map_or(limit, |budget| (budget.limit() / 4).max(1))
             .min(limit);
+        let mut process_progress = crate::engine::cancel::enter_work("sort", "rows_consumed", None);
         let mut ordinal = 0u64;
         while let Some((batch, precomputed)) = upstream.next()? {
             crate::engine::cancel::check_cancelled()?;
@@ -1709,6 +1710,9 @@ impl<'a> ExternalSortBatchOperator<'a> {
                     crate::error::catalog::ER_UNKNOWN_ERROR.error("sort input ordinal overflow")
                 })?;
             }
+            if let Some(progress) = process_progress.as_mut() {
+                progress.advance(batch.visible_rows() as u64);
+            }
         }
         let RunGeneration {
             mut rows,
@@ -1931,6 +1935,8 @@ impl<'a> ExternalSortBatchOperator<'a> {
                     })
                 }));
             }
+            let mut process_progress =
+                crate::engine::cancel::enter_work("sort", "rows_consumed", None);
             let mut dispatch = || -> Result<(), QueryError> {
                 let mut ordinal = 0u64;
                 let mut next = 0usize;
@@ -1948,6 +1954,9 @@ impl<'a> ExternalSortBatchOperator<'a> {
                     ordinal = ordinal.checked_add(rows).ok_or_else(|| {
                         crate::error::catalog::ER_UNKNOWN_ERROR.error("sort input ordinal overflow")
                     })?;
+                    if let Some(progress) = process_progress.as_mut() {
+                        progress.advance(rows);
+                    }
                     next = (next + 1) % workers;
                 }
                 Ok(())

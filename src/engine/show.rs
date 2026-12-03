@@ -3155,7 +3155,7 @@ pub(crate) fn session_can_see_all_processes(db: &Database, session: &SessionCont
     auth.account_has_privilege(&ctx, &required, false)
 }
 
-pub(crate) fn processlist_columns() -> Vec<Column> {
+fn base_processlist_columns() -> Vec<Column> {
     let mut columns = vec![
         col("Id", ColumnType::LongLong),
         col("User", ColumnType::VarString),
@@ -3171,74 +3171,176 @@ pub(crate) fn processlist_columns() -> Vec<Column> {
     columns
 }
 
+const PROCESS_DIAGNOSTIC_COLUMNS: [(&str, ColumnType); 12] = [
+    ("Statement_id", ColumnType::LongLong),
+    ("Elapsed_ms", ColumnType::LongLong),
+    ("Stage", ColumnType::VarString),
+    ("Stage_id", ColumnType::LongLong),
+    ("Progress_unit", ColumnType::VarString),
+    ("Progress_done", ColumnType::LongLong),
+    ("Progress_total", ColumnType::LongLong),
+    ("Progress_pct", ColumnType::Tiny),
+    ("Wait_event", ColumnType::VarString),
+    ("Wait_ms", ColumnType::LongLong),
+    ("Wait_object", ColumnType::VarString),
+    ("Blocking_id", ColumnType::LongLong),
+];
+
+pub(crate) fn processlist_columns() -> Vec<Column> {
+    let mut columns = base_processlist_columns();
+    columns.extend(PROCESS_DIAGNOSTIC_COLUMNS.map(|(name, ty)| {
+        let numeric = matches!(ty, ColumnType::LongLong | ColumnType::Tiny);
+        let mut column = col(name, ty);
+        if numeric {
+            column.source.flags = crate::mysql::protocol::UNSIGNED_FLAG;
+        }
+        column
+    }));
+    columns
+}
+
 pub(crate) fn show_processlist_result(
     db: &Database,
     session: &SessionContext,
     registry: &SessionRegistry,
     full: bool,
 ) -> QueryResponse {
-    let columns = processlist_columns();
-    let mut processes = registry.snapshot();
+    processlist_result(db, session, registry, full, true)
+}
+
+pub(crate) fn processlist_result(
+    db: &Database,
+    session: &SessionContext,
+    registry: &SessionRegistry,
+    full: bool,
+    diagnostics: bool,
+) -> QueryResponse {
+    use crate::engine::process_diagnostics::WaitTarget;
+    use crate::engine::session_registry::ProcessListEntry;
+
+    let columns = if diagnostics {
+        processlist_columns()
+    } else {
+        base_processlist_columns()
+    };
+    let see_all = session_can_see_all_processes(db, session);
+    let mut processes = registry.processlist_snapshot(
+        session.connection_id,
+        &session.user,
+        see_all,
+        full,
+        diagnostics,
+    );
     if !processes.iter().any(|p| p.id == session.connection_id) {
-        processes.push(crate::engine::session_registry::ProcessInfo {
+        processes.push(ProcessListEntry {
             id: session.connection_id,
             user: session.user.clone(),
             host: session.host.clone(),
             database: (!session.current_database.is_empty())
                 .then(|| session.current_database.clone()),
-            command: "Query".to_string(),
+            command: "Query",
             time_secs: 0,
-            state: Some("executing".to_string()),
+            state: Some("executing"),
             info: Some("SHOW PROCESSLIST".to_string()),
-            connection_attrs: std::collections::BTreeMap::new(),
-            session_variables: Vec::new(),
-            user_variables: Default::default(),
-            autocommit: session.autocommit,
-            isolation: session.isolation.as_mysql_name().replace('-', " "),
-            prepared_statements: Vec::new(),
-            current_txn: session.current_txn,
-            lazy_trx_started_ms: 0,
-            query_id: None,
-            exec_current_bytes: 0,
-            query_peak_bytes: None,
-            session_peak_bytes: 0,
-            query_limit_bytes: None,
-            spill_bytes: None,
-            prepared_cache_bytes: 0,
-            cte_cache_bytes: 0,
-            retained_cache_bytes: 0,
-            kind: crate::engine::session_registry::ProcessKind::Foreground,
+            current_txn: 0,
+            statement: 0,
+            diagnostics: None,
         });
     }
-    // Without PROCESS, MySQL only surfaces the caller's own threads.
-    if !session_can_see_all_processes(db, session) {
-        processes.retain(|p| {
-            p.id == session.connection_id
-                || (p.kind == crate::engine::session_registry::ProcessKind::Foreground
-                    && p.user == session.user)
-        });
+    let mut txn_to_connection = std::collections::HashMap::new();
+    if see_all && processes.iter().any(|p| p.diagnostics.is_some()) {
+        for process in &processes {
+            if process.current_txn != 0 {
+                txn_to_connection
+                    .entry(process.current_txn)
+                    .and_modify(|connection| *connection = None)
+                    .or_insert(Some(process.id));
+            }
+        }
     }
     processes.sort_by_key(|p| p.id);
+    let mut visible_ids = Vec::new();
+    if see_all
+        && processes
+            .iter()
+            .any(|p| p.diagnostics.and_then(|view| view.wait).is_some())
+    {
+        visible_ids.extend(processes.iter().map(|p| p.id));
+    }
+    let number = |value: Option<u64>| value.map_or(Value::Null, Value::UInt);
+    let string =
+        |value: Option<&str>| value.map_or(Value::Null, |value| Value::String(value.to_owned()));
     let rows = processes
         .into_iter()
         .map(|p| {
-            // MySQL truncates the non-FULL `Info` to 100 *characters*; take a
-            // char-boundary prefix so multi-byte UTF-8 never panics.
-            let info = match p.info {
-                Some(sql) if full || sql.chars().count() <= 100 => Value::String(sql),
-                Some(sql) => Value::String(sql.chars().take(100).collect::<String>()),
-                None => Value::Null,
-            };
-            vec![
-                Value::UInt(p.id as u64),
+            let mut row = Vec::with_capacity(columns.len());
+            row.extend([
+                Value::UInt(u64::from(p.id)),
                 Value::String(p.user),
                 Value::String(p.host),
-                p.database.map(Value::String).unwrap_or(Value::Null),
-                Value::String(p.command),
+                p.database.map_or(Value::Null, Value::String),
+                Value::String(p.command.to_owned()),
                 Value::Int(p.time_secs as i64),
-                p.state.map(Value::String).unwrap_or(Value::Null),
-                info,
-            ]
+                string(p.state),
+                p.info.map_or(Value::Null, Value::String),
+            ]);
+            let Some(snapshot) = p.diagnostics else {
+                row.resize(columns.len(), Value::Null);
+                return row;
+            };
+            let mut object = None;
+            let mut blocker = None;
+            if let Some(wait) = snapshot.wait.filter(|_| see_all) {
+                match wait.target {
+                    WaitTarget::Transaction(txn) => {
+                        if let Some((name, blocking_txn)) =
+                            db.process_data_lock_detail(txn, wait.event)
+                        {
+                            object = name;
+                            blocker = blocking_txn
+                                .and_then(|txn| txn_to_connection.get(&txn).copied().flatten());
+                        }
+                    }
+                    WaitTarget::MetadataOwner(owner) => {
+                        if let Some((name, connection)) = db.process_metadata_lock_detail(owner) {
+                            object = Some(name);
+                            blocker = connection;
+                        }
+                    }
+                    WaitTarget::Connection(connection) => blocker = Some(connection),
+                    WaitTarget::None => {}
+                }
+                if (object.is_some() || blocker.is_some())
+                    && !registry.process_wait_is_active(p.id, p.statement, wait.id)
+                {
+                    object = None;
+                    blocker = None;
+                }
+                blocker = blocker.filter(|id| visible_ids.binary_search(id).is_ok());
+            }
+            let percent = snapshot.done.zip(snapshot.total).and_then(|(done, total)| {
+                (total != 0).then(|| (u128::from(done.min(total)) * 100 / u128::from(total)) as u64)
+            });
+            row.extend([
+                Value::UInt(p.statement),
+                Value::UInt(snapshot.elapsed_ms),
+                string(Some(snapshot.stage)),
+                Value::UInt(snapshot.stage_id),
+                string(snapshot.unit),
+                number(snapshot.done),
+                number(snapshot.total),
+                number(percent),
+                string(
+                    snapshot
+                        .wait
+                        .map(|wait| wait.event.name())
+                        .or_else(|| snapshot.excess_waits.then_some("other_active_wait")),
+                ),
+                number(snapshot.wait_ms),
+                object.map_or(Value::Null, Value::String),
+                number(blocker.map(u64::from)),
+            ]);
+            row
         })
         .collect();
     QueryResponse::ResultSet(ResultSet { columns, rows })

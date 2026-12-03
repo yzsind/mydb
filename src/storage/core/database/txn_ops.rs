@@ -1,3 +1,5 @@
+use crate::engine::process_diagnostics::{WaitEvent as ProcessWait, WaitTarget};
+
 /// Transaction-local WAL buffering (`MYDB_WAL_TXN_BUFFER`, default ON).
 ///
 /// When active, a write transaction's per-row WAL records (heap page updates)
@@ -988,6 +990,7 @@ impl Database {
         if self.visible_scn() >= commit_scn {
             return;
         }
+        let _wait = crate::engine::cancel::enter_wait(ProcessWait::CommitVisibility);
         let mut guard = self
             .commit_frontier_wait_lock
             .lock()
@@ -1633,6 +1636,13 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn process_lock_wait_resource(&self, txn_id: u64) -> Option<LockWaitResource> {
+        self.lock_manager_read()
+            .waits_for
+            .get(&txn_id)
+            .map(|wait| wait.resource.clone())
+    }
+
     pub fn wait_for_lock_signal_for_txn(
         &self,
         txn_id: Option<u64>,
@@ -2056,6 +2066,7 @@ impl Database {
         // direct wake is disabled — we simply never consult the registry.
         let _park_guard =
             row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
+        let mut wait = None;
         loop {
             crate::engine::cancel::check_cancelled()?;
             // Snapshot the shard counter BEFORE the (possibly failing)
@@ -2080,6 +2091,13 @@ impl Database {
                     return Err(err);
                 }
             }
+            wait.get_or_insert_with(|| {
+                crate::engine::cancel::enter_wait_since(
+                    ProcessWait::RowLock,
+                    WaitTarget::Transaction(txn_id),
+                    None,
+                )
+            });
             if let Err(err) =
                 self.wait_for_specific_row(txn_id, table_id, row_id, mode, signal, started, timeout)
             {
@@ -2188,6 +2206,7 @@ impl Database {
             row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
         let mut waited = false;
         let mut _wait_trace = None;
+        let mut wait = None;
         loop {
             crate::engine::cancel::check_cancelled()?;
             let acquire_result = self.lock_manager().acquire_unique_key_lock(
@@ -2222,6 +2241,13 @@ impl Database {
                     return Err(err);
                 }
             }
+            wait.get_or_insert_with(|| {
+                crate::engine::cancel::enter_wait_since(
+                    ProcessWait::UniqueKeyLock,
+                    WaitTarget::Transaction(txn_id),
+                    None,
+                )
+            });
             if let Err(err) = self.wait_for_global_signal(started, timeout) {
                 self.clear_blocking_lock_wait(txn_id);
                 return Err(err);
@@ -2260,6 +2286,7 @@ impl Database {
         let timeout = self.lock_wait_timeout();
         let _park_guard =
             row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
+        let mut wait = None;
         loop {
             crate::engine::cancel::check_cancelled()?;
             let mut locks = self.lock_manager();
@@ -2283,6 +2310,13 @@ impl Database {
                     }
                 }
             }
+            wait.get_or_insert_with(|| {
+                crate::engine::cancel::enter_wait_since(
+                    ProcessWait::UniqueKeyLock,
+                    WaitTarget::Transaction(txn_id),
+                    None,
+                )
+            });
             if let Err(err) = self.wait_for_global_signal(started, timeout) {
                 self.clear_blocking_lock_wait(txn_id);
                 return Err(err);

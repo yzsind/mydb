@@ -234,6 +234,21 @@ impl ShardedRowLocks {
         }
     }
 
+    pub(crate) fn try_diagnostic_blockers(
+        &self,
+        txn_id: u64,
+        table_id: u64,
+        row_id: RowId,
+        mode: LockMode,
+    ) -> Option<LockBlockers> {
+        let key = (table_id, row_id);
+        let shard = self.row_shard(key).try_lock()?;
+        Some(match Self::compat(&shard, key, txn_id, mode) {
+            LockOwnerCheck::Conflict(owners) => owners,
+            _ => LockBlockers::new(),
+        })
+    }
+
     /// Pop `txn_id` from the front of `key`'s waiter queue if it is the front
     /// (it just got granted); GC the queue when empty.
     fn pop_front_waiter(shard: &mut RowShard, key: (u64, RowId), txn_id: u64) {

@@ -715,6 +715,39 @@ where
     global().spawn_joinable(f)
 }
 
+pub(crate) fn spawn_affine_observed<F, T>(
+    affinity: Option<&Affinity>,
+    handle: Option<&Arc<crate::engine::session_registry::SessionHandle>>,
+    f: F,
+) -> BlockingHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let wait = handle.and_then(|handle| {
+        handle.wait(crate::engine::process_diagnostics::WaitEvent::BlockingPool)
+    });
+    spawn_affine(affinity, move || {
+        drop(wait);
+        f()
+    })
+}
+
+pub(crate) fn spawn_session_observed<F, T>(
+    affinity: Option<&Affinity>,
+    handle: Option<&Arc<crate::engine::session_registry::SessionHandle>>,
+    f: F,
+) -> BlockingHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    if crate::util::connection_dispatch::current_worker_owns_single_connection() {
+        return spawn_session(affinity, f);
+    }
+    spawn_affine_observed(affinity, handle, f)
+}
+
 /// Stack size for blocking-pool workers. Query execution (planning, expression
 /// evaluation, decorrelation, derived/CTE materialization) runs here and
 /// recurses with the *shape* of the SQL — deeply-nested set operations /
