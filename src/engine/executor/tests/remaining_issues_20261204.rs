@@ -53,6 +53,39 @@ fn remaining_issue_181_real_cast_overflow_is_an_error() {
 }
 
 #[test]
+fn remaining_issue_181_cast_preserves_literal_and_parameter_real_conversion() {
+    let dir = directory();
+    let engine = open_strict_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    for _ in 0..3 {
+        assert_eq!(
+            rows(
+                &engine,
+                &mut session,
+                "SELECT CAST(1e20 AS SIGNED),CAST(18446744073709551616e0 AS UNSIGNED)"
+            ),
+            vec![vec!["9223372036854775807", "9223372036854775807"]]
+        );
+    }
+    run(&engine, &mut session, "SET @v=1e20");
+    run(
+        &engine,
+        &mut session,
+        "PREPARE p FROM 'SELECT CAST(? AS SIGNED)'",
+    );
+    assert_eq!(
+        rows(&engine, &mut session, "EXECUTE p USING @v"),
+        vec![vec!["9223372036854775807"]]
+    );
+    assert_eq!(
+        execute_materialized(&engine, &mut session, "SELECT CAST(1e20+0e0 AS SIGNED)")
+            .unwrap_err()
+            .code(),
+        1690
+    );
+}
+
+#[test]
 fn remaining_issue_183_binary_bitwise_types_survive_empty_ctas() {
     let dir = directory();
     let engine = open_strict_test_engine(dir.path());

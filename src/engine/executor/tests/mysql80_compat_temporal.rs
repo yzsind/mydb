@@ -2202,17 +2202,17 @@ fn year_equality_uses_two_digit_mapping_and_assignment_rounding() {
     assert_eq!(
         mixed_temporal,
         vec![
-            Value::Date(
-                (chrono::NaiveDate::from_ymd_opt(1998, 1, 1).unwrap()
-                    - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
-                .num_days() as i32
-            ),
-            Value::Date(
-                (chrono::NaiveDate::from_ymd_opt(2010, 1, 1).unwrap()
-                    - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
-                .num_days() as i32
-            ),
+            Value::String("1998".into()),
+            Value::String("2000-01-01".into())
         ]
+    );
+    assert_eq!(
+        session
+            .warnings
+            .iter()
+            .filter(|warning| warning.code() == 1292)
+            .count(),
+        2
     );
     assert_eq!(
         one_row_s(

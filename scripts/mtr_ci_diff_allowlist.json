@@ -31,8 +31,8 @@
     {
       "file": "main/type_year.test",
       "statement_index": 0,
-      "fingerprint": "sha256:9f6d58d6b880259aaa87d6fdec52cba2be0c5558f33e2e05f6f5b6773319e558",
-      "reason": "Audited YEAR conversions, comparisons, aggregates and diagnostic codes agree; remaining differences concern SHOW CREATE, diagnostic wording and statement echoes.",
+      "fingerprint": "sha256:6ed51c3ce1f0cdc4eba0b5a958080b520ce531aaab2dd46dd2805937a523c388",
+      "reason": "Audited against pinned MySQL 8.0.46: YEAR conversions, signed YEAR() arithmetic, DATE/YEAR extrema, aggregates and diagnostic codes agree; remaining differences concern SHOW CREATE, diagnostic wording and statement echoes.",
       "scope": "non_semantic_output",
       "risk": "Low: values, error codes, SQLSTATE, warning codes and side effects remain part of the comparison.",
       "capability": "triage/presentation-surface"

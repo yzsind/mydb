@@ -5142,7 +5142,7 @@ fn eval_expr_legacy_inner(
                                 && (expr_is_constant(item)
                                     || matches!(item, Expr::Placeholder(_) | Expr::BoundValue(_)))
                             {
-                                Ok(Some(exact_integer_comparison_constant(&v).unwrap_or(v)))
+                                Ok(Some(integer_comparison_constant(item, &v).unwrap_or(v)))
                             } else {
                                 Ok(Some(v))
                             }
@@ -7231,13 +7231,13 @@ fn eval_function_inner(
                     if let Expr::Literal(Literal::HexBytes(b) | Literal::BitBytes(b)) = &args[0] {
                         return Ok(hexbit_literal_cast_to_integer(b, false));
                     }
-                    cast_to_integer(&value, false)
+                    cast_to_integer_source(&value, false, direct_integer_cast_source(&args[0]))
                 }
                 "UNSIGNED" => {
                     if let Expr::Literal(Literal::HexBytes(b) | Literal::BitBytes(b)) = &args[0] {
                         return Ok(hexbit_literal_cast_to_integer(b, true));
                     }
-                    cast_to_integer(&value, true)
+                    cast_to_integer_source(&value, true, direct_integer_cast_source(&args[0]))
                 }
                 "CHAR" => {
                     let s = if matches!(value, Value::Geometry(_) | Value::Bytes(_)) {
@@ -12325,21 +12325,20 @@ where
             .iter()
             .all(|value| matches!(value, Value::Date(_) | Value::Year(_) | Value::Null));
     if date_year_domain {
+        if values.iter().any(|value| matches!(value, Value::Null)) {
+            return Ok(Value::Null);
+        }
+        // Unlike CASE/COALESCE, MySQL 8.0 extrema with DATE and YEAR
+        // compare their character representations. YEAR is not a full date.
         for value in &mut values {
-            let Value::Year(year) = value else {
-                continue;
-            };
-            *value = if *year == 0 {
-                Value::Date(crate::types::ZERO_DATE)
-            } else {
-                let date = NaiveDate::from_ymd_opt(1900 + i32::from(*year), 1, 1)
-                    .expect("stored YEAR is in the valid calendar range");
-                let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-                Value::Date(
-                    i32::try_from((date - epoch).num_days())
-                        .expect("YEAR date is representable in the DATE lane"),
-                )
-            };
+            if matches!(value, Value::Year(_)) {
+                crate::engine::api::push_statement_warning(
+                    crate::error::ConditionLevel::Warning,
+                    crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+                    format!("Incorrect date value: '{}'", string_value(value)),
+                );
+            }
+            *value = Value::String(string_value(value));
         }
     }
     // A DATE/DATETIME/TIMESTAMP argument combined only with character strings
@@ -22750,11 +22749,11 @@ pub(crate) fn eval_binary_legacy(
             expr_is_constant(expr) || matches!(expr, Expr::Placeholder(_) | Expr::BoundValue(_))
         };
         if integer_column(left) && constant(right) {
-            if let Some(value) = exact_integer_comparison_constant(&r) {
+            if let Some(value) = integer_comparison_constant(right, &r) {
                 r = value;
             }
         } else if integer_column(right) && constant(left) {
-            if let Some(value) = exact_integer_comparison_constant(&l) {
+            if let Some(value) = integer_comparison_constant(left, &l) {
                 l = value;
             }
         }
@@ -23159,6 +23158,24 @@ pub(crate) fn null_safe_eq(left: &Value, right: &Value) -> Result<bool, QueryErr
 /// Fold exact integer-valued comparison constants without an f64 round-trip.
 /// Partial numeric strings and fractional values retain their diagnostic oracle.
 pub(crate) fn exact_integer_comparison_constant(value: &Value) -> Option<Value> {
+    fold_integer_comparison_constant(value, false)
+}
+
+pub(crate) fn integer_comparison_constant(expr: &Expr, value: &Value) -> Option<Value> {
+    let literal = matches!(expr, Expr::Literal(_) | Expr::BoundValue(_))
+        || matches!(expr, Expr::Placeholder(_) if crate::engine::params::auto_parameterized_active());
+    fold_integer_comparison_constant(value, literal)
+}
+
+pub(crate) fn literal_integer_comparison_constant(value: &Value) -> Option<Value> {
+    fold_integer_comparison_constant(value, true)
+}
+
+pub(crate) fn bound_integer_comparison_constant(value: &Value) -> Option<Value> {
+    fold_integer_comparison_constant(value, crate::engine::params::auto_parameterized_active())
+}
+
+fn fold_integer_comparison_constant(value: &Value, literal: bool) -> Option<Value> {
     let float = match value {
         Value::Double(value) => Some(*value),
         Value::Float(value) => Some(f64::from(*value)),
@@ -23168,7 +23185,10 @@ pub(crate) fn exact_integer_comparison_constant(value: &Value) -> Option<Value> 
         // Beyond the consecutive-integer range, DOUBLE comparison may match
         // multiple BIGINTs. Converting that operand into an exact integer
         // would change equality and ordering, including prepared parameters.
-        if !value.is_finite() || value.fract() != 0.0 || value.abs() >= (1u64 << 53) as f64 {
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || (!literal && value.abs() >= (1u64 << 53) as f64)
+        {
             return None;
         }
         return if value >= i64::MIN as f64 && value < -(i64::MIN as f64) {
@@ -26130,6 +26150,41 @@ fn cast_to_float(value: &Value, single: bool) -> Result<Value, QueryError> {
     } else {
         Value::Double(number)
     })
+}
+
+/// Literal and protocol-parameter real values use MySQL's saturating signed
+/// source conversion. Computed REAL expressions diagnose integer overflow.
+pub(crate) fn direct_integer_cast_source(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Literal(_) | Expr::BoundValue(_) | Expr::Placeholder(_)
+    )
+}
+
+pub(crate) fn cast_to_integer_source(
+    value: &Value,
+    unsigned: bool,
+    direct: bool,
+) -> Result<Value, QueryError> {
+    if matches!(value, Value::Null) {
+        return Ok(Value::Null);
+    }
+    if direct {
+        let real = match value {
+            Value::Float(value) => Some(f64::from(*value)),
+            Value::Double(value) => Some(*value),
+            _ => None,
+        };
+        if let Some(real) = real {
+            let integer = real.round_ties_even() as i64;
+            return Ok(if unsigned {
+                Value::UInt(integer as u64)
+            } else {
+                Value::Int(integer)
+            });
+        }
+    }
+    cast_to_integer(value, unsigned)
 }
 
 pub(crate) fn cast_to_integer(value: &Value, unsigned: bool) -> Result<Value, QueryError> {

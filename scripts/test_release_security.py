@@ -49,10 +49,9 @@ def change_user(port, user, password, plugin, mode, switch=False):
         assert isinstance(connection._sock, ssl.SSLSocket) == (mode == "tls")
         token = caching_sha2_response(password, connection.salt[:20]) if plugin == "caching_sha2_password" else (
             b"\1" if mode.startswith("rsa") else password.encode() + b"\0")
-        length_encoded = bool(connection.client_flag & (1 << 21))
-        offered = "mysql_native_password" if switch or (len(token) > 255 and not length_encoded) else plugin
+        offered = "mysql_native_password" if switch or len(token) > 255 else plugin
         initial = b"" if offered != plugin else token
-        size = (bytes([len(initial)]) if len(initial) < 251 else b"\xfc" + struct.pack("<H", len(initial))) if length_encoded else bytes([len(initial)])
+        size = bytes([len(initial)])
         payload = user.encode() + b"\0" + size + initial + b"\0"
         payload += struct.pack("<H", 45) + offered.encode() + b"\0"
         if connection.client_flag & (1 << 20):

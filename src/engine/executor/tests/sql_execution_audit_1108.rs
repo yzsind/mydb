@@ -3892,7 +3892,7 @@ fn audit1108_integer_column_comparison_projection_matches_filter() {
         )
         .unwrap();
     for (parameter, expected) in [
-        ("9007199254740992e0", vec!["0", "1", "0"]),
+        ("9007199254740992e0", vec!["1", "1", "0"]),
         ("'9007199254740993'", vec!["1", "0", "0"]),
         ("2", vec!["0", "0", "1"]),
     ] {

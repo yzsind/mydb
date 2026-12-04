@@ -414,6 +414,8 @@ impl PurgeOutcome {
 pub(crate) struct PlannedMove {
     /// Current undo_ptr of the record in its candidate segment.
     old_ptr: u64,
+    /// Logical chain depth survives relocation and payload eviction.
+    chain_depth: u32,
     /// Full before-image if the payload was resident at plan time;
     /// `None` means it was evicted and phase 2 pages it in off-lock.
     resident_record: Option<UndoRecord>,
@@ -2649,7 +2651,7 @@ impl UndoManager {
             ..Self::default()
         };
         undo.load_manifest_mode(false)?;
-        undo.scan_segments(None)?;
+        undo.scan_segments(None, false)?;
         undo.refresh_metrics();
         undo.evict_to_cache_budget_now();
         Ok(undo)
@@ -2698,7 +2700,7 @@ impl UndoManager {
             shard.segment_bytes = segment_bytes;
         }
         undo.load_manifest()?;
-        undo.scan_segments(retained_txn_ids)?;
+        undo.scan_segments(retained_txn_ids, true)?;
         // Frames present in the WAL but missing from the segment files —
         // the crash window the segment tail buffer (and, before it, the
         // unsynced per-frame write) leaves open. They are re-persisted
@@ -3528,11 +3530,21 @@ impl UndoManager {
         Ok(())
     }
 
-    fn scan_segments(&mut self, retained_txn_ids: Option<&HashSet<u64>>) -> Result<(), QueryError> {
+    fn scan_segments(
+        &mut self,
+        retained_txn_ids: Option<&HashSet<u64>>,
+        writable: bool,
+    ) -> Result<(), QueryError> {
         let Some(dir) = self.undo_dir.as_ref().cloned() else {
             return Ok(());
         };
+        let published_outputs: HashSet<u32> = self
+            .compaction_forwarded
+            .values()
+            .map(|ptr| undo_ptr_segment(*ptr))
+            .collect();
         let mut ids = Vec::new();
+        let mut removed_unpublished = false;
         for entry in fs::read_dir(&dir).map_err(io_err)? {
             let entry = entry.map_err(io_err)?;
             let name = entry.file_name();
@@ -3540,8 +3552,24 @@ impl UndoManager {
                 continue;
             };
             if let Some(id) = parse_segment_name(name) {
+                // Renames precede manifest publication. A crash in between must
+                // not load both the source and an unpublished relocated LOB owner.
+                if shard_of_segment(id) == COMPACTION_SHARD_LANE && !published_outputs.contains(&id)
+                {
+                    if writable {
+                        fs::remove_file(entry.path()).map_err(io_err)?;
+                        removed_unpublished = true;
+                    }
+                    continue;
+                }
                 ids.push(id);
             }
+        }
+        // Persist orphan removal before a later manifest can advance the
+        // publication state past these addresses. Read-only opens
+        // ignore the same files without changing the repository.
+        if removed_unpublished {
+            crate::platform::fs::sync_path(&dir).map_err(io_err)?;
         }
         ids.sort_unstable();
 
@@ -3709,6 +3737,11 @@ impl UndoManager {
             file.set_len(truncate).map_err(io_err)?;
         }
         for record in records {
+            // The manifest is authoritative even if a crash or failed unlink
+            // leaves a relocated source frame on disk.
+            if self.compaction_forwarded.contains_key(&record.id) {
+                continue;
+            }
             self.insert_loaded_record(record)?;
         }
         self.next_undo_id = self.next_undo_id.max(max_undo_id.saturating_add(1)).max(1);
@@ -5488,130 +5521,21 @@ impl UndoManager {
         &mut self,
         seg_ids: &[u32],
     ) -> Result<(u64, Vec<(u64, u64)>), QueryError> {
-        if seg_ids.is_empty() {
+        let protected = self.protected_segment_ids();
+        let mut candidates = seg_ids
+            .iter()
+            .copied()
+            .filter(|id| !protected.contains(id))
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let Some(plan) = self.plan_compaction_candidates(candidates) else {
             return Ok((0, Vec::new()));
-        }
-        let active = self.protected_segment_ids();
-        let mut remap: Vec<(u64, u64)> = Vec::new();
-        // Snapshot the segment's old size so the caller can reason
-        // about the disk bytes freed.
-        let mut size_before: u64 = 0;
-        for seg in seg_ids {
-            if active.contains(seg) {
-                continue;
-            }
-            size_before =
-                size_before.saturating_add(self.segment_file_bytes.get(seg).copied().unwrap_or(0));
-        }
-        // Collect live record ptrs grouped by source segment.
-        let mut by_segment: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
-        let mut sorted_seg_ids = seg_ids.to_vec();
-        sorted_seg_ids.sort_unstable();
-        sorted_seg_ids.dedup();
-        for &ptr in self.records.keys() {
-            let seg = undo_ptr_segment(ptr);
-            if sorted_seg_ids.binary_search(&seg).is_ok() && !active.contains(&seg) {
-                by_segment.entry(seg).or_default().push(ptr);
-            }
-        }
-        let relocate = (|| -> Result<(), QueryError> {
-            for (_, mut ptrs) in by_segment {
-                ptrs.sort_unstable();
-                for old_ptr in ptrs {
-                    // Phase 2 — a candidate record may have had its payload
-                    // evicted; page it back in from disk so the rewrite
-                    // carries the full before-image rather than an empty shell.
-                    let (was_resident, chain_depth) = match self.records.get(&old_ptr) {
-                        Some(r) => (r.resident, r.chain_depth),
-                        None => continue,
-                    };
-                    let old_rec = if was_resident {
-                        match self.records.get(&old_ptr) {
-                            Some(r) => r.clone(),
-                            None => continue,
-                        }
-                    } else {
-                        match self.load_owned(old_ptr) {
-                            Some(r) => r,
-                            None => continue,
-                        }
-                    };
-                    let old_size = record_size(&old_rec);
-                    // Relocation does not change logical chain depth. Preserve it
-                    // in the frame even if an earlier predecessor has moved.
-                    let rewritten = UndoRecord {
-                        id: 0,
-                        chain_depth,
-                        ..old_rec.clone()
-                    };
-                    let bytes = encode_undo_record(&rewritten)?;
-                    // append_record_preencoded distributes via round-robin
-                    // shard pick and never re-uses the old segment (the
-                    // candidate segment is not anyone's active segment).
-                    let (new_ptr, _, _) = self.append_record_preencoded(rewritten, bytes, true)?;
-                    self.records
-                        .get_mut(&new_ptr)
-                        .expect("relocated undo")
-                        .chain_depth = chain_depth;
-                    // The append above counted size_of(rewritten) into
-                    // current_bytes; the original is still in records and
-                    // also counted. Remove the original so accounting is
-                    // not double-charged.
-                    let removed = self
-                        .records
-                        .remove(&old_ptr)
-                        .expect("relocated source undo");
-                    self.eviction_candidates
-                        .remove(&(old_rec.created_unix_ms, old_ptr));
-                    self.current_bytes = self.current_bytes.saturating_sub(old_size);
-                    self.resident_bytes =
-                        self.resident_bytes.saturating_sub(resident_size(&removed));
-                    self.release_resident_charge(resident_size(&removed));
-                    self.debit_txn_bytes(old_rec.txn_id, old_size);
-                    if let Some(ids) = self.created_index.get_mut(&old_rec.created_unix_ms) {
-                        ids.remove(&old_ptr);
-                        if ids.is_empty() {
-                            self.created_index.remove(&old_rec.created_unix_ms);
-                        }
-                    }
-                    let old_seg = undo_ptr_segment(old_ptr);
-                    if old_seg != 0 {
-                        if let Some(live) = self.segment_live_records.get_mut(&old_seg) {
-                            *live = live.saturating_sub(1);
-                        }
-                    }
-                    remap.push((old_ptr, new_ptr));
-                }
-            }
-            Ok(())
-        })();
-        // Forward every stale ptr (heap-header / before_header MVCC
-        // row-version chains AND referrers' un-rewritten `prev_undo_ptr`)
-        // to the relocated home. Referrer chains are deliberately NOT
-        // remapped in place — that was an O(total-records) write-lock scan;
-        // the forwarding table is the single old→new authority and the
-        // purge keep-set walk (`refresh_keep_cache`) resolves through it.
-        // Kept identical to the build-then-swap path so this stays a valid
-        // differential oracle.
-        if !remap.is_empty() {
-            self.register_forwardings(&remap);
-            self.invalidate_keep_cache();
-        }
-        relocate?;
-        self.persist_manifest()?;
-        // Now the candidate segments should be at 0 live records;
-        // detach_empty_segments drops them.
-        let removable = self.detach_empty_segments();
-        let removable_paths = removable.clone();
-        Self::unlink_segments(&removable);
-        // `reclaimed_bytes` was already bumped by detach_empty_segments
-        // with the segment's recorded size; the size_before snapshot
-        // is what the caller reports as "freed by compaction".
-        let _ = removable_paths;
-        // Invalidate the purge keep-set cache since prev_undo_ptr
-        // pointers have shifted; the next plan run rebuilds it.
-        self.invalidate_keep_cache();
-        Ok((size_before, remap))
+        };
+        // The in-lock entry point shares the durable publication protocol:
+        // seal and sync replacements before publishing aliases or unlinking sources.
+        let built = Self::build_compaction_segments(&plan)?;
+        self.commit_compaction_logged(plan, built, |_| Ok(()))
     }
 
     /// P1/10 build-then-swap, phase 1 — plan under the SHARED lock.
@@ -5629,8 +5553,12 @@ impl UndoManager {
         min_live_ratio_pct: u32,
         batch_limit: usize,
     ) -> Option<CompactionPlan> {
-        let dir = self.undo_dir.as_ref()?.clone();
         let candidates = self.compaction_candidates(min_live_ratio_pct, batch_limit);
+        self.plan_compaction_candidates(candidates)
+    }
+
+    fn plan_compaction_candidates(&self, candidates: Vec<u32>) -> Option<CompactionPlan> {
+        let dir = self.undo_dir.as_ref()?.clone();
         if candidates.is_empty() {
             return None;
         }
@@ -5648,6 +5576,7 @@ impl UndoManager {
                 let src_path = dir.join(segment_file_name(seg));
                 moves.push(PlannedMove {
                     old_ptr: *ptr,
+                    chain_depth: rec.chain_depth,
                     resident_record: if rec.resident {
                         Some(rec.clone())
                     } else {
@@ -5736,13 +5665,11 @@ impl UndoManager {
                     }
                 },
             };
-            // Canonicalize like the in-lock path: strip id (patched per
-            // slot) and chain_depth (recomputed on insert). prev_undo_ptr
-            // is left as-is on disk and remapped in-memory at commit,
-            // matching `compact_segments`.
+            // Relocation preserves logical chain depth. Evicted payloads
+            // recover it from the metadata captured by the shared-lock plan.
             let mut rewritten = UndoRecord {
                 id: 0,
-                chain_depth: 0,
+                chain_depth: mv.chain_depth,
                 ..rec
             };
             let mut payload = encode_undo_record(&rewritten)?;
@@ -5925,8 +5852,7 @@ impl UndoManager {
         for ((old_ptr, new_ptr, rec), reservation) in
             built.moves.into_iter().zip(reservations.into_iter())
         {
-            // Remove the original with the same accounting as the in-lock
-            // `compact_segments` path.
+            // Remove the original before inserting its relocated replacement.
             if let Some(old) = self.records.remove(&old_ptr) {
                 self.eviction_candidates
                     .remove(&(old.created_unix_ms, old_ptr));
@@ -8758,7 +8684,7 @@ mod buffer_tests {
     }
 
     #[test]
-    fn audit_compaction_partial_failure_preserves_old_pointers() {
+    fn audit_compaction_at_transaction_limit_preserves_charge_and_old_pointers() {
         let dir = tempfile::tempdir().unwrap();
         let mut undo = UndoTablespace::open_with_segments(&[], dir.path(), 1024).unwrap();
         let mut pointers = Vec::new();
@@ -8774,23 +8700,13 @@ mod buffer_tests {
             .collect();
         assert!(candidates.len() >= 2);
         assert!(!undo.active_segment_ids().contains(&seg));
-        let failing_txn = undo.records[&candidates[1]].txn_id;
-        let old_charge = undo.txn_bytes[&failing_txn];
-        undo.set_txn_max_bytes(1 << 20);
-        undo.txn_bytes.insert(failing_txn, 1 << 20);
-        assert!(undo.compact_segments(&[seg]).is_err());
-        assert!(
-            !undo.records.contains_key(&candidates[0]),
-            "first record must have moved before failure"
-        );
+        let charges = undo.txn_bytes.clone();
+        undo.set_txn_max_bytes(*charges.values().max().unwrap());
+        let (_, remap) = undo.compact_segments(&[seg]).unwrap();
+        assert_eq!(remap.len(), candidates.len());
+        assert_eq!(undo.txn_bytes, charges);
         for ptr in pointers {
             assert!(undo.get(ptr).is_some(), "lost undo pointer {ptr}");
-        }
-        undo.txn_bytes.insert(failing_txn, old_charge);
-        undo.set_txn_max_bytes(0);
-        undo.compact_segments(&[seg]).unwrap();
-        for ptr in candidates {
-            assert!(undo.get(ptr).is_some());
         }
     }
 
@@ -8808,7 +8724,7 @@ mod buffer_tests {
     }
 
     /// P1/10 — `compact_segments` rewrites every live record from the
-    /// candidate segments into the tail and drops the old files.
+    /// candidate segments into durable sealed outputs and drops the old files.
     /// Chain integrity (prev_undo_ptr) is restored across the move.
     #[test]
     fn compact_segments_rewrites_live_records_and_drops_old_files() {
@@ -10094,308 +10010,132 @@ fn decode_undo_lob_refs(
 
 #[cfg(test)]
 mod undo_compaction_crash_window_tests {
-    //! C-20 audit verification: crash inside the build-swap commit window
-    //! (after rename, before manifest persist) leaves duplicate frames on
-    //! disk; reopening loads both copies and the purge planner selects the
-    //! non-canonical copy as victim while the heap-referenced copy survives
-    //! — and `apply_purge_victims` frees the victim's `before_external`
-    //! chain that the kept copy still references (asymmetric free).
-
     use super::*;
     use crate::storage::undo::purge_tests::make_record;
     use std::collections::{BTreeMap, HashSet};
 
-    fn update_record_with_chain(
-        id: u64,
-        txn_id: u64,
-        created_ms: u64,
-        first_page: u64,
-    ) -> UndoRecord {
-        let record = UndoRecord {
-            id,
-            txn_id,
-            created_unix_ms: created_ms,
-            prev_undo_ptr: None,
-            kind: UndoKind::Update,
-            table_id: 1,
-            row_id: RowId {
-                page_id: 3,
-                slot_id: 4,
-            },
-            before_header: None,
-            before_values: Some(vec![Value::String("x".repeat(64))]),
-            before_external: vec![(
-                2,
-                LobRef {
-                    first_page_id: first_page,
-                    last_page_id: first_page + 1,
-                    total_len: 4096,
-                    generation: txn_id,
-                },
-            )],
-            borrowed_external: Vec::new(),
-            chain_depth: 0,
-            cached_size: 0,
-            resident_size: 0,
-            temp_reservation: None,
-            resident: true,
-            encoded_len: 0,
+    fn fixture(dir: &Path) -> (UndoTablespace, u64) {
+        let mut undo = UndoTablespace::open_with_segments(&[], dir, 8 * 1024).unwrap();
+        undo.next_shard.store(0, Ordering::Relaxed);
+        let mut record = make_record(0, 7, 7, None);
+        record.kind = UndoKind::Update;
+        record.table_id = 1;
+        record.row_id = RowId {
+            page_id: 3,
+            slot_id: 4,
         };
-        record
-    }
-
-    #[test]
-    fn crash_window_duplicate_frames_asymmetric_purge_frees_shared_chain() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut undo = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
-        // A: update-undo with an external LOB chain, pinned by the heap
-        // (the only copy the heap header references).
-        let old_ptr = undo
-            .append_record(update_record_with_chain(0, 7, 7, 100), true)
-            .unwrap()
-            .0;
-        undo.flush().unwrap();
-        // Fillers rotate the active segment so A's segment becomes a
-        // compaction candidate once the fillers are removed (low live).
+        record.before_values = Some(vec![Value::String("x".repeat(64))]);
+        record.before_external = vec![(
+            2,
+            LobRef {
+                first_page_id: 100,
+                last_page_id: 101,
+                total_len: 4096,
+                generation: 7,
+            },
+        )];
+        let ptr = undo.append_record(record, true).unwrap().0;
         let mut fillers = Vec::new();
-        for i in 1..80u64 {
+        for i in 1..80 {
+            undo.next_shard.store(0, Ordering::Relaxed);
             let mut filler = make_record(0, 100 + i, 100 + i, None);
+            filler.kind = UndoKind::Update;
             filler.before_values = Some(vec![Value::String("f".repeat(200))]);
             fillers.push(undo.append_record(filler, true).unwrap().0);
         }
+        for ptr in fillers {
+            undo.remove_record(ptr).unwrap();
+        }
         undo.flush().unwrap();
-        let victim_seg = undo_ptr_segment(old_ptr);
-        assert!(
-            !undo.active_segment_ids().contains(&victim_seg),
-            "A's segment must be non-active to be a candidate"
-        );
-        for f in fillers {
-            undo.remove_record(f).unwrap();
-        }
-        assert!(
-            !undo.compaction_candidates(30, 4).is_empty(),
-            "A's segment must be a low-live candidate"
-        );
+        assert!(!undo.active_segment_ids().contains(&undo_ptr_segment(ptr)));
+        assert!(!undo.compaction_candidates(30, 4).is_empty());
+        (undo, ptr)
+    }
 
-        let plan = undo.plan_compaction(30, 4).expect("plan");
-        let built = UndoTablespace::build_compaction_segments(&plan).expect("build");
-
-        // Crash emulation inside the commit window: rename already happened
-        // (inside commit), then persist_manifest fails -> commit returns Err
-        // with old segment files still on disk and the in-memory swap lost
-        // on drop.
-        let perms = std::fs::metadata(dir.path()).unwrap().permissions();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        let commit_result = undo.commit_compaction_logged(plan, built, |_payloads| Ok(()));
-        std::fs::set_permissions(dir.path(), perms).unwrap();
-        assert!(commit_result.is_err(), "persist must fail under RO dir");
-
-        // Crash: in-memory directory is lost; only files remain.
-        drop(undo);
-
-        // Restart: scan_segments unconditionally loads every *.seg — both
-        // the original frame (A) and the renamed relocated copy (B).
-        let mut reopened = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
-        let mut same_row: Vec<u64> = reopened
-            .records
+    fn row_pointers(undo: &UndoTablespace) -> Vec<u64> {
+        undo.records
             .iter()
             .filter(|(_, rec)| {
                 rec.table_id == 1 && rec.row_id.page_id == 3 && rec.row_id.slot_id == 4
             })
             .map(|(ptr, _)| *ptr)
-            .collect();
-        same_row.sort_unstable();
-        assert_eq!(
-            same_row.len(),
-            2,
-            "post-crash restart must load BOTH duplicate frames, got {same_row:?}"
-        );
-        let kept_ptr = same_row[0]; // heap-referenced head (old ptr)
-        let dup_ptr = same_row[1];
-        let chain = reopened
-            .records
-            .get(&kept_ptr)
-            .unwrap()
-            .before_external
-            .clone();
-        assert!(!chain.is_empty());
-        assert_eq!(
-            reopened.records.get(&dup_ptr).unwrap().before_external,
-            chain,
-            "duplicate must carry the SAME shared before_external chain"
-        );
-
-        // Purge planning: the heap keeps the head copy; the duplicate is
-        // obsolete (creator committed below any snapshot watermark).
-        let keep: HashSet<u64> = HashSet::from([kept_ptr]);
-        let states = BTreeMap::from([(7u64, UndoCreatorState::Committed(0))]);
-        assert!(
-            !reopened.purge_candidate_is_obsolete(
-                &kept_ptr,
-                &keep,
-                Some(0),
-                &states,
-                0,
-                &HashSet::new()
-            ),
-            "heap-referenced copy must stay"
-        );
-        assert!(
-            reopened.purge_candidate_is_obsolete(
-                &dup_ptr,
-                &keep,
-                Some(0),
-                &states,
-                0,
-                &HashSet::new()
-            ),
-            "duplicate copy must be selected as purge victim"
-        );
-        let outcome = reopened.apply_purge_victims(&[dup_ptr], &states);
-        assert!(
-            !outcome.freed_chains.is_empty(),
-            "purging the duplicate must free its before_external chain"
-        );
-        assert_eq!(
-            outcome.freed_chains[0].1, chain,
-            "freed chain == shared chain"
-        );
-        assert!(
-            reopened.get(kept_ptr).is_some()
-                && !reopened
-                    .records
-                    .get(&kept_ptr)
-                    .unwrap()
-                    .before_external
-                    .is_empty(),
-            "kept copy still references the chain that was just freed — asymmetric free"
-        );
+            .collect()
     }
-}
-
-#[cfg(test)]
-mod undo_compaction_inlock_crash_tests {
-    //! C-21 audit verification: the legacy in-lock compaction path unlinks
-    //! the candidate segment after relocating live frames into the
-    //! in-memory tail buffer (flushed only at checkpoint). Dropping the
-    //! tablespace before any flush loses the relocated frames entirely —
-    //! the post-crash state has neither the old file nor the new frames.
-    use super::*;
-    use std::collections::{BTreeMap, HashSet};
 
     #[test]
-    fn inlock_compaction_unlink_before_flush_loses_frames_on_crash() {
+    fn unpublished_compaction_outputs_do_not_duplicate_lob_ownership_after_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let mut undo = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
-        // (buffer_limit is internal to the tablespace; default 1 MiB tail buffer asserted indirectly by frames being absent after unflushed drop.)
-        let ptr = undo
-            .append_record(
-                {
-                    let mut record = UndoRecord {
-                        id: 0,
-                        txn_id: 7,
-                        created_unix_ms: 7,
-                        prev_undo_ptr: None,
-                        kind: UndoKind::Update,
-                        table_id: 1,
-                        row_id: RowId {
-                            page_id: 3,
-                            slot_id: 4,
-                        },
-                        before_header: None,
-                        before_values: Some(vec![Value::String("x".repeat(64))]),
-                        before_external: vec![(
-                            2,
-                            LobRef {
-                                first_page_id: 100,
-                                last_page_id: 101,
-                                total_len: 4096,
-                                generation: 7,
-                            },
-                        )],
-                        borrowed_external: Vec::new(),
-                        chain_depth: 0,
-                        cached_size: 0,
-                        resident_size: 0,
-                        temp_reservation: None,
-                        resident: true,
-                        encoded_len: 0,
-                    };
-                    record
-                },
-                true,
-            )
-            .unwrap()
-            .0;
-        undo.flush().unwrap(); // frame durable in segment S
-        let victim_seg = undo_ptr_segment(ptr);
-        // fillers to make S low-live once removed (and rotate active)
-        let mut fillers = Vec::new();
-        for i in 1..80u64 {
-            let mut filler = UndoRecord {
-                id: 0,
-                txn_id: 100 + i,
-                created_unix_ms: 100 + i,
-                prev_undo_ptr: None,
-                kind: UndoKind::Insert,
-                table_id: 1,
-                row_id: RowId {
-                    page_id: 1,
-                    slot_id: 1,
-                },
-                before_header: None,
-                before_values: Some(vec![Value::String("f".repeat(200))]),
-                before_external: Vec::new(),
-                borrowed_external: Vec::new(),
-                chain_depth: 0,
-                cached_size: 0,
-                resident_size: 0,
-                temp_reservation: None,
-                resident: true,
-                encoded_len: 0,
-            };
-            fillers.push(undo.append_record(filler, true).unwrap().0);
-        }
-        undo.flush().unwrap();
-        for f in fillers {
-            undo.remove_record(f).unwrap();
-        }
-        assert!(
-            !undo.compaction_candidates(30, 4).is_empty(),
-            "S must be a low-live candidate"
-        );
-        // In-lock compaction: relocate A into the tail buffer, unlink S.
-        undo.compact_segments(&[victim_seg])
-            .expect("in-lock compaction");
-        // Crash emulation: drop WITHOUT any flush/checkpoint. The relocated
-        // frames lived only in the tail buffer; S was already unlinked.
+        let (mut undo, ptr) = fixture(dir.path());
+        let plan = undo.plan_compaction(30, 4).unwrap();
+        let built = UndoTablespace::build_compaction_segments(&plan).unwrap();
+        // ENOTDIR deterministically fails manifest publication after output rename,
+        // independently of user privileges, while preserving the committed manifest.
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"not a directory").unwrap();
+        undo.manifest_path = Some(blocked.join("undo.manifest"));
+        assert!(undo
+            .commit_compaction_logged(plan, built, |_| Ok(()))
+            .is_err());
         drop(undo);
 
-        let reopened = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
-        let survivors: Vec<u64> = reopened
+        let before = fs::read_dir(dir.path().join("system/undo"))
+            .unwrap()
+            .count();
+        let readonly = UndoTablespace::open_read_only(dir.path(), 8 * 1024).unwrap();
+        assert_eq!(row_pointers(&readonly), vec![ptr]);
+        drop(readonly);
+        assert_eq!(
+            fs::read_dir(dir.path().join("system/undo"))
+                .unwrap()
+                .count(),
+            before
+        );
+        let mut reopened = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
+        assert_eq!(row_pointers(&reopened), vec![ptr]);
+        let chain = reopened.get(ptr).unwrap().before_external.clone();
+        assert!(!chain.is_empty());
+        let keep = HashSet::from([ptr]);
+        let states = BTreeMap::from([(7, UndoCreatorState::Committed(0))]);
+        let victims: Vec<_> = reopened
             .records
             .keys()
             .copied()
             .filter(|p| {
-                reopened
-                    .records
-                    .get(p)
-                    .map(|rec| {
-                        rec.table_id == 1 && rec.row_id.page_id == 3 && rec.row_id.slot_id == 4
-                    })
-                    .unwrap_or(false)
+                reopened.purge_candidate_is_obsolete(p, &keep, Some(0), &states, 0, &HashSet::new())
             })
             .collect();
-        assert!(
-            survivors.is_empty(),
-            "relocated frames must be lost entirely after crash-without-flush, got {survivors:?}"
-        );
-        // The undo for the row is unrecoverable from the undo layer — any
-        // WAL-frame repair for ptr must rebuild its segment from scratch
-        // (startup hits the offset>len hole when the old ptr's segment was
-        // unlinked without its replacement ever being persisted).
+        let outcome = reopened.apply_purge_victims(&victims, &states);
+        assert!(outcome.freed_chains.is_empty());
+        assert_eq!(reopened.get(ptr).unwrap().before_external, chain);
+        let outcome = reopened.apply_purge_victims(&[ptr], &states);
+        assert_eq!(outcome.freed_chains.len(), 1);
+        assert_eq!(outcome.freed_chains[0].1, chain);
+    }
+
+    #[test]
+    fn published_compaction_ignores_source_frames_left_after_unlink_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut undo, ptr) = fixture(dir.path());
+        let source_path = undo.segment_path(undo_ptr_segment(ptr)).unwrap();
+        let source = fs::read(&source_path).unwrap();
+        undo.compact_segments(&[undo_ptr_segment(ptr)]).unwrap();
+        fs::write(source_path, source).unwrap();
+        drop(undo);
+        let reopened = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
+        assert_eq!(row_pointers(&reopened).len(), 1);
+        assert!(reopened.get(ptr).is_some());
+    }
+
+    #[test]
+    fn inlock_compaction_is_durable_without_a_followup_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut undo, ptr) = fixture(dir.path());
+        let chain = undo.get(ptr).unwrap().before_external.clone();
+        let (_, remap) = undo.compact_segments(&[undo_ptr_segment(ptr)]).unwrap();
+        assert!(remap.iter().any(|(old, _)| *old == ptr));
+        drop(undo);
+        let reopened = UndoTablespace::open_with_segments(&[], dir.path(), 8 * 1024).unwrap();
+        assert_eq!(row_pointers(&reopened).len(), 1);
+        assert_eq!(reopened.get(ptr).unwrap().before_external, chain);
     }
 }

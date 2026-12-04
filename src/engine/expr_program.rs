@@ -3685,8 +3685,8 @@ impl BinarySemantics {
             IntegerKernel::None
             | IntegerKernel::CheckedArithmetic
             | IntegerKernel::CheckedZeroScaleArithmetic => None,
-            IntegerKernel::Left => crate::engine::expr::exact_integer_comparison_constant(left),
-            IntegerKernel::Right => crate::engine::expr::exact_integer_comparison_constant(right),
+            IntegerKernel::Left => crate::engine::expr::bound_integer_comparison_constant(left),
+            IntegerKernel::Right => crate::engine::expr::bound_integer_comparison_constant(right),
         };
         let (left, right) = match (self.integer_constant, integer.as_ref()) {
             (IntegerKernel::Left, Some(value)) => (value, right),
@@ -5122,8 +5122,8 @@ fn try_compile_in_const_set(
                 | ColumnType::LongLong
         )
     {
-        for value in &mut values {
-            if let Some(integer) = crate::engine::expr::exact_integer_comparison_constant(value) {
+        for (item, value) in list.iter().zip(&mut values) {
+            if let Some(integer) = crate::engine::expr::integer_comparison_constant(item, value) {
                 *value = integer;
             }
         }
@@ -6375,8 +6375,14 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 | IntegerKernel::CheckedZeroScaleArithmetic => None,
             };
             if let Some(ExprNode::Const(value)) = node {
-                if let Some(integer) = crate::engine::expr::exact_integer_comparison_constant(value)
-                {
+                if let Some(integer) = crate::engine::expr::integer_comparison_constant(
+                    if matches!(integer_constant, IntegerKernel::Left) {
+                        left
+                    } else {
+                        right
+                    },
+                    value,
+                ) {
                     *value = integer;
                 }
                 // Ordinary literal comparisons retain their allocation-free hot path.
@@ -7092,6 +7098,28 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                             );
                         }
                         _ => {}
+                    }
+                }
+            }
+            if name.eq_ignore_ascii_case("CAST") && args.len() == 2 {
+                if let Expr::Literal(Literal::String(target)) = &args[1] {
+                    if (target.eq_ignore_ascii_case("SIGNED")
+                        || target.eq_ignore_ascii_case("UNSIGNED"))
+                        && (matches!(
+                            input_expr_result_type(&args[0], schema),
+                            ColumnType::Float | ColumnType::Double
+                        ) || matches!(&args[0], Expr::Placeholder(_)))
+                    {
+                        return Ok(ExprNode::Function {
+                            kernel: FunctionKernel::IntegerCast {
+                                unsigned: target.eq_ignore_ascii_case("UNSIGNED"),
+                                direct: crate::engine::expr::direct_integer_cast_source(&args[0]),
+                            },
+                            args: vec![compile_node(&args[0], schema)?],
+                            collation_id: None,
+                            suppress_string_truncation: false,
+                            result_coercion: None,
+                        });
                     }
                 }
             }
@@ -8361,8 +8389,13 @@ fn eval_in_list_node(
                         let value = if integer_column
                             && matches!(item, ExprNode::Const(_) | ExprNode::Placeholder(_))
                         {
-                            crate::engine::expr::exact_integer_comparison_constant(&value)
-                                .unwrap_or(value)
+                            match item {
+                                ExprNode::Const(_) => {
+                                    crate::engine::expr::literal_integer_comparison_constant(&value)
+                                }
+                                _ => crate::engine::expr::bound_integer_comparison_constant(&value),
+                            }
+                            .unwrap_or(value)
                         } else {
                             value
                         };
@@ -8566,6 +8599,10 @@ impl FunctionKernel {
         scratch: &mut EvalScratch,
     ) -> Result<Value, QueryError> {
         match self {
+            FunctionKernel::IntegerCast { unsigned, direct } => {
+                let value = args[0].eval(row, scratch)?;
+                crate::engine::expr::cast_to_integer_source(&value, unsigned, direct)
+            }
             FunctionKernel::MemberOf(boolean) => {
                 expect_len("__MEMBER_OF", args, 2)?;
                 let candidate = args[0].eval_ref(row, scratch)?;

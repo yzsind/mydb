@@ -198,11 +198,11 @@ fn release_audit_20261203_time_numeric_fractional_precision() {
 }
 
 #[test]
-fn release_audit_20261203_rejects_trailing_time_garbage() {
+fn release_audit_20261203_time_prefix_parsing_matches_mysql() {
     let (_dir, e, mut s) = fixture();
     assert_eq!(
         rows(&e, &mut s, "SELECT ADDTIME('1_2_3','2'),TIME('1.2.3')"),
-        vec![vec!["NULL", "NULL"]]
+        vec![vec!["00:00:03", "00:00:01.2"]]
     );
 }
 

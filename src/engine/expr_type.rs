@@ -2498,11 +2498,46 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     .last()
                     .map(|arg| infer_expr_type(arg, context))
                     .unwrap_or_else(|| ExprType::new(Unknown, true)),
-                "GREATEST" | "LEAST" => args
-                    .iter()
-                    .map(|arg| infer_expr_type(arg, context))
-                    .reduce(aggregate_branch_types)
-                    .unwrap_or_else(|| ExprType::new(Null, true)),
+                "GREATEST" | "LEAST" => {
+                    let (mut year, mut date, mut date_year_only) = (false, false, true);
+                    let mut nullable = false;
+                    let combined = args
+                        .iter()
+                        .map(|arg| {
+                            let ty = infer_expr_type(arg, context);
+                            year |= matches!(ty.kind, Year);
+                            date |= matches!(
+                                ty.kind,
+                                Temporal {
+                                    kind: TemporalKind::Date,
+                                    ..
+                                }
+                            );
+                            date_year_only &= matches!(
+                                ty.kind,
+                                Year | Temporal {
+                                    kind: TemporalKind::Date,
+                                    ..
+                                } | Null
+                            );
+                            nullable |= ty.nullable;
+                            ty
+                        })
+                        .reduce(aggregate_branch_types);
+                    if year && date && date_year_only {
+                        let mut result = ExprType::new(
+                            String {
+                                kind: StringKind::Character,
+                            },
+                            nullable,
+                        );
+                        result.collation_id = Some(context.connection_collation_id);
+                        result.max_octets = Some(10 * u32::from(context.connection_mbmaxlen));
+                        result
+                    } else {
+                        combined.unwrap_or_else(|| ExprType::new(Null, true))
+                    }
+                }
                 "INTERVAL"
                 | "__INTERVAL_LIST"
                 | "FIND_IN_SET"
