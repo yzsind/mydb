@@ -4292,7 +4292,15 @@ impl ChannelRunner {
                 validate_row_query_event(sql, state.sql_mode)?;
                 // Replication filter: schema-level first; if we can identify
                 // the target table, also honor the table-level rules.
-                if !filter_allows_database(&cfg, database) {
+                let schema_target = crate::parser::parse_statement(sql).ok().and_then(
+                    |statement| match statement {
+                        Statement::CreateDatabase { name, .. }
+                        | Statement::AlterDatabase { name, .. }
+                        | Statement::DropDatabase { name, .. } => Some(name),
+                        _ => None,
+                    },
+                );
+                if !filter_allows_database(&cfg, schema_target.as_deref().unwrap_or(database)) {
                     self.update_status(|status| {
                         status.filtered_events = status.filtered_events.saturating_add(1);
                     });
@@ -4843,7 +4851,7 @@ fn find_matching_row(
     for index in table
         .indexes
         .iter()
-        .filter(|index| index.primary || index.unique)
+        .filter(|index| (index.primary || index.unique) && index.predicate.is_none())
     {
         if index.key_expressions.iter().any(Option::is_some) {
             continue;
@@ -5564,7 +5572,7 @@ fn timestamp_text_to_datetime(s: &str) -> Option<i64> {
 /// mask renders as the empty string.
 fn set_mask_to_csv(mask: u64, values: &[String]) -> String {
     let mut out = String::new();
-    for (i, name) in values.iter().enumerate() {
+    for (i, name) in values.iter().take(u64::BITS as usize).enumerate() {
         if mask & (1u64 << i) != 0 {
             if !out.is_empty() {
                 out.push(',');

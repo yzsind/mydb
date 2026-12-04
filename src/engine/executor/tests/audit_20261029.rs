@@ -1,7 +1,7 @@
 //! Regressions confirmed while adjudicating the October account/LOB/HNSW audits.
 use super::support::execute_materialized as exec;
 use super::*;
-use crate::engine::auth::{self, AccountKey, Privilege, PrivilegeScope, RequiredPrivilege};
+use crate::engine::auth::{self, AccountKey, Privilege};
 
 fn user_session(user: &str) -> SessionContext {
     SessionContext {
@@ -353,27 +353,16 @@ fn audit_1029_mixed_case_account_and_password_without_reuse_policy() {
 }
 
 #[test]
-fn audit_1029_global_all_expands_and_revokes_dynamic_privileges() {
+fn audit_1029_global_all_grants_and_revokes_static_privileges() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut root = SessionContext::default();
     exec(&engine, &mut root, "CREATE USER full_admin").unwrap();
     exec(&engine, &mut root, "GRANT ALL ON *.* TO full_admin").unwrap();
     let user = user_session("full_admin");
-    for privilege in auth::default_dynamic_privileges() {
-        assert!(
-            engine.db.auth_catalog().account_has_privilege(
-                &user.authorization_context(),
-                &RequiredPrivilege {
-                    privilege: privilege.clone(),
-                    scope: PrivilegeScope::Global,
-                },
-                false
-            ),
-            "{}",
-            privilege.sql_name()
-        );
-    }
+    assert!(!engine.db.auth_catalog().grants.iter().any(|grant| {
+        grant.grantee == user.authenticated_as && matches!(grant.privilege, Privilege::Dynamic(_))
+    }));
     exec(&engine, &mut root, "REVOKE ALL ON *.* FROM full_admin").unwrap();
     assert!(!engine
         .db

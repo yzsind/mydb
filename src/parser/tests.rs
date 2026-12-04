@@ -5812,13 +5812,17 @@ fn explicit_row_call_normalizes_to_tuple() {
 
 #[test]
 fn enum_set_legacy_hex_members_and_binary_attribute_are_normalized() {
-    let Statement::CreateTable(table) = parse_statement(
+    let Statement::CreateTable(mut table) = parse_statement(
         "CREATE TABLE t (e ENUM(0xE4, 'a') DEFAULT 0xE4, s SET('a','A') BINARY) \
          CHARACTER SET latin1",
     )
     .unwrap() else {
         panic!("expected CREATE TABLE");
     };
+    table.columns[0]
+        .data_type
+        .resolve_enum_set_literals("latin1")
+        .unwrap();
     assert_eq!(
         table.columns[0].data_type,
         DataType::Enum(vec!["ä".to_string(), "a".to_string()])
@@ -5840,9 +5844,9 @@ fn enum_set_legacy_hex_members_and_binary_attribute_are_normalized() {
     assert!(matches!(
         alter.actions.as_slice(),
         [AlterAction::AddColumn(ColumnDef {
-            data_type: DataType::Enum(values),
+            data_type: DataType::EnumSetLiterals { is_set: false, members },
             ..
-        })] if values == &["ÿÿ".to_string()]
+        })] if members == &[Literal::HexBytes(vec![0xff, 0xff])]
     ));
 
     let too_long = "界".repeat(256);

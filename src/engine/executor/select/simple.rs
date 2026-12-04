@@ -436,6 +436,12 @@ fn execute_fused_single_table_from_source(
     // `SELECT SUM(k) FROM sbtest1 WHERE id BETWEEN ? AND ?` reads just
     // `k` instead of decoding every column of every qualifying row.
     if select_projection_has_aggregate(&stmt.projection) {
+        if select_limit(stmt)? == Some(0) || select_offset(stmt)? > 0 {
+            return Ok(Some(ResultSet {
+                columns,
+                rows: Vec::new(),
+            }));
+        }
         // Large full-scan aggregate (no id-list narrowing, scan touches
         // ≥ `MYDB_PARALLEL_THRESHOLD_ROWS` rows): bail to the planner
         // path. `collect_single_table_rows` here materialises every

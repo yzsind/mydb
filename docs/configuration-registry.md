@@ -112,7 +112,7 @@ See [interface stability](configuration.md#interface-stability).
 | `parallel_min_pages` | `MYDB_PARALLEL_MIN_PAGES` | `Unsigned 64-bit integer` | — | No |
 | `parallel_threshold_rows` | `MYDB_PARALLEL_THRESHOLD_ROWS` | `Unsigned 64-bit integer` | — | No |
 | `plan_cache` | `MYDB_PLAN_CACHE` | `ON/OFF` | — | No |
-| `port` | `MYDB_PORT` | `Integer 0..65535` | — | Yes |
+| `port` | `MYDB_PORT` | `Integer 1..65535` | — | Yes |
 | `process_mem_limit_mb` | `MYDB_PROCESS_MEM_LIMIT_MB` | `MiB (bare number)` | mydb_process_mem_limit_mb | No |
 | `query_mem_limit_mb` | `MYDB_QUERY_MEM_LIMIT_MB` | `MiB (bare number)` | mydb_query_mem_limit_mb | No |
 | `query_mem_quota_pct` | `MYDB_QUERY_MEM_QUOTA_PCT` | `Integer 1..100` | — | No |
@@ -181,6 +181,7 @@ See [interface stability](configuration.md#interface-stability).
 | `rest_max_json_response_bytes` | `MYDB_REST_MAX_JSON_RESPONSE_BYTES` | `Integer 1..1073741824` | — | Yes |
 | `rest_max_request_bytes` | `MYDB_REST_MAX_REQUEST_BYTES` | `Integer 1..1073741824` | — | Yes |
 | `rest_max_sessions` | `MYDB_REST_MAX_SESSIONS` | `Integer 1..1073741824` | — | Yes |
+| `rest_max_sessions_per_key` | `MYDB_REST_MAX_SESSIONS_PER_KEY` | `Integer 1..1073741824` | — | Yes |
 | `rest_max_timeout_ms` | `MYDB_REST_MAX_TIMEOUT_MS` | `Integer 1..1073741824` | — | Yes |
 | `rest_memory_limit_mb` | `MYDB_REST_MEMORY_LIMIT_MB` | `Integer 1..1073741824` | — | Yes |
 | `rest_port` | `MYDB_REST_PORT` | `Integer 0..65535` | — | Yes |

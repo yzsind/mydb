@@ -18,6 +18,7 @@ mod function_runtime_fixes;
 mod github_release_audit;
 mod http;
 mod metadata_naming;
+mod p1_issues_20261203;
 mod pagination;
 mod parser_release_1121;
 mod recyclebin;
@@ -30,7 +31,9 @@ mod release_audit_1121;
 mod release_audit_1122;
 mod release_audit_1123;
 mod release_audit_1201;
+mod release_audit_20261203;
 mod release_audit_followup_1107;
+mod remaining_issues_20261204;
 mod rest_access_keys;
 mod rls;
 mod routine_handler_continuation;
@@ -642,3 +645,9 @@ mod issues_108_123;
 
 mod release_audit_1202;
 mod release_audit_93;
+
+mod pre_release_audit_202612;
+
+mod release_review_20261203;
+
+mod release_report_followup;

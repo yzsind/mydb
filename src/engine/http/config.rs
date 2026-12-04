@@ -238,26 +238,13 @@ pub(crate) fn reload() -> Result<Arc<Policy>, QueryError> {
 }
 pub(crate) fn read_bounded(path: &str, limit: usize) -> Result<Vec<u8>, QueryError> {
     use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|_| error("ER_HTTP_INVALID_ARGUMENT", "cannot open HTTP policy or CA"))?;
-    if !file
-        .metadata()
-        .map_err(|_| error("ER_HTTP_INVALID_ARGUMENT", "cannot stat HTTP policy or CA"))?
-        .is_file()
-    {
-        return Err(error(
-            "ER_HTTP_INVALID_ARGUMENT",
-            "HTTP policy or CA must be a regular file",
-        ));
-    }
+    let mut file =
+        crate::util::file::open_trusted_config(std::path::Path::new(path)).map_err(|err| {
+            error(
+                "ER_HTTP_INVALID_ARGUMENT",
+                &format!("cannot open HTTP policy or CA: {err}"),
+            )
+        })?;
     let mut bytes = Vec::new();
     file.by_ref()
         .take((limit + 1) as u64)
@@ -330,40 +317,7 @@ impl Policy {
             IpAddr::V6(v) => v.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
             _ => ip,
         };
-        let restricted = match ip {
-            IpAddr::V4(v) => {
-                v.is_private()
-                    || v.is_loopback()
-                    || v.is_link_local()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || v.is_broadcast()
-                    || v.octets()[0] == 0
-                    || v.octets()[0] >= 240
-                    || (v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1]))
-                    || (v.octets()[0] == 198 && (18..=19).contains(&v.octets()[1]))
-                    || v.is_documentation()
-                    || (v.octets()[..2] == [192, 0] && v.octets()[2] == 0)
-            }
-            IpAddr::V6(v) => {
-                v.is_loopback()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || v.is_unique_local()
-                    || v.is_unicast_link_local()
-                    || (v.segments()[0] & 0xffc0) == 0xfec0
-                    || (v.segments()[0] == 0x2001 && v.segments()[1] == 0xdb8)
-                    || (v.segments()[0] == 0x2001
-                        && matches!(v.segments()[1] & 0xfff0, 0x10 | 0x20))
-                    || v.segments()[..4] == [0x100, 0, 0, 0]
-                    || (v.segments()[0] == 0x3fff && v.segments()[1] & 0xf000 == 0)
-                    || v.segments()[..2] == [0x2001, 0]
-                    || v.segments()[..3] == [0x64, 0xff9b, 1]
-                    || v.segments()[0] == 0x2002
-                    || v.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
-                    || v.segments()[..6] == [0, 0, 0, 0, 0, 0]
-            }
-        };
+        let restricted = crate::util::net::restricted_destination(ip);
         if restricted
             && !self
                 .egress

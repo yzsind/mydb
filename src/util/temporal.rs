@@ -106,6 +106,9 @@ pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseErro
         } else {
             first
         };
+        if hour > u64::from(u32::MAX) {
+            return Err(TimeParseError::Syntax);
+        }
         (hour.min(839) as u32, minute, second)
     } else if main.bytes().any(|b| b.is_ascii_whitespace()) {
         let mut fields = main.split_whitespace();
@@ -126,9 +129,19 @@ pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseErro
             .checked_mul(24)
             .and_then(|days| days.checked_add(hours))
             .ok_or(TimeParseError::Syntax)?;
+        if hours > u64::from(u32::MAX) {
+            return Err(TimeParseError::Syntax);
+        }
         (hours.min(839) as u32, 0, 0)
     } else {
-        let number = main.parse::<u64>().map_err(|_| TimeParseError::Syntax)?;
+        let number = if main.is_empty() && !fraction.is_empty() {
+            0
+        } else {
+            main.parse::<u64>().map_err(|_| TimeParseError::Syntax)?
+        };
+        if number / 10000 > u64::from(u32::MAX) {
+            return Err(TimeParseError::Syntax);
+        }
         (
             (number / 10000).min(839) as u32,
             ((number / 100) % 100) as u32,
@@ -145,6 +158,36 @@ pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseErro
         second,
         micros,
     })
+}
+
+/// Parse the duration prefix used by SQL's permissive TIME conversion.
+/// Keep truncation separate from malformed fields and numeric overflow.
+pub(crate) fn parse_time_duration_prefix(text: &str) -> Result<(TimeParts, bool), TimeParseError> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
+    while bytes
+        .get(end)
+        .is_some_and(|byte| byte.is_ascii_digit() || byte.is_ascii_whitespace() || *byte == b':')
+    {
+        end += 1;
+    }
+    if bytes.get(end) == Some(&b'.') {
+        let dot = end;
+        end += 1;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        if end == dot + 1 {
+            end = dot;
+        }
+    }
+    // Scientific notation is not a truncated compact TIME spelling.
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        return Err(TimeParseError::Syntax);
+    }
+    let parts = parse_time_duration(&text[..end])?;
+    Ok((parts, end != text.len()))
 }
 
 /// Parse MySQL's permissive delimiter-bearing date/datetime forms into
@@ -567,10 +610,17 @@ mod tests {
             "00:-1:00",
         ] {
             assert!(parse_time_duration(text).is_err(), "{text}");
-            assert!(
-                crate::engine::expr::parse_time_components(text).is_err(),
-                "{text}"
-            );
+            if text == "00:00:01.汉字" {
+                assert_eq!(
+                    crate::engine::expr::parse_time_components(text).unwrap(),
+                    (false, 0, 0, 1, 0)
+                );
+            } else {
+                assert!(
+                    crate::engine::expr::parse_time_components(text).is_err(),
+                    "{text}"
+                );
+            }
             assert!(
                 crate::storage::parse_time_to_micros(text).is_err(),
                 "{text}"

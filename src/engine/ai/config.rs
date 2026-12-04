@@ -286,34 +286,7 @@ impl LocalConfig {
             return Ok(());
         };
         let ip = normalize_ip(ip);
-        let restricted = match ip {
-            IpAddr::V4(v) => {
-                v.is_private()
-                    || v.is_loopback()
-                    || v.is_link_local()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || v.is_broadcast()
-                    || v.octets()[0] == 0
-                    || v.octets()[0] >= 240
-                    || (v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1]))
-                    || (v.octets()[0] == 198 && (18..=19).contains(&v.octets()[1]))
-                    || (v.octets()[0] == 192 && v.octets()[1] == 0)
-            }
-            IpAddr::V6(v) => {
-                v.is_loopback()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || v.is_unique_local()
-                    || v.is_unicast_link_local()
-                    || (v.segments()[0] & 0xffc0) == 0xfec0
-                    || (v.segments()[0] == 0x2001 && v.segments()[1] == 0x0db8)
-                    || (v.segments()[0] == 0x2001 && v.segments()[1] == 0)
-                    || v.segments()[0] == 0x2002
-                    || v.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
-                    || v.segments()[..6] == [0, 0, 0, 0, 0, 0]
-            }
-        };
+        let restricted = crate::util::net::restricted_destination(ip);
         if !restricted {
             return Ok(());
         }
@@ -661,8 +634,12 @@ pub(crate) fn validate_model(m: &Model, c: &Connection) -> Result<(), QueryError
 }
 pub(crate) fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, QueryError> {
     use std::io::Read;
-    let file = std::fs::File::open(path)
-        .map_err(|_| error("ER_AI_INVALID_ARGUMENT", "cannot open AI file"))?;
+    let file = crate::util::file::open_trusted_config(path).map_err(|err| {
+        error(
+            "ER_AI_INVALID_ARGUMENT",
+            format!("cannot open AI file: {err}"),
+        )
+    })?;
     let mut v = Vec::new();
     file.take(max as u64 + 1)
         .read_to_end(&mut v)
@@ -685,4 +662,69 @@ fn config_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String,
         std::sync::Mutex<std::collections::HashMap<String, ConfigEntry>>,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+mod pre_release_audit_tests {
+    use super::*;
+    #[test]
+    fn pre_release_audit_optional_egress_design_and_explicit_deny_policy() {
+        let mut config = LocalConfig::default();
+        assert!(config.check_url("http://127.0.0.1:11434").is_ok());
+        assert!(config.check_ip("169.254.169.254".parse().unwrap()).is_ok());
+        config.egress = Some(
+            serde_json::from_str(
+                r#"{"allowed_origins":[],"private_destinations":[],"allow_plaintext_origins":[]}"#,
+            )
+            .unwrap(),
+        );
+        assert!(config.check_url("http://127.0.0.1:11434").is_err());
+        assert!(config.check_url("https://example.com").is_err());
+        assert!(config.check_ip("169.254.169.254".parse().unwrap()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod release_report_tests {
+    use super::*;
+    #[test]
+    fn release_report_ai_restricted_ip_boundaries() {
+        let cfg: LocalConfig = serde_json::from_value(serde_json::json!({"version":1,"egress":{"allowed_origins":[],"private_destinations":[],"allow_plaintext_origins":[]}})).unwrap();
+        for ip in [
+            "64:ff9b:1::1",
+            "3fff:fff::1",
+            "100::1",
+            "2001:10::1",
+            "2001:1f::1",
+            "2001:20::1",
+            "2001:2f::1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+        ] {
+            assert!(cfg.check_ip(ip.parse().unwrap()).is_err(), "{ip}");
+        }
+        for ip in ["2606:4700:4700::1111", "8.8.8.8", "2001:30::1"] {
+            assert!(cfg.check_ip(ip.parse().unwrap()).is_ok(), "{ip}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod release_report_file_tests {
+    use super::*;
+    #[test]
+    fn release_report_ai_file_rejects_symlinks_and_writable_files() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("config");
+        let link = dir.path().join("link");
+        std::fs::write(&path, b"{}").unwrap();
+        symlink(&path, &link).unwrap();
+        assert!(read_bounded(&link, 1024).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o662)).unwrap();
+        assert!(read_bounded(&path, 1024).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_bounded(&path, 1024).unwrap(), b"{}");
+    }
 }

@@ -1287,12 +1287,16 @@ fn read_general_data_rows(
     let mut record = Vec::new();
     let mut rows = Vec::new();
     let mut bytes = 0usize;
+    let mut progress = crate::engine::cancel::enter_work("load_data_parse", "rows_parsed", None);
     let mut charge = mem_budget::ControlledMemoryCharge::try_new(
         mem_budget::ControlledMemoryCategory::StorageScratch,
         0,
     )?;
     loop {
         if !read_load_record(reader, parser, &mut record, num_fields)? {
+            if let Some(progress) = progress.as_mut() {
+                progress.advance((rows.len() % 256) as u64);
+            }
             return Ok((rows, charge, true));
         }
         bytes = bytes.saturating_add(record.len().max(1));
@@ -1317,7 +1321,15 @@ fn read_general_data_rows(
             fields.pop();
         }
         rows.push(fields.into_iter().map(|value| (None, value)).collect());
+        if rows.len() % 256 == 0 {
+            if let Some(progress) = progress.as_mut() {
+                progress.advance(256);
+            }
+        }
         if bytes >= 64 * 1024 {
+            if let Some(progress) = progress.as_mut() {
+                progress.advance((rows.len() % 256) as u64);
+            }
             return Ok((rows, charge, false));
         }
     }
@@ -1379,6 +1391,11 @@ fn parse_xml_rows(
         let open_tag_inner = &text[open + 1 + tag.len()..if self_closing { j - 1 } else { j }];
         let mut fields: Vec<(Option<String>, Option<Vec<u8>>)> = Vec::new();
         parse_xml_attributes(open_tag_inner, &mut fields);
+        for (_, value) in &mut fields {
+            if value.as_ref().is_some_and(Vec::is_empty) {
+                *value = None;
+            }
+        }
 
         if self_closing {
             rows.push(fields);
@@ -9854,5 +9871,24 @@ mod audit1109_file_policy_tests {
             check_secure_file_priv(db, &session, allowed.join("missing").to_str().unwrap())
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod release_report_tests {
+    use super::*;
+    #[test]
+    fn release_report_xml_empty_values_are_shape_independent() {
+        let Statement::LoadData(stmt) =
+            crate::parser::parse_statement("LOAD XML LOCAL INFILE 'x' INTO TABLE t").unwrap()
+        else {
+            panic!()
+        };
+        let rows = parse_xml_rows(br#"<rows><row v=""/><row v=''/><row><v></v></row><row><v/></row><row><field name="v"></field></row><row v=" "/><row v="&amp;"/></rows>"#, &stmt).unwrap();
+        for row in &rows[..5] {
+            assert_eq!(row, &vec![(Some("v".into()), None)]);
+        }
+        assert_eq!(rows[5][0].1.as_deref(), Some(b" ".as_slice()));
+        assert_eq!(rows[6][0].1.as_deref(), Some(b"&".as_slice()));
     }
 }

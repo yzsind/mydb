@@ -20,7 +20,7 @@ fn duplicate_entry_error_for_index(index_name: &str, key: &IndexKey) -> QueryErr
             KeyPart::DecimalWide { value, scale } => {
                 crate::util::decimal::format_big_decimal_parts(value, *scale)
             }
-            KeyPart::Bytes(value) => String::from_utf8_lossy(value).into_owned(),
+            KeyPart::Bytes(value) => crate::error::messages::diagnostic_bytes(value, true, 128),
             KeyPart::String(value) | KeyPart::CollatedString { value, .. } => value.clone(),
             KeyPart::Date(value) => value.to_string(),
             KeyPart::Time(value) | KeyPart::DateTime(value) => value.to_string(),

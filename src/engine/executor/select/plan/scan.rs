@@ -1454,7 +1454,9 @@ pub(in crate::engine::executor::select) fn compile_cte_row_predicate(
         }
         Expr::Literal(_) | Expr::BoundValue(_) | Expr::Placeholder(_) => {
             let value = crate::engine::expr::expr_literal_value(expr)?;
-            Some(CteRowPredicate::Const(crate::engine::expr::truthy(&value)))
+            Some(CteRowPredicate::Const(
+                crate::engine::expr::predicate_truthy(&value),
+            ))
         }
         _ => None,
     }
@@ -1551,7 +1553,7 @@ pub(in crate::engine::executor::select) fn eval_cte_row_predicate(
                 *negated,
                 *provenance,
             )
-            .map(|value| crate::engine::expr::truthy(&value))
+            .map(|value| crate::engine::expr::predicate_truthy(&value))
         }
         CteRowPredicate::Collated(id, inner) => {
             crate::engine::expr::with_compare_collation(Some(*id), || {

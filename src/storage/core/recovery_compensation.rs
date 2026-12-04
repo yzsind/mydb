@@ -132,6 +132,44 @@ fn undo_reduced_extent(
 #[cfg(test)]
 mod crash_consistency {
     use super::*;
+
+    #[test]
+    fn release_audit_20261203_recovery_cache_blocks_unlogged_compensation_writeback() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let relative = "objects/tables/999/1.heap";
+        let path = dir.path().join(relative);
+        let scope = RecoveryIoScope::enter().unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        set_recovery_undo_log(&log);
+        let lsn = log.lock().reserve_lsn().unwrap();
+        let mut after = Page::new().encode();
+        stamp_page_owner(&mut after, &page_owner(&path), 1);
+        set_page_lsn_if_formatted(&mut after, lsn);
+        // This models the audited order: update the recovery cache first.
+        redo_page_update(dir.path(), relative, 1, lsn, &after).unwrap();
+        assert!(
+            scope.finish().is_err(),
+            "unappended CLR must block physical writeback"
+        );
+        assert!(fs::metadata(&path).map_or(true, |meta| meta.len() < 2 * PAGE_SIZE as u64));
+        log.lock()
+            .append_reserved(
+                lsn,
+                7,
+                WalPayload::Clr {
+                    path: relative.into(),
+                    page_id: 1,
+                    undo_next_lsn: 0,
+                    after,
+                },
+            )
+            .unwrap();
+        scope.finish().unwrap();
+        assert!(log.lock().durable_lsn() >= lsn);
+        assert_eq!(page_lsn(&fs::read(path).unwrap()[PAGE_SIZE..]), lsn);
+    }
     #[test]
     fn heap_fpi_repairs_torn_page_with_preserved_lsn() {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();

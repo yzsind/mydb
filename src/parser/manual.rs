@@ -1529,6 +1529,7 @@ impl<'a> LoadDataParser<'a> {
         }
 
         Ok(LoadData {
+            source_sql: None,
             local,
             priority,
             is_xml,

@@ -263,10 +263,12 @@ pub fn load_or_init(data_dir: impl AsRef<Path>) -> IoResult<RoleState> {
 }
 
 /// Role probe usable BEFORE the repl manager exists (Database::open /
-/// recovery time). `MYDB_ROLE` overrides the on-disk role file, with
-/// `auto`/`standalone` falling through to whatever role.json says —
-/// the same precedence `load_or_init` applies later.
+/// recovery time). A persisted replica always remains read-only during
+/// recovery, even if a conflicting environment override must be rejected.
 pub fn physical_replica_on_disk(data_dir: impl AsRef<Path>) -> bool {
+    if matches!(load(&data_dir), Ok(Some(state)) if state.role == Role::Replica) {
+        return true;
+    }
     match crate::util::env::var("MYDB_ROLE")
         .ok()
         .and_then(|v| Role::parse(&v))

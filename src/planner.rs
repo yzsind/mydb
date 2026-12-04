@@ -3055,7 +3055,12 @@ pub(crate) fn resolve_order_by_output_refs(
                 if expr_has_aggregate(expr) {
                     aggregate_outputs
                         .entry(alias.to_ascii_lowercase())
-                        .or_insert(expr);
+                        .and_modify(|slot: &mut Option<&Expr>| {
+                            if slot.is_some_and(|old| !expr_semantically_eq(old, expr)) {
+                                *slot = None;
+                            }
+                        })
+                        .or_insert(Some(expr));
                 }
             }
         }
@@ -3108,7 +3113,7 @@ pub(crate) fn resolve_order_by_output_refs(
         }
     }
     for (name, expr) in aggregate_outputs {
-        output.insert(name, Some(std::borrow::Cow::Borrowed(expr)));
+        output.insert(name, expr.map(std::borrow::Cow::Borrowed));
     }
     let needs = select.order_by.iter().filter(|order| !order.names_bound).any(|order| {
         crate::parser::visit::any_expr_matching(
@@ -3215,6 +3220,9 @@ pub(crate) fn resolve_having_aliases(select: &mut Select) {
 
 pub(crate) fn resolve_having_alias_expr(mut expr: Expr, aliases: &HashMap<String, Expr>) -> Expr {
     crate::parser::visit::rewrite_value_expr(&mut expr, |node| {
+        if matches!(node, Expr::Function { name, .. } if is_aggregate_function(name)) {
+            return false;
+        }
         if let Expr::Identifier(name) = node {
             if let Some(alias) = aliases.get(&name.to_ascii_lowercase()) {
                 *node = alias.clone();
@@ -4560,6 +4568,23 @@ struct ColumnScope<'a> {
     outer: Option<&'a ColumnScope<'a>>,
 }
 
+/// Enumerate local source names using the same scopes as SELECT binding.
+pub(crate) fn select_source_column_names(
+    db: &Database,
+    select: &Select,
+) -> Result<std::collections::HashSet<String>, QueryError> {
+    Ok(build_column_scope(db, select, None)?
+        .tables
+        .into_iter()
+        .flat_map(|table| {
+            table
+                .columns
+                .into_iter()
+                .map(|name| name.to_ascii_lowercase())
+        })
+        .collect())
+}
+
 /// Qualify a uniquely bound source column without interpreting output aliases.
 fn qualify_scope_column(expr: &mut Expr, scope: &ColumnScope<'_>) {
     let (qualifier, column) = match expr {
@@ -4723,6 +4748,31 @@ fn join_source_output_columns(
     derived: Option<&SubQuery>,
     outer: Option<&ColumnScope<'_>>,
 ) -> Result<Vec<JoinOutputColumn>, QueryError> {
+    if table.name == "$nested_join_preserve" && table.alias.is_none() {
+        let inner = derived.and_then(SubQuery::leftmost_select).ok_or_else(|| {
+            crate::error::catalog::ER_NOT_SUPPORTED_YET.error("Invalid nested join group")
+        })?;
+        let Some(base) = inner.from.first() else {
+            return Ok(Vec::new());
+        };
+        let mut columns = join_source_output_columns(db, base, inner.derived.as_ref(), outer)?;
+        for join in &inner.joins {
+            let right = join_source_output_columns(db, &join.table, join.derived.as_ref(), outer)?;
+            if join.using_columns.is_empty() {
+                columns.extend(right);
+            } else if join.join_type == JoinType::Right {
+                columns = merge_join_output_columns(&right, &columns, &join.using_columns, false)?;
+            } else {
+                columns = merge_join_output_columns(
+                    &columns,
+                    &right,
+                    &join.using_columns,
+                    join.join_type == JoinType::Full,
+                )?;
+            }
+        }
+        return Ok(columns);
+    }
     let scope = scope_table_for_ref(db, table, derived, outer, true)?;
     let qualifier = scope.alias.clone().unwrap_or_else(|| {
         scope
@@ -5276,6 +5326,83 @@ fn distinct_order_is_selected(
     }
 }
 
+fn validate_having_visible_columns(
+    select: &Select,
+    having: &Expr,
+    aliases: &HashSet<String>,
+    scope: &ColumnScope<'_>,
+) -> Result<(), QueryError> {
+    // Explicit permissive grouping exposes representative row values in all
+    // three output clauses, including HAVING. Keep that mydb extension while
+    // strict grouping and ungrouped queries use the visible output namespace.
+    if !crate::engine::expr::session_only_full_group_by()
+        && (!select.group_by.is_empty()
+            || !select.grouping_sets.is_empty()
+            || expr_has_aggregate(having)
+            || select.projection.iter().any(
+                |item| matches!(item, SelectItem::Expr { expr, .. } if expr_has_aggregate(expr)),
+            ))
+    {
+        return Ok(());
+    }
+    crate::parser::visit::try_inspect_value_expr(having, |node| {
+        if matches!(node, Expr::GroupKeyRef { .. }) {
+            return Ok(false);
+        }
+        if select.group_by.iter().any(|group| expr_semantically_eq(group, node))
+            || select.projection.iter().any(|item| matches!(item, SelectItem::Expr { expr, .. } if expr_semantically_eq(expr, node)))
+        { return Ok(false); }
+        if matches!(node, Expr::Function { name, .. } if is_aggregate_function(name)) {
+            return Ok(false);
+        }
+        let Some(name) = expr_column_name(node) else {
+            return Ok(true);
+        };
+        if matches!(node, Expr::Identifier(_)) && aliases.contains(&name.to_ascii_lowercase()) {
+            return Ok(false);
+        }
+        let qualifier = match node {
+            Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+                Some(parts[parts.len() - 2].as_str())
+            }
+            _ => None,
+        };
+        if scope.column_matches(qualifier, name, true) == 0 {
+            return Ok(false);
+        }
+        let mut group_column = false;
+        for group in &select.group_by {
+            crate::parser::visit::inspect_value_expr(
+                group,
+                |part| {
+                    group_column |= expr_column_name(part)
+                        .is_some_and(|column| column.eq_ignore_ascii_case(name));
+                    !group_column
+                },
+                |_| {},
+            );
+        }
+        let visible = group_column
+            || select.projection.iter().any(|item| match item {
+                SelectItem::Wildcard => true,
+                SelectItem::QualifiedWildcard(qualifier) => match node {
+                    Expr::CompoundIdentifier(parts) => {
+                        parts.len() >= 2 && parts[parts.len() - 2].eq_ignore_ascii_case(qualifier)
+                    }
+                    Expr::Identifier(_) => true,
+                    _ => false,
+                },
+                SelectItem::Expr { expr, .. } => expr_column_name(expr)
+                    .is_some_and(|selected| selected.eq_ignore_ascii_case(name)),
+            });
+        if !visible {
+            return Err(crate::error::catalog::ER_BAD_FIELD_ERROR
+                .error(format!("Unknown column '{name}' in 'having clause'")));
+        }
+        Ok(false)
+    })
+}
+
 fn validate_select_in_column_scope(
     db: &Database,
     select: &Select,
@@ -5346,6 +5473,7 @@ fn validate_select_in_column_scope(
         validate_expr_columns(db, expr, &scope, Some(&aliases), true)?;
     }
     if let Some(having) = &select.having {
+        validate_having_visible_columns(select, having, &aliases, scope)?;
         validate_expr_columns(db, having, &scope, Some(&aliases), true)?;
     }
     // MySQL permits hidden sort keys when ONLY_FULL_GROUP_BY is disabled.
@@ -19701,7 +19829,24 @@ impl<'a> PlanColumnEquivalences<'a> {
 }
 
 fn plan_column_equivalence_components(plan: &PhysicalPlan) -> HashMap<EqColumnKey, usize> {
-    fn add_edge(graph: &mut HashMap<EqColumnKey, Vec<EqColumnKey>>, left: &Expr, right: &Expr) {
+    fn add_edge(
+        plan: &PhysicalPlan,
+        graph: &mut HashMap<EqColumnKey, Vec<EqColumnKey>>,
+        left: &Expr,
+        right: &Expr,
+    ) {
+        let left_type = crate::engine::executor::select::plan::physical_expr_type(plan, left);
+        let right_type = crate::engine::executor::select::plan::physical_expr_type(plan, right);
+        if left_type.kind != right_type.kind
+            || left_type.collation_id != right_type.collation_id
+            || matches!(
+                left_type.kind,
+                crate::engine::expr_type::ExprTypeKind::Unknown
+                    | crate::engine::expr_type::ExprTypeKind::Null
+            )
+        {
+            return;
+        }
         let (Some(left), Some(right)) =
             (equivalence_column_key(left), equivalence_column_key(right))
         else {
@@ -19711,7 +19856,11 @@ fn plan_column_equivalence_components(plan: &PhysicalPlan) -> HashMap<EqColumnKe
         graph.entry(right).or_default().push(left);
     }
 
-    fn add_expr_edges(graph: &mut HashMap<EqColumnKey, Vec<EqColumnKey>>, expr: &Expr) {
+    fn add_expr_edges(
+        plan: &PhysicalPlan,
+        graph: &mut HashMap<EqColumnKey, Vec<EqColumnKey>>,
+        expr: &Expr,
+    ) {
         let mut conjuncts = Vec::new();
         collect_expr_conjuncts(expr, &mut conjuncts);
         for conjunct in conjuncts {
@@ -19721,7 +19870,7 @@ fn plan_column_equivalence_components(plan: &PhysicalPlan) -> HashMap<EqColumnKe
                 right,
             } = conjunct
             {
-                add_edge(graph, left, right);
+                add_edge(plan, graph, left, right);
             }
         }
     }
@@ -19736,10 +19885,10 @@ fn plan_column_equivalence_components(plan: &PhysicalPlan) -> HashMap<EqColumnKe
                 ..
             } => {
                 for (left, right) in left_keys.iter().zip(right_keys.iter()) {
-                    add_edge(graph, left, right);
+                    add_edge(plan, graph, left, right);
                 }
                 if let Some(residual) = residual {
-                    add_expr_edges(graph, residual);
+                    add_expr_edges(plan, graph, residual);
                 }
             }
             PhysicalPlan::NestedLoopJoin {
@@ -19751,9 +19900,9 @@ fn plan_column_equivalence_components(plan: &PhysicalPlan) -> HashMap<EqColumnKe
                 join_type: JoinType::Inner,
                 condition: Some(condition),
                 ..
-            } => add_expr_edges(graph, condition),
+            } => add_expr_edges(plan, graph, condition),
             PhysicalPlan::Filter { predicate, .. } | PhysicalPlan::Apply { predicate, .. } => {
-                add_expr_edges(graph, predicate)
+                add_expr_edges(plan, graph, predicate)
             }
             _ => {}
         }
@@ -22315,7 +22464,7 @@ fn check_expr_table_sides(
             check_expr_table_sides(low, left_tables, right_tables, needs_left, needs_right);
             check_expr_table_sides(high, left_tables, right_tables, needs_left, needs_right);
         }
-        Expr::Function { args, .. } => {
+        Expr::Function { args, .. } | Expr::Tuple(args) => {
             for arg in args {
                 check_expr_table_sides(arg, left_tables, right_tables, needs_left, needs_right);
             }
@@ -22404,7 +22553,7 @@ fn visit_join_predicate_columns(
             | Expr::InSubquery { .. }
             | Expr::QuantifiedComparison { .. } => false,
             // Keep these nodes opaque, as in the direct scope check.
-            Expr::Tuple(_) | Expr::GroupKeyRef { .. } | Expr::WindowFunction { .. } => {
+            Expr::GroupKeyRef { .. } | Expr::WindowFunction { .. } => {
                 return Ok(false);
             }
             _ => true,
@@ -24903,10 +25052,29 @@ fn for_each_nested_owned_aggregate<'q>(
         db: &'a Database,
         outer: &'a ColumnScope<'a>,
         scopes: Vec<ColumnScope<'static>>,
+        where_aggregates: Vec<smallvec::SmallVec<[*const Expr; 2]>>,
         visit: &'a mut dyn FnMut(&Expr),
     }
     impl crate::parser::visit::AstVisitor for Collector<'_> {
         fn enter_select(&mut self, select: &Select) {
+            let mut constants = smallvec::SmallVec::new();
+            if let Some(selection) = &select.selection {
+                crate::parser::visit::inspect_value_expr(
+                    selection,
+                    |node| {
+                        if matches!(node, Expr::Function { name, .. } if is_aggregate_function(name))
+                        {
+                            if aggregate_has_scope_independent_arguments(node) {
+                                constants.push(std::ptr::from_ref(node));
+                            }
+                            return false;
+                        }
+                        true
+                    },
+                    |_| {},
+                );
+            }
+            self.where_aggregates.push(constants);
             self.scopes.push(
                 build_column_scope(self.db, select, None).unwrap_or(ColumnScope {
                     tables: Vec::new(),
@@ -24916,6 +25084,7 @@ fn for_each_nested_owned_aggregate<'q>(
         }
         fn exit_select(&mut self, _: &Select) {
             self.scopes.pop();
+            self.where_aggregates.pop();
         }
         fn enter_expr(&mut self, expr: &Expr) {
             if self.scopes.is_empty()
@@ -24923,7 +25092,12 @@ fn for_each_nested_owned_aggregate<'q>(
             {
                 return;
             }
-            if aggregate_binds_to_outer_scope(expr, self.outer, &self.scopes) {
+            let constant_where = self.scopes.len() == 1
+                && self
+                    .where_aggregates
+                    .last()
+                    .is_some_and(|nodes| nodes.contains(&std::ptr::from_ref(expr)));
+            if constant_where || aggregate_binds_to_outer_scope(expr, self.outer, &self.scopes) {
                 (self.visit)(expr);
             }
         }
@@ -24932,11 +25106,21 @@ fn for_each_nested_owned_aggregate<'q>(
         db,
         outer,
         scopes: Vec::new(),
+        where_aggregates: Vec::new(),
         visit,
     };
     for expr in exprs {
         crate::parser::visit::visit_expr(&mut collector, expr);
     }
+}
+
+/// A field-free aggregate in a nested WHERE belongs to the immediately
+/// enclosing expression's query block. Projection aggregates remain local.
+pub(crate) fn aggregate_has_scope_independent_arguments(expr: &Expr) -> bool {
+    matches!(expr, Expr::Function { name, .. } if is_aggregate_function(name))
+        && !crate::parser::visit::any_expr(expr, |node| {
+            matches!(node, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+        })
 }
 
 fn projection_having_exprs(select: &Select) -> impl Iterator<Item = &Expr> + Clone {
@@ -25288,6 +25472,10 @@ pub(crate) fn check_only_full_group_by(db: &Database, select: &Select) -> Result
     // equal to a GROUP BY expression. Reuses the exact collector the
     // hidden-first-value rewrite uses, so the two stay in lockstep.
     let order_having_aliases = projection_aliases(select);
+    let outer_scope = build_column_scope(db, select, None)?;
+    if let Some(having) = &select.having {
+        validate_having_visible_columns(select, having, &order_having_aliases, &outer_scope)?;
+    }
     let no_aliases: HashSet<String> = HashSet::new();
     let mut seen_keys: HashSet<u64> = HashSet::new();
     let mut hidden: Vec<Expr> = Vec::new();
@@ -25314,7 +25502,6 @@ pub(crate) fn check_only_full_group_by(db: &Database, select: &Select) -> Result
             &mut hidden,
         );
     }
-    let outer_scope = build_column_scope(db, select, None)?;
     // Diagnose an unknown grouping key before reporting unrelated SELECT
     // columns as not functionally dependent on that nonexistent key.
     for group in &select.group_by {
@@ -26286,6 +26473,9 @@ fn rewrite_not_null_temporal_is_null_in_where(db: &Database, select: &mut Select
         null_extended: bool,
         candidates: &mut Vec<Candidate>,
     ) {
+        if crate::engine::executor::cte::lookup_cte(&table_ref.name).is_some() {
+            return;
+        }
         let Ok(table) = db.table(&table_ref.name) else {
             return;
         };
@@ -26317,8 +26507,10 @@ fn rewrite_not_null_temporal_is_null_in_where(db: &Database, select: &mut Select
     }
 
     let mut candidates = Vec::new();
-    for table_ref in &select.from {
-        add_table(db, table_ref, false, &mut candidates);
+    if select.derived.is_none() {
+        for table_ref in &select.from {
+            add_table(db, table_ref, false, &mut candidates);
+        }
     }
     for join in &select.joins {
         if matches!(join.join_type, JoinType::Right | JoinType::Full) {
@@ -26326,12 +26518,14 @@ fn rewrite_not_null_temporal_is_null_in_where(db: &Database, select: &mut Select
                 candidate.null_extended = true;
             }
         }
-        add_table(
-            db,
-            &join.table,
-            matches!(join.join_type, JoinType::Left | JoinType::Full),
-            &mut candidates,
-        );
+        if join.derived.is_none() {
+            add_table(
+                db,
+                &join.table,
+                matches!(join.join_type, JoinType::Left | JoinType::Full),
+                &mut candidates,
+            );
+        }
     }
 
     fn zero_for(expr: &Expr, candidates: &[Candidate]) -> Option<(Value, bool)> {

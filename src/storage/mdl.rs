@@ -208,6 +208,25 @@ pub struct MdlRequest {
     pub lock_type: MdlLockType,
 }
 
+#[derive(Debug)]
+pub(crate) struct MdlRetryWait {
+    pub(crate) owner: u64,
+    pub(crate) requests: Vec<MdlRequest>,
+}
+
+fn process_wait_object(key: &MdlObjectKey) -> String {
+    let mut name = key.object_type.as_str().to_owned();
+    for (separator, component) in [(" ", key.schema.as_ref()), (".", key.name.as_ref())] {
+        if let Some(component) = component {
+            name.push_str(separator);
+            name.push('`');
+            name.push_str(&component.replace('`', "``"));
+            name.push('`');
+        }
+    }
+    name
+}
+
 #[derive(Debug, Clone)]
 pub struct MetadataLockRow {
     pub object_type: &'static str,
@@ -1047,21 +1066,81 @@ impl MdlManager {
             if connection.is_none() && !ambiguous {
                 return None;
             }
-            let mut name = waiter.key.object_type.as_str().to_owned();
-            for (separator, component) in [
-                (" ", waiter.key.schema.as_ref()),
-                (".", waiter.key.name.as_ref()),
-            ] {
-                if let Some(component) = component {
-                    name.push_str(separator);
-                    name.push('`');
-                    name.push_str(&component.replace('`', "``"));
-                    name.push('`');
-                }
-            }
-            return Some((name, if ambiguous { None } else { connection }));
+            return Some((
+                process_wait_object(&waiter.key),
+                if ambiguous { None } else { connection },
+            ));
         }
         None
+    }
+
+    /// Online DDL withdraws its pending ticket between retries. Recheck the
+    /// requested objects without recreating tickets or changing queue order.
+    pub(crate) fn try_process_retry_detail(
+        &self,
+        wait: &MdlRetryWait,
+    ) -> Option<(String, Option<u32>)> {
+        if wait.requests.len() > 16 {
+            return None;
+        }
+        let mut detail = None;
+        let mut budget = 256usize;
+        for request in &wait.requests {
+            let key = &request.key;
+            let state = self.state.try_lock_key(key)?;
+            let object = state.objects.get(key);
+            let mut connection = None;
+            let mut ambiguous = self
+                .fast
+                .try_read()?
+                .get(key)
+                .is_some_and(|slot| !slot.compatible_with(request.lock_type));
+            if let Some(object) = object {
+                budget = budget.checked_sub(object.granted.len() + object.waiting.len() + 1)?;
+                let blockers = object
+                    .granted
+                    .iter()
+                    .filter(|held| {
+                        held.owner_id != wait.owner
+                            && !compatible(held.lock_type, request.lock_type)
+                    })
+                    .chain(
+                        object
+                            .waiting
+                            .iter()
+                            .take_while(|earlier| earlier.owner_id != wait.owner)
+                            .filter(|earlier| {
+                                waiting_ticket_blocks_owner(
+                                    object,
+                                    earlier,
+                                    wait.owner,
+                                    request.lock_type,
+                                )
+                            }),
+                    );
+                for blocker in blockers {
+                    match blocker
+                        .owner_thread_id
+                        .and_then(|id| u32::try_from(id).ok())
+                    {
+                        Some(thread) if connection.is_none_or(|previous| previous == thread) => {
+                            connection = Some(thread);
+                        }
+                        _ => ambiguous = true,
+                    }
+                }
+            }
+            if connection.is_some() || ambiguous {
+                if detail.is_some() || key.object_type == MdlObjectType::Account {
+                    return None;
+                }
+                detail = Some((
+                    process_wait_object(key),
+                    if ambiguous { None } else { connection },
+                ));
+            }
+        }
+        detail
     }
 
     pub fn snapshot(&self) -> Vec<MetadataLockRow> {

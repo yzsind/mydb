@@ -631,12 +631,29 @@ fn snapshot_requires_replan(db: &Database, txn: TxnView, plan: &PhysicalPlan) ->
     unsafe_schema
 }
 
+pub(super) fn validate_join_size(plan: &PhysicalPlan) -> Result<(), QueryError> {
+    let Some(limit) = crate::engine::expr::session_join_size_limit() else {
+        return Ok(());
+    };
+    let mut pending = vec![plan];
+    while let Some(node) = pending.pop() {
+        // Aggregation and LIMIT can hide a large intermediate relation; check
+        // the complete graph rather than just the final output cardinality.
+        if crate::planner::estimated_rows(node) > limit as f64 {
+            return Err(crate::error::catalog::ER_TOO_BIG_SELECT.error("The SELECT would examine more than MAX_JOIN_SIZE rows; check your WHERE and use SET SQL_BIG_SELECTS=1 or SET MAX_JOIN_SIZE=# if the SELECT is okay"));
+        }
+        pending.extend(node.children());
+    }
+    Ok(())
+}
+
 pub(crate) fn execute_physical_select(
     db: &Arc<Database>,
     txn: TxnView,
     stmt: &Select,
     plan: &PhysicalPlan,
 ) -> Result<QueryResponse, QueryError> {
+    validate_join_size(plan)?;
     let sample_context = super::sampling::preflight(db, stmt)?;
     let _sample_scope = sample_context.map(|context| super::sampling::enter(Some(context)));
     let _caller_partition_scope =
@@ -997,6 +1014,7 @@ pub(crate) fn execute_compiled_select(
     stmt: &Select,
     compiled: &crate::engine::cache::CompiledSelectPlan,
 ) -> Result<QueryResponse, QueryError> {
+    validate_join_size(&compiled.physical)?;
     compiled.validate_limit_parameters()?;
     let _caller_partition_scope =
         crate::engine::executor::partition_router::suspend_pruned_partitions();

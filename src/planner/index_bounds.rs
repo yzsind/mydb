@@ -503,7 +503,17 @@ pub(crate) fn concrete_comparison_preserved(target: ParamTarget, value: &Constra
         (ParamTarget::Decimal { .. }, ConstraintValue::Param(_)) => {
             exact_decimal_comparison(value).unwrap_or(true)
         }
-        (_, ConstraintValue::Param(_)) => true,
+        (_, ConstraintValue::Param(index)) => crate::engine::params::current_param(*index)
+            .or_else(|| {
+                super::PLANNING_PARAMS.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .and_then(|params| params.get(*index).cloned())
+                })
+            })
+            .is_none_or(|value| {
+                concrete_comparison_preserved(target, &ConstraintValue::Concrete(value))
+            }),
         (ParamTarget::Int, ConstraintValue::Concrete(Value::Int(_)))
         | (ParamTarget::UInt, ConstraintValue::Concrete(Value::UInt(_))) => true,
         _ => super::index_in_lookup_preserves_comparison(target, std::slice::from_ref(value)),

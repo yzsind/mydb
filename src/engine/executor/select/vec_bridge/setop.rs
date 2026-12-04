@@ -267,9 +267,8 @@ impl SetOpBatchOperator<'_> {
                 columns.push(column);
                 continue;
             }
-            let mut values = Vec::with_capacity(row_count);
-            for row in 0..row_count {
-                values.push(crate::engine::executor::dispatch::coerce_setop_value_from(
+            let convert = |row| {
+                crate::engine::executor::dispatch::coerce_setop_value_from(
                     column.value_at(row),
                     batch
                         .schema
@@ -278,8 +277,17 @@ impl SetOpBatchOperator<'_> {
                         .map(|field| &field.source),
                     field.column_type,
                     &field.source,
-                )?);
-            }
+                )
+            };
+            let values = if let Some(selected) = &selection {
+                let mut values = vec![Value::Null; row_count];
+                for row in selected.iter() {
+                    values[row] = convert(row)?;
+                }
+                values
+            } else {
+                (0..row_count).map(convert).collect::<Result<Vec<_>, _>>()?
+            };
             columns.push(ColumnVector::from_values(values));
         }
         let mut output = Batch::from_owned_columns(

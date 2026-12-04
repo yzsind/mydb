@@ -207,6 +207,23 @@ impl PersistedVariables {
                 host: host.to_string(),
             },
         );
+        let implied = match (name, value.as_bool()) {
+            ("super_read_only", Some(true)) => Some(("read_only", true)),
+            ("read_only", Some(false)) => Some(("super_read_only", false)),
+            _ => None,
+        };
+        if let Some((name, value)) = implied {
+            candidate.insert(
+                name.to_owned(),
+                PersistedEntry {
+                    name: name.into(),
+                    value: SysVarValue::Bool(value).to_config_string(),
+                    timestamp_ms,
+                    user: user.into(),
+                    host: host.into(),
+                },
+            );
+        }
         self.flush_locked_with_database(&candidate, Some(db))
             .map_err(io_error)?;
         if let Err(error) = apply() {

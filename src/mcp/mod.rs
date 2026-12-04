@@ -581,6 +581,16 @@ impl<E: QueryEngine> Handler<E> {
             }
             "open_session" => {
                 let a: OpenArgs = decode(raw)?;
+                let admission = Arc::new(
+                    self.state
+                        .inflight
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            Failure::unavailable("MCP session admission limit exceeded")
+                        })?,
+                );
+                *lease.permit.lock() = Some(admission);
                 let session =
                     sql::create_session(self.state.sql.clone(), lease.identity.clone(), a.database)
                         .await?;

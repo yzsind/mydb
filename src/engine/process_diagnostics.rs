@@ -28,6 +28,7 @@ pub(crate) enum WaitEvent {
     Http,
     Sleep,
     ParallelWorker,
+    ScanQueueFull,
 }
 
 impl WaitEvent {
@@ -51,6 +52,7 @@ impl WaitEvent {
             Self::Http => "http",
             Self::Sleep => "sleep",
             Self::ParallelWorker => "parallel_worker",
+            Self::ScanQueueFull => "scan_queue_full",
         }
     }
 
@@ -72,21 +74,23 @@ impl WaitEvent {
             | Self::ClientWrite
             | Self::Http
             | Self::Sleep => 2,
-            Self::ParallelWorker => 1,
+            Self::ParallelWorker | Self::ScanQueueFull => 1,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) enum WaitTarget {
     #[default]
     None,
     Transaction(u64),
     MetadataOwner(u64),
+    DataLockRetry(Arc<crate::storage::DataLockRetry>),
+    MetadataRetry(Arc<crate::storage::mdl::MdlRetryWait>),
     Connection(u32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ActiveWait {
     pub(crate) id: u64,
     pub(crate) event: WaitEvent,
@@ -102,6 +106,13 @@ struct Work {
     unit: &'static str,
     done: u64,
     total: Option<u64>,
+    priority: WorkPriority,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WorkPriority {
+    Operator,
+    Blocking,
 }
 
 #[derive(Default)]
@@ -116,7 +127,7 @@ pub(super) struct Diagnostics {
     base_work: Option<Work>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub(crate) elapsed_ms: u64,
     pub(crate) stage: &'static str,
@@ -164,6 +175,12 @@ impl Diagnostics {
         }
     }
 
+    pub(super) fn identify_executing_stage(&mut self, stage: &'static str) {
+        if self.stage == "executing" {
+            self.set_stage(stage);
+        }
+    }
+
     pub(super) fn push_wait(
         &mut self,
         event: WaitEvent,
@@ -201,16 +218,24 @@ impl Diagnostics {
         stage: &'static str,
         unit: &'static str,
         total: Option<u64>,
+        priority: WorkPriority,
     ) -> u64 {
         let id = self.issue_id();
-        self.work.push(Work {
-            id,
-            display_id: id,
-            stage,
-            unit,
-            done: 0,
-            total,
-        });
+        // Keep a blocking phase visible while its inputs and workers report
+        // their own work. Nested blocking phases still take precedence.
+        let position = self.work.partition_point(|work| work.priority <= priority);
+        self.work.insert(
+            position,
+            Work {
+                id,
+                display_id: id,
+                stage,
+                unit,
+                done: 0,
+                total,
+                priority,
+            },
+        );
         id
     }
 
@@ -261,6 +286,7 @@ impl Diagnostics {
             unit,
             done: 0,
             total: None,
+            priority: WorkPriority::Operator,
         });
         if work.unit == unit {
             work.done = work.done.saturating_add(amount);
@@ -277,7 +303,7 @@ impl Diagnostics {
         if elapsed <= Duration::from_secs(1) {
             return None;
         }
-        let wait = self.waits.iter().copied().max_by_key(|wait| {
+        let wait = self.waits.iter().max_by_key(|wait| {
             (
                 wait.event.priority(),
                 std::cmp::Reverse(wait.started),
@@ -294,7 +320,7 @@ impl Diagnostics {
             unit: work.map(|work| work.unit),
             done: work.map(|work| work.done),
             total: work.and_then(|work| work.total),
-            wait,
+            wait: wait.cloned(),
             wait_ms: wait.map(|wait| millis(now.saturating_duration_since(wait.started))),
             excess_waits: self.excess_waits > 0,
         })
@@ -337,6 +363,9 @@ impl WorkMeter {
 
     /// Called with a completed batch, never once per input row.
     pub(crate) fn advance(&mut self, amount: u64) {
+        if amount == 0 {
+            return;
+        }
         self.pending = self.pending.saturating_add(amount);
         let now = crate::util::coarse_clock::coarse_elapsed_ms();
         if self
@@ -405,7 +434,7 @@ mod tests {
         let mut diagnostics = Diagnostics::default();
         diagnostics.reset(Some(started));
         diagnostics.set_stage("executing");
-        let scan = diagnostics.push_work("scan", "pages", Some(3));
+        let scan = diagnostics.push_work("scan", "pages", Some(3), WorkPriority::Operator);
         diagnostics.add_work(scan, 1);
         let wait = diagnostics.push_wait(WaitEvent::RowLock, WaitTarget::Transaction(41), started);
         assert!(diagnostics
@@ -424,7 +453,7 @@ mod tests {
         assert_eq!(view.wait.unwrap().id, wait);
         assert_eq!(view.wait_ms, Some(1000));
 
-        let sort = diagnostics.push_work("sort", "rows_consumed", None);
+        let sort = diagnostics.push_work("sort", "rows_consumed", None, WorkPriority::Operator);
         diagnostics.add_work(scan, 1);
         assert_eq!(diagnostics.snapshot(now).unwrap().stage, "sort");
         diagnostics.pop_work(sort);
@@ -435,6 +464,53 @@ mod tests {
         assert!(diagnostics.snapshot(now).unwrap().wait.is_none());
         diagnostics.reset(None);
         assert!(diagnostics.snapshot(now).is_none());
+    }
+
+    #[test]
+    fn blocking_phase_stays_visible_while_inputs_and_workers_publish_progress() {
+        let started = Instant::now();
+        let now = started + Duration::from_secs(2);
+        let mut diagnostics = Diagnostics::default();
+        diagnostics.reset(Some(started));
+        let partition = diagnostics.push_work(
+            "hash_partition_build",
+            "rows_consumed",
+            None,
+            WorkPriority::Blocking,
+        );
+        let scan = diagnostics.push_work(
+            "parallel_index_scan",
+            "index_entries_examined",
+            None,
+            WorkPriority::Operator,
+        );
+        diagnostics.add_work(scan, 800);
+        diagnostics.add_work(partition, 400);
+        let before = diagnostics.snapshot(now).unwrap();
+        assert_eq!(before.stage, "hash_partition_build");
+        assert_eq!(before.done, Some(400));
+
+        let replay = diagnostics.push_work(
+            "hash_partition_replay",
+            "partitions",
+            Some(4),
+            WorkPriority::Blocking,
+        );
+        diagnostics.add_work(replay, 1);
+        assert_eq!(
+            diagnostics.snapshot(now).unwrap().stage,
+            "hash_partition_replay"
+        );
+        diagnostics.pop_work(replay);
+        let resumed = diagnostics.snapshot(now).unwrap();
+        assert_eq!(resumed.stage, "hash_partition_build");
+        assert_eq!(resumed.done, Some(400));
+        assert!(resumed.stage_id > before.stage_id);
+
+        diagnostics.pop_work(partition);
+        let remaining = diagnostics.snapshot(now).unwrap();
+        assert_eq!(remaining.stage, "parallel_index_scan");
+        assert_eq!(remaining.done, Some(800));
     }
 
     #[test]

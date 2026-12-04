@@ -451,7 +451,9 @@ impl CompiledPlanPredicate {
                 return result;
             }
         }
-        Ok(truthy(&self.compiled.eval(row)?))
+        Ok(crate::engine::expr::predicate_truthy(
+            &self.compiled.eval(row)?,
+        ))
     }
 
     pub(super) fn eval_bool_with_db(
@@ -1233,7 +1235,7 @@ fn eval_plan_expr_legacy_inner(expr: &Expr, row: &PlanRow) -> Result<Value, Quer
         }
         // `MATCH(...) AGAINST(...)` resolves to the hidden BM25 score the
         // FulltextScan injected for this row, keyed by the MATCH expr's
-        // fingerprint. WHERE relies on `truthy(Double)` (score != 0 ⇒ match);
+        // fingerprint. WHERE relies on `predicate_truthy(Double)` (score != 0 ⇒ match);
         // SELECT / ORDER BY read the score directly.
         Expr::Function { name, .. } if name == crate::parser::FT_MATCH_FUNCTION => {
             resolve_fulltext_score(expr, row)
@@ -1319,13 +1321,14 @@ fn bind_string_search_collations(args: &[Expr], row: &PlanRow) -> Vec<Expr> {
         let Some(collation) = plan_expr_collation(arg, row) else {
             continue;
         };
+        let coercibility = super::plan::plan_bound_expr_type(arg, row).coercibility;
         let original = std::mem::replace(arg, Expr::Literal(Literal::Null));
         *arg = Expr::Function {
             name: "__COLLATED_CONST".to_string(),
             args: vec![
                 original,
                 Expr::Literal(Literal::String(collation.name.to_string())),
-                Expr::Literal(Literal::Int(2)),
+                Expr::Literal(Literal::Int(i64::from(coercibility))),
             ],
             distinct: false,
         };
@@ -2063,9 +2066,13 @@ fn eval_plan_expr_with_db_inner(
             // These sets are probed once per outer row. SipHash's collision
             // resistance is unnecessary for query-local typed values and was
             // a measurable hot path for large fact-table IN predicates.
-            let collation = plan_expr_collation(expr, row)
-                .map(|c| c.id)
-                .or(result.columns[0].source.collation_id);
+            let left_type = super::plan::plan_bound_expr_type(expr, row);
+            let right_type = crate::engine::expr_type::ExprType::from_column_type(
+                result.columns[0].column_type,
+                &result.columns[0].source,
+            );
+            let collation =
+                crate::engine::expr_type::checked_branch_types(left_type, right_type)?.collation_id;
             let raw: Vec<Value> = result
                 .rows
                 .into_iter()
@@ -2097,6 +2104,79 @@ fn eval_plan_expr_with_db_inner(
             quantifier,
             right,
         } => {
+            if let (Expr::Tuple(items), QuantifiedComparisonRight::Subquery(subquery)) =
+                (left.as_ref(), right)
+            {
+                let left_values = items
+                    .iter()
+                    .map(|item| eval_plan_expr_with_db(db, txn, item, row, eval_ctx))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let sub_ptr = subquery.as_ref() as *const Select as usize;
+                let call = prepare_subquery_call(db, txn, eval_ctx, subquery, row)?;
+                let use_cache = !super::explain::select_is_uncacheable(subquery)
+                    && (subquery_cache_enabled() || call.outer_binding().is_empty());
+                let key = (sub_ptr, call.outer_binding().clone());
+                let result = if let Some(result) = use_cache
+                    .then(|| eval_ctx.tuple_in_subqueries.get(&key))
+                    .flatten()
+                {
+                    result.clone()
+                } else {
+                    let QueryResponse::ResultSet(result) = execute_subquery_call(db, txn, call)?
+                    else {
+                        return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                            .error("ANY/ALL/SOME subquery must return rows"));
+                    };
+                    let result = Arc::new(result);
+                    if use_cache {
+                        memo_insert(&mut eval_ctx.tuple_in_subqueries, key, result.clone());
+                    }
+                    result
+                };
+                if result.columns.len() != items.len() {
+                    return Err(crate::error::catalog::ER_OPERAND_COLUMNS
+                        .error(format!("Operand should contain {} column(s)", items.len())));
+                }
+                let collations = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let right = Expr::Subquery(Box::new(Select {
+                            projection: vec![subquery
+                                .projection
+                                .get(i)
+                                .cloned()
+                                .unwrap_or(SelectItem::Wildcard)],
+                            ..(**subquery).clone()
+                        }));
+                        plan_operand_collation(&[item, &right], row, "comparison")
+                    })
+                    .collect::<Vec<_>>();
+                let mut saw_null = false;
+                for candidate in &result.rows {
+                    let cmp = crate::engine::expr::eval_row_compare_collated(
+                        &left_values,
+                        *op,
+                        candidate,
+                        |i| collations[i],
+                    )?;
+                    match cmp {
+                        Value::Null => saw_null = true,
+                        Value::Int(v)
+                            if (v != 0)
+                                == (*quantifier == crate::parser::SubqueryQuantifier::Any) =>
+                        {
+                            return Ok(Value::Int(v))
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(if saw_null {
+                    Value::Null
+                } else {
+                    Value::Int((*quantifier == crate::parser::SubqueryQuantifier::All) as i64)
+                });
+            }
             // MySQL's quantified-comparison materialization does not publish
             // conversion diagnostics produced while evaluating a scalar
             // subquery used as the left operand. The scalar value still uses
@@ -2411,6 +2491,8 @@ fn eval_plan_expr_with_db_inner(
                 op,
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
             ) {
+                left_value = plan_temporal_arithmetic_operand(left, left_value, row);
+                right_value = plan_temporal_arithmetic_operand(right, right_value, row);
                 let evaluate = || {
                     crate::engine::expr::eval_arithmetic_expression(
                         left,
@@ -2926,7 +3008,9 @@ pub(super) fn eval_aggregate_bool(
     group: &[PlanRow],
     row: &PlanRow,
 ) -> Result<bool, QueryError> {
-    Ok(truthy(&eval_aggregate_expr(expr, group, row)?))
+    Ok(crate::engine::expr::predicate_truthy(&eval_aggregate_expr(
+        expr, group, row,
+    )?))
 }
 
 /// Row-group fallback uses the same slot binding and accumulator semantics
@@ -3208,6 +3292,32 @@ fn plan_expr_uses_silent_implicit_string_conversion(expr: &Expr, row: &PlanRow) 
     })
 }
 
+fn plan_temporal_arithmetic_operand(expr: &Expr, value: Value, row: &PlanRow) -> Value {
+    if !matches!(
+        value,
+        Value::Time(_) | Value::DateTime(_) | Value::Timestamp(_)
+    ) {
+        return value;
+    }
+    let column = match expr {
+        Expr::Identifier(name) => resolve_plan_field(row, None, name).ok(),
+        Expr::CompoundIdentifier(parts) => parts.last().and_then(|name| {
+            resolve_plan_field(
+                row,
+                (parts.len() >= 2).then(|| parts[parts.len() - 2].as_str()),
+                name,
+            )
+            .ok()
+        }),
+        _ => None,
+    };
+    let fsp = column
+        .and_then(|column| column.source.decimals)
+        .or_else(|| crate::engine::expr::expression_metadata_decimals(expr))
+        .unwrap_or(0);
+    crate::engine::expr::temporal_arithmetic_operand(&value, fsp).unwrap_or(value)
+}
+
 pub(super) fn eval_plan_binary_legacy(
     left: &Expr,
     op: BinaryOp,
@@ -3287,6 +3397,8 @@ pub(super) fn eval_plan_binary_legacy(
         op,
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
     ) {
+        left_value = plan_temporal_arithmetic_operand(left, left_value, row);
+        right_value = plan_temporal_arithmetic_operand(right, right_value, row);
         let evaluate = || {
             crate::engine::expr::eval_arithmetic_expression(
                 left,
@@ -3371,7 +3483,9 @@ pub(super) fn eval_binary_values(
 }
 
 pub(super) fn eval_plan_bool(expr: &Expr, row: &PlanRow) -> Result<bool, QueryError> {
-    Ok(truthy(&eval_plan_expr(expr, row)?))
+    Ok(crate::engine::expr::predicate_truthy(&eval_plan_expr(
+        expr, row,
+    )?))
 }
 
 pub(super) fn eval_plan_bool_with_db(
@@ -3381,9 +3495,9 @@ pub(super) fn eval_plan_bool_with_db(
     row: &PlanRow,
     eval_ctx: &mut EvalQueryContext,
 ) -> Result<bool, QueryError> {
-    Ok(truthy(&eval_plan_expr_with_db(
-        db, txn, expr, row, eval_ctx,
-    )?))
+    Ok(crate::engine::expr::predicate_truthy(
+        &eval_plan_expr_with_db(db, txn, expr, row, eval_ctx)?,
+    ))
 }
 
 /// Schwartzian transform helpers for ORDER BY.
@@ -5664,6 +5778,16 @@ fn substitute_outer_in_select_placeholders(
         );
     }
     if let Some(selection) = &mut select.selection {
+        found |= substitute_constant_where_aggregates(selection, outer_row, |key| {
+            let param_index = *next_param_index;
+            *next_param_index += 1;
+            bindings.push(OuterBindingSpec {
+                param_index,
+                source: OuterBindingSource::Aggregate(key),
+                remainder: None,
+            });
+            Expr::Placeholder(param_index)
+        });
         found |= substitute_outer_in_expr_placeholders(
             selection,
             outer_row,
@@ -6139,6 +6263,11 @@ fn substitute_outer_in_select(
         );
     }
     if let Some(selection) = &mut select.selection {
+        found |= substitute_constant_where_aggregates(selection, outer_row, |key| {
+            let value = outer_row.agg_values.as_ref().unwrap()[&key].clone();
+            push_outer_binding(&value);
+            bound_outer_aggregate(Expr::BoundValue(value), outer_row, key)
+        });
         found |= substitute_outer_in_expr(db, selection, outer_row, inner_cols, inner_tables);
     }
     if let Some(having) = &mut select.having {
@@ -6229,6 +6358,49 @@ fn bound_outer_aggregate(value: Expr, row: &PlanRow, key: u64) -> Expr {
         };
     }
     value
+}
+
+fn substitute_constant_where_aggregates(
+    expr: &mut Expr,
+    outer_row: &PlanRow,
+    mut replace: impl FnMut(u64) -> Expr,
+) -> bool {
+    let Some(values) = outer_row.agg_values.as_ref() else {
+        return false;
+    };
+    struct Bind<'a, F> {
+        values: &'a HashMap<u64, Value>,
+        replace: F,
+        found: bool,
+        descend: bool,
+    }
+    impl<F: FnMut(u64) -> Expr> crate::parser::visit::AstVisitorMut for Bind<'_, F> {
+        fn enter_expr(&mut self, expr: &mut Expr) {
+            self.descend = true;
+            if planner::aggregate_has_scope_independent_arguments(expr) {
+                let key = super::aggregate::aggregate_key(expr);
+                if self.values.contains_key(&key) {
+                    *expr = (self.replace)(key);
+                    self.found = true;
+                    self.descend = false;
+                }
+            }
+        }
+        fn walk_expr_children(&self, _: &Expr) -> bool {
+            self.descend
+        }
+        fn walk_select_children(&self, _: &Select) -> bool {
+            false
+        }
+    }
+    let mut bind = Bind {
+        values,
+        replace: &mut replace,
+        found: false,
+        descend: true,
+    };
+    crate::parser::visit::visit_expr_mut(&mut bind, expr);
+    bind.found
 }
 
 fn aggregate_arguments_are_outer(
@@ -7231,7 +7403,7 @@ mod compiled_plan_expr_tests {
         let compiled = CompiledPlanPredicate::compile_once(&expr, &row);
         assert_eq!(
             compiled.eval_bool(&row).unwrap(),
-            truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
+            crate::engine::expr::predicate_truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
         );
 
         let miss = PlanRow {
@@ -7246,7 +7418,7 @@ mod compiled_plan_expr_tests {
         let compiled_not_in = CompiledPlanPredicate::compile_once(&not_in, &row);
         assert_eq!(
             compiled_not_in.eval_bool(&row).unwrap(),
-            truthy(&eval_plan_expr_legacy(&not_in, &row).unwrap())
+            crate::engine::expr::predicate_truthy(&eval_plan_expr_legacy(&not_in, &row).unwrap())
         );
     }
 
@@ -7287,7 +7459,7 @@ mod compiled_plan_expr_tests {
         );
         assert_eq!(
             compiled.eval_bool(&row).unwrap(),
-            truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
+            crate::engine::expr::predicate_truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
         );
     }
 
@@ -7305,7 +7477,7 @@ mod compiled_plan_expr_tests {
             let compiled = CompiledPlanPredicate::compile_once(&expr, &row);
             assert_eq!(
                 compiled.eval_bool(&row).unwrap(),
-                truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
+                crate::engine::expr::predicate_truthy(&eval_plan_expr_legacy(&expr, &row).unwrap())
             );
         }
     }

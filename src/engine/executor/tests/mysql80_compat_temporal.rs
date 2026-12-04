@@ -2202,17 +2202,17 @@ fn year_equality_uses_two_digit_mapping_and_assignment_rounding() {
     assert_eq!(
         mixed_temporal,
         vec![
-            Value::Date(
-                (chrono::NaiveDate::from_ymd_opt(1998, 1, 1).unwrap()
-                    - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
-                .num_days() as i32
-            ),
-            Value::Date(
-                (chrono::NaiveDate::from_ymd_opt(2010, 1, 1).unwrap()
-                    - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
-                .num_days() as i32
-            ),
+            Value::String("1998".into()),
+            Value::String("2000-01-01".into())
         ]
+    );
+    assert_eq!(
+        session
+            .warnings
+            .iter()
+            .filter(|warning| warning.code() == 1292)
+            .count(),
+        2
     );
     assert_eq!(
         one_row_s(
@@ -2223,6 +2223,64 @@ fn year_equality_uses_two_digit_mapping_and_assignment_rounding() {
         Value::Null
     );
     assert_eq!(session.warnings[0].code(), 1292);
+}
+
+#[test]
+fn year_date_extrema_preserve_temporal_winners_and_string_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(tmp.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET sql_mode=''")
+        .unwrap();
+    for (sql, expected, warnings) in [
+        ("SELECT LEAST(CAST(2010 AS YEAR),DATE'2000-01-01'),GREATEST(DATE'2000-01-01',CAST(2010 AS YEAR))", ["2000-01-01", "2000-01-01"], 2),
+        ("SELECT LEAST(DATE'0000-00-00',CAST(1998 AS YEAR)),GREATEST(CAST(1998 AS YEAR),DATE'0000-00-00')", ["0000-00-00", "1998"], 2),
+        ("SELECT LEAST(DATE'2000-01-01',CAST(2010 AS YEAR),CAST(1998 AS YEAR)),GREATEST(CAST(2010 AS YEAR),CAST(1998 AS YEAR),DATE'2000-01-01')", ["1998", "2000-01-01"], 4),
+    ] {
+        let values = one_row_s(&engine, &mut session, sql);
+        assert_eq!(values.iter().map(as_text).collect::<Vec<_>>(), expected, "{sql}");
+        assert_eq!(session.warnings.iter().filter(|w| w.code()==1292).count(), warnings, "{sql}");
+    }
+    let nulls = one_row_s(&engine, &mut session,
+        "SELECT LEAST(DATE'2000-01-01',CAST(2010 AS YEAR),NULL),GREATEST(CAST(2010 AS YEAR),NULL,DATE'2000-01-01')");
+    assert_eq!(nulls, vec![Value::Null, Value::Null]);
+    assert_eq!(
+        session.warnings.iter().filter(|w| w.code() == 1292).count(),
+        2
+    );
+    engine.execute_with_session(&mut session,
+        "CREATE TABLE year_date_extrema(id INT,d DATE,y YEAR); INSERT INTO year_date_extrema VALUES(1,'2000-01-01',2010),(2,'2000-01-01',1998),(3,NULL,2010)").unwrap();
+    let query = "SELECT GREATEST(d,y),LEAST(d,y) FROM year_date_extrema ORDER BY id";
+    let expected = vec![
+        vec![
+            Value::String("2000-01-01".into()),
+            Value::String("2000-01-01".into()),
+        ],
+        vec![
+            Value::String("2000-01-01".into()),
+            Value::String("1998".into()),
+        ],
+        vec![Value::Null, Value::Null],
+    ];
+    assert_eq!(all_rows_s(&engine, &mut session, query), expected);
+    engine
+        .execute_with_session(
+            &mut session,
+            &format!("PREPARE year_date_extrema_stmt FROM '{query}'"),
+        )
+        .unwrap();
+    assert_eq!(
+        all_rows_s(&engine, &mut session, "EXECUTE year_date_extrema_stmt"),
+        expected
+    );
+    let controls = one_row_s(&engine,&mut session,
+        "SELECT GREATEST('2010','2000-01-01'),LEAST('2010','2000-01-01'),GREATEST(CAST(2010 AS YEAR),2001)");
+    assert_eq!(
+        controls.iter().map(as_text).collect::<Vec<_>>(),
+        ["2010", "2000-01-01", "2010"]
+    );
+    assert!(session.warnings.is_empty());
 }
 
 #[test]
@@ -3244,7 +3302,13 @@ fn time_assignment_accepts_compact_numeric_day_and_displacement_forms() {
         &mut session,
         "SELECT t FROM time_inputs ORDER BY dt, t LIMIT 2",
     );
-    assert!(invalid.iter().all(|row| as_text(&row[0]) == "00:00:00"));
+    assert_eq!(
+        invalid
+            .iter()
+            .map(|row| as_text(&row[0]))
+            .collect::<Vec<_>>(),
+        vec!["00:00:00", "00:00:10.22"]
+    );
 
     let converted = all_rows_s(
         &engine,
@@ -3252,7 +3316,7 @@ fn time_assignment_accepts_compact_numeric_day_and_displacement_forms() {
         "SELECT TIME('10000090000:10:10'), TIME('0000-00-00'), \
                 CAST(0.2359591234567e+30 AS TIME)",
     );
-    assert_eq!(as_text(&converted[0][0]), "838:59:59");
+    assert_eq!(converted[0][0], Value::Null);
     assert_eq!(as_text(&converted[0][1]), "00:00:00");
     assert_eq!(converted[0][2], Value::Null);
 }
@@ -3312,7 +3376,10 @@ fn invalid_temporal_scalar_inputs_warn_and_return_null_after_dml() {
         &mut session,
         "SELECT MONTHNAME(0), UNIX_TIMESTAMP('a'), TIMESTAMP('0000-00-01')",
     );
-    assert_eq!(row, vec![Value::Null, Value::Int(0), Value::Null]);
+    assert_eq!(
+        row,
+        vec![Value::Null, Value::DecimalCompact(0, 6), Value::Null]
+    );
 
     let rows = all_rows_s(
         &engine,

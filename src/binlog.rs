@@ -4151,8 +4151,9 @@ impl BinlogSourceManager {
         // strictly precede the cut-off and aren't the writer's
         // current target.
         let mut purge_indices: Vec<usize> = Vec::new();
+        let pins = self.dump_file_pins.lock();
         for (idx, info) in state.files.iter().enumerate() {
-            if info.name == state.active_file {
+            if info.name == state.active_file || pins.contains_key(&info.name) {
                 break;
             }
             let path = self.dir.join(&info.name);
@@ -4194,6 +4195,11 @@ impl BinlogSourceManager {
                 format!("binary log file '{target_file}' does not exist"),
             ));
         };
+        let pins = self.dump_file_pins.lock();
+        let target_idx = state.files[..target_idx]
+            .iter()
+            .position(|info| info.name == state.active_file || pins.contains_key(&info.name))
+            .unwrap_or(target_idx);
         let mut cold_purged = state.gtid_purged.clone();
         for info in &state.files[..target_idx] {
             self.append_disk_gtids(&state, &info.name, &mut cold_purged)?;
@@ -5114,9 +5120,15 @@ impl BinlogSourceManager {
 
     fn apply_retention_locked(&self, state: &mut BinlogState) -> Result<(), QueryError> {
         if let Some(max_bytes) = self.config.retention_bytes {
+            let pins = self.dump_file_pins.lock();
             while state.files.len() > 1
                 && state.files.iter().map(|info| info.size).sum::<u64>() > max_bytes
             {
+                if state.files[0].name == state.active_file
+                    || pins.contains_key(&state.files[0].name)
+                {
+                    break;
+                }
                 let mut purged_gtid = state.gtid_purged.clone();
                 self.append_disk_gtids(state, &state.files[0].name, &mut purged_gtid)?;
                 let removed = state.files.remove(0);
@@ -6769,12 +6781,12 @@ fn enum_value_to_ordinal(column: &BinlogColumn, value: &Value) -> Result<u64, Qu
         Value::Bytes(b) => std::str::from_utf8(b).unwrap_or(""),
         _ => return value_u64(value),
     };
-    if s.is_empty() {
-        return Ok(0);
-    }
     if let Some(values) = column.enum_set_values.as_ref() {
         if let Some(idx) = values.iter().position(|v| v == s) {
             return Ok(idx as u64 + 1);
+        }
+        if s.is_empty() {
+            return Ok(0);
         }
         // Numeric-in-string fallback ("2" → 2) — preserves legacy behaviour.
         if let Ok(parsed) = s.trim().parse::<u64>() {

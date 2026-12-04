@@ -814,7 +814,7 @@ fn union_output_columns<'q>(
     let mut out: HashMap<String, Option<usize>> = HashMap::new();
     for (idx, item) in select.projection.iter().enumerate() {
         let SelectItem::Expr { expr, alias } = item else {
-            continue;
+            return None;
         };
         let name = alias
             .clone()
@@ -986,6 +986,12 @@ fn derived_pushdown_safe(inner: &Select) -> bool {
         && inner.having.is_none()
         && inner.named_windows.is_empty()
         && !projection_has_window(&inner.projection)
+        && !inner.projection.iter().any(|item| match item {
+            SelectItem::Expr { expr, .. } => crate::parser::visit::any_expr(expr, |node| {
+                matches!(node, Expr::Function { name, .. } if name.eq_ignore_ascii_case(crate::parser::USER_VAR_ASSIGN_FUNCTION))
+            }),
+            _ => false,
+        })
     // Group-key filters go to WHERE; eligible aggregate-output filters go
     // to HAVING. Each uses a separate projection map and safety proof.
 }

@@ -706,7 +706,7 @@ fn eval_fallback_truth_mask(
         if crate::engine::expr::truthiness_may_warn(&value) {
             deferred.get_or_insert_with(|| vec![Value::Null; batch.num_rows()])[row] = value;
         } else {
-            truth.set(row, crate::engine::expr::truthy(&value));
+            truth.set(row, crate::engine::expr::predicate_truthy(&value));
             // Repeated selection indices keep only the final value, including
             // replacing a deferred string with a numeric value or NULL.
             if let Some(values) = &mut deferred {
@@ -724,7 +724,7 @@ fn eval_fallback_truth_mask(
     if let Some(values) = deferred {
         for (row, value) in values.iter().enumerate() {
             if !matches!(value, Value::Null) {
-                truth.set(row, crate::engine::expr::truthy(value));
+                truth.set(row, crate::engine::expr::predicate_truthy(value));
             }
         }
     }
@@ -1655,7 +1655,7 @@ pub fn eval_predicate_bitmap(program: &ExprProgram, batch: &Batch) -> Result<Bit
     let mut bits = Bitmap::new_all_invalid(batch.num_rows());
     let values = eval_value_per_row(program, batch)?;
     for (i, v) in values.iter().enumerate() {
-        if crate::engine::expr::truthy(v) {
+        if crate::engine::expr::predicate_truthy(v) {
             bits.set_true(i);
         }
     }

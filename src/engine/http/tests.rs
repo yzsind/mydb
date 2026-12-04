@@ -211,3 +211,37 @@ fn http_audit_executable_comment_and_vertical_tab_detection() {
         assert!(policy.check_ip(ip.parse().unwrap()).is_err(), "{ip}");
     }
 }
+
+#[test]
+fn release_report_http_orchid_mask_already_covers_entire_prefix() {
+    let p: config::Policy = serde_json::from_value(json!({"version":1,"egress":{"allowed_origins":[],"private_destinations":[],"allow_plaintext_origins":[]}})).unwrap();
+    for ip in [
+        "2001:10::1",
+        "2001:1f::1",
+        "2001:20::1",
+        "2001:21::1",
+        "2001:2f:ffff::1",
+    ] {
+        assert!(p.check_ip(ip.parse().unwrap()).is_err(), "{ip}");
+    }
+    assert!(p.check_ip("2001:30::1".parse().unwrap()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn release_report_outbound_policy_file_trust() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let file = dir.path().join("policy");
+    let link = dir.path().join("link");
+    std::fs::write(&file, b"{}").unwrap();
+    symlink(&file, &link).unwrap();
+    assert!(config::read_bounded(link.to_str().unwrap(), 1024).is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(config::read_bounded(file.to_str().unwrap(), 1024).is_err());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        config::read_bounded(file.to_str().unwrap(), 1024).unwrap(),
+        b"{}"
+    );
+}

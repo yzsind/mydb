@@ -580,3 +580,10 @@ Provider timeouts count toward connection circuit health only after admission;
 a timeout before dispatch reports zero attempts and no ambiguous provider effect.
 HTTP 429 may be retried within the configured retry budget without enabling
 ambiguous retries. Server errors can still have ambiguous effects.
+
+On Unix, local configuration and CA files must be regular files owned by root
+or the server account and must not be writable by group or others. Symbolic
+links are rejected. Explicit egress policies use the same special-address
+classification as HTTP functions, including documentation, translation,
+ORCHID and discard IPv6 ranges. `private_destinations` supplies explicit
+exceptions. An absent AI egress policy retains the documented unrestricted mode.

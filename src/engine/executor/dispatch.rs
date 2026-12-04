@@ -326,6 +326,28 @@ fn is_session_temp_table_ref(session: &SessionContext, name: &str) -> bool {
             .any(|table| table.internal_key.eq_ignore_ascii_case(name))
 }
 
+/// Apply ordinary dispatch policy to the protocol-owned upload path.
+pub(in crate::engine::executor) fn enforce_protocol_load_access(
+    db: &Arc<Database>,
+    session: &mut SessionContext,
+    statement: &Statement,
+) -> Result<(), QueryError> {
+    crate::replication::enforce_replica_read_only(statement)?;
+    crate::repl::enforce_role_read_only(statement)?;
+    crate::backup::wait_for_write_gate(db, session.current_txn, statement)?;
+    crate::binlog::wait_for_global_read_lock_scoped(
+        statement,
+        db.global_read_lock_scope(),
+        session,
+    )?;
+    enforce_session_write_access(db, session, statement)?;
+    if let Statement::LoadData(load) = statement {
+        reject_system_catalog_dml(db, session, &load.table)?;
+    }
+    authorize_statement(db, session, statement)?;
+    enforce_account_resource_limits(session, statement)
+}
+
 /// Only table-local writes may bypass persistent write barriers. Read sources
 /// may be persistent; mixed DROP and multi-target DML must check every writer.
 pub(crate) fn statement_writes_only_temp_tables(
@@ -2298,19 +2320,29 @@ impl CtasSource {
         warn_metadata_only_create_options(&target);
         let mut copied_numeric_deprecations = Vec::new();
         let mut slots = Vec::with_capacity(self.inferred_columns.len());
-        if !explicit_definition {
-            target.columns.clear();
+        let declared = std::mem::take(&mut target.columns);
+        if explicit_definition {
+            // SELECT fields occupy the projection order, including fields
+            // whose definitions were overridden by an explicit declaration.
+            target.columns.extend(
+                declared
+                    .iter()
+                    .filter(|column| {
+                        !self
+                            .inferred_columns
+                            .iter()
+                            .any(|selected| selected.name.eq_ignore_ascii_case(&column.name))
+                    })
+                    .cloned(),
+            );
         }
         for column in &self.inferred_columns {
-            if let Some(pos) = target
-                .columns
-                .iter()
-                .position(|existing| existing.name.eq_ignore_ascii_case(&column.name))
-                .filter(|_| explicit_definition)
-            {
-                slots.push(pos);
+            slots.push(target.columns.len());
+            if let Some(declared) = declared.iter().find(|declared| {
+                explicit_definition && declared.name.eq_ignore_ascii_case(&column.name)
+            }) {
+                target.columns.push(declared.clone());
             } else {
-                slots.push(target.columns.len());
                 copied_numeric_deprecations
                     .extend(copied_numeric_deprecations_for_column_def(column));
                 target.columns.push(column.clone());
@@ -3904,6 +3936,24 @@ fn auth_statement_privileges(
                     out.push(table(Privilege::Insert, &target));
                 }
             }
+            for action in &stmt.partition_actions {
+                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                    table: target,
+                    ..
+                } = action
+                {
+                    for name in [&stmt.table, target] {
+                        for privilege in [
+                            Privilege::Alter,
+                            Privilege::Insert,
+                            Privilege::Create,
+                            Privilege::Drop,
+                        ] {
+                            out.push(table(privilege, name));
+                        }
+                    }
+                }
+            }
             out
         }
         Statement::DropTable {
@@ -4016,15 +4066,29 @@ fn auth_statement_privileges(
             out.push(global(Privilege::File));
             out
         }
-        Statement::WithCte(_) | Statement::SetOperation(_) => {
-            collect_statement_table_uses(statement)
+        Statement::WithCte(with) => {
+            let mut out = auth_required_privileges(session, &with.body)
                 .into_iter()
-                .filter(|u| {
-                    !u.table.is_empty() && !reads_freely_readable_system_schema(session, &u.table)
-                })
-                .map(|u| table(Privilege::Select, &u.table))
-                .collect()
+                .filter(|required| required.privilege != Privilege::Select)
+                .collect::<Vec<_>>();
+            out.extend(
+                collect_statement_table_uses(statement)
+                    .into_iter()
+                    .filter(|usage| {
+                        !usage.table.is_empty()
+                            && !reads_freely_readable_system_schema(session, &usage.table)
+                    })
+                    .map(|usage| table(Privilege::Select, &usage.table)),
+            );
+            out
         }
+        Statement::SetOperation(_) => collect_statement_table_uses(statement)
+            .into_iter()
+            .filter(|u| {
+                !u.table.is_empty() && !reads_freely_readable_system_schema(session, &u.table)
+            })
+            .map(|u| table(Privilege::Select, &u.table))
+            .collect(),
         Statement::CreateSequence {
             name, temporary, ..
         } => vec![table(
@@ -4653,7 +4717,24 @@ pub(super) fn authorize_prepared_statement_with_epoch(
     } else {
         None
     };
-    let bound_required = bound.as_ref().map(|r| r.requirements());
+    let bound_required = bound.as_ref().map(|r| {
+        let mut requirements = r.requirements();
+        // Column binding refines ordinary table access, but cannot replace
+        // independent dynamic privileges or protected system-object checks.
+        requirements.extend(
+            required_privileges
+                .iter()
+                .filter(|required| {
+                    matches!(required.privilege, Privilege::Dynamic(_))
+                        || matches!(&required.scope, PrivilegeScope::Table { database, .. }
+                    if database.eq_ignore_ascii_case("mysql")
+                        || database.eq_ignore_ascii_case("information_schema")
+                        || database.eq_ignore_ascii_case(crate::recyclebin::DATABASE))
+                })
+                .cloned(),
+        );
+        requirements
+    });
     let required_privileges = bound_required.as_deref().unwrap_or(required_privileges);
     let protected = |required: &RequiredPrivilege| {
         matches!(&required.scope, PrivilegeScope::Table { database, table }
@@ -4940,11 +5021,10 @@ fn required_privilege_targets_session_temp(
         return false;
     };
     let key = crate::storage::table_key(database, table);
-    session.temp_tables.contains_key(&key)
-        || session
-            .temp_tables
-            .values()
-            .any(|temp| temp.internal_key.eq_ignore_ascii_case(&key))
+    session
+        .temp_tables
+        .values()
+        .any(|temp| temp.internal_key.eq_ignore_ascii_case(&key))
 }
 
 fn column_privilege_fallback(
@@ -6912,14 +6992,6 @@ fn grant_entries_for_spec(
             for privilege in crate::engine::auth::all_privileges_for_scope(&scope) {
                 out.push((privilege.clone(), scope.clone()));
             }
-            if matches!(scope, PrivilegeScope::Global) {
-                out.extend(
-                    crate::engine::auth::default_dynamic_privileges()
-                        .iter()
-                        .cloned()
-                        .map(|privilege| (privilege, scope.clone())),
-                );
-            }
         } else {
             out.push((
                 if spec.name.eq_ignore_ascii_case("USAGE") {
@@ -7558,6 +7630,9 @@ fn execute_declare_sql_cursor(
             ))
         }
     };
+    if let Some(token) = session.current_cancel_token() {
+        token.detach_open_cursor()?;
+    }
     crate::engine::cursor_registry::named_open(
         session.connection_id,
         name,
@@ -7577,6 +7652,14 @@ fn execute_fetch_sql_cursor(
     name: String,
     count: u64,
 ) -> Result<QueryResponse, QueryError> {
+    let token = session
+        .current_cancel_token()
+        .cloned()
+        .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop);
+    let _command = crate::engine::cancel::enter_cursor_command(
+        token,
+        std::time::Duration::from_millis(session.sysvars.max_execution_time_ms),
+    );
     let result =
         crate::engine::cursor_registry::named_fetch(session.connection_id, &name, count.max(1))?;
     Ok(QueryResponse::ResultSet(crate::engine::api::ResultSet {
@@ -7770,12 +7853,7 @@ pub(super) fn execute_sql_prepare(
     let sql = crate::storage::value_to_string(&source_value);
     let _mode = crate::parser::ParserSqlModeGuard::activate(session.temporal_sql_mode_bits);
     let mut statement = parse_statement(&sql).map_err(parse_error_to_query_error)?;
-    if matches!(statement, Statement::LoadData(_)) {
-        return Err(error(
-            crate::error::catalog::ER_UNSUPPORTED_PS,
-            "LOAD DATA is not supported in prepared statements",
-        ));
-    }
+    super::validate_preparable_statement(&statement)?;
     if let Statement::CreateView { query, .. } | Statement::AlterView { query, .. } = &statement {
         reject_unsupported_view_query(query)?;
     }
@@ -7918,6 +7996,7 @@ fn execute_sql_prepared(
         crate::engine::http::activate();
         crate::engine::cbo::trace::redact_external();
     }
+    super::validate_preparable_statement(&prepared.statement)?;
     let execute_started = std::time::Instant::now();
     let examined_before = crate::engine::prepared_counters::examined(session.status.as_ref());
     if using.len() != prepared.parameter_count {
@@ -8261,7 +8340,6 @@ pub(super) fn execute_qualified_statement(
             Ok(QueryResponse::Ok)
         }
         Statement::Commit { chain, release } => {
-            crate::engine::cancel::set_diagnostic_stage("commit");
             ensure_no_xa_branch_for_local_txn(session, "COMMIT")?;
             finish_transaction_with_completion(db, session, chain, release, false)?;
             Ok(QueryResponse::Ok)
@@ -8569,6 +8647,8 @@ pub(super) fn execute_qualified_statement(
                             started,
                             &mut waits,
                             &mut process_wait,
+                            &err,
+                            None,
                         )?;
                     }
                     Err(err) => return Err(err),
@@ -10339,9 +10419,16 @@ pub(super) fn execute_qualified_statement(
                 let explain_warnings = crate::engine::api::take_statement_warnings();
                 let result =
                     execute_explain(db, session, *target, resolved_format, false, registry);
-                let _planning_warnings = crate::engine::api::take_statement_warnings();
+                let planning_warnings = crate::engine::api::take_statement_warnings();
                 for warning in explain_warnings {
                     crate::engine::api::push_sql_warning(warning);
+                }
+                if result.is_ok() {
+                    for warning in planning_warnings {
+                        if warning.code() == 1003 {
+                            crate::engine::api::push_sql_warning(warning);
+                        }
+                    }
                 }
                 result
             }
@@ -10363,7 +10450,7 @@ pub(super) fn execute_qualified_statement(
                     execute_update(db, session, txn, stmt, registry)
                 })
             } else {
-                execute_in_transaction_with_session(db, session, |db, session, txn| {
+                execute_dml_in_transaction_with_session(db, session, |db, session, txn| {
                     execute_update(db, session, txn, stmt, registry)
                 })
             }
@@ -10385,7 +10472,7 @@ pub(super) fn execute_qualified_statement(
                     execute_delete(db, session, txn, stmt, registry)
                 })
             } else {
-                execute_in_transaction_with_session(db, session, |db, session, txn| {
+                execute_dml_in_transaction_with_session(db, session, |db, session, txn| {
                     execute_delete(db, session, txn, stmt, registry)
                 })
             }
@@ -11584,6 +11671,11 @@ fn run_select_response(
     mut stmt: Select,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    if let Some(context) = stmt.rls_security_context.take() {
+        return crate::engine::expr::with_row_security_identity(&context, || {
+            run_select_response(db, session, stmt, registry)
+        });
+    }
     if let Some(flat) = super::select::try_flatten_locking_derived_select(db, &stmt) {
         stmt = flat;
     }

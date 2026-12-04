@@ -119,6 +119,9 @@ pub(in crate::engine::executor) fn enforce_session_write_access(
     } else {
         session.read_only_txn
     };
+    if crate::replication::replication_applier_active() {
+        return Ok(());
+    }
     let super_only = crate::engine::sysvar::builtin::replication::super_read_only();
     let read_only = crate::engine::sysvar::builtin::replication::read_only();
     // Classifying the statement walks its AST; with every read-only mode
@@ -241,8 +244,11 @@ pub(in crate::engine::executor) fn enforce_account_resource_limits(
     crate::engine::auth::charge_question(&session.authenticated_as, limits.max_questions)?;
     // Classifying the statement walks it; an unlimited account needs no
     // update charge, so skip the classification entirely.
-    if limits.max_updates != 0 && crate::replication::is_replica_write_statement(statement) {
-        crate::engine::auth::charge_update(&session.authenticated_as, limits.max_updates)?;
+    if limits.max_updates != 0 {
+        let effects = crate::statement_effects::statement_effects(statement);
+        if effects.writes_data || effects.changes_catalog {
+            crate::engine::auth::charge_update(&session.authenticated_as, limits.max_updates)?;
+        }
     }
     Ok(())
 }

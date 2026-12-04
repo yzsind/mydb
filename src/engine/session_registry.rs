@@ -1530,6 +1530,23 @@ impl SessionHandle {
         unit: &'static str,
         total: Option<u64>,
     ) -> Option<WorkGuard> {
+        self.enter_process_work_with_priority(
+            statement,
+            stage,
+            unit,
+            total,
+            super::process_diagnostics::WorkPriority::Operator,
+        )
+    }
+
+    pub(crate) fn enter_process_work_with_priority(
+        self: &Arc<Self>,
+        statement: u64,
+        stage: &'static str,
+        unit: &'static str,
+        total: Option<u64>,
+        priority: super::process_diagnostics::WorkPriority,
+    ) -> Option<WorkGuard> {
         if statement == 0 {
             return None;
         }
@@ -1537,7 +1554,7 @@ impl SessionHandle {
         if self.process_statement() != statement {
             return None;
         }
-        let id = entry.diagnostics.push_work(stage, unit, total);
+        let id = entry.diagnostics.push_work(stage, unit, total, priority);
         Some(WorkGuard::new(WorkTicket {
             handle: Arc::clone(self),
             statement,
@@ -1576,6 +1593,13 @@ impl SessionHandle {
         let mut entry = self.entry.lock();
         if statement != 0 && self.process_statement() == statement {
             entry.diagnostics.set_stage(stage);
+        }
+    }
+
+    pub(super) fn identify_executing_stage(&self, statement: u64, stage: &'static str) {
+        let mut entry = self.entry.lock();
+        if self.process_statement() == statement {
+            entry.diagnostics.identify_executing_stage(stage);
         }
     }
 

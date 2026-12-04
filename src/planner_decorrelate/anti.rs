@@ -212,20 +212,25 @@ fn outer_column_ref(expr: &Expr) -> Option<ColumnLoc> {
 fn column_is_not_null(db: &Database, outer: &Select, col: &ColumnLoc) -> bool {
     // Track null-supplying sides in join order, including RIGHT/FULL joins
     // that null-extend the complete accumulated left input.
-    let mut candidate_tables: Vec<(&TableRef, bool)> =
-        outer.from.iter().map(|table| (table, false)).collect();
+    let mut candidate_tables: Vec<(&TableRef, bool, bool)> = outer
+        .from
+        .iter()
+        .enumerate()
+        .map(|(index, table)| (table, false, index == 0 && outer.derived.is_some()))
+        .collect();
     for join in &outer.joins {
         if matches!(join.join_type, JoinType::Right | JoinType::Full) {
-            for (_, nullable) in &mut candidate_tables {
+            for (_, nullable, _) in &mut candidate_tables {
                 *nullable = true;
             }
         }
         candidate_tables.push((
             &join.table,
             matches!(join.join_type, JoinType::Left | JoinType::Full),
+            join.derived.is_some(),
         ));
     }
-    for (t, null_extended) in candidate_tables {
+    for (t, null_extended, derived) in candidate_tables {
         if let Some(qualifier) = &col.qualifier {
             let alias = t.alias.as_deref().unwrap_or(&t.name).to_ascii_lowercase();
             let bare = t
@@ -237,6 +242,9 @@ fn column_is_not_null(db: &Database, outer: &Select, col: &ColumnLoc) -> bool {
             if alias != *qualifier && (t.alias.is_some() || bare != *qualifier) {
                 continue;
             }
+        }
+        if crate::engine::executor::cte::lookup_cte(&t.name).is_some() || derived {
+            return false;
         }
         if let Ok(schema) = db.table(&t.name) {
             for c in &schema.columns {
@@ -253,6 +261,9 @@ fn column_is_not_null_in_table(db: &Database, subquery: &Select, col: &ColumnLoc
     let Some(t) = subquery.from.first() else {
         return false;
     };
+    if crate::engine::executor::cte::lookup_cte(&t.name).is_some() || subquery.derived.is_some() {
+        return false;
+    }
     let Ok(schema) = db.table(&t.name) else {
         return false;
     };

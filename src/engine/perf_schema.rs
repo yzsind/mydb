@@ -1387,6 +1387,11 @@ pub(crate) fn global_status_pairs(
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |name: &str, value: u64| out.push((name.to_string(), value.to_string()));
 
+    let (audit_enabled, audit_dropped, audit_open_errors) = crate::engine::audit_log::status();
+    push("Audit_log_enabled", u64::from(audit_enabled));
+    push("Audit_log_dropped_events", audit_dropped);
+    push("Audit_log_open_errors", audit_open_errors);
+
     // InnoDB-style buffer pool / IO counters (mapped from the mydb buffer pool).
     push(
         "Innodb_buffer_pool_read_requests",

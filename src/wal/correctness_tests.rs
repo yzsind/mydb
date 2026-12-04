@@ -108,7 +108,7 @@ mod rotation_consistency {
         // Only the first 20 bytes of the unsynced frame survived power loss.
         let mut bytes = fs::read(&path).unwrap();
         bytes[offset as usize + 20..].fill(0);
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, &bytes).unwrap();
         let reopened = LogManager::open(dir.path());
         // Later pending segments can contain acknowledged relaxed commits.
         // A damaged predecessor must therefore fail closed, rather than
@@ -116,7 +116,16 @@ mod rotation_consistency {
         let error = reopened
             .err()
             .expect("corrupt sealed history must be rejected");
-        assert!(error.message().contains("corrupt sealed WAL"), "{error:?}");
+        assert_eq!(error.code(), 1030);
+        assert!(
+            error.message().contains("frame checksum mismatch"),
+            "{error:?}"
+        );
+        assert!(
+            error.message().contains("MYDB_WAL_FORCE_RECOVER=1"),
+            "{error:?}"
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes, "refusal must preserve WAL");
     }
 }
 

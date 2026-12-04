@@ -107,7 +107,7 @@ fn order_sql(order: &[OrderBy]) -> String {
 fn limit_sql(limit: &LimitValue) -> String {
     match limit {
         LimitValue::Rows(rows) => rows.to_string(),
-        _ => unreachable!("policy parameters are rejected"),
+        LimitValue::Placeholder(_) | LimitValue::OffsetCommaPlaceholder(_) => "?".into(),
     }
 }
 fn tail(
@@ -191,7 +191,8 @@ pub(super) fn select_sql(select: &Select) -> String {
                 JoinType::Right => "RIGHT JOIN",
                 JoinType::Full => "FULL JOIN",
                 JoinType::Cross => "CROSS JOIN",
-                _ => unreachable!("validated source join"),
+                JoinType::Semi => "SEMI JOIN",
+                JoinType::Anti => "ANTI JOIN",
             }
         };
         sql.push_str(&format!(
@@ -312,7 +313,31 @@ fn query_sql(query: &QueryExpr) -> String {
                 .join(", "),
             query_sql(&with.body)
         ),
-        QueryExpr::Rrf(_) => unreachable!("rank-fusion encoding is rejected"),
+        QueryExpr::Rrf(fusion) => format!(
+            "{} WITH (RANK_CONSTANT={}, WEIGHTS=({}), SCORE_DETAILS={})",
+            fusion
+                .branches
+                .iter()
+                .map(|branch| format!(
+                    "({}) AS {}",
+                    query_sql(&branch.query),
+                    quote_ident(&branch.name)
+                ))
+                .collect::<Vec<_>>()
+                .join(" RRF "),
+            expr(&fusion.rank_constant),
+            fusion
+                .weights
+                .iter()
+                .map(expr)
+                .collect::<Vec<_>>()
+                .join(", "),
+            if fusion.score_details {
+                "TRUE"
+            } else {
+                "FALSE"
+            },
+        ),
     }
 }
 pub(super) fn window_sql(

@@ -1,8 +1,8 @@
 //! ColumnType projection for schema-bound expression consumers. Bind-time
 //! branch/type rules live together here; runtime evaluators supply lookups.
 use crate::engine::expr::{
-    function_metadata_decimals, json_value_type, normalized_decimal_big_parts,
-    resolved_stored_function_type, session_div_precision_increment, session_user_variable,
+    function_metadata_decimals, json_value_type, resolved_stored_function_type,
+    session_div_precision_increment, session_user_variable,
 };
 use crate::parser::{BinaryOp, Expr, Literal, UnaryOp};
 use crate::types::{ColumnType, Value};
@@ -162,26 +162,27 @@ fn cast_result_type(args: &[Expr]) -> ColumnType {
 }
 
 fn decimal_literal_result_type(text: &str) -> ColumnType {
-    use num_traits::Signed;
-    let Some((magnitude, scale)) = normalized_decimal_big_parts(text).or_else(|| {
-        // Oversized exact literals are clamped to DECIMAL(65), not converted
-        // through binary floating point.
-        crate::util::decimal::parse_exact_decimal_big(text).map(|(magnitude, scale)| {
-            let max = num_bigint::BigInt::from(10u8)
-                .pow(crate::util::decimal::MAX_DECIMAL_PRECISION as u32)
-                - num_bigint::BigInt::from(1u8);
-            let clamped = if magnitude.is_negative() { -max } else { max };
-            (clamped, scale.min(crate::util::decimal::MAX_DECIMAL_SCALE))
-        })
-    }) else {
+    use num_traits::{Signed, Zero};
+    let Some((magnitude, source_scale)) = crate::util::decimal::parse_exact_decimal_big(text)
+    else {
         return ColumnType::Double;
     };
-    let significant_digits = magnitude.abs().to_str_radix(10).len();
-    // DECIMAL always reserves at least one integer digit. In particular,
-    // literal 0.0 is DECIMAL(2,1), not the impossible DECIMAL(1,1) shape.
-    let precision = significant_digits
-        .max(scale as usize + 1)
-        .clamp(1, crate::types::MAX_DECIMAL_PRECISION as usize) as u8;
+    // The declared scale is independent of the integer width. Assignment
+    // enforces DECIMAL(65, scale); narrowing the scale to preserve a literal's
+    // integer digits silently changes both CTAS schema and range semantics.
+    let scale = source_scale.min(crate::util::decimal::MAX_DECIMAL_SCALE);
+    let integer_digits = if magnitude.is_zero() {
+        1
+    } else {
+        magnitude
+            .abs()
+            .to_str_radix(10)
+            .len()
+            .saturating_sub(source_scale as usize)
+            .max(1)
+    };
+    let precision = (integer_digits + scale as usize)
+        .min(crate::util::decimal::MAX_DECIMAL_PRECISION as usize) as u8;
     ColumnType::Decimal { precision, scale }
 }
 
@@ -502,8 +503,8 @@ where
             let Some(Expr::Literal(Literal::String(fmt))) = args.get(1) else {
                 return Some(ColumnType::DateTime);
             };
-            let date = fmt.chars().any(|c| "YymcMbdDejUVuvXx".contains(c));
-            let time = fmt.chars().any(|c| "HkhIliSsfrTp".contains(c));
+            let date = crate::engine::expr::date_format_has_spec(fmt, b"YymcMbdDejUVuvXx");
+            let time = crate::engine::expr::date_format_has_spec(fmt, b"HkhIliSsfrTp");
             Some(if date && time {
                 ColumnType::DateTime
             } else if time {

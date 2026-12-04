@@ -6660,6 +6660,20 @@ mod source_audit_tests {
             }
         }
         assert_eq!(bridges, 1);
+        let mut seen = HashSet::new();
+        let mut pending = vec![vids[0]];
+        while let Some(vid) = pending.pop() {
+            if !seen.insert(vid) {
+                continue;
+            }
+            file.read_neighbors_into(vid, 0, &mut neighbors).unwrap();
+            pending.extend(neighbors.iter().copied());
+        }
+        assert_eq!(
+            seen.len(),
+            vids.len(),
+            "the full-list replacement must preserve every node"
+        );
     }
 
     #[test]

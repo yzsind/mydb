@@ -306,8 +306,10 @@ pub(super) fn finish_transaction_with_completion(
     };
 
     if is_rollback {
+        crate::engine::cancel::set_diagnostic_stage("rollback");
         rollback_session_txn(db, session)?;
     } else {
+        crate::engine::cancel::set_diagnostic_stage("commit");
         commit_session_txn(db, session)?;
     }
 

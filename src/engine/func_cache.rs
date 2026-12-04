@@ -112,6 +112,27 @@ fn borrowed_hash(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
+const MAX_SCHEMA_INPUT_KEY_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum JsonSchemaInput<'a> {
+    Text(&'a str),
+    Binary(&'a [u8]),
+}
+impl JsonSchemaInput<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Binary(bytes) => bytes.len(),
+        }
+    }
+}
+
+struct SchemaInputEntry {
+    canonical_key: String,
+    validator: std::sync::Weak<Governed<jsonschema::Validator>>,
+}
+
 thread_local! {
     static GTID_SET_CACHE: RefCell<LruCache<String, Arc<Governed<crate::engine::expr::GtidSet>>, ahash::RandomState>> =
         RefCell::new(LruCache::with_hasher(NonZeroUsize::new(GTID_SET_CACHE_CAPACITY).unwrap(),ahash::RandomState::new()));
@@ -137,6 +158,18 @@ thread_local! {
         ));
     static JSON_SCHEMA_CACHE: RefCell<
         LruCache<String, Arc<Governed<jsonschema::Validator>>, ahash::RandomState>,
+    > = RefCell::new(LruCache::with_hasher(
+        NonZeroUsize::new(JSON_SCHEMA_CACHE_CAPACITY).unwrap(),
+        ahash::RandomState::new(),
+    ));
+    static JSON_SCHEMA_TEXT_CACHE: RefCell<
+        LruCache<String, Governed<SchemaInputEntry>, ahash::RandomState>,
+    > = RefCell::new(LruCache::with_hasher(
+        NonZeroUsize::new(JSON_SCHEMA_CACHE_CAPACITY).unwrap(),
+        ahash::RandomState::new(),
+    ));
+    static JSON_SCHEMA_BINARY_CACHE: RefCell<
+        LruCache<Vec<u8>, Governed<SchemaInputEntry>, ahash::RandomState>,
     > = RefCell::new(LruCache::with_hasher(
         NonZeroUsize::new(JSON_SCHEMA_CACHE_CAPACITY).unwrap(),
         ahash::RandomState::new(),
@@ -409,35 +442,217 @@ pub(crate) fn cached_json_path(path: &str) -> Result<Arc<Governed<JsonPath>>, Qu
 pub(crate) fn cached_json_schema(
     schema: &serde_json::Value,
 ) -> Result<Arc<Governed<jsonschema::Validator>>, QueryError> {
+    cached_json_schema_with_input(schema, None)
+}
+
+/// A hit proves this exact schema input has passed parsing and validation.
+/// The auxiliary index only holds a weak reference; canonical-cache eviction
+/// still controls validator retention, including differently formatted inputs.
+pub(crate) fn lookup_json_schema_input(
+    input: JsonSchemaInput<'_>,
+) -> Option<Arc<Governed<jsonschema::Validator>>> {
+    if input.len() > MAX_SCHEMA_INPUT_KEY_BYTES {
+        return None;
+    }
+    let lookup = |entry: &SchemaInputEntry| {
+        JSON_SCHEMA_CACHE.with(|compiled| {
+            compiled
+                .borrow_mut()
+                .get(&entry.canonical_key)
+                .map(Arc::clone)
+                .or_else(|| entry.validator.upgrade())
+        })
+    };
+    let validator = match input {
+        JsonSchemaInput::Text(text) => JSON_SCHEMA_TEXT_CACHE
+            .with(|cache| cache.borrow_mut().get(text).and_then(|entry| lookup(entry))),
+        JsonSchemaInput::Binary(bytes) => JSON_SCHEMA_BINARY_CACHE.with(|cache| {
+            cache
+                .borrow_mut()
+                .get(bytes)
+                .and_then(|entry| lookup(entry))
+        }),
+    }?;
+    JSON_SCHEMA_HITS.fetch_add(1, Ordering::Relaxed);
+    Some(validator)
+}
+
+pub(crate) fn cached_json_schema_with_input(
+    schema: &serde_json::Value,
+    input: Option<JsonSchemaInput<'_>>,
+) -> Result<Arc<Governed<jsonschema::Validator>>, QueryError> {
     let key = serde_json::to_string(schema).map_err(|err| {
         crate::error::catalog::ER_INVALID_JSON_TYPE
             .error(format!("Invalid JSON Schema document: {err}"))
     })?;
-    JSON_SCHEMA_CACHE.with(|cache| {
+    let validator = JSON_SCHEMA_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(validator) = cache.get(&key) {
             JSON_SCHEMA_HITS.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::clone(validator));
         }
         JSON_SCHEMA_MISSES.fetch_add(1, Ordering::Relaxed);
-        if let Err(err) = jsonschema::draft4::meta::validate(schema) {
+        let mut adapted = schema.clone();
+        adapt_mysql_json_schema(&mut adapted)?;
+        if let Err(err) = jsonschema::draft4::meta::validate(&adapted) {
             return Err(crate::error::catalog::ER_INVALID_JSON_TYPE
                 .error(format!("Invalid JSON Schema document: {err}")));
         }
-        let validator = jsonschema::draft4::new(schema).map_err(|err| {
-            crate::error::catalog::ER_INVALID_JSON_TYPE
-                .error(format!("Invalid JSON Schema document: {err}"))
-        })?;
+        let validator = jsonschema::draft4::options()
+            .with_keyword(MYSQL_INVALID_SCHEMA_TYPE, |_, _, _| {
+                Ok(Box::new(InvalidSchemaType))
+            })
+            .build(&adapted)
+            .map_err(|err| {
+                crate::error::catalog::ER_INVALID_JSON_TYPE
+                    .error(format!("Invalid JSON Schema document: {err}"))
+            })?;
         let bytes = std::mem::size_of::<jsonschema::Validator>()
             .saturating_add(key.capacity())
             .saturating_add(key.len().saturating_mul(16))
             .saturating_add(64 * 1_024);
         let validator = Arc::new(Governed::new(validator, bytes));
         if validator.admitted() {
-            cache.put(key, Arc::clone(&validator));
+            cache.put(key.clone(), Arc::clone(&validator));
         }
         Ok(validator)
-    })
+    })?;
+    if let Some(input) =
+        input.filter(|input| input.len() <= MAX_SCHEMA_INPUT_KEY_BYTES && validator.admitted())
+    {
+        let bytes = std::mem::size_of::<SchemaInputEntry>()
+            .saturating_add(key.capacity())
+            .saturating_add(input.len())
+            .saturating_add(64);
+        let entry = Governed::new(
+            SchemaInputEntry {
+                canonical_key: key,
+                validator: Arc::downgrade(&validator),
+            },
+            bytes,
+        );
+        if entry.admitted() {
+            match input {
+                JsonSchemaInput::Text(text) => JSON_SCHEMA_TEXT_CACHE.with(|cache| {
+                    cache.borrow_mut().put(text.to_owned(), entry);
+                }),
+                JsonSchemaInput::Binary(bytes) => JSON_SCHEMA_BINARY_CACHE.with(|cache| {
+                    cache.borrow_mut().put(bytes.to_vec(), entry);
+                }),
+            }
+        }
+    }
+    Ok(validator)
+}
+
+pub(crate) const MYSQL_INVALID_SCHEMA_TYPE: &str = "x-mydb-invalid-schema-type";
+
+struct InvalidSchemaType;
+impl<'i> jsonschema::Keyword<'i> for InvalidSchemaType {
+    fn validate(&self, _: &'i serde_json::Value) -> Result<(), jsonschema::ValidationError<'i>> {
+        Err(jsonschema::ValidationError::custom(
+            "Unknown JSON Schema type",
+        ))
+    }
+    fn is_valid(&self, _: &'i serde_json::Value) -> bool {
+        false
+    }
+}
+
+/// RapidJSON treats unknown type names as an empty accepted type domain,
+/// rather than an invalid schema document. Adapt only schema nodes; defaults,
+/// enum values and ordinary instance objects must never become schemas.
+fn adapt_mysql_json_schema(schema: &mut serde_json::Value) -> Result<(), QueryError> {
+    fn reject_external_refs(value: &serde_json::Value) -> Result<(), QueryError> {
+        match value {
+            serde_json::Value::Object(object) => {
+                if object
+                    .get("$ref")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|reference| !reference.starts_with('#') && !reference.is_empty())
+                {
+                    return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET.error(
+                        "This version of mydb doesn't yet support 'references in JSON Schema'",
+                    ));
+                }
+                for child in object.values() {
+                    reject_external_refs(child)?;
+                }
+            }
+            serde_json::Value::Array(array) => {
+                for child in array {
+                    reject_external_refs(child)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn adapt(schema: &mut serde_json::Value) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        // This private compiler keyword is ignored if supplied by a client.
+        object.remove(MYSQL_INVALID_SCHEMA_TYPE);
+        if let Some(mut types) = object.remove("type") {
+            let valid = |value: &serde_json::Value| {
+                value.as_str().is_some_and(|name| {
+                    matches!(
+                        name,
+                        "null" | "boolean" | "object" | "array" | "number" | "integer" | "string"
+                    )
+                })
+            };
+            if let Some(array) = types.as_array_mut() {
+                array.retain(valid);
+            }
+            if valid(&types) || types.as_array().is_some_and(|array| !array.is_empty()) {
+                object.insert("type".into(), types);
+            } else {
+                object.insert(
+                    MYSQL_INVALID_SCHEMA_TYPE.into(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+        }
+        for keyword in [
+            "properties",
+            "patternProperties",
+            "definitions",
+            "dependencies",
+        ] {
+            if let Some(children) = object
+                .get_mut(keyword)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for child in children.values_mut() {
+                    adapt(child);
+                }
+            }
+        }
+        for keyword in [
+            "items",
+            "additionalItems",
+            "additionalProperties",
+            "not",
+            "allOf",
+            "anyOf",
+            "oneOf",
+        ] {
+            if let Some(child) = object.get_mut(keyword) {
+                if let Some(array) = child.as_array_mut() {
+                    for child in array {
+                        adapt(child);
+                    }
+                } else {
+                    adapt(child);
+                }
+            }
+        }
+    }
+    reject_external_refs(schema)?;
+    adapt(schema);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -527,7 +742,7 @@ pub(crate) fn stats() -> FuncCacheStats {
                 )
             })
     });
-    let (json_schema_entries, json_schema_bytes) = JSON_SCHEMA_CACHE.with(|cache| {
+    let (json_schema_entries, mut json_schema_bytes) = JSON_SCHEMA_CACHE.with(|cache| {
         cache
             .borrow()
             .iter()
@@ -538,6 +753,20 @@ pub(crate) fn stats() -> FuncCacheStats {
                 )
             })
     });
+    json_schema_bytes = json_schema_bytes.saturating_add(JSON_SCHEMA_TEXT_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .map(|(_, entry)| entry.charged_bytes() as u64)
+            .sum::<u64>()
+    }));
+    json_schema_bytes = json_schema_bytes.saturating_add(JSON_SCHEMA_BINARY_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .map(|(_, entry)| entry.charged_bytes() as u64)
+            .sum::<u64>()
+    }));
     FuncCacheStats {
         gtid_set_hits: GTID_SET_HITS.load(Ordering::Relaxed),
         gtid_set_misses: GTID_SET_MISSES.load(Ordering::Relaxed),
@@ -692,5 +921,66 @@ mod tests {
         let second = cached_json_schema(&schema).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         assert!(first.is_valid(&serde_json::json!({"id": 1})));
+    }
+    #[test]
+    fn json_schema_cache_checks_the_complete_domain_before_reuse() {
+        let object = serde_json::json!({"type":"object","properties":{"x":{"type":"integer"}}});
+        let first = cached_json_schema(&object).unwrap();
+        assert!(first.is_valid(&serde_json::json!({"x":1})));
+        assert!(!first.is_valid(&serde_json::json!({"x":"1"})));
+        let other_schema = serde_json::json!({
+            "type":"object","properties":{"x":{"type":"string"}}
+        });
+        let other = cached_json_schema(&other_schema).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(other.is_valid(&serde_json::json!({"x":"1"})));
+        assert!(!other.is_valid(&serde_json::json!({"x":1})));
+        let again = cached_json_schema(&object).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(!again.is_valid(&serde_json::json!({"x":"1"})));
+    }
+    #[test]
+    fn json_schema_text_cache_reuses_only_the_validated_input() {
+        let text = r#" { "type": "object", "properties": { "x": { "type": "integer" } } } "#;
+        let schema = serde_json::from_str(text).unwrap();
+        let compiled =
+            cached_json_schema_with_input(&schema, Some(JsonSchemaInput::Text(text))).unwrap();
+        let hit = lookup_json_schema_input(JsonSchemaInput::Text(text)).unwrap();
+        assert!(Arc::ptr_eq(&compiled, &hit));
+        let reformatted = text.trim();
+        let same = cached_json_schema_with_input(&schema, Some(JsonSchemaInput::Text(reformatted)))
+            .unwrap();
+        assert!(Arc::ptr_eq(&compiled, &same));
+        assert!(lookup_json_schema_input(JsonSchemaInput::Text(
+            &text.replace("integer", "string")
+        ))
+        .is_none());
+        assert!(!hit.is_valid(&serde_json::json!({"x":"1"})));
+    }
+    #[test]
+    fn json_schema_text_index_does_not_pin_evicted_validators() {
+        let text = r#"{"type":"object","properties":{"x":{"type":"integer"}}}"#;
+        let schema = serde_json::from_str(text).unwrap();
+        let compiled =
+            cached_json_schema_with_input(&schema, Some(JsonSchemaInput::Text(text))).unwrap();
+        let weak = Arc::downgrade(&compiled);
+        JSON_SCHEMA_CACHE.with(|cache| cache.borrow_mut().clear());
+        drop(compiled);
+        assert!(weak.upgrade().is_none());
+        assert!(lookup_json_schema_input(JsonSchemaInput::Text(text)).is_none());
+    }
+    #[test]
+    fn json_schema_binary_index_shares_canonical_validation_without_key_aliasing() {
+        let schema = serde_json::json!({"type":"object","properties":{"x":{"type":"integer"}}});
+        let canonical = cached_json_schema(&schema).unwrap();
+        let bytes = crate::engine::json::from_serde(&schema);
+        let compiled =
+            cached_json_schema_with_input(&schema, Some(JsonSchemaInput::Binary(&bytes))).unwrap();
+        assert!(Arc::ptr_eq(&canonical, &compiled));
+        let hit = lookup_json_schema_input(JsonSchemaInput::Binary(&bytes)).unwrap();
+        assert!(Arc::ptr_eq(&compiled, &hit));
+        let other = crate::engine::json::from_serde(&serde_json::json!({"type":"array"}));
+        assert!(lookup_json_schema_input(JsonSchemaInput::Binary(&other)).is_none());
+        assert!(!hit.is_valid(&serde_json::json!({"x":"1"})));
     }
 }

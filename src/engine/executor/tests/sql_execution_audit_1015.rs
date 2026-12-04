@@ -441,12 +441,12 @@ fn sqlaudit_odku_preserves_generated_and_explicit_insert_ids() {
         .execute_with_session(&mut session, "ALTER TABLE t AUTO_INCREMENT=2000")
         .unwrap();
     engine.execute_with_session(&mut session,"INSERT INTO t(k,v) SELECT CASE WHEN n<=64 THEN 1 ELSE 3 END,n FROM generate_series(1,65) AS s(n) ON DUPLICATE KEY UPDATE v=VALUES(v)").unwrap();
-    assert_eq!(session.statement_insert_id, 2000);
+    assert_eq!(session.statement_insert_id, 2064);
     assert_eq!(
         session
             .last_insert_id
             .load(std::sync::atomic::Ordering::Relaxed),
-        2000
+        2064
     );
     engine.execute_with_session(&mut session,"INSERT INTO t(k,v) VALUES(1,9) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),v=VALUES(v)").unwrap();
     assert_eq!(

@@ -246,6 +246,12 @@ pub(crate) enum InternalErrorKind {
     ShutdownRecoveryRequired,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AdditionalErrorDetails {
+    followup_errors: Vec<QueryError>,
+    data_lock_retry: Option<std::sync::Arc<crate::storage::DataLockRetry>>,
+}
+
 /// Error returned through the query engine and MySQL protocol.
 ///
 /// Fields are private: callers can only inspect a condition through the
@@ -253,17 +259,26 @@ pub(crate) enum InternalErrorKind {
 /// construction outside this module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryError {
+    trigger_origin: bool,
     code: u16,
     sql_state: SqlState,
     message: String,
     spec: Option<ErrorSpec>,
     diagnostic: Option<InternalDiagnostic>,
-    followup_errors: Option<std::sync::Arc<Vec<QueryError>>>,
+    additional_details: Option<std::sync::Arc<AdditionalErrorDetails>>,
     internal_kind: Option<InternalErrorKind>,
     condition_information: Option<std::sync::Arc<std::collections::BTreeMap<&'static str, String>>>,
 }
 
 impl QueryError {
+    pub(crate) fn from_trigger(mut self) -> Self {
+        self.trigger_origin = true;
+        self
+    }
+    pub(crate) fn is_from_trigger(&self) -> bool {
+        self.trigger_origin
+    }
+
     pub fn known(spec: ErrorSpec, message: impl Into<String>) -> Self {
         Self {
             code: spec.code.get(),
@@ -271,9 +286,10 @@ impl QueryError {
             message: message.into(),
             spec: Some(spec),
             diagnostic: None,
-            followup_errors: None,
+            additional_details: None,
             internal_kind: None,
             condition_information: None,
+            trigger_origin: false,
         }
     }
 
@@ -295,9 +311,10 @@ impl QueryError {
             message: message.into(),
             spec: None,
             diagnostic: None,
-            followup_errors: None,
+            additional_details: None,
             internal_kind: None,
             condition_information: None,
+            trigger_origin: false,
         })
     }
 
@@ -319,13 +336,16 @@ impl QueryError {
 
     /// Additional server conditions reported after the primary failure.
     pub(crate) fn with_followup_error(mut self, error: QueryError) -> Self {
-        std::sync::Arc::make_mut(self.followup_errors.get_or_insert_with(Default::default))
+        std::sync::Arc::make_mut(self.additional_details.get_or_insert_with(Default::default))
+            .followup_errors
             .push(error);
         self
     }
 
     pub(crate) fn followup_errors(&self) -> &[QueryError] {
-        self.followup_errors.as_deref().map_or(&[], Vec::as_slice)
+        self.additional_details
+            .as_deref()
+            .map_or(&[], |details| details.followup_errors.as_slice())
     }
 
     pub fn with_diagnostic(mut self, id: &'static str, detail: impl Into<String>) -> Self {
@@ -370,6 +390,16 @@ impl QueryError {
 
     pub(crate) const fn is_internal(&self, kind: InternalErrorKind) -> bool {
         matches!(self.internal_kind, Some(current) if current as u8 == kind as u8)
+    }
+
+    pub(crate) fn with_data_lock_retry(mut self, wait: crate::storage::DataLockRetry) -> Self {
+        std::sync::Arc::make_mut(self.additional_details.get_or_insert_with(Default::default))
+            .data_lock_retry = Some(std::sync::Arc::new(wait));
+        self
+    }
+
+    pub(crate) fn data_lock_retry(&self) -> Option<&std::sync::Arc<crate::storage::DataLockRetry>> {
+        self.additional_details.as_deref()?.data_lock_retry.as_ref()
     }
 
     pub const fn code(&self) -> u16 {

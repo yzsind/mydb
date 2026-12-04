@@ -217,6 +217,10 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
             }
         }
         S::Set(assignments) => {
+            let mut locks = QueryLocks::default();
+            for assignment in assignments {
+                visit::visit_expr(&mut locks, &assignment.value);
+            }
             let persists = assignments.iter().any(|assignment| {
                 matches!(
                     assignment.scope,
@@ -225,11 +229,24 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
             });
             if persists {
                 MAINTENANCE_NONDISPATCH
+            } else if locks.writes_data {
+                DATA_WRITE
             } else {
                 READ_ONLY
             }
         }
 
+        S::Do(expressions) => {
+            let mut locks = QueryLocks::default();
+            for expression in expressions {
+                visit::visit_expr(&mut locks, expression);
+            }
+            if locks.writes_data {
+                DATA_WRITE
+            } else {
+                READ_ONLY
+            }
+        }
         S::Unsupported { kind, .. } => {
             if is_ddl_kind(kind) {
                 CATALOG_DDL
@@ -318,7 +335,6 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
         | S::BackupAdmin { .. }
         | S::BinlogAdmin { .. }
         | S::Noop { .. }
-        | S::Do(_)
         | S::MultiStatement { .. }
         | S::XaRecover { .. }
         | S::FetchSqlCursor { .. }
@@ -331,13 +347,22 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
 struct QueryLocks {
     any: bool,
     exclusive: bool,
-    sequence_write: bool,
+    writes_data: bool,
 }
 impl AstVisitor for QueryLocks {
     fn enter_expr(&mut self, expr: &crate::parser::Expr) {
         if let crate::parser::Expr::Function { name, .. } = expr {
-            if name.eq_ignore_ascii_case("nextval") || name.eq_ignore_ascii_case("setval") {
-                self.sequence_write = true;
+            if [
+                "nextval",
+                "setval",
+                "KEYRING_KEY_GENERATE",
+                "KEYRING_KEY_STORE",
+                "KEYRING_KEY_REMOVE",
+            ]
+            .iter()
+            .any(|function| name.eq_ignore_ascii_case(function))
+            {
+                self.writes_data = true;
                 self.exclusive = true;
             }
         }
@@ -370,7 +395,7 @@ fn query_effects(query: QueryRef<'_>) -> StatementEffects {
     match query {
         QueryRef::Select(select) => {
             let locks = select_locks(select);
-            if locks.sequence_write {
+            if locks.writes_data {
                 DATA_WRITE
             } else if locks.any {
                 LOCKING_READ
@@ -380,7 +405,7 @@ fn query_effects(query: QueryRef<'_>) -> StatementEffects {
         }
         QueryRef::SetOperation(set) => {
             let locks = set_locks(set);
-            if locks.sequence_write {
+            if locks.writes_data {
                 DATA_WRITE
             } else if locks.any {
                 LOCKING_READ

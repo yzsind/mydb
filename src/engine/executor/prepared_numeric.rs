@@ -37,14 +37,20 @@ pub(super) fn bind(
         qualify_statement_tables(db, session, &mut bound)
     });
     result?;
-    // Views can gain a precision-dependent expression after ALTER VIEW.
-    if !depends_on_precision(&bound) && objects.is_empty() {
-        return Ok(None);
-    }
     // Precision binding is independent of parameter-domain inference. Unknown
     // function signatures retain their original parameter evaluation without
     // making constant division depend on EXECUTE-time session variables.
     let parameters = parameters::derive(&bound, db).unwrap_or_default();
+    // JSON has no SQL numeric/string domain until the first execution. Keep
+    // that binding on the prepared handle so later strings use the retained
+    // numeric domain rather than changing JSON scalar comparison semantics.
+    let dynamic_json = parameters
+        .iter()
+        .any(|domain| *domain == Some(crate::engine::api::PreparedNumericType::JsonScalar));
+    // Views can gain a precision-dependent expression after ALTER VIEW.
+    if !depends_on_precision(&bound) && objects.is_empty() && !dynamic_json {
+        return Ok(None);
+    }
     let mut deps = smallvec::SmallVec::<[crate::engine::cache::PlanDep; 4]>::new();
     for usage in dispatch::collect_statement_table_uses(&bound) {
         let key = qualification::qualify_table_name(session, &usage.table);

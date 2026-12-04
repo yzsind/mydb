@@ -335,3 +335,12 @@ The engine additionally enforces decimal precision/scale, finite floating ranges
 vector shape and SQL conversion rules. SQL FLOAT nonfinite output is JSON null;
 DOUBLE nonfinite output uses the non_finite object. A schema cannot encode every
 SQL type conversion or the lexical distinction between 1 and 1.0.
+
+Session admission reserves both a global slot (`rest_max_sessions`, default 256)
+and an API-key slot (`rest_max_sessions_per_key`, default 64 with the default
+global pool; reduced for smaller pools) before initializing
+SQL state. Exhausting a key returns HTTP 429 `SESSION_QUOTA_EXCEEDED`; other keys
+can use remaining global capacity. SQL account connection limits still apply.
+The quota covers REST and MCP sessions, including temporary SQL sessions, and
+is released only after cleanup completes. Concurrent initialization is also
+bounded by `rest_max_inflight`.

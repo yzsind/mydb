@@ -724,10 +724,11 @@ impl Database {
             }
         }
         let names = check_constraint_names_in_schema(
+            self,
             &catalog,
             &source.database,
             Some(&source.qualified_name()),
-        );
+        )?;
         ensure_check_constraint_names_available(&names, &candidate.check_constraints)?;
         if actions
             .iter()
@@ -758,6 +759,17 @@ impl Database {
     ) -> Result<(), QueryError> {
         let started = Instant::now();
         let timeout = crate::storage::txn::metadata_wait_timeout();
+        let requests: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let (db, table) = split_table_name(DEFAULT_DATABASE, name);
+                MdlRequest {
+                    key: MdlObjectKey::table(&db, &table),
+                    lock_type: MdlLockType::SharedNoWrite,
+                }
+            })
+            .collect();
+        let mut process_wait = None;
         loop {
             if !cleanup {
                 self.ensure_operational()?;
@@ -770,25 +782,27 @@ impl Database {
                     }
                 }
             }
-            let requests = names
-                .iter()
-                .map(|name| {
-                    let (db, table) = split_table_name(DEFAULT_DATABASE, name);
-                    MdlRequest {
-                        key: MdlObjectKey::table(&db, &table),
-                        lock_type: MdlLockType::SharedNoWrite,
-                    }
-                })
-                .collect();
             match self.acquire_mdl(
                 owner,
                 Some(owner),
                 MdlDuration::Transaction,
-                requests,
+                requests.clone(),
                 "ddl/online-constraint/barrier",
             ) {
                 Ok(()) => return Ok(()),
                 Err(err) if is_lock_wait_pending_error(&err) => {
+                    process_wait.get_or_insert_with(|| {
+                        use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
+                        let details = crate::storage::mdl::MdlRetryWait {
+                            owner,
+                            requests: requests.clone(),
+                        };
+                        crate::engine::cancel::enter_wait_since(
+                            WaitEvent::MetadataLock,
+                            WaitTarget::MetadataRetry(std::sync::Arc::new(details)),
+                            None,
+                        )
+                    });
                     self.mdl.clear_pending_for_owner(owner);
                     self.notify_non_row_lock_waiters();
                     if !cleanup && started.elapsed() >= timeout {
@@ -1403,10 +1417,11 @@ impl Database {
             {
                 let mut catalog = self.catalog_write()?;
                 let schema_names = check_constraint_names_in_schema(
+                    self,
                     &catalog,
                     &source.database,
                     Some(&source.qualified_name()),
-                );
+                )?;
                 ensure_check_constraint_names_available(
                     &schema_names,
                     &candidate.check_constraints,

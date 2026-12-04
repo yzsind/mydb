@@ -301,6 +301,7 @@ const BACKUP_DIRS: &[&str] = &[
     "system/catalog",
     "system/undo",
     "system/object-owners",
+    "system/lob-reclaim",
 ];
 /// Authoritative sidecars that are not stored under `schemas/`. They are
 /// append/checkpoint managed and must be seeded with the heap snapshot; WAL
@@ -1373,6 +1374,7 @@ const INSTALL_TARGETS: &[&str] = &[
     "system/sys_config.json",
     "system/undo",
     "system/object-owners",
+    "system/lob-reclaim",
     "system/wal",
     "system/commit-ledger.v1",
     "system/commit-clock.v1",
@@ -1459,6 +1461,7 @@ fn validate_backup_relative_path(relative: &str) -> Result<(), QueryError> {
         || relative.starts_with("system/catalog/")
         || relative.starts_with("system/undo/")
         || relative.starts_with("system/object-owners/")
+        || relative.starts_with("system/lob-reclaim/")
         || BACKUP_FILES.contains(&relative);
     if !allowed {
         return Err(error(

@@ -127,7 +127,7 @@ pub async fn run_sender(
     // -------- Handshake --------
     let inbound = tokio::select! {
         _ = env.shutdown.notified() => return Ok(()),
-        result = tokio::time::timeout(Duration::from_secs(10), protocol::read_frame_async(&mut reader)) => {
+        result = tokio::time::timeout(Duration::from_secs(10), protocol::read_handshake_async(&mut reader)) => {
             result.map_err(|_| error(
                 crate::error::catalog::ER_NET_READ_ERROR,
                 "replication handshake timed out",

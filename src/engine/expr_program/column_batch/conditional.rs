@@ -40,6 +40,7 @@ impl<'a> Conditional<'a> {
                 results,
                 else_result,
                 result_coercion,
+                ..
             } => (
                 Choice::Case {
                     operand: operand.as_deref(),

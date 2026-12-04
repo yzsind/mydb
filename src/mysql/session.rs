@@ -3326,6 +3326,7 @@ where
             Ok(pair) => pair,
             Err(join_err) => {
                 let err = self.recover_join_error(join_err);
+                self.context.close_after_response = true;
                 self.write_error_packet(self.command_response_sequence, &err)
                     .await?;
                 return Ok(());
@@ -3333,12 +3334,24 @@ where
         };
         if let Err(err) = result {
             self.restore_context(old_context);
+            self.context.close_after_response = true;
             self.write_error_packet(self.command_response_sequence, &err)
                 .await?;
             return Ok(());
         }
 
-        let fresh = old_context.fresh_after_connection_reset();
+        let fresh = match self.engine.fresh_connection_context(&old_context) {
+            Ok(fresh) => fresh,
+            Err(err) => {
+                self.restore_context(old_context);
+                self.context.close_after_response = true;
+                return self
+                    .write_error_packet(self.command_response_sequence, &err)
+                    .await;
+            }
+        };
+        let mut fresh = fresh;
+        apply_client_ignore_space(self.capabilities, &mut fresh);
         self.restore_context(old_context.with_inner(Box::new(fresh)));
         self.clear_prepared();
         self.parsed_statement_l0 = None;
@@ -4386,7 +4399,7 @@ where
         // make it unobservable precisely when every worker is occupied by a
         // long SLEEP/lock wait. Execute it on the connection task instead;
         // no storage I/O or row scan is involved.
-        if let Some(full) = show_processlist_full(&sql) {
+        if let Some(full) = show_processlist_full(&sql, lex_mode) {
             let result = if let Some(snapshot) =
                 self.engine
                     .processlist_snapshot(&mut self.context, &sql, full, true)
@@ -4958,9 +4971,10 @@ where
 
     async fn handle_load_data_local(
         &mut self,
-        _sql: String,
+        sql: String,
         #[allow(unused_mut)] mut load_stmt: crate::parser::LoadData,
     ) -> io::Result<()> {
+        load_stmt.source_sql = Some(Arc::from(sql));
         if let Some(err) = self.context.cancelled_error() {
             return self.write_query_response(Err(err)).await;
         }
@@ -5031,15 +5045,25 @@ where
             )
             .await?;
 
+        let upload = self.handle.as_ref().and_then(|handle| {
+            handle.enter_process_work_with_priority(
+                handle.process_statement(),
+                "load_data_upload",
+                "bytes_received",
+                None,
+                crate::engine::process_diagnostics::WorkPriority::Blocking,
+            )
+        });
         #[cfg(unix)]
         {
             return self
-                .handle_load_data_local_streaming_after_request(load_stmt)
+                .handle_load_data_local_streaming_after_request(load_stmt, upload)
                 .await;
         }
 
         #[cfg(not(unix))]
         {
+            let mut upload = upload;
             // Track the sequence id of the last packet we received from the
             // client. The MySQL wire protocol requires every reply in a
             // command exchange to increment by one against the previous
@@ -5069,6 +5093,9 @@ where
                         break;
                     }
                     Some(packet) => {
+                        if let Some(progress) = upload.as_mut() {
+                            progress.advance(packet.payload.len() as u64);
+                        }
                         if staging_error.is_none() {
                             if let Err(err) =
                                 staging.push(&packet.payload, &data_dir, self.connection_id)
@@ -5083,6 +5110,7 @@ where
                     None => return Ok(()),
                 }
             }
+            drop(upload);
             let response_seq = last_seq.wrapping_add(1);
             if let Some(err) = staging_error {
                 return self.write_query_response_at(Err(err), response_seq).await;
@@ -5135,6 +5163,7 @@ where
     async fn handle_load_data_local_streaming_after_request(
         &mut self,
         mut load_stmt: crate::parser::LoadData,
+        mut upload: Option<crate::engine::process_diagnostics::WorkGuard>,
     ) -> io::Result<()> {
         use tokio::io::AsyncWriteExt;
 
@@ -5196,6 +5225,9 @@ where
             match packet {
                 Some(packet) if packet.payload.is_empty() => break packet.sequence_id,
                 Some(packet) => {
+                    if let Some(progress) = upload.as_mut() {
+                        progress.advance(packet.payload.len() as u64);
+                    }
                     if pipe_error.is_none() {
                         let write = tokio::select! {
                             biased;
@@ -5239,6 +5271,7 @@ where
                 }
             }
         };
+        drop(upload);
         let response_seq = last_seq.wrapping_add(1);
         // BufWriter shutdown flushes the final partial block before EOF.
         // A failed/cancelled flush must not let the reader commit a prefix.
@@ -5378,14 +5411,19 @@ where
                 .await?;
             return Ok(());
         }
-        let inline_preparation = match self.try_catalog_read_permit() {
+        let processlist = show_processlist_full(&effective_sql, lex_mode).and_then(|full| {
+            self.engine
+                .processlist_result_columns()
+                .map(|columns| Ok((Arc::new(Statement::ShowProcesslist { full }), columns)))
+        });
+        let inline_preparation = processlist.or_else(|| match self.try_catalog_read_permit() {
             Ok(_catalog) => self.engine.try_prepare_cached_inline(
                 &mut self.context,
                 &effective_sql,
                 param_count,
             ),
             Err(()) => None,
-        };
+        });
         let preparation = match inline_preparation {
             Some(result) => result,
             None => {
@@ -5841,6 +5879,30 @@ where
         }
         if let Some(entry) = self.prepared.get_mut(&statement_id) {
             entry.cursor = None;
+        }
+        if param_count == 0 {
+            let show_processlist =
+                self.prepared
+                    .get(&statement_id)
+                    .and_then(|entry| match entry.parsed.as_deref() {
+                        Some(Statement::ShowProcesslist { full }) => Some(*full),
+                        _ => None,
+                    });
+            if let Some(full) = show_processlist {
+                if let Some(result) =
+                    self.engine
+                        .processlist_snapshot(&mut self.context, &sql, full, true)
+                {
+                    return self
+                        .finish_prepared_statement_execute(
+                            statement_id,
+                            cursor_requested,
+                            DdlCacheScope::None,
+                            result,
+                        )
+                        .await;
+                }
+            }
         }
         if has_parsed_template {
             if !cursor_requested && param_count == 0 {
@@ -8066,10 +8128,11 @@ where
                 .await?;
             seq = seq.wrapping_add(1);
         }
-        // Trailing EOF — MySQL's COM_FIELD_LIST always uses the legacy
-        // EOF packet format (the deprecate-EOF capability bit doesn't
-        // apply to this command surface).
-        let eof = eof_packet_with_status(self.server_status());
+        let eof = if self.client_capabilities() & CLIENT_DEPRECATE_EOF != 0 {
+            eof_as_ok_packet_with_status_warnings(self.server_status(), 0)
+        } else {
+            eof_packet_with_status(self.server_status()).to_vec()
+        };
         self.codec.write_packet(&mut self.stream, seq, &eof).await
     }
 
@@ -8128,7 +8191,14 @@ where
                     .await;
             }
         }
-        self.write_ok_packet(self.command_response_sequence).await
+        let eof = if self.client_capabilities() & CLIENT_DEPRECATE_EOF != 0 {
+            eof_as_ok_packet_with_status_warnings(self.server_status(), 0)
+        } else {
+            eof_packet_with_status(self.server_status()).to_vec()
+        };
+        self.codec
+            .write_packet(&mut self.stream, self.command_response_sequence, &eof)
+            .await
     }
 
     /// Move the session context out for a blocking-pool closure and install
@@ -9811,7 +9881,7 @@ where
     W: AsyncWrite + Unpin,
 {
     // CLIENT_OPTIONAL_RESULTSET_METADATA: the column-count packet is
-    // prefixed with a `metadata_follows` byte (1 = FULL, 0 = NONE).
+    // followed by a `metadata_follows` byte (1 = FULL, 0 = NONE).
     // mydb always sends FULL — emitting NONE requires the client to
     // already hold matching cached metadata, which we have no SQL
     // surface to opt into (`SET resultset_metadata=NONE` is the only
@@ -9822,6 +9892,7 @@ where
     let mut column_count = Vec::new();
     let send_metadata =
         client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA == 0 || metadata_full;
+    write_lenenc_int(&mut column_count, columns.len() as u64);
     if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0 {
         column_count.push(if send_metadata {
             crate::mysql::protocol::RESULTSET_METADATA_FULL
@@ -9829,7 +9900,6 @@ where
             crate::mysql::protocol::RESULTSET_METADATA_NONE
         });
     }
-    write_lenenc_int(&mut column_count, columns.len() as u64);
     let mut sequence_id = batch
         .write_packet_seq(first_sequence_id, &column_count)
         .await?;
@@ -9867,15 +9937,20 @@ where
 {
     // Mirror `write_result_set_header_batched`'s metadata_follows byte.
     // The cached `column_count_packet` is the bare lenenc int; we
-    // prepend the byte at write time rather than caching two variants,
+    // append the byte at write time rather than caching two variants,
     // because flipping CLIENT_OPTIONAL_RESULTSET_METADATA is a
     // per-connection negotiation and the prepared metadata is shared
     // across sessions.
     let column_count_with_flag: Vec<u8>;
     let column_count_bytes: &[u8] = if client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0
     {
-        column_count_with_flag = std::iter::once(crate::mysql::protocol::RESULTSET_METADATA_FULL)
-            .chain(metadata.column_count_packet.iter().copied())
+        column_count_with_flag = metadata
+            .column_count_packet
+            .iter()
+            .copied()
+            .chain(std::iter::once(
+                crate::mysql::protocol::RESULTSET_METADATA_FULL,
+            ))
             .collect();
         &column_count_with_flag
     } else {
@@ -9904,8 +9979,8 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut payload = Vec::with_capacity(10);
-    payload.push(crate::mysql::protocol::RESULTSET_METADATA_NONE);
     write_lenenc_int(&mut payload, column_count as u64);
+    payload.push(crate::mysql::protocol::RESULTSET_METADATA_NONE);
     batch.write_packet(first_sequence_id, &payload).await
 }
 
@@ -11414,15 +11489,33 @@ fn is_simple_session_set_sql(sql: &str) -> bool {
         })
 }
 
-fn show_processlist_full(sql: &str) -> Option<bool> {
-    let mut words = sql.trim().trim_end_matches(';').split_ascii_whitespace();
-    if !words.next()?.eq_ignore_ascii_case("SHOW") {
+fn show_processlist_full(sql: &str, mode: crate::sql_lex::SqlLexMode) -> Option<bool> {
+    let skip =
+        |at| crate::sql_lex::skip_trivia(sql, at, mode, crate::parser::MYSQL_VERSION_ID, true).ok();
+    let word = |at| {
+        let start = skip(at)?;
+        let end = start
+            + sql.as_bytes()[start..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphabetic())
+                .count();
+        Some((&sql[start..end], end))
+    };
+    let (show, at) = word(0)?;
+    if !show.eq_ignore_ascii_case("SHOW") {
         return None;
     }
-    let next = words.next()?;
+    let (next, at) = word(at)?;
     let full = next.eq_ignore_ascii_case("FULL");
-    let command = if full { words.next()? } else { next };
-    (command.eq_ignore_ascii_case("PROCESSLIST") && words.next().is_none()).then_some(full)
+    let (command, at) = if full { word(at)? } else { (next, at) };
+    if !command.eq_ignore_ascii_case("PROCESSLIST") {
+        return None;
+    }
+    let mut tail = skip(at)?;
+    while sql.as_bytes().get(tail) == Some(&b';') {
+        tail = skip(tail + 1)?;
+    }
+    (tail == sql.len()).then_some(full)
 }
 
 fn apply_client_ignore_space(capabilities: NegotiatedCapabilities, context: &mut SessionContext) {
@@ -12145,6 +12238,10 @@ fn bind_sql_params(
 #[cfg(test)]
 #[path = "session/prepared_explain_tests.rs"]
 mod prepared_explain_tests;
+
+#[cfg(test)]
+#[path = "session/processlist_tests.rs"]
+mod processlist_tests;
 
 #[cfg(test)]
 mod tests {
@@ -14592,7 +14689,7 @@ mod tests {
             .await
             .unwrap();
         let enabled_ok = read_packet(&mut client).await.unwrap().unwrap();
-        assert_eq!(enabled_ok.payload[0], 0x00);
+        assert_eq!(enabled_ok.payload[0], 0xfe);
 
         write_packet(&mut client, 0, &multi_query).await.unwrap();
         let first_batch_ok = read_packet(&mut client).await.unwrap().unwrap();
@@ -14610,7 +14707,7 @@ mod tests {
             .await
             .unwrap();
         let disabled_ok = read_packet(&mut client).await.unwrap().unwrap();
-        assert_eq!(disabled_ok.payload[0], 0x00);
+        assert_eq!(disabled_ok.payload[0], 0xfe);
 
         write_packet(&mut client, 0, &multi_query).await.unwrap();
         let disabled_again_error = read_packet(&mut client).await.unwrap().unwrap();
@@ -15979,7 +16076,7 @@ mod tests {
         assert_eq!(column_count.sequence_id, 1);
         assert_eq!(
             column_count.payload,
-            vec![RESULTSET_METADATA_NONE, 1],
+            vec![1, RESULTSET_METADATA_NONE],
             "EXECUTE should reuse prepared metadata instead of resending column definitions"
         );
         let row = read_packet(&mut client).await.unwrap().unwrap();
@@ -17079,3 +17176,6 @@ mod release1202_header_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod release_report_tests;

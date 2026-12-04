@@ -680,6 +680,9 @@ pub(crate) fn status_var_defs() -> &'static [StatusVarDef] {
         );
         add(
             &[
+                "Audit_log_enabled",
+                "Audit_log_dropped_events",
+                "Audit_log_open_errors",
                 "Mydb_recyclebin_pressure",
                 "Mydb_recyclebin_pressure_purges",
                 "Mydb_recyclebin_cleanup_failures",

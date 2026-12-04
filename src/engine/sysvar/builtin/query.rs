@@ -1003,15 +1003,24 @@ pub(crate) fn register(reg: &mut Registry) {
         SysVarValue::String("/usr/share/mysql/".to_string()),
     ));
 
-    // max_join_size — Both. Advisory in mydb.
-    register_settable_uint(
-        reg,
-        "max_join_size",
-        Scope::Both,
-        1,
-        i64::MAX,
-        "Maximum rows from a JOIN before refusal.",
-    );
+    reg.register(SysVar::session_backed(
+        SysVarDef::new(
+            "max_join_size",
+            Scope::Both,
+            DataType::UInt {
+                min: 1,
+                max: u64::MAX,
+            },
+        )
+        .with_doc("Maximum estimated rows examined when sql_big_selects is disabled."),
+        |ctx| SysVarValue::UInt(ctx.session.map_or(u64::MAX, |s| s.sysvars.max_join_size)),
+        |ctx, value| {
+            let limit = value.as_u64().unwrap();
+            ctx.session.sysvars.max_join_size = limit;
+            ctx.session.sysvars.sql_big_selects = limit == u64::MAX;
+            Ok(())
+        },
+    ));
     register_settable_uint(
         reg,
         "max_sort_length",

@@ -4263,7 +4263,7 @@ impl IndexFile {
                         // and its deferred pins already exist at this point, so
                         // silently dropping `false` loses redo and strands the
                         // frames permanently unflushable. Fall back to the
-                        // canonical eager append and always balance every pin.
+                        // canonical eager append; failed publication keeps every pin.
                         let appended = self
                             .publish_wal_before_eager_index_write(txn_id, wal_owner)
                             .and_then(|()| {
@@ -4279,9 +4279,12 @@ impl IndexFile {
                                 }
                             }
                             Err(err) => {
-                                for key in &keys {
-                                    self.buffer_pool.finalize_deferred(key, 0);
+                                if !keys.is_empty() {
+                                    if let Some(db) = wal_owner {
+                                        db.quarantine_mvcc(format!("transaction {txn_id} deferred index WAL append failed: {}; restart recovery required", err.message()));
+                                    }
                                 }
+                                // Keep the unlogged image pinned until restart recovery.
                                 return Err(err);
                             }
                         }
@@ -5156,10 +5159,13 @@ impl IndexFile {
                 lsn
             }
             Err(err) => {
-                // Never make an unlogged dirty image flushable at LSN zero.
-                for key in &keys {
-                    let _ = self.buffer_pool.discard_page(key);
+                if !keys.is_empty() {
+                    if let Some(db) = wal_owner {
+                        db.quarantine_mvcc(format!("transaction {txn_id} deferred index WAL append failed: {}; restart recovery required", err.message()));
+                    }
                 }
+                // Shared leaves may contain committed, unflushed changes.
+                // Keep both those bytes and the deferred pins until recovery.
                 return Err(err);
             }
         };
@@ -7790,8 +7796,10 @@ impl IndexFile {
                         lsn
                     }
                     Err(err) => {
-                        for key in &keys {
-                            let _ = self.buffer_pool.discard_page(key);
+                        if !keys.is_empty() {
+                            if let Some(db) = wal_owner {
+                                db.quarantine_mvcc(format!("transaction {txn_id} deferred index WAL append failed: {}; restart recovery required", err.message()));
+                            }
                         }
                         return Err(err);
                     }
@@ -14982,7 +14990,9 @@ impl<'a> LeafPayloadHeader<'a> {
                 match read_u8_checked(self.payload, cursor)? {
                     0 => return Ok(None),
                     1 => i128::from(read_i64_checked(self.payload, cursor)?),
-                    2 => i128::from(read_u64_checked(self.payload, cursor)?),
+                    tag if is_unsigned_key_tag(tag) => {
+                        i128::from(read_unsigned_key_part(self.payload, cursor, tag)?)
+                    }
                     9 => i128::from(read_i32_checked(self.payload, cursor)?),
                     10 | 11 => i128::from(read_i64_checked(self.payload, cursor)?),
                     12 => {
@@ -17352,6 +17362,28 @@ mod raw_leaf_mutation_tests {
                 entries[11].key.clone()
             ]
         );
+    }
+
+    #[test]
+    fn p1_issue_190_runtime_filter_decodes_all_unsigned_key_tags() {
+        let values = [0, 1, 63, 64, 255, 256, 65_535, 65_536, 0xff_ffff,
+            0x100_0000, u64::from(u32::MAX), u64::from(u32::MAX) + 1,
+            i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX];
+        let entries = values.iter().enumerate().map(|(slot, value)| IndexEntry {
+            key: IndexKey::from(vec![KeyPart::UInt(*value), KeyPart::Bytes(vec![7, 9])]),
+            row_id: RowId { page_id: 9, slot_id: slot as u16 },
+        }).collect::<Vec<_>>();
+        let bytes = repack(&entries, 17);
+        assert_eq!(parse_leaf_payload_header(&bytes).unwrap().key_layout, KEY_LAYOUT_GENERIC);
+        let pulled = range_leaf_entries_page_bytes_filtered_first_int(
+            &bytes, None, None, 0, true, None, true, usize::MAX,
+            |value| value.is_some_and(|value| value & 1 != 0),
+        ).unwrap();
+        let expected = entries.iter().zip(values).filter(|(_, value)| value & 1 != 0)
+            .map(|(entry, _)| entry.clone()).collect::<Vec<_>>();
+        assert_eq!(pulled.entries, expected);
+        assert_eq!(pulled.examined, values.len());
+        assert_eq!(pulled.rejected, values.len() - expected.len());
     }
 
     fn assert_matches_oracle(bytes: &mut [u8], oracle: &[IndexEntry], min_txn_id: u64) {

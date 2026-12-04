@@ -232,7 +232,10 @@ jobs:
       # GPL upstream inputs remain uncommitted; fetch the pinned oracle used by
       # scripts/mtr_import.sh and hold this high-signal cluster to its audited
       # statement-level blocker budget. The budget may only move downward.
-      - run: scripts/mtr_import.sh type_float type_enum type_set type_year
+      - run: scripts/mtr_import.sh type_float type_enum type_set
+      # YEAR arithmetic changed again on upstream trunk. Hold this cluster
+      # to the supported MySQL 8.0.46 semantics, including signed YEAR().
+      - run: MTR_REF=0a7df2e4693d8f10901a26034ae6257699356e30 scripts/mtr_import.sh type_year
       - run: test -s tests/mydb-test/triage/t/main/type_float.test && test -s tests/mydb-test/triage/t/main/type_enum.test && test -s tests/mydb-test/triage/t/main/type_set.test && test -s tests/mydb-test/triage/t/main/type_year.test
       - name: Run statement-level compatibility budget
         env:

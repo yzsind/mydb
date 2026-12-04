@@ -323,6 +323,22 @@ pub(in crate::parser) fn parse_user_statement(sql: &str) -> Result<Option<Statem
         } else {
             cursor.account()?
         };
+        if !create && users.is_empty() && cursor.keyword(b"DEFAULT")? {
+            cursor.expect_keyword(b"ROLE")?;
+            let to = vec![account];
+            let roles = if cursor.keyword(b"ALL")? {
+                crate::parser::SetDefaultRole::All { to }
+            } else if cursor.keyword(b"NONE")? {
+                crate::parser::SetDefaultRole::None { to }
+            } else {
+                crate::parser::SetDefaultRole::Roles {
+                    roles: cursor.accounts()?,
+                    to,
+                }
+            };
+            cursor.finish()?;
+            return Ok(Some(Statement::SetDefaultRole(roles)));
+        }
         let mut user = empty_user(account, current_user, optional);
         masks.push(options(&mut cursor, &mut user, create, &mut default_roles)?);
         users.push(user);

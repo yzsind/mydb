@@ -1788,12 +1788,46 @@ fn flatten_lazy_union_all_branches<'q>(
     let Some(SubQuery::SetOp(setop)) = select.derived.as_ref() else {
         return None;
     };
-    let branches = flatten_union_all_branches(setop)?;
+    let mut branches = flatten_union_all_branches(setop)?;
     if !select.projection.iter().all(|item| match item {
         SelectItem::Expr { expr, alias } => alias.is_none() && matches!(expr, Expr::Identifier(_)),
         SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => false,
     }) {
         return None;
+    }
+    let names: Vec<_> = branches
+        .first()?
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::Expr { expr, alias } => alias.clone().or_else(|| expr_output_name(expr)),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let positions: Vec<_> = select
+        .projection
+        .iter()
+        .map(|item| {
+            let SelectItem::Expr {
+                expr: Expr::Identifier(name),
+                ..
+            } = item
+            else {
+                return None;
+            };
+            let mut matches = names
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| candidate.eq_ignore_ascii_case(name));
+            let (position, _) = matches.next()?;
+            matches.next().is_none().then_some(position)
+        })
+        .collect::<Option<_>>()?;
+    for branch in &mut branches {
+        branch.projection = positions
+            .iter()
+            .map(|&position| branch.projection.get(position).cloned())
+            .collect::<Option<_>>()?;
     }
     Some(branches)
 }
@@ -1860,6 +1894,13 @@ fn aggregate_union_consumer_supported(cte: &CteDef, dep_name: &str) -> bool {
         .joins
         .iter()
         .any(|j| j.table.name.eq_ignore_ascii_case(dep_name) || j.derived.is_some())
+    {
+        return false;
+    }
+    if select
+        .selection
+        .as_ref()
+        .is_some_and(super::prepared_dml::expr_contains_subquery)
     {
         return false;
     }
@@ -2024,71 +2065,22 @@ fn expr_output_name(expr: &Expr) -> Option<String> {
 }
 
 fn rewrite_dep_refs_expr(expr: &mut Expr, dep_name: &str, map: &HashMap<String, Expr>) {
-    match expr {
-        Expr::Identifier(name) => {
-            if let Some(replacement) = map.get(&name.to_ascii_lowercase()) {
-                *expr = replacement.clone();
-            }
-        }
-        Expr::CompoundIdentifier(parts) => {
-            if parts.len() >= 2
-                && parts[parts.len() - 2].eq_ignore_ascii_case(dep_name)
-                && map.contains_key(&parts[parts.len() - 1].to_ascii_lowercase())
+    crate::parser::visit::rewrite_value_expr(expr, |node| {
+        let name = match node {
+            Expr::Identifier(name) => Some(&*name),
+            Expr::CompoundIdentifier(parts)
+                if parts.len() >= 2 && parts[parts.len() - 2].eq_ignore_ascii_case(dep_name) =>
             {
-                *expr = map[&parts[parts.len() - 1].to_ascii_lowercase()].clone();
+                parts.last()
             }
+            _ => None,
+        };
+        if let Some(replacement) = name.and_then(|name| map.get(&name.to_ascii_lowercase())) {
+            *node = replacement.clone();
+            return false;
         }
-        Expr::Binary { left, right, .. } => {
-            rewrite_dep_refs_expr(left, dep_name, map);
-            rewrite_dep_refs_expr(right, dep_name, map);
-        }
-        Expr::Unary { expr, .. }
-        | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr)
-        | Expr::GroupKeyRef { expr, .. } => rewrite_dep_refs_expr(expr, dep_name, map),
-        Expr::Function { args, .. } => {
-            for arg in args {
-                rewrite_dep_refs_expr(arg, dep_name, map);
-            }
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            if let Some(operand) = operand {
-                rewrite_dep_refs_expr(operand, dep_name, map);
-            }
-            for condition in conditions {
-                rewrite_dep_refs_expr(condition, dep_name, map);
-            }
-            for result in results {
-                rewrite_dep_refs_expr(result, dep_name, map);
-            }
-            if let Some(else_result) = else_result {
-                rewrite_dep_refs_expr(else_result, dep_name, map);
-            }
-        }
-        Expr::InList { expr, list, .. } => {
-            rewrite_dep_refs_expr(expr, dep_name, map);
-            for item in list {
-                rewrite_dep_refs_expr(item, dep_name, map);
-            }
-        }
-        Expr::Like { expr, pattern, .. } => {
-            rewrite_dep_refs_expr(expr, dep_name, map);
-            rewrite_dep_refs_expr(pattern, dep_name, map);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            rewrite_dep_refs_expr(expr, dep_name, map);
-            rewrite_dep_refs_expr(low, dep_name, map);
-            rewrite_dep_refs_expr(high, dep_name, map);
-        }
-        _ => {}
-    }
+        true
+    });
 }
 
 fn merge_union_aggregate_partials(
@@ -2155,57 +2147,30 @@ fn merge_sum_value(dst: &mut Value, src: &Value) -> Result<(), QueryError> {
 }
 
 fn add_values_for_union_agg(left: &Value, right: &Value) -> Result<Value, QueryError> {
-    match (left, right) {
-        (Value::DecimalCompact(lm, ls), Value::DecimalCompact(rm, rs)) => {
-            let scale = (*ls).max(*rs);
-            let l = (*lm as i128)
-                .checked_mul(10i128.pow((scale - *ls) as u32))
-                .ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                        "decimal overflow in UNION aggregate merge",
-                    )
-                })?;
-            let r = (*rm as i128)
-                .checked_mul(10i128.pow((scale - *rs) as u32))
-                .ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                        "decimal overflow in UNION aggregate merge",
-                    )
-                })?;
-            let sum = l.checked_add(r).ok_or_else(|| {
-                error(
-                    crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                    "decimal overflow in UNION aggregate merge",
-                )
-            })?;
-            if let Ok(mag) = i64::try_from(sum) {
-                Ok(Value::DecimalCompact(mag, scale))
-            } else {
-                Ok(Value::Double((sum as f64) / 10f64.powi(i32::from(scale))))
-            }
-        }
-        (Value::Int(l), Value::Int(r)) => l.checked_add(*r).map(Value::Int).ok_or_else(|| {
+    if let (Some(left), Some(right)) = (left.exact_decimal(), right.exact_decimal()) {
+        return crate::util::decimal::exact_binary(
+            left.as_ref(),
+            crate::util::decimal::DecimalBinaryOp::Add,
+            right.as_ref(),
+            crate::util::decimal::DecimalContext::default(),
+        )
+        .map_err(|message| error(crate::error::catalog::ER_DATA_OUT_OF_RANGE, message))?
+        .map(Value::from_exact_decimal)
+        .ok_or_else(|| {
             error(
                 crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                "integer overflow in UNION aggregate merge",
+                "invalid UNION aggregate sum",
             )
-        }),
-        (Value::UInt(l), Value::UInt(r)) => l.checked_add(*r).map(Value::UInt).ok_or_else(|| {
-            error(
-                crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                "integer overflow in UNION aggregate merge",
-            )
-        }),
-        (Value::Double(l), Value::Double(r)) => Ok(Value::Double(l + r)),
-        (Value::Float(l), Value::Float(r)) => Ok(Value::Float(l + r)),
-        _ => {
-            let l = crate::engine::expr::numeric(left)?;
-            let r = crate::engine::expr::numeric(right)?;
-            Ok(Value::Double(l + r))
-        }
+        });
     }
+    let sum = crate::engine::expr::numeric(left)? + crate::engine::expr::numeric(right)?;
+    if !sum.is_finite() {
+        return Err(error(
+            crate::error::catalog::ER_DATA_OUT_OF_RANGE,
+            "DOUBLE overflow in UNION aggregate merge",
+        ));
+    }
+    Ok(Value::Double(sum))
 }
 
 pub(super) fn validate_cte_names(ctes: &[CteDef]) -> Result<Vec<String>, QueryError> {

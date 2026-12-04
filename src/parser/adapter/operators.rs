@@ -386,6 +386,8 @@ fn validate_complexity(tokens: &[TokenWithSpan]) -> Result<(), ParserError> {
             | Token::Div
             | Token::Mod
             | Token::Eq
+            | Token::DoubleEq
+            | Token::Overlap
             | Token::Neq
             | Token::Lt
             | Token::Gt
@@ -420,6 +422,8 @@ fn validate_complexity(tokens: &[TokenWithSpan]) -> Result<(), ParserError> {
                         | Keyword::IN
                         | Keyword::BETWEEN
                         | Keyword::NOT
+                        | Keyword::COLLATE
+                        | Keyword::MEMBER
                 ) =>
             {
                 operators.last_mut().unwrap().chain += 1;

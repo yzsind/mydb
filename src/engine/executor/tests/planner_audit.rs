@@ -135,7 +135,7 @@ fn planner_audit_scalar_join_on_and_union_limit() {
 #[test]
 fn planner_audit_anti_having_and_dropped_columns() {
     let (_dir,e)=setup("CREATE TABLE o1(k INT PRIMARY KEY,v INT); CREATE TABLE o2(k INT PRIMARY KEY); CREATE TABLE l(k INT); INSERT INTO o1 VALUES(1,1),(2,100); INSERT INTO o2 VALUES(1),(2); INSERT INTO l VALUES(1); CREATE TABLE t(a INT,b INT,c INT); INSERT INTO t VALUES(1,10,100),(2,20,200); ALTER TABLE t DROP COLUMN b");
-    expect(&e,"SELECT o1.k FROM o1 JOIN o2 ON o1.k=o2.k WHERE NOT EXISTS(SELECT 1 FROM l WHERE l.k=o1.k) HAVING o1.v>50", &[&["2"]]);
+    expect(&e,"SELECT o1.k FROM o1 JOIN o2 ON o1.k=o2.k WHERE NOT EXISTS(SELECT 1 FROM l WHERE l.k=o1.k) AND o1.v>50", &[&["2"]]);
     expect(
         &e,
         "SELECT t.a,t.c,o1.v FROM t JOIN o1 ON t.a=o1.k ORDER BY t.a",

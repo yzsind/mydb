@@ -4322,7 +4322,7 @@ fn exec_stmt(
                 )
                 .into());
             }
-            let Some(prepared) = session
+            let Some(mut prepared) = session
                 .sql_prepared_statements
                 .get(&normalize_local(name))
                 .cloned()
@@ -4336,7 +4336,7 @@ fn exec_stmt(
             let execute_started = std::time::Instant::now();
             let examined_before =
                 crate::engine::prepared_counters::examined(session.status.as_ref());
-            let params = using
+            let mut params = using
                 .iter()
                 .map(|target| read_target(session, &frame.locals, target))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -4357,28 +4357,46 @@ fn exec_stmt(
             );
             let saved_database =
                 std::mem::replace(&mut session.current_database, prepared.database);
-            let overflow_context = routine_overflow_context(&prepared.statement);
-            let mut retry_statement = || Ok((*prepared.statement).clone());
-            let mut execute = || {
-                execute_parsed_statement_in_routine(
+            let saved_precision = session.prepared_div_precision_increment;
+            let saved_parameter_types = session.prepared_numeric_parameter_types.take();
+            let mut response = (|| -> Result<QueryResponse, RoutineExecError> {
+                session.prepared_div_precision_increment = super::prepared_numeric::refresh(
                     db,
                     session,
-                    registry,
-                    (*prepared.statement).clone(),
-                    &prepared.original_sql,
-                    &params,
-                    usize::MAX,
-                    frame.forbid_transaction_control,
-                    frame.trigger_table.as_deref(),
-                    &mut retry_statement,
-                )
-            };
-            let mut response = match overflow_context {
-                Some(context) => {
-                    crate::engine::expr::with_integer_overflow_context(context, execute)
+                    &prepared.statement,
+                    &mut prepared.numeric_context,
+                )?;
+                if let Some(context) = prepared.numeric_context.as_mut() {
+                    context.bind_parameters(session, &mut params)?;
+                    session.prepared_div_precision_increment = Some(context.precision);
+                    session.prepared_numeric_parameter_types = context.parameters.clone();
                 }
-                None => execute(),
-            };
+                let overflow_context = routine_overflow_context(&prepared.statement);
+                let mut retry_statement = || Ok((*prepared.statement).clone());
+                let mut execute = || {
+                    execute_parsed_statement_in_routine(
+                        db,
+                        session,
+                        registry,
+                        (*prepared.statement).clone(),
+                        &prepared.original_sql,
+                        &params,
+                        usize::MAX,
+                        frame.forbid_transaction_control,
+                        frame.trigger_table.as_deref(),
+                        &mut retry_statement,
+                    )
+                };
+                match overflow_context {
+                    Some(context) => {
+                        crate::engine::expr::with_integer_overflow_context(context, execute)
+                    }
+                    None => execute(),
+                }
+            })();
+            session.prepared_div_precision_increment = saved_precision;
+            session.prepared_numeric_parameter_types = saved_parameter_types;
+            session.update_sql_prepared_numeric_context(name, prepared.numeric_context.clone());
             session.current_database = saved_database;
             session.xml_parameter_types = saved_xml_types;
             session.xml_parameter_binding = saved_xml_binding;
@@ -4963,6 +4981,8 @@ fn execute_parsed_statement_in_routine(
                                     started,
                                     &mut stats,
                                     &mut process_wait,
+                                    &err,
+                                    None,
                                 ) {
                                     super::clear_session_lock_wait(db, session);
                                     break Err(err);
@@ -5022,6 +5042,13 @@ fn reject_restricted_sql_statement(
         return Err(trigger_commit_error().into());
     }
     match statement {
+        Statement::Set(assignments)
+            if assignments
+                .iter()
+                .any(|assignment| assignment.name.eq_ignore_ascii_case("autocommit")) =>
+        {
+            return Err(trigger_commit_error().into());
+        }
         Statement::LockTables(_)
         | Statement::UnlockTables
         | Statement::FlushPrivileges

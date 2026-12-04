@@ -79,6 +79,7 @@ struct Gate {
 }
 struct UserGate {
     inflight: usize,
+    waiting: usize,
     tokens: f64,
     updated: Instant,
     last: Instant,
@@ -87,11 +88,16 @@ static GATE: OnceLock<Mutex<Gate>> = OnceLock::new();
 fn gate() -> &'static Mutex<Gate> {
     GATE.get_or_init(Default::default)
 }
-struct Waiting;
-impl Drop for Waiting {
+struct Waiting<'a> {
+    user: &'a str,
+}
+impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
         g.waiting -= 1;
+        if let Some(user) = g.users.get_mut(self.user) {
+            user.waiting -= 1;
+        }
     }
 }
 struct Permit {
@@ -116,34 +122,48 @@ async fn acquire(d: &Dispatch) -> Result<Permit, Failure> {
                 "queue",
             ));
         }
+        if g.users.len() >= 1024 && !g.users.contains_key(&d.principal) {
+            g.users.retain(|_, u| {
+                u.inflight > 0 || u.waiting > 0 || u.last.elapsed() < Duration::from_secs(60)
+            });
+            if g.users.len() >= 1024 {
+                return Err(hard(
+                    error("ER_HTTP_QUEUE_FULL", "too many active HTTP accounts"),
+                    "queue",
+                ));
+            }
+        }
+        let now = Instant::now();
+        let u = g
+            .users
+            .entry(d.principal.clone())
+            .or_insert_with(|| UserGate {
+                inflight: 0,
+                waiting: 0,
+                tokens: d.rpm.unwrap_or(0) as f64,
+                updated: now,
+                last: now,
+            });
+        if u.waiting >= d.user_inflight.min(d.limits.queue) {
+            return Err(hard(
+                error("ER_HTTP_QUEUE_FULL", "HTTP account waiting limit exceeded"),
+                "queue",
+            ));
+        }
+        u.waiting += 1;
         g.waiting += 1;
     }
-    let _waiting = Waiting;
+    let _waiting = Waiting { user: &d.principal };
     loop {
         d.check()?;
         {
             let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
-            if g.users.len() >= 1024 && !g.users.contains_key(&d.principal) {
-                g.users
-                    .retain(|_, u| u.inflight > 0 || u.last.elapsed() < Duration::from_secs(60));
-                if g.users.len() >= 1024 {
-                    return Err(hard(
-                        error("ER_HTTP_QUEUE_FULL", "too many active HTTP accounts"),
-                        "queue",
-                    ));
-                }
-            }
             let global = g.inflight < d.limits.inflight;
             let now = Instant::now();
             let u = g
                 .users
-                .entry(d.principal.clone())
-                .or_insert_with(|| UserGate {
-                    inflight: 0,
-                    tokens: d.rpm.unwrap_or(0) as f64,
-                    updated: now,
-                    last: now,
-                });
+                .get_mut(&d.principal)
+                .expect("waiting principal is retained");
             if let Some(rpm) = d.rpm {
                 u.tokens = (u.tokens
                     + now.duration_since(u.updated).as_secs_f64() * rpm as f64 / 60.0)
@@ -1024,6 +1044,7 @@ mod tests {
             principal.clone(),
             UserGate {
                 inflight: 0,
+                waiting: 0,
                 tokens: 0.0,
                 updated: now - Duration::from_secs(31),
                 last: now,
@@ -1103,5 +1124,53 @@ mod audit1031_shutdown_tests {
         // establish a durable checkpoint for already completed database work.
         assert!(engine.db_handle().storage_status().checkpoints_total > checkpoints);
         c.pending.store(0, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod release_report_tests {
+    use super::*;
+    #[tokio::test]
+    async fn release_report_one_principal_cannot_fill_waiting_queue() {
+        use std::future::Future;
+        use std::task::Poll;
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut storage = crate::storage::StorageConfig::from_env();
+        storage.durability = crate::storage::DurabilityMode::Memory;
+        storage.buffer_pool_pages = 512;
+        let db = Arc::new(Database::open_with_config(dir.path(), storage).unwrap());
+        let auth = crate::engine::api::SessionContext::default().authorization_context();
+        let d = Dispatch {
+            control: control(&db).unwrap(),
+            db,
+            auth,
+            policy: config::load().unwrap(),
+            effects: Arc::new(scope::Effects::default()),
+            limits: Limits::load().unwrap(),
+            principal: "release-report-waiter".into(),
+            user_inflight: 1,
+            rpm: None,
+            calls: 100,
+            switch: config::switch_generation(),
+            token: None,
+            aborted: Arc::new(AtomicBool::new(false)),
+        };
+        let permit = acquire(&d).await.unwrap_or_else(|f| panic!("{}", f.error));
+        let mut first = Box::pin(acquire(&d));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let mut second = Box::pin(acquire(&d));
+        let poll = std::future::poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx))).await;
+        assert!(
+            matches!(poll, Poll::Ready(Err(_))),
+            "second waiter must hit principal quota"
+        );
+        drop(first);
+        drop(second);
+        drop(permit);
+        assert_eq!(gate().lock().unwrap().waiting, 0);
     }
 }

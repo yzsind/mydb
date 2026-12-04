@@ -549,6 +549,11 @@ pub(crate) fn push_statement_warning(
     spec: crate::error::ErrorSpec,
     message: impl Into<String>,
 ) {
+    if level == crate::error::ConditionLevel::Warning
+        && crate::engine::expr::capture_functional_index_condition(spec.code().get())
+    {
+        return;
+    }
     let message = diagnostic_input_message(message.into());
     if !crate::engine::expr::expression_warning_should_publish(spec.code().get(), &message) {
         return;
@@ -586,12 +591,22 @@ pub(crate) fn push_static_statement_warning(
     spec: crate::error::ErrorSpec,
     message: &'static str,
 ) {
+    if level == crate::error::ConditionLevel::Warning
+        && crate::engine::expr::capture_functional_index_condition(spec.code().get())
+    {
+        return;
+    }
     if crate::engine::expr::expression_warning_should_publish(spec.code().get(), message) {
         push_sql_warning(SqlWarning::known_static(level, spec, message));
     }
 }
 
 pub(crate) fn push_sql_warning(warning: SqlWarning) {
+    if warning.level() == crate::error::ConditionLevel::Warning
+        && crate::engine::expr::capture_functional_index_condition(warning.code())
+    {
+        return;
+    }
     let warning = STATEMENT_WARNING_BATCH.with(|slot| {
         let mut batch = slot.borrow_mut();
         if let Some(batch) = batch.as_mut() {
@@ -1922,6 +1937,11 @@ pub trait QueryEngine: Send + Sync + 'static {
         None
     }
 
+    /// Describe SHOW PROCESSLIST without entering the catalog or executor.
+    fn processlist_result_columns(&self) -> Option<Vec<Column>> {
+        None
+    }
+
     /// None means no statement was executed; the protocol uses its general
     /// sequential path. A handled batch retains successful-prefix metadata.
     fn execute_text_dml_batch(
@@ -2282,6 +2302,13 @@ pub trait QueryEngine: Send + Sync + 'static {
     /// the transport connection.
     fn reset_session(&self, _session: &mut SessionContext) -> Result<(), QueryError> {
         Ok(())
+    }
+
+    fn fresh_connection_context(
+        &self,
+        session: &SessionContext,
+    ) -> Result<SessionContext, QueryError> {
+        Ok(session.fresh_after_connection_reset())
     }
 
     fn protocol_temp_dir(&self) -> std::path::PathBuf {
@@ -2804,8 +2831,9 @@ pub struct SessionSysVarState {
     /// `sql_warnings`: emit single-row INSERTs' warning summary.
     pub sql_warnings: bool,
     /// `sql_big_selects`: prevent expected-huge SELECTs when 0.
-    /// mydb advisory (no scan-row estimate gate yet); default ON.
     pub sql_big_selects: bool,
+    /// Maximum estimated relation size when sql_big_selects is disabled.
+    pub max_join_size: u64,
     /// `sql_buffer_result`: force materialisation of SELECT into tmp.
     /// mydb advisory; default OFF.
     pub sql_buffer_result: bool,
@@ -2912,7 +2940,8 @@ pub struct SessionSysVarState {
     /// the session explicitly `SET` it.
     pub innodb_lock_wait_timeout: Option<u64>,
     /// `lock_wait_timeout` — metadata-lock (MDL) wait timeout in seconds.
-    /// `None` = inherit the global default. MySQL default 31536000 (1 year).
+    /// Captured GLOBAL override, or None for the startup lock-wait default.
+    /// The SQL display value for an unconfigured override is 31536000.
     pub lock_wait_timeout: Option<u64>,
     /// Local copy of `eq_range_index_dive_limit` — advisory.
     pub eq_range_index_dive_limit: u64,
@@ -3001,6 +3030,7 @@ impl Default for SessionSysVarState {
             sql_notes: true,
             sql_warnings: false,
             sql_big_selects: true,
+            max_join_size: u64::MAX,
             sql_buffer_result: false,
             sql_auto_is_null: false,
             big_tables: false,
@@ -3052,8 +3082,8 @@ impl Default for SessionSysVarState {
             transaction_alloc_block_size: 8192,
             transaction_prealloc_size: 4096,
             completion_type: 0,
-            innodb_lock_wait_timeout: None,
-            lock_wait_timeout: None,
+            innodb_lock_wait_timeout: Some(global_innodb_lock_wait_timeout()),
+            lock_wait_timeout: configured_global_lock_wait_timeout(),
             eq_range_index_dive_limit: 200,
             range_alloc_block_size: 4096,
             query_alloc_block_size: 8192,
@@ -3168,6 +3198,8 @@ pub(crate) enum PreparedNumericType {
     Decimal,
     Double,
     String,
+    /// A JSON comparison adopts the first non-NULL execution value's domain.
+    JsonScalar,
 }
 
 /// Governed descriptor storage shared by prepared handles, cache keys and
@@ -3633,7 +3665,6 @@ impl SessionContext {
         fresh.login_user = self.login_user.clone();
         fresh.host = self.host.clone();
         fresh.authenticated_as = self.authenticated_as.clone();
-        fresh.active_roles = self.active_roles.clone();
         fresh.auth_epoch = self.auth_epoch;
         fresh.password_expired = self.password_expired;
         fresh.account_locked = self.account_locked;

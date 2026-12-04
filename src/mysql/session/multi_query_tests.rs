@@ -265,12 +265,12 @@ async fn multi_query_found_rows_warnings_and_capability_toggle() {
     let (_, warnings) = h.ok(4, 1, 0, false).await;
     assert_eq!(warnings, 0);
     h.session.handle_set_option(&[1, 0]).await.unwrap();
-    h.ok(1, 0, 0, false).await;
+    assert_eq!(h.packet(1).await.payload, vec![0xfe, 0, 0, 2, 0]);
     h.query("INSERT INTO t VALUES (2,1); INSERT INTO t VALUES (3,1)")
         .await;
     h.error(1, 1064).await;
     h.session.handle_set_option(&[0, 0]).await.unwrap();
-    h.ok(1, 0, 0, false).await;
+    assert_eq!(h.packet(1).await.payload, vec![0xfe, 0, 0, 2, 0]);
     h.query("INSERT INTO t VALUES (2,1); INSERT INTO t VALUES (3,1)")
         .await;
     h.ok(1, 1, 0, true).await;
@@ -656,4 +656,56 @@ async fn routine_audit_1028_kill_unblocks_backpressured_call() {
     .await
     .expect("KILL must wake the final socket flush and the bounded producer");
     result.unwrap();
+}
+
+#[tokio::test]
+async fn p1_issues_185_209_binary_prepared_comparison_domains() {
+    async fn prepare(h: &mut Harness, sql: &[u8]) -> u32 {
+        h.session.handle_stmt_prepare(sql).await.unwrap();
+        let packet = h.packet(1).await.payload.clone();
+        assert_eq!(packet[0], 0);
+        assert_eq!(u16::from_le_bytes(packet[5..7].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(packet[7..9].try_into().unwrap()), 1);
+        for sequence in 2..=5 {
+            h.packet(sequence).await;
+        }
+        u32::from_le_bytes(packet[1..5].try_into().unwrap())
+    }
+    async fn execute(h: &mut Harness, id: u32, kind: u8, value: &[u8], expected: u8) {
+        let mut payload = id.to_le_bytes().to_vec();
+        payload.push(0);
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&[0, 1, kind, 0]);
+        payload.extend_from_slice(value);
+        h.session.handle_stmt_execute(&payload).await.unwrap();
+        assert_eq!(h.packet(1).await.payload, [1]);
+        h.packet(2).await;
+        assert_eq!(h.packet(3).await.payload[0], 0xfe);
+        assert_eq!(h.packet(4).await.payload, [0, 0, 1, expected]);
+        assert_eq!(h.packet(5).await.payload[0], 0xfe);
+    }
+    let mut h = Harness::new(0).await;
+    h.setup("CREATE TABLE numeric_domain(i BIGINT)");
+    h.setup("INSERT INTO numeric_domain VALUES(9223372036854775807)");
+    let numeric = prepare(&mut h, b"SELECT CAST(i=? AS CHAR) FROM numeric_domain").await;
+    for _ in 0..3 {
+        execute(
+            &mut h,
+            numeric,
+            5,
+            &9_223_372_036_854_775_808f64.to_le_bytes(),
+            b'1',
+        )
+        .await;
+    }
+    h.setup("CREATE TABLE json_domain(j JSON)");
+    h.setup("INSERT INTO json_domain VALUES('{\"x\":123}')");
+    let sql = b"SELECT CAST(COUNT(*) AS CHAR) FROM json_domain WHERE JSON_EXTRACT(j,'$.x')=?";
+    let json = prepare(&mut h, sql).await;
+    for _ in 0..3 {
+        execute(&mut h, json, 8, &123i64.to_le_bytes(), b'1').await;
+        execute(&mut h, json, 253, b"\x03123", b'1').await;
+    }
+    let fresh_json = prepare(&mut h, sql).await;
+    execute(&mut h, fresh_json, 253, b"\x03123", b'0').await;
 }

@@ -32,9 +32,6 @@ pub(super) fn derive(
             }
             let mut has_param = HasParam(false);
             crate::parser::visit::visit_expr(&mut has_param, expr);
-            if has_param.0 {
-                return None;
-            }
             let column = |expr: &Expr| {
                 let (name, qualifier, database) = match expr {
                     Expr::Identifier(name) => (name.as_str(), None, None),
@@ -78,12 +75,20 @@ pub(super) fn derive(
             let no_param = |_: usize| None;
             let context = crate::engine::expr_type::TypeContext::context_free(&column, &no_param);
             use crate::engine::expr_type::ExprTypeKind;
-            match crate::engine::expr_type::infer_expr_type(expr, &context).kind {
+            let kind = crate::engine::expr_type::infer_expr_type(expr, &context).kind;
+            // JSON function signatures keep their result domain even when
+            // a path/document argument is itself a parameter. Other inferred
+            // parameter expressions retain the conservative binding rule.
+            if has_param.0 && !matches!(kind, ExprTypeKind::Json) {
+                return None;
+            }
+            match kind {
                 ExprTypeKind::Integer { unsigned: true, .. } => Some(PreparedNumericType::Unsigned),
                 ExprTypeKind::Integer { .. } => Some(PreparedNumericType::Signed),
                 ExprTypeKind::Decimal { .. } => Some(PreparedNumericType::Decimal),
                 ExprTypeKind::Float { .. } => Some(PreparedNumericType::Double),
                 ExprTypeKind::String { .. } => Some(PreparedNumericType::String),
+                ExprTypeKind::Json => Some(PreparedNumericType::JsonScalar),
                 _ => None,
             }
         }
@@ -179,7 +184,12 @@ pub(super) fn derive(
                 );
                 if arithmetic || comparison {
                     let promote = |domain| {
-                        if arithmetic && domain == PreparedNumericType::String {
+                        if arithmetic
+                            && matches!(
+                                domain,
+                                PreparedNumericType::String | PreparedNumericType::JsonScalar
+                            )
+                        {
                             PreparedNumericType::Double
                         } else {
                             domain
@@ -214,9 +224,12 @@ pub(super) fn derive(
         top_level: !matches!(statement, Statement::Insert(_)),
     };
     crate::parser::visit::visit_statement(&mut bind, statement);
-    if bind.parameters.iter().any(|index| {
-        !bind.pinned.contains(index) && bind.types.get(*index).is_none_or(Option::is_none)
-    }) {
+    let dynamic_json = bind.types.contains(&Some(PreparedNumericType::JsonScalar));
+    if !dynamic_json
+        && bind.parameters.iter().any(|index| {
+            !bind.pinned.contains(index) && bind.types.get(*index).is_none_or(Option::is_none)
+        })
+    {
         None
     } else {
         Some(bind.types)
@@ -233,7 +246,10 @@ fn actual(value: &Value, domain: PreparedNumericType) -> Option<PreparedNumericT
         | Value::Decimal(_) => Some(PreparedNumericType::Decimal),
         Value::Float(_) | Value::Double(_) => Some(PreparedNumericType::Double),
         Value::String(_) | Value::SmallString(_) => {
-            if domain == PreparedNumericType::String {
+            if matches!(
+                domain,
+                PreparedNumericType::String | PreparedNumericType::JsonScalar
+            ) {
                 return Some(PreparedNumericType::String);
             }
             let text = crate::types::value_str(value)?.trim();

@@ -95,7 +95,13 @@ fn eligible_base_select(select: &Select) -> Option<&Select> {
     if super::tx::select_has_locking_read(select) {
         return None;
     }
-    if select.values.is_some() || select.json_table.is_some() || select.derived.is_some() {
+    // SQL_CALC_FOUND_ROWS needs dispatch to count the unlimited input before
+    // applying the user's window. A cached physical LIMIT cannot provide it.
+    if select.sql_calc_found_rows
+        || select.values.is_some()
+        || select.json_table.is_some()
+        || select.derived.is_some()
+    {
         return None;
     }
     if select_has_window_functions(select) {

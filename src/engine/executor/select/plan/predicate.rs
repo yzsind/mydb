@@ -1104,7 +1104,7 @@ pub(super) fn compile_decoded_predicate_node(
                 if matches!(value, Value::Null) {
                     DecodedTruth::Unknown
                 } else {
-                    DecodedTruth::from_bool(crate::engine::expr::truthy(&value))
+                    DecodedTruth::from_bool(crate::engine::expr::predicate_truthy(&value))
                 },
             ))
         }
@@ -1566,7 +1566,9 @@ pub(super) fn compile_predicate_node(expr: &Expr, schema: &TableSchema) -> Optio
         }
         Expr::Literal(_) | Expr::BoundValue(_) | Expr::Placeholder(_) => {
             let value = const_expr_value(expr)?;
-            Some(PredicateNode::Const(crate::engine::expr::truthy(&value)))
+            Some(PredicateNode::Const(crate::engine::expr::predicate_truthy(
+                &value,
+            )))
         }
         _ => {
             let input = InputSchema::from_table(schema);
@@ -1796,7 +1798,7 @@ pub(super) fn eval_predicate_node(
                 let mut scratch = crate::engine::expr_program::EvalScratch::default();
                 fallback
                     .eval_source(&values, &mut scratch)
-                    .map(|value| crate::engine::expr::truthy(&value))
+                    .map(|value| crate::engine::expr::predicate_truthy(&value))
             }
         },
         PredicateNode::ColumnCmp { left, op, right } => {
@@ -1857,7 +1859,7 @@ pub(super) fn eval_predicate_node(
             let mut scratch = crate::engine::expr_program::EvalScratch::default();
             fallback
                 .eval_source(&values, &mut scratch)
-                .map(|value| crate::engine::expr::truthy(&value))
+                .map(|value| crate::engine::expr::predicate_truthy(&value))
         }
         PredicateNode::Const(value) => Ok(*value),
         PredicateNode::Program(program) => {
@@ -1869,7 +1871,7 @@ pub(super) fn eval_predicate_node(
             let mut scratch = crate::engine::expr_program::EvalScratch::default();
             program
                 .eval_source(&values, &mut scratch)
-                .map(|value| crate::engine::expr::truthy(&value))
+                .map(|value| crate::engine::expr::predicate_truthy(&value))
         }
     }
 }

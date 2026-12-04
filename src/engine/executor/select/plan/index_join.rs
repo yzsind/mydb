@@ -4319,7 +4319,7 @@ pub(super) fn eval_joined_program_bool(
     let value = crate::engine::expr_program::with_eval_scratch(|scratch| {
         program.eval_source(&source, scratch)
     })?;
-    Ok(crate::engine::expr::truthy(&value))
+    Ok(crate::engine::expr::predicate_truthy(&value))
 }
 
 pub(super) fn execute_batched_inlj_noncovering(

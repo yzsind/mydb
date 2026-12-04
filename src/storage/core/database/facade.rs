@@ -983,6 +983,7 @@ impl Database {
             slot_reclaim_permanent_failures_atomic: AtomicU64::new(0),
             slot_reclaim_quarantine_size_atomic: AtomicU64::new(0),
             lob_reclaim_queue: parking_lot::Mutex::new(LobReclaimQueue::try_new()),
+            lob_reclaim_spool: parking_lot::Mutex::new(LobReclaimSpool::default()),
             dml_stats: DmlStats::default(),
             table_modification_deltas: parking_lot::RwLock::new(HashMap::new()),
             table_live_row_deltas: parking_lot::RwLock::new(HashMap::new()),
@@ -1379,6 +1380,10 @@ impl Database {
         }
         if let Some(pressure) = &db.disk_pressure {
             pressure.start();
+        }
+        if !snapshot_read_only {
+            db.lob_reclaim_spool.lock().pending =
+                db.lob_reclaim_dir().try_exists().map_err(io_err)?;
         }
         Ok(db)
     }

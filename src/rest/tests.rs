@@ -5,6 +5,139 @@ use crate::{
 };
 use runtime::*;
 use serde_json::Value;
+use std::sync::atomic::Ordering;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn processlist_keeps_rest_statement_identity_from_classification_to_execution() {
+    use std::time::Duration;
+
+    let (_dir, engine) = engine();
+    let state = runtime::State::new(
+        RestConfig::from_startup().unwrap(),
+        engine.clone(),
+        engine.registry().clone(),
+    );
+    let session = create_session(state.clone(), identity(&engine), Some("test".into()))
+        .await
+        .unwrap();
+    state.classification_delay_ms.store(500, Ordering::Relaxed);
+    let runner = {
+        let session = session.clone();
+        tokio::spawn(async move {
+            query(state, session, json!({"sql":"SELECT SLEEP(0.4)"}), false).await
+        })
+    };
+    let statement = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let id = session.handle.process_statement();
+            if id != 0 {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    session.handle.age_process_statement(Duration::from_secs(2));
+    let read = || {
+        engine
+            .registry()
+            .processlist_snapshot(0, "root", true, true, true)
+    };
+    let parsing = read()
+        .into_iter()
+        .find(|row| row.statement == statement)
+        .unwrap();
+    assert_eq!(parsing.diagnostics.unwrap().stage, "parsing");
+    let executing = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(row) = read().into_iter().find(|row| {
+                row.statement == statement
+                    && row.diagnostics.as_ref().is_some_and(|diag| {
+                        diag.wait.as_ref().is_some_and(|wait| {
+                            wait.event == crate::engine::process_diagnostics::WaitEvent::Sleep
+                        })
+                    })
+            }) {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(executing.diagnostics.unwrap().elapsed_ms >= 2000);
+    assert_eq!(runner.await.unwrap().0, StatusCode::OK);
+    assert_eq!(session.handle.process_statement(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_audit_20261203_classification_timeout_preserves_open_transaction() {
+    let (_dir, engine) = engine();
+    let identity = identity(&engine);
+    let state = runtime::State::new(
+        RestConfig::from_startup().unwrap(),
+        engine.clone(),
+        engine.registry().clone(),
+    );
+    let session = create_session(state.clone(), identity, Some("test".into()))
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE classification_txn(id INT)",
+        "BEGIN",
+        "INSERT INTO classification_txn VALUES(1)",
+    ] {
+        assert_eq!(
+            query(state.clone(), session.clone(), json!({"sql":sql}), false)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    state.classification_delay_ms.store(50, Ordering::Relaxed);
+    let request: codec::SqlRequest = serde_json::from_value(json!({"sql":"SELECT 1"})).unwrap();
+    let (_, items, atomic, _) = request.items().unwrap();
+    let response = execute(
+        state.clone(),
+        session.clone(),
+        items,
+        atomic,
+        false,
+        1,
+        "rq_classification_timeout".into(),
+        false,
+        state.memory(1024).unwrap(),
+        None,
+    )
+    .await;
+    assert!(response.is_err());
+    assert!(!session.closed.load(Ordering::Acquire));
+    assert!(session.context.lock().as_ref().unwrap().in_transaction());
+    assert!(!session.busy.load(Ordering::Acquire));
+    state.classification_delay_ms.store(0, Ordering::Relaxed);
+    let (status, bytes) = query(
+        state.clone(),
+        session.clone(),
+        json!({"sql":"SELECT COUNT(*) FROM classification_txn"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["results"][0]["rows"][0][0], json!("1"));
+    assert_eq!(
+        query(state.clone(), session, json!({"sql":"ROLLBACK"}), false)
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
 
 #[tokio::test]
 async fn availability_readiness_rejects_fail_stopped_database() {
@@ -1296,4 +1429,207 @@ async fn audit1123_persistent_cleanup_failure_is_bounded_and_retriable() {
     state.sweep().await;
     assert!(state.sessions.lock().is_empty());
     assert!(state.registry.snapshot().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_report_session_quota_is_per_key_and_released_on_close() {
+    let (_dir, engine) = engine();
+    let first = identity(&engine);
+    let token = test_key(&engine, "CREATE API KEY 'second'");
+    let (key_id, outcome) = engine
+        .authenticate_api_key(&token, &first.peer.auth_request())
+        .unwrap();
+    let second = Identity {
+        key_id,
+        outcome,
+        peer: first.peer.clone(),
+    };
+    let state = runtime::State::new(
+        RestConfig::from_startup().unwrap(),
+        engine.clone(),
+        engine.registry().clone(),
+    );
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        held.push(
+            create_session(state.clone(), first.clone(), None)
+                .await
+                .unwrap(),
+        );
+    }
+    let extra = create_session(state.clone(), first.clone(), None).await;
+    assert!(
+        extra.is_err(),
+        "a key must not consume the entire global pool"
+    );
+    assert_eq!(extra.err().unwrap().status, StatusCode::TOO_MANY_REQUESTS);
+    let independent = create_session(state.clone(), second, None).await.unwrap();
+    held.pop().unwrap().close().await.unwrap();
+    let reused = create_session(state.clone(), first, None).await.unwrap();
+    reused.close().await.unwrap();
+    independent.close().await.unwrap();
+    for session in held {
+        session.close().await.unwrap();
+    }
+    assert_eq!(state.slots.available_permits(), state.config.max_sessions);
+}
+
+#[tokio::test]
+async fn release_report_unknown_session_routes_are_rejected_by_router() {
+    use tower::ServiceExt;
+    let (_dir, engine) = engine();
+    let mut config = RestConfig::from_startup().unwrap();
+    config.enabled = true;
+    let app = RestServer::new(config, engine.clone(), engine.registry().clone(), None).router();
+    for (method, path, expected) in [
+        (
+            "POST",
+            "/api/v1/sessions/example/arbitrary",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            "/api/v1/sessions/example/sql/extra",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "DELETE",
+            "/api/v1/sessions/example/sql",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ] {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_report_rest_large_body_reads_bypass_preface_buffer() {
+    use std::{
+        pin::Pin,
+        sync::atomic::AtomicUsize,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+    struct CountingIo {
+        inner: tokio::io::DuplexStream,
+        reads: Arc<AtomicUsize>,
+    }
+    impl AsyncRead for CountingIo {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            b: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let before = b.filled().len();
+            let result = Pin::new(&mut self.inner).poll_read(cx, b);
+            if matches!(result, Poll::Ready(Ok(()))) && b.filled().len() > before {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+            }
+            result
+        }
+    }
+    impl AsyncWrite for CountingIo {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            b: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.inner).poll_write(cx, b)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+    let (_dir, engine) = engine();
+    let config = RestConfig::from_startup().unwrap();
+    let state = runtime::State::new(config.clone(), engine.clone(), engine.registry().clone());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (io, mut client) = tokio::io::duplex(64 * 1024);
+    let app = Router::new().route(
+        "/count",
+        post(|body: Body| async {
+            let b = axum::body::to_bytes(body, 9 * 1024 * 1024).await.unwrap();
+            b.len().to_string()
+        }),
+    );
+    let server = tokio::spawn(serve(
+        CountingIo {
+            inner: io,
+            reads: reads.clone(),
+        },
+        app,
+        config,
+        0,
+        state,
+    ));
+    let size = 8 * 1024 * 1024;
+    client.write_all(format!("POST /count HTTP/1.1\r\nHost: localhost\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    client.write_all(&vec![b'x'; size]).await.unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).await.unwrap();
+    server.await.unwrap();
+    assert!(String::from_utf8_lossy(&response).contains(&size.to_string()));
+    let count = reads.load(Ordering::Relaxed);
+    println!("8 MiB body: {count} underlying reads with the original 24-byte probe buffer");
+    assert!(
+        count < 5000,
+        "large reads must bypass the preface buffer: {count}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_report_session_admission_concurrency_and_failed_init_release_quota() {
+    let (_dir, engine) = engine();
+    let identity = identity(&engine);
+    let mut config = RestConfig::from_startup().unwrap();
+    config.max_sessions = 8;
+    config.max_sessions_per_key = 2;
+    let state = runtime::State::new(config, engine.clone(), engine.registry().clone());
+    assert!(
+        create_session(state.clone(), identity.clone(), Some("missing_db".into()))
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.slots.available_permits() != 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let s = state.clone();
+        let i = identity.clone();
+        tasks.spawn(async move { create_session(s, i, None).await });
+    }
+    let mut held = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(session) = result.unwrap() {
+            held.push(session);
+        }
+    }
+    assert_eq!(
+        held.len(),
+        2,
+        "concurrent admissions must not oversell a key's quota"
+    );
+    for session in held {
+        session.close().await.unwrap();
+    }
+    assert_eq!(state.slots.available_permits(), 8);
 }

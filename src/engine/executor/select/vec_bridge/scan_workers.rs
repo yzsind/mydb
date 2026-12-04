@@ -190,6 +190,64 @@ mod tests {
     }
 
     #[test]
+    fn full_scan_queue_reports_wait_until_unblocked_or_cancelled() {
+        use crate::engine::cancel::{self, QueryCancelToken};
+        use crate::engine::process_diagnostics::WaitEvent;
+        use crate::engine::session_registry::SessionRegistry;
+        use std::time::{Duration, Instant};
+
+        let registry = SessionRegistry::new();
+        let handle = registry.register(7, "root".into(), "localhost".into(), "test".into());
+        for cancel_worker in [false, true] {
+            handle.mark_busy("Query", None, "test");
+            handle.age_process_statement(Duration::from_secs(2));
+            let token = QueryCancelToken::from_session(handle.clone());
+            let _statement = cancel::enter(token.clone());
+            let ctx = context(Arc::new(mem_budget::MemBudget::new(4096)));
+            let worker_context = ctx.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let error = cancel::interrupted_error();
+            tx.send(Err(error.clone()))
+                .unwrap_or_else(|_| panic!("queue should be open"));
+            let worker = crate::util::thread_spawn::spawn(move || {
+                let _statement = cancel::enter(token);
+                super::super::scan::send_parallel_scan_message(&tx, &worker_context, Err(error))
+            });
+            let wait = || {
+                registry
+                    .processlist_snapshot(8, "root", true, true, true)
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .diagnostics
+                    .unwrap()
+                    .wait
+            };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let active = loop {
+                if let Some(wait) = wait() {
+                    break wait;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "full queue did not register a wait"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(active.event, WaitEvent::ScanQueueFull);
+            assert_eq!(wait().unwrap().id, active.id);
+            if cancel_worker {
+                ctx.cancellation().cancel_local();
+            } else {
+                assert!(rx.try_recv().unwrap().is_err());
+            }
+            assert_eq!(worker.join().unwrap(), !cancel_worker);
+            assert!(wait().is_none());
+            handle.mark_idle("test");
+        }
+    }
+
+    #[test]
     fn reports_worker_panic_but_preserves_first_query_error() {
         for query_error in [false, true] {
             let budget = Arc::new(mem_budget::MemBudget::new(4096));

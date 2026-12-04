@@ -300,7 +300,8 @@ fn fire_row_triggers(
             new_values.clone(),
             new_writable,
             registry,
-        )?;
+        )
+        .map_err(QueryError::from_trigger)?;
         if result.is_some() {
             new_values = result;
         }

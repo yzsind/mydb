@@ -1,4 +1,8 @@
 // Page-based HNSW vector index storage (`.hvec`).
+#[cfg(test)]
+thread_local! {
+    static VECTOR_PUBLICATION_TEST_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
 //
 // This is the storage substrate for the paged HNSW backend: it lays the
 // graph out in 16 KiB buffer-pool pages so a vector index participates in
@@ -2147,6 +2151,9 @@ impl VectorIndexFile {
     /// before-images. Both paths preserve WAL ordering and torn-page recovery.
     fn write_page(&self, txn_id: u64, page_id: u64, mut after: Vec<u8>) -> Result<(), QueryError> {
         let _mapping_write = self.navigation_write();
+        // Checkpoint must observe both the WAL record and its dirty page,
+        // including pristine allocations and nonresident full-page images.
+        let _publication = self.buffer_pool.page_wal_publish_gate.read();
         debug_assert_eq!(after.len(), PAGE_SIZE);
         let key = self.page_key(page_id);
         // Bulk-build mode: skip the per-edit WAL entirely and just dirty the
@@ -2176,7 +2183,6 @@ impl VectorIndexFile {
             // hundred bytes of a 16 KiB page.
             stamp_vector_page(&mut after, page_id, 0);
             let relative = self.relative_path();
-            let _publication = self.buffer_pool.page_wal_publish_gate.read();
             let mut pending = Some(after);
             let replaced = self.buffer_pool.try_replace_resident_logged_page(
                 &key,
@@ -2251,6 +2257,10 @@ impl VectorIndexFile {
                 &mut after,
             )?
         };
+        #[cfg(test)]
+        if let Some(hook) = VECTOR_PUBLICATION_TEST_HOOK.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
         self.buffer_pool.store_page(key, after, lsn)?;
         Ok(())
     }
@@ -3974,6 +3984,23 @@ impl<'a> BulkPagePacker<'a> {
 #[cfg(test)]
 mod vector_page_tests {
     use super::*;
+
+    #[test]
+    fn release_audit_20261203_pristine_vector_publication_holds_checkpoint_gate() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let file = bulk_test_file(dir.path(), 2);
+        let pool = file.buffer_pool.clone();
+        VECTOR_PUBLICATION_TEST_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(
+                    pool.page_wal_publish_gate.try_write().is_none(),
+                    "checkpoint may not observe WAL without the corresponding dirty page"
+                );
+            }))
+        });
+        file.alloc_node_page(0).unwrap();
+        assert!(VECTOR_PUBLICATION_TEST_HOOK.with(|hook| hook.borrow().is_none()));
+    }
 
     fn bulk_test_file(dir: &std::path::Path, dim: u32) -> VectorIndexFile {
         let log = Arc::new(parking_lot::Mutex::new(LogManager::open(dir).unwrap()));

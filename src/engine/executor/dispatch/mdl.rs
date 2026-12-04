@@ -131,18 +131,53 @@ fn collect_table_view_ref(
 
 pub(super) fn statement_invokes_trigger(db: &Database, statement: &Statement) -> bool {
     use crate::storage::TriggerEventSchema;
-    match statement {
-        Statement::Insert(insert) => {
-            db.table_has_trigger_event(&insert.table, TriggerEventSchema::Insert)
-        }
-        Statement::Update(update) => {
-            db.table_has_trigger_event(&update.table, TriggerEventSchema::Update)
-        }
-        Statement::Delete(delete) => {
-            db.table_has_trigger_event(&delete.table, TriggerEventSchema::Delete)
-        }
-        _ => false,
+    if db.catalog().triggers.is_empty() {
+        return false;
     }
+    let mut events = Vec::new();
+    let body = match statement {
+        Statement::WithCte(with) => return statement_invokes_trigger(db, &with.body),
+        Statement::Explain {
+            target,
+            analyze: true,
+            ..
+        } => return statement_invokes_trigger(db, target),
+        other => other,
+    };
+    match body {
+        Statement::Insert(insert) => {
+            events.push(TriggerEventSchema::Insert);
+            if insert.on_duplicate_key_update.is_some() {
+                events.push(TriggerEventSchema::Update);
+            }
+            if insert.replace {
+                events.push(TriggerEventSchema::Delete);
+            }
+        }
+        Statement::Update(_) => events.push(TriggerEventSchema::Update),
+        Statement::Delete(_) => events.push(TriggerEventSchema::Delete),
+        Statement::LoadData(_) => events.extend([
+            TriggerEventSchema::Insert,
+            TriggerEventSchema::Update,
+            TriggerEventSchema::Delete,
+        ]),
+        _ => return false,
+    }
+    // An unqualified SET target can bind to any joined participant. Until
+    // column binding, conservatively retain atomic trigger execution for all.
+    let unqualified_update = matches!(body, Statement::Update(update)
+        if !update.joins.is_empty() && update.assignments.iter().any(|assignment| assignment.table_qualifier.is_none()));
+    collect_statement_table_uses(body)
+        .into_iter()
+        .filter(|usage| usage.write || unqualified_update)
+        .any(|usage| {
+            let (schema, name) =
+                crate::storage::split_table_name(crate::storage::DEFAULT_DATABASE, &usage.table);
+            db.view_definition(&schema, &name).is_some()
+                || events
+                    .iter()
+                    .any(|event| db.table_has_trigger_event(&usage.table, event.clone()))
+        })
 }
 
 fn collect_view_definer_overrides(
@@ -161,6 +196,8 @@ fn collect_view_definer_overrides(
     }
     let context = effective_view_security_account(db, invoker, view, None)?;
     let mut security = invoker.clone();
+    // Stored views bind persistent objects, independently of caller shadows.
+    security.temp_tables.clear();
     security.authenticated_as = context.authenticated_as.clone();
     security.active_roles = context.active_roles.clone();
     security.current_database = view.database.clone();
@@ -1650,6 +1687,16 @@ pub(super) fn collect_statement_table_uses_scoped<'q>(
             if let Some(selection) = &stmt.selection {
                 collect_expr_table_uses(selection, cte_names, out);
             }
+            for item in &stmt.order_by {
+                collect_expr_table_uses(&item.expr, cte_names, out);
+            }
+            if let Some(returning) = &stmt.returning {
+                for item in &returning.projection {
+                    if let SelectItem::Expr { expr, .. } = item {
+                        collect_expr_table_uses(expr, cte_names, out);
+                    }
+                }
+            }
         }
         crate::parser::QueryRef::Other(Statement::Delete(stmt)) => {
             let primary_name = stmt
@@ -1693,6 +1740,16 @@ pub(super) fn collect_statement_table_uses_scoped<'q>(
             }
             if let Some(selection) = &stmt.selection {
                 collect_expr_table_uses(selection, cte_names, out);
+            }
+            for item in &stmt.order_by {
+                collect_expr_table_uses(&item.expr, cte_names, out);
+            }
+            if let Some(returning) = &stmt.returning {
+                for item in &returning.projection {
+                    if let SelectItem::Expr { expr, .. } = item {
+                        collect_expr_table_uses(expr, cte_names, out);
+                    }
+                }
             }
         }
         crate::parser::QueryRef::Select(select) => {

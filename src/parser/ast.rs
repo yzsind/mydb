@@ -1865,7 +1865,37 @@ pub enum DataType {
     Vector(Option<u32>, crate::vector::VectorDataType),
     Enum(Vec<String>),
     Set(Vec<String>),
+    /// Raw member bytes are resolved only once the DDL target charset is known.
+    EnumSetLiterals {
+        is_set: bool,
+        members: Vec<Literal>,
+    },
     Bit(Option<usize>),
+}
+
+impl DataType {
+    pub(crate) fn resolve_enum_set_literals(
+        &mut self,
+        charset: &str,
+    ) -> Result<(), crate::types::QueryError> {
+        let Self::EnumSetLiterals { is_set, members } = self else {
+            return Ok(());
+        };
+        let values = members
+            .iter()
+            .map(|member| match member {
+                Literal::HexBytes(bytes) => crate::charset::decode_bytes_prefix(charset, bytes),
+                Literal::String(text) => Ok(text.clone()),
+                _ => unreachable!("enum/set member parser only admits strings and octets"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        *self = if *is_set {
+            Self::Set(values)
+        } else {
+            Self::Enum(values)
+        };
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2099,6 +2129,9 @@ pub enum LoadPriority {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoadData {
+    /// Original protocol statement for audit/slow/PFS completion. Never loaded from a serialized AST.
+    #[serde(skip)]
+    pub source_sql: Option<std::sync::Arc<str>>,
     pub local: bool,
     pub priority: LoadPriority,
     /// `true` for `LOAD XML`, `false` for `LOAD DATA`.

@@ -733,6 +733,11 @@ directories, FIFOs, devices, and other non-regular files also return `NULL`,
 checked before opening to avoid blocking. Relative paths resolve against the
 mydb data directory, and the file name is encoded by `character_set_filesystem`.
 
+Unlike MySQL's startup-only setting, mydb permits system-variable administrators
+to change `secure_file_priv` at runtime. The global `FILE` privilege remains an
+independent requirement for file access; changing this policy grants no `FILE`
+privilege. The default `NULL` disables server-local file access.
+
 `secure_file_priv=''` allows any location, a directory value allows only
 canonical targets inside that directory, and `NULL` forbids reads; the
 component-level prefix check blocks both `..` and symlinks escaping the
@@ -1296,8 +1301,10 @@ with MySQL 8.0.
 The mydb SQL forms of `SHOW [FULL] PROCESSLIST` append nullable live statement
 diagnostics after the eight MySQL columns. For foreground SQL older than one
 second, they can report elapsed milliseconds, stage progress, and the current
-wait. Applications using the legacy `COM_PROCESS_INFO` command or the system
-views receive their existing column layouts. See
+wait. Binary prepared SHOW statements return the same extended metadata and
+use the same direct snapshot as text SHOW. Applications using the legacy
+`COM_PROCESS_INFO` command or the system views receive their existing column
+layouts. See
 [SHOW PROCESSLIST](statement/metadata/show-processlist.md).
 
 Only service threads visible in the MySQL process list are shown in the
@@ -1456,10 +1463,10 @@ The following expression differences are retained:
 - `ENUM`/`SET` `MIN`/`MAX` use string ordering consistently across indexed and unindexed execution. They do not reproduce MySQL's plan-dependent ordinal shortcut. SET/string equality also keeps string comparison semantics across access paths; it does not reorder a comparison string such as `b,a` into the stored canonical `a,b`.
 - Wide exact decimal multiplication retains intermediate digits before rounding the result to at most 30 fractional digits. Some large products therefore differ from MySQL's less precise intermediate arithmetic.
 - Prepared statements use each execution's bound value types instead of retaining MySQL's type-freezing behavior across mixed-type executions. Temporal comparison parameters retain their declared comparison conversion; internal parameters used for correlated columns do not change column semantics.
-- SQL `PREPARE` may defer semantic name/grouping validation until `EXECUTE`, where invalid statements return explicit errors. Numeric-string LIMIT/OFFSET parameters are applied; negative limits return 1690 and floating-point bindings return 1210.
+- SQL and binary `PREPARE` reject missing ordinary tables and invalid SELECT/UPDATE/DELETE column references during preparation. Some grouping and execution-dependent validation remains deferred until `EXECUTE`, where invalid statements return explicit errors. Numeric-string LIMIT/OFFSET parameters are applied; negative limits return 1690 and floating-point bindings return 1210.
 - `PAD_CHAR_TO_FULL_LENGTH` is unsupported and returns 1235 when assigned through `sql_mode`.
 - Error codes and SQLSTATEs are aligned; messages keep mydb's clear descriptions and position hints and are not required to copy MySQL's text verbatim.
-- `ONLY_FULL_GROUP_BY` is on by default; loose grouping requires explicitly removing it from the session `sql_mode`. Primary-key and UNIQUE NOT NULL dependencies retain qualified table and alias identity; unsupported dependency proofs still return 1055. `DISTINCT` does not allow ordering by unprojected source columns.
+- `ONLY_FULL_GROUP_BY` is on by default; loose grouping requires explicitly removing it from the session `sql_mode`. In that explicit permissive mode, mydb also permits hidden grouped-row values in HAVING, consistently with loose SELECT and ORDER BY expressions. Primary-key and UNIQUE NOT NULL dependencies retain qualified table and alias identity; unsupported dependency proofs still return 1055. `DISTINCT` does not allow ordering by unprojected source columns.
 - B-tree `DESC` declarations are accepted and retained as metadata with a warning; physical keys use ascending encoding, and reverse scans or an explicit sort preserve query ordering. Mixed ASC/DESC declarations do not provide mixed-direction physical ordering.
 
 - Explicit `ANALYZE TABLE ... UPDATE HISTOGRAM` snapshots inform supported range estimates. Equality estimates retain automatic frequency/sketch/zone-map evidence. Histograms remain snapshots until explicitly rebuilt; TRUNCATE discards them to avoid retaining a distribution for removed data. Mixed column requests return per-column status or Error rows, preserving successful columns.
@@ -1478,3 +1485,9 @@ The following expression differences are retained:
 - [DML RETURNING](dml-returning.md) — PostgreSQL 18-style extension semantics
 - [Data Directory, Persistence, and Recovery](storage-format.md) — file roles, durability, and recovery boundaries
 - [Metadata compatibility matrix](mysql80-metadata-compat-matrix.json) — machine-readable metadata compatibility matrix
+
+Query attributes remain available for statement diagnostics. COM_QUERY and
+COM_STMT_EXECUTE accept at most 64 attributes, with names of at most 256 UTF-8
+bytes and a cumulative 64 KiB name/value wire budget. These limits are separate
+from positional prepared-statement parameters; excess attributes return a
+protocol error before allocating their values.

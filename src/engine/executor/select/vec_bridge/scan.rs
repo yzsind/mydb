@@ -1606,6 +1606,7 @@ pub(super) fn send_parallel_scan_message(
             _charge: charge,
         })
     });
+    let mut queue_wait = None;
     loop {
         match sender.try_send(message) {
             Ok(()) => return true,
@@ -1615,6 +1616,11 @@ pub(super) fn send_parallel_scan_message(
                 if context.cancellation().check().is_err() {
                     return false;
                 }
+                queue_wait.get_or_insert_with(|| {
+                    crate::engine::cancel::enter_wait(
+                        crate::engine::process_diagnostics::WaitEvent::ScanQueueFull,
+                    )
+                });
                 // Bounded backpressure without an uninterruptible blocking
                 // send: early LIMIT/client close cancels the worker scope and
                 // Drop can join promptly even while the queue is full.
@@ -1834,6 +1840,7 @@ pub(super) struct ParallelIndexBatchStream {
     pub(super) properties: BatchProperties,
     pub(super) pending: Option<Vec<vec_index_scan::IndexBatchStream>>,
     pub(super) execution: ScanWorkers,
+    progress: Option<crate::engine::process_diagnostics::WorkGuard>,
 }
 
 pub(crate) static PARALLEL_INDEX_BATCH_SCAN_HITS: std::sync::atomic::AtomicU64 =
@@ -1864,6 +1871,7 @@ impl ParallelIndexBatchStream {
                     .fork_worker_cancellation(),
                 "parallel index batch scan worker panicked",
             ),
+            progress: None,
         }
     }
 
@@ -1882,7 +1890,15 @@ impl ParallelIndexBatchStream {
         let visit_collector =
             crate::engine::executor::partition_router::current_partition_visit_collector();
         let range_plan_key = analyze_stats::current_range_scan_plan_key();
+        self.progress = crate::engine::cancel::enter_work(
+            "parallel_index_scan",
+            "index_entries_examined",
+            None,
+        );
         for mut worker in workers {
+            if let Some(progress) = &self.progress {
+                worker.set_parallel_progress(progress.worker_meter());
+            }
             let sender = sender.clone();
             let context = self.execution.worker_context.clone();
             let db = Arc::clone(&self.db);
@@ -1971,7 +1987,11 @@ impl BatchOperator for ParallelIndexBatchStream {
             return Ok(None);
         }
         self.ensure_started()?;
-        self.execution.next_batch()
+        let result = self.execution.next_batch();
+        if !matches!(result, Ok(Some(_))) {
+            self.progress.take();
+        }
+        result
     }
 }
 

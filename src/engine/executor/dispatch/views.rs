@@ -392,6 +392,9 @@ fn expand_views_in_select(
             // User references were qualified before expansion; qualifying again
             // here would rebind persistent view bodies to temporary shadows.
             crate::planner::validate_select_column_references(db, &visible)?;
+            if let Some(SubQuery::Select(body)) = &visible.derived {
+                stmt.rls_security_context = body.rls_security_context.clone();
+            }
             let source_ref = stmt.from[0].clone();
             let mut projection = Vec::new();
             for item in std::mem::take(&mut stmt.projection) {
@@ -1539,13 +1542,51 @@ fn reject_duplicate_view_columns(columns: &[ViewColumnDef]) -> Result<(), QueryE
     Ok(())
 }
 
+/// COLLATE changes a character expression, but is an identity wrapper on
+/// numeric and temporal fields. Only those wrappers retain writable identity.
+fn writable_view_reference<'a>(
+    db: &Arc<Database>,
+    database: &str,
+    select: &Select,
+    expr: &'a Expr,
+) -> Option<&'a Expr> {
+    match expr {
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => Some(expr),
+        Expr::Function { name, args, .. }
+            if name.eq_ignore_ascii_case("COLLATE") && args.len() == 2 =>
+        {
+            let reference = writable_view_reference(db, database, select, &args[0])?;
+            let (kind, _) = infer_view_expr_type(db, database, select, reference)?;
+            (!matches!(
+                kind.column_type(),
+                ColumnType::VarString
+                    | ColumnType::Blob
+                    | ColumnType::Json
+                    | ColumnType::Geometry
+                    | ColumnType::Vector
+            ))
+            .then_some(reference)
+        }
+        _ => None,
+    }
+}
+
+fn implicit_view_literal_name(expr: &Expr) -> Option<String> {
+    let Expr::Literal(crate::parser::Literal::String(text)) = expr else {
+        return None;
+    };
+    let name = text.trim_start_matches(' ');
+    (!name.is_empty() && !name.ends_with(' ') && name.chars().count() <= 64)
+        .then(|| name.to_string())
+}
+
 fn simple_updatable_view_shape(
     db: &Arc<Database>,
     current_database: &str,
     select: &Select,
     columns: &[ViewColumnDef],
 ) -> Result<(), &'static str> {
-    use crate::parser::{Expr as PExpr, SelectItem as PSelectItem};
+    use crate::parser::SelectItem as PSelectItem;
     if select.derived.is_some() {
         return Err("derived subquery in view body");
     }
@@ -1590,7 +1631,7 @@ fn simple_updatable_view_shape(
     let mut has_direct = wildcard;
     for item in &select.projection {
         if let PSelectItem::Expr { expr, .. } = item {
-            has_direct |= matches!(expr, PExpr::Identifier(_) | PExpr::CompoundIdentifier(_));
+            has_direct |= writable_view_reference(db, current_database, select, expr).is_some();
             unsupported |= super::super::prepared_dml::expr_contains_subquery(expr);
             crate::parser::visit::visit_expr(&mut ProjectionShape(&mut unsupported), expr);
         }
@@ -1825,6 +1866,7 @@ fn derive_view_output_columns_inner(
                             name: alias
                                 .clone()
                                 .or_else(|| referenced.cloned())
+                                .or_else(|| implicit_view_literal_name(expr))
                                 .unwrap_or_else(|| format!("Name_exp_{}", index + 1)),
                             data_type: inferred.as_ref().map(|(kind, _)| kind.clone()),
                             nullable: inferred.map(|(_, nullable)| nullable).unwrap_or(true),
@@ -1924,6 +1966,7 @@ fn derive_view_output_columns_inner(
                 let name = alias
                     .clone()
                     .or_else(|| column_ref_name.clone())
+                    .or_else(|| implicit_view_literal_name(expr))
                     .unwrap_or_else(|| format!("Name_exp_{}", idx + 1));
                 let (data_type, nullable) = match &column_ref_name {
                     // Direct column reference: resolve the exact source column
@@ -2240,15 +2283,14 @@ pub(super) fn materialize_alter_view_options(
     let definer_user = definer
         .as_ref()
         .map(|d| d.user.clone())
-        .unwrap_or_else(|| existing.definer_user.clone());
+        .unwrap_or_else(|| session.authenticated_as.user.clone());
     let definer_host = definer
         .as_ref()
         .map(|d| d.host.clone())
-        .unwrap_or_else(|| existing.definer_host.clone());
+        .unwrap_or_else(|| session.authenticated_as.host.clone());
     let security_type = security_type
         .map(view_security_schema)
         .unwrap_or_else(|| existing.security_type.clone());
-    let _ = session;
     MaterializedViewOptions {
         algorithm: normalize_view_algorithm(algorithm.or_else(|| Some(existing.algorithm.clone()))),
         definer_user,
@@ -2312,6 +2354,7 @@ struct UpdatablePlan {
     /// Qualified base table name as the parser/planner expect it
     /// (`database.table`).
     base_qualified: String,
+    intermediate_access: Vec<(crate::engine::auth::AuthorizationContext, PrivilegeScope)>,
     column_map: std::collections::HashMap<String, String>,
     read_expressions: std::collections::HashMap<String, Expr>,
     insert_columns: Vec<String>,
@@ -2395,9 +2438,9 @@ fn resolve_updatable_view_schema(
         let PSelectItem::Expr { expr, alias } = item else {
             return Err(reject("wildcard or qualified-wildcard projection"));
         };
-        let referenced_name = match expr {
-            PExpr::Identifier(n) => n.clone(),
-            PExpr::CompoundIdentifier(parts) => parts.last().cloned().unwrap_or_default(),
+        let referenced_name = match writable_view_reference(db, &view.database, &body, expr) {
+            Some(PExpr::Identifier(n)) => n.clone(),
+            Some(PExpr::CompoundIdentifier(parts)) => parts.last().cloned().unwrap_or_default(),
             _ => {
                 read_expressions.insert(col.name.to_ascii_lowercase(), expr.clone());
                 continue;
@@ -2416,7 +2459,15 @@ fn resolve_updatable_view_schema(
     if let Some(inner_view) = db.view_definition(&view.database, source_name) {
         let inner_account =
             effective_view_security_account(db, session, &inner_view, Some(&effective_account))?;
-        let inner = resolve_updatable_view_schema(db, session, inner_view, inner_account, trail)?;
+        let inner_scope = PrivilegeScope::Table {
+            database: inner_view.database.clone(),
+            table: inner_view.name.clone(),
+        };
+        let mut inner =
+            resolve_updatable_view_schema(db, session, inner_view, inner_account, trail)?;
+        inner
+            .intermediate_access
+            .push((effective_account.clone(), inner_scope));
         for expr in read_expressions.values_mut() {
             remap_view_read_expression(expr, &inner.column_map, &inner.read_expressions)?;
         }
@@ -2463,6 +2514,7 @@ fn resolve_updatable_view_schema(
             None => inner.check_predicate.clone(),
         };
         return Ok(UpdatablePlan {
+            intermediate_access: inner.intermediate_access,
             base_qualified: inner.base_qualified,
             column_map,
             read_expressions,
@@ -2510,6 +2562,7 @@ fn resolve_updatable_view_schema(
         .as_ref()
         .and_then(|_| body.selection.clone());
     Ok(UpdatablePlan {
+        intermediate_access: Vec::new(),
         base_qualified,
         column_map,
         read_expressions,
@@ -2571,6 +2624,15 @@ fn authorize_updatable_view_base_privilege(
     };
     let ctx = &plan.auth_context;
     let auth = db.auth_catalog();
+    for (context, scope) in &plan.intermediate_access {
+        let required = RequiredPrivilege {
+            privilege: required.privilege.clone(),
+            scope: scope.clone(),
+        };
+        if !auth.account_has_privilege(context, &required, false) {
+            return Err(privilege_denied(&required.privilege, &required.scope));
+        }
+    }
     if auth.account_has_privilege(&ctx, &required, false) {
         Ok(())
     } else if let Some(view) = &plan.view_name {
@@ -2744,7 +2806,15 @@ fn resolve_insert_view(
     };
     let source = refs[owner];
     let mut auth_context = effective_view_security_account(db, session, &view, None)?;
+    let mut intermediate_access = Vec::new();
     let inner = if let Some(inner_view) = db.view_definition(&view.database, &source.name) {
+        intermediate_access.push((
+            auth_context.clone(),
+            PrivilegeScope::Table {
+                database: inner_view.database.clone(),
+                table: inner_view.name.clone(),
+            },
+        ));
         let account =
             effective_view_security_account(db, session, &inner_view, Some(&auth_context))?;
         Some(resolve_updatable_view_schema(
@@ -2775,6 +2845,7 @@ fn resolve_insert_view(
         returning_columns.push((visible, base));
     }
     let (base_qualified, check_predicate) = if let Some(inner) = inner {
+        intermediate_access.extend(inner.intermediate_access);
         auth_context = inner.auth_context;
         (inner.base_qualified, inner.check_predicate)
     } else {
@@ -2784,6 +2855,7 @@ fn resolve_insert_view(
         )
     };
     Ok(Some(UpdatablePlan {
+        intermediate_access,
         base_qualified,
         column_map,
         read_expressions: Default::default(),

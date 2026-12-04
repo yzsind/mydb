@@ -146,7 +146,7 @@ fn keyring_store_then_fetch_round_trip() {
     )
     .unwrap();
     match one(rs) {
-        Value::String(s) => assert_eq!(s, "secret-bytes-here"),
+        Value::Bytes(bytes) => assert_eq!(bytes, b"secret-bytes-here"),
         other => panic!("unexpected fetch: {other:?}"),
     }
     let _ = crate::engine::keyring::remove(&kid);

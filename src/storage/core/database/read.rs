@@ -2130,15 +2130,18 @@ impl Database {
         mode: LockMode,
     ) -> Result<(), QueryError> {
         self.check_primary_read_view(table, txn)?;
-        if row_refs.is_empty() {
-            return Ok(());
-        }
         if txn.txn_id != 0 {
             let table_mode = match mode {
                 LockMode::Shared => TableLockMode::IntentShared,
                 LockMode::Exclusive => TableLockMode::IntentExclusive,
             };
-            self.acquire_table_lock_sharded(txn.txn_id, table.id, table_mode)?;
+            let outcome = self
+                .table_locks_sharded
+                .try_acquire(txn.txn_id, table.id, table_mode);
+            if matches!(outcome, TableAcquireOutcome::Conflict { .. }) {
+                return Err(crate::error::catalog::ER_LOCK_NOWAIT.error("Statement aborted because table lock could not be acquired immediately and NOWAIT is set"));
+            }
+            self.handle_table_lock_outcome(txn.txn_id, table.id, outcome)?;
         }
         for row_ref in row_refs {
             let storage_id = row_ref.storage_id;

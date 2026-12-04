@@ -16183,4 +16183,33 @@ mod zone_map_tests {
             check(&reopened);
         }
     }
+    #[test]
+    fn release_report_worker_zone_counts_accumulate_on_nonempty_zone() {
+        let (_dir, engine) = switch_engine();
+        engine.execute("CREATE TABLE report_zone(v INT)").unwrap();
+        engine.execute("INSERT INTO report_zone VALUES(1)").unwrap();
+        engine.execute("ANALYZE TABLE report_zone").unwrap();
+        let db = engine.db_for_tests();
+        let table = db.table("test.report_zone").unwrap();
+        let map = db.zone_map_for(table.id, &table).unwrap();
+        let row = db
+            .scan_rows(
+                "test.report_zone",
+                TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted),
+            )
+            .unwrap()
+            .remove(0);
+        let id = u64::from(row.row_id.page_id) / u64::from(map.zone_pages);
+        let baseline = map.read_zone(id, None).unwrap().unwrap().row_count_estimate;
+        let mut batch = ZoneMapWorkerBatch::for_table(&table);
+        batch.observe_row(&table, &row.values);
+        db.apply_worker_batch(0, table.id, &[row.row_id, row.row_id], &batch)
+            .unwrap();
+        db.apply_worker_batch(0, table.id, &[row.row_id], &batch)
+            .unwrap();
+        assert_eq!(
+            map.read_zone(id, None).unwrap().unwrap().row_count_estimate,
+            baseline + 3
+        );
+    }
 }

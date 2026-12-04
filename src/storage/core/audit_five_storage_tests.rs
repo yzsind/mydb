@@ -93,3 +93,141 @@ fn audit_five_lob_extent_meta_failure_preserves_free_chain() {
     .unwrap();
     db.flush_dirty_data().unwrap();
 }
+
+#[test]
+fn release_report_lob_reclaim_survives_queue_loss_and_restart() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let (id, lob, live) = {
+        let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+        let id = m3_lob_table(&db);
+        let (lob, live) = db
+            .with_overflow_mut(id, |ovf| {
+                Ok((
+                    ovf.allocate_chain_compressible(b"dead chain", false)?,
+                    ovf.allocate_chain_compressible(b"live chain", false)?,
+                ))
+            })
+            .unwrap();
+        db.enqueue_lob_reclaim(LobReclaimEntry {
+            table_id: id,
+            lob,
+            attempts: 1,
+        });
+        db.lob_reclaim_queue
+            .lock()
+            .as_mut()
+            .unwrap()
+            .entries
+            .clear();
+        db.flush_dirty_data().unwrap();
+        (id, lob, live)
+    };
+    let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+    db.retry_lob_reclaims();
+    db.with_overflow_mut(id, |ovf| {
+        assert!(ovf.free_list_contains(lob.first_page_id)?);
+        assert_eq!(ovf.read_chain(live)?, b"live chain");
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn release_report_lob_spool_progresses_without_memory_queue() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+    let id = m3_lob_table(&db);
+    *db.lob_reclaim_queue.lock() = None;
+    let refs = db
+        .with_overflow_mut(id, |ovf| {
+            (0..70)
+                .map(|_| ovf.allocate_chain_compressible(b"retired chain", false))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    let bad = LobReclaimEntry {
+        table_id: id,
+        lob: LobRef {
+            first_page_id: 999999,
+            last_page_id: 999999,
+            total_len: 1,
+            generation: 1,
+        },
+        attempts: u8::MAX,
+    };
+    db.enqueue_lob_reclaim(bad);
+    for lob in &refs {
+        db.enqueue_lob_reclaim(LobReclaimEntry {
+            table_id: id,
+            lob: *lob,
+            attempts: u8::MAX,
+        });
+    }
+    for _ in 0..4 {
+        db.retry_lob_reclaims();
+    }
+    assert!(
+        db.lob_reclaim_path(&bad).exists(),
+        "failed intent must remain durable"
+    );
+    db.with_overflow_mut(id, |ovf| {
+        for lob in &refs {
+            assert!(ovf.free_list_contains(lob.first_page_id)?);
+        }
+        Ok(())
+    })
+    .unwrap();
+    for lob in &refs {
+        let entry = LobReclaimEntry {
+            table_id: id,
+            lob: *lob,
+            attempts: 1,
+        };
+        assert!(
+            !db.lob_reclaim_path(&entry).exists(),
+            "completed intent must be retired"
+        );
+    }
+}
+
+#[test]
+fn release_report_lob_failed_intent_publication_cannot_be_checkpointed_away() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let (entry, path) = {
+        let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+        let id = m3_lob_table(&db);
+        let entry = LobReclaimEntry {
+            table_id: id,
+            lob: LobRef {
+                first_page_id: 999999,
+                last_page_id: 999999,
+                total_len: 1,
+                generation: 1,
+            },
+            attempts: 1,
+        };
+        let path = db.lob_reclaim_path(&entry);
+        // Force publication to fail after the system FileCreate is durable.
+        std::fs::create_dir_all(path.with_extension("tmp")).unwrap();
+        db.enqueue_lob_reclaim(entry);
+        assert!(
+            !db.is_operational(),
+            "failed publication requires restart recovery"
+        );
+        assert!(
+            db.checkpoint().is_err(),
+            "unpublished intent must block checkpoint"
+        );
+        assert!(!path.exists());
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        (entry, path)
+    };
+    let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+    assert!(
+        path.exists(),
+        "checkpoint discarded the unpublished reclaim intent"
+    );
+    let recovered: LobReclaimEntry = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(recovered.lob, entry.lob);
+    assert!(db.lob_reclaim_spool.lock().pending);
+}

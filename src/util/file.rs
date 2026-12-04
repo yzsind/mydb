@@ -491,3 +491,33 @@ fn fixture_tree_copy_keeps_private_nested_files_and_reserved_destination() {
         b"keep"
     );
 }
+
+/// Open a node-controlled configuration or CA file without following symlinks
+/// or blocking on a FIFO. Verify the opened inode, not a separate path stat.
+pub(crate) fn open_trusted_config(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "configuration must be a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o022 != 0
+            || (meta.uid() != 0 && meta.uid() != rustix::process::geteuid().as_raw())
+        {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "configuration must be owned by root or the server and not writable by group or others"));
+        }
+    }
+    Ok(file)
+}

@@ -67,7 +67,8 @@ impl NetworkFunction {
         }
         match self {
             Self::UuidToBin => {
-                let mut bytes = parse_uuid_bytes(&str_value(value)).ok_or_else(uuid_error)?;
+                let mut bytes = parse_uuid_bytes(&str_value(value))
+                    .ok_or_else(|| uuid_error(value, "uuid_to_bin"))?;
                 if swap
                     .filter(|value| !matches!(value, Value::Null))
                     .map(int_value)
@@ -81,7 +82,10 @@ impl NetworkFunction {
             }
             Self::BinToUuid => {
                 let raw = value_bytes_ref(value);
-                let mut bytes: [u8; 16] = raw.as_ref().try_into().map_err(|_| uuid_error())?;
+                let mut bytes: [u8; 16] = raw
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| uuid_error(value, "bin_to_uuid"))?;
                 if swap
                     .filter(|value| !matches!(value, Value::Null))
                     .map(int_value)
@@ -165,10 +169,13 @@ impl NetworkFunction {
             }
     }
 }
-fn uuid_error() -> QueryError {
+fn uuid_error(value: &Value, function: &str) -> QueryError {
     error(
         crate::error::catalog::ER_WRONG_VALUE_FOR_TYPE,
-        "incorrect uuid value",
+        format!(
+            "Incorrect string value: '{}' for function {function}",
+            crate::error::messages::diagnostic_bytes(value_bytes_ref(value).as_ref(), false, 128)
+        ),
     )
 }
 

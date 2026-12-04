@@ -4003,6 +4003,8 @@ impl Database {
         // optimizer visibility must not force an internal full-table scan.
         if let Some(index) = table.iter_public_indexes().find(|index| {
             index.index_type.eq_ignore_ascii_case("BTREE")
+                && index.predicate.is_none()
+                && index.column_prefix_len(0).is_none()
                 && index
                     .columns
                     .first()

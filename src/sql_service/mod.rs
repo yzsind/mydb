@@ -91,6 +91,8 @@ impl ExecutionResources {
     }
 }
 pub struct State<E: QueryEngine> {
+    #[cfg(test)]
+    pub(crate) classification_delay_ms: AtomicU64,
     pub config: RestConfig,
     pub engine: Arc<E>,
     pub registry: Arc<SessionRegistry>,
@@ -99,6 +101,7 @@ pub struct State<E: QueryEngine> {
     completed_requests: Arc<Mutex<VecDeque<Weak<RequestState<E>>>>>,
     pub inflight: Arc<Semaphore>,
     pub slots: Arc<Semaphore>,
+    key_slots: Mutex<HashMap<String, Weak<Semaphore>>>,
     pub used: Arc<AtomicUsize>,
     pub executed: AtomicU64,
     pub failed: AtomicU64,
@@ -112,8 +115,11 @@ pub struct State<E: QueryEngine> {
 impl<E: QueryEngine> State<E> {
     pub fn new(config: RestConfig, engine: Arc<E>, registry: Arc<SessionRegistry>) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(test)]
+            classification_delay_ms: AtomicU64::new(0),
             inflight: Arc::new(Semaphore::new(config.max_inflight)),
             slots: Arc::new(Semaphore::new(config.max_sessions)),
+            key_slots: Mutex::new(HashMap::new()),
             config,
             engine,
             registry,
@@ -438,6 +444,7 @@ pub struct Session<E: QueryEngine> {
     pub transaction_touched: AtomicU64,
     pub info: Mutex<J>,
     _permit: Mutex<Option<OwnedSemaphorePermit>>,
+    _key_permit: Mutex<Option<OwnedSemaphorePermit>>,
     owner_state: Weak<State<E>>,
     _memory: Memory,
 }
@@ -447,6 +454,7 @@ impl<E: QueryEngine> Session<E> {
         self.slot.lock().take();
         self.txn_admission.lock().take();
         self._permit.lock().take();
+        self._key_permit.lock().take();
         if let Some(state) = self.owner_state.upgrade() {
             state.sessions.lock().remove(&self.id);
         }
@@ -534,6 +542,7 @@ impl<E: QueryEngine> Drop for Session<E> {
         let slot = self.slot.get_mut().take();
         let admission = self.txn_admission.get_mut().take();
         let rest_permit = self._permit.get_mut().take();
+        let key_permit = self._key_permit.get_mut().take();
         let engine = self.engine.clone();
         let registry = self.registry.clone();
         if let Some(mut ctx) = ctx {
@@ -543,10 +552,12 @@ impl<E: QueryEngine> Drop for Session<E> {
                     drop(slot);
                     drop(admission);
                     drop(rest_permit);
+                    drop(key_permit);
                 } else {
                     std::mem::forget(slot);
                     std::mem::forget(admission);
                     std::mem::forget(rest_permit);
+                    std::mem::forget(key_permit);
                     crate::util::logging::log_message(
                         "REST session cleanup failed; retaining connection charge",
                     );
@@ -584,6 +595,34 @@ pub async fn create_session<E: QueryEngine>(
     database: Option<String>,
 ) -> Result<Arc<Session<E>>> {
     state.ensure_open()?;
+    let admission = state
+        .inflight
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Failure::unavailable("REST session admission limit exceeded"))?;
+    let key_slots = {
+        let mut keys = state.key_slots.lock();
+        if let Some(slots) = keys.get(&identity.key_id).and_then(Weak::upgrade) {
+            slots
+        } else {
+            keys.retain(|_, slots| slots.strong_count() != 0);
+            // Every live entry owns a global session slot, except bounded
+            // admission races that still hold this key's semaphore locally.
+            if keys.len() >= state.config.max_sessions {
+                return Err(Failure::unavailable("REST session limit exceeded"));
+            }
+            let slots = Arc::new(Semaphore::new(state.config.max_sessions_per_key));
+            keys.insert(identity.key_id.clone(), Arc::downgrade(&slots));
+            slots
+        }
+    };
+    let key_permit = key_slots.try_acquire_owned().map_err(|_| {
+        Failure::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "SESSION_QUOTA_EXCEEDED",
+            "API key session limit exceeded",
+        )
+    })?;
     let permit = state
         .slots
         .clone()
@@ -602,6 +641,7 @@ pub async fn create_session<E: QueryEngine>(
     };
     let worker_creation = creation.clone();
     let result = crate::util::blocking_pool::spawn(move || {
+        let _admission = admission;
         let _runtime = runtime.enter();
         let slot = ConnectionSlot::acquire_with_admin_reserve(
             crate::mysql::connection_manager::effective_max_connections(),
@@ -647,7 +687,7 @@ pub async fn create_session<E: QueryEngine>(
             closed: AtomicBool::new(false), busy: AtomicBool::new(true),
             touched: AtomicU64::new(now()), transaction: AtomicBool::new(false),
             transaction_touched: AtomicU64::new(now()), info: Mutex::new(info),
-            _permit: Mutex::new(Some(permit)), owner_state:Arc::downgrade(&state), _memory: memory,
+            _permit: Mutex::new(Some(permit)), _key_permit: Mutex::new(Some(key_permit)), owner_state:Arc::downgrade(&state), _memory: memory,
         });
         *worker_creation.session.lock() = Some(session.clone());
         let admitted = {
@@ -841,6 +881,7 @@ struct AdmissionGuard<E: QueryEngine> {
     armed: bool,
     started: bool,
     executing: bool,
+    process_started: bool,
     request: Option<Arc<RequestState<E>>>,
 }
 impl<E: QueryEngine> Drop for AdmissionGuard<E> {
@@ -859,6 +900,11 @@ impl<E: QueryEngine> Drop for AdmissionGuard<E> {
                 self.session.begin_close();
                 self.session.release(false);
             } else {
+                if self.process_started {
+                    if let Some(ctx) = self.session.context.lock().as_ref() {
+                        self.session.handle.mark_idle(&ctx.current_database);
+                    }
+                }
                 self.session.busy.store(false, Ordering::Release);
             }
         }
@@ -1393,11 +1439,13 @@ fn perform<E: QueryEngine>(
                 "API key expired or revoked",
             ));
         }
-        session.handle.mark_busy(
-            "Query",
-            Some(crate::engine::logging::redact_sql_for_log(&item.sql)),
-            &ctx.current_database,
-        );
+        if i != 0 {
+            session.handle.mark_busy(
+                "Query",
+                Some(crate::engine::logging::redact_sql_for_log(&item.sql)),
+                &ctx.current_database,
+            );
+        }
         let _process_context = crate::engine::cancel::install_session_cancel_context(ctx);
         // Reparse subsequent statements under the SQL mode changed by previous SQL.
         let (statement, params) = if i == 0 || atomic {
@@ -1479,6 +1527,7 @@ pub async fn start<E: QueryEngine>(
         armed: true,
         started: false,
         executing: false,
+        process_started: false,
         request: None,
     };
     let (mode, in_transaction, token) = {
@@ -1496,6 +1545,17 @@ pub async fn start<E: QueryEngine>(
             .clone();
         if session.closed.load(Ordering::Acquire) {
             return Err(Failure::not_found());
+        }
+        if let Some(first) = items.first() {
+            session.handle.mark_busy(
+                "Query",
+                Some(crate::engine::logging::redact_sql_for_log(&first.sql)),
+                &context.current_database,
+            );
+            session
+                .handle
+                .set_diagnostic_stage(session.handle.process_statement(), "parsing");
+            guard.process_started = true;
         }
         (
             api::parse_temporal_sql_mode_bits(&context.sql_mode),
@@ -1519,10 +1579,13 @@ pub async fn start<E: QueryEngine>(
     guard.request = Some(request.clone());
     // Admission waits run on the reactor. Open transactions retain their
     // scheduling permit so COMMIT/ROLLBACK can always make progress.
-    guard.started = true;
     let source: Vec<_> = items.iter().map(|item| item.sql.clone()).collect();
     let classification_token = token.clone();
-    let classification = crate::util::blocking_pool::spawn(move || {
+    #[cfg(test)]
+    let classification_delay_ms = state.classification_delay_ms.load(Ordering::Relaxed);
+    let classify = move || {
+        #[cfg(test)]
+        std::thread::sleep(Duration::from_millis(classification_delay_ms));
         let _cancel = crate::engine::cancel::enter(classification_token);
         let _deadline = crate::engine::cancel::install_statement_deadline(
             absolute_deadline
@@ -1544,7 +1607,9 @@ pub async fn start<E: QueryEngine>(
         // Transfer the input charge through classification, not merely through
         // its awaiting future. Dropping a BlockingHandle does not stop its job.
         (needs_admission, request_memory, permit)
-    });
+    };
+    let classification =
+        crate::util::blocking_pool::spawn_affine_observed(None, Some(&session.handle), classify);
     let (needs_admission, request_memory, permit) = tokio::time::timeout_at(
         tokio::time::Instant::from_std(absolute_deadline),
         classification,
@@ -1561,28 +1626,43 @@ pub async fn start<E: QueryEngine>(
     if needs_admission && session.txn_admission.lock().is_none() {
         let acquire = crate::util::exec_permit::acquire();
         tokio::pin!(acquire);
-        let remaining = absolute_deadline.saturating_duration_since(Instant::now());
-        let deadline = tokio::time::sleep(remaining);
-        tokio::pin!(deadline);
-        let mut tick = tokio::time::interval(Duration::from_millis(25));
-        loop {
-            tokio::select! {
-                permit = &mut acquire => { *session.txn_admission.lock() = permit; break; },
-                _ = &mut deadline => {
-                    *request.state.lock() = json!({"request_id":request.id,"state":"failed","execution_outcome":"not_started","error":{"code":"TIMEOUT","message":"Transaction admission deadline exceeded"}});
-                    request.finish();
-                    return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT,"TIMEOUT","Transaction admission deadline exceeded"));
-                },
-                _ = tick.tick() => { token.check()?; }
+        let first =
+            std::future::poll_fn(|cx| Poll::Ready(std::future::Future::poll(acquire.as_mut(), cx)))
+                .await;
+        let permit = match first {
+            Poll::Ready(permit) => permit,
+            Poll::Pending => {
+                session
+                    .handle
+                    .set_diagnostic_stage(session.handle.process_statement(), "admission");
+                let _wait = session
+                    .handle
+                    .wait(crate::engine::process_diagnostics::WaitEvent::TransactionAdmission);
+                let deadline =
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(absolute_deadline));
+                tokio::pin!(deadline);
+                let mut tick = tokio::time::interval(Duration::from_millis(25));
+                loop {
+                    tokio::select! {
+                        permit = &mut acquire => break permit,
+                        _ = &mut deadline => {
+                            *request.state.lock() = json!({"request_id":request.id,"state":"failed","execution_outcome":"not_started","error":{"code":"TIMEOUT","message":"Transaction admission deadline exceeded"}});
+                            request.finish();
+                            return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT,"TIMEOUT","Transaction admission deadline exceeded"));
+                        },
+                        _ = tick.tick() => { token.check()?; }
+                    }
+                }
             }
-        }
+        };
+        *session.txn_admission.lock() = permit;
     }
     let (tx, mut rx) = mpsc::channel(2);
     let worker_state = state.clone();
     let worker_session = session.clone();
     let runtime = tokio::runtime::Handle::current();
     let supervision_request = request.clone();
-    let task = crate::util::blocking_pool::spawn(move || {
+    let execute = move || {
         let _runtime = runtime.enter();
         let _request_memory = request_memory;
         let Some(ctx) = worker_session.context.lock().take() else {
@@ -1596,6 +1676,9 @@ pub async fn start<E: QueryEngine>(
             returned: false,
         };
         let ctx = owned.ctx.as_mut().unwrap();
+        worker_session
+            .handle
+            .set_diagnostic_stage(worker_session.handle.process_statement(), "executing");
         let _cancel = crate::engine::cancel::install_session_cancel_context(ctx);
         let deadline = absolute_deadline;
         let _deadline = crate::engine::cancel::install_statement_deadline(
@@ -1815,7 +1898,10 @@ pub async fn start<E: QueryEngine>(
         {
             worker_session.closed.store(true, Ordering::Release);
         }
-    });
+    };
+    guard.started = true;
+    let task =
+        crate::util::blocking_pool::spawn_affine_observed(None, Some(&session.handle), execute);
     guard.executing = true;
     let cleanup_session = session.clone();
     tokio::spawn(async move {

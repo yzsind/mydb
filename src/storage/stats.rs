@@ -3112,6 +3112,7 @@ pub(crate) fn sql_histogram(
                 let text = value.to_display_string();
                 let mask = members
                     .iter()
+                    .take(u64::BITS as usize)
                     .enumerate()
                     .filter(|(_, member)| {
                         text.split(',')

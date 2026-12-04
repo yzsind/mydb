@@ -18,9 +18,6 @@ const ISOLATION_LEVELS: &[&str] = &[
     "READ-COMMITTED",
     "REPEATABLE-READ",
     "SERIALIZABLE",
-    "READ UNCOMMITTED",
-    "READ COMMITTED",
-    "REPEATABLE READ",
 ];
 
 static AUTOMATIC_SP_PRIVILEGES: AtomicBool = AtomicBool::new(true);
@@ -214,11 +211,9 @@ pub(crate) fn register(reg: &mut Registry) {
         )
         .with_doc("Metadata-lock wait timeout in seconds."),
         |ctx| match (ctx.session, ctx.scope) {
-            (Some(s), Scope::Session) => SysVarValue::UInt(
-                s.sysvars
-                    .lock_wait_timeout
-                    .unwrap_or_else(crate::engine::api::global_lock_wait_timeout),
-            ),
+            (Some(s), Scope::Session) => {
+                SysVarValue::UInt(s.sysvars.lock_wait_timeout.unwrap_or(31_536_000))
+            }
             _ => SysVarValue::UInt(crate::engine::api::global_lock_wait_timeout()),
         },
         |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
@@ -239,7 +234,7 @@ pub(crate) fn register(reg: &mut Registry) {
             "completion_type",
             Scope::Both,
             DataType::Enum {
-                values: &["NO_CHAIN", "CHAIN", "RELEASE", "0", "1", "2"],
+                values: &["NO_CHAIN", "CHAIN", "RELEASE"],
             },
         )
         .with_doc("Default transaction completion behaviour (NO_CHAIN/CHAIN/RELEASE)."),

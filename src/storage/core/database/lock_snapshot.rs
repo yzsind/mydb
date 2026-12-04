@@ -143,8 +143,52 @@ impl Database {
             }
         };
         drop(locks);
-        let object = self
-            .catalog
+        Some((self.try_process_table_name(table_id), blocker))
+    }
+
+    pub(crate) fn process_data_lock_retry_detail(
+        &self,
+        wait: &crate::storage::DataLockRetry,
+        waiter: u64,
+    ) -> Option<(Option<String>, Option<u64>)> {
+        use crate::storage::DataLockRetry;
+        let is_active = |txn| {
+            matches!(
+                self.lock_owner_status()(txn),
+                Some(TxnStatus::Active | TxnStatus::Prepared)
+            )
+        };
+        let (table, blocker) = match wait {
+            DataLockRetry::UniqueKey(wait) => {
+                if !is_active(wait.blocker)
+                    || !self
+                        .lock_manager
+                        .try_read()?
+                        .unique_wait_blocker_still_reserves(wait)
+                {
+                    return None;
+                }
+                (wait.table_id(), Some(wait.blocker))
+            }
+            DataLockRetry::Table {
+                table_id,
+                mode,
+                blocker,
+            } => {
+                if !is_active(*blocker) {
+                    return None;
+                }
+                let blocker = self
+                    .table_locks_sharded
+                    .try_diagnostic_blocker(*table_id, *mode, *blocker, waiter)?;
+                (*table_id, blocker)
+            }
+        };
+        Some((self.try_process_table_name(table), blocker))
+    }
+
+    fn try_process_table_name(&self, table_id: u64) -> Option<String> {
+        self.catalog
             .try_object_name(table_id)
             .map(|(schema, name)| {
                 format!(
@@ -152,12 +196,18 @@ impl Database {
                     schema.replace('`', "``"),
                     name.replace('`', "``")
                 )
-            });
-        Some((object, blocker))
+            })
     }
 
     pub(crate) fn process_metadata_lock_detail(&self, owner: u64) -> Option<(String, Option<u32>)> {
         self.mdl.try_process_wait_detail(owner)
+    }
+
+    pub(crate) fn process_metadata_retry_detail(
+        &self,
+        wait: &crate::storage::mdl::MdlRetryWait,
+    ) -> Option<(String, Option<u32>)> {
+        self.mdl.try_process_retry_detail(wait)
     }
 
     /// The graph records pending resources; actual holders live in the row

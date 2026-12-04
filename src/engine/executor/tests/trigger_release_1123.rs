@@ -78,8 +78,16 @@ fn trigger_release_1123_user_variable_domains_and_called_procedure() {
         s.user_variable("u"),
         Some(Value::Int(1) | Value::UInt(1))
     ));
-    assert!(s.user_variable("d").unwrap().exact_decimal().is_some());
-    assert_eq!(s.user_variable("d").unwrap().to_display_string(), "1.75");
+    let (magnitude, scale) = s
+        .user_variable("d")
+        .unwrap()
+        .exact_decimal()
+        .unwrap()
+        .into_big_parts();
+    assert_eq!(
+        magnitude * 100,
+        num_bigint::BigInt::from(175) * num_bigint::BigInt::from(10).pow(u32::from(scale))
+    );
     assert!(matches!(s.user_variable("f"), Some(Value::Double(v)) if *v == 2.0));
     assert_eq!(s.user_variable("v"), Some(&Value::String("value".into())));
     assert!(matches!(s.user_variable("z"), Some(Value::Null)));

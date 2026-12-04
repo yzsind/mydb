@@ -51,10 +51,14 @@ fn apply_column_default(
     default: Option<crate::parser::Expr>,
 ) -> Result<(), QueryError> {
     match default {
-        Some(expr @ Expr::Function { .. }) if matches!(&expr,
-            Expr::Function { name, args, .. } if name == crate::parser::DEFAULT_EXPR_SENTINEL && args.len() == 1) => {
+        Some(expr @ Expr::Function { .. })
+            if matches!(&expr,
+            Expr::Function { name, args, .. } if name == crate::parser::DEFAULT_EXPR_SENTINEL && args.len() == 1) =>
+        {
             validate_column_default_functions(column_name, Some(&expr))?;
-            let Expr::Function { args, .. } = expr else { unreachable!() };
+            let Expr::Function { args, .. } = expr else {
+                unreachable!()
+            };
             table.columns[idx].default = None;
             table.columns[idx].default_expr = Some(encode_catalog_expr(&args[0])?);
         }
@@ -62,11 +66,25 @@ fn apply_column_default(
             let declared = current_timestamp_expr_fsp(&expr).flatten().unwrap_or(0);
             let fsp = match table.columns[idx].data_type {
                 DataTypeKind::Timestamp { fsp } | DataTypeKind::DateTime { fsp } => fsp,
-                _ => return Err(error(crate::error::catalog::ER_INVALID_DEFAULT, format!("Invalid default value for '{column_name}'"))),
+                _ => {
+                    return Err(error(
+                        crate::error::catalog::ER_INVALID_DEFAULT,
+                        format!("Invalid default value for '{column_name}'"),
+                    ))
+                }
             };
-            if declared != fsp { return Err(error(crate::error::catalog::ER_INVALID_DEFAULT, format!("Invalid default value for '{column_name}'"))); }
+            if declared != fsp {
+                return Err(error(
+                    crate::error::catalog::ER_INVALID_DEFAULT,
+                    format!("Invalid default value for '{column_name}'"),
+                ));
+            }
             table.columns[idx].default = None;
-            table.columns[idx].default_expr = Some(if fsp == 0 { "CURRENT_TIMESTAMP".to_string() } else { format!("CURRENT_TIMESTAMP({fsp})") });
+            table.columns[idx].default_expr = Some(if fsp == 0 {
+                "CURRENT_TIMESTAMP".to_string()
+            } else {
+                format!("CURRENT_TIMESTAMP({fsp})")
+            });
         }
         Some(expr) => {
             let value = literal_default_value(&expr)?;
@@ -289,7 +307,9 @@ fn validate_vector_index_column(
 
 /// Revalidate in both catalog phases; callers own locking and publication.
 fn warn_btree_descending(index_type: &str, directions: &[crate::storage::IndexColumnDirection]) {
-    if index_type.eq_ignore_ascii_case("BTREE") && directions.contains(&crate::storage::IndexColumnDirection::Desc) {
+    if index_type.eq_ignore_ascii_case("BTREE")
+        && directions.contains(&crate::storage::IndexColumnDirection::Desc)
+    {
         crate::engine::api::push_statement_warning(crate::error::ConditionLevel::Warning,
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
             "Descending key parts are retained as metadata; mydb stores B-tree keys ascending and uses reverse scans or sorting for ORDER BY");
@@ -297,9 +317,16 @@ fn warn_btree_descending(index_type: &str, directions: &[crate::storage::IndexCo
 }
 
 fn implicit_spatial_index(index: &mut IndexSchema, table: &TableSchema) {
-    if index.index_type.eq_ignore_ascii_case("BTREE") && !index.unique && !index.primary
-        && !index.has_expression_parts() && index.columns.iter().any(|name| table.column_index(name).ok()
-            .is_some_and(|i| matches!(table.columns[i].data_type, DataTypeKind::Geometry { .. }))) {
+    if index.index_type.eq_ignore_ascii_case("BTREE")
+        && !index.unique
+        && !index.primary
+        && !index.has_expression_parts()
+        && index.columns.iter().any(|name| {
+            table.column_index(name).ok().is_some_and(|i| {
+                matches!(table.columns[i].data_type, DataTypeKind::Geometry { .. })
+            })
+        })
+    {
         index.index_type = "SPATIAL".into();
     }
 }
@@ -334,21 +361,43 @@ fn validate_add_index_definition(
         ));
     }
     validate_index_column_names(table, index)?;
-    if index.primary { validate_primary_generated_columns(&index.columns, &table.columns)?; }
+    if index.primary {
+        validate_primary_generated_columns(&index.columns, &table.columns)?;
+    }
     if index.is_spatial() {
         if index.columns.len() != 1 || index.unique {
-            return Err(error(crate::error::catalog::ER_SPATIAL_UNIQUE_INDEX, "a SPATIAL index requires one non-unique geometry column"));
+            return Err(error(
+                crate::error::catalog::ER_SPATIAL_UNIQUE_INDEX,
+                "a SPATIAL index requires one non-unique geometry column",
+            ));
         }
         if index.has_expression_parts() || index.column_prefix_lengths.iter().any(Option::is_some) {
-            return Err(error(crate::error::catalog::ER_SPATIAL_FUNCTIONAL_INDEX, "SPATIAL indexes require a geometry column without a prefix"));
+            return Err(error(
+                crate::error::catalog::ER_SPATIAL_FUNCTIONAL_INDEX,
+                "SPATIAL indexes require a geometry column without a prefix",
+            ));
         }
-        if !matches!(table.columns[table.column_index(&index.columns[0])?].data_type, DataTypeKind::Geometry { .. }) {
-            return Err(error(crate::error::catalog::ER_SPATIAL_MUST_HAVE_GEOM_COL, "A SPATIAL index may only contain a geometrical type column"));
+        if !matches!(
+            table.columns[table.column_index(&index.columns[0])?].data_type,
+            DataTypeKind::Geometry { .. }
+        ) {
+            return Err(error(
+                crate::error::catalog::ER_SPATIAL_MUST_HAVE_GEOM_COL,
+                "A SPATIAL index may only contain a geometrical type column",
+            ));
         }
         validate_spatial_columns_not_null(&index.columns, &table.columns)?;
     }
-    if (index.is_spatial() || index.is_fulltext()) && index.column_directions.iter().any(|direction| *direction == crate::storage::IndexColumnDirection::Desc) {
-        return Err(error(crate::error::catalog::ER_WRONG_USAGE, "SPATIAL/FULLTEXT indexes do not support descending key parts"));
+    if (index.is_spatial() || index.is_fulltext())
+        && index
+            .column_directions
+            .iter()
+            .any(|direction| *direction == crate::storage::IndexColumnDirection::Desc)
+    {
+        return Err(error(
+            crate::error::catalog::ER_WRONG_USAGE,
+            "SPATIAL/FULLTEXT indexes do not support descending key parts",
+        ));
     }
     let prefix_lengths =
         normalized_index_prefix_lengths(index.column_prefix_lengths.clone(), index.columns.len());
@@ -681,6 +730,14 @@ fn alter_copy_projection(
         .filter_map(|(idx, rewrite)| (*rewrite && idx < old_table.columns.len()).then_some(idx))
         .collect::<Vec<_>>();
     for index in &candidate.indexes {
+        if let Some(predicate) = &index.predicate {
+            for name in &predicate.referenced_columns {
+                let idx = candidate.column_index(name).ok()?;
+                if idx < old_table.columns.len() {
+                    columns.push(idx);
+                }
+            }
+        }
         for name in index.effective_columns() {
             let idx = candidate.column_index(name).ok()?;
             if idx < old_table.columns.len() {
@@ -790,10 +847,15 @@ fn prepare_create_table_schema(
     spec: CreateTableSchemaSpec,
 ) -> Result<PreparedCreateTableSchema, QueryError> {
     crate::storage::schema::validate_supported_table_options(&spec.mysql_table_options)?;
-    if spec.temporary && spec.mysql_table_options.iter().any(|(name, _)|
-        name.eq_ignore_ascii_case("ZONE_MAP") || name.eq_ignore_ascii_case("ZONE_SIZE")) {
-        return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "ZONE_MAP and ZONE_SIZE are not supported on temporary tables"));
+    if spec.temporary
+        && spec.mysql_table_options.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("ZONE_MAP") || name.eq_ignore_ascii_case("ZONE_SIZE")
+        })
+    {
+        return Err(error(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET,
+            "ZONE_MAP and ZONE_SIZE are not supported on temporary tables",
+        ));
     }
 
     let CreateTableSchemaSpec {
@@ -989,10 +1051,20 @@ fn prepare_create_table_schema(
             &index.index_type,
         )?;
 
-        if index.index_type.eq_ignore_ascii_case("BTREE") && !index.unique && !index.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("PRIMARY"))
+        if index.index_type.eq_ignore_ascii_case("BTREE")
+            && !index.unique
+            && !index
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("PRIMARY"))
             && parser_key_expressions.iter().all(Option::is_none)
-            && column_only_parts.iter().any(|name| column_schemas.iter().any(|column| column.name.eq_ignore_ascii_case(name)
-                && matches!(column.data_type, DataTypeKind::Geometry { .. }))) {
+            && column_only_parts.iter().any(|name| {
+                column_schemas.iter().any(|column| {
+                    column.name.eq_ignore_ascii_case(name)
+                        && matches!(column.data_type, DataTypeKind::Geometry { .. })
+                })
+            })
+        {
             index.index_type = "SPATIAL".into();
         }
         warn_btree_descending(&index.index_type, &directions);
@@ -1162,8 +1234,13 @@ fn prepare_create_table_schema(
         let fulltext = index.index_type.eq_ignore_ascii_case("FULLTEXT").then(|| {
             let mut metadata = crate::storage::FulltextMeta {
                 parser: index.fulltext_parser.clone(),
-                collation_id: columns.first().and_then(|name| column_schemas.iter()
-                    .find(|column| column.name.eq_ignore_ascii_case(name)))
+                collation_id: columns
+                    .first()
+                    .and_then(|name| {
+                        column_schemas
+                            .iter()
+                            .find(|column| column.name.eq_ignore_ascii_case(name))
+                    })
                     .and_then(|column| column.collation.as_deref())
                     .map(crate::charset::collation_id),
                 ..Default::default()
@@ -1204,7 +1281,9 @@ fn prepare_create_table_schema(
         validate_mysql_identifier(&resolved_name)?;
         check_comment_len(CommentTarget::Index, &resolved_name, &index.comment)?;
         index_schemas.push(IndexSchema {
-            predicate: index.predicate.map(crate::storage::schema::IndexPredicate::new),
+            predicate: index
+                .predicate
+                .map(crate::storage::schema::IndexPredicate::new),
             readable_from_scn: 0,
             index_id: 0,
             name: resolved_name,
@@ -1519,7 +1598,9 @@ impl Database {
                 let (database, name) = split_table_name(&table.database, &def.referenced_table);
                 let key = table_key(&database, &name);
                 let exists = self.catalog_read()?.tables.contains_key(&key);
-                if exists { parent_definitions.push(self.pin_ddl_table(&key)?); }
+                if exists {
+                    parent_definitions.push(self.pin_ddl_table(&key)?);
+                }
             }
             let (foreign_key_schemas, backing_indexes) = {
                 let catalog = self.catalog_read()?;
@@ -1554,8 +1635,12 @@ impl Database {
                 ));
             }
             if !created_table.check_constraints.is_empty() {
-                let schema_names =
-                    check_constraint_names_in_schema(&catalog, &created_table.database, None);
+                let schema_names = check_constraint_names_in_schema(
+                    self,
+                    &catalog,
+                    &created_table.database,
+                    None,
+                )?;
                 ensure_check_constraint_names_available(
                     &schema_names,
                     &created_table.check_constraints,
@@ -1735,8 +1820,10 @@ impl Database {
         let internal_key = table_key("__mydb_temp", &format!("{}_{}", connection_id, id));
         let table = prepared.finish(id, &[])?;
         if table.indexes.iter().any(IndexSchema::is_vector) {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "Vector indexes on TEMPORARY tables are not supported"));
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "Vector indexes on TEMPORARY tables are not supported",
+            ));
         }
         validate_auto_increment_schema(&table)?;
         let has_auto_increment = table.auto_increment_column_index().is_some();
@@ -1826,6 +1913,13 @@ impl Database {
             column.ordinal_position = 0;
         }
 
+        retarget_column_table_references(
+            &mut columns,
+            &source.name,
+            &source.qualified_name(),
+            table_name.rsplit('.').next().unwrap_or(table_name),
+            table_name,
+        )?;
         let visible_columns = columns
             .iter()
             .map(|column| normalize_name(&column.name))
@@ -1847,7 +1941,9 @@ impl Database {
             .cloned()
             .map(|mut index| {
                 index.state = IndexState::Public;
-                if let Some(meta) = &mut index.fulltext { meta.snapshot_origin_txn_id = 0; }
+                if let Some(meta) = &mut index.fulltext {
+                    meta.snapshot_origin_txn_id = 0;
+                }
                 index
             })
             .collect::<Vec<_>>();
@@ -2002,7 +2098,7 @@ impl Database {
             }
             if !table.check_constraints.is_empty() {
                 let schema_names =
-                    check_constraint_names_in_schema(&catalog, &table.database, None);
+                    check_constraint_names_in_schema(self, &catalog, &table.database, None)?;
                 ensure_check_constraint_names_available(&schema_names, &table.check_constraints)?;
             }
             catalog.tables.insert(key.clone(), Arc::new(table));
@@ -2034,8 +2130,12 @@ impl Database {
             }
             if let Some(table) = self.table_by_id(id) {
                 self.initialize_empty_spatial_indexes(&table)?;
-                let names = table.indexes.iter().filter(|index| index.is_vector())
-                    .map(|index| index.name.as_str()).collect::<Vec<_>>();
+                let names = table
+                    .indexes
+                    .iter()
+                    .filter(|index| index.is_vector())
+                    .map(|index| index.name.as_str())
+                    .collect::<Vec<_>>();
                 self.warm_vector_graphs_after_ddl(&table, &names)?;
             }
             self.note_catalog_table_key(&key)?;
@@ -2117,10 +2217,14 @@ impl Database {
         }
         let mut parts = Self::build_like_schema_parts(source, &table_name)?;
         if parts.indexes.iter().any(IndexSchema::is_vector) {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "Vector indexes on TEMPORARY tables are not supported"));
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "Vector indexes on TEMPORARY tables are not supported",
+            ));
         }
-        parts.mysql_table_options.retain(|(name, _)| !name.eq_ignore_ascii_case("ZONE_MAP") && !name.eq_ignore_ascii_case("ZONE_SIZE"));
+        parts.mysql_table_options.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("ZONE_MAP") && !name.eq_ignore_ascii_case("ZONE_SIZE")
+        });
         let id = self.next_temp_table_id.fetch_add(1, Ordering::AcqRel);
         let internal_key = table_key("__mydb_temp", &format!("{}_{}", connection_id, id));
         let mut table = parts.finish(source, id, database, table_name, None, current_unix_ms());
@@ -2193,7 +2297,7 @@ impl Database {
             self.remove_temp_file(self.zone_map_file_path(sid))?;
             for index in &table.indexes {
                 self.remove_index_cache_entry(sid, &index.name)?;
-                self.remove_temp_file(self.index_path(sid, &index.name))?;
+                self.remove_temp_file(self.index_path_for_table_schema(&table, sid, &index.name))?;
             }
         }
         crate::storage::temp_quota::unregister(&self.data_dir, table.id);
@@ -2311,53 +2415,59 @@ impl Database {
             "temp-snapshot",
         )?;
         let snapshot_dir = directory.path();
-        let fulltext_counters = self.temp_tables.read().map_err(|_| fulltext_statistics_error("temporary table lock poisoned"))?
-            .get(&fulltext_temp_counter_key(table.id)).cloned();
+        let fulltext_counters = self
+            .temp_tables
+            .read()
+            .map_err(|_| fulltext_statistics_error("temporary table lock poisoned"))?
+            .get(&fulltext_temp_counter_key(table.id))
+            .cloned();
         for schema in std::iter::once(&table).chain(fulltext_counters.iter()) {
-        for sid in schema.storage_ids() {
-            self.with_heap_read(sid, |heap| {
-                self.flush_temp_snapshot_pages(
-                    &heap.path,
-                    heap.file_key.clone(),
-                    heap.page_count()?,
-                    None,
-                )
-            })?;
-            if self.overflow_path(sid).exists() {
-                self.with_overflow_read(sid, |lob| {
+            for sid in schema.storage_ids() {
+                self.with_heap_read(sid, |heap| {
                     self.flush_temp_snapshot_pages(
-                        &lob.path,
-                        lob.file_key.clone(),
-                        lob.page_count,
+                        &heap.path,
+                        heap.file_key.clone(),
+                        heap.page_count()?,
                         None,
                     )
                 })?;
-            }
-            for index in &schema.indexes {
-                self.with_index_read(sid, &index.name, |idx| {
-                    if let Some(spatial) = &idx.spatial {
-                        return self.flush_temp_snapshot_pages(
+                if self.overflow_path(sid).exists() {
+                    self.with_overflow_read(sid, |lob| {
+                        self.flush_temp_snapshot_pages(
+                            &lob.path,
+                            lob.file_key.clone(),
+                            lob.page_count,
+                            None,
+                        )
+                    })?;
+                }
+                for index in &schema.indexes {
+                    self.with_index_read(sid, &index.name, |idx| {
+                        if let Some(spatial) = &idx.spatial {
+                            return self.flush_temp_snapshot_pages(
+                                &idx.path,
+                                idx.file_key.clone(),
+                                spatial.count_pages(),
+                                None,
+                            );
+                        }
+                        let meta = idx.meta_state.lock().meta.clone();
+                        self.flush_temp_snapshot_pages(
                             &idx.path,
                             idx.file_key.clone(),
-                            spatial.count_pages(),
-                            None,
-                        );
-                    }
-                    let meta = idx.meta_state.lock().meta.clone();
-                    self.flush_temp_snapshot_pages(
-                        &idx.path,
-                        idx.file_key.clone(),
-                        meta.next_page_id,
-                        Some(encode_index_meta(&meta)),
-                    )
-                })?;
+                            meta.next_page_id,
+                            Some(encode_index_meta(&meta)),
+                        )
+                    })?;
+                }
             }
-        }
         }
         let mut files = Vec::new();
         let mut session_charges = Vec::new();
         let mut paths = self.temp_table_file_paths(&table);
-        if let Some(auxiliary) = &fulltext_counters { paths.extend(self.temp_table_file_paths(auxiliary)); }
+        if let Some(auxiliary) = &fulltext_counters {
+            paths.extend(self.temp_table_file_paths(auxiliary));
+        }
         for (idx, original) in paths.into_iter().enumerate() {
             let snapshot = snapshot_dir.join(format!("{idx}.snap"));
             let existed = original.exists();
@@ -2413,8 +2523,14 @@ impl Database {
         let auxiliary_key = fulltext_temp_counter_key(snapshot.table.id);
         self.drop_temp_table(&auxiliary_key)?;
         if let Some(auxiliary) = &snapshot.fulltext_counters {
-            let registration = crate::storage::temp_quota::register_auxiliary(&self.data_dir, auxiliary.id, snapshot.table.id)?;
-            self.temp_tables.write().map_err(|_| fulltext_statistics_error("temporary table lock poisoned"))?
+            let registration = crate::storage::temp_quota::register_auxiliary(
+                &self.data_dir,
+                auxiliary.id,
+                snapshot.table.id,
+            )?;
+            self.temp_tables
+                .write()
+                .map_err(|_| fulltext_statistics_error("temporary table lock poisoned"))?
                 .insert(auxiliary_key, auxiliary.clone());
             registration.commit();
         }
@@ -2510,8 +2626,10 @@ impl Database {
         mut index: IndexSchema,
     ) -> Result<(), QueryError> {
         if index.is_vector() {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "Vector indexes on TEMPORARY tables are not supported"));
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "Vector indexes on TEMPORARY tables are not supported",
+            ));
         }
         index.column_prefix_lengths =
             normalized_index_prefix_lengths(index.column_prefix_lengths, index.columns.len());
@@ -2544,8 +2662,10 @@ impl Database {
             ));
         }
         if index.predicate.is_some() {
-            let mut candidate = table.as_ref().clone(); candidate.indexes = vec![index.clone()];
-            candidate.compile_index_predicates()?; index = candidate.indexes.remove(0);
+            let mut candidate = table.as_ref().clone();
+            candidate.indexes = vec![index.clone()];
+            candidate.compile_index_predicates()?;
+            index = candidate.indexes.remove(0);
         }
         implicit_spatial_index(&mut index, &table);
         validate_table_index_count(table.indexes.iter().filter(|i| !i.primary).count() + 1)?;
@@ -2777,7 +2897,10 @@ impl Database {
             let table = &mut candidate;
             new_column = column_def_to_schema_in_table(column, table, None)?;
             if new_column.generated_expr.is_some() {
-                return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET, "adding a generated column to a temporary table requires COPY"));
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "adding a generated column to a temporary table requires COPY",
+                ));
             }
             apply_column_charset_defaults(&mut new_column, &table.charset, &table.collation)?;
             if table
@@ -2846,7 +2969,10 @@ impl Database {
         if validate_checks {
             self.validate_temp_check_constraints(internal_key, &candidate)?;
         }
-        self.mutate_temp_table_schema(internal_key, |table| { *table = candidate; Ok(()) })?;
+        self.mutate_temp_table_schema(internal_key, |table| {
+            *table = candidate;
+            Ok(())
+        })?;
         self.refresh_heap_codec(table_id)
     }
 
@@ -2911,14 +3037,28 @@ impl Database {
         reject_column_referenced_by_default(&snapshot, column_name)?;
         let (drop_indexes, rebuild_indexes) =
             plan_index_cascade_for_drop_column(&snapshot, column_name)?;
-        if snapshot.primary_key.iter().any(|name| name.eq_ignore_ascii_case(column_name)) {
+        if snapshot
+            .primary_key
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column_name))
+        {
             let mut candidate = snapshot.as_ref().clone();
-            candidate.indexes.retain(|index| !drop_indexes.contains(&index.name));
+            candidate
+                .indexes
+                .retain(|index| !drop_indexes.contains(&index.name));
             for replacement in rebuild_indexes {
-                if let Some(index) = candidate.indexes.iter_mut().find(|index| index.name == replacement.name) { *index = replacement; }
+                if let Some(index) = candidate
+                    .indexes
+                    .iter_mut()
+                    .find(|index| index.name == replacement.name)
+                {
+                    *index = replacement;
+                }
             }
             candidate.columns[target].state = ColumnState::Dropped;
-            candidate.primary_key.retain(|name| !name.eq_ignore_ascii_case(column_name));
+            candidate
+                .primary_key
+                .retain(|name| !name.eq_ignore_ascii_case(column_name));
             candidate.build_column_index();
             validate_auto_increment_schema(&candidate)?;
             self.rewrite_temp_table_candidate(internal_key, snapshot, candidate, true)?;
@@ -3038,7 +3178,8 @@ impl Database {
                 )
             })?;
         let position = old.column_index(&column.name)?;
-        let mut schema = column_def_to_schema_in_table(column, &old, Some(&old.columns[position].name))?;
+        let mut schema =
+            column_def_to_schema_in_table(column, &old, Some(&old.columns[position].name))?;
         preserve_primary_key_not_null(&old, position, &mut schema);
         apply_column_charset_for_alter(
             &mut schema,
@@ -3329,7 +3470,9 @@ impl Database {
                 }
                 let mut values = values.to_vec();
                 for column in candidate.columns.iter().skip(values.len()) {
-                    values.push(crate::engine::executor::insert::column_read_backfill_default(column));
+                    values.push(
+                        crate::engine::executor::insert::column_read_backfill_default(column),
+                    );
                 }
                 materialize_generated_columns(candidate, &mut values, None)?;
                 self.check_check_constraints(candidate, &values, None)
@@ -3404,7 +3547,9 @@ impl Database {
             internal_key,
             TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted),
             |values| {
-                if !table.index_contains_row(index, values)? { return Ok(()); }
+                if !table.index_contains_row(index, values)? {
+                    return Ok(());
+                }
                 let key = table.index_key(index, values)?;
                 if key.0.iter().any(|part| matches!(part, KeyPart::Null)) && !index.primary {
                     return Ok(());
@@ -3437,7 +3582,11 @@ impl Database {
                     )
                 })?;
                 if !seen.insert(key) {
-                    return Err(duplicate_entry_error(&table, index, &table.index_key(index, values)?));
+                    return Err(duplicate_entry_error(
+                        &table,
+                        index,
+                        &table.index_key(index, values)?,
+                    ));
                 }
                 Ok(())
             },
@@ -3682,11 +3831,22 @@ impl Database {
         candidate.bump_schema_version();
         candidate.build_column_index();
         let retired = self.build_drop_table_intent(&table)?;
-        let recycle_txn = if self.recyclebin_enabled() { Some(self.begin_txn()?) } else { None };
-        let _recycle_guard = recycle_txn.map(|txn| RollbackTxnGuard::<true> { db: self, txn_id: txn.txn_id });
-        let recycled = recycle_txn.map(|txn| self.prepare_recycle(&table, "TRUNCATE TABLE", txn.txn_id)).transpose()?;
+        let recycle_txn = if self.recyclebin_enabled() {
+            Some(self.begin_txn()?)
+        } else {
+            None
+        };
+        let _recycle_guard = recycle_txn.map(|txn| RollbackTxnGuard::<true> {
+            db: self,
+            txn_id: txn.txn_id,
+        });
+        let recycled = recycle_txn
+            .map(|txn| self.prepare_recycle(&table, "TRUNCATE TABLE", txn.txn_id))
+            .transpose()?;
         let retired_path: Option<PathBuf> = None;
-        if recycled.is_none() { self.stage_table_retirement(&retired)?; }
+        if recycled.is_none() {
+            self.stage_table_retirement(&retired)?;
+        }
         let mut private = DropTableIntent {
             retired_table_cache: None,
             retired_fulltext: None,
@@ -3763,12 +3923,19 @@ impl Database {
             table: candidate.clone(),
             _charge: charge,
         };
-        if let Some(recycled) = &recycled { self.install_recycle(recycled)?; }
+        if let Some(recycled) = &recycled {
+            self.install_recycle(recycled)?;
+        }
         self.note_catalog_table(table.id);
         self.note_catalog_table(candidate.id);
-        let publication = match recycle_txn { Some(txn) => self.commit_recycle_catalog(txn), None => self.commit_ddl_catalog_txn_recoverable() };
+        let publication = match recycle_txn {
+            Some(txn) => self.commit_recycle_catalog(txn),
+            None => self.commit_ddl_catalog_txn_recoverable(),
+        };
         if let Err(err) = publication {
-            if let Some(recycled) = &recycled { self.rollback_recycle_binding(&table, &recycled.table.qualified_name())?; }
+            if let Some(recycled) = &recycled {
+                self.rollback_recycle_binding(&table, &recycled.table.qualified_name())?;
+            }
             self.catalog_write()?
                 .tables
                 .insert(key.clone(), table.clone());
@@ -3833,7 +4000,15 @@ impl Database {
     ) -> Result<(), QueryError> {
         use crate::parser::AlterAction as A;
         Self::validate_alter_identifiers(actions)?;
-        if actions.iter().any(|action| matches!(action, A::DropColumn(_) | A::RenameColumn { .. } | A::ModifyColumn(_) | A::ChangeColumn { .. })) {
+        if actions.iter().any(|action| {
+            matches!(
+                action,
+                A::DropColumn(_)
+                    | A::RenameColumn { .. }
+                    | A::ModifyColumn(_)
+                    | A::ChangeColumn { .. }
+            )
+        }) {
             self.reject_policy_dependency_column_ddl(self.table(table_name)?.as_ref())?;
         }
         if actions.len() <= 1 && !matches!(actions.first(), Some(A::DropColumn(_))) {
@@ -3861,7 +4036,8 @@ impl Database {
                             format!("duplicate column '{}'", column.name),
                         ));
                     }
-                    let mut schema = column_def_to_schema_in_table(column.clone(), &candidate, None)?;
+                    let mut schema =
+                        column_def_to_schema_in_table(column.clone(), &candidate, None)?;
                     apply_column_charset_defaults(
                         &mut schema,
                         &candidate.charset,
@@ -3895,7 +4071,12 @@ impl Database {
                             "cannot drop the only column in a table",
                         ));
                     }
-                    candidate.column_index(column_name).map_err(|_| error(crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY, format!("Can't DROP '{column_name}'; check that column/key exists")))?;
+                    candidate.column_index(column_name).map_err(|_| {
+                        error(
+                            crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
+                            format!("Can't DROP '{column_name}'; check that column/key exists"),
+                        )
+                    })?;
                     reject_column_referenced_by_check(&candidate, column_name)?;
                     reject_column_referenced_by_generated(&candidate, column_name)?;
                     reject_column_referenced_by_default(&candidate, column_name)?;
@@ -3924,7 +4105,9 @@ impl Database {
                     }
                     let idx = candidate.column_index(column_name)?;
                     candidate.columns[idx].state = ColumnState::Dropped;
-                    candidate.primary_key.retain(|name| !name.eq_ignore_ascii_case(column_name));
+                    candidate
+                        .primary_key
+                        .retain(|name| !name.eq_ignore_ascii_case(column_name));
                     candidate.build_column_index();
                 }
                 A::MoveColumn { column, position } => {
@@ -4073,7 +4256,11 @@ impl Database {
                     // definition) is rejected in pre-flight — before any
                     // earlier action in this multi-action ALTER mutates and
                     // flushes the catalog with no rollback.
-                    let mut new_schema = column_def_to_schema_in_table(column.clone(), &candidate, Some(&column.name))?;
+                    let mut new_schema = column_def_to_schema_in_table(
+                        column.clone(),
+                        &candidate,
+                        Some(&column.name),
+                    )?;
                     preserve_primary_key_not_null(&candidate, idx, &mut new_schema);
                     apply_column_charset_for_alter(
                         &mut new_schema,
@@ -4098,7 +4285,8 @@ impl Database {
                     }
                     // Mirror prepare_change_column_candidate's up-front
                     // validation (see ModifyColumn above for the rationale).
-                    let mut new_schema = column_def_to_schema_in_table(new_def.clone(), &candidate, Some(old_name))?;
+                    let mut new_schema =
+                        column_def_to_schema_in_table(new_def.clone(), &candidate, Some(old_name))?;
                     preserve_primary_key_not_null(&candidate, idx, &mut new_schema);
                     apply_column_charset_for_alter(
                         &mut new_schema,
@@ -4432,10 +4620,15 @@ impl Database {
                             .find(|existing| existing.name.eq_ignore_ascii_case(index_name))
                         {
                             slot.state = crate::storage::IndexState::Public;
-                            if let Some(meta) = &mut slot.fulltext { meta.snapshot_origin_txn_id = u64::MAX; }
+                            if let Some(meta) = &mut slot.fulltext {
+                                meta.snapshot_origin_txn_id = u64::MAX;
+                            }
                             if slot.primary {
                                 table.primary_key = slot.columns.clone();
-                                enforce_key_columns_not_null(&table.primary_key, &mut table.columns)?;
+                                enforce_key_columns_not_null(
+                                    &table.primary_key,
+                                    &mut table.columns,
+                                )?;
                             }
                         }
                         table.stats.modified_rows_since_analyze = table
@@ -4518,7 +4711,9 @@ impl Database {
                         .find(|existing| existing.name.eq_ignore_ascii_case(&index_name))
                     {
                         slot.state = crate::storage::IndexState::Public;
-                        if let Some(meta) = &mut slot.fulltext { meta.snapshot_origin_txn_id = u64::MAX; }
+                        if let Some(meta) = &mut slot.fulltext {
+                            meta.snapshot_origin_txn_id = u64::MAX;
+                        }
                         if slot.primary {
                             table.primary_key = slot.columns.clone();
                             enforce_key_columns_not_null(&table.primary_key, &mut table.columns)?;
@@ -4583,7 +4778,11 @@ impl Database {
             );
         }
         if index.is_fulltext() {
-            index.fulltext.as_mut().expect("FULLTEXT metadata").snapshot_origin_txn_id = u64::MAX;
+            index
+                .fulltext
+                .as_mut()
+                .expect("FULLTEXT metadata")
+                .snapshot_origin_txn_id = u64::MAX;
         }
         if index.primary {
             index.unique = true;
@@ -4632,10 +4831,16 @@ impl Database {
         implicit_spatial_index(&mut index, &table);
         warn_btree_descending(&index.index_type, &index.column_directions);
         if index.is_fulltext() {
-            let collation = index.columns.first().and_then(|name| table.column_index(name).ok())
+            let collation = index
+                .columns
+                .first()
+                .and_then(|name| table.column_index(name).ok())
                 .and_then(|position| table.columns[position].collation.as_deref())
                 .unwrap_or(&table.collation);
-            index.fulltext.get_or_insert_with(Default::default).collation_id = Some(crate::charset::collation_id(collation));
+            index
+                .fulltext
+                .get_or_insert_with(Default::default)
+                .collation_id = Some(crate::charset::collation_id(collation));
         }
         drop(table);
         let existing_table = {
@@ -4949,7 +5154,9 @@ impl Database {
                     .find(|existing| existing.name.eq_ignore_ascii_case(index_name))
                 {
                     slot.state = crate::storage::IndexState::Public;
-                    if let Some(meta) = &mut slot.fulltext { meta.snapshot_origin_txn_id = u64::MAX; }
+                    if let Some(meta) = &mut slot.fulltext {
+                        meta.snapshot_origin_txn_id = u64::MAX;
+                    }
                     if slot.primary {
                         table.primary_key = slot.columns.clone();
                         enforce_key_columns_not_null(&table.primary_key, &mut table.columns)?;
@@ -4977,10 +5184,19 @@ impl Database {
         let mut vector_files = Vec::new();
         let mut vector_keys = Vec::new();
         if let Some(table) = self.table_by_key(table_key) {
-            if let Some(index) = table.indexes.iter().find(|index| index.name.eq_ignore_ascii_case(index_name) && index.is_vector()) {
+            if let Some(index) = table
+                .indexes
+                .iter()
+                .find(|index| index.name.eq_ignore_ascii_case(index_name) && index.is_vector())
+            {
                 for sid in table.storage_ids() {
                     vector_files.extend(self.owned_vector_files(&table, index, sid)?);
-                    vector_keys.push((table.id, sid, table.active_generation.max(1), normalize_name(index_name)));
+                    vector_keys.push((
+                        table.id,
+                        sid,
+                        table.active_generation.max(1),
+                        normalize_name(index_name),
+                    ));
                 }
             }
         }
@@ -5081,7 +5297,8 @@ impl Database {
         let check_defs = column.checks.clone();
         let mut new_column_def;
         let mut catalog = self.catalog_write()?;
-        let schema_check_names = check_constraint_names_in_schema(&catalog, &database, Some(&key));
+        let schema_check_names =
+            check_constraint_names_in_schema(self, &catalog, &database, Some(&key))?;
         let table_arc = catalog
             .tables
             .get_mut(&key)
@@ -5201,9 +5418,13 @@ impl Database {
         // CURRENT_TIMESTAMP per insert) are preserved.
         if new_column_def.default.is_none() && new_column_def.default_expr.is_some() {
             let frozen = crate::engine::expr::resolve_column_default_value(&new_column_def);
-            if !matches!(frozen, Value::Null) {
-                new_column_def.default = Some(frozen);
+            if matches!(frozen, Value::Null) && !new_column_def.nullable {
+                return Err(crate::error::catalog::ER_INVALID_DEFAULT.error(format!(
+                    "Invalid default value for '{}'",
+                    new_column_def.name
+                )));
             }
+            new_column_def.default = Some(frozen);
         }
         // Allocate stable identity now so the new column slot is never
         // reused by future ADD/DROP cycles. `physical_pos` is the next
@@ -5508,7 +5729,9 @@ impl Database {
                 let key = table_key(&candidate.database, &candidate.name);
                 {
                     let mut catalog = self.catalog_write()?;
-                    catalog.tables.insert(key.clone(), Arc::new(candidate.clone()));
+                    catalog
+                        .tables
+                        .insert(key.clone(), Arc::new(candidate.clone()));
                     build_fk_runtime(&mut catalog);
                 }
                 self.note_catalog_table(candidate.id);
@@ -5675,13 +5898,31 @@ impl Database {
                     },
                 ),
             ));
-            let path = self.index_path_for_table_schema(&table_snapshot, storage_id, &dropped_index.name);
-            let suffix = if dropped_index.is_spatial() { "rtree" } else { "idx" };
+            let path =
+                self.index_path_for_table_schema(&table_snapshot, storage_id, &dropped_index.name);
+            let suffix = if dropped_index.is_spatial() {
+                "rtree"
+            } else {
+                "idx"
+            };
             for extension in [format!("{suffix}.corrupt"), format!("{suffix}.failed")] {
-                retired.files.push(self.relative_path(&path.with_extension(extension)));
+                retired
+                    .files
+                    .push(self.relative_path(&path.with_extension(extension)));
             }
             if dropped_index.is_vector() {
-                retired.vector_directories.push(self.relative_path(&self.vector_index_path_for_parts(storage_id, table_snapshot.active_generation.max(1), dropped_index.index_id, "vmanifest").with_extension("vector")));
+                retired.vector_directories.push(
+                    self.relative_path(
+                        &self
+                            .vector_index_path_for_parts(
+                                storage_id,
+                                table_snapshot.active_generation.max(1),
+                                dropped_index.index_id,
+                                "vmanifest",
+                            )
+                            .with_extension("vector"),
+                    ),
+                );
                 retired.vector_files.extend(
                     self.owned_vector_files(&table_snapshot, &dropped_index, storage_id)?
                         .iter()
@@ -6134,6 +6375,7 @@ impl Database {
         table_name: &str,
         mutate: impl FnOnce(&mut TableSchema) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
+        let _definition = self.pin_ddl_table(table_name)?;
         let (database, table_only) = split_table_name(DEFAULT_DATABASE, table_name);
         check_table_ddl_writable(&database)?;
         let key = table_key(&database, &table_only);
@@ -6143,9 +6385,10 @@ impl Database {
                 .tables
                 .get_mut(&key)
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
-            let table = Arc::make_mut(table);
-            mutate(table)?;
-            table.bump_schema_version();
+            let mut candidate = table.as_ref().clone();
+            mutate(&mut candidate)?;
+            candidate.bump_schema_version();
+            *table = Arc::new(candidate);
         }
         self.note_catalog_table_key(&key)?;
         self.commit_ddl_catalog_txn()
@@ -6219,6 +6462,7 @@ impl Database {
         self.mutate_catalog_table_schema(table_name, |table| {
             let idx = table.column_index(column_name)?;
             set_column_default_in_candidate(table, idx, column_name, default, true)?;
+            validate_and_prepare_generated_columns(table)?;
             Ok(())
         })
     }
@@ -6251,7 +6495,7 @@ impl Database {
             )?;
             let schema_names = {
                 let catalog = self.catalog_read()?;
-                check_constraint_names_in_schema(&catalog, &database, Some(&key))
+                check_constraint_names_in_schema(self, &catalog, &database, Some(&key))?
             };
             ensure_check_constraint_names_available(&schema_names, &new_checks)?;
             candidate.check_constraints.append(&mut new_checks);
@@ -6261,7 +6505,7 @@ impl Database {
             {
                 let mut catalog = self.catalog_write()?;
                 let schema_names =
-                    check_constraint_names_in_schema(&catalog, &database, Some(&key));
+                    check_constraint_names_in_schema(self, &catalog, &database, Some(&key))?;
                 ensure_check_constraint_names_available(
                     &schema_names,
                     std::slice::from_ref(&added),
@@ -6314,7 +6558,9 @@ impl Database {
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
             let table = Arc::make_mut(table_arc);
             let before = table.check_constraints.len();
-            table.check_constraints.retain(|check| !check.name.eq_ignore_ascii_case(name));
+            table
+                .check_constraints
+                .retain(|check| !check.name.eq_ignore_ascii_case(name));
             if table.check_constraints.len() != before {
                 table.build_column_index();
                 table.bump_schema_version();
@@ -6969,7 +7215,8 @@ impl Database {
                             format!("duplicate column '{}'", column.name),
                         ));
                     }
-                    let mut schema = column_def_to_schema_in_table(column.clone(), &candidate, None)?;
+                    let mut schema =
+                        column_def_to_schema_in_table(column.clone(), &candidate, None)?;
                     apply_column_charset_defaults(
                         &mut schema,
                         &candidate.charset,
@@ -7017,11 +7264,17 @@ impl Database {
                     }
                     let position = candidate.column_index(column_name)?;
                     candidate.columns[position].state = ColumnState::Dropped;
-                    candidate.primary_key.retain(|name| !name.eq_ignore_ascii_case(column_name));
+                    candidate
+                        .primary_key
+                        .retain(|name| !name.eq_ignore_ascii_case(column_name));
                     changes_row_shape = true;
                 }
                 A::ModifyColumn(column) => {
-                    let mut schema = column_def_to_schema_in_table(column.clone(), &candidate, Some(&column.name))?;
+                    let mut schema = column_def_to_schema_in_table(
+                        column.clone(),
+                        &candidate,
+                        Some(&column.name),
+                    )?;
                     let position = candidate.column_index(&schema.name)?;
                     preserve_primary_key_not_null(&candidate, position, &mut schema);
                     apply_column_charset_for_alter(
@@ -7040,7 +7293,8 @@ impl Database {
                 A::ChangeColumn { old_name, new_def } => {
                     let position = candidate.column_index(old_name)?;
                     let old_column = candidate.columns[position].clone();
-                    let mut schema = column_def_to_schema_in_table(new_def.clone(), &candidate, Some(old_name))?;
+                    let mut schema =
+                        column_def_to_schema_in_table(new_def.clone(), &candidate, Some(old_name))?;
                     preserve_primary_key_not_null(&candidate, position, &mut schema);
                     apply_column_charset_for_alter(
                         &mut schema,
@@ -7142,6 +7396,16 @@ impl Database {
                     candidate.indexes.retain(|index| !index.primary);
                 }
                 A::DropIndex(name) => {
+                    if candidate
+                        .indexes
+                        .iter()
+                        .any(|index| index.primary && index.name.eq_ignore_ascii_case(name))
+                    {
+                        return Err(error(
+                            crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
+                            "Use DROP PRIMARY KEY to remove the primary key",
+                        ));
+                    }
                     self.fk_reject_index_drop(&candidate, name)?;
                     let before = candidate.indexes.len();
                     candidate
@@ -7194,7 +7458,12 @@ impl Database {
                 let key = table_key(&candidate.database, &candidate.name);
                 let names = {
                     let catalog = self.catalog_read()?;
-                    check_constraint_names_in_schema(&catalog, &candidate.database, Some(&key))
+                    check_constraint_names_in_schema(
+                        self,
+                        &catalog,
+                        &candidate.database,
+                        Some(&key),
+                    )?
                 };
                 let mut checks = build_check_constraints_for_table(
                     &candidate,
@@ -7210,6 +7479,7 @@ impl Database {
             candidate.publish_new_row_layout()?;
         }
         validate_table_column_identifiers(&candidate)?;
+        self.fk_validate_candidate_domains(&candidate)?;
         validate_and_prepare_generated_columns(&mut candidate)?;
         validate_auto_increment_schema(&candidate)?;
         ensure_table_keeps_visible_column(&candidate)?;
@@ -7231,10 +7501,12 @@ impl Database {
         } else {
             self.rewrite_table_for_alter_copy(table_name, old_table, candidate, strict)
         };
-        result.map(Some).map_err(|err| match diagnostic_candidate.as_ref() {
-            Some(candidate) => self.column_conversion_input_row(table_name, candidate, err),
-            None => err,
-        })
+        result
+            .map(Some)
+            .map_err(|err| match diagnostic_candidate.as_ref() {
+                Some(candidate) => self.column_conversion_input_row(table_name, candidate, err),
+                None => err,
+            })
     }
 
     fn reject_vector_index_column_change(
@@ -7295,7 +7567,9 @@ impl Database {
         let pos = table
             .columns
             .iter()
-            .position(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
+            .position(|c| {
+                c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name)
+            })
             .ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_BAD_FIELD_ERROR,
@@ -7351,10 +7625,9 @@ impl Database {
         self.reject_vector_index_column_change(&table, pos, &new_schema)?;
         let old_col_name = table.columns[pos].name.clone();
         if !old_col_name.eq_ignore_ascii_case(&new_schema.name)
-            && table
-                .columns
-                .iter()
-                .any(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name))
+            && table.columns.iter().any(|c| {
+                c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(&new_schema.name)
+            })
         {
             return Err(error(
                 crate::error::catalog::ER_DUP_FIELDNAME,
@@ -7499,11 +7772,17 @@ impl Database {
         new_schema: &ColumnSchema,
     ) -> Result<(), QueryError> {
         let old = &table.columns[pos];
-        let type_changed =
-            old.data_type != new_schema.data_type || old.unsigned != new_schema.unsigned
-                || old.charset != new_schema.charset || old.collation != new_schema.collation;
-        if !new_schema.nullable && table.foreign_keys.iter().any(|fk| fk.references_column(&old.name)
-            && (fk.on_delete == ReferentialAction::SetNull || fk.on_update == ReferentialAction::SetNull)) {
+        let type_changed = old.data_type != new_schema.data_type
+            || old.unsigned != new_schema.unsigned
+            || old.charset != new_schema.charset
+            || old.collation != new_schema.collation;
+        if !new_schema.nullable
+            && table.foreign_keys.iter().any(|fk| {
+                fk.references_column(&old.name)
+                    && (fk.on_delete == ReferentialAction::SetNull
+                        || fk.on_update == ReferentialAction::SetNull)
+            })
+        {
             return Err(error(crate::error::catalog::ER_FK_COLUMN_NOT_NULL,
                 format!("Column '{}' cannot be NOT NULL: needed in a foreign key constraint with SET NULL", old.name)));
         }
@@ -7548,13 +7827,23 @@ impl Database {
         let key = table_key(&database, &table_only);
         let table_id = candidate.id;
         let source = self.table(table_name)?;
-        let rebuild_fk = !source.foreign_keys.is_empty() || !source.fk_referenced_by.is_empty()
-            || !candidate.foreign_keys.is_empty() || !candidate.fk_referenced_by.is_empty();
-        let target_names: HashMap<_, _> = candidate.columns.iter().map(|c| (c.column_id, &c.name)).collect();
-        let renames: Vec<_> = source.columns.iter().filter_map(|old| {
-            let new = target_names.get(&old.column_id)?;
-            (old.name != **new).then(|| (old.name.clone(), (*new).clone()))
-        }).collect();
+        let rebuild_fk = !source.foreign_keys.is_empty()
+            || !source.fk_referenced_by.is_empty()
+            || !candidate.foreign_keys.is_empty()
+            || !candidate.fk_referenced_by.is_empty();
+        let target_names: HashMap<_, _> = candidate
+            .columns
+            .iter()
+            .map(|c| (c.column_id, &c.name))
+            .collect();
+        let renames: Vec<_> = source
+            .columns
+            .iter()
+            .filter_map(|old| {
+                let new = target_names.get(&old.column_id)?;
+                (old.name != **new).then(|| (old.name.clone(), (*new).clone()))
+            })
+            .collect();
         let dependent_keys: BTreeSet<_> = if renames.is_empty() {
             BTreeSet::new()
         } else {
@@ -7942,10 +8231,17 @@ impl Database {
         if self.cancel_partition_ddl_job(job_id)? {
             return Ok(());
         }
-        if self.alter_copy_job_history.lock().unwrap_or_else(|p| p.into_inner())
-            .iter().any(|entry| entry.snapshot.job_id == job_id) {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("DDL job {job_id} already finished and cannot be cancelled")));
+        if self
+            .alter_copy_job_history
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|entry| entry.snapshot.job_id == job_id)
+        {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                format!("DDL job {job_id} already finished and cannot be cancelled"),
+            ));
         }
         Err(error(
             crate::error::catalog::ER_NO_SUCH_TABLE,
@@ -8150,7 +8446,9 @@ impl Database {
                     &defaults,
                 )?;
                 for index in candidate.indexes.iter().filter(|index| index.unique) {
-                    if !candidate.index_contains_row(index, &values)? { continue; }
+                    if !candidate.index_contains_row(index, &values)? {
+                        continue;
+                    }
                     let key = candidate.index_key(index, &values)?;
                     if key.0.iter().any(|part| matches!(part, KeyPart::Null)) && !index.primary {
                         continue;
@@ -8159,7 +8457,11 @@ impl Database {
                         .get_mut(&index.name)
                         .expect("unique index batch should exist");
                     if !seen.insert(key) {
-                        return Err(duplicate_entry_error(&candidate, index, &candidate.index_key(index, &values)?));
+                        return Err(duplicate_entry_error(
+                            &candidate,
+                            index,
+                            &candidate.index_key(index, &values)?,
+                        ));
                     }
                 }
                 rewritten_rows.push(values);
@@ -8263,14 +8565,23 @@ impl Database {
         // Register before choosing the writer view, atomically with purge.
         let _source_snapshot = StorageReadSnapshot::new(self);
         let mut sync_guard = (self.config.durability != DurabilityMode::Memory)
-            .then(|| CopyPublicationGuard::new(self, job.job_id)).transpose()?;
+            .then(|| CopyPublicationGuard::new(self, job.job_id))
+            .transpose()?;
         let mut prepared_files: Option<PreparedCopyFiles> = None;
         let mut deciding = false;
         let ddl_txn = self.begin_txn()?;
         let ddl_txn_id = ddl_txn.txn_id;
         candidate.row_generation_txn_id = ddl_txn_id;
-        for index in candidate.indexes.iter_mut().filter(|index| index.is_fulltext()) {
-            index.fulltext.as_mut().expect("FULLTEXT metadata").snapshot_origin_txn_id = ddl_txn_id;
+        for index in candidate
+            .indexes
+            .iter_mut()
+            .filter(|index| index.is_fulltext())
+        {
+            index
+                .fulltext
+                .as_mut()
+                .expect("FULLTEXT metadata")
+                .snapshot_origin_txn_id = ddl_txn_id;
         }
         let shadow_id = {
             let mut catalog = self.catalog_write()?;
@@ -8369,11 +8680,8 @@ impl Database {
                 .collect::<Vec<_>>();
             let projection = alter_copy_projection(&old_table, &candidate, &coercion_mask);
             let mut index_elapsed_us = 0_u64;
-            let external = self.alter_copy_requires_external_values(
-                &old_table,
-                &candidate,
-                &coercion_mask,
-            )?;
+            let external =
+                self.alter_copy_requires_external_values(&old_table, &candidate, &coercion_mask)?;
             #[cfg(test)]
             self.pause_ddl_backfill_for_test();
             let configured_pages = if external { 1 } else { ddl_copy_batch_pages() };
@@ -8580,6 +8888,7 @@ impl Database {
 
             drop(process_progress.take());
             Self::set_alter_copy_job_state(&job, "INDEX_BUILD");
+            crate::engine::cancel::set_diagnostic_stage("table_copy_indexes");
             DDL_COPY_INDEX_FEED_US.fetch_add(index_elapsed_us, Ordering::Relaxed);
             let index_started = Instant::now();
             let previous_index_lsn = btree_logical_wal::current();
@@ -8599,7 +8908,10 @@ impl Database {
                 // frontier with the pre-build value. The private direct pass
                 // has no buffered heap writes to preserve here.
                 let key = self.heap_handle(shadow_id)?.read().file_key.clone();
-                self.buffer_pool.discard_page(&PageKey { file: key, page_id: 0 })?;
+                self.buffer_pool.discard_page(&PageKey {
+                    file: key,
+                    page_id: 0,
+                })?;
             }
             self.build_online_copy_vectors(&shadow_table, shadow_id)?;
             self.flush_online_copy_vectors(&shadow_table, shadow_id)?;
@@ -8682,12 +8994,18 @@ impl Database {
                 }));
             DDL_COPY_SHADOW_BYTES.fetch_add(shadow_bytes, Ordering::Relaxed);
             if let Some(guard) = &mut sync_guard {
-                let files = PreparedCopyFiles::new(self, &old_table, &candidate, shadow_id, job.job_id);
+                let files =
+                    PreparedCopyFiles::new(self, &old_table, &candidate, shadow_id, job.job_id);
                 // A single complete private baseline precedes every logical
                 // tail. The commit-time binding reuses this history remotely.
                 let private = ShadowGenerationFileSwap {
-                    in_place_schema: None, old_to_backup: Vec::new(),
-                    shadow_to_live: files.expected.iter().map(|(path, _)| (path.clone(), path.clone())).collect(),
+                    in_place_schema: None,
+                    old_to_backup: Vec::new(),
+                    shadow_to_live: files
+                        .expected
+                        .iter()
+                        .map(|(path, _)| (path.clone(), path.clone()))
+                        .collect(),
                 };
                 self.log_copied_generation(ddl_txn_id, &private)?;
                 #[cfg(test)]
@@ -8696,7 +9014,12 @@ impl Database {
                 prepared_files = Some(files);
                 let files = prepared_files.as_mut().unwrap();
                 files.prepare(self, guard)?;
-                if files.swap.shadow_to_live.iter().any(|(path, _)| path.extension().is_some_and(|ext| ext == "idx")) {
+                if files
+                    .swap
+                    .shadow_to_live
+                    .iter()
+                    .any(|(path, _)| path.extension().is_some_and(|ext| ext == "idx"))
+                {
                     guard.index_publication_txn = Some(ddl_txn_id);
                 }
                 #[cfg(test)]
@@ -8705,6 +9028,7 @@ impl Database {
             self.backfill_copied_fulltext_statistics(ddl_txn, &candidate, shadow_id, candidate.id)?;
             if let Some((owner, _)) = online_barrier {
                 Self::set_alter_copy_job_state(&job, "CATCH_UP");
+                crate::engine::cancel::set_diagnostic_stage("table_copy_catch_up");
                 let _replay_timer = OnlineIndexTimer(&DDL_COPY_REPLAY_US, Instant::now());
                 let mut mapping = online_rows.lock();
                 let statistics = candidate
@@ -8732,7 +9056,11 @@ impl Database {
                     self.flush_online_copy_shadow(&old_table)?;
                     if let (Some(files), Some(guard)) = (&mut prepared_files, &mut sync_guard) {
                         files.prepare(self, guard)?;
-                        for index in shadow_table.indexes.iter().filter(|index| index.is_vector()) {
+                        for index in shadow_table
+                            .indexes
+                            .iter()
+                            .filter(|index| index.is_vector())
+                        {
                             for path in self.owned_vector_files(&shadow_table, index, shadow_id)? {
                                 guard.retain_file(&path)?;
                             }
@@ -8774,7 +9102,9 @@ impl Database {
                             &mut warnings,
                             Some(online_copy_deadline()),
                         )?;
-                        let unbound = prepared_files.as_ref().map_or(Ok(false), PreparedCopyFiles::has_unbound)?;
+                        let unbound = prepared_files
+                            .as_ref()
+                            .map_or(Ok(false), PreparedCopyFiles::has_unbound)?;
                         if !unbound {
                             if let Some(guard) = &mut sync_guard {
                                 // Retain any source LOB created since the last
@@ -8872,8 +9202,14 @@ impl Database {
             // deferred data fsync completes after releasing source exclusion.
             self.invalidate_generation_handles(&old_table)?;
             self.invalidate_generation_handles(&shadow_table)?;
-            let file_swap = prepared_files.as_ref().expect("durable COPY binding").swap.clone();
-            if let Some(guard) = &mut sync_guard { guard.pending = true; }
+            let file_swap = prepared_files
+                .as_ref()
+                .expect("durable COPY binding")
+                .swap
+                .clone();
+            if let Some(guard) = &mut sync_guard {
+                guard.pending = true;
+            }
 
             let key = table_key(&candidate.database, &candidate.name);
             {
@@ -8896,8 +9232,16 @@ impl Database {
                 .map(|path| self.relative_path(path))
                 .collect();
             let publish = self
-                .publish_copied_vector_owners(&candidate, &old_table, shadow_id, old_table.id, &memory_graphs)
-                .and_then(|_| self.log_copy_file_bindings(ddl_txn_id, prepared_files.as_ref().unwrap()))
+                .publish_copied_vector_owners(
+                    &candidate,
+                    &old_table,
+                    shadow_id,
+                    old_table.id,
+                    &memory_graphs,
+                )
+                .and_then(|_| {
+                    self.log_copy_file_bindings(ddl_txn_id, prepared_files.as_ref().unwrap())
+                })
                 .and_then(|_| {
                     self.append_wal(
                         ddl_txn_id,
@@ -8915,7 +9259,10 @@ impl Database {
                 });
             if let Err(err) = publish {
                 if deciding {
-                    self.quarantine_mvcc(format!("COPY catalog decision needs recovery: {}", err.message()));
+                    self.quarantine_mvcc(format!(
+                        "COPY catalog decision needs recovery: {}",
+                        err.message()
+                    ));
                     return Err(err);
                 }
                 if let Ok(mut catalog) = self.catalog_write() {
@@ -8936,10 +9283,14 @@ impl Database {
             // Commit-time deferred index work can dirty handles again. Write
             // those bounded changes before letting a new final-path writer in;
             // data fsync and its completion proof still happen after release.
-            if let Err(err) = self.flush_copy_pages_without_sync(&shadow_table)
+            if let Err(err) = self
+                .flush_copy_pages_without_sync(&shadow_table)
                 .and_then(|_| self.flush_copy_pages_without_sync(&candidate))
             {
-                self.quarantine_mvcc(format!("COPY committed page writeback needs recovery: {}", err.message()));
+                self.quarantine_mvcc(format!(
+                    "COPY committed page writeback needs recovery: {}",
+                    err.message()
+                ));
                 return Err(err);
             }
             self.invalidate_generation_handles(&shadow_table)?;
@@ -9024,9 +9375,14 @@ impl Database {
         #[cfg(test)]
         self.copy_file_test_point(5)?;
         if let Some(guard) = &mut sync_guard {
-            if !published { guard.index_publication_txn = None; }
+            if !published {
+                guard.index_publication_txn = None;
+            }
             if let Err(err) = guard.sync() {
-                self.quarantine_mvcc(format!("COPY deferred data sync needs recovery: {}", err.message()));
+                self.quarantine_mvcc(format!(
+                    "COPY deferred data sync needs recovery: {}",
+                    err.message()
+                ));
                 return Err(err);
             }
         }
@@ -9188,7 +9544,11 @@ impl Database {
                 // Overflow stores are created on first write, never on read.
                 // File presence remains a conservative signal after generation
                 // publication, even when allocator metadata is still resident.
-                if self.overflow_path(storage_id).try_exists().map_err(io_err)? {
+                if self
+                    .overflow_path(storage_id)
+                    .try_exists()
+                    .map_err(io_err)?
+                {
                     return Ok(true);
                 }
             }
@@ -10331,18 +10691,32 @@ impl Database {
             self.note_vector_inserts(table, values, row_id, table.id)?;
         }
         self.insert_index_batches_deferred(txn.txn_id, table, index_entries)?;
-        self.maintain_fulltext_statistics(txn.txn_id, table, table.id,
-            rows.iter().map(|row| (None, Some(row.as_slice()))))?;
+        self.maintain_fulltext_statistics(
+            txn.txn_id,
+            table,
+            table.id,
+            rows.iter().map(|row| (None, Some(row.as_slice()))),
+        )?;
         crate::binlog::record_write_rows(txn.txn_id, table, rows)?;
         Ok(())
     }
 
     fn reject_policy_dependency_column_ddl(&self, source: &TableSchema) -> Result<(), QueryError> {
-        let names = self.catalog_read()?.tables.values().filter(|table| table.row_security.version != 0)
-            .map(|table| table.qualified_name()).collect::<Vec<_>>();
+        let names = self
+            .catalog_read()?
+            .tables
+            .values()
+            .filter(|table| table.row_security.version != 0)
+            .map(|table| table.qualified_name())
+            .collect::<Vec<_>>();
         for name in names {
             let table = self.table(&name)?;
-            if table.row_security.policies.iter().any(|policy| policy.table_dependencies.iter().any(|(id, _)| *id == source.object_id)) {
+            if table.row_security.policies.iter().any(|policy| {
+                policy
+                    .table_dependencies
+                    .iter()
+                    .any(|(id, _)| *id == source.object_id)
+            }) {
                 return Err(error(crate::error::catalog::ER_ROW_SECURITY_POLICY,
                     "Table is referenced by a row security policy; alter or drop dependent policies before changing dependency columns"));
             }
@@ -10382,7 +10756,9 @@ impl Database {
             let pos = table
                 .columns
                 .iter()
-                .position(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(old_name))
+                .position(|c| {
+                    c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(old_name)
+                })
                 .ok_or_else(|| {
                     error(
                         crate::error::catalog::ER_BAD_FIELD_ERROR,
@@ -10395,10 +10771,9 @@ impl Database {
             // pre-flight in `validate_alter_table_actions`, so without this
             // check it silently produced two columns with the same name.
             if !old_col_name.eq_ignore_ascii_case(new_name)
-                && table
-                    .columns
-                    .iter()
-                    .any(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(new_name))
+                && table.columns.iter().any(|c| {
+                    c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(new_name)
+                })
             {
                 return Err(error(
                     crate::error::catalog::ER_DUP_FIELDNAME,
@@ -10671,9 +11046,16 @@ impl Database {
             let catalog = self.catalog_read()?;
             let kind = if let Some(table) = catalog.tables.get(&old_key) {
                 self.check_ddl_table_lock(table.id)?;
-                if old_database != new_database && !self.sequences.owned_definitions(&[table.object_id]).is_empty() {
-                    return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                        "moving a table with owned sequences to another database is not supported"));
+                if old_database != new_database
+                    && !self
+                        .sequences
+                        .owned_definitions(&[table.object_id])
+                        .is_empty()
+                {
+                    return Err(error(
+                        crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                        "moving a table with owned sequences to another database is not supported",
+                    ));
                 }
                 RenameKind::Table {
                     id: table.id,
@@ -10702,7 +11084,9 @@ impl Database {
                     format!("unknown database '{new_database}'"),
                 ));
             }
-            if old_key == new_key { return Ok((old_database, old_table, None)); }
+            if old_key == new_key {
+                return Ok((old_database, old_table, None));
+            }
             if catalog.tables.contains_key(&new_key)
                 || catalog.views.contains_key(&new_key)
                 || catalog.sequences.contains_key(&new_key)
@@ -10793,6 +11177,7 @@ impl Database {
         let _dependent_definitions = dependent_keys
             .iter()
             .filter(|key| *key != &old_key)
+            .filter(|key| self.catalog().tables.contains_key(*key))
             .map(|name| self.pin_ddl_table(name))
             .collect::<Result<Vec<_>, _>>()?;
         let mut changed_table_ids = vec![table_id];
@@ -10818,8 +11203,17 @@ impl Database {
                 return Err(ddl_table_not_found(&table_name));
             };
             let mut table = (*table_arc).clone();
+            let old_qualified = table.qualified_name();
+            retarget_column_table_references(
+                &mut table.columns,
+                &table.name,
+                &old_qualified,
+                &new_table,
+                &format!("{new_database}.{new_table}"),
+            )?;
             table.database = new_database.clone();
             table.name = new_table.clone();
+            validate_and_prepare_generated_columns(&mut table)?;
             table.bump_schema_version();
             catalog.tables.insert(new_key.clone(), Arc::new(table));
             for trigger in catalog.triggers.values_mut() {
@@ -12239,8 +12633,11 @@ impl Database {
                 // as errors; clean scan = OK.
                 let (table, storage_ids) =
                     self.partition_maintenance_storage_ids(table_name, &targets)?;
-                self.check_partition_storage_ids(&table, &storage_ids,
-                    cutover.is_some_and(|(_, _, online)| online))
+                self.check_partition_storage_ids(
+                    &table,
+                    &storage_ids,
+                    cutover.is_some_and(|(_, _, online)| online),
+                )
             }
             A::CoalescePartitions(n) => self.coalesce_partitions(table_name, n, cutover),
             A::RemovePartitioning => self.remove_partitioning(table_name, cutover),
@@ -12391,7 +12788,10 @@ impl Database {
         let _descriptor = {
             let _catalog = self.catalog_write()?;
             self.catalog.online_pinned_ids.write().insert(table.id);
-            OnlineIndexDescriptorGuard { db: self, table_id: table.id }
+            OnlineIndexDescriptorGuard {
+                db: self,
+                table_id: table.id,
+            }
         };
         let table = self.table(&table.qualified_name())?;
         for _ in 0..8 {
@@ -12402,9 +12802,12 @@ impl Database {
                     continue;
                 };
                 Some(barrier)
-            } else { None };
-            let alignment_timer = alignment.as_ref().map(|_| OnlineIndexTimer(
-                &DDL_CHECK_PARTITION_HOLD_US, Instant::now()));
+            } else {
+                None
+            };
+            let alignment_timer = alignment
+                .as_ref()
+                .map(|_| OnlineIndexTimer(&DDL_CHECK_PARTITION_HOLD_US, Instant::now()));
             let snapshot = StorageReadSnapshot::new(self);
             let stamp = self.table_write_epoch(table.id);
             let mut indexes = Vec::new();
@@ -12416,32 +12819,47 @@ impl Database {
                         let generation = handle.read().stable_generation();
                         if let Some(generation) = generation {
                             indexes.push((handle, generation));
-                        } else { stable = false; }
+                        } else {
+                            stable = false;
+                        }
                     }
                 }
             }
             drop(alignment);
             drop(alignment_timer);
-            if !stable { continue; }
+            if !stable {
+                continue;
+            }
             #[cfg(test)]
             self.pause_ddl_backfill_for_test();
-            let checked = self.validate_partition_storage_ids(&table, storage_ids, snapshot.txn, online);
+            let checked =
+                self.validate_partition_storage_ids(&table, storage_ids, snapshot.txn, online);
             crate::engine::cancel::check_cancelled()?;
             let _publication = if online {
-                let Some(barrier) = AnalyzePopulationBarrier::try_new(self, &table) else { continue; };
-                if self.table_write_epoch(table.id) != stamp || indexes.iter().any(|(handle, generation)|
-                    handle.read().stable_generation() != Some(*generation)) {
+                let Some(barrier) = AnalyzePopulationBarrier::try_new(self, &table) else {
+                    continue;
+                };
+                if self.table_write_epoch(table.id) != stamp
+                    || indexes.iter().any(|(handle, generation)| {
+                        handle.read().stable_generation() != Some(*generation)
+                    })
+                {
                     continue;
                 }
                 Some(barrier)
-            } else { None };
-            let _publication_timer = _publication.as_ref().map(|_| OnlineIndexTimer(
-                &DDL_CHECK_PARTITION_HOLD_US, Instant::now()));
+            } else {
+                None
+            };
+            let _publication_timer = _publication
+                .as_ref()
+                .map(|_| OnlineIndexTimer(&DDL_CHECK_PARTITION_HOLD_US, Instant::now()));
             self.publish_partition_check(&table, checked?)?;
             return Ok(());
         }
-        Err(error(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-            "CHECK PARTITION could not obtain a stable heap/index view; retry when writes subside"))
+        Err(error(
+            crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+            "CHECK PARTITION could not obtain a stable heap/index view; retry when writes subside",
+        ))
     }
 
     fn validate_partition_storage_ids(
@@ -12470,7 +12888,9 @@ impl Database {
                 .indexes
                 .iter()
                 .map(|_| {
-                    IndexEntryExternalSorter::with_exact_run_bytes(scratch / (table.indexes.len() + 1))
+                    IndexEntryExternalSorter::with_exact_run_bytes(
+                        scratch / (table.indexes.len() + 1),
+                    )
                 })
                 .collect::<Vec<_>>();
             let mut visible_row_count = 0u64;
@@ -12519,10 +12939,12 @@ impl Database {
                     // Spatial order differs from key order. Spill actual
                     // entries too, within the same reserved scratch budget.
                     let mut actual = IndexEntryExternalSorter::with_exact_run_bytes(
-                        scratch / (table.indexes.len() + 1));
+                        scratch / (table.indexes.len() + 1),
+                    );
                     self.with_index_read(*storage_id, &index.name, |file| {
                         let spatial = file.spatial.as_ref().expect("SPATIAL backend");
-                        let visit = |key, row_id| actual.push(self.data_dir(), IndexEntry { key, row_id });
+                        let visit =
+                            |key, row_id| actual.push(self.data_dir(), IndexEntry { key, row_id });
                         if online {
                             spatial.validate_optimistic()?;
                             spatial.visit_entries_optimistic(visit)
@@ -12541,7 +12963,9 @@ impl Database {
                             return Err(mismatch());
                         }
                     }
-                    if expected.next().transpose()?.is_some() { return Err(mismatch()); }
+                    if expected.next().transpose()?.is_some() {
+                        return Err(mismatch());
+                    }
                     continue;
                 }
                 let mut actual = IndexRangeCursor::new(
@@ -12558,7 +12982,8 @@ impl Database {
                     crate::engine::cancel::check_cancelled()?;
                     for (key, row_id) in entries {
                         if index_supports_delete_mark(index)
-                            && self.is_retained_index_entry(&physical, index, key, *row_id)? {
+                            && self.is_retained_index_entry(&physical, index, key, *row_id)?
+                        {
                             continue;
                         }
                         let entry = expected.next().transpose()?.ok_or_else(&mismatch)?;
@@ -12806,8 +13231,12 @@ impl Database {
             Ok(())
         })();
         if let Err(err) = cleanup {
-            if !self.is_operational() { return Err(err); }
-            log_message(format_args!("committed DROP PARTITION cleanup pending; durable intent retained: {err}"));
+            if !self.is_operational() {
+                return Err(err);
+            }
+            log_message(format_args!(
+                "committed DROP PARTITION cleanup pending; durable intent retained: {err}"
+            ));
         }
         Ok(())
     }
@@ -13661,16 +14090,29 @@ impl Database {
         let other = self.table(&other_key)?;
         let _descriptors = {
             let _catalog = self.catalog_write()?;
-            self.catalog.online_pinned_ids.write().extend([source.id, other.id]);
-            [source.id, other.id].map(|table_id|
-                OnlineIndexDescriptorGuard { db: self, table_id })
+            self.catalog
+                .online_pinned_ids
+                .write()
+                .extend([source.id, other.id]);
+            [source.id, other.id].map(|table_id| OnlineIndexDescriptorGuard { db: self, table_id })
         };
-        let job = self.register_ddl_job_with_subject(&source, "EXCHANGE", false,
-            format!("{partition_name} WITH {other_table_name}"));
+        let job = self.register_ddl_job_with_subject(
+            &source,
+            "EXCHANGE",
+            false,
+            format!("{partition_name} WITH {other_table_name}"),
+        );
         let _cancel = crate::engine::cancel::enter(job.cancel_token.clone());
         Self::set_alter_copy_job_state(&job, "VALIDATING");
-        let result = self.exchange_partition_worker(table_name, partition_name, other_table_name,
-            with_validation, cutover, &job);
+        crate::engine::cancel::set_diagnostic_stage("table_copy_validate");
+        let result = self.exchange_partition_worker(
+            table_name,
+            partition_name,
+            other_table_name,
+            with_validation,
+            cutover,
+            &job,
+        );
         self.unregister_alter_copy_job(source.id, result.as_ref().err());
         result
     }
@@ -13696,10 +14138,17 @@ impl Database {
         let other_table = self.table(&other_key)?;
         for participant in [&table, &other_table] {
             let allowed = crate::engine::rls::trusted_internal()
-                    || crate::engine::expr::current_authorization_context().is_some_and(|(context, internal)|
-                        crate::engine::rls::can_bypass(&crate::engine::rls::authorization_snapshot(self), &context, internal));
+                || crate::engine::expr::current_authorization_context().is_some_and(
+                    |(context, internal)| {
+                        crate::engine::rls::can_bypass(
+                            &crate::engine::rls::authorization_snapshot(self),
+                            &context,
+                            internal,
+                        )
+                    },
+                );
             if !allowed && crate::engine::rls::statement_security_enabled(self, participant)? {
-                    return Err(crate::engine::rls::violation("EXCHANGE PARTITION requires SUPER or BYPASS_RLS for both protected participants"));
+                return Err(crate::engine::rls::violation("EXCHANGE PARTITION requires SUPER or BYPASS_RLS for both protected participants"));
             }
         }
         let part = table.partitioning.as_ref().ok_or_else(|| {
@@ -13714,13 +14163,27 @@ impl Database {
                 "EXCHANGE PARTITION cannot target a partitioned table",
             ));
         }
-        if table.indexes.iter().chain(&other_table.indexes).any(IndexSchema::is_vector) {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "EXCHANGE PARTITION does not support vector index ownership transfer"));
+        if table
+            .indexes
+            .iter()
+            .chain(&other_table.indexes)
+            .any(IndexSchema::is_vector)
+        {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "EXCHANGE PARTITION does not support vector index ownership transfer",
+            ));
         }
-        if table.indexes.iter().chain(&other_table.indexes).any(|i| i.state != IndexState::Public) {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "EXCHANGE PARTITION requires Public indexes"));
+        if table
+            .indexes
+            .iter()
+            .chain(&other_table.indexes)
+            .any(|i| i.state != IndexState::Public)
+        {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "EXCHANGE PARTITION requires Public indexes",
+            ));
         }
         // Different generations require physical relocation that the catalog
         // storage-id swap alone cannot replay on a replica. Reject before any
@@ -13788,13 +14251,17 @@ impl Database {
                     != right.collation.as_deref().unwrap_or(&other_table.collation)
                 || left.generated_expr != right.generated_expr
                 || left.generated_stored != right.generated_stored
+                || left.read_backfill_default != right.read_backfill_default
             {
                 return Err(error(
                     crate::error::catalog::ER_TABLES_DIFFERENT_METADATA,
                     format!("EXCHANGE PARTITION: column '{}' charset, collation or generated expression differs", left.name),
                 ));
             }
-            if left.nullable != right.nullable || left.unsigned != right.unsigned || left.auto_increment != right.auto_increment {
+            if left.nullable != right.nullable
+                || left.unsigned != right.unsigned
+                || left.auto_increment != right.auto_increment
+            {
                 return Err(error(
                     crate::error::catalog::ER_TABLES_DIFFERENT_METADATA,
                     format!(
@@ -13805,9 +14272,12 @@ impl Database {
             }
         }
         if table.active_layout_id != other_table.active_layout_id
-            || table.row_layouts != other_table.row_layouts {
-            return Err(error(crate::error::catalog::ER_TABLES_DIFFERENT_METADATA,
-                "EXCHANGE PARTITION requires identical physical row layouts"));
+            || table.row_layouts != other_table.row_layouts
+        {
+            return Err(error(
+                crate::error::catalog::ER_TABLES_DIFFERENT_METADATA,
+                "EXCHANGE PARTITION requires identical physical row layouts",
+            ));
         }
         // EXCHANGE moves rows in both directions without evaluating CHECKs.
         // Names and declaration order do not affect enforcement, while the
@@ -13883,12 +14353,21 @@ impl Database {
                             .map(|c| c.to_ascii_lowercase())
                             .collect::<Vec<_>>(),
                         // Predicates, expressions and FT configuration determine physical membership and encoding.
-                        serde_json::to_string(&idx.predicate).expect("serializable index predicate"),
-                        serde_json::to_string(&(0..idx.columns.len()).map(|i| idx.key_expressions.get(i).cloned().flatten()).collect::<Vec<_>>())
-                            .expect("serializable index expressions"),
+                        serde_json::to_string(&idx.predicate)
+                            .expect("serializable index predicate"),
+                        serde_json::to_string(
+                            &(0..idx.columns.len())
+                                .map(|i| idx.key_expressions.get(i).cloned().flatten())
+                                .collect::<Vec<_>>(),
+                        )
+                        .expect("serializable index expressions"),
                         serde_json::to_string(&idx.fulltext.as_ref().map(|meta| {
-                            let mut meta = meta.clone(); meta.corpus_id = 0; meta.snapshot_origin_txn_id = 0; meta
-                        })).expect("serializable fulltext metadata"),
+                            let mut meta = meta.clone();
+                            meta.corpus_id = 0;
+                            meta.snapshot_origin_txn_id = 0;
+                            meta
+                        }))
+                        .expect("serializable fulltext metadata"),
                     )
                 })
                 .collect();
@@ -13901,9 +14380,11 @@ impl Database {
                 "EXCHANGE PARTITION: tables have different secondary index definitions",
             ));
         }
-        if table.indexes.iter().any(|index|
-            other_table.indexes.iter().any(|other|
-                index.name.eq_ignore_ascii_case(&other.name) && index.index_id != other.index_id)) {
+        if table.indexes.iter().any(|index| {
+            other_table.indexes.iter().any(|other| {
+                index.name.eq_ignore_ascii_case(&other.name) && index.index_id != other.index_id
+            })
+        }) {
             return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
                 "EXCHANGE PARTITION requires matching physical index identities; index relocation is unsupported"));
         }
@@ -13953,11 +14434,19 @@ impl Database {
             analyzed_at_unix_ms: other_table.stats.analyzed_at_unix_ms,
             check_ok: None,
         };
-        let prepared = self.prepare_exchange(&table, &other_table, partition_storage_id,
-            part_idx, with_validation, cutover, job)?;
+        let prepared = self.prepare_exchange(
+            &table,
+            &other_table,
+            partition_storage_id,
+            part_idx,
+            with_validation,
+            cutover,
+            job,
+        )?;
         let (outgoing, incoming, total) = prepared.counts;
         incoming_partition_stats.row_count = incoming;
-        outgoing_partition_stats.get_or_insert_with(crate::storage::PartitionStats::empty)
+        outgoing_partition_stats
+            .get_or_insert_with(crate::storage::PartitionStats::empty)
             .row_count = outgoing;
         // Heap, LOB and zone-map paths are qualified by immutable physical
         // storage ID and equal generation. Their bytes/handles stay in place.
@@ -13984,13 +14473,19 @@ impl Database {
         {
             let mut catalog = self.catalog_write()?;
             for (key, expected) in [(&key, &table), (&other_key, &other_table)] {
-                if !catalog.tables.get(key).is_some_and(|current|
-                    current.id == expected.id && current.schema_version == expected.schema_version) {
-                    return Err(error(crate::error::catalog::ER_TABLE_DEF_CHANGED,
-                        "EXCHANGE PARTITION participant changed; retry"));
+                if !catalog.tables.get(key).is_some_and(|current| {
+                    current.id == expected.id && current.schema_version == expected.schema_version
+                }) {
+                    return Err(error(
+                        crate::error::catalog::ER_TABLE_DEF_CHANGED,
+                        "EXCHANGE PARTITION participant changed; retry",
+                    ));
                 }
             }
-            publication = ExchangePublicationGuard { db: self, finished: false };
+            publication = ExchangePublicationGuard {
+                db: self,
+                finished: false,
+            };
             let table_arc = catalog.tables.get_mut(&key).ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_NO_SUCH_TABLE,
@@ -14035,11 +14530,13 @@ impl Database {
             }
             table_mut.stats.row_count = total.saturating_sub(outgoing).saturating_add(incoming);
             table_mut.row_generation_txn_id = publication_txn.txn_id;
-            table_mut.stats.modified_rows_since_analyze = table_mut.stats.modified_rows_since_analyze.max(1);
+            table_mut.stats.modified_rows_since_analyze =
+                table_mut.stats.modified_rows_since_analyze.max(1);
             table_mut.stats.analyzed_at_unix_ms = None;
             table_mut.bump_schema_version();
-            table_mut.schema_version = table_mut.schema_version.max(
-                other_table.schema_version.saturating_add(1));
+            table_mut.schema_version = table_mut
+                .schema_version
+                .max(other_table.schema_version.saturating_add(1));
             let other_arc = catalog.tables.get_mut(&other_key).ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_NO_SUCH_TABLE,
@@ -14065,11 +14562,13 @@ impl Database {
                     .saturating_add(1);
             }
             other_mut.row_generation_txn_id = publication_txn.txn_id;
-            other_mut.stats.modified_rows_since_analyze = other_mut.stats.modified_rows_since_analyze.max(1);
+            other_mut.stats.modified_rows_since_analyze =
+                other_mut.stats.modified_rows_since_analyze.max(1);
             other_mut.stats.analyzed_at_unix_ms = None;
             other_mut.bump_schema_version();
-            other_mut.schema_version = other_mut.schema_version.max(
-                table.schema_version.saturating_add(1));
+            other_mut.schema_version = other_mut
+                .schema_version
+                .max(table.schema_version.saturating_add(1));
         }
         let exchange_journal = PartitionExchangeJournal {
             table_id: table.id,
@@ -14110,10 +14609,18 @@ impl Database {
             let counter_txn = publication_txn;
             {
                 let mut catalog = self.catalog_write()?;
-                for name in [&key,&other_key] {
-                    for index in Arc::make_mut(catalog.tables.get_mut(name).expect("EXCHANGE table"))
-                        .indexes.iter_mut().filter(|index| index.is_fulltext()) {
-                        index.fulltext.as_mut().expect("FULLTEXT metadata").snapshot_origin_txn_id = counter_txn.txn_id;
+                for name in [&key, &other_key] {
+                    for index in
+                        Arc::make_mut(catalog.tables.get_mut(name).expect("EXCHANGE table"))
+                            .indexes
+                            .iter_mut()
+                            .filter(|index| index.is_fulltext())
+                    {
+                        index
+                            .fulltext
+                            .as_mut()
+                            .expect("FULLTEXT metadata")
+                            .snapshot_origin_txn_id = counter_txn.txn_id;
                     }
                 }
             }
@@ -14124,13 +14631,14 @@ impl Database {
         for id in [table.id, other_table.id, partition_storage_id] {
             self.drop_table_modification_delta(id);
         }
-        self.table_locks_sharded.set_schema_floor(table.id,
-            self.table(&key)?.schema_version);
-        self.primary_definition_highwater.fetch_max(self.visible_scn(), Ordering::Release);
-        self.table_locks_sharded.set_schema_floor(partition_storage_id,
-            self.table(&other_key)?.schema_version);
-        self.table_locks_sharded.set_schema_floor(other_table.id,
-            self.table(&key)?.schema_version);
+        self.table_locks_sharded
+            .set_schema_floor(table.id, self.table(&key)?.schema_version);
+        self.primary_definition_highwater
+            .fetch_max(self.visible_scn(), Ordering::Release);
+        self.table_locks_sharded
+            .set_schema_floor(partition_storage_id, self.table(&other_key)?.schema_version);
+        self.table_locks_sharded
+            .set_schema_floor(other_table.id, self.table(&key)?.schema_version);
         #[cfg(test)]
         self.exchange_test_point(2)?;
         if partition_reorg_crash_point().as_deref() == Some("exchange_after_catalog") {
@@ -14269,7 +14777,10 @@ pub(crate) fn partition_count_from_def(
             let expected = def.partitions[0].subpartitions.len();
             for item in &def.partitions {
                 if item.subpartitions.len() != expected {
-                    return Err(error(crate::error::catalog::ER_PARTITION_WRONG_NO_SUBPART_ERROR, "Wrong number of subpartitions defined"));
+                    return Err(error(
+                        crate::error::catalog::ER_PARTITION_WRONG_NO_SUBPART_ERROR,
+                        "Wrong number of subpartitions defined",
+                    ));
                 }
                 if item.subpartitions.is_empty() {
                     return Err(error(
@@ -14550,7 +15061,10 @@ pub(crate) fn build_partition_info_from_def(
         let expected = def.partitions[0].subpartitions.len();
         for item in &def.partitions {
             if item.subpartitions.len() != expected {
-                return Err(error(crate::error::catalog::ER_PARTITION_WRONG_NO_SUBPART_ERROR, "Wrong number of subpartitions defined"));
+                return Err(error(
+                    crate::error::catalog::ER_PARTITION_WRONG_NO_SUBPART_ERROR,
+                    "Wrong number of subpartitions defined",
+                ));
             }
             if item.subpartitions.is_empty() {
                 return Err(error(
@@ -15742,8 +16256,15 @@ fn plan_index_cascade_for_drop_column(
     let mut to_drop = Vec::new();
     let mut to_rebuild = Vec::new();
     for index in &table.indexes {
-        if index.predicate.as_ref().is_some_and(|p| p.referenced_columns.iter().any(|c| c == &lower_target)) {
-            return Err(error(crate::error::catalog::ER_DROP_INDEX_FK, "cannot drop column referenced by a partial index predicate"));
+        if index
+            .predicate
+            .as_ref()
+            .is_some_and(|p| p.referenced_columns.iter().any(|c| c == &lower_target))
+        {
+            return Err(error(
+                crate::error::catalog::ER_DROP_INDEX_FK,
+                "cannot drop column referenced by a partial index predicate",
+            ));
         }
         // A functional index that depends on the column can't be mechanically
         // rewritten — MySQL blocks the whole drop (1553).
@@ -15865,11 +16386,56 @@ fn move_column_in_candidate(
 
 #[inline]
 fn check_table_ddl_writable(database: &str) -> Result<(), QueryError> {
-    if database.eq_ignore_ascii_case(crate::recyclebin::DATABASE) || table_ddl_schema_is_read_only(database) {
+    if database.eq_ignore_ascii_case(crate::recyclebin::DATABASE)
+        || table_ddl_schema_is_read_only(database)
+    {
         return Err(error(
             crate::error::catalog::ER_DBACCESS_DENIED_ERROR,
             format!("access denied for database '{database}'"),
         ));
+    }
+    Ok(())
+}
+
+fn retarget_column_table_references(
+    columns: &mut [ColumnSchema],
+    old: &str,
+    old_qualified: &str,
+    new: &str,
+    new_qualified: &str,
+) -> Result<(), QueryError> {
+    for column in columns {
+        for sql in [&mut column.generated_expr, &mut column.default_expr]
+            .into_iter()
+            .flatten()
+        {
+            let mut expr = crate::parser::parse_catalog_expr(sql)
+                .map_err(|err| error(crate::error::catalog::ER_PARSE_ERROR, err.message))?;
+            crate::parser::visit::rewrite_value_expr(&mut expr, |node| {
+                if let Expr::CompoundIdentifier(parts) = node {
+                    if parts.len() >= 2 {
+                        let qualifier = parts[..parts.len() - 1].join(".");
+                        if qualifier.eq_ignore_ascii_case(old)
+                            || qualifier.eq_ignore_ascii_case(old_qualified)
+                        {
+                            let column = parts.last().unwrap().clone();
+                            *parts = if parts.len() == 2 {
+                                vec![new.to_owned(), column]
+                            } else {
+                                new_qualified
+                                    .split('.')
+                                    .map(str::to_owned)
+                                    .chain(std::iter::once(column))
+                                    .collect()
+                            };
+                        }
+                    }
+                }
+                true
+            });
+            *sql = encode_catalog_expr(&expr)?;
+        }
+        column.generated_program = None;
     }
     Ok(())
 }

@@ -763,7 +763,7 @@ impl Parser<'_> {
                         "descendant" => Axis::Descendant,
                         "descendant-or-self" => Axis::DescendantSelf,
                         "following" | "following-sibling" | "preceding" | "preceding-sibling"
-                        | "namespace" => Axis::Child,
+                        | "namespace" => return Err(self.error()),
                         _ => return Err(self.error()),
                     };
                 }

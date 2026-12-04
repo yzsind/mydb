@@ -1808,14 +1808,116 @@ pub(super) fn rewrite_insert_partition_columns(sql: &str) -> std::borrow::Cow<'_
     ))
 }
 
-/// Normalize two legacy MySQL ENUM/SET grammar forms that sqlparser does not
-/// accept: hexadecimal members and the post-type `BINARY` attribute.
-///
-/// Hex members denote a byte string. The parser AST currently stores
-/// ENUM/SET members as text, so decode hexadecimal bytes using the declared
-/// column/table charset before producing the textual grammar form.
-/// `BINARY` requests bytewise member comparison and is represented by the
-/// standard binary collation.
+/// Lower byte-bearing ENUM/SET domains through sqlparser's custom-type
+/// grammar without decoding their member octets or losing quoted spelling.
+pub(super) fn preserve_enum_set_member_octets(sql: &str) -> std::borrow::Cow<'_, str> {
+    use crate::sql_lex::SqlTokenKind;
+    use std::fmt::Write;
+    let upper = sql.to_ascii_uppercase();
+    if !upper.contains("ENUM") && !upper.contains("SET") {
+        return std::borrow::Cow::Borrowed(sql);
+    }
+    let Some(tokens) = ctas_tokens(sql) else {
+        return std::borrow::Cow::Borrowed(sql);
+    };
+    let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
+    let cursor = crate::sql_lex::SqlTokenCursor::new(sql, mode, MYSQL_VERSION_ID);
+    let mut replacements = Vec::new();
+    let mut index = 0;
+    while index + 1 < tokens.len() {
+        let is_set = token_word(sql, tokens.get(index), "SET");
+        if !(is_set || token_word(sql, tokens.get(index), "ENUM"))
+            || tokens[index + 1].kind != SqlTokenKind::Symbol(b'(')
+        {
+            index += 1;
+            continue;
+        }
+        let Some(close) =
+            (index + 2..tokens.len()).find(|&pos| tokens[pos].kind == SqlTokenKind::Symbol(b')'))
+        else {
+            break;
+        };
+        let mut start = index + 2;
+        let mut members = Vec::new();
+        let mut has_bytes = false;
+        let mut valid = true;
+        for end in index + 2..=close {
+            if end != close && tokens[end].kind != SqlTokenKind::Symbol(b',') {
+                continue;
+            }
+            if start == end {
+                valid = false;
+                break;
+            }
+            let raw = sql[tokens[start].span.start..tokens[end - 1].span.end].trim();
+            let bytes = raw
+                .strip_prefix("0x")
+                .or_else(|| raw.strip_prefix("0X"))
+                .or_else(|| {
+                    raw.strip_prefix("X'")
+                        .or_else(|| raw.strip_prefix("x'"))
+                        .and_then(|s| s.strip_suffix('\''))
+                })
+                .and_then(decode_hex_bytes);
+            if let Some(bytes) = bytes {
+                has_bytes = true;
+                members.push((b'B', bytes));
+            } else if end == start + 1 && tokens[start].kind == SqlTokenKind::String {
+                if let Some(text) = cursor.decoded_quoted_text(&tokens[start]) {
+                    members.push((b'S', text.into_bytes()));
+                } else {
+                    valid = false;
+                    break;
+                }
+            } else {
+                valid = false;
+                break;
+            }
+            start = end + 1;
+        }
+        if valid && has_bytes {
+            let mut replacement = if is_set {
+                "__MYDB_SET_LITERALS("
+            } else {
+                "__MYDB_ENUM_LITERALS("
+            }
+            .to_string();
+            for (pos, (tag, bytes)) in members.into_iter().enumerate() {
+                if pos != 0 {
+                    replacement.push(',');
+                }
+                replacement.push('\'');
+                replacement.push(char::from(tag));
+                for byte in bytes {
+                    write!(&mut replacement, "{byte:02X}").unwrap();
+                }
+                replacement.push('\'');
+            }
+            replacement.push(')');
+            let mut end = tokens[close].span.end;
+            if token_word(sql, tokens.get(close + 1), "BINARY") {
+                replacement.push_str(" COLLATE __MYDB_BINARY_ATTRIBUTE");
+                end = tokens[close + 1].span.end;
+            }
+            replacements.push((tokens[index].span.start..end, replacement));
+        }
+        index = close + 1;
+    }
+    if replacements.is_empty() {
+        return std::borrow::Cow::Borrowed(sql);
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut start = 0;
+    for (span, replacement) in replacements {
+        out.push_str(&sql[start..span.start]);
+        out.push_str(&replacement);
+        start = span.end;
+    }
+    out.push_str(&sql[start..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Normalize quoted members and the legacy post-type BINARY attribute.
 pub(super) fn rewrite_enum_set_legacy_literals(sql: &str) -> std::borrow::Cow<'_, str> {
     let upper = sql.to_ascii_uppercase();
     if !upper.contains("ENUM") && !upper.contains("SET") {
@@ -1852,18 +1954,14 @@ pub(super) fn rewrite_enum_set_legacy_literals(sql: &str) -> std::borrow::Cow<'_
         out.push_str(&sql[index..=open]);
         index = open + 1;
         let mut depth = 1usize;
-        let mut expects_member = true;
-        let mut member_charset = None;
         while index < bytes.len() && depth != 0 {
             if depth == 1 && bytes[index] == b'"' && !rewrite_ansi_quotes() {
                 index = copy_double_quoted_as_single(sql, index, &mut out);
-                expects_member = false;
                 changed = true;
                 continue;
             }
             if matches!(bytes[index], b'\'' | b'"' | b'`') {
                 index = copy_quoted(sql, index, &mut out);
-                expects_member = false;
                 continue;
             }
             match bytes[index] {
@@ -1880,37 +1978,15 @@ pub(super) fn rewrite_enum_set_legacy_literals(sql: &str) -> std::borrow::Cow<'_
                 b',' if depth == 1 => {
                     out.push(',');
                     index += 1;
-                    expects_member = true;
                 }
                 byte if byte.is_ascii_whitespace() => {
                     out.push(byte as char);
                     index += 1;
                 }
-                b'0' if depth == 1
-                    && expects_member
-                    && matches!(bytes.get(index + 1), Some(b'x') | Some(b'X')) =>
-                {
-                    let hex_start = index + 2;
-                    let mut hex_end = hex_start;
-                    while hex_end < bytes.len() && bytes[hex_end].is_ascii_hexdigit() {
-                        hex_end += 1;
-                    }
-                    if hex_end == hex_start {
-                        out.push('0');
-                        index += 1;
-                        continue;
-                    }
-                    let charset = member_charset.get_or_insert_with(|| enum_hex_charset(sql, open));
-                    write_hex_enum_member(&sql[hex_start..hex_end], charset, &mut out);
-                    index = hex_end;
-                    expects_member = false;
-                    changed = true;
-                }
                 _ => {
                     let ch = sql[index..].chars().next().unwrap();
                     out.push(ch);
                     index += ch.len_utf8();
-                    expects_member = false;
                 }
             }
         }
@@ -2149,105 +2225,6 @@ fn quoted_symbol_count(raw: &str, start: usize) -> (usize, usize) {
         symbols += 1;
     }
     (index, symbols)
-}
-
-fn enum_hex_charset(sql: &str, enum_open: usize) -> String {
-    use crate::sql_lex::SqlTokenKind;
-    let Some(tokens) = ctas_tokens(sql) else {
-        return "utf8mb4".into();
-    };
-    let mut depth = 0usize;
-    let mut enum_depth = None;
-    let mut column_tail = false;
-    let mut column_charset = None;
-    let mut table_charset = None;
-    for (i, token) in tokens.iter().enumerate() {
-        match token.kind {
-            SqlTokenKind::Symbol(b'(') => {
-                depth += 1;
-                if token.span.start == enum_open {
-                    enum_depth = Some(depth);
-                }
-            }
-            SqlTokenKind::Symbol(b')') => {
-                if enum_depth == Some(depth) {
-                    column_tail = true;
-                    enum_depth = None;
-                } else if column_tail {
-                    column_tail = false;
-                }
-                depth = depth.saturating_sub(1);
-            }
-            SqlTokenKind::Symbol(b',') if column_tail => column_tail = false,
-            _ => {}
-        }
-        let (offset, collation) = if token_word(sql, Some(token), "CHARSET") {
-            (1, false)
-        } else if token_word(sql, Some(token), "CHARACTER")
-            && token_word(sql, tokens.get(i + 1), "SET")
-        {
-            (2, false)
-        } else if token_word(sql, Some(token), "COLLATE") {
-            (1, true)
-        } else {
-            continue;
-        };
-        let mut next = i + offset;
-        if tokens
-            .get(next)
-            .is_some_and(|t| t.kind == SqlTokenKind::Symbol(b'='))
-        {
-            next += 1;
-        }
-        let Some(value) = tokens.get(next) else {
-            continue;
-        };
-        let name = sql[value.span.clone()].trim_matches(['`', '\'', '"']);
-        let charset = if collation {
-            crate::charset::resolve_collation(name)
-                .ok()
-                .map(|c| c.charset.to_string())
-        } else {
-            Some(name.to_string())
-        };
-        if column_tail {
-            column_charset = charset;
-        } else if depth == 0 {
-            table_charset = charset;
-        }
-    }
-    column_charset
-        .or(table_charset)
-        .unwrap_or_else(|| "utf8mb4".into())
-}
-
-fn write_hex_enum_member(hex: &str, charset: &str, out: &mut String) {
-    out.push('\'');
-    let mut digits = hex.as_bytes();
-    let padded = [b'0'; 1];
-    let owned;
-    if digits.len() % 2 != 0 {
-        owned = [padded.as_slice(), digits].concat();
-        digits = &owned;
-    }
-    let bytes = digits
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = (pair[0] as char).to_digit(16).unwrap() as u8;
-            let low = (pair[1] as char).to_digit(16).unwrap() as u8;
-            (high << 4) | low
-        })
-        .collect::<Vec<_>>();
-    let text = crate::charset::decode_bytes(charset, &bytes)
-        .unwrap_or_else(|_| bytes.iter().copied().map(char::from).collect());
-    for ch in text.chars() {
-        match ch {
-            '\'' => out.push_str("''"),
-            '\\' => out.push_str("\\\\"),
-            ch => out.push(ch),
-        }
-    }
-    out.push('\'');
 }
 
 fn rewrite_ansi_quotes() -> bool {
@@ -2913,6 +2890,89 @@ pub(super) fn rewrite_comma_update_targets(sql: &str) -> std::borrow::Cow<'_, st
     }
     if !sql.contains(',') {
         return std::borrow::Cow::Borrowed(sql);
+    }
+
+    // Comma groups form independent JOIN trees. A RIGHT/FULL group must
+    // precede the accumulated cross product, or it null-extends other groups.
+    if sql
+        .as_bytes()
+        .windows(5)
+        .any(|word| word.eq_ignore_ascii_case(b"RIGHT"))
+        || sql
+            .as_bytes()
+            .windows(4)
+            .any(|word| word.eq_ignore_ascii_case(b"FULL"))
+    {
+        let mut start = leading + 6;
+        loop {
+            start = skip_ws(sql, start);
+            if keyword_at(sql, start, "IGNORE") {
+                start += 6;
+            } else if keyword_at(sql, start, "LOW_PRIORITY") {
+                start += 12;
+            } else {
+                break;
+            }
+        }
+        let mut depth = 0i32;
+        let mut ranges = Vec::new();
+        let mut group_start = start;
+        let mut group_right = false;
+        let mut set = None;
+        let scanned = visit_code_chars(sql, |index, ch| {
+            if index < start || set.is_some() {
+                return Ok(());
+            }
+            if depth == 0 && keyword_at(sql, index, "SET") {
+                ranges.push((group_start..index, group_right));
+                set = Some(index);
+                return Ok(());
+            }
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    ranges.push((group_start..index, group_right));
+                    group_start = index + 1;
+                    group_right = false;
+                }
+                _ if depth == 0
+                    && (keyword_at(sql, index, "RIGHT") || keyword_at(sql, index, "FULL")) =>
+                {
+                    group_right = true
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        if scanned.is_ok() && ranges.len() > 1 {
+            if let Some(set) = set {
+                let right = ranges.iter().filter(|(_, right)| *right).count();
+                if right > 0 {
+                    let mut out = sql[..start].to_owned();
+                    if right == 1 {
+                        let index = ranges.iter().position(|(_, right)| *right).unwrap();
+                        let group = ranges.remove(index);
+                        ranges.insert(0, group);
+                    }
+                    for (index, (range, _)) in ranges.into_iter().enumerate() {
+                        if index > 0 {
+                            out.push_str(" CROSS JOIN ");
+                        }
+                        if right > 1 {
+                            out.push('(');
+                        }
+                        out.push_str(sql[range].trim());
+                        if right > 1 {
+                            out.push(')');
+                        }
+                    }
+                    out.push(' ');
+                    out.push_str(&sql[set..]);
+                    return Cow::Owned(out);
+                }
+            }
+        }
     }
 
     let mut out = String::with_capacity(sql.len() + 16);

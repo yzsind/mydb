@@ -1178,6 +1178,14 @@ fn r_json<T: serde::de::DeserializeOwned>(
     })
 }
 fn r_data_type(row: &[Value], i: usize) -> Result<DataTypeKind, crate::types::QueryError> {
+    r_data_type_with_collation(row, i, None)
+}
+
+fn r_data_type_with_collation(
+    row: &[Value],
+    i: usize,
+    collation: Option<&str>,
+) -> Result<DataTypeKind, crate::types::QueryError> {
     let kind: DataTypeKind = r_json(row, i)?;
     let valid = match &kind {
         DataTypeKind::Decimal { precision, scale } => {
@@ -1191,7 +1199,7 @@ fn r_data_type(row: &[Value], i: usize) -> Result<DataTypeKind, crate::types::Qu
             dim.is_none_or(|n| n > 0 && n <= datatype.max_dimension())
         }
         DataTypeKind::Enum { values } => !values.is_empty() && values.len() <= 65535,
-        DataTypeKind::Set { values } => !values.is_empty() && values.len() <= 64,
+        DataTypeKind::Set { values } => super::schema::valid_set_member_count(values, collation),
         DataTypeKind::Bit { len } => len.is_none_or(|n| (1..=64).contains(&n)),
         _ => true,
     };
@@ -2320,7 +2328,7 @@ fn reconstruct_column(r: &[Value]) -> Result<ColumnSchema, crate::types::QueryEr
     Ok(ColumnSchema {
         not_null_from_scn: r_u64(r, 23),
         name: r_str(r, 2),
-        data_type: r_data_type(r, 6)?,
+        data_type: r_data_type_with_collation(r, 6, r_opt_str(r, 15).as_deref())?,
         nullable: r_bool(r, 7),
         unsigned: r_bool(r, 8),
         auto_increment: r_bool(r, 9),
@@ -3439,6 +3447,17 @@ pub(crate) fn fuzz_decode_dictionary(bytes: &[u8]) {
 #[cfg(test)]
 mod release_format_dictionary_tests {
     use super::*;
+    #[test]
+    fn p1_issue_179_persisted_set_cardinality_uses_column_collation() {
+        let mut values = (1..64).map(|n| n.to_string()).collect::<Vec<_>>();
+        values.extend(["a".to_string(), "A".to_string()]);
+        let row = [jsonv(&DataTypeKind::Set { values })];
+        assert!(r_data_type_with_collation(&row, 0, Some("utf8mb4_0900_ai_ci")).is_ok());
+        assert!(r_data_type_with_collation(&row, 0, Some("utf8mb4_0900_bin")).is_err());
+        let row = [jsonv(&DataTypeKind::Set { values: Vec::new() })];
+        assert!(r_data_type(&row, 0).is_err());
+    }
+
     #[test]
     fn release_format_dictionary_rejects_semantic_tags_and_id_overflow() {
         let mut row = vec![Value::Null; 24];

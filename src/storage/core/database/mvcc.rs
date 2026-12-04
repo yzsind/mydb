@@ -291,46 +291,190 @@ impl Database {
         Ok(values)
     }
 
+    fn lob_reclaim_dir(&self) -> PathBuf {
+        crate::storage::naming::system_dir(&self.data_dir).join("lob-reclaim")
+    }
+
+    fn lob_reclaim_path(&self, entry: &LobReclaimEntry) -> PathBuf {
+        self.lob_reclaim_dir().join(format!(
+            "{}-{}-{}.json",
+            entry.table_id, entry.lob.first_page_id, entry.lob.generation
+        ))
+    }
+
+    fn persist_lob_reclaim(
+        &self,
+        entry: &LobReclaimEntry,
+        spool: &mut LobReclaimSpool,
+    ) -> Result<(), QueryError> {
+        let path = self.lob_reclaim_path(entry);
+        let bytes = serde_json::to_vec(entry).map_err(|err| io_err(std::io::Error::other(err)))?;
+        // Log the descriptor before touching the sidecar directory, so recovery
+        // owns it even when directory creation or file publication fails.
+        let lsn = self.append_wal(
+            0,
+            WalPayload::FileCreate {
+                path: self.relative_path(&path),
+                after: bytes.clone(),
+            },
+        )?;
+        LogManager::sync_durable_to(&self.log, lsn)?;
+        let directory = self.lob_reclaim_dir();
+        match fs::create_dir(&directory) {
+            Ok(()) => {
+                crate::platform::fs::sync_path(directory.parent().unwrap()).map_err(io_err)?
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(io_err(err)),
+        }
+        // System file records preserve the intent through crash recovery and
+        // native replication. The file is also forced before a checkpoint may
+        // reclaim this WAL prefix. This path only runs after reclamation fails.
+        crate::util::file::write_staged_file(&path, &path.with_extension("tmp"), &bytes, true)
+            .map_err(io_err)?;
+        spool.pending = true;
+        spool.rescan = true;
+        Ok(())
+    }
+
     fn enqueue_lob_reclaim(&self, entry: LobReclaimEntry) {
+        if self.config.durability != DurabilityMode::Memory {
+            let mut spool = self.lob_reclaim_spool.lock();
+            match self.persist_lob_reclaim(&entry, &mut spool) {
+                Ok(()) => return,
+                Err(err) => {
+                    // Do not checkpoint away the system FileCreate while its
+                    // sidecar is unpublished. Restart replays the retained WAL.
+                    self.quarantine_mvcc(format!(
+                        "LOB reclaim intent publication requires recovery: {}",
+                        err.message()
+                    ));
+                    crate::util::logging::log_message(format_args!(
+                        "LOB reclaim intent persistence failed for table {} page {}: {}; retaining in memory",
+                        entry.table_id, entry.lob.first_page_id, err.message()));
+                }
+            }
+        }
         let mut queue = self.lob_reclaim_queue.lock();
-        let Some(queue) = queue.as_mut() else {
-            self.dml_stats.record_lob_leak_unrecovered(1);
-            return;
-        };
-        if queue.entries.iter().any(|pending| {
-            pending.table_id == entry.table_id
-                && pending.lob.first_page_id == entry.lob.first_page_id
-                && pending.lob.generation == entry.lob.generation
-        }) {
-            return;
+        if queue.is_none() {
+            *queue = LobReclaimQueue::try_new();
         }
-        if queue.entries.len() == LOB_RECLAIM_QUEUE_CAP {
-            self.dml_stats.record_lob_leak_unrecovered(1);
-            return;
+        if let Some(queue) = queue.as_mut() {
+            if queue
+                .entries
+                .iter()
+                .any(|pending| pending.table_id == entry.table_id && pending.lob == entry.lob)
+            {
+                return;
+            }
+            if queue.entries.len() < LOB_RECLAIM_QUEUE_CAP {
+                queue.entries.push_back(entry);
+                return;
+            }
         }
-        queue.entries.push_back(entry);
+        drop(queue);
+        // Allocation/queue pressure must not itself abandon a reclaimable
+        // chain. Persistent instances normally use the durable spool above.
+        if self
+            .with_overflow_mut(entry.table_id, |ovf| ovf.free_chain(entry.lob))
+            .is_err()
+        {
+            self.dml_stats.record_lob_leak_unrecovered(1);
+            crate::util::logging::log_message(format_args!(
+                "ERROR: LOB reclaim could not be retained or completed for table {}: {:?}",
+                entry.table_id, entry.lob
+            ));
+        }
     }
 
     pub(crate) fn retry_lob_reclaims(&self) {
+        if self.physical_replica_mode() || self.is_snapshot_read_only() {
+            return;
+        }
+        // The memory queue is only a fallback when an intent cannot be
+        // persisted. Never discard its descriptors after an arbitrary retry
+        // count: a later pass can persist them once the filesystem recovers.
         for _ in 0..LOB_RECLAIM_DRAIN_PER_RUN {
-            let entry = {
-                let mut queue = self.lob_reclaim_queue.lock();
-                queue.as_mut().and_then(|queue| queue.entries.pop_front())
-            };
+            let entry = self
+                .lob_reclaim_queue
+                .lock()
+                .as_mut()
+                .and_then(|q| q.entries.pop_front());
             let Some(mut entry) = entry else {
                 break;
             };
             if self
                 .with_overflow_mut(entry.table_id, |ovf| ovf.free_chain(entry.lob))
-                .is_ok()
+                .is_err()
             {
-                continue;
-            }
-            entry.attempts = entry.attempts.saturating_add(1);
-            if entry.attempts >= LOB_RECLAIM_MAX_ATTEMPTS {
-                self.dml_stats.record_lob_leak_unrecovered(1);
-            } else {
+                entry.attempts = entry.attempts.saturating_add(1);
                 self.enqueue_lob_reclaim(entry);
+                break;
+            }
+        }
+        let mut spool = self.lob_reclaim_spool.lock();
+        if !spool.pending {
+            return;
+        }
+        if spool.cursor.is_none() {
+            match fs::read_dir(self.lob_reclaim_dir()) {
+                Ok(cursor) => {
+                    spool.cursor = Some(cursor);
+                    spool.rescan = false;
+                }
+                Err(err) => {
+                    crate::util::logging::log_message(format_args!(
+                        "LOB reclaim spool scan failed: {err}"
+                    ));
+                    return;
+                }
+            }
+        }
+        // Keep the iterator across maintenance passes. A permanently failed
+        // record must not starve later records or require an unbounded batch.
+        for _ in 0..LOB_RECLAIM_DRAIN_PER_RUN {
+            let Some(item) = spool.cursor.as_mut().unwrap().next() else {
+                spool.cursor = None;
+                spool.pending = spool.rescan;
+                break;
+            };
+            let result = (|| -> Result<(), QueryError> {
+                let path = item.map_err(io_err)?.path();
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    return Ok(());
+                }
+                let mut file = crate::util::file::open_trusted_config(&path).map_err(io_err)?;
+                let mut bytes = Vec::new();
+                std::io::Read::take(&mut file, 1025)
+                    .read_to_end(&mut bytes)
+                    .map_err(io_err)?;
+                let entry: LobReclaimEntry = serde_json::from_slice(&bytes)
+                    .map_err(|err| io_err(std::io::Error::other(err)))?;
+                if bytes.len() > 1024 || self.lob_reclaim_path(&entry) != path {
+                    return Err(io_err(std::io::Error::other("invalid LOB reclaim intent")));
+                }
+                if self.table_by_id(entry.table_id).is_some() {
+                    self.with_overflow_mut(entry.table_id, |ovf| ovf.free_chain(entry.lob))?;
+                }
+                // Persist the freed pages before deleting their last owner.
+                let lsn = self.append_wal(
+                    0,
+                    WalPayload::FileDelete {
+                        path: self.relative_path(&path),
+                        before: Vec::new(),
+                    },
+                )?;
+                LogManager::sync_durable_to(&self.log, lsn)?;
+                fs::remove_file(&path).map_err(io_err)?;
+                crate::platform::fs::sync_path(path.parent().unwrap()).map_err(io_err)?;
+                Ok(())
+            })();
+            if let Err(err) = result {
+                spool.rescan = true;
+                crate::util::logging::log_message(format_args!(
+                    "LOB reclaim deferred: {}",
+                    err.message()
+                ));
             }
         }
     }
@@ -536,6 +680,7 @@ impl Database {
                             ));
                         }
                         working[col] = value;
+                        working_external.retain(|(column, _)| *column != col);
                     }
                     if self.row_version_visible(before_header, txn)? {
                         let mut result = std::mem::take(&mut working);
@@ -822,9 +967,20 @@ impl Database {
                 }
                 Ok(())
             }
-            TableAcquireOutcome::Conflict { owner } => self
+            TableAcquireOutcome::Conflict { owner, mode } => self
                 .lock_manager()
-                .record_table_lock_wait(txn_id, owner, table_id),
+                .record_table_lock_wait(txn_id, owner, table_id)
+                .map_err(|error| {
+                    if error.is_internal(crate::error::InternalErrorKind::LockWaitPending) {
+                        error.with_data_lock_retry(crate::storage::DataLockRetry::Table {
+                            table_id,
+                            mode,
+                            blocker: owner,
+                        })
+                    } else {
+                        error
+                    }
+                }),
         }
     }
 

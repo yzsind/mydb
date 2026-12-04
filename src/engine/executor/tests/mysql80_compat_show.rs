@@ -910,6 +910,142 @@ fn show_processlist_reports_live_row_blocker_without_catalog_admission() {
     assert_eq!(observed[19], Value::UInt(71));
 }
 
+#[test]
+fn show_processlist_keeps_conflict_details_across_lock_retries() {
+    use crate::engine::api::QueryEngine;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    for (hold, blocked, event, object) in [
+        (
+            "INSERT INTO retry_demo VALUES (2, 22, 2)",
+            "INSERT INTO retry_demo VALUES (3, 22, 3)",
+            "unique_key_lock",
+            "`test`.`retry_demo`",
+        ),
+        (
+            "UPDATE retry_demo SET v=2 WHERE id=1",
+            "ALTER TABLE retry_demo ADD CHECK(v>0),LOCK=NONE",
+            "metadata_lock",
+            "TABLE `test`.`retry_demo`",
+        ),
+        (
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM retry_demo",
+            "INSERT INTO retry_demo VALUES (4, 44, 4)",
+            "table_lock",
+            "`test`.`retry_demo`",
+        ),
+    ] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(open_test_engine(dir.path()));
+        engine
+            .execute("CREATE TABLE retry_demo(id INT PRIMARY KEY, uk INT UNIQUE, v INT)")
+            .unwrap();
+        engine
+            .execute("INSERT INTO retry_demo VALUES(1,11,1)")
+            .unwrap();
+        let register = |id| {
+            engine
+                .registry()
+                .register(id, "root".into(), "localhost".into(), "test".into())
+        };
+        let holder_handle = register(71);
+        let worker_handle = register(72);
+        let mut holder = SessionContext::default();
+        holder.connection_id = 71;
+        holder.set_cancel_handle(Some(holder_handle.cancel_handle()));
+        let mut second_holder = SessionContext::default();
+        let second_handle = (event == "table_lock").then(|| register(74));
+        if let Some(handle) = &second_handle {
+            holder.isolation = crate::storage::IsolationLevel::Serializable;
+            second_holder.isolation = holder.isolation;
+            second_holder.connection_id = 74;
+            second_holder.set_cancel_handle(Some(handle.cancel_handle()));
+            exec(&engine, &mut second_holder, "BEGIN").unwrap();
+            exec(&engine, &mut second_holder, hold).unwrap();
+        }
+        exec(&engine, &mut holder, "BEGIN").unwrap();
+        exec(&engine, &mut holder, hold).unwrap();
+
+        worker_handle.mark_busy("Query", Some(blocked.into()), "test");
+        worker_handle.age_process_statement(Duration::from_secs(2));
+        let mut worker = SessionContext::default();
+        worker.connection_id = 72;
+        worker.set_cancel_handle(Some(worker_handle.cancel_handle()));
+        let worker_engine = engine.clone();
+        let work =
+            crate::util::thread_spawn::spawn(move || exec(&worker_engine, &mut worker, blocked));
+        let mut observer = SessionContext::default();
+        observer.connection_id = 73;
+        let expected = Value::String(event.into());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let sample = |observer: &mut SessionContext| {
+            let Some(Ok(QueryResponse::ResultSet(rs))) =
+                engine.processlist_snapshot(observer, "SHOW PROCESSLIST", false, true)
+            else {
+                panic!("expected processlist result");
+            };
+            rs.rows
+                .into_iter()
+                .find(|row| row[0] == Value::UInt(72))
+                .unwrap()
+        };
+        let multiple_blockers = second_handle.as_ref().map(|_| {
+            let row = loop {
+                let row = sample(&mut observer);
+                if (row[16] == expected && row[18] == Value::String(object.into()))
+                    || Instant::now() >= deadline
+                {
+                    break row;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            exec(&engine, &mut second_holder, "ROLLBACK").unwrap();
+            row
+        });
+        let observed = loop {
+            let row = sample(&mut observer);
+            if (row[16] == expected && row[19] == Value::UInt(71)) || Instant::now() >= deadline {
+                break row;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let observed_ms = match observed[17] {
+            Value::UInt(ms) => ms,
+            _ => 0,
+        };
+        let retry_deadline = Instant::now() + Duration::from_millis(500);
+        let during_retry = loop {
+            let row = sample(&mut observer);
+            if (row[16] == expected
+                && matches!(row[17], Value::UInt(ms) if ms.saturating_sub(observed_ms) >= 30))
+                || Instant::now() >= retry_deadline
+            {
+                break row;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        exec(&engine, &mut holder, "ROLLBACK").unwrap();
+        work.join().unwrap().unwrap();
+        worker_handle.mark_idle("test");
+        if let Some(row) = multiple_blockers {
+            assert_eq!(row[16], expected);
+            assert_eq!(row[18], Value::String(object.into()));
+            assert_eq!(row[19], Value::Null);
+        }
+        assert_eq!(observed[16], expected, "{blocked}");
+        assert_eq!(observed[18], Value::String(object.into()), "{blocked}");
+        assert_eq!(observed[19], Value::UInt(71), "{blocked}");
+        let (Value::UInt(start), Value::UInt(later)) = (&observed[17], &during_retry[17]) else {
+            panic!("continuous retry wait lost its duration: {during_retry:?}");
+        };
+        assert!(later.saturating_sub(*start) >= 30, "{blocked}");
+        assert!(sample(&mut observer)[8..]
+            .iter()
+            .all(|value| *value == Value::Null));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // M7-G10 SHOW {PROCEDURE|FUNCTION} CODE — clean 1235, not a raw 1064 syntax err
 // ---------------------------------------------------------------------------

@@ -145,6 +145,17 @@ pub(crate) const WAL_FRAME_HEADER_LEN: usize = 48;
 #[cfg(test)]
 thread_local! {
     static WAL_CLEANUP_FAILPOINT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_NEXT_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DIRECTORY_SYNC_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_WAL_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn sync_wal_directory(path: &Path) -> Result<(), QueryError> {
+    #[cfg(test)]
+    if let Some(hook) = DIRECTORY_SYNC_TEST_HOOK.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+    crate::platform::fs::sync_path(path).map_err(io_err)
 }
 
 #[cfg(test)]
@@ -1339,6 +1350,7 @@ pub struct LogManager {
     zero_fill_min_sync_us: u64,
     pending_sealed_sync: Vec<PendingSealedSync>,
     directory_sync_pending: bool,
+    directory_sync_generation: u64,
     pending_publications: Vec<u64>,
 }
 
@@ -1759,6 +1771,7 @@ impl LogManager {
                 zero_fill_min_sync_us: ZERO_FILL_MIN_RESERVE_SYNC_US,
                 pending_sealed_sync: Vec::new(),
                 directory_sync_pending: false,
+                directory_sync_generation: 0,
                 pending_publications: Vec::new(),
             });
         }
@@ -1981,6 +1994,7 @@ impl LogManager {
             zero_fill_min_sync_us: ZERO_FILL_MIN_RESERVE_SYNC_US,
             pending_sealed_sync: Vec::new(),
             directory_sync_pending: false,
+            directory_sync_generation: 0,
             pending_publications,
         };
         if !read_only {
@@ -2750,6 +2764,10 @@ impl LogManager {
         rec: &mut PreEncodedRecord,
         administrative: bool,
     ) -> Result<u64, QueryError> {
+        #[cfg(test)]
+        if FAIL_NEXT_APPEND.with(|flag| flag.replace(false)) {
+            return Err(io_err(std::io::Error::other("injected WAL append failure")));
+        }
         self.publish_buffered_begin(rec.txn_id)?;
         let _disk = if !administrative && !rec.admitted_drain {
             self.check_wal_budget(&rec.payload, rec.bytes.len() as u64)?
@@ -3481,7 +3499,9 @@ impl LogManager {
             let mut log_guard = log.lock();
             if log_guard.directory_sync_pending {
                 let durable = log_guard.durable_lsn;
-                log_guard.publish_synced_prefix(durable)?;
+                drop(log_guard);
+                Self::publish_synced_prefix_to(log, durable)?;
+                log_guard = log.lock();
             }
             if lsn <= log_guard.durable_lsn {
                 return Ok((log_guard.durable_lsn, false));
@@ -3523,7 +3543,11 @@ impl LogManager {
         // the single fsync above made every byte up to `high_water`
         // durable, so reporting the smaller `lsn` would force later
         // committers whose records were already covered to fsync again.
-        log_guard.publish_synced_prefix(high_water)?;
+        if log_guard.directory_sync_pending || !log_guard.pending_publications.is_empty() {
+            drop(log_guard);
+            Self::publish_synced_prefix_to(log, high_water)?;
+            log_guard = log.lock();
+        }
         log_guard.finish_sync_to(high_water, elapsed_us);
         Ok((log_guard.durable_lsn, true))
     }
@@ -3541,9 +3565,6 @@ impl LogManager {
         &mut self,
         lsn: u64,
     ) -> Result<Option<(WalSyncFiles, u64)>, QueryError> {
-        if self.directory_sync_pending {
-            self.publish_synced_prefix(self.durable_lsn)?;
-        }
         self.validate_sync_target(lsn)?;
         if lsn <= self.durable_lsn {
             return Ok(None);
@@ -3551,6 +3572,24 @@ impl LogManager {
         self.flush_pending_writes()?;
         self.active_file.flush().map_err(io_err)?;
         Ok(Some(self.sync_files_and_high_water()))
+    }
+
+    pub(crate) fn flush_written_high_water_to(
+        log: &Arc<LogMutex>,
+        lsn: u64,
+    ) -> Result<(u64, bool), QueryError> {
+        let (result, pending, durable) = {
+            let mut guard = log.lock();
+            let result = match guard.prepare_sync_to(lsn)? {
+                Some((_files, high_water)) => (high_water, true),
+                None => (guard.durable_lsn(), false),
+            };
+            (result, guard.directory_sync_pending, guard.durable_lsn)
+        };
+        if pending {
+            Self::publish_synced_prefix_to(log, durable)?;
+        }
+        Ok(result)
     }
 
     fn validate_sync_target(&self, lsn: u64) -> Result<(), QueryError> {
@@ -3617,7 +3656,41 @@ impl LogManager {
         self.stats.sync_max_us = self.stats.sync_max_us.max(elapsed_us);
     }
 
+    fn mark_directory_sync_pending(&mut self) {
+        self.directory_sync_pending = true;
+        self.directory_sync_generation = self.directory_sync_generation.wrapping_add(1);
+    }
+
+    // Rename/bookkeeping stay serialized, but directory IO never holds the
+    // append latch. A generation prevents an older sync clearing a newer rename.
+    fn publish_synced_prefix_to(log: &Arc<LogMutex>, lsn: u64) -> Result<(), QueryError> {
+        let pending = {
+            let mut guard = log.lock();
+            guard.stage_synced_prefix(lsn)?;
+            guard
+                .directory_sync_pending
+                .then(|| (guard.dir.clone(), guard.directory_sync_generation))
+        };
+        if let Some((path, generation)) = pending {
+            sync_wal_directory(&path)?;
+            let mut guard = log.lock();
+            if guard.directory_sync_generation == generation {
+                guard.directory_sync_pending = false;
+            }
+        }
+        Ok(())
+    }
+
     fn publish_synced_prefix(&mut self, lsn: u64) -> Result<(), QueryError> {
+        self.stage_synced_prefix(lsn)?;
+        if self.directory_sync_pending {
+            sync_wal_directory(&self.dir)?;
+            self.directory_sync_pending = false;
+        }
+        Ok(())
+    }
+
+    fn stage_synced_prefix(&mut self, lsn: u64) -> Result<(), QueryError> {
         let mut published = 0;
         for id in &self.pending_publications {
             let segment = if *id == self.active_info.segment_id {
@@ -3642,14 +3715,11 @@ impl LogManager {
                 fs::rename(&segment.path, &path).map_err(io_err)?;
                 segment.path = path;
                 self.directory_sync_pending = true;
+                self.directory_sync_generation = self.directory_sync_generation.wrapping_add(1);
             }
             published += 1;
         }
         self.pending_publications.drain(..published);
-        if self.directory_sync_pending {
-            crate::platform::fs::sync_path(&self.dir).map_err(io_err)?;
-            self.directory_sync_pending = false;
-        }
         Ok(())
     }
 
@@ -3878,7 +3948,7 @@ impl LogManager {
         // deleted) old generations and unable to find the LSN we just
         // promised to durable.
 
-        self.directory_sync_pending = true;
+        self.mark_directory_sync_pending();
         let publication =
             wal_cleanup_failpoint(5).and_then(|()| crate::platform::fs::sync_path(&self.dir));
         if publication.is_ok() {
@@ -5905,6 +5975,12 @@ fn visit_segment_records_located_from(
         }
         let stored_crc = read_u32(&header, 44);
         if wal_frame_checksum(&header, &payload_buf) != stored_crc {
+            if !forced {
+                return Err(error(crate::error::catalog::ER_GET_ERRNO, format!(
+                    "corrupt WAL '{}' at offset {}: frame checksum mismatch; refusing to discard potentially committed history; restore a verified backup, or explicitly use MYDB_WAL_FORCE_RECOVER=1 for salvage (may lose data)",
+                    path.display(), offset
+                )));
+            }
             recover_or_fail!("frame checksum mismatch");
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -7315,12 +7391,8 @@ fn decode_payload(record_type: WalRecordType, input: &[u8]) -> Result<WalPayload
         WalRecordType::CatalogDelta => {
             let invalidate_all = read_u8_checked(input, &mut offset)? != 0;
             let count = bounded_wal_count(input, &mut offset, 8)?;
-            if count > 4096 {
-                return Err(error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    "corrupt WAL catalog delta count",
-                ));
-            }
+            // The frame's remaining bytes bound the allocation. Catalog DDL
+            // can legitimately invalidate more than 4096 objects at once.
             let mut object_ids = Vec::with_capacity(count);
             for _ in 0..count {
                 object_ids.push(read_u64_checked(input, &mut offset)?);
@@ -7810,6 +7882,8 @@ pub fn resolved_wal_sync_method() -> WalSyncMethod {
 /// configured [`WalSyncMethod`]. See the enum docs for the per-platform
 /// durability/latency trade-offs.
 pub fn sync_wal_file(file: &std::fs::File) -> Result<(), QueryError> {
+    #[cfg(test)]
+    TEST_WAL_SYNCS.with(|count| count.set(count.get() + 1));
     sync_wal_file_with(file, resolved_wal_sync_method())
 }
 
@@ -8725,6 +8799,23 @@ mod tests {
     }
 
     #[test]
+    fn release_review_large_catalog_delta_and_truncated_count() {
+        for invalidate_all in [false, true] {
+            let object_ids = (0..4100).collect::<Vec<_>>();
+            let payload = WalPayload::CatalogDelta {
+                object_ids,
+                invalidate_all,
+            };
+            let mut encoded = Vec::new();
+            encode_payload_into(&payload, &mut encoded).unwrap();
+            let decoded = decode_payload(WalRecordType::CatalogDelta, &encoded).unwrap();
+            assert_eq!(decoded, payload);
+            encoded.truncate(encoded.len() - 1);
+            assert!(decode_payload(WalRecordType::CatalogDelta, &encoded).is_err());
+        }
+    }
+
+    #[test]
     fn ddl_commit_round_trips() {
         let record = WalRecord {
             source_time_us: 0,
@@ -9161,6 +9252,91 @@ mod tests {
         let log = log.lock();
         assert!(log.durable_lsn() >= lsn);
         assert_eq!(log.sync_count(), 1);
+    }
+
+    #[test]
+    fn release_audit_20261203_directory_retry_keeps_append_mutex_available() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut manager = LogManager::open(dir.path()).unwrap();
+        let lsn = manager
+            .append(1, WalPayload::BeginTxn { start_scn: 1 })
+            .unwrap();
+        manager.directory_sync_pending = true;
+        let log = Arc::new(parking_lot::Mutex::new(manager));
+        let observed = log.clone();
+        DIRECTORY_SYNC_TEST_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let mut guard = observed
+                    .try_lock()
+                    .expect("directory fsync must not own the global append mutex");
+                guard
+                    .append(2, WalPayload::BeginTxn { start_scn: 2 })
+                    .unwrap();
+            }))
+        });
+        let (high_water, _) = LogManager::flush_written_high_water_to(&log, lsn).unwrap();
+        assert!(high_water >= lsn);
+        assert_eq!(
+            log.lock().durable_lsn(),
+            0,
+            "relaxed writeback must not publish an fsync watermark"
+        );
+        LogManager::sync_durable_to(&log, high_water).unwrap();
+    }
+
+    #[test]
+    fn release_audit_20261203_failed_detached_write_blocks_concurrent_suffix() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut manager = LogManager::open(dir.path()).unwrap();
+        manager.set_write_buffer_enabled(true).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(manager));
+        let acknowledged = log
+            .lock()
+            .append(1, WalPayload::BeginTxn { start_scn: 1 })
+            .unwrap();
+        LogManager::sync_durable_to(&log, acknowledged).unwrap();
+        let failed = log
+            .lock()
+            .append(2, WalPayload::BeginTxn { start_scn: 2 })
+            .unwrap();
+        let mut detached = log.lock().detach_pending_write().unwrap().unwrap();
+        let suffix = log
+            .lock()
+            .append(3, WalPayload::BeginTxn { start_scn: 3 })
+            .unwrap();
+        write_all_at(
+            &detached.file,
+            &detached.bytes[..detached.bytes.len() / 2],
+            detached.offset,
+        )
+        .unwrap();
+        detached.file = Arc::new(File::open(&log.lock().active_info.path).unwrap());
+        assert!(detached.write().is_err());
+        log.lock().recycle_detached_write(detached, false);
+        assert!(LogManager::write_pending_to(&log).is_err());
+        assert!(LogManager::sync_durable_to(&log, suffix).is_err());
+        drop(log);
+        let scan = LogManager::scan(dir.path()).unwrap();
+        assert!(scan.records.iter().any(|record| record.lsn == acknowledged));
+        assert!(!scan.records.iter().any(|record| record.lsn >= failed));
+    }
+
+    #[test]
+    fn release_audit_20261203_directory_sync_preserves_newer_pending_generation() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let manager = LogManager::open(dir.path()).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(manager));
+        log.lock().mark_directory_sync_pending();
+        let observed = log.clone();
+        DIRECTORY_SYNC_TEST_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                observed.lock().mark_directory_sync_pending()
+            }))
+        });
+        LogManager::publish_synced_prefix_to(&log, 0).unwrap();
+        assert!(log.lock().directory_sync_pending);
+        LogManager::publish_synced_prefix_to(&log, 0).unwrap();
+        assert!(!log.lock().directory_sync_pending);
     }
 
     #[test]
@@ -11535,7 +11711,8 @@ mod tests {
         // Active segments must also reject mid-stream corruption without
         // modifying the source; an active segment is not evidence of a tail tear.
         let err = scan_segment_with_id(&seg_path, 1, true).unwrap_err();
-        assert!(err.message().contains("later frame detected"));
+        assert!(err.message().contains("frame checksum mismatch"));
+        assert!(err.message().contains("MYDB_WAL_FORCE_RECOVER=1"));
         assert_eq!(std::fs::read(&seg_path).unwrap(), bytes);
 
         // Force-recover: truncate at the bad frame, keep the clean prefix.
@@ -11803,6 +11980,29 @@ mod file_publication_tests {
             "objects/tables/9/2.heap",
         ] {
             assert!(validate_file_publication(&source, bad).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod release_report_tests {
+    use super::*;
+    #[test]
+    fn release_report_complete_corrupt_tail_is_preserved() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut log = LogManager::open(dir.path()).unwrap();
+        log.append(1, WalPayload::BeginTxn { start_scn: 1 })
+            .unwrap();
+        log.flush().unwrap();
+        let path = log.path().to_path_buf();
+        drop(log);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[WAL_HEADER_LEN + WAL_FRAME_HEADER_LEN] ^= 0xff;
+        fs::write(&path, &bytes).unwrap();
+        for truncate_tail in [false, true] {
+            let e = scan_segment(&path, truncate_tail).unwrap_err();
+            assert!(e.message().contains("MYDB_WAL_FORCE_RECOVER=1"), "{e:?}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }
 }

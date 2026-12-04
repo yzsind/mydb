@@ -922,6 +922,11 @@ impl Database {
                 }
                 heap_redo.files.remove(path);
                 write_recovered_file(&self.data_dir, path, after)?;
+                if path.starts_with("system/lob-reclaim/") {
+                    let mut spool = self.lob_reclaim_spool.lock();
+                    spool.pending = true;
+                    spool.rescan = true;
+                }
                 if path == "system/undo/undo.manifest" {
                     self.undo_lock()?.apply_source_manifest(after)?;
                 }

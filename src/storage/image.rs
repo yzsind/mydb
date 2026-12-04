@@ -409,6 +409,7 @@ pub(crate) fn validate_restore_path(relative: &str) -> Result<(), QueryError> {
         || relative.starts_with("system/catalog/")
         || relative.starts_with("system/undo/")
         || relative.starts_with("system/object-owners/")
+        || relative.starts_with("system/lob-reclaim/")
         || relative.starts_with("system/xa-binlog/")
         || relative.starts_with("system/wal/")
         || matches!(
@@ -707,6 +708,7 @@ mod restore_path_tests {
             "system/catalog/",
             "system/undo/",
             "system/object-owners/",
+            "system/lob-reclaim/",
             "system/xa-binlog/",
             "system/wal/",
         ] {

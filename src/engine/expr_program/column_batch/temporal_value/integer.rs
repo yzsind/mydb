@@ -6,6 +6,7 @@ enum Lane<'a> {
     Signed(&'a [i64]),
     Unsigned(&'a [u64]),
     Constant(i64, f64),
+    UnsignedConstant(u64),
     Null,
 }
 impl Lane<'_> {
@@ -14,7 +15,15 @@ impl Lane<'_> {
             Self::Signed(v) => v[row],
             Self::Unsigned(v) => v[row] as i64,
             Self::Constant(v, _) => *v,
+            Self::UnsignedConstant(v) => *v as i64,
             Self::Null => 0,
+        }
+    }
+    fn time_hour(&self, row: usize) -> i64 {
+        match self {
+            Self::Unsigned(v) => v[row].min(i64::MAX as u64) as i64,
+            Self::UnsignedConstant(v) => (*v).min(i64::MAX as u64) as i64,
+            _ => self.integer(row),
         }
     }
     fn number(&self, row: usize) -> f64 {
@@ -22,6 +31,7 @@ impl Lane<'_> {
             Self::Signed(v) => v[row] as f64,
             Self::Unsigned(v) => v[row] as f64,
             Self::Constant(_, v) => *v,
+            Self::UnsignedConstant(v) => *v as f64,
             Self::Null => 0.0,
         }
     }
@@ -44,7 +54,7 @@ pub(super) fn evaluate(
         lanes.push(match input {
             Input::Constant(value) => match value.as_ref() {
                 Value::Int(v) => Lane::Constant(*v, *v as f64),
-                Value::UInt(v) => Lane::Constant(*v as i64, *v as f64),
+                Value::UInt(v) => Lane::UnsignedConstant(*v),
                 Value::Null => Lane::Null,
                 _ => return None,
             },
@@ -119,6 +129,7 @@ pub(super) fn evaluate(
                     }
                 }
                 "MAKETIME" => {
+                    let first = lanes[0].time_hour(row);
                     let minute = lanes[1].integer(row);
                     let second = lanes[2].number(row);
                     if !(0..=59).contains(&minute) || !(0.0..60.0).contains(&second) {

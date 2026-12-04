@@ -708,14 +708,15 @@ fn cast_double_to_signed_checks_bigint_bounds_in_text_and_prepare_paths() {
             let engine = open_test_engine(dir.path());
             let mut session = SessionContext::default();
 
-            for (sql, expected) in [
-                ("SELECT CAST(POW(2,63) AS SIGNED)", i64::MAX),
-                ("SELECT 1-CAST(POW(2,100) AS SIGNED)", 1 - i64::MAX),
-                ("SELECT 1-CAST(POW(2,1000) AS SIGNED)", 1 - i64::MAX),
+            for sql in [
+                "SELECT CAST(POW(2,63) AS SIGNED)",
+                "SELECT 1-CAST(POW(2,100) AS SIGNED)",
+                "SELECT 1-CAST(POW(2,1000) AS SIGNED)",
             ] {
+                let error = engine.execute_with_session(&mut session, sql).unwrap_err();
                 assert_eq!(
-                    one_row_s(&engine, &mut session, sql),
-                    vec![Value::Int(expected)],
+                    (error.code(), error.sql_state().as_ref()),
+                    (1690, "22003"),
                     "{mode}: {sql}"
                 );
             }
@@ -735,8 +736,11 @@ fn cast_double_to_signed_checks_bigint_bounds_in_text_and_prepare_paths() {
                 )
                 .unwrap();
             assert_eq!(
-                one_row_s(&engine, &mut session, "EXECUTE cast_pow"),
-                vec![Value::Int(i64::MAX)]
+                engine
+                    .execute_with_session(&mut session, "EXECUTE cast_pow")
+                    .unwrap_err()
+                    .code(),
+                1690
             );
         });
     }
@@ -894,19 +898,17 @@ fn oversized_decimal_literals_follow_mysql_expression_normalization() {
         "0.123456789012345678901234567890"
     );
 
-    // Integer digits take priority over scale: 45 integer digits leave 20
-    // fractional digits in DECIMAL(65,20), rounded half away from zero.
-    engine
-        .execute(
-            "CREATE TABLE decimal_precision_t AS
-             SELECT
-             123451234512345123451234512345123451234512345.678906789067890678906789
-             AS v",
-        )
-        .unwrap();
+    // CTAS retains the literal's scale. The inferred DECIMAL(65,24)
+    // cannot hold all 45 integer digits, so strict assignment rejects it.
     assert_eq!(
-        one_row(&engine, "SELECT v FROM decimal_precision_t")[0].to_display_string(),
-        "123451234512345123451234512345123451234512345.67890678906789067891"
+        engine
+            .execute(
+                "CREATE TABLE decimal_precision_t AS SELECT
+         123451234512345123451234512345123451234512345.678906789067890678906789 AS v"
+            )
+            .unwrap_err()
+            .code(),
+        1264
     );
 
     // Literal arithmetic retains the full 81-digit scratch capacity,
@@ -1708,13 +1710,14 @@ fn unsigned_subtraction_error_and_mode_override() {
              INSERT INTO year_fn_sources VALUES ('1999-12-31', '2000-01-01 00:00:00')",
         )
         .unwrap();
-    let err = engine
-        .execute_with_session(
+    assert_eq!(
+        one_row_s(
+            &engine,
             &mut session,
-            "SELECT YEAR(d) - YEAR(dt) FROM year_fn_sources",
-        )
-        .unwrap_err();
-    assert_eq!((err.code(), err.sql_state().as_ref()), (1690, "22003"));
+            "SELECT YEAR(d) - YEAR(dt) FROM year_fn_sources"
+        ),
+        vec![Value::Int(-1)]
+    );
 
     engine
         .execute_with_session(

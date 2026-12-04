@@ -39,7 +39,7 @@ use super::auth::{
 use super::expr::{
     compare_values, const_expr_type, eval_arithmetic, eval_bool, eval_case, eval_expr,
     eval_function, expr_column_index, expr_column_name, expr_literal_value, expr_name,
-    expr_result_type, flip_cmp, int_value, literal_value, numeric, truthy, uint_value, ValueKey,
+    expr_result_type, flip_cmp, int_value, literal_value, numeric, uint_value, ValueKey,
 };
 #[cfg(test)]
 use super::logging::truncate_sql_for_log;
@@ -142,6 +142,38 @@ use self::select::*;
 use self::select_into_file::*;
 use self::triggers::*;
 use self::tx::*;
+
+fn protocol_load_sql(statement: &Statement) -> Arc<str> {
+    match statement {
+        Statement::LoadData(load) => load.source_sql.clone().unwrap_or_else(|| {
+            Arc::from(format!(
+                "LOAD {}{} INFILE '{}' INTO TABLE {}",
+                if load.is_xml { "XML" } else { "DATA" },
+                if load.local { " LOCAL" } else { "" },
+                load.file_path.replace('\'', "''"),
+                load.table,
+            ))
+        }),
+        _ => Arc::from("LOAD DATA"),
+    }
+}
+
+pub(crate) fn validate_preparable_statement(statement: &Statement) -> Result<(), QueryError> {
+    if matches!(
+        statement,
+        Statement::LoadData(_)
+            | Statement::Prepare { .. }
+            | Statement::ExecutePrepared { .. }
+            | Statement::DeallocatePrepared { .. }
+            | Statement::UseDatabase(_)
+            | Statement::LockTables(_)
+            | Statement::UnlockTables
+    ) {
+        return Err(crate::error::catalog::ER_UNSUPPORTED_PS
+            .error("This command is not supported in prepared statements"));
+    }
+    Ok(())
+}
 
 fn begin_statement_diagnostics(db: &Database, session: &mut SessionContext, sql: &str) -> bool {
     crate::util::lock_diagnostics::statement_begin(
@@ -851,7 +883,17 @@ fn finish_statement_diagnostics(
     }
     if let Ok(response) = result {
         session.last_row_count = response_row_count(response);
-        session.found_rows = response.found_rows();
+        if !matches!(
+            response,
+            QueryResponse::Ok | QueryResponse::OkAffected { .. }
+        ) {
+            session.found_rows = response.found_rows();
+        }
+        if session.client_found_rows {
+            if let Some(matched) = session.pending_statement_matched_rows {
+                session.last_row_count = matched as i64;
+            }
+        }
     } else {
         session.last_row_count = -1;
     }
@@ -3926,6 +3968,10 @@ impl QueryEngine for StorageQueryEngine {
         })())
     }
 
+    fn processlist_result_columns(&self) -> Option<Vec<Column>> {
+        Some(crate::engine::show::processlist_columns())
+    }
+
     fn execute(
         &self,
         session: &mut SessionContext,
@@ -4044,6 +4090,7 @@ impl QueryEngine for StorageQueryEngine {
         mut statement: Statement,
     ) -> Result<Statement, QueryError> {
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
+        validate_preparable_statement(&statement)?;
         if self.plan_cache_enabled {
             self.db.record_plan_cache_miss();
         }
@@ -4465,24 +4512,55 @@ impl QueryEngine for StorageQueryEngine {
         session: &mut SessionContext,
         load: &crate::parser::LoadData,
     ) -> Result<(), QueryError> {
-        authorize_statement(&self.db, session, &Statement::LoadData(load.clone()))?;
-        self.db.table(&qualify_table_name(session, &load.table))?;
-        Ok(())
+        let started = Instant::now();
+        let mut statement = Statement::LoadData(load.clone());
+        let sql = protocol_load_sql(&statement);
+        let result: Result<(), QueryError> = (|| {
+            qualify_statement_tables(&self.db, session, &mut statement)?;
+            dispatch::enforce_session_write_access(&self.db, session, &statement)?;
+            authorize_statement(&self.db, session, &statement)?;
+            self.db.table(&qualify_table_name(session, &load.table))?;
+            Ok(())
+        })();
+        if let Err(err) = &result {
+            begin_statement_diagnostics(&self.db, session, &sql);
+            let result = Err(err.clone());
+            self.log_query(
+                session,
+                &sql,
+                started.elapsed(),
+                QueryLogMetadata::default(),
+                &result,
+            );
+            finish_statement_diagnostics(&self.db, session, false, &result);
+        }
+        result
     }
 
     fn execute_load_data_statement(
         &self,
         session: &mut SessionContext,
-        statement: Statement,
+        mut statement: Statement,
     ) -> Result<QueryResponse, QueryError> {
         let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
         session.check_cancelled()?;
         let _fk_checks_guard = crate::storage::FkChecksGuard::new(session.foreign_key_checks);
         let _redo_scope = crate::storage::RedoScopeGuard::new(session.redo_enabled);
-        begin_statement_diagnostics(&self.db, session, "LOAD DATA");
-        if let Err(err) = authorize_statement(&self.db, session, &statement) {
+        let started = Instant::now();
+        let sql = protocol_load_sql(&statement);
+        begin_statement_diagnostics(&self.db, session, &sql);
+        qualify_statement_tables(&self.db, session, &mut statement)?;
+        let _sql_log_bin = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
+        if let Err(err) = dispatch::enforce_protocol_load_access(&self.db, session, &statement) {
             let result = Err(err);
+            self.log_query(
+                session,
+                &sql,
+                started.elapsed(),
+                QueryLogMetadata::default(),
+                &result,
+            );
             finish_statement_diagnostics(&self.db, session, false, &result);
             return result;
         }
@@ -4501,6 +4579,13 @@ impl QueryEngine for StorageQueryEngine {
                 })
             };
             drop(_cancel_guard);
+            self.log_query(
+                session,
+                &sql,
+                started.elapsed(),
+                QueryLogMetadata::default(),
+                &result,
+            );
             finish_statement_diagnostics(&self.db, session, false, &result);
             result
         } else {
@@ -4516,7 +4601,7 @@ impl QueryEngine for StorageQueryEngine {
     fn execute_load_data_statement_from_reader(
         &self,
         session: &mut SessionContext,
-        statement: Statement,
+        mut statement: Statement,
         reader: Box<dyn std::io::Read + Send>,
     ) -> Result<QueryResponse, QueryError> {
         let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
@@ -4524,9 +4609,20 @@ impl QueryEngine for StorageQueryEngine {
         session.check_cancelled()?;
         let _fk_checks_guard = crate::storage::FkChecksGuard::new(session.foreign_key_checks);
         let _redo_scope = crate::storage::RedoScopeGuard::new(session.redo_enabled);
-        begin_statement_diagnostics(&self.db, session, "LOAD DATA LOCAL");
-        if let Err(err) = authorize_statement(&self.db, session, &statement) {
+        let started = Instant::now();
+        let sql = protocol_load_sql(&statement);
+        begin_statement_diagnostics(&self.db, session, &sql);
+        qualify_statement_tables(&self.db, session, &mut statement)?;
+        let _sql_log_bin = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
+        if let Err(err) = dispatch::enforce_protocol_load_access(&self.db, session, &statement) {
             let result = Err(err);
+            self.log_query(
+                session,
+                &sql,
+                started.elapsed(),
+                QueryLogMetadata::default(),
+                &result,
+            );
             finish_statement_diagnostics(&self.db, session, false, &result);
             return result;
         }
@@ -4540,6 +4636,13 @@ impl QueryEngine for StorageQueryEngine {
             Ok(guard) => guard,
             Err(err) => {
                 let result = Err(err);
+                self.log_query(
+                    session,
+                    &sql,
+                    started.elapsed(),
+                    QueryLogMetadata::default(),
+                    &result,
+                );
                 finish_statement_diagnostics(&self.db, session, false, &result);
                 return result;
             }
@@ -4587,6 +4690,13 @@ impl QueryEngine for StorageQueryEngine {
             result,
             mdl_scope.outermost(),
         );
+        self.log_query(
+            session,
+            &sql,
+            started.elapsed(),
+            QueryLogMetadata::default(),
+            &result,
+        );
         finish_statement_diagnostics(&self.db, session, false, &result);
         result
     }
@@ -4609,6 +4719,18 @@ impl QueryEngine for StorageQueryEngine {
 
     fn reset_session(&self, session: &mut SessionContext) -> Result<(), QueryError> {
         StorageQueryEngine::reset_session(self, session)
+    }
+
+    fn fresh_connection_context(
+        &self,
+        session: &SessionContext,
+    ) -> Result<SessionContext, QueryError> {
+        let mut fresh = session.fresh_after_connection_reset();
+        fresh.active_roles = self
+            .db
+            .with_auth_catalog(|auth| auth.login_active_roles(&fresh.authenticated_as))?
+            .into();
+        Ok(fresh)
     }
 
     fn protocol_temp_dir(&self) -> std::path::PathBuf {
@@ -4685,6 +4807,7 @@ impl QueryEngine for StorageQueryEngine {
                 let result = dispatch::ensure_xa_statement_allowed(session, &statement)
                     .and_then(|()| {
                         if dispatch::statement_calls_keyring_function(&statement) {
+                            dispatch::enforce_session_write_access(&self.db, session, &statement)?;
                             authorize_statement(&self.db, session, &statement)
                         } else {
                             Ok(())
@@ -4785,7 +4908,16 @@ impl QueryEngine for StorageQueryEngine {
                     continue;
                 }
             }
-            if column.invisible {
+            if column.invisible
+                || crate::engine::show::column_privileges_for_show(
+                    &self.db,
+                    session,
+                    &db_name,
+                    &name,
+                    &column.name,
+                )
+                .is_empty()
+            {
                 continue;
             }
             let mut source = schema.wire_column_source(idx);
@@ -5603,6 +5735,9 @@ impl StorageQueryEngine {
         session.check_cancelled()?;
         let started = Instant::now();
         let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
+        let _deadline = crate::engine::cancel::install_query_deadline(
+            std::time::Duration::from_millis(dispatch::select_deadline_ms(select, session)),
+        );
         // Pick the read view that matches the eligibility branch — the
         // autocommit path takes a fresh statement view; the lazy
         // in-transaction path threads the transaction's RR pin so
@@ -5865,6 +6000,8 @@ impl StorageQueryEngine {
                         started,
                         &mut wait_stats,
                         &mut process_wait,
+                        &err,
+                        diagnostic_dml_stage(&dp.statement),
                     ) {
                         clear_session_lock_wait(&self.db, session);
                         if let Err(rollback_err) =
@@ -7171,6 +7308,7 @@ impl StorageQueryEngine {
         let mut waited_for_lock = false;
         let mut wait_stats = LockWaitStats::default();
         let mut process_wait = None;
+        let diagnostic_stage = diagnostic_dml_stage(&statement);
         let mut next_statement = Some(statement);
         loop {
             if let Err(err) = session.check_cancelled() {
@@ -7242,6 +7380,8 @@ impl StorageQueryEngine {
                         started,
                         &mut wait_stats,
                         &mut process_wait,
+                        &err,
+                        diagnostic_stage,
                     ) {
                         clear_session_lock_wait(&self.db, session);
                         if let Err(rollback_err) =
@@ -7749,11 +7889,22 @@ fn slow_sql_log_line(
 enum RetryWaitResource {
     Metadata(u64),
     Transaction(u64, crate::storage::LockWaitResource),
+    UniqueKey(Arc<crate::storage::DataLockRetry>),
+    Table(u64),
 }
 
 struct RetryProcessWait {
     resource: RetryWaitResource,
-    _wait: Option<crate::engine::process_diagnostics::WaitGuard>,
+    started: Instant,
+}
+
+fn diagnostic_dml_stage(statement: &Statement) -> Option<&'static str> {
+    match statement {
+        Statement::Insert(_) => Some("insert"),
+        Statement::Update(_) => Some("update"),
+        Statement::Delete(_) => Some("delete"),
+        _ => None,
+    }
 }
 
 fn wait_for_lock_signal_or_cancel(
@@ -7762,14 +7913,19 @@ fn wait_for_lock_signal_or_cancel(
     started: Instant,
     stats: &mut LockWaitStats,
     process_wait: &mut Option<RetryProcessWait>,
+    conflict: &QueryError,
+    diagnostic_stage: Option<&'static str>,
 ) -> Result<(), QueryError> {
     session.check_cancelled()?;
     if crate::storage::lock_waits_nonblocking() {
         return Err(crate::storage::lock_would_block_error());
     }
     let _process_context = crate::engine::cancel::install_session_cancel_context(session);
+    if let Some(stage) = diagnostic_stage {
+        crate::engine::cancel::identify_executing_stage(stage);
+    }
     use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
-    use crate::storage::LockWaitResource;
+    use crate::storage::{DataLockRetry, LockWaitResource};
     let owner = u64::from(session.connection_id);
     let metadata = db.metadata_lock_snapshot().into_iter().find(|row| {
         row.lock_status == "PENDING" && row.owner_thread_id == Some(session.connection_id as u64)
@@ -7791,6 +7947,17 @@ fn wait_for_lock_signal_or_cancel(
             WaitEvent::MetadataLock,
             WaitTarget::MetadataOwner(owner),
         ))
+    } else if let Some(wait) = conflict.data_lock_retry() {
+        let (resource, event) = match wait.as_ref() {
+            DataLockRetry::UniqueKey(_) => (
+                RetryWaitResource::UniqueKey(Arc::clone(wait)),
+                WaitEvent::UniqueKeyLock,
+            ),
+            DataLockRetry::Table { table_id, .. } => {
+                (RetryWaitResource::Table(*table_id), WaitEvent::TableLock)
+            }
+        };
+        Some((resource, event, WaitTarget::DataLockRetry(Arc::clone(wait))))
     } else {
         session.current_txn.and_then(|txn| {
             let resource = db.process_lock_wait_resource(txn)?;
@@ -7806,28 +7973,28 @@ fn wait_for_lock_signal_or_cancel(
             ))
         })
     };
-    if let Some((resource, event, target)) = resource {
+    let _wait = if let Some((resource, event, target)) = resource {
         if process_wait
             .as_ref()
             .is_none_or(|old| old.resource != resource)
         {
             *process_wait = Some(RetryProcessWait {
                 resource,
-                _wait: crate::engine::cancel::enter_wait_since(event, target, None),
+                started: Instant::now(),
             });
         }
+        let started = process_wait.as_ref().map(|wait| wait.started);
+        crate::engine::cancel::enter_wait_since(event, target, started)
     } else {
         *process_wait = None;
-    }
+        None
+    };
     // Row-lock waits deliberately keep the base DML state (`updating`), as
     // MySQL 8.0 does. Only an actual pending MDL ticket overlays it.
     let _metadata_wait = metadata_wait_state.and_then(crate::engine::cancel::enter_process_stage);
     let wait_started = Instant::now();
     if metadata_wait_state.is_some() {
-        let timeout = session
-            .sysvars
-            .lock_wait_timeout
-            .or_else(crate::engine::api::configured_global_lock_wait_timeout);
+        let timeout = session.sysvars.lock_wait_timeout;
         // Override the row-lock TLS setting only around this metadata wait.
         let _mdl_timeout = crate::storage::LockWaitTimeoutGuard::new(timeout);
         db.wait_for_lock_signal(started)?;

@@ -350,11 +350,10 @@ fn audit1109_current_user_definer_needs_no_set_user_id_and_preserves_literals() 
     )
     .unwrap();
     exec(&engine, &mut root, "ALTER VIEW orphan AS SELECT 2 AS x").unwrap();
+    // Omitting DEFINER on ALTER VIEW assigns the current account.
     assert_eq!(
-        exec(&engine, &mut root, "SELECT * FROM orphan")
-            .unwrap_err()
-            .code(),
-        1449
+        result_rows(exec(&engine, &mut root, "SELECT * FROM orphan").unwrap()),
+        vec![vec![Value::Int(2)]]
     );
     exec(
         &engine,

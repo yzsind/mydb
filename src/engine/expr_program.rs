@@ -2201,7 +2201,9 @@ impl CompiledTableExpr {
         table: &TableSchema,
         values: &[Value],
     ) -> Result<bool, QueryError> {
-        Ok(truthy(&self.eval(table, values)?))
+        Ok(crate::engine::expr::predicate_truthy(
+            &self.eval(table, values)?,
+        ))
     }
 }
 
@@ -2243,6 +2245,7 @@ fn collect_columns_in_node(node: &ExprNode, out: &mut HashSet<usize>) {
             collect_columns_in_node(pattern, out);
         }
         ExprNode::Case {
+            collation_id: _,
             operand,
             conditions,
             results,
@@ -3616,6 +3619,7 @@ enum IntegerKernel {
 
 #[derive(Debug, Clone, Default)]
 struct BinarySemantics {
+    temporal_fsp: [u8; 2],
     left_boolean: bool,
     right_boolean: bool,
     unsigned_subtraction: bool,
@@ -3681,8 +3685,8 @@ impl BinarySemantics {
             IntegerKernel::None
             | IntegerKernel::CheckedArithmetic
             | IntegerKernel::CheckedZeroScaleArithmetic => None,
-            IntegerKernel::Left => crate::engine::expr::exact_integer_comparison_constant(left),
-            IntegerKernel::Right => crate::engine::expr::exact_integer_comparison_constant(right),
+            IntegerKernel::Left => crate::engine::expr::bound_integer_comparison_constant(left),
+            IntegerKernel::Right => crate::engine::expr::bound_integer_comparison_constant(right),
         };
         let (left, right) = match (self.integer_constant, integer.as_ref()) {
             (IntegerKernel::Left, Some(value)) => (value, right),
@@ -3803,6 +3807,7 @@ enum ExprNode {
         negated: bool,
     },
     Case {
+        collation_id: Option<u16>,
         operand: Option<Box<ExprNode>>,
         conditions: Vec<ExprNode>,
         results: Vec<ExprNode>,
@@ -4037,6 +4042,7 @@ impl ExprNode {
                 boxed(expr).saturating_add(like_plan_heap_bytes(plan))
             }
             ExprNode::Case {
+                collation_id: _,
                 operand,
                 conditions,
                 results,
@@ -5116,8 +5122,8 @@ fn try_compile_in_const_set(
                 | ColumnType::LongLong
         )
     {
-        for value in &mut values {
-            if let Some(integer) = crate::engine::expr::exact_integer_comparison_constant(value) {
+        for (item, value) in list.iter().zip(&mut values) {
+            if let Some(integer) = crate::engine::expr::integer_comparison_constant(item, value) {
                 *value = integer;
             }
         }
@@ -6369,8 +6375,14 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 | IntegerKernel::CheckedZeroScaleArithmetic => None,
             };
             if let Some(ExprNode::Const(value)) = node {
-                if let Some(integer) = crate::engine::expr::exact_integer_comparison_constant(value)
-                {
+                if let Some(integer) = crate::engine::expr::integer_comparison_constant(
+                    if matches!(integer_constant, IntegerKernel::Left) {
+                        left
+                    } else {
+                        right
+                    },
+                    value,
+                ) {
                     *value = integer;
                 }
                 // Ordinary literal comparisons retain their allocation-free hot path.
@@ -6414,6 +6426,12 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 op: *op,
                 right: Box::new(rnode),
                 semantics: BinarySemantics {
+                    temporal_fsp: [left.as_ref(), right.as_ref()].map(|operand| {
+                        match input_expr_type(operand, schema).kind {
+                            crate::engine::expr_type::ExprTypeKind::Temporal { fsp, .. } => fsp,
+                            _ => 0,
+                        }
+                    }),
                     left_boolean: crate::engine::expr::expr_is_boolean_typed(left),
                     right_boolean: crate::engine::expr::expr_is_boolean_typed(right),
                     unsigned_operands: operand_unsigned(left, schema)
@@ -6671,6 +6689,14 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             results,
             else_result,
         } => Ok(ExprNode::Case {
+            collation_id: if let Some(operand) = operand {
+                let mut inputs = Vec::with_capacity(conditions.len() + 1);
+                inputs.push((**operand).clone());
+                inputs.extend(conditions.iter().cloned());
+                aggregate_input_collation(&inputs, schema, "case")?
+            } else {
+                None
+            },
             operand: operand
                 .as_ref()
                 .map(|expr| compile_node(expr, schema).map(Box::new))
@@ -7072,6 +7098,28 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                             );
                         }
                         _ => {}
+                    }
+                }
+            }
+            if name.eq_ignore_ascii_case("CAST") && args.len() == 2 {
+                if let Expr::Literal(Literal::String(target)) = &args[1] {
+                    if (target.eq_ignore_ascii_case("SIGNED")
+                        || target.eq_ignore_ascii_case("UNSIGNED"))
+                        && (matches!(
+                            input_expr_result_type(&args[0], schema),
+                            ColumnType::Float | ColumnType::Double
+                        ) || matches!(&args[0], Expr::Placeholder(_)))
+                    {
+                        return Ok(ExprNode::Function {
+                            kernel: FunctionKernel::IntegerCast {
+                                unsigned: target.eq_ignore_ascii_case("UNSIGNED"),
+                                direct: crate::engine::expr::direct_integer_cast_source(&args[0]),
+                            },
+                            args: vec![compile_node(&args[0], schema)?],
+                            collation_id: None,
+                            suppress_string_truncation: false,
+                            result_coercion: None,
+                        });
                     }
                 }
             }
@@ -7531,6 +7579,7 @@ fn fold_constants(node: ExprNode) -> ExprNode {
         }
 
         ExprNode::Case {
+            collation_id,
             operand,
             conditions,
             results,
@@ -7546,6 +7595,7 @@ fn fold_constants(node: ExprNode) -> ExprNode {
                 && results.iter().all(is_const_node)
                 && else_result.as_ref().map_or(true, |e| is_const_node(e));
             let node = ExprNode::Case {
+                collation_id,
                 operand,
                 conditions,
                 results,
@@ -8023,6 +8073,7 @@ impl ExprNode {
                 ))
             }
             ExprNode::Case {
+                collation_id,
                 operand,
                 conditions,
                 results,
@@ -8030,7 +8081,9 @@ impl ExprNode {
                 result_coercion,
             } => {
                 let value =
-                    eval_case_node(operand, conditions, results, else_result, row, scratch)?;
+                    crate::engine::expr::with_optional_compare_collation(*collation_id, || {
+                        eval_case_node(operand, conditions, results, else_result, row, scratch)
+                    })?;
                 match result_coercion {
                     Some(result_type) => {
                         crate::engine::expr::coerce_result_to_expr_type(value, *result_type)
@@ -8218,17 +8271,27 @@ fn eval_binary_node(
             match op {
                 BinaryOp::Xor => crate::engine::expr::eval_logical_xor(l.as_value(), r.as_value()),
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                    let left_temporal = crate::engine::expr::temporal_arithmetic_operand(
+                        l.as_value(),
+                        semantics.temporal_fsp[0],
+                    );
+                    let right_temporal = crate::engine::expr::temporal_arithmetic_operand(
+                        r.as_value(),
+                        semantics.temporal_fsp[1],
+                    );
+                    let left_value = left_temporal.as_ref().unwrap_or(l.as_value());
+                    let right_value = right_temporal.as_ref().unwrap_or(r.as_value());
                     let left_numeric = (semantics.exact_left_numeric)
-                        .then(|| crate::engine::expr::exact_numeric_string_operand(l.as_value()))
+                        .then(|| crate::engine::expr::exact_numeric_string_operand(left_value))
                         .flatten();
                     let right_numeric = (semantics.exact_right_numeric)
-                        .then(|| crate::engine::expr::exact_numeric_string_operand(r.as_value()))
+                        .then(|| crate::engine::expr::exact_numeric_string_operand(right_value))
                         .flatten();
                     let evaluate = || {
                         eval_arithmetic(
-                            left_numeric.as_ref().unwrap_or(l.as_value()),
+                            left_numeric.as_ref().unwrap_or(left_value),
                             op,
-                            right_numeric.as_ref().unwrap_or(r.as_value()),
+                            right_numeric.as_ref().unwrap_or(right_value),
                         )
                     };
                     let value = if semantics.suppress_left_string_truncation
@@ -8326,8 +8389,13 @@ fn eval_in_list_node(
                         let value = if integer_column
                             && matches!(item, ExprNode::Const(_) | ExprNode::Placeholder(_))
                         {
-                            crate::engine::expr::exact_integer_comparison_constant(&value)
-                                .unwrap_or(value)
+                            match item {
+                                ExprNode::Const(_) => {
+                                    crate::engine::expr::literal_integer_comparison_constant(&value)
+                                }
+                                _ => crate::engine::expr::bound_integer_comparison_constant(&value),
+                            }
+                            .unwrap_or(value)
                         } else {
                             value
                         };
@@ -8531,6 +8599,10 @@ impl FunctionKernel {
         scratch: &mut EvalScratch,
     ) -> Result<Value, QueryError> {
         match self {
+            FunctionKernel::IntegerCast { unsigned, direct } => {
+                let value = args[0].eval(row, scratch)?;
+                crate::engine::expr::cast_to_integer_source(&value, unsigned, direct)
+            }
             FunctionKernel::MemberOf(boolean) => {
                 expect_len("__MEMBER_OF", args, 2)?;
                 let candidate = args[0].eval_ref(row, scratch)?;
@@ -8616,9 +8688,9 @@ impl FunctionKernel {
                 let value = args[0].eval_ref(row, scratch)?;
                 Ok(Value::Int(i64::from(
                     if matches!(self, FunctionKernel::IsTrue) {
-                        truthy(value.as_value())
+                        crate::engine::expr::predicate_truthy(value.as_value())
                     } else {
-                        !value.is_null() && !truthy(value.as_value())
+                        !value.is_null() && !crate::engine::expr::predicate_truthy(value.as_value())
                     },
                 )))
             }
@@ -8840,7 +8912,7 @@ impl FunctionKernel {
                     }
                     values.push(value);
                 }
-                let target_len = int_value(&values[1])?;
+                let target_len = crate::engine::expr::string_extent_arg(&values[1]);
                 if matches!(values[0], Value::Bytes(_)) {
                     let s = crate::engine::expr::value_bytes(&values[0]);
                     let pad = values
@@ -8864,14 +8936,15 @@ impl FunctionKernel {
                 if matches!(s, Value::Null) || matches!(n, Value::Null) {
                     return Ok(Value::Null);
                 }
-                crate::engine::expr::eval_repeat_core(&s, int_value(&n)?)
+                crate::engine::expr::eval_repeat_core(
+                    &s,
+                    crate::engine::expr::string_extent_arg(&n),
+                )
             }
             FunctionKernel::Space => {
                 expect_len("SPACE", args, 1)?;
                 let value = args[0].eval(row, scratch)?;
-                null_or(value, |value| {
-                    crate::engine::expr::eval_space_core(int_value(&value)?)
-                })
+                crate::engine::expr::eval_space_value(value)
             }
             FunctionKernel::Reverse => {
                 expect_len("REVERSE", args, 1)?;
@@ -9851,6 +9924,7 @@ fn infer_capability_node(node: &ExprNode, cap: &mut ExprCapability, column_refer
             infer_capability_node(expr, cap, column_references);
         }
         ExprNode::Case {
+            collation_id: _,
             operand,
             conditions,
             results,
@@ -12682,7 +12756,11 @@ mod legacy_escape_tests {
         let program = ExprCompiler::compile(&cast_sum, &schema).expect("compile CAST(a+b)");
         match &program.root {
             ExprNode::Function {
-                kernel: FunctionKernel::LegacyDeterministic("CAST"),
+                kernel:
+                    FunctionKernel::IntegerCast {
+                        unsigned: false,
+                        direct: false,
+                    },
                 args,
                 ..
             } => assert!(
@@ -12690,12 +12768,23 @@ mod legacy_escape_tests {
                 "CAST value arg should lower to a native Binary node, got {:?}",
                 args[0]
             ),
-            other => panic!("CAST should compile to a LegacyDeterministic kernel, got {other:?}"),
+            other => {
+                panic!("CAST should compile to a provenance-aware integer kernel, got {other:?}")
+            }
         }
         assert_parity(
             &cast_sum,
             &[("a", ColumnType::Double), ("b", ColumnType::Double)],
             vec![Value::Double(2.5), Value::Double(3.0)],
+        );
+
+        assert_parity(
+            &cast_sum,
+            &[("a", ColumnType::Double), ("b", ColumnType::Double)],
+            vec![
+                Value::Double(9_223_372_036_854_775_808.0),
+                Value::Double(0.0),
+            ],
         );
 
         // EXTRACT(YEAR FROM dt), CONVERT(... USING utf8mb4), x COLLATE ...
