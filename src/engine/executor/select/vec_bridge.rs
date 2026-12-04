@@ -2516,7 +2516,7 @@ impl NativeVecCompiler {
                     stream: Box::new(super::sampling::SampleBatchStream::new(db, txn, plan)),
                 })
             }
-            PhysicalPlan::GenerateSeries { .. } => try_build_generate_series_batch(plan)?,
+            PhysicalPlan::GenerateSeries { .. } => try_build_generate_series_batch(db, txn, plan)?,
             PhysicalPlan::ValuesScan { .. } => try_build_values_batch(db, txn, plan)?,
             PhysicalPlan::JsonTableScan { .. } => try_build_json_table_batch(plan)?,
             PhysicalPlan::GraphTableScan { .. } => try_build_graph_table_batch(db, txn, plan)?,
@@ -6263,7 +6263,9 @@ impl BatchOperator for SpilledCteBatchStream {
 /// use a primitive i64 lane; decimal and timestamp ranges use the same typed
 /// Value/interval semantics as the scalar oracle but flush directly into
 /// column vectors without constructing PlanRows.
-fn try_build_generate_series_batch<'a>(
+pub(super) fn try_build_generate_series_batch<'a>(
+    db: &Arc<Database>,
+    txn: TxnView,
     plan: &'a PhysicalPlan,
 ) -> Result<Option<VecBatchInput<'a>>, QueryError> {
     let inner = peel_projection(plan);
@@ -6278,6 +6280,8 @@ fn try_build_generate_series_batch<'a>(
     else {
         return Ok(None);
     };
+    let bound = super::generate_series::bind(db, txn, series)?;
+    let series = bound.as_ref();
     let template: Vec<PlanField> = columns
         .iter()
         .map(|col| PlanField {
@@ -6287,13 +6291,14 @@ fn try_build_generate_series_batch<'a>(
                 alias: Some(relation.clone()),
                 column: col.name.clone(),
                 column_type: col.column_type,
-                source: Default::default(),
+                source: col.source.clone(),
             }),
             value: Value::Null,
         })
         .collect();
     let schema = template_to_batch_schema(&template);
     let base: Box<dyn BatchOperator + 'a> = match series {
+        crate::planner::SeriesKind::Deferred { .. } => unreachable!("series was bound"),
         crate::planner::SeriesKind::Int { start, stop, step } => {
             Box::new(GenerateSeriesIntBatchStream {
                 schema,
@@ -6537,7 +6542,7 @@ impl BatchOperator for GenerateSeriesValueBatchStream {
         crate::engine::cancel::check_cancelled()?;
         let mut values = Vec::with_capacity(DEFAULT_BATCH_ROWS);
         let mut ordinals = Vec::with_capacity(DEFAULT_BATCH_ROWS);
-        while values.len() < DEFAULT_BATCH_ROWS {
+        while !self.done && values.len() < DEFAULT_BATCH_ROWS {
             let next = match &mut self.state {
                 GenerateSeriesValueState::Decimal {
                     current,

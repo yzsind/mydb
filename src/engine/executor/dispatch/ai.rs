@@ -1,4 +1,4 @@
-//! External effects execute after the pure relational input is complete.
+//! AI statement validation and the optional batched final-projection path.
 use super::*;
 use crate::engine::ai::sql::{expr_has_ai, statement_has_ai, AiStatement};
 use crate::engine::ai::{self, AiCatalog};
@@ -63,42 +63,62 @@ fn json_config<T: serde::de::DeserializeOwned>(a: &AiStatement) -> Result<T, Que
     })
 }
 
-pub(super) fn validate(session: &SessionContext, statement: &Statement) -> Result<(), QueryError> {
+pub(super) fn validate_execution(statement: &Statement) -> Result<bool, QueryError> {
+    if !statement_has_ai(statement) {
+        return Ok(false);
+    }
+    crate::engine::executor::routines::validate_ai_invocation()?;
+    validate_ai_definition(statement)?;
+    Ok(true)
+}
+
+pub(in crate::engine::executor) fn validate_definition(
+    statement: &Statement,
+) -> Result<(), QueryError> {
     if !statement_has_ai(statement) {
         return Ok(());
     }
-    if crate::engine::executor::routines::external_calls_forbidden() {
-        return Err(fail(
-            "AI calls are not allowed in stored programs or triggers",
-        ));
-    }
-    if matches!(statement, Statement::Ai(_)) {
-        return Ok(());
-    }
-    if let Statement::Explain {
-        target, analyze, ..
-    } = statement
-    {
-        return if *analyze {
-            validate(session, target)
-        } else {
-            validate_shape(target)
-        };
-    }
-    if session.explicit_txn
-        || !session.autocommit
-        || session.current_txn.is_some()
-        || session.xa_branch.is_some()
-        || !session.explicit_table_locks.is_empty()
-    {
-        return Err(fail(
-            "AI calls require autocommit outside explicit transactions and table locks",
-        ));
-    }
-    validate_shape(statement)
+    validate_ai_definition(statement)
 }
 
-pub(in crate::engine::executor) fn validate_shape(statement: &Statement) -> Result<(), QueryError> {
+fn validate_ai_definition(statement: &Statement) -> Result<(), QueryError> {
+    match statement {
+        Statement::Explain { target, .. } => return validate_definition(target),
+        Statement::CreateTableAsSelect { table, .. } => {
+            return validate_definition(&Statement::CreateTable((**table).clone()));
+        }
+        Statement::CreateTable(_) | Statement::AlterTable(_) | Statement::CreateIndex(_) => {
+            return Err(fail(
+                "AI calls are not supported in stored schema expressions",
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether a statement can use the detached external projection optimization.
+/// Its preconditions only choose an execution path, not whether AI syntax is legal.
+pub(super) fn use_projection(session: &SessionContext, statement: &Statement) -> bool {
+    let (target, executes) = match statement {
+        Statement::Explain {
+            target, analyze, ..
+        } => (target.as_ref(), *analyze),
+        other => (other, true),
+    };
+    matches!(target, Statement::Select(_) | Statement::Set(_))
+        && !crate::engine::executor::routines::external_calls_forbidden()
+        && (!executes
+            || (session.autocommit
+                && !session.explicit_txn
+                && session.current_txn.is_none()
+                && session.xa_branch.is_none()
+                && session.explicit_table_locks.is_empty()
+                && session.effective_isolation() != crate::storage::IsolationLevel::Serializable))
+        && validate_shape(target).is_ok()
+}
+
+fn validate_shape(statement: &Statement) -> Result<(), QueryError> {
     if !statement_has_ai(statement) {
         return Ok(());
     }
@@ -1558,11 +1578,7 @@ pub(super) fn explain(
     analyze: bool,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
-    if analyze {
-        validate(session, &target)?;
-    } else {
-        validate_shape(&target)?;
-    }
+    validate_shape(&target)?;
     if let Statement::Select(select) = &mut target {
         crate::planner::resolve_join_using_natural(db, select)?;
         bind_models(db, session, select)?;

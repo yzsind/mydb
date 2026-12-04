@@ -7015,7 +7015,7 @@ fn convert_table_factor(
         // sqlparser parses this as `TableFactor::Table { args: Some(..) }`; the
         // ordinary Table arm below is guarded on `args.is_none()`, so the series
         // generator is intercepted here. Arguments are carried verbatim and
-        // evaluated as constants by the planner. Any other function-style table
+        // retained for immutable planning or execution-local binding. Other table
         // reference (`FROM some_func(..)`) still falls through to the catch-all
         // `_` arm and is rejected (1235).
         TableFactor::Table {
@@ -7064,23 +7064,41 @@ fn convert_table_factor(
                 with_ordinality: *with_ordinality,
                 column_aliases,
             };
-            Ok((
-                TableRef {
-                    name: alias_name
-                        .clone()
-                        .unwrap_or_else(|| "generate_series".to_string()),
-                    alias: alias_name,
-                    system_time: None,
-                    sample: None,
-                    index_hints: vec![],
-                    partitions: vec![],
-                    column_aliases: Vec::new(),
-                    generate_series: Some(Box::new(spec)),
-                    graph_table: None,
-                },
-                None,
-                false,
-            ))
+            let table = TableRef {
+                name: alias_name
+                    .clone()
+                    .unwrap_or_else(|| "generate_series".to_string()),
+                alias: alias_name,
+                system_time: None,
+                sample: None,
+                index_hints: vec![],
+                partitions: vec![],
+                column_aliases: Vec::new(),
+                generate_series: Some(Box::new(spec)),
+                graph_table: None,
+            };
+            Ok(series_table_factor(table))
+        }
+        TableFactor::Function {
+            name, args, alias, ..
+        } if object_name_is_generate_series(name) => {
+            // Table functions are implicitly LATERAL; the explicit spelling
+            // uses a separate sqlparser AST variant with the same arguments.
+            convert_table_factor(&TableFactor::Table {
+                name: name.clone(),
+                alias: alias.clone(),
+                args: Some(TableFunctionArgs {
+                    args: args.clone(),
+                    settings: None,
+                }),
+                with_ordinality: false,
+                with_hints: vec![],
+                version: None,
+                partitions: vec![],
+                json_path: None,
+                sample: None,
+                index_hints: vec![],
+            })
         }
         TableFactor::Table {
             name,
@@ -9622,6 +9640,35 @@ fn delete_target_name(table: &TableWithJoins) -> Result<String, String> {
 fn object_name_is_generate_series(name: &ObjectName) -> bool {
     matches!(name.0.as_slice(), [ObjectNamePart::Identifier(ident)]
         if ident.value.eq_ignore_ascii_case("generate_series"))
+}
+
+/// Retain the native leaf for independent expressions. Expressions containing
+/// column names may capture a preceding source, so preserve that lexical scope
+/// through the ordinary LATERAL derived-table executor instead of a join reorder.
+fn series_table_factor(table: TableRef) -> (TableRef, Option<SubQuery>, bool) {
+    let spec = table.generate_series.as_ref().expect("series table");
+    let may_capture = [&spec.start, &spec.stop]
+        .into_iter()
+        .chain(spec.step.iter())
+        .any(|expr| {
+            super::visit::any_expr(expr, |node| {
+                matches!(node, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+            })
+        });
+    if !may_capture {
+        return (table, None, false);
+    }
+    let outer = TableRef {
+        generate_series: None,
+        ..table.clone()
+    };
+    let inner = Select {
+        projection: vec![SelectItem::Wildcard],
+        table: Some(table.name.clone()),
+        from: vec![table],
+        ..Select::default()
+    };
+    (outer, Some(SubQuery::Select(Box::new(inner))), true)
 }
 
 fn table_alias_columns(alias: Option<&sqlparser::ast::TableAlias>) -> Vec<String> {

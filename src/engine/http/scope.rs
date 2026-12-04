@@ -19,15 +19,21 @@ use std::{
 pub(crate) struct Effects {
     pub attempts: AtomicUsize,
     pub outputs: std::sync::Mutex<Vec<super::runtime::Memory>>,
+    pub ai_calls: parking_lot::Mutex<Option<crate::engine::ai::runtime::CallScope>>,
+    ai_attempts: AtomicUsize,
+    ai_view_identities: parking_lot::Mutex<Vec<AiIdentity>>,
 }
+pub(crate) type AiIdentity = (String, crate::engine::auth::AuthorizationContext);
 #[derive(Clone)]
 pub(crate) struct Context {
     pub db: Arc<Database>,
     pub effects: Arc<Effects>,
+    generic_ai: bool,
 }
 struct Frame {
     db: Arc<Database>,
     effects: Option<Arc<Effects>>,
+    generic_ai: bool,
 }
 thread_local! {static CURRENT:RefCell<Option<Frame>>=const {RefCell::new(None)};}
 pub(crate) struct Guard {
@@ -53,6 +59,7 @@ pub(crate) fn enter(db: &Arc<Database>) -> Guard {
         c.replace(Some(Frame {
             db: db.clone(),
             effects: None,
+            generic_ai: false,
         }))
     });
     Guard {
@@ -67,6 +74,7 @@ pub(crate) fn fresh_statement() -> Guard {
         c.borrow().as_ref().map(|f| Frame {
             db: f.db.clone(),
             effects: f.effects.as_ref().map(|_| Arc::new(Effects::default())),
+            generic_ai: false,
         })
     });
     let Some(next) = next else {
@@ -96,6 +104,7 @@ pub(crate) fn current() -> Result<Context, QueryError> {
                 .effects
                 .get_or_insert_with(|| Arc::new(Effects::default()))
                 .clone(),
+            generic_ai: f.generic_ai,
         })
     })
 }
@@ -113,6 +122,7 @@ pub(crate) fn capture() -> Option<Context> {
             f.effects.as_ref().map(|effects| Context {
                 db: f.db.clone(),
                 effects: effects.clone(),
+                generic_ai: f.generic_ai,
             })
         })
     })
@@ -134,11 +144,57 @@ pub(crate) fn sent() -> bool {
             .is_some_and(|e| e.attempts.load(Ordering::Acquire) > 0)
     })
 }
+pub(crate) fn generic_ai() -> bool {
+    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|f| f.generic_ai))
+}
+pub(crate) fn enter_generic_ai() -> Result<Guard, QueryError> {
+    let mut ctx = current()?;
+    ctx.generic_ai = true;
+    Ok(install(ctx))
+}
+pub(crate) fn bind_ai_view(identity: AiIdentity) -> Result<u64, QueryError> {
+    let ctx = current()?;
+    let mut bindings = ctx.effects.ai_view_identities.lock();
+    if let Some(slot) = bindings.iter().position(|bound| *bound == identity) {
+        return Ok(slot as u64);
+    }
+    let slot = bindings.len() as u64;
+    bindings.push(identity);
+    Ok(slot)
+}
+impl Context {
+    pub(crate) fn ai_view_identity(&self, slot: u64) -> Option<AiIdentity> {
+        self.effects
+            .ai_view_identities
+            .lock()
+            .get(usize::try_from(slot).ok()?)
+            .cloned()
+    }
+}
+pub(crate) fn mark_ai_attempted() {
+    CURRENT.with(|c| {
+        if let Some(effects) = c.borrow().as_ref().and_then(|f| f.effects.as_ref()) {
+            effects.ai_attempts.fetch_add(1, Ordering::AcqRel);
+        }
+    });
+}
+pub(crate) fn ai_attempted() -> bool {
+    ai_attempts() != 0
+}
+pub(crate) fn ai_attempts() -> usize {
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|f| f.effects.as_ref())
+            .map_or(0, |e| e.ai_attempts.load(Ordering::Acquire))
+    })
+}
 fn install(ctx: Context) -> Guard {
     let previous = CURRENT.with(|c| {
         c.replace(Some(Frame {
             db: ctx.db,
             effects: Some(ctx.effects),
+            generic_ai: ctx.generic_ai,
         }))
     });
     Guard {
@@ -147,6 +203,12 @@ fn install(ctx: Context) -> Guard {
     }
 }
 pub(crate) fn wrap_response(response: QueryResponse) -> QueryResponse {
+    wrap_external_response(response, true)
+}
+pub(crate) fn wrap_ai_response(response: QueryResponse) -> QueryResponse {
+    wrap_external_response(response, false)
+}
+fn wrap_external_response(response: QueryResponse, http: bool) -> QueryResponse {
     let QueryResponse::StreamingResultSet(mut stream) = response else {
         return response;
     };
@@ -155,6 +217,7 @@ pub(crate) fn wrap_response(response: QueryResponse) -> QueryResponse {
             inner: stream.cursor,
             ctx,
             info,
+            http,
         });
     }
     QueryResponse::StreamingResultSet(stream)
@@ -163,6 +226,7 @@ struct HttpCursor {
     inner: Box<dyn ResultCursor>,
     ctx: Context,
     info: SessionExprInfo,
+    http: bool,
 }
 impl std::fmt::Debug for HttpCursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -174,7 +238,7 @@ impl ResultCursor for HttpCursor {
         true
     }
     fn external_http_io(&self) -> bool {
-        true
+        self.http
     }
     fn next_row(&mut self) -> Result<Option<Vec<Value>>, QueryError> {
         self.ctx

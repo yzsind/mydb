@@ -2816,8 +2816,8 @@ pub struct SystemTimeAsOf {
 }
 
 /// Parsed `generate_series(start, stop [, step])` arguments. Carried verbatim
-/// from the FROM clause; argument expressions are evaluated as constants by
-/// the planner (`plan_generate_series`), which classifies the numeric/temporal
+/// from the FROM clause. Immutable arguments bind during planning; runtime
+/// expressions bind when opening the source, preserving the numeric/temporal
 /// family, computes the exact row count, and emits a
 /// `PhysicalPlan::GenerateSeries` leaf.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

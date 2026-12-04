@@ -254,6 +254,39 @@ fn write_parameter_plan_signature(
             write!(signature, ":v{tag}_{number};")?;
         }
     }
+    // A table-function overload publishes a domain derived from its bounds.
+    // The generic decimal tag is enough for comparisons, but not for a series
+    // whose column scale changes from e.g. 1.0 to 1.125 between executions.
+    for spec in select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(|join| &join.table))
+        .filter_map(|table| table.generate_series.as_deref())
+    {
+        for expr in [&spec.start, &spec.stop]
+            .into_iter()
+            .chain(spec.step.iter())
+        {
+            crate::parser::visit::try_for_each_expr(expr, |node| {
+                if let Expr::Placeholder(index) = node {
+                    let scale = match params.get(*index) {
+                        Some(Value::DecimalCompact(_, scale) | Value::Decimal128(_, scale)) => {
+                            Some(*scale)
+                        }
+                        Some(Value::DecimalWide(value)) => Some(value.scale),
+                        Some(Value::Decimal(value)) => {
+                            parse_exact_decimal_str(value).map(|(_, scale)| scale)
+                        }
+                        _ => None,
+                    };
+                    if let Some(scale) = scale {
+                        write!(signature, ":gs{index}_{scale}")?;
+                    }
+                }
+                Ok::<bool, std::fmt::Error>(true)
+            })?;
+        }
+    }
     let runtime_bucket = |value: &Option<LimitValue>| -> Option<u64> {
         let (LimitValue::Placeholder(index) | LimitValue::OffsetCommaPlaceholder(index)) =
             value.as_ref()?

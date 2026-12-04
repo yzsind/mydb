@@ -42,7 +42,7 @@ COPY assets/third-party-licenses ./assets/third-party-licenses
 COPY scripts/release_licenses.py ./scripts/release_licenses.py
 COPY scripts/release_archive.py ./scripts/release_archive.py
 
-# Bound Cargo and rustc codegen concurrency on memory-limited Docker hosts.
+# Bound concurrent Cargo jobs on memory-limited Docker hosts.
 # Override with --build-arg CARGO_BUILD_JOBS=N when more memory is available.
 ARG CARGO_BUILD_JOBS=1
 

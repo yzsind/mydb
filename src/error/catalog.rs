@@ -240,6 +240,13 @@ pub const ER_AI_KEY_ROTATION_INCOMPLETE: ErrorSpec = ErrorSpec::new(
     "ER_AI_KEY_ROTATION_INCOMPLETE",
 );
 
+pub const ER_AI_REPLAY_FORBIDDEN: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::MyDb,
+    50092,
+    *b"HY000",
+    "ER_AI_REPLAY_FORBIDDEN",
+);
+
 pub const MYDB_ER_RECYCLEBIN: ErrorSpec =
     ErrorSpec::new(ErrorDomain::MyDb, 50140, *b"HY000", "MYDB_ER_RECYCLEBIN");
 
@@ -290,6 +297,7 @@ pub const MYDB_ERROR_SPECS: &[ErrorSpec] = &[
     ER_AI_WRONG_MODEL_KIND,
     ER_AI_CIRCUIT_OPEN,
     ER_AI_KEY_ROTATION_INCOMPLETE,
+    ER_AI_REPLAY_FORBIDDEN,
     MYDB_ER_RECYCLEBIN,
 ];
 

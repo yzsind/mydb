@@ -69,6 +69,9 @@ fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<'_, Select>
 }
 
 fn eligible_base_select(select: &Select) -> Option<&Select> {
+    if super::select::generate_series::needs_runtime_description(select) {
+        return None;
+    }
     // A physical SELECT requires at least one primary source here. Join trees
     // are supported by the same compiled-plan cache and executor.
     if select.from.len() != 1 {

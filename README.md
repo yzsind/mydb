@@ -366,10 +366,9 @@ depends on the data, models, and candidate windows.
 - **Bounded execution**: concurrency, queue, memory, request-rate, and output budgets govern model calls. Deadlines and `KILL` cancel local waits, and optional node policies restrict outbound destinations.
 - **Visibility**: `SHOW AI MODELS`, `information_schema.MYDB_AI_RUNTIME_STATUS`, and `_DETAIL` results expose configuration and execution information. `EXPLAIN` shows the external stage without calling a provider; `EXPLAIN ANALYZE` executes it.
 
-Model calls require autocommit outside explicit transactions and are rejected
-in DML, predicates, and persistent schema expressions. Save generated values
-with a subsequent ordinary write; rollback or cancellation cannot undo work
-already received by a provider. See the [execution boundaries](docs/ai.md#execution-boundaries)
+Model calls are volatile SQL functions. They can be used in queries and DML
+inside or outside an explicit transaction. Rollback or cancellation cannot
+undo work already received by a provider. See the [execution boundaries](docs/ai.md#execution-boundaries)
 and [administration guide](docs/ai.md#administration-and-visibility).
 
 ### Try vector retrieval and RETURNING

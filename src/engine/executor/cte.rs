@@ -4617,6 +4617,20 @@ fn subquery_references_cte(sub: &SubQuery, name: &str) -> bool {
 }
 
 fn select_references_cte(select: &Select, name: &str) -> bool {
+    if select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(|join| &join.table))
+        .filter_map(|table| table.generate_series.as_deref())
+        .any(|spec| {
+            [&spec.start, &spec.stop]
+                .into_iter()
+                .chain(spec.step.iter())
+                .any(|expr| expr_references_cte(expr, name))
+        })
+    {
+        return true;
+    }
     if let Some(derived) = &select.derived {
         if subquery_references_cte(derived, name) {
             return true;

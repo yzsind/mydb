@@ -1208,7 +1208,7 @@ pub(in crate::engine::executor::select) fn collect_plan_fields(
                     alias: Some(relation.clone()),
                     column: col.name.clone(),
                     column_type: col.column_type,
-                    source: Default::default(),
+                    source: col.source.clone(),
                 });
             }
         }

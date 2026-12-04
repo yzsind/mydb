@@ -41,12 +41,59 @@ LIMIT, GROUP BY, aggregation, CTEs, and EXPLAIN. Integer, fixed-point,
 and temporal series can all enter the common batch/native vector
 pipeline with consistent SQL semantics.
 
-Parameters are evaluated as constant expressions at plan/execution
-binding time. Correlated columns and LATERAL parameters are not supported
-yet, nor are SELECT-list set-returning functions; the scaled coefficient
-of an exact fixed-point series must also fit into `i128`, and anything
-beyond that range is explicitly rejected. None of these shapes silently
-produce wrong results. There is currently no implicit truncation switch
+Arguments accept scalar expressions, including scalar subqueries in `start`,
+`stop`, and `step`. Immutable constants retain their exact-size planning path;
+other arguments are evaluated when the source opens, using the current
+statement's transaction view. Preparing or explaining a query does not execute
+its argument subqueries. Reexecuting a prepared query reads fresh argument
+values rather than retaining a previous execution's subquery result.
+
+```sql
+SELECT * FROM generate_series(1, (SELECT MAX(id) FROM events));
+SELECT * FROM generate_series((SELECT 1), (SELECT 5), (SELECT 2));
+SELECT * FROM generate_series(
+  (SELECT MIN(created_at) FROM events),
+  (SELECT MAX(created_at) FROM events), INTERVAL (SELECT 1) DAY
+);
+```
+
+A scalar subquery must return one column and at most one row. No rows produce
+NULL and therefore an empty series; multiple rows return error 1242, and
+multiple columns return error 1241. A projection such as `SELECT 2 FROM events`
+still returns one row per event and is not scalar merely because its value is
+constant. Use an aggregate when one bound must summarize multiple rows.
+
+Table functions are implicitly lateral: arguments can reference preceding
+`FROM` sources. The optional `LATERAL` keyword has the same meaning.
+
+```sql
+SELECT e.id, s.n, s.position
+FROM events e
+LEFT JOIN LATERAL generate_series(1, e.repeat_count)
+  WITH ORDINALITY AS s(n, position) ON TRUE;
+```
+
+The arguments are evaluated for each owning left row, and ordinality restarts
+at 1 for each invocation. Independent scalar subqueries retain the ordinary
+statement-local memoization semantics. INNER/CROSS and LEFT joins support
+dependent arguments, including correlated scalar subqueries; LEFT JOIN
+preserves a left row when the series is empty or no generated row satisfies
+`ON`. Self-references and references to following sources are invalid.
+A dependent right side of RIGHT/FULL JOIN is explicitly rejected.
+
+Sources with possible column captures use the scope-preserving lateral join
+executor; this can include independent subqueries that contain local column
+references. Their generators stream batches, but the joined intermediate is materialized under
+the query memory budget; overflow returns an explicit memory error. LIMIT is
+not pushed through this lateral materialization. Large dependent expansions
+should be bounded explicitly. EXPLAIN and EXPLAIN ANALYZE for this lateral
+join route currently return error 1235; independent native function scans
+retain their ordinary EXPLAIN support.
+
+SELECT-list set-returning functions, `ROWS FROM`, and timezone-aware series
+overloads are not supported. The scaled coefficient of an exact fixed-point
+series must fit into `i128`; values beyond that range are explicitly rejected.
+There is currently no implicit truncation switch
 such as `MYDB_GENERATE_SERIES_MAX_ROWS`, nor dedicated parallel
 value-range sharding. The common batch path produces rows in streaming
 batches and responds to query cancellation. `MYDB_VECTORIZED=off` keeps
