@@ -58,7 +58,7 @@ mydb also offers a PostgreSQL 18-style `INSERT|UPDATE|DELETE ... RETURNING` exte
 
 ### 2.3 Queries
 
-- INNER/LEFT/RIGHT/CROSS/NATURAL JOIN with USING; derived tables and implicitly lateral `JSON_TABLE`. The mydb extension `generate_series` supports integers, exact fixed-point numbers, DATETIME+INTERVAL, `WITH ORDINALITY`, JOIN, and vectorized execution.
+- INNER/LEFT/RIGHT/CROSS/NATURAL JOIN with USING; derived tables and implicitly lateral `JSON_TABLE`. The mydb extension `generate_series` supports integers, exact fixed-point numbers, DATETIME+INTERVAL, scalar-subquery arguments, implicit/explicit lateral INNER/CROSS/LEFT joins, `WITH ORDINALITY`, and vectorized generation. See [generate_series](generate-series.md) for execution and resource boundaries.
 - Scalar, IN, EXISTS, and ANY/ALL subqueries; correlated subqueries can be rewritten into semi/anti/join or materialized plans, with a correct correlated execution path retained when rewriting does not apply.
 - `UNION`, `INTERSECT`, `EXCEPT`, and their ALL variants.
 - Plain CTEs, recursive CTEs, shared materialization, predicate pushdown, projection pruning, and result cache invalidation.

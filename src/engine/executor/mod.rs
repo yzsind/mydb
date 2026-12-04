@@ -3963,7 +3963,9 @@ impl QueryEngine for StorageQueryEngine {
         Vec<crate::engine::api::DmlStatementResult>,
         Result<QueryResponse, QueryError>,
     )> {
-        if crate::engine::http::may_call(&self.db, sql) {
+        if crate::engine::ai::sql::sql_may_have_ai(sql)
+            || crate::engine::http::may_call(&self.db, sql)
+        {
             return None;
         }
         // The compiled batch bypasses execute_with_log_metadata, which normally
@@ -4045,7 +4047,7 @@ impl QueryEngine for StorageQueryEngine {
         if self.plan_cache_enabled {
             self.db.record_plan_cache_miss();
         }
-        dispatch::ai::validate_shape(&statement)?;
+        dispatch::ai::validate_definition(&statement)?;
         if let Statement::Ai(command) = &statement {
             if command.kind == "secret" && command.value.is_some() {
                 if session.ssl_cipher.is_none() {
@@ -5181,7 +5183,9 @@ impl QueryEngine for StorageQueryEngine {
         session: &mut SessionContext,
         sql: &str,
     ) -> Option<Result<QueryResponse, QueryError>> {
-        if crate::engine::http::may_call(&self.db, sql) {
+        if crate::engine::ai::sql::sql_may_have_ai(sql)
+            || crate::engine::http::may_call(&self.db, sql)
+        {
             return None;
         }
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
@@ -5670,7 +5674,11 @@ impl StorageQueryEngine {
         params: &[crate::types::Value],
     ) -> Option<Result<QueryResponse, QueryError>> {
         let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
-        if crate::engine::http::may_call(&self.db, sql) {
+        if crate::engine::perf_events::prepared_sql_traits(sql).map_or_else(
+            || crate::engine::ai::sql::sql_may_have_ai(sql),
+            |traits| traits.may_have_ai,
+        ) || crate::engine::http::may_call(&self.db, sql)
+        {
             return None;
         }
         use crate::engine::api::PreparedDmlState;
@@ -5841,17 +5849,15 @@ impl StorageQueryEngine {
                     }
                     return (Ok(resp), wait_stats);
                 }
-                Err(err) if is_lock_wait_pending(&err) && crate::engine::http::sent() => {
-                    clear_session_lock_wait(&self.db, session);
-                    let failure = crate::engine::http::error("ER_HTTP_REPLAY_FORBIDDEN", "lock wait requires replay after an HTTP send; external effects may have occurred");
-                    if let Err(cleanup) =
-                        self.finalize_failed_statement_transaction(session, &failure)
-                    {
-                        return (Err(cleanup), wait_stats);
-                    }
-                    return (Err(failure), wait_stats);
-                }
                 Err(err) if is_lock_wait_pending(&err) => {
+                    if let Some(failure) = external_replay_error() {
+                        clear_session_lock_wait(&self.db, session);
+                        let failure = self
+                            .finalize_failed_statement_transaction(session, &failure)
+                            .err()
+                            .unwrap_or(failure);
+                        return (Err(failure), wait_stats);
+                    }
                     waited_for_lock = true;
                     if let Err(err) = wait_for_lock_signal_or_cancel(
                         &self.db,
@@ -6595,8 +6601,9 @@ impl StorageQueryEngine {
         // keyword_prefix` pre-check keeps the byte scan away from
         // multi-statement scripts that cannot be DML batches.
         let bulk_dml_kind = bulk_dml_keyword_prefix(sql);
+        let may_use_compiled_dml = bulk_dml_kind && !crate::engine::ai::sql::sql_may_have_ai(sql);
         let mut scanned_statement = None;
-        if has_multi_separator && bulk_dml_kind {
+        if has_multi_separator && may_use_compiled_dml {
             if let Some((shape, params)) = scan_literal_normalized_dml(sql, true) {
                 if let Some((result, metadata)) =
                     self.try_execute_text_prepared_dml_batch(session, sql, shape, params)
@@ -6604,7 +6611,7 @@ impl StorageQueryEngine {
                     return (result, metadata);
                 }
             }
-        } else if bulk_dml_kind {
+        } else if may_use_compiled_dml {
             if let Some((shape, params)) = scan_literal_normalized_dml(sql, false) {
                 match self.try_execute_scanned_text_dml(session, sql, shape, params) {
                     ScannedTextDmlProbe::NotApplicable => {}
@@ -7218,17 +7225,15 @@ impl StorageQueryEngine {
                     }
                     return (Ok(response), wait_stats);
                 }
-                Err(err) if is_lock_wait_pending(&err) && crate::engine::http::sent() => {
-                    clear_session_lock_wait(&self.db, session);
-                    let failure = crate::engine::http::error("ER_HTTP_REPLAY_FORBIDDEN", "lock wait requires replay after an HTTP send; external effects may have occurred");
-                    if let Err(cleanup) =
-                        self.finalize_failed_statement_transaction(session, &failure)
-                    {
-                        return (Err(cleanup), wait_stats);
-                    }
-                    return (Err(failure), wait_stats);
-                }
                 Err(err) if is_lock_wait_pending(&err) => {
+                    if let Some(failure) = external_replay_error() {
+                        clear_session_lock_wait(&self.db, session);
+                        let failure = self
+                            .finalize_failed_statement_transaction(session, &failure)
+                            .err()
+                            .unwrap_or(failure);
+                        return (Err(failure), wait_stats);
+                    }
                     waited_for_lock = true;
                     next_statement = retry_clone;
                     if let Err(err) = wait_for_lock_signal_or_cancel(
@@ -7681,6 +7686,20 @@ fn parse_error_to_query_error(err: crate::parser::ParseError) -> QueryError {
 
 fn is_lock_wait_pending(err: &QueryError) -> bool {
     crate::storage::is_lock_wait_pending_error(err)
+}
+
+fn external_replay_error() -> Option<QueryError> {
+    const MESSAGE: &str = "lock wait would replay a statement after an external request attempt";
+    if crate::engine::http::ai_attempted() {
+        Some(crate::error::catalog::ER_AI_REPLAY_FORBIDDEN.error(MESSAGE))
+    } else if crate::engine::http::sent() {
+        Some(crate::engine::http::error(
+            "ER_HTTP_REPLAY_FORBIDDEN",
+            MESSAGE,
+        ))
+    } else {
+        None
+    }
 }
 
 fn is_transaction_rollback_error(err: &QueryError) -> bool {

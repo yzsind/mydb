@@ -20,6 +20,13 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) fn is_function(name: &str) -> bool {
+    if !name
+        .as_bytes()
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"AI_"))
+    {
+        return false;
+    }
     [
         "AI_GENERATE",
         "AI_GENERATE_DETAIL",
@@ -45,6 +52,17 @@ pub(crate) fn prepare_calls(
     db: Arc<Database>,
     session: &SessionContext,
 ) -> Result<CallScope, QueryError> {
+    prepare_calls_for(
+        db,
+        session.current_database.to_ascii_lowercase(),
+        session.authorization_context(),
+    )
+}
+fn prepare_calls_for(
+    db: Arc<Database>,
+    database: String,
+    auth: crate::engine::auth::AuthorizationContext,
+) -> Result<CallScope, QueryError> {
     validate_runtime_limits()?;
     let catalog = db.ai_catalog()?;
     let control = database_control(&db)?;
@@ -58,8 +76,8 @@ pub(crate) fn prepare_calls(
     }
     Ok(CallScope {
         db,
-        database: session.current_database.to_ascii_lowercase(),
-        auth: session.authorization_context(),
+        database,
+        auth,
         deadline: Instant::now() + Duration::from_secs(60),
         items: 0,
         attempts: 0,
@@ -1559,20 +1577,61 @@ fn returnable(error: &QueryError) -> bool {
 }
 
 pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, QueryError> {
-    if !(2..=3).contains(&args.len()) {
-        return Err(error(
-            "ER_AI_INVALID_ARGUMENT",
-            "AI functions expect 2 or 3 arguments",
+    if crate::engine::rls::policy_active() {
+        return Err(crate::engine::rls::violation(
+            "Row security policies cannot execute AI functions",
         ));
     }
+    crate::engine::executor::routines::validate_ai_invocation()?;
+    // SQL parsing accepts at most three arguments. View expansion alone
+    // attaches the fourth: a binding into the owning statement's context.
+    let (args, view_slot) = match args {
+        [_, _] | [_, _, _] => (args, None),
+        [_, _, _, Value::UInt(slot)] => (&args[..3], Some(*slot)),
+        _ => {
+            return Err(error(
+                "ER_AI_INVALID_ARGUMENT",
+                "AI functions expect 2 or 3 arguments",
+            ))
+        }
+    };
     CALLS.with(|state| {
         let mut state = state.borrow_mut();
-        let scope = state.as_mut().ok_or_else(|| {
+        if let Some(scope) = state.as_mut().filter(|_| view_slot.is_none()) {
+            return run_call(scope, name, args);
+        }
+        let context = crate::engine::http::current_effects().map_err(|_| {
             error(
                 "ER_AI_UNSUPPORTED_CONTEXT",
-                "AI functions require final projection or single SET",
+                "AI functions require an owning SQL statement",
             )
         })?;
+        let (database, auth) = if let Some(slot) = view_slot {
+            context.ai_view_identity(slot).ok_or_else(|| {
+                error(
+                    "ER_AI_ACCESS_DENIED",
+                    "AI view execution identity is unavailable",
+                )
+            })?
+        } else {
+            crate::engine::expr::current_sql_identity().ok_or_else(|| {
+                error(
+                    "ER_AI_ACCESS_DENIED",
+                    "AI requires a SQL authorization context",
+                )
+            })?
+        };
+        let mut slot = context.effects.ai_calls.lock();
+        let scope = match slot.as_mut() {
+            Some(scope) => {
+                // SQL SECURITY transitions change who may use the model,
+                // not the budget, deadline or catalog of the owning statement.
+                scope.database = database;
+                scope.auth = auth;
+                scope
+            }
+            None => slot.insert(prepare_calls_for(Arc::clone(&context.db), database, auth)?),
+        };
         run_call(scope, name, args)
     })
 }
@@ -1616,6 +1675,7 @@ fn count_attempt(scope: &mut CallScope, dispatch: &Dispatch) -> Result<(), Query
             "HTTP attempt budget exceeded",
         ));
     }
+    crate::engine::http::mark_ai_attempted();
     Ok(())
 }
 fn incomplete_finish_reason(response: &Json, connection: &Connection) -> &'static str {

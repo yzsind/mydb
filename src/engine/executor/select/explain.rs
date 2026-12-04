@@ -415,6 +415,17 @@ fn execute_explain_inner(
         ));
     };
     prepare_select_for_planning(db, &mut select)?;
+    if select.joins.iter().any(|join| {
+        join.lateral
+            && join
+                .derived
+                .as_ref()
+                .and_then(super::generate_series::source)
+                .is_some()
+    }) {
+        return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+            .error("EXPLAIN/ANALYZE for lateral generate_series joins is not supported"));
+    }
     if matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
         return execute_explain_formatted(db, session, registry, &select, format, analyze);
     }
@@ -2853,6 +2864,17 @@ pub(super) fn select_is_uncacheable(select: &Select) -> bool {
         .json_table
         .as_ref()
         .is_some_and(|j| expr_is_nondeterministic(&j.expr));
+    found |= select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(|join| &join.table))
+        .filter_map(|table| table.generate_series.as_deref())
+        .any(|spec| {
+            [&spec.start, &spec.stop]
+                .into_iter()
+                .chain(spec.step.iter())
+                .any(expr_is_nondeterministic)
+        });
     found |= select.named_windows.iter().any(|w| {
         w.partition_by.iter().any(expr_is_nondeterministic)
             || w.order_by.iter().any(|o| expr_is_nondeterministic(&o.expr))

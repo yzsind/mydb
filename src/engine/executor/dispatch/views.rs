@@ -220,6 +220,11 @@ fn expand_view_body(
     let security = effective_view_security_account(db, session, view, None)?;
     context.authenticated_as = security.authenticated_as;
     context.active_roles = security.active_roles;
+    bind_view_ai_calls(
+        &mut expanded,
+        &view.database,
+        &context.authorization_context(),
+    )?;
     struct BindGraphSecurity(Option<Arc<crate::engine::auth::AuthorizationContext>>);
     impl crate::parser::visit::AstVisitorMut for BindGraphSecurity {
         fn enter_table_ref(&mut self, table: &mut TableRef) {
@@ -263,6 +268,58 @@ fn expand_view_body(
     compact_expanded_view_body(&mut expanded)?;
     trail.remove(&trail_key(view));
     Ok(expanded)
+}
+
+/// Bind only this view's own expressions before expanding nested references.
+/// The synthetic argument never enters source SQL or persistent definitions.
+fn bind_view_ai_calls(
+    select: &mut Select,
+    database: &str,
+    account: &crate::engine::auth::AuthorizationContext,
+) -> Result<(), QueryError> {
+    if !super::super::routines::view_function_binding_active() {
+        return Ok(());
+    }
+    struct Bind<'a> {
+        database: &'a str,
+        account: &'a crate::engine::auth::AuthorizationContext,
+        slot: Option<u64>,
+        err: Option<QueryError>,
+    }
+    impl crate::parser::visit::AstVisitorMut for Bind<'_> {
+        fn enter_expr(&mut self, expr: &mut Expr) {
+            let Expr::Function { name, args, .. } = expr else {
+                return;
+            };
+            if self.err.is_some() || !crate::engine::ai::is_function(name) || args.len() > 3 {
+                return;
+            }
+            if self.slot.is_none() {
+                match crate::engine::http::bind_ai_view((
+                    self.database.to_ascii_lowercase(),
+                    self.account.clone(),
+                )) {
+                    Ok(slot) => self.slot = Some(slot),
+                    Err(err) => {
+                        self.err = Some(err);
+                        return;
+                    }
+                }
+            }
+            if args.len() == 2 {
+                args.push(Expr::BoundValue(Value::Null));
+            }
+            args.push(Expr::BoundValue(Value::UInt(self.slot.unwrap())));
+        }
+    }
+    let mut binding = Bind {
+        database,
+        account,
+        slot: None,
+        err: None,
+    };
+    crate::parser::visit::visit_select_mut(&mut binding, select);
+    binding.err.map_or(Ok(()), Err)
 }
 
 fn reject_snapshot_view_lock(body: &Select) -> Result<(), QueryError> {
@@ -2320,6 +2377,7 @@ fn resolve_updatable_view_schema(
         ));
     }
     let mut body = stored_view_query(&view)?;
+    bind_view_ai_calls(&mut body, &view.database, &effective_account)?;
     bind_view_current_user(
         &mut body,
         &effective_account.authenticated_as.current_user_value(),
@@ -3406,6 +3464,7 @@ fn rewrite_join_view_update(
         return Err(reject("join view is not mergeable for UPDATE"));
     }
     let account = effective_view_security_account(db, session, view, None)?;
+    bind_view_ai_calls(&mut body, &view.database, &account)?;
     let mut context = session.clone();
     context.current_database = view.database.clone();
     context.authenticated_as = account.authenticated_as.clone();

@@ -407,23 +407,6 @@ fn ai_sql_projection_null_short_circuit_batch_and_contexts() {
                 .unwrap_err()
                 .message()
                 .contains("DIMENSION"));
-            for sql in [
-                "SELECT id FROM docs WHERE AI_GENERATE('test.chat',body)='x'",
-                "UPDATE docs SET body=AI_GENERATE('test.chat',body)",
-                "SELECT DISTINCT AI_GENERATE('test.chat',body) FROM docs",
-                "SELECT AI_GENERATE('test.chat',body) AS a FROM docs ORDER BY a",
-                "CREATE VIEW forbidden AS SELECT AI_GENERATE('test.chat','x')",
-            ] {
-                assert!(
-                    engine.execute_with_session(&mut session, sql).is_err(),
-                    "accepted {sql}"
-                );
-            }
-            exec(&engine, &mut session, "BEGIN");
-            assert!(engine
-                .execute_with_session(&mut session, "SELECT AI_GENERATE('test.chat','x')")
-                .is_err());
-            exec(&engine, &mut session, "ROLLBACK");
             exec(
                 &engine,
                 &mut session,
@@ -536,9 +519,12 @@ fn ai_embedding_batches_and_explain_preserve_occurrence_counts() {
                 "SELECT AI_GENERATE('test.missing','x') FROM inputs LIMIT 0"
             )
             .is_err());
-        assert!(engine
-            .execute_with_session(session, "SELECT @x:=AI_GENERATE('test.chat','x')")
-            .is_err());
+        let rows = materialize(exec(
+            engine,
+            session,
+            "SELECT @x:=AI_GENERATE('test.chat','x')",
+        ));
+        assert_eq!(rows.rows[0][0].to_display_string(), "mock generated text");
     });
 }
 

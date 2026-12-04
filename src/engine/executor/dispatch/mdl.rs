@@ -1826,7 +1826,7 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
         // alias as a storage dependency made MDL acquisition fail with 1146
         // before a set-operation branch could be lowered to CteScan.
         if select.derived.is_none()
-            && table.graph_table.is_none()
+            && !table.has_table_function()
             && !cte_names.contains(&table.name.to_ascii_lowercase())
             && crate::engine::executor::cte::lookup_cte(&table.name).is_none()
         {
@@ -1839,7 +1839,7 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
     }
     for join in &select.joins {
         if join.derived.is_none()
-            && join.table.graph_table.is_none()
+            && !join.table.has_table_function()
             && !cte_names.contains(&join.table.name.to_ascii_lowercase())
             && crate::engine::executor::cte::lookup_cte(&join.table.name).is_none()
         {
@@ -1896,6 +1896,22 @@ pub(in crate::engine::executor) fn collect_select_table_uses(
     }
     if let Some(source) = &select.json_table {
         collect_expr_table_uses(&source.expr, cte_names, out);
+    }
+    // The function itself is not a catalog table. Tables read by its
+    // argument subqueries still need MDL, privileges and view dependencies.
+    for table in select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(|join| &join.table))
+    {
+        if let Some(spec) = &table.generate_series {
+            for expr in [&spec.start, &spec.stop]
+                .into_iter()
+                .chain(spec.step.iter())
+            {
+                collect_expr_table_uses(expr, cte_names, out);
+            }
+        }
     }
     if let Some(source) = &select.values {
         for row in &source.rows {

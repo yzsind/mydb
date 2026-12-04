@@ -157,11 +157,15 @@ pub enum AdaptiveJoinCandidate {
     },
 }
 
-/// Evaluated argument bounds for a `PhysicalPlan::GenerateSeries` leaf. The
-/// integer family is implemented in M2; numeric (decimal) and timestamp
-/// (interval) families are added in M4 as further variants.
+/// Immutable or execution-bound arguments for a GenerateSeries leaf.
+/// All families share the native batch generator and scalar fallback.
 #[derive(Debug, Clone)]
 pub enum SeriesKind {
+    /// Bounds evaluated once when the source opens in the caller's read view.
+    /// Keeping expressions here prevents cached plans from retaining results.
+    Deferred {
+        spec: Box<crate::parser::GenerateSeriesSpec>,
+    },
     /// Integer family: signed 64-bit `start`, `stop`, and non-zero `step`.
     Int { start: i64, stop: i64, step: i64 },
     /// Numeric (fixed-point) family: `i128` magnitudes at a common `scale`.
@@ -1001,11 +1005,9 @@ pub enum PhysicalPlan {
         /// column requirements are known.
         projected_columns: Option<Arc<Vec<usize>>>,
     },
-    /// PostgreSQL `generate_series(...)` table function leaf. Emits one
-    /// `BIGINT` column (integer family; numeric / timestamp families land in
-    /// M4) plus an optional 1-based ordinality column. Currently materialised
-    /// by `execute_plan_rows_inner`; a streaming / vectorized leaf is M5. See
-    /// `docs/generate-series-design.md`.
+    /// PostgreSQL-style table-function leaf: integer, exact decimal or
+    /// datetime values plus optional 1-based ordinality. The native source
+    /// streams batches; the legacy row executor materializes its output.
     GenerateSeries {
         series: SeriesKind,
         /// Relation name for column qualification (`generate_series` or the
@@ -5592,6 +5594,22 @@ fn scope_table_for_ref(
     }
     if let Some(spec) = table.generate_series.as_deref() {
         let columns = generate_series_column_names(spec);
+        // Function arguments see preceding/outer relations, never the
+        // function's own output column or a following FROM item.
+        let argument_scope = ColumnScope {
+            tables: Vec::new(),
+            outer,
+        };
+        for expr in [&spec.start, &spec.stop]
+            .into_iter()
+            .chain(spec.step.iter())
+        {
+            validate_expr_columns(db, expr, &argument_scope, None, false)?;
+            if expr_has_aggregate(expr) || expr_has_window_function(expr) {
+                return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "aggregate and window functions in generate_series arguments require a scalar subquery"));
+            }
+        }
         return Ok(ScopeTable {
             base_schema: None,
             canonical_metadata_names: MetadataNamePolicy::QuerySpelling,
@@ -6390,7 +6408,7 @@ fn build_physical_plan(db: &Database, select: &Select) -> Result<PhysicalPlan, Q
             return finish_plan(db, &cbo_ctx, select, scan);
         }
         if let Some(spec) = base.generate_series.as_deref() {
-            let mut scan = plan_generate_series(base, spec)?;
+            let mut scan = plan_generate_series(db, base, spec)?;
             if let Some(predicate) = &select.selection {
                 if let PhysicalPlan::GenerateSeries { filter, .. } = &mut scan {
                     *filter = Some(predicate.clone());
@@ -10521,14 +10539,16 @@ fn plan_table(db: &Database, table: &TableRef) -> Result<PlanTable, QueryError> 
         let PhysicalPlan::GenerateSeries {
             columns,
             estimated_rows,
+            series,
             ..
-        } = plan_generate_series(table, spec)?
+        } = plan_generate_series(db, table, spec)?
         else {
             unreachable!("plan_generate_series must return a GenerateSeries leaf");
         };
         let mut schema = TableSchema::synthetic_for_planning(&table.name, &columns);
         schema.stats.row_count = estimated_rows as u64;
-        schema.stats.analyzed_at_unix_ms = Some(0);
+        schema.stats.analyzed_at_unix_ms =
+            (!matches!(series, SeriesKind::Deferred { .. })).then_some(0);
         return Ok(PlanTable::new(0, Arc::new(schema), table.alias.clone()));
     }
     if table.system_time.is_some()
@@ -10717,9 +10737,10 @@ pub(crate) fn generate_series_column_names(
 }
 
 /// Plan a `generate_series(...)` FROM item into a `GenerateSeries` leaf.
-/// Arguments are evaluated as constants now (M2: integer family only), which
-/// yields an exact row-count estimate and rejects correlated arguments.
+/// Immutable arguments produce a sized sequence; execution-dependent
+/// expressions retain their AST and a schema-only cardinality estimate.
 fn plan_generate_series(
+    db: &Database,
     table: &TableRef,
     spec: &crate::parser::GenerateSeriesSpec,
 ) -> Result<PhysicalPlan, QueryError> {
@@ -10747,25 +10768,52 @@ fn plan_generate_series(
             ),
         ));
     }
-    // Evaluate bounds as constants. A NULL in any argument yields an empty
-    // series (PostgreSQL semantics); a non-integer or correlated argument is
-    // rejected (the numeric / timestamp families arrive in M4).
-    let (series, value_type) = if spec.step.as_ref().map(expr_is_interval).unwrap_or(false) {
-        build_timestamp_series(spec)?
+    // Only immutable expressions may be evaluated during planning. Typed
+    // outer bindings retain their declared domain even when their value is NULL.
+    let deferred = [&spec.start, &spec.stop]
+        .into_iter()
+        .chain(spec.step.iter())
+        .any(|expr| {
+            !crate::engine::expr::expr_is_constant(expr)
+                || crate::parser::visit::any_expr(expr, |node| {
+                    matches!(node,
+                Expr::Function { name, .. } if name.eq_ignore_ascii_case("__TYPED_CONST"))
+                })
+        });
+    let (series, value_type) = if deferred {
+        let value_type = crate::engine::executor::select::generate_series::output_type(db, spec)?;
+        (
+            SeriesKind::Deferred {
+                spec: Box::new(spec.clone()),
+            },
+            value_type,
+        )
     } else {
-        let start = eval_generate_series_arg("start", &spec.start)?;
-        let stop = eval_generate_series_arg("stop", &spec.stop)?;
-        let step = match &spec.step {
-            Some(expr) => eval_generate_series_arg("step", expr)?,
-            None => SeriesArg::Num { mag: 1, scale: 0 },
-        };
-        build_series_kind(start, stop, step)?
+        evaluated_series(spec)?
     };
     let row_count = series_row_count(&series);
+    // PREPARE can describe a provisional overload before parameter domains
+    // exist. Preserve that provenance so its result labels do not overwrite
+    // the freshly bound EXECUTE schema (including arithmetic projections).
+    let unbound_parameter = [&spec.start, &spec.stop]
+        .into_iter()
+        .chain(spec.step.iter())
+        .any(|expr| {
+            crate::parser::visit::any_expr(expr, |node| match node {
+                Expr::Placeholder(index) => {
+                    planning_parameter_domain(*index).is_none()
+                        && crate::engine::params::current_param(*index).is_none()
+                }
+                _ => false,
+            })
+        });
     let mut columns = vec![crate::types::Column {
         name: output_name.clone(),
         column_type: value_type,
-        source: Default::default(),
+        source: crate::types::ColumnSource {
+            dynamic_parameter: unbound_parameter,
+            ..Default::default()
+        },
     }];
     if spec.with_ordinality {
         columns.push(crate::types::Column {
@@ -10790,9 +10838,26 @@ fn plan_generate_series(
         filter: None,
         estimated_rows: row_count,
         // Pure CPU, no I/O: charge a small per-row unit so the optimizer treats
-        // a series as a cheap, exactly-sized source.
+        // a series as a cheap source (deferred bounds use a fallback estimate).
         cost: crate::engine::cbo::Cost::scalar(row_count * 0.01),
     })
+}
+
+/// Build a sequence from already bound expressions. Runtime callers preserve
+/// the original scalar/subquery error before entering this numeric validator.
+pub(crate) fn evaluated_series(
+    spec: &crate::parser::GenerateSeriesSpec,
+) -> Result<(SeriesKind, crate::types::ColumnType), QueryError> {
+    if spec.step.as_ref().is_some_and(expr_is_interval) {
+        return build_timestamp_series(spec);
+    }
+    let start = eval_generate_series_arg("start", &spec.start)?;
+    let stop = eval_generate_series_arg("stop", &spec.stop)?;
+    let step = match &spec.step {
+        Some(expr) => eval_generate_series_arg("step", expr)?,
+        None => SeriesArg::Num { mag: 1, scale: 0 },
+    };
+    build_series_kind(start, stop, step)
 }
 
 /// A `generate_series` bound after constant evaluation, normalised to a
@@ -10806,15 +10871,7 @@ enum SeriesArg {
 /// Evaluate a `generate_series` bound as a constant integer or exact decimal.
 /// Correlated, float, or otherwise non-numeric arguments are rejected.
 fn eval_generate_series_arg(label: &str, expr: &Expr) -> Result<SeriesArg, QueryError> {
-    let value = crate::engine::expr::eval_const(expr).map_err(|_| {
-        error(
-            crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            format!(
-                "generate_series {label} argument must be a constant expression \
-                 (correlated arguments are not supported)"
-            ),
-        )
-    })?;
+    let value = crate::engine::expr::eval_const(expr)?;
     match value {
         crate::types::Value::Null => Ok(SeriesArg::Null),
         crate::types::Value::Int(n) => Ok(SeriesArg::Num {
@@ -10829,6 +10886,13 @@ fn eval_generate_series_arg(label: &str, expr: &Expr) -> Result<SeriesArg, Query
             mag: mag as i128,
             scale,
         }),
+        crate::types::Value::Decimal128(mag, scale) => Ok(SeriesArg::Num { mag, scale }),
+        crate::types::Value::DecimalWide(value) => {
+            use num_traits::ToPrimitive;
+            value.magnitude.to_i128().map(|mag| SeriesArg::Num { mag, scale: value.scale })
+                .ok_or_else(|| error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    format!("generate_series {label} argument exceeds the exact numeric coefficient range")))
+        }
         crate::types::Value::Decimal(text) => crate::util::decimal::parse_exact_decimal_str(&text)
             .map(|(mag, scale)| SeriesArg::Num { mag, scale })
             .ok_or_else(|| {
@@ -10839,8 +10903,7 @@ fn eval_generate_series_arg(label: &str, expr: &Expr) -> Result<SeriesArg, Query
             }),
         _ => Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "generate_series supports only integer and exact-numeric arguments \
-             (timestamp + interval lands in a later milestone)"
+            "generate_series requires integer or exact DECIMAL arguments, or datetime bounds with an INTERVAL step"
                 .to_string(),
         )),
     }
@@ -10951,19 +11014,8 @@ fn expr_is_interval(expr: &Expr) -> bool {
 fn build_timestamp_series(
     spec: &crate::parser::GenerateSeriesSpec,
 ) -> Result<(SeriesKind, crate::types::ColumnType), QueryError> {
-    let eval = |label: &str, expr: &Expr| -> Result<crate::types::Value, QueryError> {
-        crate::engine::expr::eval_const(expr).map_err(|_| {
-            error(
-                crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!(
-                    "generate_series {label} argument must be a constant expression \
-                     (correlated arguments are not supported)"
-                ),
-            )
-        })
-    };
-    let start_v = eval("start", &spec.start)?;
-    let stop_v = eval("stop", &spec.stop)?;
+    let start_v = crate::engine::expr::eval_const(&spec.start)?;
+    let stop_v = crate::engine::expr::eval_const(&spec.stop)?;
     // A NULL bound → empty series, encoded as an empty integer range.
     if matches!(start_v, crate::types::Value::Null) || matches!(stop_v, crate::types::Value::Null) {
         return Ok((
@@ -10984,6 +11036,16 @@ fn build_timestamp_series(
     let (amount, unit) = crate::engine::expr::extract_interval_arg(step_expr, &mut |e| {
         crate::engine::expr::eval_const(e)
     })?;
+    if matches!(amount, crate::types::Value::Null) {
+        return Ok((
+            SeriesKind::Int {
+                start: 0,
+                stop: -1,
+                step: 1,
+            },
+            crate::types::ColumnType::DateTime,
+        ));
+    }
     let next = crate::engine::expr::add_interval_to_micros(start, &amount, &unit, false)?;
     if next == start {
         return Err(error(
@@ -11009,6 +11071,7 @@ fn build_timestamp_series(
 /// uses the first step's span — execution is still exact).
 fn series_row_count(series: &SeriesKind) -> f64 {
     let (start, stop, step) = match series {
+        SeriesKind::Deferred { .. } => return 1000.0,
         SeriesKind::Int { start, stop, step } => (*start as i128, *stop as i128, *step as i128),
         SeriesKind::Dec {
             start, stop, step, ..
@@ -12609,7 +12672,7 @@ fn choose_scan_for_source(
         return plan_graph_table(db, source, filter);
     }
     if let Some(spec) = source.generate_series.as_deref() {
-        let mut scan = plan_generate_series(source, spec)?;
+        let mut scan = plan_generate_series(db, source, spec)?;
         if let PhysicalPlan::GenerateSeries {
             filter: scan_filter,
             estimated_rows,
@@ -17155,6 +17218,23 @@ pub(crate) fn with_planning_params<R>(params: &[Value], f: impl FnOnce() -> R) -
     let previous = PLANNING_PARAMS.with(|slot| slot.replace(Some(params.to_vec())));
     let _guard = PlanningParamsGuard(previous);
     f()
+}
+
+/// Schema-only consumers may inspect a planning parameter's SQL domain.
+/// Do not expose or substitute its value into a reusable expression tree.
+pub(crate) fn planning_parameter_domain(
+    index: usize,
+) -> Option<crate::engine::expr_type::ExprType> {
+    PLANNING_PARAMS.with(|slot| {
+        let values = slot.borrow();
+        let value = values.as_ref()?.get(index)?;
+        let no_column = |_: &Expr| None;
+        let no_parameter = |_: usize| None;
+        Some(crate::engine::expr_type::infer_expr_type(
+            &Expr::BoundValue(value.clone()),
+            &crate::engine::expr_type::TypeContext::context_free(&no_column, &no_parameter),
+        ))
+    })
 }
 
 /// Concrete values are exposed only to disposable partial-index proofs.
@@ -23235,7 +23315,8 @@ pub(crate) fn plan_rel_estimate(plan: &PhysicalPlan) -> crate::engine::cbo::RelE
         );
     }
 
-    if matches!(plan, PhysicalPlan::GenerateSeries { .. }) {
+    if matches!(plan, PhysicalPlan::GenerateSeries { series, .. } if !matches!(series, SeriesKind::Deferred { .. }))
+    {
         return RelEstimate::new(
             estimated_rows(plan),
             plan_output_width(plan),

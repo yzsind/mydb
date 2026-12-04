@@ -1646,6 +1646,9 @@ fn subquery_cache_enabled() -> bool {
 
 #[derive(Default)]
 pub(super) struct EvalQueryContext {
+    /// A scalar query inside a table-function argument is an invocation's
+    /// statement constant even when the independent query contains volatility.
+    pub(super) materialize_independent_arguments: bool,
     /// Row-schema metadata bound lazily for legacy expression fragments.
     /// The DB-aware evaluator is used for expressions containing subqueries,
     /// which ExprProgram deliberately cannot own. Their row-only children
@@ -2209,14 +2212,17 @@ fn eval_plan_expr_with_db_inner(
         Expr::Subquery(subquery) => {
             let sub_ptr = subquery.as_ref() as *const Select as usize;
             let cacheable = !super::explain::select_is_uncacheable(subquery);
-            if cacheable && eval_ctx.uncorrelated_subqueries.contains(&sub_ptr) {
+            if (cacheable || eval_ctx.materialize_independent_arguments)
+                && eval_ctx.uncorrelated_subqueries.contains(&sub_ptr)
+            {
                 if let Some(cached) = eval_ctx.scalar_subqueries.get(&(sub_ptr, Vec::new())) {
                     return Ok(cached.clone());
                 }
             }
             let call = prepare_subquery_call(db, txn, eval_ctx, subquery, row)?;
             let is_uncorrelated = call.outer_binding().is_empty();
-            let use_cache = cacheable && (subquery_cache_enabled() || is_uncorrelated);
+            let use_cache = (cacheable && (subquery_cache_enabled() || is_uncorrelated))
+                || (is_uncorrelated && eval_ctx.materialize_independent_arguments);
             let key: SubqueryCacheKey = (sub_ptr, call.outer_binding().clone());
             if use_cache {
                 if let Some(cached) = eval_ctx.scalar_subqueries.get(&key) {
@@ -2250,7 +2256,7 @@ fn eval_plan_expr_with_db_inner(
             if use_cache {
                 memo_insert(&mut eval_ctx.scalar_subqueries, key, value.clone());
             }
-            if cacheable && is_uncorrelated {
+            if use_cache && is_uncorrelated {
                 eval_ctx.uncorrelated_subqueries.insert(sub_ptr);
             }
             Ok(value)
@@ -5325,6 +5331,15 @@ fn try_build_cached_subquery_plan(
     subquery: &Select,
     outer_row: &PlanRow,
 ) -> Option<Arc<CachedSubqueryPlan>> {
+    // Series bounds have invocation-local bindings, not reusable outer parameter slots.
+    if subquery
+        .from
+        .iter()
+        .chain(subquery.joins.iter().map(|join| &join.table))
+        .any(|table| table.generate_series.is_some())
+    {
+        return None;
+    }
     if subquery.for_update || subquery.lock_clause.is_some() {
         return None;
     }
@@ -6054,6 +6069,28 @@ fn substitute_outer_in_select(
 ) -> bool {
     let mut found = false;
     let output_cols = inner_columns_with_projection_aliases(select, inner_cols);
+    // A table function cannot capture its own result names. Its argument
+    // expressions bind against the lexical outer row, including nested SQL.
+    for table in select
+        .from
+        .iter_mut()
+        .chain(select.joins.iter_mut().map(|join| &mut join.table))
+    {
+        if let Some(spec) = &mut table.generate_series {
+            for expr in [&mut spec.start, &mut spec.stop]
+                .into_iter()
+                .chain(spec.step.iter_mut())
+            {
+                found |= substitute_outer_in_expr(
+                    db,
+                    expr,
+                    outer_row,
+                    &HashSet::new(),
+                    &InnerSelectTables::default(),
+                );
+            }
+        }
+    }
     if let Some(derived) = &mut select.derived {
         found |= substitute_outer_in_derived(db, derived, outer_row);
     }

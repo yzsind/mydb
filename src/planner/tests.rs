@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn series_relations_expose_join_key_metadata() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let db = engine.db_for_tests();
     for sql in [
         "SELECT * FROM generate_series(1,100) a JOIN generate_series(1,100) b ON a.generate_series=b.generate_series",
         "SELECT * FROM generate_series(1.0,10.0,0.5) a(n) JOIN generate_series(1,10) b(m) ON a.n=b.m",
@@ -12,9 +15,9 @@ fn series_relations_expose_join_key_metadata() {
             panic!("expected SELECT");
         };
         let source = &select.from[0];
-        let left = plan_generate_series(source, source.generate_series.as_ref().unwrap()).unwrap();
+        let left = plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
         let source = &select.joins[0].table;
-        let right = plan_generate_series(source, source.generate_series.as_ref().unwrap()).unwrap();
+        let right = plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
         for plan in [&left, &right] {
             let tables = collect_physical_plan_tables(plan);
             assert_eq!(tables.len(), 1, "missing source metadata: {sql}");

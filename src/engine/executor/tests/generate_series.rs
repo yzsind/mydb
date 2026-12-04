@@ -874,3 +874,511 @@ fn vectorized_filtered_series_stays_in_the_batch_pipeline() {
         "filtered series unexpectedly left the batch pipeline:\n{explain}"
     );
 }
+
+#[test]
+fn series_scalar_argument_subqueries() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_bounds(lo INT, hi INT, stride INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_bounds VALUES (1,5,2)")
+        .unwrap();
+    for sql in [
+        "SELECT * FROM generate_series(1,(SELECT 2 FROM series_bounds))",
+        "SELECT * FROM generate_series((SELECT 1),2)",
+        "SELECT * FROM generate_series(1,2,(SELECT 1))",
+        "SELECT * FROM generate_series(1,1+(SELECT MIN(lo) FROM series_bounds))",
+    ] {
+        assert_eq!(rows(&engine, sql), ints(&[1, 2]), "{sql}");
+    }
+    assert_eq!(rows(&engine, "SELECT * FROM generate_series((SELECT lo FROM series_bounds),(SELECT hi FROM series_bounds),(SELECT stride FROM series_bounds))"), ints(&[1,3,5]));
+    for sql in [
+        "SELECT * FROM generate_series(1,(SELECT hi FROM series_bounds WHERE 1=0))",
+        "SELECT * FROM generate_series(1,(SELECT NULL))",
+    ] {
+        assert!(rows(&engine, sql).is_empty(), "{sql}");
+    }
+    let err = engine
+        .execute("SELECT * FROM generate_series(1,(SELECT lo,hi FROM series_bounds))")
+        .unwrap_err();
+    assert_eq!(err.code(), 1241);
+    engine
+        .execute("INSERT INTO series_bounds VALUES (2,6,1)")
+        .unwrap();
+    let err = engine
+        .execute("SELECT * FROM generate_series(1,(SELECT 2 FROM series_bounds))")
+        .unwrap_err();
+    assert_eq!(err.code(), 1242);
+}
+
+#[test]
+fn series_lateral_argument_expressions() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_outer(id INT, hi INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_outer VALUES (1,2),(2,0),(3,NULL)")
+        .unwrap();
+    let expected = vec![
+        vec![Value::Int(1), Value::Int(1), Value::Int(1)],
+        vec![Value::Int(1), Value::Int(2), Value::Int(2)],
+        vec![Value::Int(2), Value::Null, Value::Null],
+        vec![Value::Int(3), Value::Null, Value::Null],
+    ];
+    assert_eq!(rows(&engine,"SELECT t.id,g.n,g.ord FROM series_outer t LEFT JOIN generate_series(1,t.hi) WITH ORDINALITY g(n,ord) ON TRUE ORDER BY t.id,g.n"),expected);
+    for sql in [
+        "SELECT t.id,g.n FROM series_outer t CROSS JOIN generate_series(1,t.hi) g(n) ORDER BY t.id,g.n",
+        "SELECT t.id,g.n FROM series_outer t, generate_series(1,(SELECT t.hi)) g(n) ORDER BY t.id,g.n",
+        "SELECT t.id,g.n FROM series_outer t CROSS JOIN LATERAL generate_series(1,t.hi) g(n) ORDER BY t.id,g.n",
+    ] {
+        assert_eq!(rows(&engine,sql),vec![vec![Value::Int(1),Value::Int(1)],vec![Value::Int(1),Value::Int(2)]],"{sql}");
+    }
+}
+
+#[test]
+fn series_dynamic_types_and_temporal_intervals() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for mode in [
+        crate::engine::executor::vec::config::VecMode::Off,
+        crate::engine::executor::vec::config::VecMode::On,
+    ] {
+        crate::engine::executor::vec::config::with_vec_mode(mode, || {
+            let QueryResponse::ResultSet(result) = engine
+                .execute("SELECT * FROM generate_series((SELECT 1.0),(SELECT 2.0),(SELECT 0.5))")
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(matches!(
+                result.columns[0].column_type,
+                ColumnType::Decimal { scale: 1, .. }
+            ));
+            assert_eq!(
+                result
+                    .rows
+                    .iter()
+                    .map(|r| r[0].to_display_string())
+                    .collect::<Vec<_>>(),
+                ["1.0", "1.5", "2.0"]
+            );
+            assert_eq!(rows(&engine,"SELECT COUNT(*) FROM generate_series((SELECT '2026-01-01'),(SELECT '2026-01-03'),INTERVAL (SELECT 1) DAY)"),ints(&[3]));
+            assert!(rows(&engine,"SELECT * FROM generate_series('2026-01-01','2026-01-03',INTERVAL (SELECT NULL) DAY)").is_empty());
+        });
+    }
+    engine
+        .execute("CREATE TABLE wide_series(v DECIMAL(38,0))")
+        .unwrap();
+    engine
+        .execute("INSERT INTO wide_series VALUES (10000000000000000000)")
+        .unwrap();
+    let result=rows(&engine,"SELECT n FROM generate_series((SELECT v FROM wide_series),(SELECT v+1 FROM wide_series)) g(n)");
+    assert_eq!(
+        result
+            .iter()
+            .map(|r| r[0].to_display_string())
+            .collect::<Vec<_>>(),
+        ["10000000000000000000", "10000000000000000001"]
+    );
+}
+
+#[test]
+fn series_lateral_scope_chaining_and_empty_inputs() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    assert_eq!(rows(&engine,"SELECT b.n FROM generate_series(1,2) a(n),generate_series(a.n,a.n+1) b(n) ORDER BY a.n,b.n"),ints(&[1,2,2,3]));
+    assert_eq!(rows(&engine,"SELECT g.n FROM (SELECT 2 AS generate_series) t,generate_series(1,generate_series) g(n) ORDER BY g.n"),ints(&[1,2]));
+    assert_eq!(rows(&engine,"SELECT g.ord FROM (SELECT 2 AS hi) t CROSS JOIN LATERAL generate_series(1,t.hi) WITH ORDINALITY g(n,ord) ORDER BY g.ord"),ints(&[1,2]));
+    engine
+        .execute("CREATE TABLE empty_series_left(v DECIMAL(8,2))")
+        .unwrap();
+    let QueryResponse::ResultSet(result)=engine.execute("SELECT g.n FROM empty_series_left t CROSS JOIN generate_series(t.v,(SELECT n FROM generate_series(1,2) x(n)),0.5) g(n)").unwrap() else {panic!()};
+    assert!(result.rows.is_empty());
+    assert!(matches!(
+        result.columns[0].column_type,
+        ColumnType::Decimal { scale: 2, .. }
+    ));
+    for sql in [
+        "SELECT * FROM generate_series(1,g.n) g(n)",
+        "SELECT * FROM generate_series(1,t.hi) g(n), (SELECT 2 AS hi) t",
+        "SELECT * FROM (SELECT 2 AS hi) t RIGHT JOIN generate_series(1,t.hi) g(n) ON TRUE",
+        "SELECT * FROM (SELECT 2 AS hi) t FULL JOIN generate_series(1,t.hi) g(n) ON TRUE",
+    ] {
+        assert!(engine.execute(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn series_arguments_rebind_prepared_and_transaction_views() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE runtime_bounds(v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO runtime_bounds VALUES (2)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    engine.execute_with_session(&mut session,"PREPARE series_p FROM 'SELECT COUNT(*) FROM generate_series(1,(SELECT MAX(v) FROM runtime_bounds)+?) g(n)'").unwrap();
+    for (bound, hi, expected) in [(0, 2, 2), (1, 3, 4), (0, 1, 1)] {
+        engine
+            .execute_with_session(&mut session, &format!("UPDATE runtime_bounds SET v={hi}"))
+            .unwrap();
+        engine
+            .execute_with_session(&mut session, &format!("SET @series_p={bound}"))
+            .unwrap();
+        let QueryResponse::ResultSet(result) = engine
+            .execute_with_session(&mut session, "EXECUTE series_p USING @series_p")
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result.rows, ints(&[expected]));
+    }
+    engine.execute_with_session(&mut session, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut session, "UPDATE runtime_bounds SET v=5")
+        .unwrap();
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(
+            &mut session,
+            "SELECT COUNT(*) FROM generate_series(1,(SELECT MAX(v) FROM runtime_bounds))",
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, ints(&[5]));
+    engine
+        .execute_with_session(&mut session, "ROLLBACK")
+        .unwrap();
+    assert_eq!(
+        rows(
+            &engine,
+            "SELECT COUNT(*) FROM generate_series(1,(SELECT MAX(v) FROM runtime_bounds))"
+        ),
+        ints(&[1])
+    );
+    engine.execute("CREATE VIEW runtime_series_view AS SELECT n FROM generate_series(1,(SELECT MAX(v) FROM runtime_bounds)) g(n)").unwrap();
+    engine.execute("UPDATE runtime_bounds SET v=3").unwrap();
+    assert_eq!(
+        rows(&engine, "SELECT * FROM runtime_series_view ORDER BY n"),
+        ints(&[1, 2, 3])
+    );
+    assert_eq!(rows(&engine,"WITH bounds AS (SELECT MAX(v) AS hi FROM runtime_bounds) SELECT n FROM generate_series(1,(SELECT hi FROM bounds)) g(n) ORDER BY n"),ints(&[1,2,3]));
+    engine.execute("CREATE TABLE series_insert(n INT)").unwrap();
+    engine.execute("INSERT INTO series_insert SELECT n FROM generate_series(1,(SELECT MAX(v) FROM runtime_bounds)) g(n)").unwrap();
+    assert_eq!(
+        rows(&engine, "SELECT * FROM series_insert ORDER BY n"),
+        ints(&[1, 2, 3])
+    );
+}
+
+#[test]
+fn series_subqueries_are_not_run_during_description() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET @series_eval=0")
+        .unwrap();
+    engine.execute_with_session(&mut session,"PREPARE series_once FROM 'SELECT COUNT(*) FROM generate_series(1,(SELECT @series_eval:=@series_eval+1))'").unwrap();
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(&mut session, "SELECT @series_eval")
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, ints(&[0]));
+    for format in ["TREE", "JSON"] {
+        engine.execute_with_session(&mut session, &format!("EXPLAIN FORMAT={format} SELECT * FROM generate_series(1,(SELECT @series_eval:=@series_eval+1))")).unwrap();
+    }
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(&mut session, "SELECT @series_eval")
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, ints(&[0]));
+    for expected in [1, 2] {
+        let QueryResponse::ResultSet(result) = engine
+            .execute_with_session(&mut session, "EXECUTE series_once")
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result.rows, ints(&[expected]));
+    }
+}
+
+#[test]
+fn series_lateral_independent_sql_is_evaluated_once() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_once_left(v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_once_left VALUES (2),(3)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET @series_counter=0")
+        .unwrap();
+    let QueryResponse::ResultSet(result)=engine.execute_with_session(&mut session,"SELECT SUM(g.n) FROM series_once_left t CROSS JOIN generate_series(1,t.v+(SELECT @series_counter:=@series_counter+1)) g(n)").unwrap() else {panic!()};
+    assert_eq!(result.rows[0][0].to_display_string(), "16");
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(&mut session, "SELECT @series_counter")
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, ints(&[1]));
+}
+
+#[test]
+fn series_lateral_materialization_obeys_and_releases_budget() {
+    use crate::engine::executor::mem_budget::{with_query_budget, MemBudget};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_budget_left(v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_budget_left VALUES (100000)")
+        .unwrap();
+    let budget = Arc::new(MemBudget::new(128 * 1024));
+    let error = with_query_budget(Arc::clone(&budget), || {
+        engine
+            .execute("SELECT g.n FROM series_budget_left t CROSS JOIN generate_series(1,t.v) g(n)")
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), 1037, "{error}");
+    assert_eq!(
+        budget.used(),
+        0,
+        "failed lateral series must release its work area"
+    );
+    assert_eq!(rows(&engine,"SELECT COUNT(*) FROM series_budget_left t CROSS JOIN generate_series(1,LEAST(t.v,3)) g(n)"),ints(&[3]));
+}
+
+#[test]
+fn series_argument_repeatable_read_and_cancel() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_snapshot(v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_snapshot VALUES (2)")
+        .unwrap();
+    let mut reader = SessionContext::default();
+    engine
+        .execute_with_session(
+            &mut reader,
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        )
+        .unwrap();
+    engine.execute_with_session(&mut reader, "BEGIN").unwrap();
+    let sql = "SELECT COUNT(*) FROM generate_series(1,(SELECT MAX(v) FROM series_snapshot))";
+    for phase in 0..2 {
+        let QueryResponse::ResultSet(result) =
+            engine.execute_with_session(&mut reader, sql).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(result.rows, ints(&[2]), "phase {phase}");
+        if phase == 0 {
+            engine.execute("UPDATE series_snapshot SET v=4").unwrap();
+        }
+    }
+    engine.execute_with_session(&mut reader, "COMMIT").unwrap();
+    assert_eq!(rows(&engine, sql), ints(&[4]));
+    engine
+        .execute_with_session(&mut reader, "SET max_execution_time=20")
+        .unwrap();
+    let error = engine
+        .execute_with_session(
+            &mut reader,
+            "SELECT * FROM generate_series(1,(SELECT 2+SLEEP(0.2)))",
+        )
+        .and_then(QueryResponse::materialize)
+        .unwrap_err();
+    assert_eq!(error.code(), 3024, "{error}");
+    engine
+        .execute_with_session(&mut reader, "SET max_execution_time=0")
+        .unwrap();
+    let QueryResponse::ResultSet(result) = engine.execute_with_session(&mut reader, sql).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, ints(&[4]));
+}
+
+#[test]
+fn series_user_variable_domains_rebind_in_cached_joins() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_anchor(id INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_anchor VALUES (1)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    let sql="SELECT g.n FROM series_anchor a CROSS JOIN generate_series(@series_start,2,0.5) g(n) ORDER BY g.n";
+    for (start, expected) in [
+        ("1.0", vec!["1.0", "1.5", "2.0"]),
+        ("1.25", vec!["1.25", "1.75"]),
+    ] {
+        engine
+            .execute_with_session(&mut session, &format!("SET @series_start={start}"))
+            .unwrap();
+        let QueryResponse::ResultSet(result) =
+            engine.execute_with_session(&mut session, sql).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|row| row[0].to_display_string())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn series_prepared_decimal_scale_invalidates_cached_join_metadata() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_scale_anchor(id INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO series_scale_anchor VALUES (1)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    engine.execute_with_session(&mut session,"PREPARE series_scale FROM 'SELECT g.n,g.n+0.01 FROM series_scale_anchor a CROSS JOIN generate_series(?,2,0.5) g(n) ORDER BY g.n'").unwrap();
+    for (start, scale, expected) in [
+        (
+            "1.0",
+            1,
+            vec![
+                vec!["1.0", "1.01"],
+                vec!["1.5", "1.51"],
+                vec!["2.0", "2.01"],
+            ],
+        ),
+        ("1.25", 2, vec![vec!["1.25", "1.26"], vec!["1.75", "1.76"]]),
+        (
+            "1.125",
+            3,
+            vec![vec!["1.125", "1.135"], vec!["1.625", "1.635"]],
+        ),
+    ] {
+        engine
+            .execute_with_session(&mut session, &format!("SET @series_scale={start}"))
+            .unwrap();
+        let QueryResponse::ResultSet(result) = engine
+            .execute_with_session(&mut session, "EXECUTE series_scale USING @series_scale")
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(
+            matches!(result.columns[0].column_type,ColumnType::Decimal {scale:s,..} if s==scale),
+            "{start}: {:?}",
+            result
+                .columns
+                .iter()
+                .map(|column| column.column_type)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            matches!(result.columns[1].column_type,ColumnType::Decimal {scale:s,..} if s==scale.max(2))
+        );
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|row| row
+                    .iter()
+                    .map(|value| value.to_display_string())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn series_lateral_explain_reports_its_execution_boundary() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE series_explain_left(v INT)")
+        .unwrap();
+    for prefix in [
+        "EXPLAIN",
+        "EXPLAIN FORMAT=TREE",
+        "EXPLAIN FORMAT=JSON",
+        "EXPLAIN ANALYZE",
+    ] {
+        let error=engine.execute(&format!("{prefix} SELECT g.n FROM series_explain_left t CROSS JOIN generate_series(1,t.v) g(n)")).unwrap_err();
+        assert_eq!(error.code(), 1235, "{prefix}: {error}");
+        assert!(
+            error.to_string().contains("lateral generate_series"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn series_exact_extreme_coefficients_emit_the_last_value_once() {
+    use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let high = "170141183460469231731687303715884105727";
+    let before_high = "170141183460469231731687303715884105726";
+    let low = "-170141183460469231731687303715884105728";
+    let before_low = "-170141183460469231731687303715884105727";
+    for mode in [VecMode::Off, VecMode::On] {
+        with_vec_mode(mode, || {
+            for (start, stop, step, expected) in [
+                (before_high, high, 1, vec![before_high, high]),
+                (before_high, high, 2, vec![before_high]),
+                (before_low, low, -1, vec![before_low, low]),
+                (before_low, low, -2, vec![before_low]),
+            ] {
+                for deferred in [false, true] {
+                    let bound = |value: &str| {
+                        if deferred {
+                            format!("(SELECT CAST({value} AS DECIMAL(65,0)))")
+                        } else {
+                            format!("CAST({value} AS DECIMAL(65,0))")
+                        }
+                    };
+                    // Consume real rows, not the arithmetic-progression aggregate
+                    // summary. LIMIT bounds the old duplicate-tail regression.
+                    let sql = format!(
+                        "SELECT n FROM generate_series({},{},{step}) g(n) LIMIT 4",
+                        bound(start),
+                        bound(stop)
+                    );
+                    let actual = rows(&engine, &sql)
+                        .iter()
+                        .map(|row| row[0].to_display_string())
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected, "{mode:?}: {sql}");
+                }
+            }
+        });
+    }
+}

@@ -673,7 +673,7 @@ fn execute_statement_inner(
                 .error("API key or owning account is unavailable"));
         }
     }
-    ai::validate(session, &statement)?;
+    let has_ai = ai::validate_execution(&statement)?;
     super::rls::enforce_statement(db, session, &statement)?;
     publish_optimizer_hint_diagnostics(&statement);
     let _backup_ddl_admission = crate::backup::ddl_admission(db, &statement)?;
@@ -807,20 +807,48 @@ fn execute_statement_inner(
         }
         // A row-by-row stored function re-enters the executor against the
         // owning session, which is only safe on the serial connection thread.
-        let sequence_dependent = crate::parser::collect_statement_function_names(&statement)
+        let function_names = crate::parser::collect_statement_function_names(&statement);
+        let sequence_dependent = function_names
             .iter()
             .any(|name| crate::storage::sequence::is_sequence_function(name));
-        let user_var_dependent = crate::parser::collect_statement_function_names(&statement)
+        let user_var_dependent = function_names
             .iter()
             .any(|name| name == crate::parser::USER_VAR_ASSIGN_FUNCTION);
-        let http_dependent = crate::engine::http::statement_has_http(&statement);
-        if http_dependent {
+        let http_dependent = function_names
+            .iter()
+            .any(|name| crate::engine::http::is_function(name));
+        // Views can introduce calls absent from the client's SQL or prepared AST.
+        let expanded_has_ai = has_ai
+            || function_names
+                .iter()
+                .any(|name| crate::engine::ai::is_function(name));
+        // Runtime-only view bindings belong to the current statement. Never
+        // publish a plan containing those tokens into a reusable SQL cache.
+        let _ai_plan_hint = expanded_has_ai.then(crate::engine::cache::suspend_query_hint);
+        let ai_dependent = expanded_has_ai
+            && !matches!(
+                statement,
+                Statement::Ai(_)
+                    | Statement::Explain { analyze: false, .. }
+                    | Statement::CreateView { .. }
+                    | Statement::AlterView { .. }
+            );
+        let ai_generic = ai_dependent && !ai::use_projection(session, &statement);
+        if ai_dependent {
+            super::routines::validate_ai_invocation()?;
+        }
+        if http_dependent || ai_generic {
             crate::engine::http::activate();
         }
+        // Nested CTE/query execution inherits the same budget and catalog snapshot.
+        let _ai_scope = (ai_generic && !crate::engine::http::generic_ai())
+            .then(crate::engine::http::enter_generic_ai)
+            .transpose()?;
         let _serial_guard = (function_resolution.needs_serial
             || sequence_dependent
             || user_var_dependent
-            || http_dependent)
+            || http_dependent
+            || ai_generic)
             .then(crate::planner::force_serial_scope);
         // Even a read-only stored function may execute nested DO/SELECT
         // statements. Hold their transaction finalization until the owning
@@ -855,6 +883,8 @@ fn execute_statement_inner(
             response.and_then(QueryResponse::materialize)
         } else if http_dependent {
             response.map(crate::engine::http::wrap_response)
+        } else if ai_generic {
+            response.map(crate::engine::http::wrap_ai_response)
         } else {
             response
         }
@@ -3557,6 +3587,7 @@ pub(super) fn execute_statement_with_qualification(
 ) -> Result<QueryResponse, QueryError> {
     if already_qualified
         && !crate::engine::http::statement_has_http(&statement)
+        && !crate::engine::ai::sql::statement_has_ai(&statement)
         && !matches!(statement, Statement::Call(_))
         // PREPARE qualifies names but leaves stored views unexpanded. Such
         // executions still need the full security and expansion lifecycle.
@@ -8313,9 +8344,10 @@ pub(super) fn execute_qualified_statement(
             Ok(QueryResponse::Ok)
         }
         Statement::Set(assignments) => {
-            if assignments
-                .iter()
-                .any(|a| crate::engine::ai::sql::expr_has_ai(&a.value))
+            if !crate::engine::http::generic_ai()
+                && assignments
+                    .iter()
+                    .any(|a| crate::engine::ai::sql::expr_has_ai(&a.value))
             {
                 let projection = Select {
                     projection: vec![SelectItem::Expr {
@@ -10181,7 +10213,9 @@ pub(super) fn execute_qualified_statement(
             let view_name = db
                 .view_definition(&session.current_database, &stmt.table)
                 .map(|view| format!("{}.{}", view.database, view.name));
-            let stmt = rewrite_insert_through_view(db, session, stmt)?;
+            let stmt = super::routines::with_view_function_binding(|| {
+                rewrite_insert_through_view(db, session, stmt)
+            })?;
             let result = if is_session_temp_table_ref(session, &stmt.table) {
                 execute_temp_in_transaction_with_session(db, session, |db, session, txn| {
                     execute_insert(db, session, txn, stmt, registry)
@@ -10243,7 +10277,13 @@ pub(super) fn execute_qualified_statement(
             let _deadline = crate::engine::cancel::install_query_deadline(
                 std::time::Duration::from_millis(deadline_ms),
             );
-            if stmt.projection.iter().any(|item| matches!(item, SelectItem::Expr { expr, .. } if crate::engine::ai::sql::expr_has_ai(expr))) { return ai::project(db, session, stmt, registry); }
+            if stmt.projection.iter().any(|item| {
+                    matches!(item, SelectItem::Expr { expr, .. } if crate::engine::ai::sql::expr_has_ai(expr))
+                })
+                && !crate::engine::http::generic_ai()
+            {
+                return ai::project(db, session, stmt, registry);
+            }
             refresh_select_stats(db, &stmt)?;
             if let Some((user_limit, user_offset)) = calc_window {
                 execute_select_calc_found_rows(db, session, stmt, registry, user_limit, user_offset)
@@ -10274,7 +10314,17 @@ pub(super) fn execute_qualified_statement(
             // extension.
             let resolved_format =
                 super::select::resolve_explain_format(format, analyze, session.explain_format);
-            if crate::engine::ai::sql::statement_has_ai(&target) {
+            let explain = Statement::Explain {
+                target,
+                format,
+                analyze,
+            };
+            let external_projection = crate::engine::ai::sql::statement_has_ai(&explain)
+                && ai::use_projection(session, &explain);
+            let Statement::Explain { target, .. } = explain else {
+                unreachable!()
+            };
+            if external_projection {
                 return ai::explain(db, session, *target, resolved_format, analyze, registry);
             }
             if analyze {
@@ -10304,7 +10354,9 @@ pub(super) fn execute_qualified_statement(
                 return Ok(resp);
             }
             reject_system_catalog_dml(db, session, &stmt.table)?;
-            let stmt = rewrite_update_through_view(db, session, stmt)?;
+            let stmt = super::routines::with_view_function_binding(|| {
+                rewrite_update_through_view(db, session, stmt)
+            })?;
             let _rowid_demand = crate::storage::rowid::DemandScope::enter_update(&stmt);
             if is_session_temp_table_ref(session, &stmt.table) {
                 execute_temp_in_transaction_with_session(db, session, |db, session, txn| {
@@ -10324,7 +10376,9 @@ pub(super) fn execute_qualified_statement(
                 return Ok(resp);
             }
             reject_system_catalog_dml(db, session, &stmt.table)?;
-            let stmt = rewrite_delete_through_view(db, session, stmt)?;
+            let stmt = super::routines::with_view_function_binding(|| {
+                rewrite_delete_through_view(db, session, stmt)
+            })?;
             let _rowid_demand = crate::storage::rowid::DemandScope::enter_delete(&stmt);
             if is_session_temp_table_ref(session, &stmt.table) {
                 execute_temp_in_transaction_with_session(db, session, |db, session, txn| {
