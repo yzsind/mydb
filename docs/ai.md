@@ -205,20 +205,20 @@ attempts and reported token usage, return NULL for provider request ID and
 queue/upstream timing, and expose no partial vectors on failure. Overall timing
 covers the batch. Existing timeout, retry and cancellation policies apply.
 
-Generate vectors outside transactions and save them through ordinary DML:
+Generate a search vector and insert a model result directly:
 
 ```sql
 SET @query_image = AI_EMBED('test.image_embed', @image_url, '{"type":"image"}');
 CREATE TABLE images(id INT PRIMARY KEY, embedding VECTOR(2560) NOT NULL);
-INSERT INTO images VALUES (1, @query_image);
+INSERT INTO images VALUES (1, AI_EMBED('test.image_embed', @image_url, '{"type":"image"}'));
 CREATE INDEX images_hnsw ON images(embedding) USING HNSW WITH (metric=cosine);
 SELECT id, COSINE_DISTANCE(embedding,@query_image) AS distance
 FROM images ORDER BY distance LIMIT 3;
 ```
 
-For ingesting a collection, call `AI_EMBED` in a final SELECT over URL/BLOB
-columns, then insert returned vectors using bound parameters. Existing restrictions
-on DML, predicates and transactions containing external calls remain in effect.
+For higher-volume ingestion, use a final SELECT over URL/BLOB columns to
+enable embedding batching, then insert the returned vectors with bound
+parameters in a short transaction.
 
 ## Encrypted API keys
 
@@ -338,9 +338,9 @@ AI_EMBED(model, text [, options])
 AI_EMBED_DETAIL(model, input [, options])
 ```
 
-Model names are literals, placeholders, or user variables. Unqualified names
-resolve in the executing database. A model is fixed for each call position;
-it cannot be selected from a data row.
+The model argument is a SQL expression that returns the registered model's
+name. Unqualified names resolve in the executing database. Each selected model
+is checked for privileges and for compatibility with the function.
 
 A SQL string is a prompt, including one that happens to contain JSON text.
 A JSON array is a text message history for generation, or an explicit batch of
@@ -407,12 +407,18 @@ Missing usage is JSON null, rather than an invented zero.
 
 ## Execution boundaries
 
-AI functions run in the outermost final SELECT projection or in a single
-`SET @variable = AI_...` assignment. The relational phase applies ordinary
-filtering, joins, sorting, OFFSET, and LIMIT before any model call. Owned input
-rows pass into a separate external cursor; table metadata locks are released
-before it waits on model HTTP. Prepared cursor fetches retain statement
-parameters, model definitions, variables, cancellation, and deadlines.
+AI functions are volatile SQL expressions. Use them in projections, filters,
+joins, ordering, variable assignments, and write expressions. Explicit
+transactions, `autocommit=0`, and locking reads follow the normal database
+transaction rules, including lock lifetimes and rollback of database changes.
+
+An eligible autocommit query with AI only in its final projection uses a
+separate external cursor. It applies filtering, joins, sorting, OFFSET, and
+LIMIT before model calls and releases table metadata locks before waiting on
+HTTP. Other queries evaluate AI where the expression is used. For example, an
+AI-dependent filter or sort can call the model for rows that are not returned
+by the final LIMIT. Locking reads can recheck predicates after getting a lock.
+Prepared cursor fetches retain their statement context.
 
 ```sql
 SELECT id, AI_GENERATE('test.local_chat', body) AS summary
@@ -427,6 +433,10 @@ FROM chunks
 WHERE tenant_id = ? AND embedding_model_revision = 'all-minilm-local-v1'
 ORDER BY distance
 LIMIT 10;
+
+UPDATE chunks
+SET embedding = AI_EMBED('test.local_embed', body)
+WHERE id = ?;
 ```
 
 Call positions are independent. Equal prompts do not imply result deduplication
@@ -436,24 +446,31 @@ input order and duplicate occurrences. Calls inside conditions are evaluated
 only for reached branches. Text generation is not implicitly deduplicated or
 batched into an unverified provider API.
 
-Place aggregation, windows, and DISTINCT in a pure inner query. AI calls are
-rejected in predicates, joins, ordering, aggregate/window inputs, DML, CTAS,
-persistent views, generated columns, defaults, checks, indexes, stored programs,
-triggers, and events. Explicit transactions, autocommit=0, XA, and locking reads
-cannot contain model calls. Use explicit projection columns. Schema deletion
-requires dropping its AI models first.
+Views, stored procedures, and triggers can call AI functions. Creating or
+altering a view does not run its model calls; querying it does. A view's
+`SQL SECURITY` determines the effective principal, and unqualified model
+names in the view refer to the view's schema. Procedures follow their
+`SQL SECURITY` setting. Triggers run synchronously with their definer's
+privileges. Model use still requires the effective principal's AI privilege.
+Nested procedure and trigger calls share the calling statement's AI budget.
+
+Generated columns, defaults, checks, indexes, row security policies, stored
+functions, and events cannot invoke AI functions. Schema deletion requires
+dropping its AI models first.
 
 External effects are not transactional. A failed statement, rollback, timeout,
 disconnect, or local cancellation cannot undo a provider's work or charges.
 Some rows can arrive before a later SQL error; consume the final statement
-status before treating the whole result as successful. Save generated values
-with ordinary parameterized DML in a subsequent short transaction, checking
-content versions to avoid storing embeddings for stale text.
+status before treating the whole result as successful. Queries and writes
+that call a model while holding transaction locks can extend the lock wait
+seen by other sessions. MyDB refuses a lock-wait replay after an AI request
+attempt (`ER_AI_REPLAY_FORBIDDEN`). For bulk writes, consider computing
+values first and writing them in a short transaction, checking content
+versions to avoid storing embeddings for stale text.
 
-`EXPLAIN` binds and displays the external stage without contacting a provider.
-`EXPLAIN ANALYZE` executes it and can incur charges. Optimizer folding,
-common-expression elimination, cached results, and query fallback do not
-replay model calls. Updating model identity, revision, embedding dimensions,
+`EXPLAIN` does not contact a provider and shows the external stage when the
+detached projection is selected. `EXPLAIN ANALYZE` executes the query and can
+incur charges. Updating model identity, revision, embedding dimensions,
 or normalization requires a new model object. Equal dimensions alone do not
 make two embedding spaces compatible.
 

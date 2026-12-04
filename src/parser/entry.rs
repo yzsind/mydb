@@ -1864,6 +1864,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
         let sql = try_rewrite_sql(sql, rewrite_alter_drop_key)?;
         let sql = rewrite_sql(sql, rewrite_alter_parenthesized_add);
         let sql = try_rewrite_sql(sql, rewrite_legacy_lock_in_share_mode)?;
+        let sql = try_rewrite_sql(sql, rewrite_lateral_generate_series)?;
         let (sql, window_frame_exclusions) = try_rewrite_sql_with(sql, |sql| {
             strip_window_frame_exclusions(sql, prescan.has_exclude)
         })?;
@@ -2924,6 +2925,54 @@ pub(super) fn line_column(input: &str, offset: usize) -> (usize, usize) {
 
 /// Token-aware alias for MySQL's deprecated spelling; literals and comments
 /// never participate in this rewrite.
+/// sqlparser's explicit LATERAL-function variant cannot carry WITH ORDINALITY.
+/// Remove only this optional keyword for our implicitly lateral builtin; keep
+/// byte offsets and quoted strings/comments intact for diagnostics.
+fn rewrite_lateral_generate_series(sql: &str) -> Result<std::borrow::Cow<'_, str>, ParseError> {
+    use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    if !sql
+        .as_bytes()
+        .windows(7)
+        .any(|word| word.eq_ignore_ascii_case(b"LATERAL"))
+    {
+        return Ok(std::borrow::Cow::Borrowed(sql));
+    }
+    let mut cursor = SqlTokenCursor::new(
+        sql,
+        SqlLexMode::from_parser_bits(current_parser_sql_mode_bits()),
+        MYSQL_VERSION_ID,
+    );
+    let mut tokens = Vec::new();
+    while let Some(token) = cursor
+        .next()
+        .map_err(|err| ParseError::at_zero(err.to_string()))?
+    {
+        tokens.push(token);
+    }
+    let word = |token: &crate::sql_lex::SqlToken, text: &str| {
+        token.kind == SqlTokenKind::Word && sql[token.span.clone()].eq_ignore_ascii_case(text)
+    };
+    let mut rewritten = None;
+    for group in tokens.windows(4) {
+        if (word(&group[0], "FROM")
+            || word(&group[0], "JOIN")
+            || &sql[group[0].span.clone()] == ",")
+            && word(&group[1], "LATERAL")
+            && word(&group[2], "generate_series")
+            && &sql[group[3].span.clone()] == "("
+        {
+            let bytes = rewritten.get_or_insert_with(|| sql.as_bytes().to_vec());
+            bytes[group[1].span.clone()].fill(b' ');
+        }
+    }
+    Ok(match rewritten {
+        Some(bytes) => {
+            std::borrow::Cow::Owned(String::from_utf8(bytes).expect("ASCII keyword replacement"))
+        }
+        None => std::borrow::Cow::Borrowed(sql),
+    })
+}
+
 fn rewrite_legacy_lock_in_share_mode(sql: &str) -> Result<std::borrow::Cow<'_, str>, ParseError> {
     use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
     if !sql

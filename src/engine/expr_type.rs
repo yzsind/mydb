@@ -3474,8 +3474,17 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     .unwrap_or_else(|| ExprType::new(Unknown, true)),
                 _ => {
                     if let Some(mut spec) = builtin_spec(name) {
-                        if args.len() < usize::from(spec.min_arity)
-                            || args.len() > usize::from(spec.max_arity)
+                        let arity = if crate::engine::ai::is_function(name)
+                            && matches!(
+                                args.as_slice(),
+                                [_, _, _, Expr::BoundValue(Value::UInt(_))]
+                            ) {
+                            3
+                        } else {
+                            args.len()
+                        };
+                        if arity < usize::from(spec.min_arity)
+                            || arity > usize::from(spec.max_arity)
                         {
                             return ExprType::new(Unknown, true);
                         }

@@ -9,6 +9,7 @@ mod explain;
 pub(super) mod external_sort;
 pub(crate) mod fulltext_context;
 pub(crate) mod fulltext_row;
+pub(crate) mod generate_series;
 pub(crate) mod grace;
 pub(crate) mod hybrid;
 pub(crate) mod join_stream;
@@ -343,6 +344,7 @@ fn execute_select_with_cte_joins_inner(
     stmt: Select,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    let mut lateral_series_charge = super::mem_budget::ScopedCharge::new(0);
     // Materialise FROM[0] and each join target, then evaluate the joins.
     // When every join is a plain comma/CROSS join (no ON, not lateral) and a
     // WHERE clause is present, route through the equi-join-aware greedy path:
@@ -399,6 +401,7 @@ fn execute_select_with_cte_joins_inner(
                         join.condition.as_ref(),
                         registry,
                         &all_sources,
+                        &mut lateral_series_charge,
                     )?;
                     current_rows = joined_rows;
                     all_sources.push(right_source);
@@ -1375,8 +1378,22 @@ fn nested_loop_lateral_join(
     condition: Option<&Expr>,
     registry: &SessionRegistry,
     left_sources: &[MaterializedSource],
+    series_charge: &mut super::mem_budget::ScopedCharge,
 ) -> Result<(Vec<self::plan::PlanRow>, MaterializedSource), QueryError> {
     use crate::parser::JoinType;
+    if generate_series::source(derived).is_some() {
+        return generate_series::lateral_join(
+            db,
+            txn,
+            left_rows,
+            table_ref,
+            derived,
+            join_type,
+            condition,
+            left_sources,
+            series_charge,
+        );
+    }
     if matches!(join_type, JoinType::Right) {
         return Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -3934,8 +3951,9 @@ fn execute_select_inner(
     // Snapshot-filtered schemas share the catalog version with the current
     // schema. Do not publish their fallback plan under a snapshot-independent
     // cache key: it would hide the newly built index from later fresh reads.
-    let plan_hint =
-        crate::engine::cache::take_query_hint().filter(|_| !db.read_definition_changed_since(txn));
+    let plan_hint = crate::engine::cache::take_query_hint().filter(|_| {
+        !db.read_definition_changed_since(txn) && !generate_series::needs_runtime_description(&stmt)
+    });
     if from_is_cte && plan_hint.is_none() {
         let physical = planner::plan_prepared_physical_select(db, &stmt)?;
         return execute_physical_select(db, txn, &stmt, &physical);
@@ -5410,9 +5428,12 @@ pub(super) fn describe_select_columns(
         }
         // LATERAL predicates must bind to the preceding metadata scope, even
         // during CREATE VIEW/PREPARE when no input rows are read.
-        let mut preceding = described.clone();
-        preceding.joins.clear();
-        preceding.projection = vec![SelectItem::Wildcard];
+        let mut preceding = Select {
+            table: described.table.clone(),
+            from: described.from.clone(),
+            projection: vec![SelectItem::Wildcard],
+            ..Select::default()
+        };
         for join in &mut described.joins {
             if let Some(subquery) = join.derived.take() {
                 let columns = super::cte::with_cte_registry_extended(stubs.clone(), || {

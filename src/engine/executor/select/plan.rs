@@ -3214,6 +3214,8 @@ pub(super) fn execute_plan_rows_inner(
             filter,
             ..
         } => {
+            let bound = super::generate_series::bind(db, txn, series)?;
+            let series = bound.as_ref();
             // Interned field templates built once; the per-row loop only swaps
             // in values. Integer family (M2); a streaming / vectorized leaf is
             // M5, so a very large range is materialised here for now.
@@ -3226,7 +3228,7 @@ pub(super) fn execute_plan_rows_inner(
                         alias: Some(relation.clone()),
                         column: col.name.clone(),
                         column_type: col.column_type,
-                        source: Default::default(),
+                        source: col.source.clone(),
                     }),
                     value: Value::Null,
                 })
@@ -3234,6 +3236,7 @@ pub(super) fn execute_plan_rows_inner(
             let mut out: Vec<PlanRow> = Vec::new();
             let mut ordinal: i64 = 0;
             match series {
+                crate::planner::SeriesKind::Deferred { .. } => unreachable!("series was bound"),
                 crate::planner::SeriesKind::Int { start, stop, step } => {
                     let (stop, step) = (*stop, *step);
                     let mut current = *start;

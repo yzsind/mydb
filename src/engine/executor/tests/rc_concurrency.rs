@@ -439,18 +439,35 @@ fn check_mdl_deadlock_releases_lazy_read_transaction(detect: bool) {
     let worker = Arc::clone(&e);
     let handle = std::thread::spawn(move || {
         let result = worker.execute_with_session(&mut b, "ALTER TABLE t DROP COLUMN v");
-        worker.close_session(&mut b).unwrap();
-        result
+        (b, result)
     });
     wait_pending(&e, owner);
     let started = Instant::now();
     let result = e.execute_with_session(&mut a, "ALTER TABLE t RENAME COLUMN v TO renamed_v");
-    let other = handle.join().unwrap();
-    assert_eq!(result.unwrap_err().code(), 1213);
+    let (mut b, other) = handle.join().unwrap();
+    // Publishing a pending ticket and detecting a cycle use separate latch
+    // acquisitions, so either participant can detect the cycle first.
+    match (result, other) {
+        (Err(err), Ok(_)) | (Ok(_), Err(err)) => assert_eq!(err.code(), 1213),
+        results => panic!("expected exactly one MDL deadlock victim: {results:?}"),
+    }
     assert!(started.elapsed() < Duration::from_secs(1));
-    other.unwrap();
-    // A deadlock ends BEGIN; autocommit applies to the next statement.
+    // Check both sessions before close_session can hide leaked state or locks.
     assert!(!a.explicit_txn && a.current_txn.is_none());
+    assert!(!b.explicit_txn && b.current_txn.is_none());
+    assert!(e.db.metadata_lock_snapshot().is_empty());
+    // The deadlock and the successful DDL both end BEGIN. Each subsequent
+    // write must autocommit and be visible to the other session.
+    sql(&e, &mut a, "INSERT INTO t (id) VALUES (3)");
+    assert_eq!(
+        rows(&e, &mut b, "SELECT COUNT(*) FROM t WHERE id=3")[0][0],
+        Value::Int(1)
+    );
+    sql(&e, &mut b, "INSERT INTO t (id) VALUES (4)");
+    assert_eq!(
+        rows(&e, &mut a, "SELECT COUNT(*) FROM t WHERE id=4")[0][0],
+        Value::Int(1)
+    );
     assert!(e.db.metadata_lock_snapshot().is_empty());
 }
 

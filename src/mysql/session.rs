@@ -4447,7 +4447,18 @@ where
                 Err(err) => return self.write_query_response(Err(err)).await,
             }
         };
-        if http && !looks_like_load_data_local(&sql, lex_mode) {
+        let ai = crate::engine::ai::sql::sql_calls_ai(
+            crate::engine::http::bound_sql(&self.context, &sql),
+            lex_mode,
+        );
+        if (http || ai) && !looks_like_load_data_local(&sql, lex_mode) {
+            if !http
+                && (!self.context.autocommit
+                    || self.context.in_transaction()
+                    || looks_like_text_dml_candidate(&sql, lex_mode))
+            {
+                self.acquire_txn_admission().await;
+            }
             let result = self.execute_engine_on_worker(sql, http).await;
             return self.write_query_response(result).await;
         }
@@ -8337,7 +8348,7 @@ where
         // pulled lazily during socket writeback, so server memory stays
         // bounded even on a `SELECT * FROM huge_table`.
         let ai = crate::engine::ai::sql::sql_calls_ai(
-            &sql,
+            crate::engine::http::bound_sql(&self.context, &sql),
             crate::sql_lex::SqlLexMode::from_parser_bits(
                 crate::engine::api::parse_temporal_sql_mode_bits(&self.context.sql_mode),
             ),
@@ -8967,7 +8978,9 @@ where
         // EXPLAIN can publish refreshed statistics while planning. Holding a
         // catalog read permit through it would deadlock its write admission;
         // planning and ANALYZE also belong on a blocking worker.
+        let ai = crate::engine::ai::sql::statement_has_ai(&statement);
         if !http
+            && !ai
             && !matches!(statement, Statement::Explain { .. })
             && statement_is_lock_safe_read(&statement)
             && !statement_has_computed_ordering(&statement)
@@ -9015,7 +9028,6 @@ where
         {
             self.acquire_txn_admission().await;
         }
-        let ai = crate::engine::ai::sql::statement_has_ai(&statement);
         let _http_session = if http {
             match crate::engine::http::admit_session(&self.context).await {
                 Ok(p) => Some(p),
@@ -9192,6 +9204,7 @@ where
         // its own locking/isolation admission checks (including SERIALIZABLE).
         if !prepared_dml_statement_candidate(parsed.as_ref())
             || crate::engine::http::statement_has_http(&parsed)
+            || crate::engine::ai::sql::statement_has_ai(&parsed)
         {
             return (dml_state, None, params);
         }
@@ -9383,6 +9396,7 @@ fn prepared_dml_transactional_inline_retry_allowed(statement: &Statement) -> boo
     prepared_dml_inline_enabled()
         && prepared_dml_statement_candidate(statement)
         && !crate::engine::http::statement_has_http(statement)
+        && !crate::engine::ai::sql::statement_has_ai(statement)
 }
 
 fn prepared_dml_statement_candidate(statement: &Statement) -> bool {
@@ -16974,6 +16988,9 @@ mod init_connect_tests;
 
 #[cfg(test)]
 mod auth_handshake_tests;
+
+#[cfg(test)]
+mod generate_series_tests;
 
 #[cfg(test)]
 mod stream_tests;

@@ -6622,6 +6622,7 @@ fn validate_functional_index_expression(expr: &Expr, source: &str) -> Result<(),
 
 pub(crate) fn is_nondeterministic_function(name: &str) -> bool {
     if crate::engine::http::is_function(name)
+        || crate::engine::ai::is_function(name)
         || name
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("KEYRING_"))

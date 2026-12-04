@@ -463,7 +463,7 @@ Closing the loop on MySQL 8.0 semantics:
 | `ROLLUP(...)` / `CUBE(...)` / `GROUPING SETS (…)` | ➕ mydb extensions |
 | Row constructor comparisons, `IN (ROW(...))` | ✅ |
 | `JSON_TABLE` implicit lateral | ✅/◑ |
-| `generate_series(start, stop [, step])` | ➕ mydb extension; integer/exact decimal/temporal families and `WITH ORDINALITY` |
+| `generate_series(start, stop [, step])` | ➕ mydb extension; integer/exact decimal/temporal families, scalar-subquery arguments, lateral INNER/CROSS/LEFT joins, and `WITH ORDINALITY`; see [boundaries](generate-series.md) |
 | Window functions + ROWS/RANGE frames | ✅/◑; including exact numeric and temporal INTERVAL bounds and prepared frame rebinding |
 | Window frame `GROUPS` / `EXCLUDE` | ➕ mydb extensions |
 | `FOR UPDATE` / `FOR SHARE [NOWAIT\|SKIP LOCKED]` | ✅; `OF` alias lists and multiple clauses support per-source lock modes and NOWAIT/SKIP LOCKED; NATURAL/USING, lateral, and grouped locking-join shapes retain explicit restrictions; unsupported aggregate/DISTINCT SKIP LOCKED shapes return 1235 |

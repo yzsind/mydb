@@ -297,6 +297,10 @@ fn lock_select_rows_attempt(
                 for origin in new_locks.into_iter().rev() {
                     db.release_new_row_lock(txn.txn_id, origin.storage_id, origin.row_id);
                 }
+                if crate::engine::http::ai_attempted() {
+                    return Err(crate::error::catalog::ER_AI_REPLAY_FORBIDDEN
+                        .error("ordered lock recheck would replay an AI request attempt"));
+                }
                 if crate::engine::http::sent() {
                     return Err(crate::engine::http::error(
                         "ER_HTTP_REPLAY_FORBIDDEN",

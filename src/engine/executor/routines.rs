@@ -773,7 +773,7 @@ fn validate_routine_def(def: &RoutineDef) -> Result<(), QueryError> {
             .collect(),
         &BTreeSet::new(),
     )?;
-    compile_static_statements(&def.body)?;
+    compile_static_statements(&def.body, def.kind == crate::parser::RoutineKind::Procedure)?;
     if def.kind == RoutineKind::Function {
         if def.return_type.is_none() {
             return Err(error(
@@ -1399,7 +1399,7 @@ pub(super) fn validate_event_body(sql: &str) -> Result<(), QueryError> {
             "RETURN is only allowed in a FUNCTION",
         ));
     }
-    compile_static_statements(&body)?;
+    compile_static_statements(&body, false)?;
     Ok(())
 }
 
@@ -1409,6 +1409,7 @@ pub(super) fn execute_event_body(
     event: &crate::storage::EventSchema,
     registry: &SessionRegistry,
 ) -> Result<(), QueryError> {
+    let _deny_ai = ForbidEventAi::enter();
     let routine = RoutineSchema {
         database: event.database.clone(),
         name: event.name.clone(),
@@ -1528,7 +1529,10 @@ fn compile_routine_in_namespace(
             "RETURN is only allowed in a FUNCTION",
         ));
     }
-    let static_statements = Arc::new(compile_static_statements(&body)?);
+    let static_statements = Arc::new(compile_static_statements(
+        &body,
+        routine.kind == RoutineKindSchema::Procedure && namespace != "event",
+    )?);
     let initial_scope = routine
         .params
         .iter()
@@ -1618,7 +1622,7 @@ fn compile_trigger(
         },
     )?;
     validate_routine_structure(&body.statements, &mut Vec::new(), &BTreeMap::new())?;
-    let static_statements = Arc::new(compile_static_statements(&body)?);
+    let static_statements = Arc::new(compile_static_statements(&body, true)?);
     let program = Arc::new(RoutineProgram {
         body,
         static_statements,
@@ -1651,19 +1655,21 @@ fn routine_program_hash(routine: &RoutineSchema) -> u64 {
 
 fn compile_static_statements(
     body: &RoutineBody,
+    allow_ai: bool,
 ) -> Result<HashMap<String, CompiledStaticStatement>, QueryError> {
     let mut statements = HashMap::new();
     collect_static_statements(&body.statements, &mut statements)?;
-    if crate::parser::collect_routine_expression_function_names(&body.statements)
-        .iter()
-        .any(|name| crate::engine::ai::is_function(name))
-        || statements
-            .values()
-            .any(|compiled| crate::engine::ai::sql::statement_has_ai(&compiled.statement))
+    if !allow_ai
+        && (crate::parser::collect_routine_expression_function_names(&body.statements)
+            .iter()
+            .any(|name| crate::engine::ai::is_function(name))
+            || statements
+                .values()
+                .any(|compiled| crate::engine::ai::sql::statement_has_ai(&compiled.statement)))
     {
         return Err(crate::engine::ai::error(
             "ER_AI_UNSUPPORTED_CONTEXT",
-            "AI calls are not allowed in stored programs or triggers",
+            "AI calls are not supported in stored functions or events",
         ));
     }
     Ok(statements)
@@ -2808,9 +2814,8 @@ fn execute_routine_inner(
             return Err(err);
         }
     };
-    let control_result = super::select::eval::with_subquery_context(db, txn, || {
-        exec_block(db, session, &mut frame, registry, &program.body.statements)
-    });
+    let control_result =
+        exec_body_with_identity(db, session, &mut frame, registry, &program.body, txn);
     set_trigger_row_avail(saved_avail);
     let return_value = match control_result.map_err(|err| err.query_error()) {
         Ok(RoutineControl::None) => Ok(None),
@@ -3078,9 +3083,8 @@ fn execute_trigger_body_inner(
             return Err(err);
         }
     };
-    let control_result = super::select::eval::with_subquery_context(db, txn, || {
-        exec_block(db, session, &mut frame, registry, &program.body.statements)
-    });
+    let control_result =
+        exec_body_with_identity(db, session, &mut frame, registry, &program.body, txn);
     set_trigger_row_avail(saved_avail);
     let control_result = control_result.map_err(|err| err.query_error());
     invocation_snapshot.restore(session, true);
@@ -3302,6 +3306,26 @@ fn out_binding_from_expr(
             crate::error::catalog::ER_SP_NOT_VAR_ARG,
             "OUT or INOUT argument must be a variable",
         )),
+    }
+}
+
+fn exec_body_with_identity(
+    db: &Arc<Database>,
+    session: &mut SessionContext,
+    frame: &mut RoutineFrame,
+    registry: &SessionRegistry,
+    body: &RoutineBody,
+    txn: crate::storage::TxnView,
+) -> Result<RoutineControl, RoutineExecError> {
+    let session_ptr = std::ptr::NonNull::from(&*session);
+    // SAFETY: the session stays pinned throughout the body. Use this live
+    // invocation's privileges after SQL SECURITY/trigger definer switching.
+    unsafe {
+        crate::engine::expr::with_session_expr_info_raw(session_ptr, || {
+            super::select::eval::with_subquery_context(db, txn, || {
+                exec_block(db, session, frame, registry, &body.statements)
+            })
+        })
     }
 }
 
@@ -4920,6 +4944,7 @@ fn execute_parsed_statement_in_routine(
                     let mut process_wait = None;
                     let mut waited = false;
                     let mut next_statement = Some(statement);
+                    let ai_attempts = crate::engine::http::ai_attempts();
                     // Child SQL owns its statement savepoint. Keep the
                     // interpreter frame and completed CALL effects intact.
                     loop {
@@ -4938,6 +4963,11 @@ fn execute_parsed_statement_in_routine(
                         ) {
                             Err(err) if super::is_lock_wait_pending(&err) => {
                                 waited = true;
+                                if crate::engine::http::ai_attempts() != ai_attempts {
+                                    super::clear_session_lock_wait(db, session);
+                                    break Err(crate::error::catalog::ER_AI_REPLAY_FORBIDDEN
+                                        .error("lock wait would replay an AI request attempt"));
+                                }
                                 if crate::engine::http::sent() {
                                     super::clear_session_lock_wait(db, session);
                                     break Err(crate::engine::http::error(
@@ -6373,6 +6403,10 @@ pub(super) fn with_view_function_binding<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+pub(super) fn view_function_binding_active() -> bool {
+    BIND_VIEW_FUNCTIONS.with(|flag| flag.get())
+}
+
 /// Bind only expressions physically belonging to this view body, before
 /// nested views are expanded under their own effective execution identities.
 pub(super) fn bind_view_stored_functions(
@@ -6679,6 +6713,34 @@ fn collect_static_calls_from_statements(
 pub(in crate::engine::executor) fn external_calls_forbidden() -> bool {
     ROUTINE_DEPTH.with(|depth| depth.get() != 0)
         || TRIGGER_STACK.with(|stack| !stack.borrow().is_empty())
+}
+
+thread_local! {
+    static EVENT_AI_FORBIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ForbidEventAi(bool);
+impl ForbidEventAi {
+    fn enter() -> Self {
+        Self(EVENT_AI_FORBIDDEN.with(|flag| flag.replace(true)))
+    }
+}
+impl Drop for ForbidEventAi {
+    fn drop(&mut self) {
+        EVENT_AI_FORBIDDEN.with(|flag| flag.set(self.0));
+    }
+}
+
+pub(crate) fn validate_ai_invocation() -> Result<(), QueryError> {
+    if EVENT_AI_FORBIDDEN.with(|flag| flag.get())
+        || ROUTINE_STACK.with(|stack| stack.borrow().iter().any(|(function, ..)| *function))
+    {
+        return Err(crate::engine::ai::error(
+            "ER_AI_UNSUPPORTED_CONTEXT",
+            "AI calls are not supported in stored functions or events",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

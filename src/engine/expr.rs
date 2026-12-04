@@ -655,6 +655,21 @@ pub(crate) fn current_authorization_context(
     })
 }
 
+pub(crate) fn current_sql_identity() -> Option<(String, crate::engine::auth::AuthorizationContext)>
+{
+    with_session_view(|view| match view {
+        Some(SessionView::Borrowed(session)) => Some((
+            session.current_database.to_ascii_lowercase(),
+            session.authorization_context(),
+        )),
+        Some(SessionView::Owned(info)) => Some((
+            info.database.to_ascii_lowercase(),
+            info.authorization_context.clone(),
+        )),
+        None => None,
+    })
+}
+
 /// A view query uses its own effective identity while retaining the original
 /// connection's tenant values, read view and all other expression settings.
 pub(crate) fn with_row_security_identity<R>(
@@ -1147,6 +1162,9 @@ fn eval_stored_function(name: &str, arg_values: Vec<Value>) -> Option<Result<Val
 /// rewrites just like direct HTTP calls. User DETERMINISTIC declarations are
 /// not a proof that a body (or a transitively called routine) has no I/O.
 pub(crate) fn function_has_external_effect(name: &str) -> bool {
+    if crate::engine::ai::is_function(name) {
+        return true;
+    }
     let routine = RESOLVED_STORED_FUNCTIONS.with(|functions| {
         let functions = functions.borrow();
         if functions.is_empty() {
@@ -6131,6 +6149,7 @@ where
 {
     if crate::engine::rls::policy_active()
         && (crate::engine::http::is_function(name)
+            || crate::engine::ai::is_function(name)
             || [
                 "GET_LOCK",
                 "RELEASE_LOCK",
@@ -6195,9 +6214,8 @@ pub(crate) fn function_uses_numeric_hex_literals(name: &str) -> bool {
 /// Validate native call shapes before short-circuit evaluation can hide them.
 /// Unknown names retain stored-function resolution and qualified namespaces.
 pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Result<(), QueryError> {
-    if crate::engine::ai::is_function(name) || crate::engine::http::is_function(name) {
-        // Their dedicated binders validate arity together with the allowed
-        // execution context, before any external request can be dispatched.
+    if crate::engine::http::is_function(name) {
+        // HTTP's dedicated binder validates arity.
         return Ok(());
     }
     let normalized = crate::engine::sys_schema::NormalizedFuncName::new(name);
@@ -23413,7 +23431,7 @@ fn function_is_runtime_dependent(upper: &str) -> bool {
     if xml::is_xml(upper) || upper.starts_with("KEYRING_") {
         return true;
     }
-    if crate::engine::http::is_function(upper) {
+    if crate::engine::http::is_function(upper) || crate::engine::ai::is_function(upper) {
         return true;
     }
     matches!(

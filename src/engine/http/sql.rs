@@ -213,7 +213,14 @@ pub(crate) fn may_call(db: &Arc<Database>, sql: &str) -> bool {
         let before = names.len() + trigger_tables.len();
         for (name, body, is_trigger) in &sources {
             let dynamic = has_keyword(body, &["EXECUTE"]);
-            if super::mentions(body) || dynamic || matches(body, &names, &trigger_tables) {
+            // Stored SQL can invoke either outbound subsystem without naming
+            // it at the protocol entry point. Both need external scheduling,
+            // statement context propagation, and dependency-aware redaction.
+            if super::mentions(body)
+                || crate::engine::ai::sql::sql_may_have_ai(body)
+                || dynamic
+                || matches(body, &names, &trigger_tables)
+            {
                 if *is_trigger {
                     trigger_tables.insert(name.to_ascii_lowercase());
                 } else {

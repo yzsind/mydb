@@ -79,7 +79,7 @@ fn set_user_policy(
 }
 
 #[test]
-fn ai_invalid_arity_and_nested_calls_never_dispatch() {
+fn ai_invalid_arity_never_dispatches_and_nested_calls_work() {
     with_mock(|mock, _, engine, session| {
         for function in [
             "AI_GENERATE",
@@ -92,7 +92,7 @@ fn ai_invalid_arity_and_nested_calls_never_dispatch() {
                     engine,
                     session,
                     &format!("SELECT {function}({args})"),
-                    ER_AI_UNSUPPORTED_CONTEXT,
+                    ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT,
                 );
             }
         }
@@ -109,20 +109,21 @@ fn ai_invalid_arity_and_nested_calls_never_dispatch() {
                 ER_PARSE_ERROR,
             );
         }
+        assert!(mock.requests.lock().unwrap().is_empty());
         for sql in [
             "SELECT AI_GENERATE('test.chat',AI_GENERATE('test.chat','nested'))",
             "SELECT AI_GENERATE(CONCAT('test.','chat'),'x')",
             "SELECT AI_EMBED('test.embed',AI_GENERATE('test.chat','nested'))",
         ] {
-            assert_error(engine, session, sql, ER_AI_UNSUPPORTED_CONTEXT);
+            assert_eq!(materialize(exec(engine, session, sql)).rows.len(), 1);
         }
-        assert!(mock.requests.lock().unwrap().is_empty());
+        assert_eq!(mock.requests.lock().unwrap().len(), 5);
         assert_idle();
     });
 }
 
 #[test]
-fn ai_relational_and_persistent_contexts_fail_before_side_effects() {
+fn ai_relational_expressions_and_dml() {
     with_mock(|mock, _, engine, session| {
         exec(
             engine,
@@ -136,61 +137,257 @@ fn ai_relational_and_persistent_contexts_fail_before_side_effects() {
         );
         for sql in [
             "SELECT id FROM ai_context_docs WHERE 0 AND AI_GENERATE('test.chat',body)='yes'",
-            "SELECT SUM(AI_GENERATE('test.chat',body)) FROM ai_context_docs",
-            "SELECT AI_GENERATE('test.chat',body) FROM ai_context_docs GROUP BY body",
-            "SELECT AI_GENERATE('test.chat',body) FROM ai_context_docs HAVING 1",
-            "SELECT id FROM ai_context_docs ORDER BY AI_GENERATE('test.chat',body)",
-            "SELECT AI_GENERATE('test.chat','x') UNION ALL SELECT 'other'",
-            "WITH bad AS (SELECT AI_GENERATE('test.chat','x') AS text) SELECT text FROM bad",
-            "SELECT id FROM ai_context_docs JOIN (SELECT AI_GENERATE('test.chat','x') AS text) AS bad ON 1",
-            "INSERT INTO ai_context_docs VALUES(3,AI_GENERATE('test.chat','x'))",
-            "INSERT INTO ai_context_docs SELECT 3,AI_GENERATE('test.chat','x')",
             "UPDATE ai_context_docs SET body=AI_GENERATE('test.chat',body) WHERE 0",
-            "DELETE FROM ai_context_docs WHERE AI_GENERATE('test.chat',body)='yes'",
-            "CREATE TABLE ai_forbidden AS SELECT AI_GENERATE('test.chat','x') AS text",
-            "CREATE VIEW ai_forbidden_view AS SELECT AI_GENERATE('test.chat','x') AS text",
-            "SET @a=AI_GENERATE('test.chat','x'), @b=1",
-        ] { assert_error(engine,session,sql,ER_AI_UNSUPPORTED_CONTEXT); }
+        ] {
+            exec(engine, session, sql);
+        }
+        assert!(mock.requests.lock().unwrap().is_empty());
+        for (sql, rows) in [
+            ("SELECT id FROM ai_context_docs WHERE AI_GENERATE('test.chat',body)='mock generated text'", 2),
+            ("SELECT DISTINCT AI_GENERATE('test.chat',body) AS a FROM ai_context_docs ORDER BY a", 1),
+            ("SELECT COUNT(AI_GENERATE('test.chat',body)) FROM ai_context_docs", 1),
+            ("SELECT AI_GENERATE('test.chat','x') UNION ALL SELECT 'other'", 2),
+            ("WITH c AS (SELECT AI_GENERATE('test.chat','x') AS answer) SELECT answer FROM c", 1),
+            ("SELECT id FROM ai_context_docs JOIN (SELECT AI_GENERATE('test.chat','x') AS answer) AS c ON c.answer='mock generated text'", 2),
+            ("SELECT id FROM ai_context_docs ORDER BY AI_GENERATE('test.chat',body), id LIMIT 1", 1),
+        ] {
+            assert_eq!(materialize(exec(engine, session, sql)).rows.len(), rows, "{sql}");
+        }
+        for sql in [
+            "INSERT INTO ai_context_docs VALUES(3,AI_GENERATE('test.chat','x'))",
+            "INSERT INTO ai_context_docs SELECT 4,AI_GENERATE('test.chat','x')",
+            "UPDATE ai_context_docs SET body=AI_GENERATE('test.chat',body) WHERE id=1",
+            "DELETE FROM ai_context_docs WHERE id=4 AND AI_GENERATE('test.chat',body)='mock generated text'",
+            "SET @a=AI_GENERATE('test.chat','x'), @b=@a",
+        ] {
+            exec(engine, session, sql);
+        }
         let rows = materialize(exec(
             engine,
             session,
-            "SELECT id,body FROM ai_context_docs ORDER BY id",
+            "SELECT id FROM ai_context_docs WHERE body=@b ORDER BY id",
         ));
-        assert_eq!(
-            rows.rows,
-            vec![
-                vec![Value::Int(1), Value::String("one".into())],
-                vec![Value::Int(2), Value::String("two".into())]
-            ]
-        );
-        assert!(mock.requests.lock().unwrap().is_empty());
+        assert_eq!(rows.rows, vec![vec![Value::Int(1)], vec![Value::Int(3)]]);
         assert_idle();
     });
 }
 
 #[test]
-fn ai_explicit_transaction_and_autocommit_guards_preserve_session() {
+fn ai_in_transactions_obeys_visibility_and_rollback() {
     with_mock(|mock, _, engine, session| {
-        for start in ["START TRANSACTION", "SET autocommit=0"] {
-            exec(engine, session, start);
-            assert_error(
-                engine,
-                session,
-                "SELECT AI_GENERATE_DETAIL('test.chat','x',JSON_OBJECT('on_error','return'))",
-                ER_AI_UNSUPPORTED_CONTEXT,
-            );
-            exec(engine, session, "ROLLBACK");
-            exec(engine, session, "SET autocommit=1");
-        }
-        assert!(mock.requests.lock().unwrap().is_empty());
         exec(
             engine,
             session,
-            "SELECT AI_GENERATE('test.chat','after transaction')",
+            "CREATE TABLE ai_txn (id INT PRIMARY KEY, body TEXT, v VECTOR(3))",
+        );
+        for start in ["START TRANSACTION", "SET autocommit=0"] {
+            exec(engine, session, start);
+            exec(
+                engine,
+                session,
+                "INSERT INTO ai_txn VALUES(1,'not committed',NULL)",
+            );
+            exec(
+                engine,
+                session,
+                "UPDATE ai_txn SET v=AI_EMBED('test.embed',body) WHERE id=1",
+            );
+            let result = materialize(exec(engine, session,
+                "SELECT VECTOR_DIM(v),AI_GENERATE('test.chat',body) FROM ai_txn WHERE id=1 FOR UPDATE"));
+            assert_eq!(result.rows[0][0], Value::Int(3));
+            assert_eq!(result.rows[0][1].to_display_string(), "mock generated text");
+            exec(engine, session, "ROLLBACK");
+            exec(engine, session, "SET autocommit=1");
+            let result = materialize(exec(engine, session, "SELECT id FROM ai_txn"));
+            assert!(result.rows.is_empty());
+        }
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[1]["messages"][0]["content"], "not committed");
+        assert_idle();
+    });
+}
+
+#[test]
+fn ai_prepared_dml_and_failed_statement_preserve_transaction() {
+    with_mock(|mock, _, engine, session| {
+        exec(
+            engine,
+            session,
+            "CREATE TABLE ai_prepared(id INT PRIMARY KEY, v VECTOR(3))",
+        );
+        let sql = "INSERT INTO ai_prepared VALUES (?, AI_EMBED('test.embed', ?))";
+        let template =
+            <StorageQueryEngine as QueryEngine>::prepare_cached(engine, session, sql, 2).unwrap();
+        assert!(mock.requests.lock().unwrap().is_empty());
+        exec(engine, session, "BEGIN");
+        crate::engine::params::with_params(
+            vec![Value::Int(1), Value::String("keep".into())],
+            || {
+                <StorageQueryEngine as QueryEngine>::execute_prepared_statement(
+                    engine,
+                    session,
+                    sql,
+                    (*template).clone(),
+                )
+                .unwrap()
+                .unwrap()
+            },
+        );
+        assert_error(
+            engine,
+            session,
+            "INSERT INTO ai_prepared VALUES (2,AI_EMBED('test.embed','ok')),(3,AI_EMBED('test.embed','bad-dimension'))",
+            ER_AI_DIMENSION_MISMATCH,
+        );
+        assert!(session.in_transaction());
+        exec(engine, session, "COMMIT");
+        let result = materialize(exec(
+            engine,
+            session,
+            "SELECT id,VECTOR_DIM(v) FROM ai_prepared",
+        ));
+        assert_eq!(result.rows, vec![vec![Value::Int(1), Value::Int(3)]]);
+        assert_eq!(mock.requests.lock().unwrap().len(), 3);
+        assert_idle();
+    });
+}
+
+#[test]
+fn ai_generic_expression_budget_is_shared_and_explain_does_not_dispatch() {
+    with_mock(|mock, dir, engine, session| {
+        set_user_policy(
+            mock,
+            dir,
+            engine,
+            session,
+            json!({"max_call_items_per_statement":1}),
+        );
+        exec(
+            engine,
+            session,
+            "EXPLAIN SELECT 1 WHERE AI_GENERATE(CONCAT('test.','chat'),'x') IS NOT NULL",
+        );
+        assert!(mock.requests.lock().unwrap().is_empty());
+        assert_error(
+            engine,
+            session,
+            "SET @a=AI_GENERATE('test.chat','first'), @b=AI_GENERATE('test.chat','second')",
+            ER_AI_BUDGET_EXCEEDED,
         );
         assert_eq!(mock.requests.lock().unwrap().len(), 1);
         assert_idle();
     });
+}
+
+#[test]
+fn ai_sql_expressions_without_network() {
+    let dir = temp();
+    let engine = open_test_engine(&dir.path().join("data"));
+    let mut session = SessionContext::default();
+    session.current_database = "test".into();
+    exec(
+        &engine,
+        &mut session,
+        "CREATE TABLE ai_sql(id INT PRIMARY KEY, body TEXT)",
+    );
+    exec(&engine, &mut session, "INSERT INTO ai_sql VALUES (1,'old')");
+    exec(&engine, &mut session, "BEGIN");
+    let sql = "INSERT INTO ai_sql VALUES (?, COALESCE(AI_GENERATE(NULL, ?), 'new'))";
+    let prepared =
+        <StorageQueryEngine as QueryEngine>::prepare_cached(&engine, &mut session, sql, 2).unwrap();
+    crate::engine::params::with_params(vec![Value::Int(2), Value::String("x".into())], || {
+        <StorageQueryEngine as QueryEngine>::execute_prepared_statement(
+            &engine,
+            &mut session,
+            sql,
+            (*prepared).clone(),
+        )
+        .unwrap()
+        .unwrap()
+    });
+    let r = materialize(exec(&engine, &mut session,
+        "SELECT id FROM ai_sql WHERE AI_EMBED(NULL, body) IS NULL ORDER BY AI_GENERATE(NULL,body),id FOR UPDATE"));
+    assert_eq!(r.rows, vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
+    exec(
+        &engine,
+        &mut session,
+        "UPDATE ai_sql SET body=COALESCE(AI_GENERATE(NULL,body),'updated') WHERE id=1",
+    );
+    assert_error(
+        &engine,
+        &mut session,
+        "INSERT INTO ai_sql VALUES (3,AI_GENERATE(NULL,'ok')),(4,AI_GENERATE(42,'invalid model'))",
+        ER_AI_INVALID_ARGUMENT,
+    );
+    let r = materialize(exec(
+        &engine,
+        &mut session,
+        "SELECT id,body FROM ai_sql ORDER BY id",
+    ));
+    assert_eq!(r.rows.len(), 2);
+    assert_eq!(r.rows[0][1].to_display_string(), "updated");
+    exec(&engine, &mut session, "ROLLBACK");
+    let r = materialize(exec(
+        &engine,
+        &mut session,
+        "SELECT id,body FROM ai_sql ORDER BY id",
+    ));
+    assert_eq!(r.rows.len(), 1);
+    assert_eq!(r.rows[0][1].to_display_string(), "old");
+}
+
+#[test]
+fn ai_sql_uses_normal_relational_evaluation_without_network() {
+    let dir = temp();
+    let engine = open_test_engine(&dir.path().join("data"));
+    let mut session = SessionContext::default();
+    session.current_database = "test".into();
+    exec(
+        &engine,
+        &mut session,
+        "CREATE TABLE ai_sql(id INT PRIMARY KEY, body TEXT)",
+    );
+    exec(
+        &engine,
+        &mut session,
+        "INSERT INTO ai_sql VALUES (1,'one'),(2,'two')",
+    );
+    for (sql, count) in [
+        (
+            "SELECT DISTINCT COALESCE(AI_GENERATE(NULL,body),body) AS a FROM ai_sql ORDER BY a",
+            2,
+        ),
+        (
+            "SELECT COUNT(COALESCE(AI_GENERATE(NULL,body),body)) FROM ai_sql",
+            1,
+        ),
+        (
+            "WITH c AS (SELECT AI_GENERATE(NULL,'x') AS answer) SELECT answer FROM c",
+            1,
+        ),
+        ("SELECT AI_GENERATE(NULL,'x') UNION ALL SELECT 'other'", 2),
+        (
+            "SELECT id FROM ai_sql JOIN (SELECT AI_EMBED(NULL,'x') AS v) AS c ON c.v IS NULL",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            materialize(exec(&engine, &mut session, sql)).rows.len(),
+            count,
+            "{sql}"
+        );
+    }
+    exec(&engine, &mut session,
+        "CREATE TABLE ai_sql_copy AS SELECT id,COALESCE(AI_GENERATE(NULL,body),body) AS answer FROM ai_sql");
+    let r = materialize(exec(
+        &engine,
+        &mut session,
+        "SELECT answer FROM ai_sql_copy ORDER BY id",
+    ));
+    assert_eq!(r.rows[0][0].to_display_string(), "one");
+    assert_eq!(r.rows[1][0].to_display_string(), "two");
+    assert_idle();
 }
 
 #[test]
@@ -1228,35 +1425,181 @@ fn ai_audit_large_embedding_batch() {
 }
 
 #[test]
-fn ai_audit_routine_creation_rejects_external_calls() {
-    with_mock(|mock, _, engine, session| {
-        exec(engine, session, "CREATE TABLE audit_source (id INT)");
-        for sql in [
-            "CREATE PROCEDURE audit_p() BEGIN SELECT AI_GENERATE('test.chat','x'); END",
-            "CREATE PROCEDURE audit_p() BEGIN IF 1 THEN SET @x=AI_GENERATE('test.chat','x'); END IF; END",
-            "CREATE PROCEDURE audit_p() BEGIN DECLARE c CURSOR FOR SELECT AI_GENERATE('test.chat','x'); END",
-            "CREATE PROCEDURE audit_p() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @x=AI_GENERATE('test.chat','x'); SELECT 1; END",
-            "CREATE TRIGGER audit_t BEFORE INSERT ON audit_source FOR EACH ROW SET @x=AI_GENERATE('test.chat','x')",
-            "CREATE EVENT audit_e ON SCHEDULE EVERY 1 DAY DO SELECT AI_GENERATE('test.chat','x')",
-            "CREATE FUNCTION audit_f() RETURNS TEXT RETURN AI_GENERATE('test.chat','x')",
-            "CREATE PROCEDURE audit_p() BEGIN DECLARE x TEXT DEFAULT AI_GENERATE('test.chat','x'); END",
-        ] {
-            assert_error(engine,session,sql,ER_AI_UNSUPPORTED_CONTEXT);
-        }
-        exec(
+fn ai_stored_context_schema_expressions_stay_rejected_without_network() {
+    let dir = temp();
+    let engine = open_test_engine(&dir.path().join("data"));
+    let mut session = SessionContext::default();
+    session.current_database = "test".into();
+    for sql in [
+        "CREATE TABLE ai_bad(id INT, g TEXT GENERATED ALWAYS AS (AI_GENERATE(NULL,'x')) STORED)",
+        "CREATE TABLE ai_bad(id INT, CHECK (AI_EMBED(NULL,'x') IS NULL))",
+        "CREATE TABLE ai_bad(id INT, INDEX idx ((AI_GENERATE(NULL,'x'))))",
+        "CREATE EVENT audit_e ON SCHEDULE EVERY 1 DAY DO SELECT AI_GENERATE(NULL,'x')",
+        "CREATE FUNCTION audit_f() RETURNS TEXT RETURN AI_GENERATE(NULL,'x')",
+    ] {
+        assert_error(&engine, &mut session, sql, ER_AI_UNSUPPORTED_CONTEXT);
+    }
+}
+
+#[test]
+fn ai_stored_context_views_use_their_model_security_without_network() {
+    let dir = temp();
+    let engine = open_test_engine(&dir.path().join("data"));
+    let mut root = SessionContext::default();
+    root.current_database = "test".into();
+    for sql in [
+        r#"CREATE AI CONNECTION local WITH CONFIG '{"protocol":"ollama","base_url":"http://127.0.0.1:1","auth":{"type":"none"}}'"#,
+        r#"CREATE AI MODEL test.chat USING local WITH CONFIG '{"kind":"text_generation","remote_model":"never-dispatched","model_revision":"v1"}'"#,
+        "CREATE USER 'ai_reader'@'localhost' IDENTIFIED BY 'test-only'",
+        "CREATE VIEW ai_never_execute AS SELECT AI_GENERATE(42,NULL) AS answer",
+        "CREATE SQL SECURITY DEFINER VIEW ai_owner AS SELECT AI_GENERATE('chat',NULL) AS answer",
+        "CREATE SQL SECURITY INVOKER VIEW ai_reader AS SELECT AI_GENERATE('chat',NULL) AS answer",
+        "CREATE SQL SECURITY INVOKER VIEW ai_nested AS SELECT answer FROM ai_owner",
+        "GRANT SELECT ON test.ai_owner TO 'ai_reader'@'localhost'",
+        "GRANT SELECT ON test.ai_reader TO 'ai_reader'@'localhost'",
+        "GRANT SELECT ON test.ai_nested TO 'ai_reader'@'localhost'",
+        "CREATE PROCEDURE ai_owner_p(OUT v TEXT) SQL SECURITY DEFINER SET v=AI_GENERATE('chat',NULL)",
+        "CREATE PROCEDURE ai_reader_p(OUT v TEXT) SQL SECURITY INVOKER SET v=AI_GENERATE('chat',NULL)",
+        "GRANT EXECUTE ON PROCEDURE test.ai_owner_p TO 'ai_reader'@'localhost'",
+        "GRANT EXECUTE ON PROCEDURE test.ai_reader_p TO 'ai_reader'@'localhost'",
+        "CREATE TABLE ai_source(id INT PRIMARY KEY, body TEXT)",
+        "CREATE TRIGGER ai_definer BEFORE INSERT ON ai_source FOR EACH ROW SET NEW.body=COALESCE(AI_GENERATE('chat',NULL),'trigger-ran')",
+        "GRANT INSERT, SELECT ON test.ai_source TO 'ai_reader'@'localhost'",
+    ] {
+        exec(&engine, &mut root, sql);
+    }
+    assert_error(
+        &engine,
+        &mut root,
+        "SELECT * FROM ai_never_execute",
+        ER_AI_INVALID_ARGUMENT,
+    );
+    assert!(<StorageQueryEngine as QueryEngine>::sql_may_call_http(
+        &engine,
+        "SELECT * FROM ai_nested"
+    ));
+    let mut reader = SessionContext::default();
+    reader.current_database = "test".into();
+    reader.user = "ai_reader".into();
+    reader.login_user = "ai_reader".into();
+    reader.authenticated_as = crate::engine::auth::AccountKey::new("ai_reader", "localhost");
+    reader.current_user_is_system = false;
+    let result = materialize(exec(&engine, &mut reader, "SELECT answer FROM ai_nested"));
+    assert_eq!(result.rows, vec![vec![Value::Null]]);
+    assert_error(
+        &engine,
+        &mut reader,
+        "SELECT answer FROM ai_reader",
+        ER_AI_ACCESS_DENIED,
+    );
+    assert_error(
+        &engine,
+        &mut reader,
+        "SELECT answer, AI_GENERATE('chat',NULL) FROM ai_owner",
+        ER_AI_ACCESS_DENIED,
+    );
+    exec(&engine, &mut reader, "CALL ai_owner_p(@answer)");
+    assert_error(
+        &engine,
+        &mut reader,
+        "CALL ai_reader_p(@answer)",
+        ER_AI_ACCESS_DENIED,
+    );
+    exec(
+        &engine,
+        &mut reader,
+        "INSERT INTO ai_source VALUES (1,'old')",
+    );
+    let result = materialize(exec(&engine, &mut reader, "SELECT body FROM ai_source"));
+    assert_eq!(result.rows[0][0].to_display_string(), "trigger-ran");
+    assert_error(
+        &engine,
+        &mut reader,
+        "SELECT AI_GENERATE('chat',NULL,NULL,0)",
+        ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT,
+    );
+    exec(
+        &engine,
+        &mut root,
+        "GRANT AI_USE ON AI MODEL test.chat TO 'ai_reader'@'localhost'",
+    );
+    let result = materialize(exec(&engine, &mut reader, "SELECT answer FROM ai_reader"));
+    assert_eq!(result.rows, vec![vec![Value::Null]]);
+    assert_idle();
+}
+
+#[test]
+fn ai_stored_context_procedures_and_triggers_obey_statement_rollback_without_network() {
+    let dir = temp();
+    let engine = open_test_engine(&dir.path().join("data"));
+    let mut session = SessionContext::default();
+    session.current_database = "test".into();
+    for sql in [
+        "CREATE TABLE source_rows(id INT PRIMARY KEY, body TEXT)",
+        "CREATE TABLE side_rows(id INT PRIMARY KEY)",
+        "CREATE PROCEDURE ai_helper(IN x VARCHAR(30), OUT y VARCHAR(30)) SET y=COALESCE(AI_GENERATE(NULL,x), CONCAT(x,'!'))",
+        "CREATE PROCEDURE ai_dynamic() BEGIN DECLARE local_value TEXT DEFAULT COALESCE(AI_GENERATE(NULL,'x'),'local'); SET @v=local_value; SET @sql='SELECT AI_GENERATE(NULL,''x'')'; PREPARE dyn FROM @sql; EXECUTE dyn; DEALLOCATE PREPARE dyn; END",
+        "CALL ai_dynamic()",
+        "CREATE TRIGGER ai_before BEFORE INSERT ON source_rows FOR EACH ROW BEGIN DECLARE s VARCHAR(30); CALL ai_helper(NEW.body,s); SET NEW.body=s; END",
+        "CREATE TRIGGER ai_after AFTER INSERT ON source_rows FOR EACH ROW BEGIN INSERT INTO side_rows VALUES(NEW.id); IF NEW.id=2 THEN SET @v=AI_GENERATE(NEW.id, NEW.body); END IF; END",
+        "START TRANSACTION",
+        "INSERT INTO source_rows VALUES(1,'first')",
+    ] {
+        exec(&engine, &mut session, sql);
+    }
+    assert!(<StorageQueryEngine as QueryEngine>::sql_may_call_http(
+        &engine,
+        "INSERT INTO source_rows VALUES(2,'x')"
+    ));
+    assert_error(
+        &engine,
+        &mut session,
+        "INSERT INTO source_rows VALUES(2,'second')",
+        ER_AI_INVALID_ARGUMENT,
+    );
+    let rows = materialize(exec(&engine, &mut session, "SELECT body FROM source_rows"));
+    assert_eq!(rows.rows[0][0].to_display_string(), "first!");
+    let rows = materialize(exec(&engine, &mut session, "SELECT id FROM side_rows"));
+    assert_eq!(rows.rows, vec![vec![Value::Int(1)]]);
+    exec(&engine, &mut session, "ROLLBACK");
+    for sql in ["SELECT * FROM source_rows", "SELECT * FROM side_rows"] {
+        assert!(materialize(exec(&engine, &mut session, sql))
+            .rows
+            .is_empty());
+    }
+    assert_idle();
+}
+
+#[test]
+fn ai_procedure_and_trigger_share_the_callers_model_budget() {
+    with_mock(|mock, dir, engine, session| {
+        set_user_policy(
+            mock,
+            dir,
             engine,
             session,
-            "CREATE PROCEDURE audit_ok() SELECT 'AI_GENERATE' AS label",
+            json!({"max_call_items_per_statement":1}),
         );
-        exec(engine, session, "CALL audit_ok()");
-        exec(engine,session, "CREATE PROCEDURE audit_dynamic() BEGIN SET @sql='SELECT AI_GENERATE(''test.chat'',''x'')'; PREPARE audit_stmt FROM @sql; EXECUTE audit_stmt; END");
+        for sql in [
+            "CREATE TABLE ai_budget_target(id INT PRIMARY KEY, body TEXT)",
+            "CREATE TRIGGER ai_budget_trigger BEFORE INSERT ON ai_budget_target FOR EACH ROW SET NEW.body=AI_GENERATE('test.chat', NEW.body)",
+            "CREATE PROCEDURE ai_budget_call() BEGIN SET @x=AI_GENERATE('test.chat','procedure'); INSERT INTO ai_budget_target VALUES(1,'trigger'); END",
+        ] {
+            exec(engine, session, sql);
+        }
         assert_error(
             engine,
             session,
-            "CALL audit_dynamic()",
-            ER_AI_UNSUPPORTED_CONTEXT,
+            "CALL ai_budget_call()",
+            ER_AI_BUDGET_EXCEEDED,
         );
-        assert!(mock.requests.lock().unwrap().is_empty());
+        assert_eq!(mock.requests.lock().unwrap().len(), 1);
+        assert!(
+            materialize(exec(engine, session, "SELECT * FROM ai_budget_target"))
+                .rows
+                .is_empty()
+        );
+        assert_idle();
     });
 }
 

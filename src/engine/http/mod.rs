@@ -14,7 +14,9 @@ use crate::types::QueryError;
 pub(crate) use config::{enabled, reload, set_enabled};
 pub(crate) use runtime::{call, shutdown_database, status};
 pub(crate) use scope::{
-    activate, capture, enter, enter_context, fresh_statement, sent, wrap_response, Context,
+    activate, ai_attempted, ai_attempts, bind_ai_view, capture, current as current_effects, enter,
+    enter_context, enter_generic_ai, fresh_statement, generic_ai, mark_ai_attempted, sent,
+    wrap_ai_response, wrap_response, Context,
 };
 pub(crate) fn error(code: &str, message: &str) -> QueryError {
     use crate::error::catalog::*;

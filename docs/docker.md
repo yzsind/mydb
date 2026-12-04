@@ -162,9 +162,17 @@ builder cache they must be downloaded and compiled again.
 Build concurrency defaults to one Cargo job to limit peak compiler memory on
 Docker Desktop. With more memory available, use
 `--build-arg CARGO_BUILD_JOBS=4` to increase parallelism. This does not change
-the release optimization settings or enabled features. If the build reports
-`cannot allocate memory` or rustc is killed with `SIGKILL`, check the Docker
-VM's memory allocation and other running workloads.
+the release optimization settings or enabled features. A single rustc process
+can still exceed the Docker VM's available memory even with one Cargo job.
+If the build reports `cannot allocate memory` or rustc is killed with `SIGKILL`,
+check `docker info` for the VM's total memory and review other running workloads.
+On Docker Desktop, increase **Settings > Resources > Advanced > Memory limit**
+(and swap if needed), apply the change, and rerun the build. The VM's memory
+allocation is separate from the host's physical RAM. On a host with 32 GiB of
+RAM, start with a 16 GiB VM allocation for release source builds; the required
+headroom varies with the source revision, target architecture, and other
+workloads. This is a build resource setting, not a database runtime memory
+requirement. See the [Docker Desktop resource settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced).
 
 The published image is amd64-only and has been verified locally; for other
 architectures, use the source-build instructions above.
