@@ -265,7 +265,17 @@ async fn ignore_space_handshake_and_temporal_binary_prepare() {
             .query_first("SELECT @@session.sql_mode, @@global.sql_mode")
             .unwrap()
             .unwrap();
-        assert_eq!(session_mode, global_mode);
+        assert!(session_mode.split(',').any(|mode| mode == "IGNORE_SPACE"));
+        assert_eq!(
+            session_mode
+                .split(',')
+                .filter(|mode| *mode != "IGNORE_SPACE")
+                .collect::<Vec<_>>(),
+            global_mode
+                .split(',')
+                .filter(|mode| *mode != "IGNORE_SPACE")
+                .collect::<Vec<_>>()
+        );
         client
             .change_user(mysql::ChangeUserOpts::default())
             .unwrap();

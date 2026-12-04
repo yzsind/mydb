@@ -73,8 +73,8 @@ impl MathFunction {
 
     pub(crate) fn check_arity<T>(self, name: &str, args: &[T]) -> Result<(), QueryError> {
         match self {
-            Self::Log | Self::Atan => expect_arg_range(name, args, 1, 2),
-            Self::Pow | Self::Power | Self::Atan2 => expect_arg_count(name, args, 2),
+            Self::Log | Self::Atan | Self::Atan2 => expect_arg_range(name, args, 1, 2),
+            Self::Pow | Self::Power => expect_arg_count(name, args, 2),
             _ => expect_arg_count(name, args, 1),
         }
     }
@@ -87,6 +87,15 @@ impl MathFunction {
         self.check_arity(self.name(), values)?;
         if values.iter().any(|value| matches!(value, Value::Null)) {
             return Ok(Value::Null);
+        }
+        if matches!(self, Self::Atan | Self::Atan2)
+            && values
+                .iter()
+                .any(|value| matches!(value, Value::Geometry(_) | Value::Vector(_)))
+        {
+            return Err(
+                crate::error::catalog::ER_WRONG_ARGUMENTS.error("Incorrect arguments to atan")
+            );
         }
         let x = numeric(&values[0])?;
         let result = match self {
@@ -147,7 +156,7 @@ impl MathFunction {
                 }
                 result
             }
-            Self::Atan if values.len() == 1 => x.atan(),
+            Self::Atan | Self::Atan2 if values.len() == 1 => x.atan(),
             Self::Atan | Self::Atan2 => x.atan2(numeric(&values[1])?),
             Self::Cot => {
                 let result = 1.0 / x.tan();

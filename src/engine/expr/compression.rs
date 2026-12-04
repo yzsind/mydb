@@ -151,7 +151,7 @@ fn decode(
             return Ok(None);
         }
         if status == flate2::Status::StreamEnd {
-            return Ok((out.len() == expected).then_some(out));
+            return Ok(Some(out));
         }
         if produced == 0 && decoder.total_in() as usize == start {
             // Match the existing Read decoder's EOF contract, including its
@@ -263,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn reused_decoder_rejects_corruption_and_size_mismatch_then_recovers() {
+    fn reused_decoder_rejects_corruption_and_small_size_bound_then_recovers() {
         let bytes = compress(b"data\0\xff").unwrap();
         for input in [
             &bytes[4..],
@@ -278,7 +278,10 @@ mod tests {
                     && flate2::read::ZlibDecoder::new(input)
                         .read_to_end(&mut reference)
                         .is_ok()
-                    && reference.len() == expected;
+                    && reference.len() <= expected
+                    // The Read adapter tolerates a truncated trailer. Only the
+                    // complete fixture may use a larger advertised bound.
+                    && (reference.len() == expected || input == &bytes[4..]);
                 assert_eq!(
                     uncompress(input, expected).unwrap(),
                     valid.then_some(reference)

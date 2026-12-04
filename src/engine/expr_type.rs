@@ -729,7 +729,10 @@ impl ExprType {
                 }
             }
             ExprTypeKind::Float { .. } => source.flags |= BINARY_FLAG,
-            ExprTypeKind::Bit { .. } | ExprTypeKind::Year => {
+            ExprTypeKind::Bit { .. } => {
+                source.flags = (source.flags & !BINARY_FLAG) | UNSIGNED_FLAG;
+            }
+            ExprTypeKind::Year => {
                 source.flags |= BINARY_FLAG | UNSIGNED_FLAG;
             }
             ExprTypeKind::String {
@@ -1508,7 +1511,31 @@ fn binary_type(
         | BinaryOp::BitOr
         | BinaryOp::BitXor
         | BinaryOp::ShiftLeft
-        | BinaryOp::ShiftRight => integer_result(IntegerWidth::Big, true, nullable, Some(21)),
+        | BinaryOp::ShiftRight => {
+            let binary = |value: &ExprType| {
+                matches!(
+                    value.kind,
+                    String {
+                        kind: StringKind::Binary | StringKind::Blob
+                    }
+                )
+            };
+            if binary(&left)
+                && (matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) || binary(&right))
+            {
+                let mut result = ExprType::new(
+                    String {
+                        kind: StringKind::Binary,
+                    },
+                    nullable,
+                );
+                result.max_octets = left.max_octets;
+                result.collation_id = Some(crate::charset::BINARY_COLLATION_ID);
+                result
+            } else {
+                integer_result(IntegerWidth::Big, true, nullable, Some(21))
+            }
+        }
         BinaryOp::IntDiv => integer_result(
             IntegerWidth::Big,
             matches!(left.kind, Integer { unsigned: true, .. })
@@ -2072,7 +2099,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         width: IntegerWidth::Big,
                         unsigned: true,
                     },
-                    PreparedNumericType::String => return None,
+                    PreparedNumericType::String | PreparedNumericType::JsonScalar => return None,
                 };
                 Some(ExprType::new(kind, true))
             })
@@ -2097,7 +2124,21 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
         Expr::Literal(literal) => literal_type(literal, context),
         Expr::BoundValue(value) => bound_value_type(value, context),
         Expr::UserVariable(name) => crate::engine::expr::session_user_variable(name)
-            .map(|value| bound_value_type(&value, context))
+            .map(|value| {
+                let mut result = bound_value_type(&value, context);
+                // User variables expose their SQL numeric domain, independently
+                // of the precision of the value assigned most recently.
+                if matches!(result.kind, Decimal { .. }) {
+                    result.kind = Decimal {
+                        precision: 65,
+                        scale: 30,
+                        unsigned: false,
+                    };
+                    result.max_octets = None;
+                }
+                result.nullable = true;
+                result
+            })
             // An unset session variable evaluates to NULL, including during
             // branch aggregation in stored-program expressions.
             .unwrap_or_else(|| ExprType::new(Null, true)),
@@ -2150,6 +2191,20 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
             }
         }
         Expr::Binary { left, op, right } => {
+            if (matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+                && crate::engine::expr::expr_is_numeric_hexbit_literal(left)
+                && crate::engine::expr::expr_is_numeric_hexbit_literal(right))
+                || (matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
+                    && crate::engine::expr::expr_is_numeric_hexbit_literal(left))
+            {
+                return integer_result(
+                    IntegerWidth::Big,
+                    true,
+                    infer_expr_type(left, context).nullable
+                        || infer_expr_type(right, context).nullable,
+                    Some(21),
+                );
+            }
             if matches!(
                 op,
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
@@ -2522,6 +2577,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         true,
                     );
                     result.collation_id = Some(crate::charset::BINARY_COLLATION_ID);
+                    result.coercibility = 4;
                     result
                 }
                 "EXTRACTVALUE" | "UPDATEXML" => {
@@ -2617,6 +2673,25 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         true,
                     );
                     result.collation_id = Some(context.connection_collation_id);
+                    let characters = if normalized.as_str() == "BIN_TO_UUID" {
+                        36u32
+                    } else {
+                        39u32
+                    };
+                    result.max_octets = Some(characters * u32::from(context.connection_mbmaxlen));
+                    result.coercibility = 4;
+                    result
+                }
+                "USER" | "SESSION_USER" | "SYSTEM_USER" | "CURRENT_USER" => {
+                    let mut result = ExprType::new(
+                        String {
+                            kind: StringKind::Character,
+                        },
+                        true,
+                    );
+                    result.collation_id = Some(33); // utf8mb3_general_ci
+                    result.max_octets = Some(288 * 3);
+                    result.coercibility = 3;
                     result
                 }
                 "CONCAT"
@@ -2853,6 +2928,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         true,
                     );
                     result.collation_id = Some(context.connection_collation_id);
+                    result.coercibility = 4;
                     result
                 }
                 "MD5" | "SHA" | "SHA1" | "SHA2" => {
@@ -3127,7 +3203,11 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                         ),
                         Temporal { kind, fsp } => ExprType::new(
                             Temporal {
-                                kind,
+                                kind: if kind == TemporalKind::Time {
+                                    TemporalKind::Time
+                                } else {
+                                    TemporalKind::DateTime
+                                },
                                 fsp: fsp.max(
                                     args.get(1)
                                         .map(|arg| temporal_argument_fsp(arg, context))

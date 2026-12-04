@@ -1428,3 +1428,16 @@ fn restart_ack_boundary(damage: bool, advance_catalog: bool) {
     }
     db.shutdown().unwrap();
 }
+
+#[test]
+fn release_report_backup_collects_durable_lob_reclaim_intents() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let ledger = dir.path().join("system/lob-reclaim");
+    fs::create_dir_all(&ledger).unwrap();
+    fs::write(ledger.join("1-2-3.json"), b"reclaim ownership").unwrap();
+    let files = collect_files(dir.path(), false, false, None).unwrap();
+    assert!(files
+        .iter()
+        .any(|file| file.relative == "system/lob-reclaim/1-2-3.json"));
+    crate::storage::image::validate_restore_path("system/lob-reclaim/1-2-3.json").unwrap();
+}

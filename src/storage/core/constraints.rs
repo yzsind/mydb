@@ -317,11 +317,18 @@ pub(crate) fn expand_changed_columns_for_generated(
 ) -> Option<Vec<usize>> {
     let changed_columns = changed_columns?;
     let mut expanded = changed_columns.to_vec();
-    for (idx, column) in table.columns.iter().enumerate() {
-        if column.generated_expr.is_none() {
-            continue;
-        }
-        if generated_column_references_any(column, &expanded, table) && !expanded.contains(&idx) {
+    let mut generated: smallvec::SmallVec<[(u32, usize); 8]> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.generated_expr.is_some())
+        .map(|(idx, column)| (column.logical_pos, idx))
+        .collect();
+    generated.sort_unstable();
+    for (_, idx) in generated {
+        if generated_column_references_any(&table.columns[idx], &expanded, table)
+            && !expanded.contains(&idx)
+        {
             expanded.push(idx);
         }
     }
@@ -488,24 +495,32 @@ fn build_check_constraints_for_table(
 }
 
 fn check_constraint_names_in_schema(
+    db: &Database,
     catalog: &Catalog,
     database: &str,
     excluding_table_key: Option<&str>,
-) -> BTreeSet<String> {
-    catalog
-        .tables
-        .iter()
-        .filter(|(key, table)| {
-            table.database.eq_ignore_ascii_case(database)
-                && excluding_table_key.is_none_or(|excluded| key.as_str() != excluded)
-        })
-        .flat_map(|(_, table)| {
+) -> Result<BTreeSet<String>, QueryError> {
+    let mut names = BTreeSet::new();
+    for (key, header) in &catalog.tables {
+        if !header.database.eq_ignore_ascii_case(database)
+            || excluding_table_key.is_some_and(|excluded| key == excluded)
+        {
+            continue;
+        }
+        let table = if header.columns.is_empty() {
+            db.load_table_descriptor_from_dd(header.id)?
+                .ok_or_else(|| ddl_table_not_found(key))?
+        } else {
+            header.clone()
+        };
+        names.extend(
             table
                 .check_constraints
                 .iter()
-                .map(|check| normalize_name(&check.name))
-        })
-        .collect()
+                .map(|check| normalize_name(&check.name)),
+        );
+    }
+    Ok(names)
 }
 
 fn ensure_check_constraint_names_available(
@@ -707,9 +722,13 @@ fn validate_and_prepare_generated_columns(table: &mut TableSchema) -> Result<(),
                     | Expr::GroupKeyRef { .. } => return Ok(false),
                     _ => None,
                 };
-                if let Some((other_pos, other)) =
-                    name.and_then(|name| columns.get(&name.to_ascii_lowercase()))
-                {
+                if let Some(name) = name {
+                    let Some((other_pos, other)) = columns.get(&name.to_ascii_lowercase()) else {
+                        return Err(error(
+                            crate::error::catalog::ER_BAD_FIELD_ERROR,
+                            format!("Unknown column '{name}' in default expression"),
+                        ));
+                    };
                     // CREATE may still have zero logical positions. Match the
                     // physical-position tie break used by iter_visible_columns.
                     if *other_pos == pos
@@ -887,7 +906,9 @@ fn collect_generated_expr_column(
         ));
     }
     if table.columns[idx].generated_expr.is_some()
-        && table.columns[idx].logical_pos > table.columns[generated_idx].logical_pos {
+        && (table.columns[idx].logical_pos, idx)
+            > (table.columns[generated_idx].logical_pos, generated_idx)
+    {
         return Err(error(
             crate::error::catalog::ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
             "generated column expression cannot refer to a generated column defined later",
@@ -1734,8 +1755,12 @@ fn coerce_set_assignment(
     if !unpadded.is_empty() {
         for token in unpadded.split(',') {
             if let Some(member) = enum_lookup_member(token, members, collation) {
-                if let Some(index) = members.iter().position(|candidate| candidate == &member) {
+                if let Some(index) = members.iter().position(|candidate| candidate == &member)
+                    .filter(|index| *index < u64::BITS as usize)
+                {
                     mask |= 1u64 << index;
+                } else {
+                    truncated = true;
                 }
             } else {
                 truncated = true;
@@ -1880,7 +1905,7 @@ fn coerce_to_date_string(value: Value) -> Result<String, QueryError> {
         // A typed TIME converted to DATE uses the current statement date;
         // this is observable with `SET timestamp=...` and is distinct from a
         // character string such as '23:59:59'.
-        Value::Time(_) => crate::engine::expr::session_now()
+        Value::Time(micros) => crate::engine::expr::parse_datetime(&Value::Time(micros))?
             .date()
             .format("%Y-%m-%d")
             .to_string(),
@@ -2034,15 +2059,7 @@ pub(crate) fn validate_enum_set_members(
             ),
         ));
     }
-    let key_for = |value: &str| {
-        if let Some(collation) = collation.filter(|value| !value.is_empty()) {
-            crate::charset::collation_key(collation, value)
-        } else {
-            crate::util::pad_space::pad_space_trim_end_str(value)
-                .to_ascii_lowercase()
-                .into_bytes()
-        }
-    };
+    let key_for = |value: &str| super::schema::enum_set_member_key(value, collation);
     // Key once per member: ENUM permits 65 535 entries, so a pairwise
     // duplicate scan would turn legitimate DDL into quadratic work.
     let mut seen: HashMap<Vec<u8>, usize> = HashMap::with_capacity(values.len());
@@ -2193,6 +2210,9 @@ fn value_to_coercion_string(value: &Value) -> Result<String, QueryError> {
 
 fn coerce_to_datetime_string(value: Value) -> Result<String, QueryError> {
     let s = match value {
+        Value::Time(micros) => crate::engine::expr::parse_datetime(&Value::Time(micros))?
+            .format("%Y-%m-%d %H:%M:%S%.6f")
+            .to_string(),
         Value::String(v) | Value::Decimal(v) => v,
         Value::Int(v) => {
             let s = v.to_string();
@@ -2542,51 +2562,82 @@ fn format_decimal(
         // text still returns the original 1366 error.
         let Some(formatted) = crate::util::decimal::rescale_decimal_big_str(raw, target_scale)
         else {
-            if !coercion_strict() {
-                let (prefix, clean) = decimal_numeric_prefix(raw);
-                if !clean {
-                    crate::engine::api::push_statement_warning(
-                        crate::error::ConditionLevel::Warning,
-                        crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-                        format!("Incorrect decimal value: '{raw}' for column '{column}' at row 1"),
-                    );
-                    return match prefix {
-                        Some(prefix) => format_decimal(prefix, precision, scale, column),
-                        None => Ok(if target_scale == 0 {
+            // An exponent outside the unsigned 64-bit lexical domain is an
+            // invalid decimal, rather than a valid number outside the column
+            // range. Keep this check on the failed-parse path only.
+            if raw
+                .trim()
+                .split_once(['e', 'E'])
+                .is_some_and(|(_, exponent)| {
+                    let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+                    !digits.is_empty()
+                        && digits.bytes().all(|byte| byte.is_ascii_digit())
+                        && digits.parse::<u64>().is_err()
+                })
+            {
+                let condition = crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD;
+                let message = format!(
+                    "Incorrect decimal value: '{}' for column '{column}' at row 1",
+                    crate::engine::expr::diagnostic_value(raw)
+                );
+                if coercion_strict() {
+                    return Err(condition.error(message));
+                }
+                crate::engine::api::push_statement_warning(
+                    crate::error::ConditionLevel::Warning,
+                    condition,
+                    message,
+                );
+                return Ok(if target_scale == 0 {
+                    "0".to_string()
+                } else {
+                    format!("0.{}", "0".repeat(target_scale as usize))
+                });
+            }
+            let (prefix, clean) = decimal_numeric_prefix(raw);
+            if clean {
+                if let Some((mantissa, exponent)) =
+                    prefix.and_then(|prefix| prefix.split_once(['e', 'E']))
+                {
+                    let nonzero = mantissa.bytes().any(|byte| matches!(byte, b'1'..=b'9'));
+                    if !nonzero || exponent.starts_with('-') {
+                        if nonzero {
+                            crate::engine::api::push_statement_warning(
+                                crate::error::ConditionLevel::Note,
+                                crate::error::catalog::WARN_DATA_TRUNCATED,
+                                format!("Data truncated for column '{column}' at row 1"),
+                            );
+                        }
+                        return Ok(if target_scale == 0 {
                             "0".to_string()
                         } else {
                             format!("0.{}", "0".repeat(target_scale as usize))
-                        }),
-                    };
-                }
-                if let Some(prefix) = prefix {
-                    // A complete scientific form reaches here only when its
-                    // exponent is outside the representable DECIMAL range.
-                    // Negative exponents round to zero at every legal scale;
-                    // positive exponents saturate to the destination bound.
-                    if let Some(exponent_index) = prefix.find(['e', 'E']) {
-                        let mantissa = &prefix[..exponent_index];
-                        let nonzero = mantissa
-                            .bytes()
-                            .any(|byte| byte.is_ascii_digit() && byte != b'0');
-                        let negative_exponent =
-                            prefix.as_bytes().get(exponent_index + 1) == Some(&b'-');
-                        if !nonzero || negative_exponent {
-                            return Ok(if target_scale == 0 {
-                                "0".to_string()
-                            } else {
-                                format!("0.{}", "0".repeat(target_scale as usize))
-                            });
-                        }
-                        let target_precision = precision.unwrap_or(10);
-                        let saturated = saturated_decimal_string(
-                            prefix.starts_with('-'),
-                            target_precision.saturating_sub(target_scale) as usize,
-                            target_scale as usize,
-                        );
-                        return out_of_range_1264(saturated, column);
+                        });
                     }
+                    let saturated = saturated_decimal_string(
+                        mantissa.starts_with('-'),
+                        precision.unwrap_or(10).saturating_sub(target_scale) as usize,
+                        target_scale as usize,
+                    );
+                    return out_of_range_1264(saturated, column);
                 }
+            } else if !coercion_strict() {
+                crate::engine::api::push_statement_warning(
+                    crate::error::ConditionLevel::Warning,
+                    crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
+                    format!(
+                        "Incorrect decimal value: '{}' for column '{column}' at row 1",
+                        crate::engine::expr::diagnostic_value(raw)
+                    ),
+                );
+                return match prefix {
+                    Some(prefix) => format_decimal(prefix, precision, scale, column),
+                    None => Ok(if target_scale == 0 {
+                        "0".to_string()
+                    } else {
+                        format!("0.{}", "0".repeat(target_scale as usize))
+                    }),
+                };
             }
             return Err(original.clone());
         };
@@ -2860,6 +2911,9 @@ pub(crate) fn enum_set_numeric_assignment(value: Value, source: &DataTypeKind) -
                 for token in text.split(',') {
                     let index=values.iter().position(|member|member==token)
                         .ok_or_else(||error(crate::error::catalog::WARN_DATA_TRUNCATED,"invalid SET field member"))?;
+                    if index >= u64::BITS as usize {
+                        return Err(error(crate::error::catalog::WARN_DATA_TRUNCATED, "invalid SET field member"));
+                    }
                     mask |= 1u64 << index;
                 }
             }
@@ -3265,13 +3319,39 @@ fn enforce_decimal_precision(
     Ok(mag)
 }
 
-fn coerce_to_time_string(value: Value) -> Result<String, QueryError> {
+fn coerce_to_time_string(value: Value, column: &str) -> Result<String, QueryError> {
     let s = match value {
         Value::String(v) | Value::Decimal(v) => v,
         Value::Bytes(v) => String::from_utf8_lossy(&v).to_string(),
         other => value_to_coercion_string(&other)?,
     };
-    normalize_mysql_time_input(&s)
+    normalize_mysql_time_input(&s).or_else(|original| {
+        let Ok((parts, true)) = crate::util::temporal::parse_time_duration_prefix(&s) else {
+            return Err(original);
+        };
+        let condition = crate::error::catalog::WARN_DATA_TRUNCATED;
+        let message = format!("Data truncated for column '{column}' at row 1");
+        if coercion_strict() {
+            return Err(
+                crate::error::catalog::ER_TRUNCATED_WRONG_VALUE.error(format!(
+                    "Incorrect time value: '{s}' for column '{column}' at row 1"
+                )),
+            );
+        }
+        crate::engine::api::push_statement_warning(
+            crate::error::ConditionLevel::Warning,
+            condition,
+            message,
+        );
+        Ok(format!(
+            "{}{}:{:02}:{:02}.{:06}",
+            if parts.neg { "-" } else { "" },
+            parts.hour,
+            parts.minute,
+            parts.second,
+            parts.micros
+        ))
+    })
 }
 
 /// Normalize MySQL's accepted TIME input spellings to `[-]HH:MM:SS[.frac]`.
@@ -3281,6 +3361,20 @@ fn coerce_to_time_string(value: Value) -> Result<String, QueryError> {
 /// part of a datetime. Doing this before the packed TIME codec keeps string,
 /// integer, DECIMAL and prepared-parameter lanes identical.
 fn normalize_mysql_time_input(input: &str) -> Result<String, QueryError> {
+    let invalid = || {
+        error(
+            crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+            format!("incorrect time value: '{input}'"),
+        )
+    };
+    let checked_hour = |hour: &str, day_hours: u64| {
+        hour.parse::<u64>()
+            .ok()
+            .and_then(|hour| day_hours.checked_add(hour))
+            .filter(|hour| *hour <= u64::from(u32::MAX))
+            .map(|hour| hour.min(839))
+            .ok_or_else(invalid)
+    };
     let trimmed = input.trim();
     let (negative, mut body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest.trim_start()),
@@ -3302,7 +3396,7 @@ fn normalize_mysql_time_input(input: &str) -> Result<String, QueryError> {
                     format!("incorrect time value: '{input}'"),
                 )
             })?;
-            day_hours = days.saturating_mul(24);
+            day_hours = days.checked_mul(24).ok_or_else(invalid)?;
             body = fields[1];
         }
     } else if fields.len() > 1 {
@@ -3326,17 +3420,12 @@ fn normalize_mysql_time_input(input: &str) -> Result<String, QueryError> {
         let parts = body.split(':').collect::<Vec<_>>();
         let canonical = match parts.as_slice() {
             [hour, minute, second] => {
-                let hour = hour.parse::<u64>().unwrap_or(u64::MAX);
-                format!(
-                    "{}:{}:{}",
-                    day_hours.saturating_add(hour).min(839),
-                    minute,
-                    second
-                )
+                let hour = checked_hour(hour, day_hours)?;
+                format!("{}:{}:{}", hour, minute, second)
             }
             [hour, minute] => {
-                let hour = hour.parse::<u64>().unwrap_or(u64::MAX);
-                format!("{}:{}:00", day_hours.saturating_add(hour).min(839), minute)
+                let hour = checked_hour(hour, day_hours)?;
+                format!("{}:{}:00", hour, minute)
             }
             _ => {
                 return Err(error(
@@ -3377,7 +3466,7 @@ fn normalize_mysql_time_input(input: &str) -> Result<String, QueryError> {
             &whole[whole.len() - 2..],
         ),
     };
-    let hour = hour.parse::<u64>().unwrap_or(u64::MAX).min(839);
+    let hour = checked_hour(hour, 0)?;
     let fraction = fraction.map_or(String::new(), |frac| format!(".{frac}"));
     let canonical = format!("{hour}:{minute}:{second}{fraction}");
     Ok(if negative {
@@ -3720,16 +3809,26 @@ fn coerce_value_with_unsigned(
                 }
                 other => {
                     let original = value_to_coercion_string(&other)?;
-                    match coerce_to_time_string(other).and_then(|normalized| {
+                    match coerce_to_time_string(other, column).and_then(|normalized| {
                         // Normalization has already parsed compact dates/day
                         // prefixes. Preserve the duration until the range check
                         // below, before the codec clamps or quantizes it.
-                        let parts = crate::util::temporal::parse_time_duration(&normalized).map_err(|_| {
-                            crate::error::catalog::ER_TRUNCATED_WRONG_VALUE.error("incorrect time value")
-                        })?;
+                        let parts = match crate::util::temporal::parse_time_duration(&normalized) {
+                            Ok(parts) => parts,
+                            Err(crate::util::temporal::TimeParseError::MinuteOrSecond)
+                                if !coercion_strict() =>
+                            {
+                                return out_of_range_1264(0, column)
+                            }
+                            Err(_) => {
+                                return Err(crate::error::catalog::ER_TRUNCATED_WRONG_VALUE
+                                    .error("incorrect time value"))
+                            }
+                        };
                         let magnitude = i64::from(parts.hour) * 3_600_000_000
                             + i64::from(parts.minute) * 60_000_000
-                            + i64::from(parts.second) * 1_000_000 + i64::from(parts.micros);
+                            + i64::from(parts.second) * 1_000_000
+                            + i64::from(parts.micros);
                         Ok(if parts.neg { -magnitude } else { magnitude })
                     }) {
                         Ok(micros) => {
@@ -5119,12 +5218,42 @@ fn validate_column_default_functions(column_name: &str, default: Option<&Expr>) 
     Ok(())
 }
 
-fn column_def_to_schema(mut column: ColumnDef, default_charset: &str) -> Result<ColumnSchema, QueryError> {
-    if let crate::parser::DataType::TextLength(length) = column.data_type {
-        let collation_charset = column.collation.as_deref()
+fn column_def_to_schema(
+    mut column: ColumnDef,
+    default_charset: &str,
+) -> Result<ColumnSchema, QueryError> {
+    if matches!(
+        column.data_type,
+        crate::parser::DataType::EnumSetLiterals { .. }
+    ) {
+        let collation_charset = column
+            .collation
+            .as_deref()
             .filter(|name| *name != crate::parser::BINARY_ATTRIBUTE_COLLATION)
-            .map(crate::charset::resolve_collation).transpose()?.map(|c| c.charset);
-        let charset = column.charset.as_deref().or(collation_charset).unwrap_or(default_charset);
+            .map(crate::charset::resolve_collation)
+            .transpose()?
+            .map(|c| c.charset);
+        column.data_type.resolve_enum_set_literals(
+            column
+                .charset
+                .as_deref()
+                .or(collation_charset)
+                .unwrap_or(default_charset),
+        )?;
+    }
+    if let crate::parser::DataType::TextLength(length) = column.data_type {
+        let collation_charset = column
+            .collation
+            .as_deref()
+            .filter(|name| *name != crate::parser::BINARY_ATTRIBUTE_COLLATION)
+            .map(crate::charset::resolve_collation)
+            .transpose()?
+            .map(|c| c.charset);
+        let charset = column
+            .charset
+            .as_deref()
+            .or(collation_charset)
+            .unwrap_or(default_charset);
         let width = crate::charset::resolve_charset(charset)?.max_len;
         column.data_type = crate::parser::DataType::Text(crate::storage::schema::text_length_byte_cap(length, width));
     }
@@ -5565,13 +5694,36 @@ fn validate_literal_column_default(column: &mut ColumnSchema) -> Result<(), Quer
     {
         // Instant ADD COLUMN reads this default directly for existing rows.
         // Persist the declared spelling so backfill agrees with INSERT coercion.
-        enum_lookup_member(text.trim_end_matches(' '), values, column.collation.as_deref())
-            .map(Value::String)
-            .unwrap_or(value)
-    } else if matches!(column.data_type, DataTypeKind::Enum { .. } | DataTypeKind::Set { .. }) {
+        enum_lookup_member(
+            text.trim_end_matches(' '),
+            values,
+            column.collation.as_deref(),
+        )
+        .map(Value::String)
+        .unwrap_or(value)
+    } else if matches!(
+        column.data_type,
+        DataTypeKind::Enum { .. } | DataTypeKind::Set { .. }
+    ) {
         value
     } else {
-        coerce_partition_bound(value, column).map_err(|_| invalid())?
+        let permissive_zero = !coercion_strict()
+            && matches!(
+                column.data_type,
+                DataTypeKind::Date | DataTypeKind::DateTime { .. } | DataTypeKind::Timestamp { .. }
+            )
+            && (matches!(value, Value::Int(0) | Value::UInt(0))
+                || matches!(&value, Value::String(text) if is_numeric_zero_temporal_literal(text)
+                    || matches!(text.as_str(), "0000-00-00" | "0000-00-00 00:00:00")));
+        if permissive_zero {
+            // Only the zero-date policy is relaxed. Malformed defaults and
+            // other lossy conversions retain DDL's strict validation.
+            let _ignore = DmlIgnoreCoercionGuard::new(true);
+            coerce_column_value(value, &column.name, &column.data_type, column.unsigned)
+                .map_err(|_| invalid())?
+        } else {
+            coerce_partition_bound(value, column).map_err(|_| invalid())?
+        }
     };
     validate_column_charset_value(column, &value).map_err(|_| invalid())?;
     column.default = Some(value);

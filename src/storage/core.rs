@@ -101,7 +101,7 @@ pub(crate) const SLOT_RECLAIM_QUARANTINE_CAP: usize = 4096;
 pub(crate) const SLOT_RECLAIM_QUARANTINE_DRAIN_PER_RUN: usize = 256;
 const LOB_RECLAIM_QUEUE_CAP: usize = 4096;
 const LOB_RECLAIM_DRAIN_PER_RUN: usize = 64;
-const LOB_RECLAIM_MAX_ATTEMPTS: u8 = 8;
+
 #[cfg(test)]
 static REPLICATED_TWO_OP_FAST_PATH_HITS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
@@ -588,11 +588,19 @@ struct DmlDelete {
     retain_index_entries: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LobReclaimEntry {
     table_id: u64,
     lob: LobRef,
     attempts: u8,
+}
+
+#[derive(Debug, Default)]
+struct LobReclaimSpool {
+    pending: bool,
+    rescan: bool,
+    cursor: Option<fs::ReadDir>,
 }
 
 #[derive(Debug)]
@@ -1544,6 +1552,7 @@ pub struct Database {
     /// Bounded, governor-accounted retry queue for overflow chains whose
     /// purge/rollback free hit a transient I/O or latch error.
     lob_reclaim_queue: parking_lot::Mutex<Option<LobReclaimQueue>>,
+    lob_reclaim_spool: parking_lot::Mutex<LobReclaimSpool>,
     /// DML row counters + atomicity / IGNORE / LOB lifecycle metrics
     /// (M1.A2 / A3 / A4 / D1). Cheap relaxed atomics; surfaced via
     /// `SHOW ENGINE MYDB STATUS`.
@@ -2418,6 +2427,7 @@ pub(crate) enum TableAcquireOutcome {
     /// wait edge in the global deadlock graph and returns the lock-wait error.
     Conflict {
         owner: u64,
+        mode: TableLockMode,
     },
     SchemaChanged,
 }
@@ -2495,6 +2505,29 @@ impl ShardedTableLocks {
                 .get(&table_id)
                 .is_some_and(|state| state.holders.contains_key(&txn_id)),
         )
+    }
+
+    fn try_diagnostic_blocker(
+        &self,
+        table_id: u64,
+        mode: TableLockMode,
+        observed_blocker: u64,
+        waiter: u64,
+    ) -> Option<Option<u64>> {
+        let tables = self.table_shard(table_id).try_lock()?;
+        let holders = &tables.get(&table_id)?.holders;
+        // Iterating even a sparse hash table costs work proportional to its capacity.
+        if holders.capacity() > 64
+            || TableLockMode::is_compatible(*holders.get(&observed_blocker)?, mode)
+        {
+            return None;
+        }
+        let unique = !holders.iter().any(|(owner, held)| {
+            *owner != observed_blocker
+                && *owner != waiter
+                && !TableLockMode::is_compatible(*held, mode)
+        });
+        Some(unique.then_some(observed_blocker))
     }
 
     fn holds_exclusive(&self, txn_id: u64, table_id: u64) -> bool {
@@ -2626,7 +2659,7 @@ impl ShardedTableLocks {
                 (*owner != txn_id && !TableLockMode::is_compatible(*held, mode)).then_some(*owner)
             }) {
                 tentry.waiting = true;
-                return TableAcquireOutcome::Conflict { owner };
+                return TableAcquireOutcome::Conflict { owner, mode };
             }
             state.holders.insert(txn_id, mode);
             let cleared_wait = std::mem::take(&mut tentry.waiting);
@@ -2638,7 +2671,7 @@ impl ShardedTableLocks {
             (!TableLockMode::is_compatible(*held, mode)).then_some(*owner)
         }) {
             tentry.waiting = true;
-            return TableAcquireOutcome::Conflict { owner };
+            return TableAcquireOutcome::Conflict { owner, mode };
         }
         state.holders.insert(txn_id, mode);
         if !tentry.tables.contains(&table_id) {

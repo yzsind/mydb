@@ -191,7 +191,7 @@ impl Registry {
                 // Global-scope view of a Session-only var: MySQL also
                 // returns the (global default) value, which for us is
                 // whatever the backend gives without a session context.
-                (Scope::Global, Scope::Session) => Scope::Global,
+                (Scope::Global, Scope::Session) => continue,
                 _ => scope,
             };
             let ctx = ReadCtx::new(ctx.session, ctx.db, effective_scope);
@@ -415,7 +415,13 @@ impl Registry {
                     coerced.clone(),
                 )?;
                 match effective_scope {
-                    Scope::Session => session.mark_pfs_variable_dirty(var.def.name),
+                    Scope::Session => {
+                        if matches!(var.def.name, "transaction_isolation" | "autocommit") {
+                            session.mark_pfs_variables_dirty();
+                        } else {
+                            session.mark_pfs_variable_dirty(var.def.name);
+                        }
+                    }
                     Scope::Global => {
                         self.provenance.write().insert(
                             var.def.name,

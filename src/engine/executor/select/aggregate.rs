@@ -441,10 +441,23 @@ impl AggregateSlot {
                         Literal::HexBytes(bytes) | Literal::BitBytes(bytes),
                     )) = slot_args.first()
                     {
-                        let value = bytes
-                            .iter()
-                            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
-                        slot_args[0] = Expr::Literal(Literal::UInt(value));
+                        slot_args[0] = if bytes.len() > 8 {
+                            // Keep diagnostics in evaluation, including strict
+                            // assignment handling and empty-input behavior.
+                            Expr::Function {
+                                name: "CAST".into(),
+                                args: vec![
+                                    slot_args[0].clone(),
+                                    Expr::Literal(Literal::String("UNSIGNED".into())),
+                                ],
+                                distinct: false,
+                            }
+                        } else {
+                            let value = bytes
+                                .iter()
+                                .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+                            Expr::Literal(Literal::UInt(value))
+                        };
                     }
                 }
                 Some(Self {
@@ -1358,7 +1371,7 @@ pub(crate) fn accumulate_numeric_state(
         }
         let degraded = acc.to_f64() + numeric(value)?;
         *state = NumericAggState::Float(degraded);
-        return Ok(());
+        return validate_numeric_state(state);
     }
     // Cold paths: Empty (first row in group) or already-degraded Float.
     match state {
@@ -1378,7 +1391,7 @@ pub(crate) fn accumulate_numeric_state(
             debug_assert!(false, "Exact state should be handled above");
         }
     }
-    Ok(())
+    validate_numeric_state(state)
 }
 
 /// Remove a previously-accumulated value from `state` — the inverse of
@@ -1529,6 +1542,16 @@ pub(crate) fn accumulate_numeric_state_float(state: &mut NumericAggState, value:
             *state = NumericAggState::Float(acc.to_f64() + value);
         }
     }
+}
+
+pub(crate) fn validate_numeric_state(state: &NumericAggState) -> Result<(), QueryError> {
+    if matches!(state, NumericAggState::Float(value) if !value.is_finite()) {
+        return Err(error(
+            crate::error::catalog::ER_DATA_OUT_OF_RANGE,
+            "DOUBLE value is out of range in aggregate",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn numeric_state_to_f64(state: &NumericAggState) -> f64 {
@@ -2044,6 +2067,7 @@ impl Accumulator for SumAcc {
     }
     fn update_f64(&mut self, value: f64) -> Result<(), QueryError> {
         accumulate_numeric_state_float(&mut self.state, value);
+        validate_numeric_state(&self.state)?;
         Ok(())
     }
     fn update_batch(&mut self, values: &[Value]) -> Result<(), QueryError> {
@@ -2056,6 +2080,7 @@ impl Accumulator for SumAcc {
         // sum_charge at sf>=5 sits exactly on that edge). `Float` inputs
         // stay Double; mixed runs already widened to Float in
         // `accumulate_numeric_state`.
+        validate_numeric_state(&self.state)?;
         Ok(numeric_state_to_value(&self.state))
     }
     fn heap_bytes(&self) -> usize {
@@ -2114,6 +2139,7 @@ impl Accumulator for AvgAcc {
     }
     fn update_f64(&mut self, value: f64) -> Result<(), QueryError> {
         accumulate_numeric_state_float(&mut self.state, value);
+        validate_numeric_state(&self.state)?;
         self.n += 1;
         Ok(())
     }
@@ -2121,6 +2147,7 @@ impl Accumulator for AvgAcc {
         numeric_update_batch::<true>(&mut self.state, &mut self.n, values)
     }
     fn finalize(self: Box<Self>) -> Result<Value, QueryError> {
+        validate_numeric_state(&self.state)?;
         Ok(finalize_avg_value(&self.state, self.n))
     }
     fn heap_bytes(&self) -> usize {

@@ -344,6 +344,15 @@ impl Database {
     }
 
     pub fn recyclebin_entry(&self, name: &str) -> Result<crate::recyclebin::Entry, QueryError> {
+        self.find_recyclebin_entry(name)?.ok_or_else(|| {
+            crate::recyclebin::failure(format!("recycle-bin object '{name}' does not exist"))
+        })
+    }
+
+    fn find_recyclebin_entry(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::recyclebin::Entry>, QueryError> {
         let normalized = normalize_name(name);
         let name = normalized.as_str();
         let id = name
@@ -361,13 +370,11 @@ impl Database {
             if let Some(row) = self.read_row_at(&schema, dd_id, row_id, snapshot.txn)? {
                 let entry = crate::recyclebin::Entry::decode(&row.values)?;
                 if entry.id == id {
-                    return Ok(entry);
+                    return Ok(Some(entry));
                 }
             }
         }
-        Err(crate::recyclebin::failure(format!(
-            "recycle-bin object '{name}' does not exist"
-        )))
+        Ok(None)
     }
 
     fn recycle_drop_tables(&self, names: &[String], if_exists: bool) -> Result<(), QueryError> {
@@ -562,7 +569,7 @@ impl Database {
         }
         {
             let catalog = self.catalog_read()?;
-            let names = check_constraint_names_in_schema(&catalog, &restored.database, None);
+            let names = check_constraint_names_in_schema(self, &catalog, &restored.database, None)?;
             ensure_check_constraint_names_available(&names, &restored.check_constraints)?;
         }
         self.validate_recycle_restore_dependencies(&restored)?;
@@ -803,7 +810,7 @@ impl Database {
             for entry in entries {
                 crate::engine::cancel::check_cancelled()?;
                 if !entry.purging {
-                    self.purge_recycled_table(&entry.name())?;
+                    self.purge_recycled_candidate(&entry.name(), false, true)?;
                 }
             }
             if cursor.is_none() {
@@ -813,12 +820,33 @@ impl Database {
     }
 
     fn purge_recycled_table_inner(&self, name: &str, background: bool) -> Result<(), QueryError> {
+        self.purge_recycled_candidate(name, background, background)
+    }
+
+    fn purge_recycled_candidate(
+        &self,
+        name: &str,
+        background: bool,
+        skip_missing: bool,
+    ) -> Result<(), QueryError> {
         // Unpublished IDs cannot be purge targets. Taking their namespace
         // lease first could invert DROP's catalog -> new-name lock order.
-        self.recyclebin_entry(name)?;
+        if self.find_recyclebin_entry(name)?.is_none() {
+            return if skip_missing {
+                Ok(())
+            } else {
+                self.recyclebin_entry(name).map(|_| ())
+            };
+        }
         let _mdl = self.recyclebin_exclusive_mdl(name, None, background)?;
         let _serial = self.recyclebin_catalog_lock(background)?;
-        let mut entry = self.recyclebin_entry(name)?;
+        let Some(mut entry) = self.find_recyclebin_entry(name)? else {
+            return if skip_missing {
+                Ok(())
+            } else {
+                self.recyclebin_entry(name).map(|_| ())
+            };
+        };
         if entry.purging {
             return Ok(());
         }
@@ -1091,7 +1119,9 @@ impl Database {
                 Err(err) => return Err(err),
             };
             // A durable PURGING decision is the only authority to unlink.
-            let current = self.recyclebin_entry(&entry.name())?;
+            let Some(current) = self.find_recyclebin_entry(&entry.name())? else {
+                continue;
+            };
             if !current.purging || current.table_id != entry.table_id {
                 continue;
             }

@@ -122,6 +122,12 @@ fn qualify_statement_tables_inner(
                 _ => {}
             }
         }
+        crate::parser::QueryMut::Other(Statement::LoadData(stmt)) => {
+            stmt.table = qualify_table_name(session, &stmt.table);
+            for (_, expr) in &mut stmt.set_clauses {
+                qualify_expr_tables(db, session, expr)?;
+            }
+        }
         crate::parser::QueryMut::Other(Statement::Insert(stmt)) => {
             stmt.table = qualify_table_name(session, &stmt.table);
             match &mut stmt.source {

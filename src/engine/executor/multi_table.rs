@@ -1142,6 +1142,11 @@ pub(super) fn execute_multi_update(
     for assignment in &mut stmt.assignments {
         super::dml::materialize_subqueries(db, txn, &mut assignment.value)?;
     }
+    for join in &mut stmt.joins {
+        if let Some(condition) = &mut join.condition {
+            super::dml::materialize_subqueries(db, txn, condition)?;
+        }
+    }
     // M4 — MySQL allows RIGHT JOIN in multi-table UPDATE; rewrite the common
     // lone two-table `a RIGHT JOIN b` into the equivalent `b LEFT JOIN a`
     // (order reversed) so the LEFT-only join machinery handles it. Must run
@@ -1203,6 +1208,13 @@ pub(super) fn execute_multi_update(
             return Err(crate::error::catalog::ER_BAD_FIELD_ERROR.error("ROWID is read-only"));
         }
         if participant.schema.columns[col_idx].generated_expr.is_some() {
+            if super::dml::update_expr_is_generated_default(
+                &assignment.value,
+                &participant.schema.columns[col_idx].name,
+            ) {
+                assignments_per_participant.entry(p_idx).or_default();
+                continue;
+            }
             return Err(error(
                 crate::error::catalog::ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
                 format!(
@@ -1609,6 +1621,15 @@ pub(super) fn execute_multi_delete(
             super::cte::materialize_dml_join_sources(db, session, &mut stmt.joins, registry)?;
             execute_multi_delete(db, session, txn, stmt, registry)
         });
+    }
+
+    if let Some(selection) = &mut stmt.selection {
+        super::dml::materialize_subqueries(db, txn, selection)?;
+    }
+    for join in &mut stmt.joins {
+        if let Some(condition) = &mut join.condition {
+            super::dml::materialize_subqueries(db, txn, condition)?;
+        }
     }
 
     // Normalise a lone `a RIGHT JOIN b` to `b LEFT JOIN a` before building the

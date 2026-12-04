@@ -228,11 +228,11 @@ impl Document {
                     }
                     stack.pop();
                     self.nodes[id].end = self.nodes.len();
-                    self.nodes[id].span.1 = p + 1;
                     t = scan(s, &mut p);
                     if t.kind != b'>' {
                         return Err(unexpected(t, "'>'").into());
                     }
+                    self.nodes[id].span.1 = p;
                     continue;
                 }
                 let question = t.kind == b'?';
@@ -287,22 +287,19 @@ impl Document {
                     }
                 }
                 let closed = t.kind == b'/' || question || exclam;
-                let mut tag_end = p.saturating_add(1);
                 if t.kind == b'/' {
-                    tag_end = p.saturating_add(1);
                     t = scan(s, &mut p);
                 }
                 if question {
                     if t.kind != b'?' {
                         return Err(unexpected(t, "'?'").into());
                     }
-                    tag_end = p.saturating_add(1);
                     t = scan(s, &mut p);
                 }
                 if closed {
                     stack.pop();
                     self.nodes[id].end = self.nodes.len();
-                    self.nodes[id].span.1 = tag_end.min(s.len());
+                    self.nodes[id].span.1 = p.min(s.len());
                 }
                 if t.kind != b'>' {
                     return Err(unexpected(t, "'>'").into());

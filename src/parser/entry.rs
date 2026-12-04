@@ -1845,6 +1845,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
         let sql = rewrite_sql(sql, normalize_assignment_operator);
         let sql = rewrite_sql(sql, rewrite_digit_leading_alias);
         let sql = if head_is(b"CREATE") || head_is(b"ALTER") {
+            let sql = rewrite_sql(sql, preserve_enum_set_member_octets);
             let sql = rewrite_sql(sql, rewrite_enum_set_legacy_literals);
             rewrite_sql(sql, rewrite_double_quoted_comments)
         } else {

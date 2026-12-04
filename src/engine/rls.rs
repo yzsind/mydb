@@ -1604,6 +1604,7 @@ pub fn scan_filter(
     let Some(bound) = binding(db, table, Command::Select, false)? else {
         return Ok(user);
     };
+    crate::engine::cbo::trace::redact_row_security();
     let mut guarded = bound.guarded;
     let mut policy = bound.expression.clone();
     if require_update {
@@ -1617,21 +1618,41 @@ pub fn scan_filter(
         names: Vec<String>,
         columns: std::collections::HashSet<String>,
         unknown_columns: bool,
+        renames: Vec<(String, String)>,
     }
     struct Qualify<'a> {
         alias: &'a str,
         table: &'a TableSchema,
         db: &'a Database,
         scopes: Vec<Scope>,
+        reserved: String,
+        next_alias: usize,
     }
     impl crate::parser::visit::AstVisitorMut for Qualify<'_> {
         fn enter_select(&mut self, select: &mut crate::parser::Select) {
             let mut scope = Scope::default();
             for source in select
                 .from
-                .iter()
-                .chain(select.joins.iter().map(|j| &j.table))
+                .iter_mut()
+                .chain(select.joins.iter_mut().map(|j| &mut j.table))
             {
+                let original = source
+                    .alias
+                    .as_deref()
+                    .unwrap_or_else(|| source.name.rsplit('.').next().unwrap_or(&source.name));
+                if original.eq_ignore_ascii_case(self.alias) {
+                    let replacement = loop {
+                        self.next_alias += 1;
+                        let candidate = format!("__mydb_rls_inner_{}", self.next_alias);
+                        if !self.reserved.contains(&candidate) {
+                            break candidate;
+                        }
+                    };
+                    scope
+                        .renames
+                        .push((original.to_ascii_lowercase(), replacement.clone()));
+                    source.alias = Some(replacement);
+                }
                 if let Some(alias) = &source.alias {
                     scope.names.push(alias.to_ascii_lowercase());
                 } else {
@@ -1659,6 +1680,27 @@ pub fn scan_filter(
             self.scopes.pop();
         }
         fn enter_expr(&mut self, expr: &mut Expr) {
+            if let Expr::CompoundIdentifier(parts) = expr {
+                if parts.len() == 2 {
+                    for scope in self.scopes.iter().rev() {
+                        if let Some((_, replacement)) = scope
+                            .renames
+                            .iter()
+                            .find(|(old, _)| old.eq_ignore_ascii_case(&parts[0]))
+                        {
+                            parts[0] = replacement.clone();
+                            return;
+                        }
+                        if scope
+                            .names
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(&parts[0]))
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
             match expr {
                 Expr::Identifier(name)
                     if self.scopes.is_empty()
@@ -1688,8 +1730,23 @@ pub fn scan_filter(
             }
         }
     }
+    let reserved = if crate::parser::visit::any_expr(&policy, |node| {
+        matches!(
+            node,
+            Expr::Subquery(_)
+                | Expr::Exists { .. }
+                | Expr::InSubquery { .. }
+                | Expr::QuantifiedComparison { .. }
+        )
+    }) {
+        format!("{policy:?}").to_ascii_lowercase()
+    } else {
+        String::new()
+    };
     crate::parser::visit::visit_expr_mut(
         &mut Qualify {
+            reserved,
+            next_alias: 0,
             alias: alias.unwrap_or(&table.name),
             table,
             db,

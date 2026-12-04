@@ -308,3 +308,10 @@ trailing garbage, padding between gzip members, and raw RFC 1951 deflate streams
 HTTP/1 responses also have a transport header-count bound in addition to the
 configured header-byte limit. Malformed or oversized transport headers are
 reported as invalid responses without echoing potentially sensitive header data.
+
+On Unix, node policy and CA files must be regular files owned by root or the
+server account, without group/other write permission. Symbolic links are
+rejected. The same checks apply to AI configuration and CA files.
+Each HTTP principal may hold at most its effective `max_inflight` number of
+waiting requests, also bounded by the global queue ceiling. Waiting slots are
+released on cancellation, admission failure, or dispatch.

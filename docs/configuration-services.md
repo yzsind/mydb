@@ -63,6 +63,7 @@ for the `/mcp` endpoint, authentication and `mcp_*` limits.
 | `rest_ssl_cert`, `rest_ssl_key` | Unset; supply both or neither |
 | `rest_max_connections` | `512` |
 | `rest_max_sessions` | `256`; also subject to SQL connection limits |
+| `rest_max_sessions_per_key` | `min(64, max(1, rest_max_sessions / 4))`; persistent and temporary sessions share this per-key quota |
 | `rest_max_inflight` | `64` |
 | `rest_max_request_bytes` | `8388608` |
 | `rest_max_header_bytes` | `16384` |

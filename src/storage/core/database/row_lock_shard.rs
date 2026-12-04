@@ -386,7 +386,15 @@ impl ShardedRowLocks {
                     );
                     drop(shard);
                     return RowAcquireOutcome::Acquired {
-                        cleared_wait: self.clear_waiting(txn_id, Some(key)),
+                        cleared_wait: if upgraded && record_log {
+                            self.finish_grant(
+                                txn_id,
+                                Some(HeldLock::RowUpgrade(table_id, row_id)),
+                                key,
+                            )
+                        } else {
+                            self.clear_waiting(txn_id, Some(key))
+                        },
                     };
                 }
                 LockOwnerCheck::CanShare => {
@@ -663,6 +671,20 @@ impl ShardedRowLocks {
 
     fn release_held(&self, txn_id: u64, held: &HeldLock, freed: &mut Vec<(u64, RowId)>) {
         match held {
+            HeldLock::RowUpgrade(table_id, row_id) => {
+                if let Some(state) = self
+                    .row_shard((*table_id, *row_id))
+                    .lock()
+                    .locks
+                    .get_mut(&(*table_id, *row_id))
+                {
+                    if state.sole_owner(txn_id) {
+                        state.mode = LockMode::Shared;
+                    }
+                }
+                freed.push((*table_id, *row_id));
+            }
+
             HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
                 self.release_row_owner(*table_id, *row_id, txn_id);
                 freed.push((*table_id, *row_id));
@@ -774,7 +796,9 @@ impl ShardedRowLocks {
     /// Reinstate a recovered/prepared row lock (XA crash-recovery migration).
     pub(crate) fn reinstate(&self, txn_id: u64, held: HeldLock) {
         match &held {
-            HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
+            HeldLock::Row(table_id, row_id)
+            | HeldLock::RowMode(table_id, row_id, _)
+            | HeldLock::RowUpgrade(table_id, row_id) => {
                 let mode = if let HeldLock::RowMode(_, _, m) = &held {
                     *m
                 } else {
@@ -818,7 +842,7 @@ impl ShardedRowLocks {
     }
 
     /// Export effective modes, not acquisition-log modes: batches may be
-    /// shared and a later S -> X upgrade does not append another log entry.
+    /// shared and later S -> X upgrades have separate rollback log entries.
     pub(crate) fn prepared_rows_for_txn(&self, txn_id: u64) -> Vec<(u64, RowId, LockMode)> {
         let log = self
             .txn_shard(txn_id)
@@ -843,7 +867,9 @@ impl ShardedRowLocks {
         };
         for held in log {
             match held {
-                HeldLock::Row(table, row) | HeldLock::RowMode(table, row, _) => visit(table, row),
+                HeldLock::Row(table, row)
+                | HeldLock::RowMode(table, row, _)
+                | HeldLock::RowUpgrade(table, row) => visit(table, row),
                 HeldLock::Rows(table, rows) => {
                     for row in rows {
                         visit(table, row);
@@ -1283,6 +1309,35 @@ mod audit_reinstate_tests {
         assert!(matches!(
             locks.try_acquire_without_wait(3, 9, row, LockMode::Exclusive, true),
             RowAcquireOutcome::Conflict { .. }
+        ));
+    }
+    #[test]
+    fn pre_release_audit_failed_upgrade_restores_shared_batch_lock() {
+        let locks = ShardedRowLocks::new();
+        let row = RowId::new(1, 1);
+        assert!(locks
+            .lock_rows_batch_nonblocking(1, 9, &[row], LockMode::Shared)
+            .0
+            .is_empty());
+        let savepoint = locks.row_log_len(1);
+        assert!(matches!(
+            locks.try_acquire(1, 9, row, LockMode::Exclusive, true),
+            RowAcquireOutcome::Acquired { .. }
+        ));
+        locks.restore_savepoint(1, savepoint);
+        assert!(matches!(
+            locks.try_acquire_without_wait(2, 9, row, LockMode::Shared, true),
+            RowAcquireOutcome::Acquired { .. }
+        ));
+        assert!(matches!(
+            locks.try_acquire_without_wait(3, 9, row, LockMode::Exclusive, true),
+            RowAcquireOutcome::Conflict { .. }
+        ));
+        locks.release_txn(1);
+        locks.release_txn(2);
+        assert!(matches!(
+            locks.try_acquire_without_wait(3, 9, row, LockMode::Exclusive, true),
+            RowAcquireOutcome::Acquired { .. }
         ));
     }
 }

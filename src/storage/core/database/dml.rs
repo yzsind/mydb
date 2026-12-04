@@ -3751,13 +3751,7 @@ impl Database {
         };
         let cascade_savepoint = (txn.txn_id != 0
             && Self::fk_parent_update_may_affect_references(table, effective_changed_columns)
-            && table.fk_referenced_by.iter().any(|fk| {
-                !matches!(
-                    fk.on_update,
-                    crate::storage::ReferentialAction::Restrict
-                        | crate::storage::ReferentialAction::NoAction
-                )
-            }))
+            && !table.fk_referenced_by.is_empty())
         .then(|| self.statement_savepoint(txn.txn_id))
         .transpose()?;
         let held_before =
@@ -3986,6 +3980,7 @@ impl Database {
                 // a sparse record cannot represent without leaking them.
                 let sparse_cols: Option<&[usize]> = if undo_delta_rewrite_enabled()
                     && before_external.is_empty()
+                    && Self::row_lobs_stay_inline(&table.row_codec, &new_values)
                     && effective_changed_columns
                         .map(|c| !c.is_empty())
                         .unwrap_or(false)
@@ -4281,7 +4276,17 @@ impl Database {
                     }
                     return Err(err);
                 }
-                let routed = table.route_row_to_partition(&new_values)?;
+                let routed = match table.route_row_to_partition(&new_values) {
+                    Ok(routed) => routed,
+                    Err(err) if ignore_check_errors && ignorable_update_error(&err) => {
+                        crate::engine::api::push_statement_condition(
+                            crate::error::ConditionLevel::Warning,
+                            &err,
+                        );
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
                 let target_storage_id = routed.storage_id;
                 self.cache_auto_increment_from_updated_values(
                     table,
@@ -4705,7 +4710,7 @@ impl Database {
         )?;
         let result = heap
             .read()
-            .apply_prepared_mvcc_patch(txn.txn_id, undo_id, prepared);
+            .apply_prepared_mvcc_patch(txn.txn_id, undo_id, prepared, self);
         result
     }
 
@@ -4718,6 +4723,11 @@ impl Database {
         row_id: RowId,
         old_values: &[Value],
     ) -> Result<(), QueryError> {
+        // Keep the removed key reserved until commit or rollback, as on
+        // the non-partitioned delete path.
+        let mut unique_locks = Vec::new();
+        self.collect_unique_key_locks_for_values(table, old_values, &mut unique_locks)?;
+        self.lock_unique_keys_nonblocking(txn.txn_id, unique_locks)?;
         self.record_alter_copy_touched_rows(
             txn.txn_id,
             table.id,
@@ -5019,6 +5029,9 @@ impl LobRuntimeKnob {
 /// Non-ignorable errors (syntax, missing table, lock-wait, deadlock, …)
 /// still propagate.
 pub(crate) fn ignorable_update_error(error: &QueryError) -> bool {
+    if error.is_from_trigger() {
+        return false;
+    }
     // 1526 — "table has no partition for value" (INSERT/UPDATE onto a
     //        RANGE/LIST partitioned table whose key doesn't fit any
     //        partition). MySQL 8.0 with IGNORE downgrades this to a

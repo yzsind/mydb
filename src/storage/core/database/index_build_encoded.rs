@@ -5596,6 +5596,12 @@ impl Database {
         INDEX_BUILD_ROWS.fetch_add(visible_rows, Ordering::Relaxed);
         INDEX_BUILD_HEAP_SCANS.fetch_add(1, Ordering::Relaxed);
 
+        drop(process_progress);
+        let output_progress = crate::engine::cancel::enter_work(
+            "index_build_output",
+            "indexes_written",
+            Some(sorters.len() as u64),
+        );
         let validations = Mutex::new(HashMap::new());
         let write_one = |index: IndexSchema,
                          program: Arc<CompiledIndexKeyProgram>,
@@ -5657,7 +5663,11 @@ impl Database {
         crate::util::thread_spawn::scope(|scope| -> Result<(), QueryError> {
             let mut handles = Vec::with_capacity(outer_degree);
             for _ in 0..outer_degree {
-                handles.push(scope.spawn(|| -> Result<(), QueryError> {
+                let mut progress = output_progress.as_ref().map(|work| work.worker_meter());
+                let receiver = &receiver;
+                let cancelled = &cancelled;
+                let write_one = &write_one;
+                handles.push(scope.spawn(move || -> Result<(), QueryError> {
                     loop {
                         if cancelled.load(Ordering::Acquire) {
                             return Ok(());
@@ -5677,6 +5687,9 @@ impl Database {
                         if let Err(err) = write_one(index, program, sorted) {
                             cancelled.store(true, Ordering::Release);
                             return Err(err);
+                        }
+                        if let Some(progress) = progress.as_mut() {
+                            progress.advance(1);
                         }
                     }
                 }));

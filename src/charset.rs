@@ -67,6 +67,37 @@ pub struct CharsetInfo {
     pub client_allowed: bool,
 }
 
+/// A metadata label limit is measured in encoded octets. Return a source
+/// slice so neither UTF-8 nor a multibyte destination character is split.
+pub(crate) fn prefix_with_encoded_byte_limit<'a>(
+    charset: Option<&'static CharsetInfo>,
+    text: &'a str,
+    limit: usize,
+) -> &'a str {
+    if charset.is_none_or(|info| matches!(info.name, "utf8mb4" | "utf8mb3" | "binary")) {
+        let mut end = text.len().min(limit);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return &text[..end];
+    }
+    let charset = charset.unwrap();
+    if text.len() <= limit / usize::from(charset.max_len.max(1)) {
+        return text;
+    }
+    let mut bytes = 0;
+    for (index, character) in text.char_indices() {
+        let mut buffer = [0; 4];
+        let width =
+            encode_string_lossy_cow_info(Some(charset), character.encode_utf8(&mut buffer)).len();
+        if bytes + width > limit {
+            return &text[..index];
+        }
+        bytes += width;
+    }
+    text
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollationInfo {
     pub name: &'static str,
@@ -1223,6 +1254,44 @@ pub fn decode_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
             Ok(decoded.into_owned())
         }
     }
+}
+
+/// DDL member literals retain the longest well-formed character prefix.
+/// Decode one character at a time only after the ordinary decoder fails.
+pub(crate) fn decode_bytes_prefix(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
+    let info = resolve_charset(charset)?;
+    if let Ok(text) = decode_bytes(info.name, bytes) {
+        return Ok(text);
+    }
+    if matches!(info.name, "utf8mb4" | "utf8mb3") {
+        let valid =
+            std::str::from_utf8(bytes).map_or_else(|error| error.valid_up_to(), |_| bytes.len());
+        let text = std::str::from_utf8(&bytes[..valid]).unwrap();
+        let end = if info.name == "utf8mb3" {
+            text.char_indices()
+                .find(|(_, ch)| *ch as u32 > 0xffff)
+                .map_or(text.len(), |(index, _)| index)
+        } else {
+            text.len()
+        };
+        return Ok(text[..end].to_string());
+    }
+    let mut out = String::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let character =
+            (1..=usize::from(info.max_len).min(bytes.len() - offset)).find_map(|width| {
+                decode_bytes(info.name, &bytes[offset..offset + width])
+                    .ok()
+                    .map(|text| (width, text))
+            });
+        let Some((width, text)) = character else {
+            break;
+        };
+        out.push_str(&text);
+        offset += width;
+    }
+    Ok(out)
 }
 
 /// Validate source octets without materializing decoded text on the common

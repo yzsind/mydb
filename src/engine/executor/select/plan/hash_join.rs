@@ -1818,7 +1818,7 @@ impl JoinedResidualPre {
         let value = crate::engine::expr_program::with_eval_scratch(|scratch| {
             self.program.eval_source(&source, scratch)
         })?;
-        Ok(crate::engine::expr::truthy(&value))
+        Ok(crate::engine::expr::predicate_truthy(&value))
     }
 
     /// Batch evaluation entry that reuses a scratch across a block: Block-NL borrows an
@@ -1837,7 +1837,7 @@ impl JoinedResidualPre {
             left_len: self.left_len,
         };
         let value = self.program.eval_source(&source, scratch)?;
-        Ok(crate::engine::expr::truthy(&value))
+        Ok(crate::engine::expr::predicate_truthy(&value))
     }
 
     /// Equivalent to `compile`, but the templates come from column metadata slices (used by chained streaming
@@ -1940,7 +1940,7 @@ impl JoinedResidualPre {
         let value = crate::engine::expr_program::with_eval_scratch(|scratch| {
             self.program.eval_source(&source, scratch)
         })?;
-        Ok(crate::engine::expr::truthy(&value))
+        Ok(crate::engine::expr::predicate_truthy(&value))
     }
 
     /// Picks the argument order from where build sits in the joined row.

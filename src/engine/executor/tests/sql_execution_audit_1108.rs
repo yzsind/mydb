@@ -2800,7 +2800,6 @@ fn audit1108_odku_binds_bare_alias_columns_and_rejects_ambiguity() {
     }
     for statement in [
         "INSERT INTO odku VALUES(1,10,9) AS nw(id,u,c) ON DUPLICATE KEY UPDATE c=c+1",
-        "INSERT INTO odku VALUES(1,10,9) AS nw ON DUPLICATE KEY UPDATE c=c+1",
         "INSERT INTO odku VALUES(1,10,9) AS nw(id,uu,cc) ON DUPLICATE KEY UPDATE c=id+1",
     ] {
         assert_eq!(
@@ -2814,6 +2813,10 @@ fn audit1108_odku_binds_bare_alias_columns_and_rejects_ambiguity() {
         .execute("INSERT INTO odku VALUES(1,10,9) AS nw ON DUPLICATE KEY UPDATE c=nw.c+odku.c")
         .unwrap();
     assert_eq!(rows(&engine, "SELECT c FROM odku"), vec![vec!["20"]]);
+    engine
+        .execute("INSERT INTO odku VALUES(1,10,9) AS nw ON DUPLICATE KEY UPDATE c=c+1")
+        .unwrap();
+    assert_eq!(rows(&engine, "SELECT c FROM odku"), vec![vec!["21"]]);
 }
 
 fn fixture(sql: &[&str]) -> (tempfile::TempDir, StorageQueryEngine) {

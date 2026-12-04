@@ -7748,6 +7748,9 @@ impl HashAggregateCore {
                 && matches!(batch.columns()[spec.input_column], ColumnVector::F64 { .. } | ColumnVector::Null { .. }));
         let numeric_sum = decimal_scale.is_some() || float_sum;
         if self.shared_spill.is_some()
+            // Existing spill files retain this domain for the entire operator.
+            // Dictionary arenas cannot adopt a fixed-width/zero radix hash.
+            && !matches!(self.compact_partition_hash, Some(CompactPartitionHash::Fixed(_) | CompactPartitionHash::Zero))
             && !self.dictionary_probed
             && visible_rows != 0
             && (numeric_sum
@@ -11695,6 +11698,79 @@ pub fn run_hash_agg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_audit_20261203_numeric_fallback_keeps_spill_partition_domain() {
+        for deferred in [false, true] {
+            let schema = schema_key_decimal(2);
+            let specs = vec![AggregateSpec {
+                func: AggregateKind::Sum,
+                input_column: 1,
+                comparison_collation: None,
+            }];
+            let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+            let spill = Arc::new(SharedHashAggSpill::new(
+                root.path().to_path_buf(),
+                schema.clone(),
+                &[0],
+                specs.clone(),
+            ));
+            let mut worker =
+                HashAggregateCore::new(vec![0], specs.clone()).with_shared_spill(spill.clone());
+            worker.set_input_schema(schema.clone());
+            if deferred {
+                worker.enable_parallel_i64_decimal_dedup();
+            }
+            worker
+                .consume_batch(&decimal_batch(
+                    &schema,
+                    vec![Value::Int(1); 128],
+                    vec![Value::DecimalCompact(100, 2); 128],
+                ))
+                .unwrap();
+            assert!(worker.fixed_width.is_some());
+            let old_domain =
+                std::mem::discriminant(worker.compact_partition_hash.as_ref().unwrap());
+            // A text epoch can admit a numeric dictionary after fixed-width spill.
+            worker
+                .consume_batch(&decimal_batch(
+                    &schema,
+                    vec![Value::String("other".into()); 128],
+                    vec![Value::DecimalCompact(100, 2); 128],
+                ))
+                .unwrap();
+            assert_eq!(
+                worker
+                    .compact_partition_hash
+                    .as_ref()
+                    .map(std::mem::discriminant),
+                Some(old_domain)
+            );
+            worker
+                .consume_batch(&decimal_batch(
+                    &schema,
+                    vec![Value::Int(1); 128],
+                    vec![Value::DecimalCompact(100, 2); 128],
+                ))
+                .unwrap();
+            let partials = vec![
+                (0..NUM_PARTITIONS)
+                    .map(|p| worker.take_partition_merged_snapshot(p).unwrap())
+                    .collect(),
+                spill.partition_snapshots().unwrap(),
+            ];
+            let result = merge_worker_partition_snapshots(partials, &specs).unwrap();
+            assert_eq!(
+                result.len(),
+                2,
+                "the same SQL key must be finalized exactly once"
+            );
+            assert_eq!(
+                result.iter().find(|row| row[0] == Value::Int(1)).unwrap()[1].to_display_string(),
+                "256.00"
+            );
+        }
+    }
 
     #[test]
     fn dense_average_workers_share_partition_hash_with_short_batches() {

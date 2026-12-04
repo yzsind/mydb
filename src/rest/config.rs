@@ -13,6 +13,7 @@ pub struct RestConfig {
     pub key: Option<PathBuf>,
     pub max_connections: usize,
     pub max_sessions: usize,
+    pub max_sessions_per_key: usize,
     pub max_inflight: usize,
     pub max_request_bytes: usize,
     pub max_header_bytes: usize,
@@ -93,6 +94,8 @@ impl RestConfig {
                 "REST default timeout exceeds maximum",
             ));
         }
+        let max_sessions = n("MAX_SESSIONS", "256")? as usize;
+        let default_key_limit = (max_sessions / 4).clamp(1, 64).to_string();
         Ok(Self {
             enabled,
             addr: SocketAddr::new(host, port),
@@ -102,7 +105,8 @@ impl RestConfig {
             key,
             max_connections: crate::mysql::connection_manager::configure_open_files_limit()
                 .effective_max_connections(n("MAX_CONNECTIONS", "512")? as usize),
-            max_sessions: n("MAX_SESSIONS", "256")? as usize,
+            max_sessions,
+            max_sessions_per_key: n("MAX_SESSIONS_PER_KEY", &default_key_limit)? as usize,
             max_inflight: n("MAX_INFLIGHT", "64")? as usize,
             max_request_bytes: n("MAX_REQUEST_BYTES", "8388608")? as usize,
             max_header_bytes: n("MAX_HEADER_BYTES", "16384")? as usize,

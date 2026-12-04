@@ -292,7 +292,7 @@ async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
         mydb::replication::prepare_private_metadata_directory(&data_dir)?;
         // Reject corrupt role metadata before recovery can mistake a physical
         // replica for a standalone database and undo its in-flight source work.
-        mydb::repl::role::load(&data_dir)?;
+        mydb::repl::role::load_or_init(&data_dir)?;
         mydb::repl::maybe_bootstrap_replica(&data_dir)
             .await
             .map_err(startup_error)?;

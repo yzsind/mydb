@@ -688,6 +688,12 @@ pub(crate) fn rewrite_enum_set_dml(db: &Database, statement: &mut crate::parser:
     };
     match statement {
         Statement::Update(stmt) => {
+            for order in &mut stmt.order_by {
+                rewrite(&mut order.expr);
+                if let Some(entry) = columns.resolve(&order.expr) {
+                    order.expr = ordinal_call(order.expr.clone(), &entry);
+                }
+            }
             for assignment in &mut stmt.assignments {
                 rewrite(&mut assignment.value);
             }
@@ -701,6 +707,12 @@ pub(crate) fn rewrite_enum_set_dml(db: &Database, statement: &mut crate::parser:
             }
         }
         Statement::Delete(stmt) => {
+            for order in &mut stmt.order_by {
+                rewrite(&mut order.expr);
+                if let Some(entry) = columns.resolve(&order.expr) {
+                    order.expr = ordinal_call(order.expr.clone(), &entry);
+                }
+            }
             if let Some(expr) = &mut stmt.selection {
                 rewrite(expr);
             }

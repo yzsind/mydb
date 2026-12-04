@@ -150,8 +150,6 @@ pub(crate) fn parse(sql: &str) -> Option<Result<Statement, crate::parser::ParseE
     }
     if !sql
         .as_bytes()
-        .get(..sql.len().min(128))
-        .unwrap_or_default()
         .windows(2)
         .any(|v| v.eq_ignore_ascii_case(b"AI"))
     {

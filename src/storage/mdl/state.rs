@@ -326,6 +326,18 @@ impl MdlStateLatch {
             SmallVec::new(),
         )
     }
+
+    pub(super) fn try_lock_key(&self, key: &MdlObjectKey) -> Option<MdlState<'_>> {
+        let index = self.hash.hash_one(key) as usize % SHARDS;
+        Some(MdlState {
+            objects: MdlObjects {
+                hash: &self.hash,
+                guards: smallvec::smallvec![(index, self.objects[index].try_lock()?)],
+            },
+            owners: SmallVec::new(),
+            next_ticket_id: &self.next_ticket,
+        })
+    }
 }
 
 pub(super) fn next_mdl_ticket_id(counter: &AtomicU64) -> u64 {

@@ -437,7 +437,7 @@ pub async fn read_frame_async<R>(r: &mut R) -> IoResult<Message>
 where
     R: tokio::io::AsyncReadExt + Unpin,
 {
-    read_frame_async_inner(r, MAX_PAYLOAD_BYTES, false, false)
+    read_frame_async_inner(r, MAX_PAYLOAD_BYTES, false, false, false)
         .await
         .map(|(message, _memory)| message)
 }
@@ -450,7 +450,7 @@ pub(crate) async fn read_frame_async_limited<R>(
 where
     R: tokio::io::AsyncReadExt + Unpin,
 {
-    read_frame_async_inner(r, max_wal_bytes, true, true)
+    read_frame_async_inner(r, max_wal_bytes, true, true, false)
         .await
         .map(|(message, _memory)| message)
 }
@@ -465,7 +465,16 @@ pub(crate) async fn read_frame_async_window<R>(
 where
     R: tokio::io::AsyncReadExt + Unpin,
 {
-    read_frame_async_inner(r, window, true, false).await
+    read_frame_async_inner(r, window, true, false, false).await
+}
+
+pub(crate) async fn read_handshake_async<R>(r: &mut R) -> IoResult<Message>
+where
+    R: tokio::io::AsyncReadExt + Unpin,
+{
+    read_frame_async_inner(r, 8192, false, true, true)
+        .await
+        .map(|(message, _)| message)
 }
 
 async fn read_frame_async_inner<R>(
@@ -473,6 +482,7 @@ async fn read_frame_async_inner<R>(
     max_wal_bytes: usize,
     precharged: bool,
     hard_limit: bool,
+    handshake_only: bool,
 ) -> IoResult<(
     Message,
     Option<crate::engine::executor::mem_budget::ControlledMemoryCharge>,
@@ -483,6 +493,15 @@ where
     let mut header = [0u8; FRAME_HEADER_LEN];
     r.read_exact(&mut header).await?;
     let (msg_type, payload_len) = decode_header(&header)?;
+    if handshake_only
+        && (!matches!(msg_type, MsgType::Handshake | MsgType::BaseBackupCheck)
+            || payload_len > 8192)
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "expected bounded replication handshake",
+        ));
+    }
     if precharged
         && matches!(
             msg_type,
@@ -1445,5 +1464,40 @@ mod release_audit_tests {
         let mut reader = Reader::new(&[0, 1]);
         reader.pos = 1;
         assert!(reader.require(usize::MAX).is_err());
+    }
+    #[tokio::test]
+    async fn pre_release_audit_handshake_rejects_unadmitted_headers_without_payload() {
+        for (kind, length) in [
+            (MsgType::WalChunk, MAX_PAYLOAD_BYTES),
+            (MsgType::BaseBackupStart, MAX_PAYLOAD_BYTES),
+            (MsgType::Handshake, 8193),
+        ] {
+            let header = encode_header(kind as u8, length).unwrap();
+            let mut input = header.as_slice();
+            assert_eq!(
+                read_handshake_async(&mut input).await.unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        let handshake = Message::Handshake(Handshake {
+            auth_token: crate::repl::config::ReplConfig::test_defaults().auth_token,
+            protocol_version: PROTOCOL_VERSION,
+            replica_uuid: [5; 16],
+            requested_start_lsn: 42,
+            last_known_master_uuid: [0; 16],
+            last_known_epoch: 0,
+            cluster_uuid: [0; 16],
+            last_known_timeline_uuid: [0; 16],
+            client_version: "audit".into(),
+            request_base_backup: false,
+            max_chunk_bytes: 65536,
+            format_compatibility: "formats-v2".into(),
+        });
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &handshake).unwrap();
+        assert_eq!(
+            read_handshake_async(&mut wire.as_slice()).await.unwrap(),
+            handshake
+        );
     }
 }

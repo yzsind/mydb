@@ -630,6 +630,7 @@ pub struct IndexBatchStream {
     /// Pre-merged RowIds have already been counted at their source leaves;
     /// the heap-batch stage must not count them as index entries again.
     count_rowids_as_index_entries: bool,
+    parallel_progress: Option<crate::engine::process_diagnostics::WorkMeter>,
     /// Narrow residual evaluated while each heap payload is pinned.  Ordered
     /// row-goal scans can encounter a long run of rejected index entries;
     /// decoding the complete output projection for that run makes LIMIT pay
@@ -887,6 +888,7 @@ impl IndexBatchStream {
             runtime_lookup_charge: crate::engine::executor::mem_budget::ScopedCharge::new(0),
             topology_lease: None,
             count_rowids_as_index_entries: true,
+            parallel_progress: None,
             predicate_first: None,
             pending_predicate_rows: None,
             prefix_limits: Vec::new(),
@@ -1650,6 +1652,29 @@ impl IndexBatchStream {
         }
     }
 
+    pub(crate) fn set_parallel_progress(
+        &mut self,
+        progress: crate::engine::process_diagnostics::WorkMeter,
+    ) {
+        self.parallel_progress = Some(progress);
+    }
+
+    fn record_range_scan_work(
+        &mut self,
+        index_entries: u64,
+        heap_rows: u64,
+        heap_page_probes: u64,
+    ) {
+        crate::engine::executor::select::analyze_stats::add_range_scan_work(
+            index_entries,
+            heap_rows,
+            heap_page_probes,
+        );
+        if let Some(progress) = &mut self.parallel_progress {
+            progress.advance(index_entries);
+        }
+    }
+
     fn repair_refresh(&self) -> Result<RepairRefresh, QueryError> {
         let scope = self.repair_scope.clone().ok_or_else(|| {
             crate::error::catalog::ER_INTERNAL_ERROR
@@ -2359,7 +2384,7 @@ impl IndexBatchStream {
         if cursor.is_finished() {
             self.state = ScanState::Done;
         }
-        crate::engine::executor::select::analyze_stats::add_range_scan_work(count as u64, 0, 0);
+        self.record_range_scan_work(count as u64, 0, 0);
         self.record_candidate_batch(count);
         Ok(Some(count))
     }
@@ -2698,11 +2723,7 @@ impl IndexBatchStream {
                         Ok(())
                     },
                 )?;
-            crate::engine::executor::select::analyze_stats::add_range_scan_work(
-                examined as u64,
-                0,
-                0,
-            );
+            self.record_range_scan_work(examined as u64, 0, 0);
             self.record_candidate_batch(examined);
             if self.repair_scope.is_some()
                 && self
@@ -3199,11 +3220,7 @@ impl BatchOperator for IndexBatchStream {
                 if let Some(seen) = self.seen.as_mut() {
                     entries.retain(|entry| seen.insert(entry.1));
                 }
-                crate::engine::executor::select::analyze_stats::add_range_scan_work(
-                    entries_examined as u64,
-                    0,
-                    0,
-                );
+                self.record_range_scan_work(entries_examined as u64, 0, 0);
                 self.record_candidate_batch(entries_examined);
                 if entries.is_empty() {
                     continue;
@@ -3348,11 +3365,7 @@ impl BatchOperator for IndexBatchStream {
                         .is_some_and(|(low, high)| *low <= page && page < *high)
                 });
                 if row_ids.is_empty() {
-                    crate::engine::executor::select::analyze_stats::add_range_scan_work(
-                        entries_examined,
-                        0,
-                        0,
-                    );
+                    self.record_range_scan_work(entries_examined, 0, 0);
                     let _ = self.grow_row_goal_window();
                     continue;
                 }
@@ -3492,7 +3505,7 @@ impl BatchOperator for IndexBatchStream {
                     row_ids.len() as u64,
                     0,
                 );
-                crate::engine::executor::select::analyze_stats::add_range_scan_work(
+                self.record_range_scan_work(
                     entries_examined,
                     row_ids.len() as u64,
                     heap_page_probes,
@@ -3577,11 +3590,7 @@ impl BatchOperator for IndexBatchStream {
                 if let Some(count) = direct_rows {
                     #[cfg(test)]
                     DIRECT_HEAP_BATCH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    crate::engine::executor::select::analyze_stats::add_range_scan_work(
-                        entries_examined,
-                        count as u64,
-                        heap_page_probes,
-                    );
+                    self.record_range_scan_work(entries_examined, count as u64, heap_page_probes);
                     if count != 0 {
                         return Ok(Some(Batch::with_row_count(
                             Arc::clone(&self.schema),
@@ -3605,11 +3614,7 @@ impl BatchOperator for IndexBatchStream {
                 self.txn,
                 &self.schema_cols,
             )?;
-            crate::engine::executor::select::analyze_stats::add_range_scan_work(
-                entries_examined,
-                fetched.len() as u64,
-                heap_page_probes,
-            );
+            self.record_range_scan_work(entries_examined, fetched.len() as u64, heap_page_probes);
             let mut by_id: HashMap<RowId, Vec<Value>> = fetched.into_iter().collect();
             let rows = row_ids.iter().filter_map(|row_id| by_id.remove(row_id));
             if let Some(batch) = self.batch_from_rows(rows, row_ids.len()) {

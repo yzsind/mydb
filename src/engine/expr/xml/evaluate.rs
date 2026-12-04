@@ -384,11 +384,13 @@ impl Evaluation<'_> {
                         Ok(Scalar(Value::Int(found as i64)))
                     }
                     "concat" => {
-                        if values.iter().take(2).any(|v| matches!(v, Value::Null)) {
+                        if values.iter().any(|v| matches!(v, Value::Null)) {
                             return Ok(Scalar(Value::Null));
                         }
-                        let mut out = super::encode_owned(&values[0], self.charset)?;
-                        out.extend_from_slice(&super::encode_owned(&values[1], self.charset)?);
+                        let mut out = Vec::new();
+                        for value in &values {
+                            out.extend_from_slice(&super::encode_owned(value, self.charset)?);
+                        }
                         Ok(Scalar(super::decode(&out, self.charset)?))
                     }
                     "string-length" => {

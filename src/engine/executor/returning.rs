@@ -221,8 +221,9 @@ impl ReturningProjector {
                 SelectItem::Expr {
                     expr: Expr::Identifier(name),
                     alias: None,
-                } if name.eq_ignore_ascii_case(target_name)
-                    || (target_alias.is_none() && name.eq_ignore_ascii_case(&table.name)) =>
+                } if table.column_index(name).is_err()
+                    && (name.eq_ignore_ascii_case(target_name)
+                        || (target_alias.is_none() && name.eq_ignore_ascii_case(&table.name))) =>
                 {
                     let prefix = match default_image {
                         DefaultImage::Old => "__mydb_returning_old_",

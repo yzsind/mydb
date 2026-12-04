@@ -21,6 +21,13 @@ Account, host, and user aggregation retains disconnected-session totals within
 a bounded memory budget and a maximum of 4096 groups. When optional groups
 cannot be retained, `Mydb_status_aggregation_dropped` increases.
 
+Audit logging exposes `Audit_log_enabled` (0 or 1),
+`Audit_log_dropped_events` (serialization or write failures), and
+`Audit_log_open_errors` (failed attempts to open the configured log).
+These process-lifetime counters are not reset by `FLUSH STATUS`. Auditing
+remains fail-open: SQL continues on audit IO errors, so monitor the failure
+counters as well as the enabled state when `MYDB_AUDIT_LOG` is configured.
+
 ## Scope and Related Surfaces
 
 - `SHOW SESSION/LOCAL STATUS`: Both-scope variables use the current

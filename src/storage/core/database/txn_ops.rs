@@ -443,6 +443,15 @@ fn push_reserved_txn_wal_record(
     keys: Vec<PageKey>,
     reservation: Option<DeferredWalPageReservation>,
 ) -> Result<(), (WalPayload, Vec<PageKey>, Option<DeferredWalPageReservation>)> {
+    #[cfg(test)]
+    if matches!(
+        &payload,
+        WalPayload::IndexBatch { .. } | WalPayload::HeapUpdateLogical { .. }
+    ) && TEST_DEFERRED_WAL_FALLBACK_FAILURE.with(|flag| flag.replace(false))
+    {
+        end_txn_wal_buffering(log, txn_id);
+        crate::wal::FAIL_NEXT_APPEND.with(|flag| flag.set(true));
+    }
     let key = txn_wal_buffer_key(log, txn_id);
     let mut shard = txn_wal_buffer_shard(key).lock();
     let Some(buf) = shard.get_mut(&key) else {
@@ -455,6 +464,11 @@ fn push_reserved_txn_wal_record(
     buf.entries.push((payload, keys));
     buf.drain_requested |= btree_logical_wal::take_txn_wal_drain_request();
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DEFERRED_WAL_FALLBACK_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Queue redo before publishing resident page images, atomically with respect
@@ -3944,22 +3958,18 @@ impl Database {
         let (window, adaptive) = self.group_commit_window_and_adaptive();
         self.flush_group_commit
             .sync_lsn_with(lsn, window, target, adaptive, |sync_lsn| {
-                // `prepare_sync_to` drains `pending_write_bytes` to the fd
-                // (a coalesced write into the OS page cache) and returns the
-                // flushed high-water LSN. We deliberately do NOT call
-                // `finish_sync_to`: that would advance the WAL's *fsync*-level
-                // `durable_lsn`, causing a later checkpoint / semi-sync
-                // `prepare_sync_to` to short-circuit and skip the real fsync.
-                // Leaving it untouched keeps the fsync watermark honest while
-                // the coordinator advances its own release watermark to
-                // `high_water` (below), unblocking this batch's waiters.
-                let mut guard = self.log.lock();
-                match guard.prepare_sync_to(sync_lsn)? {
-                    Some((_files, high_water)) => {
-                        Ok((crate::storage::txn::SyncOutcome::Synced, high_water))
-                    }
-                    None => Ok((crate::storage::txn::SyncOutcome::NoOp, guard.durable_lsn())),
-                }
+                let (high_water, wrote) =
+                    crate::wal::LogManager::flush_written_high_water_to(&self.log, sync_lsn)?;
+                // Only the coordinator's writeback watermark advances here.
+                // A later strict barrier must still perform its file fsync.
+                Ok((
+                    if wrote {
+                        crate::storage::txn::SyncOutcome::Synced
+                    } else {
+                        crate::storage::txn::SyncOutcome::NoOp
+                    },
+                    high_water,
+                ))
             })
     }
 
@@ -4463,6 +4473,11 @@ impl Database {
         ) = {
             let _sequence_fence = self.sequence_checkpoint_fence.write();
             let _auto_increment_fence = self.auto_increment_checkpoint_fence.write();
+            // A reclaim FileCreate below Begin must already have a durable
+            // sidecar. Publication failures fail-stop the database instead of
+            // allowing the checkpoint to discard the descriptor's only owner.
+            let _lob_publication = self.lob_reclaim_spool.lock();
+            self.ensure_operational()?;
             let begin_lsn = self.temporal_history.checkpoint_barrier(|| {
                 self.append_wal(txn_id_for_ddl(), WalPayload::CheckpointBegin)
             })?;
@@ -7499,13 +7514,19 @@ impl Database {
     fn prepared_binlog_is_imported(&self, branch: &crate::xa::PreparedXa) -> Result<bool, QueryError> {
         if !branch.recovered { return Ok(false); }
         if let Some(image) = crate::backup::native::inspect(&self.data_dir)? {
-            if image.seal.as_ref().is_some_and(|seal| seal.visibility_state.prepared.iter()
-                .any(|p| p.txn_id == branch.txn_id && p.xid == branch.xid)) {
+            if image.seal.as_ref().is_some_and(|seal| {
+                seal.visibility_state
+                    .prepared
+                    .iter()
+                    .any(|p| p.txn_id == branch.txn_id && p.xid == branch.xid)
+            }) {
                 return Ok(true);
             }
         }
         let role = crate::repl::role::load(&self.data_dir).map_err(io_err)?;
-        let Some(role) = role.filter(|r| r.role == crate::repl::role::Role::Master && r.parent_timeline_uuid.is_some()) else {
+        let Some(role) = role.filter(|r| {
+            r.role == crate::repl::role::Role::Master && r.parent_timeline_uuid.is_some()
+        }) else {
             return Ok(false);
         };
         let scan = LogManager::scan(&self.data_dir)?;
@@ -7780,7 +7801,9 @@ fn collect_prepared_locks(
     let mut rows = HashSet::new();
     for held in log.iter() {
         match held {
-            HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
+            HeldLock::Row(table_id, row_id)
+            | HeldLock::RowMode(table_id, row_id, _)
+            | HeldLock::RowUpgrade(table_id, row_id) => {
                 rows.insert((*table_id, *row_id));
             }
             HeldLock::Rows(table_id, row_ids) => {

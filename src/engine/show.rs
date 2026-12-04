@@ -3261,9 +3261,11 @@ pub(crate) fn processlist_result(
     processes.sort_by_key(|p| p.id);
     let mut visible_ids = Vec::new();
     if see_all
-        && processes
-            .iter()
-            .any(|p| p.diagnostics.and_then(|view| view.wait).is_some())
+        && processes.iter().any(|p| {
+            p.diagnostics
+                .as_ref()
+                .is_some_and(|view| view.wait.is_some())
+        })
     {
         visible_ids.extend(processes.iter().map(|p| p.id));
     }
@@ -3290,11 +3292,11 @@ pub(crate) fn processlist_result(
             };
             let mut object = None;
             let mut blocker = None;
-            if let Some(wait) = snapshot.wait.filter(|_| see_all) {
-                match wait.target {
+            if let Some(wait) = snapshot.wait.as_ref().filter(|_| see_all) {
+                match &wait.target {
                     WaitTarget::Transaction(txn) => {
                         if let Some((name, blocking_txn)) =
-                            db.process_data_lock_detail(txn, wait.event)
+                            db.process_data_lock_detail(*txn, wait.event)
                         {
                             object = name;
                             blocker = blocking_txn
@@ -3302,12 +3304,27 @@ pub(crate) fn processlist_result(
                         }
                     }
                     WaitTarget::MetadataOwner(owner) => {
-                        if let Some((name, connection)) = db.process_metadata_lock_detail(owner) {
+                        if let Some((name, connection)) = db.process_metadata_lock_detail(*owner) {
                             object = Some(name);
                             blocker = connection;
                         }
                     }
-                    WaitTarget::Connection(connection) => blocker = Some(connection),
+                    WaitTarget::DataLockRetry(wait) => {
+                        if let Some((name, blocking_txn)) =
+                            db.process_data_lock_retry_detail(wait, p.current_txn)
+                        {
+                            object = name;
+                            blocker = blocking_txn
+                                .and_then(|txn| txn_to_connection.get(&txn).copied().flatten());
+                        }
+                    }
+                    WaitTarget::MetadataRetry(wait) => {
+                        if let Some((name, connection)) = db.process_metadata_retry_detail(wait) {
+                            object = Some(name);
+                            blocker = connection;
+                        }
+                    }
+                    WaitTarget::Connection(connection) => blocker = Some(*connection),
                     WaitTarget::None => {}
                 }
                 if (object.is_some() || blocker.is_some())

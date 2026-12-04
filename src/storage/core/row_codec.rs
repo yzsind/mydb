@@ -2390,9 +2390,10 @@ impl<'de> Deserialize<'de> for RowCodecSpec {
                     && *width == enum_storage_width(values.len())
             }
             ColumnKind::Set { values, width } => {
-                !values.is_empty()
-                    && values.len() <= 64
-                    && *width == set_storage_width(values.len())
+                // This descriptor preserves declared positions, including
+                // duplicate labels beyond bit 63. It has no collation: the
+                // authoritative column catalog validates distinct members.
+                !values.is_empty() && *width == set_storage_width(values.len())
             }
             _ => true,
         };
@@ -5047,6 +5048,7 @@ fn decode_fixed_for_kind(kind: &ColumnKind, input: &[u8]) -> Result<Value, Query
             let mask = read_unsigned_le_width(&input[..*width as usize])?;
             let s = values
                 .iter()
+                .take(u64::BITS as usize)
                 .enumerate()
                 .filter_map(|(idx, v)| ((mask & (1u64 << idx)) != 0).then(|| v.as_str()))
                 .collect::<Vec<_>>()

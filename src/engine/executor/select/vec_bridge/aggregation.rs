@@ -389,6 +389,22 @@ pub(super) fn hash_agg_output_preflight_for_template(
             // therefore remains pre-I/O without forcing a second executor.
             let slot =
                 crate::engine::executor::select::aggregate::AggregateSlot::from_expr(aggregate)?;
+            // The runtime adapter compiles every ordered contribution before
+            // consuming the input. Preflight must prove the same capability,
+            // including subqueries hidden inside an aggregate's ORDER BY.
+            for expression in slot
+                .args
+                .iter()
+                .skip(1)
+                .chain(slot.order_by.iter().map(|key| &key.expr))
+            {
+                if slot.is_count_star
+                    || expr_column_index_in_template(expression, &template).is_some()
+                {
+                    continue;
+                }
+                expr_batch::compile_for_batch(expression, &schema).ok()??;
+            }
             let (arg_type, arg_source) = if slot.is_count_star {
                 (None, crate::types::ColumnSource::default())
             } else if let Some(argument) = slot.args.first() {

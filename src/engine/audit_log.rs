@@ -29,6 +29,16 @@ use serde::Serialize;
 /// default). Set on engine startup via [`enable_audit_log`] which
 /// reads `MYDB_AUDIT_LOG` from the environment.
 static ACTIVE: OnceLock<Option<AuditLogService>> = OnceLock::new();
+static OPEN_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn status() -> (bool, u64, u64) {
+    let service = active();
+    (
+        service.is_some_and(|service| service.enabled.load(Ordering::Acquire)),
+        service.map_or(0, AuditLogService::dropped_events),
+        OPEN_ERRORS.load(Ordering::Relaxed),
+    )
+}
 
 pub struct AuditLogService {
     path: PathBuf,
@@ -149,6 +159,7 @@ pub fn enable_audit_log(data_dir: &Path) -> bool {
         PathBuf::from(trimmed)
     };
     let Ok(svc) = AuditLogService::open(path.clone()) else {
+        OPEN_ERRORS.fetch_add(1, Ordering::Relaxed);
         eprintln!("audit log: failed to open {}", path.display());
         return false;
     };
@@ -303,6 +314,25 @@ mod tests {
         assert!(body.contains("\"event\":\"disconnect\""));
         assert!(body.contains("\"user\":\"alice\""));
         assert!(body.contains("\"connection_id\":42"));
+    }
+
+    #[test]
+    fn release_audit_20261203_audit_write_errors_are_counted() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let service = AuditLogService {
+            path: path.clone(),
+            file: Mutex::new(File::open(&path).unwrap()),
+            enabled: AtomicBool::new(true),
+            dropped: AtomicU64::new(0),
+        };
+        for _ in 0..3 {
+            service.append_line(&serde_json::json!({"event":"statement"}));
+        }
+        assert_eq!(service.dropped_events(), 3);
+        assert!(service.enabled.load(Ordering::Acquire));
+        assert!(std::fs::read_to_string(path).unwrap().is_empty());
     }
 }
 

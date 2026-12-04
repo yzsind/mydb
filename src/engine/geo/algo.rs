@@ -22,10 +22,8 @@ pub(super) enum Containment {
 }
 
 #[inline]
-fn dist2(a: Coord, b: Coord) -> f64 {
-    let dx = a.x - b.x;
-    let dy = a.y - b.y;
-    dx * dx + dy * dy
+fn coord_dist(a: Coord, b: Coord) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
 }
 
 #[inline]
@@ -168,7 +166,7 @@ pub(crate) fn area(geom: &Geom) -> f64 {
 }
 
 fn line_length(cs: &[Coord]) -> f64 {
-    cs.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum()
+    cs.windows(2).map(|w| coord_dist(w[0], w[1])).sum()
 }
 
 /// Total length of all linear components (used by `ST_Length`; the expr layer
@@ -225,21 +223,45 @@ fn push_ring_prims(ring: &[Coord], out: &mut Vec<Prim>) {
 }
 
 fn point_seg_dist(p: Coord, a: Coord, b: Coord) -> f64 {
-    let l2 = dist2(a, b);
-    if l2 == 0.0 {
-        return dist2(p, a).sqrt();
+    let length = coord_dist(a, b);
+    if length == 0.0 {
+        return coord_dist(p, a);
     }
-    let t = (((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2).clamp(0.0, 1.0);
-    let proj = Coord {
-        x: a.x + t * (b.x - a.x),
-        y: a.y + t * (b.y - a.y),
-    };
-    dist2(p, proj).sqrt()
+    if !length.is_finite() {
+        let scale =
+            p.x.abs()
+                .max(p.y.abs())
+                .max(a.x.abs())
+                .max(a.y.abs())
+                .max(b.x.abs())
+                .max(b.y.abs());
+        let normalized = |c: Coord| Coord {
+            x: c.x / scale,
+            y: c.y / scale,
+        };
+        return point_seg_dist(normalized(p), normalized(a), normalized(b)) * scale;
+    }
+    let ux = (b.x - a.x) / length;
+    let uy = (b.y - a.y) / length;
+    let along = ((p.x - a.x) / length) * ux + ((p.y - a.y) / length) * uy;
+    if along <= 0.0 {
+        return coord_dist(p, a);
+    }
+    if along >= 1.0 {
+        return coord_dist(p, b);
+    }
+    coord_dist(
+        p,
+        Coord {
+            x: a.x * (1.0 - along) + b.x * along,
+            y: a.y * (1.0 - along) + b.y * along,
+        },
+    )
 }
 
 fn prim_dist(x: &Prim, y: &Prim) -> f64 {
     match (x, y) {
-        (Prim::P(p), Prim::P(q)) => dist2(*p, *q).sqrt(),
+        (Prim::P(p), Prim::P(q)) => coord_dist(*p, *q),
         (Prim::P(p), Prim::S(a, b)) | (Prim::S(a, b), Prim::P(p)) => point_seg_dist(*p, *a, *b),
         (Prim::S(a, b), Prim::S(c, d)) => {
             if segments_intersect(*a, *b, *c, *d) {
@@ -463,7 +485,7 @@ pub(crate) fn centroid(geom: &Geom) -> Option<Coord> {
         let mut wsum = 0.0;
         for l in &lines {
             for w in l.windows(2) {
-                let len = dist2(w[0], w[1]).sqrt();
+                let len = coord_dist(w[0], w[1]);
                 cx += (w[0].x + w[1].x) / 2.0 * len;
                 cy += (w[0].y + w[1].y) / 2.0 * len;
                 wsum += len;

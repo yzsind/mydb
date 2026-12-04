@@ -598,7 +598,11 @@ impl Binder<'_> {
                 .map(|c| c.name.to_ascii_lowercase())
                 .collect();
             return Some(Binding {
-                object: None,
+                object: if database.eq_ignore_ascii_case("mysql") {
+                    object
+                } else {
+                    None
+                },
                 names,
                 visible: columns.clone(),
                 columns,

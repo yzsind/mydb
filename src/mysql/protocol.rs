@@ -611,10 +611,7 @@ pub fn parse_change_user_request(
 ) -> Result<ChangeUserRequest, String> {
     let mut cursor = Cursor::new(payload);
     let username = cursor.read_null_string()?;
-    let auth_response = if capability_flags & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA != 0 {
-        let len = cursor.read_lenenc_int()? as usize;
-        cursor.read_bytes(len)?.to_vec()
-    } else if capability_flags & CLIENT_SECURE_CONNECTION != 0 {
+    let auth_response = if capability_flags & CLIENT_SECURE_CONNECTION != 0 {
         let len = cursor.read_u8()? as usize;
         cursor.read_bytes(len)?.to_vec()
     } else {
@@ -2049,14 +2046,64 @@ const MAX_PARAM_PREALLOC: usize = 4096;
 // resource bound to attribute-bearing commands before allocating any slots.
 const MAX_COMMAND_PARAMETERS: usize = u16::MAX as usize;
 
+const MAX_QUERY_ATTRIBUTES: usize = 64;
+const MAX_QUERY_ATTRIBUTE_NAME: usize = 256;
+const MAX_QUERY_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+struct AttributeBudget {
+    count: usize,
+    bytes: usize,
+}
+impl AttributeBudget {
+    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .filter(|n| *n <= MAX_QUERY_ATTRIBUTE_BYTES)
+            .ok_or_else(|| "query attributes exceed 64 KiB budget".to_string())?;
+        Ok(())
+    }
+    fn name(&mut self, name: &[u8], attribute: bool) -> Result<(), String> {
+        if name.len() > MAX_QUERY_ATTRIBUTE_NAME {
+            return Err("query attribute name exceeds 256 bytes".into());
+        }
+        if attribute {
+            self.count += 1;
+            if self.count > MAX_QUERY_ATTRIBUTES {
+                return Err("query attribute count exceeds 64".into());
+            }
+            self.charge(name.len())?;
+        }
+        Ok(())
+    }
+    fn value(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        ty: u8,
+        unsigned: bool,
+    ) -> Result<StmtParamValue, String> {
+        // Bound the borrowed view before decoding, so a length prefix cannot
+        // allocate a large value and only then discover the budget violation.
+        let end = cursor.input.len().min(
+            cursor
+                .position
+                .saturating_add(MAX_QUERY_ATTRIBUTE_BYTES - self.bytes),
+        );
+        let mut bounded = Cursor::new(&cursor.input[cursor.position..end]);
+        let value = read_parameter_value(&mut bounded, ty, unsigned, "query attribute")?;
+        self.charge(bounded.position)?;
+        cursor.position += bounded.position;
+        Ok(value)
+    }
+}
+
 pub fn parse_query_attributes(payload: &[u8]) -> Result<ParsedQueryAttributes<'_>, String> {
     let mut cursor = Cursor::new(payload);
     let parameter_count = usize::try_from(cursor.read_lenenc_int()?)
         .map_err(|_| "parameter count exceeds address space".to_string())?;
-    if parameter_count > MAX_COMMAND_PARAMETERS {
-        return Err(format!(
-            "COM_QUERY parameter count exceeds {MAX_COMMAND_PARAMETERS}"
-        ));
+    if parameter_count > MAX_QUERY_ATTRIBUTES {
+        return Err("COM_QUERY query attribute count exceeds 64".into());
     }
     let parameter_set_count = cursor.read_lenenc_int()?;
     if parameter_set_count != 1 {
@@ -2081,12 +2128,15 @@ pub fn parse_query_attributes(payload: &[u8]) -> Result<ParsedQueryAttributes<'_
             "COM_QUERY with query_attributes requires new_params_bind_flag = 1".to_string(),
         );
     }
+    let mut budget = AttributeBudget::default();
     let mut types: Vec<(u8, bool, String)> =
         Vec::with_capacity(parameter_count.min(MAX_PARAM_PREALLOC));
     for _ in 0..parameter_count {
         let ty = cursor.read_u8()?;
         let unsigned = cursor.read_u8()? != 0;
-        let name = std::str::from_utf8(cursor.read_lenenc_bytes()?)
+        let name = cursor.read_lenenc_bytes()?;
+        budget.name(name, true)?;
+        let name = std::str::from_utf8(name)
             .map_err(|_| "query attribute name is not valid UTF-8".to_string())?
             .to_string();
         types.push((ty, unsigned, name));
@@ -2097,10 +2147,7 @@ pub fn parse_query_attributes(payload: &[u8]) -> Result<ParsedQueryAttributes<'_
             attributes.push((name.clone(), StmtParamValue::Null));
             continue;
         }
-        attributes.push((
-            name.clone(),
-            read_parameter_value(&mut cursor, *ty, *unsigned, "query attribute")?,
-        ));
+        attributes.push((name.clone(), budget.value(&mut cursor, *ty, *unsigned)?));
     }
     Ok(ParsedQueryAttributes {
         sql: &payload[cursor.position..],
@@ -2268,6 +2315,10 @@ pub fn parse_stmt_execute_params(
             "COM_STMT_EXECUTE supplied {effective_param_count} parameters for {param_count} placeholders"
         ));
     }
+    if effective_param_count.saturating_sub(param_count) > MAX_QUERY_ATTRIBUTES {
+        return Err("COM_STMT_EXECUTE query attribute count exceeds 64".into());
+    }
+    let mut budget = AttributeBudget::default();
     if effective_param_count == 0 {
         // Connector/J (without query attributes) still writes the one-byte
         // new_params_bound flag after the empty NULL bitmap; MySQL ignores it.
@@ -2296,7 +2347,7 @@ pub fn parse_stmt_execute_params(
     // instead of cloning the whole Vec per execute.
     let types: &[StmtParamType] = if new_params_bound != 0 {
         let mut types = Vec::with_capacity(effective_param_count.min(MAX_PARAM_PREALLOC));
-        for _ in 0..effective_param_count {
+        for idx in 0..effective_param_count {
             let ty = cursor.read_u8()?;
             let unsigned = cursor.read_u8()? != 0;
             // CLIENT_QUERY_ATTRIBUTES adds a lenenc parameter_name per
@@ -2304,7 +2355,9 @@ pub fn parse_stmt_execute_params(
             // and discard it (mydb has no `mysql_query_attribute_string`
             // surface yet).
             if with_query_attributes {
-                let name = std::str::from_utf8(cursor.read_lenenc_bytes()?)
+                let name = cursor.read_lenenc_bytes()?;
+                budget.name(name, idx >= param_count || !name.is_empty())?;
+                let name = std::str::from_utf8(name)
                     .map_err(|_| "query attribute name is not valid UTF-8".to_string())?;
                 parameter_names.push(name.to_string());
             }
@@ -2333,7 +2386,7 @@ pub fn parse_stmt_execute_params(
             let value = if is_null {
                 StmtParamValue::Null
             } else {
-                read_parameter_value(&mut cursor, ty, unsigned, "query attribute")?
+                budget.value(&mut cursor, ty, unsigned)?
             };
             if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
                 query_attributes.push((name.clone(), value));
@@ -2360,6 +2413,12 @@ pub fn parse_stmt_execute_params(
             .and_then(|items| items.get(idx))
             .and_then(|item| item.as_ref())
         {
+            if parameter_names
+                .get(idx)
+                .is_some_and(|name| !name.is_empty())
+            {
+                budget.charge(bytes.len())?;
+            }
             let value = if matches!(
                 ty,
                 MYSQL_TYPE_BIT
@@ -2380,7 +2439,14 @@ pub fn parse_stmt_execute_params(
             values.push(value);
             continue;
         }
-        let value = parameter_value!(cursor, &mut cursor, ty, unsigned, "prepared");
+        let value = if parameter_names
+            .get(idx)
+            .is_some_and(|name| !name.is_empty())
+        {
+            budget.value(&mut cursor, ty, unsigned)?
+        } else {
+            parameter_value!(cursor, &mut cursor, ty, unsigned, "prepared")
+        };
         if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
             query_attributes.push((name.clone(), value.clone()));
         }
@@ -2973,7 +3039,7 @@ fn column_type_metadata(column_type: ColumnType) -> (u32, u8, u16) {
         // BIT columns UNSIGNED; the value travels as a binary byte string
         // (see the BIT arms in the text/binary row encoders and the
         // binary-charset default below).
-        ColumnType::Bit { bits } => (bits as u32, 0, BINARY_FLAG | UNSIGNED_FLAG),
+        ColumnType::Bit { bits } => (bits as u32, 0, UNSIGNED_FLAG),
         ColumnType::VarString => (65_535, 0, 0),
     }
 }
@@ -3027,18 +3093,13 @@ pub fn column_definition_packet_full_into_with_fallback(
     fallback_collation: u16,
 ) {
     payload.clear();
-    // MySQL limits result labels to 256 characters, including explicit aliases.
-    let name = name
-        .char_indices()
-        .nth(256)
-        .map_or(name, |(end, _)| &name[..end]);
-
     write_lenenc_string(payload, b"def");
     // Metadata identifiers obey character_set_results even for numeric and
     // binary result columns, whose value collation is always binary.
     let metadata_charset = crate::charset::resolve_collation_id(fallback_collation)
         .filter(|info| !matches!(info.charset, "utf8mb4" | "binary"))
         .and_then(|info| crate::charset::resolve_charset(info.charset).ok());
+    let name = crate::charset::prefix_with_encoded_byte_limit(metadata_charset, name, 256);
     for text in [
         &*source.schema,
         &*source.table,
@@ -3166,6 +3227,13 @@ pub fn column_definition_packet_full_into_with_fallback(
             default_flags
         };
         type_flags | source.flags
+    };
+    // BIT uses binary charset without the string-oriented BINARY flag,
+    // including catalog descriptors produced before expression refinement.
+    let flags = if matches!(column_type, ColumnType::Bit { .. }) {
+        flags & !BINARY_FLAG
+    } else {
+        flags
     };
     write_u16_le(payload, flags);
     // Decimals override: FLOAT(M,D)/DOUBLE(M,D)'s D, or TIME/DATETIME/
@@ -3534,7 +3602,7 @@ mod tests {
 
     #[test]
     fn final_1107_parameter_limit_precedes_parameter_allocation() {
-        for count in [65_535u64, 65_536, 5_000_000] {
+        for count in [64u64, 65, 65_535, 65_536, 5_000_000] {
             let mut query = Vec::new();
             write_lenenc_int(&mut query, count);
             query.push(1);
@@ -3545,10 +3613,10 @@ mod tests {
             }
             query.extend_from_slice(b"SELECT 1");
             let parsed = parse_query_attributes(&query);
-            if count == 65_535 {
-                assert_eq!(parsed.unwrap().attributes.len(), 65_535);
+            if count == 64 {
+                assert_eq!(parsed.unwrap().attributes.len(), 64);
             } else {
-                assert!(parsed.err().unwrap().contains("exceeds 65535"));
+                assert!(parsed.err().unwrap().contains("exceeds 64"));
             }
             let mut execute = vec![1, 0, 0, 0, 8, 1, 0, 0, 0];
             write_lenenc_int(&mut execute, count);
@@ -3722,7 +3790,7 @@ mod tests {
     }
 
     #[test]
-    fn bit_column_advertises_mysql_type_bit_with_unsigned_binary() {
+    fn bit_column_advertises_mysql_type_bit_with_unsigned_without_binary_flag() {
         // B2/B10: a BIT(M) column must go out as MYSQL_TYPE_BIT (0x10) with
         // UNSIGNED_FLAG, binary charset (63), and length = M — not as a
         // signed SMALLINT (which truncated BIT(M>16) on the binary protocol).
@@ -3746,7 +3814,7 @@ mod tests {
         // Metadata: length = M, 0 decimals, UNSIGNED.
         assert_eq!(
             column_type_metadata(ColumnType::Bit { bits: 40 }),
-            (40, 0, UNSIGNED_FLAG | BINARY_FLAG)
+            (40, 0, UNSIGNED_FLAG)
         );
     }
 
@@ -4017,6 +4085,28 @@ mod tests {
                 .map(String::as_str),
             Some("mysql-connector-j")
         );
+    }
+
+    #[test]
+    fn release_review_change_user_auth_length_is_always_one_byte() {
+        for length in 251..=255u8 {
+            let mut payload = b"app\0".to_vec();
+            payload.push(length);
+            payload.extend(std::iter::repeat_n(b'x', length as usize));
+            payload.extend_from_slice(b"db\0");
+            payload.extend_from_slice(&45u16.to_le_bytes());
+            payload.extend_from_slice(b"mysql_native_password\0");
+            let parsed = parse_change_user_request(
+                &payload,
+                CLIENT_PROTOCOL_41
+                    | CLIENT_SECURE_CONNECTION
+                    | CLIENT_PLUGIN_AUTH
+                    | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA,
+            )
+            .unwrap();
+            assert_eq!(parsed.auth_response.len(), length as usize);
+            assert_eq!(parsed.database.as_deref(), Some("db"));
+        }
     }
 
     #[test]
@@ -5251,6 +5341,81 @@ mod release1202_tests {
             cursor.read_lenenc_bytes().unwrap();
         }
         let name = cursor.read_lenenc_bytes().unwrap();
-        assert!(std::str::from_utf8(name).unwrap().chars().count() <= 256);
+        assert_eq!(name.len(), 255);
+        assert_eq!(std::str::from_utf8(name).unwrap().chars().count(), 85);
+    }
+
+    #[test]
+    fn remaining_issue_224_bit_metadata_separates_binary_charset_from_flag() {
+        let source = crate::types::ColumnSource {
+            flags: BINARY_FLAG | UNSIGNED_FLAG | NOT_NULL_FLAG,
+            ..Default::default()
+        };
+        let packet = column_definition_packet_full("b", ColumnType::Bit { bits: 7 }, &source);
+        let flags = u16::from_le_bytes(
+            packet[packet.len() - 5..packet.len() - 3]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(flags, UNSIGNED_FLAG | NOT_NULL_FLAG);
+        assert_eq!(
+            column_type_metadata(ColumnType::Bit { bits: 7 }),
+            (7, 0, UNSIGNED_FLAG)
+        );
+        assert_eq!(
+            column_type_metadata(ColumnType::Bit { bits: 64 }),
+            (64, 0, UNSIGNED_FLAG)
+        );
+    }
+}
+
+#[cfg(test)]
+mod release_report_tests {
+    use super::*;
+    fn attributes(count: usize, name: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut p = Vec::new();
+        write_lenenc_int(&mut p, count as u64);
+        p.push(1);
+        p.resize(p.len() + count.div_ceil(8), 0);
+        p.push(1);
+        for _ in 0..count {
+            p.extend([MYSQL_TYPE_VAR_STRING, 0]);
+            write_lenenc_int(&mut p, name.len() as u64);
+            p.extend(name);
+        }
+        for _ in 0..count {
+            write_lenenc_int(&mut p, value.len() as u64);
+            p.extend(value);
+        }
+        p
+    }
+    #[test]
+    fn release_report_query_attributes_have_independent_budgets() {
+        for (count, name, value) in [
+            (65, b"trace".to_vec(), vec![]),
+            (1, vec![b'n'; 257], vec![]),
+            (1, b"trace".to_vec(), vec![b'x'; 65537]),
+        ] {
+            let p = attributes(count, &name, &value);
+            assert!(
+                parse_query_attributes(&p).is_err(),
+                "count={count}, name={}, value={}",
+                name.len(),
+                value.len()
+            );
+            let mut stmt = vec![];
+            stmt.extend(1u32.to_le_bytes());
+            stmt.push(8);
+            stmt.extend(1u32.to_le_bytes());
+            // COM_STMT_EXECUTE has no parameter_set_count.
+            let mut c = Cursor::new(&p);
+            c.read_lenenc_int().unwrap();
+            stmt.extend(&p[..c.position]);
+            stmt.extend(&p[c.position + 1..]);
+            assert!(parse_stmt_execute_params(&stmt, 0, None, None, true).is_err());
+        }
+        let mut p = attributes(1, b"trace", b"ok");
+        p.extend(b"SELECT 1");
+        assert_eq!(parse_query_attributes(&p).unwrap().sql, b"SELECT 1");
     }
 }

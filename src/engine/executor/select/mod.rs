@@ -3711,6 +3711,10 @@ fn execute_select_inner(
     // Normalize WHERE / HAVING / JOIN-ON before planning and execution so
     // every physical executor observes the same rewritten predicate tree.
     prepare_select_for_planning(db, &mut stmt)?;
+    if crate::engine::expr::session_join_size_limit().is_some() {
+        let planned = planner::plan_select(db, &stmt)?;
+        plan::validate_join_size(&planned.physical)?;
+    }
     bind_single_table_metadata_inspection_collations(db, &mut stmt);
     let _snapshot_guard =
         (!txn.snapshot_registered).then(|| db.register_statement_snapshot(txn.snapshot_scn));
@@ -4875,14 +4879,132 @@ pub(in crate::engine::executor) fn resolve_explain_format(
     })
 }
 
+fn validate_prepared_dml_names(
+    db: &Database,
+    session: &SessionContext,
+    statement: crate::parser::QueryRef<'_>,
+) -> Result<(), QueryError> {
+    let (table_name, alias, selection, joins, order, assignments) = match statement {
+        crate::parser::QueryRef::Other(Statement::Insert(insert)) => {
+            // System-table writes have their own name and privilege binders.
+            if crate::engine::information_schema::find_system_table_name(&insert.table).is_some() {
+                return Ok(());
+            }
+            if db
+                .view_definition(&session.current_database, &insert.table)
+                .is_some()
+            {
+                return Ok(());
+            }
+            let table = db.table(&insert.table)?;
+            for column in insert.columns.iter().flatten() {
+                table.column_index(column)?;
+            }
+            if let InsertSource::Query(query) = &insert.source {
+                describe_statement_columns(db, session, query)?;
+            }
+            if let Some(assignments) = &insert.on_duplicate_key_update {
+                for assignment in assignments {
+                    table.column_index(&assignment.column)?;
+                }
+            }
+            return Ok(());
+        }
+        crate::parser::QueryRef::Other(Statement::Update(update)) => (
+            &update.table,
+            update.primary_alias.as_deref(),
+            &update.selection,
+            &update.joins,
+            &update.order_by,
+            Some(&update.assignments),
+        ),
+        crate::parser::QueryRef::Other(Statement::Delete(delete)) => (
+            &delete.table,
+            delete.primary_alias.as_deref(),
+            &delete.selection,
+            &delete.joins,
+            &delete.order_by,
+            None,
+        ),
+        _ => return Ok(()),
+    };
+    if crate::engine::information_schema::find_system_table_name(table_name).is_some()
+        || db
+            .view_definition(&session.current_database, table_name)
+            .is_some()
+    {
+        return Ok(());
+    }
+    let mut projection = Vec::new();
+    if let Some(assignments) = assignments {
+        for assignment in assignments {
+            let target = match &assignment.table_qualifier {
+                Some(qualifier) => {
+                    Expr::CompoundIdentifier(vec![qualifier.clone(), assignment.column.clone()])
+                }
+                None => Expr::Identifier(assignment.column.clone()),
+            };
+            projection.push(SelectItem::Expr {
+                expr: target,
+                alias: None,
+            });
+            projection.push(SelectItem::Expr {
+                expr: assignment.value.clone(),
+                alias: None,
+            });
+        }
+    }
+    if projection.is_empty() {
+        projection.push(SelectItem::Wildcard);
+    }
+    let query = Select {
+        table: Some(table_name.clone()),
+        from: vec![crate::parser::TableRef {
+            name: table_name.clone(),
+            alias: alias.map(str::to_owned),
+            system_time: None,
+            sample: None,
+            index_hints: Vec::new(),
+            partitions: Vec::new(),
+            generate_series: None,
+            graph_table: None,
+            column_aliases: Vec::new(),
+        }],
+        projection,
+        selection: selection.clone(),
+        joins: joins.clone(),
+        order_by: order.clone(),
+        ..Select::default()
+    };
+    planner::validate_select_column_references(db, &query)
+}
+
 pub(super) fn describe_statement_columns<'q>(
     db: &Database,
     session: &SessionContext,
     statement: impl Into<crate::parser::QueryRef<'q>>,
 ) -> Result<Vec<Column>, QueryError> {
     let statement = statement.into();
+    validate_prepared_dml_names(db, session, statement)?;
     match statement {
         crate::parser::QueryRef::Select(stmt) => {
+            // Bind query-block names once at the PREPARE boundary. Metadata
+            // recursion alone must retain its caller's LATERAL/outer scope.
+            if stmt
+                .joins
+                .iter()
+                .any(|join| join.natural || !join.using_columns.is_empty())
+            {
+                let mut bound = stmt.clone();
+                planner::resolve_join_using_natural(db, &mut bound)?;
+                for join in &mut bound.joins {
+                    join.natural = false;
+                    join.using_columns.clear();
+                }
+                planner::validate_select_column_references(db, &bound)?;
+            } else {
+                planner::validate_select_column_references(db, stmt)?;
+            }
             // PREPARE binds constant and column charset constraints without
             // executing the query, including SQL and binary protocol prepares.
             validate_select_static_collations(stmt)?;
@@ -7226,13 +7348,7 @@ pub(crate) fn execute_const_select(
     // nested in arithmetic (`COUNT(*) + 1`) work. Route it through the shared
     // aggregate machinery instead of the per-projection constant evaluator,
     // which would hit the row-level aggregate guard and reject it with 1111.
-    if stmt.projection.iter().any(
-        |item| matches!(item, SelectItem::Expr { expr, .. } if expr_has_toplevel_aggregate(expr)),
-    ) || stmt
-        .having
-        .as_ref()
-        .is_some_and(|h| expr_has_toplevel_aggregate(h))
-    {
+    if planner::select_has_aggregate(db, stmt) {
         return execute_const_aggregate_select(db, txn, stmt.clone());
     }
     let mut columns = Vec::new();
@@ -7254,7 +7370,7 @@ pub(crate) fn execute_const_select(
         .as_ref()
         .map(|expr| {
             eval_plan_expr_with_db(db, txn, expr, &plan_row, &mut eval_ctx)
-                .map(|value| truthy(&value))
+                .map(|value| crate::engine::expr::predicate_truthy(&value))
         })
         .transpose()?
         .unwrap_or(true);
@@ -7358,7 +7474,7 @@ pub(crate) fn execute_const_select(
                 .collect();
             let projected = PlanRow::from_fields(fields);
             eval_plan_expr_with_db(db, txn, expr, &projected, &mut eval_ctx)
-                .map(|value| truthy(&value))
+                .map(|value| crate::engine::expr::predicate_truthy(&value))
         })
         .transpose()?
         .unwrap_or(true);
@@ -7457,6 +7573,8 @@ fn execute_const_aggregate_select(
     for ob in &stmt.order_by {
         slot_exprs.push(&ob.expr);
     }
+    let owned = planner::collect_aggregate_calls_scoped(db, &stmt);
+    slot_exprs.extend(owned.iter());
     let slots = collect_aggregate_slots(&slot_exprs);
 
     // Feed the single implicit input row into every accumulator.
@@ -7471,7 +7589,7 @@ fn execute_const_aggregate_select(
                 &implicit_row,
                 &mut EvalQueryContext::default(),
             )?;
-            crate::engine::expr::truthy(&value)
+            crate::engine::expr::predicate_truthy(&value)
         }
         None => true,
     };

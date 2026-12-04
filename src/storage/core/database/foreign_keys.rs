@@ -355,8 +355,11 @@ fn fk_find_child_backing_index(
         .iter()
         .chain(pending.iter())
         .find(|idx| {
-            idx.predicate.is_none() && idx.state == IndexState::Public
-                && !idx.is_fulltext()
+            idx.predicate.is_none()
+                && idx.state == IndexState::Public
+                && !idx.has_expression_parts()
+                && !idx.has_multi_valued_parts()
+                && idx.index_type.eq_ignore_ascii_case("BTREE")
                 && (0..columns.len()).all(|p| idx.column_prefix_len(p).is_none())
                 && idx.columns.len() >= columns.len()
                 && columns
@@ -1833,7 +1836,9 @@ impl Database {
                 let alt = table.indexes.iter().any(|i| {
                     !i.name.eq_ignore_ascii_case(index_name)
                         && i.state == IndexState::Public
-                        && !i.is_fulltext() && i.predicate.is_none()
+                        && i.index_type.eq_ignore_ascii_case("BTREE")
+                        && !i.has_expression_parts()
+                        && i.predicate.is_none()
                         && (0..fk.columns.len()).all(|p| i.column_prefix_len(p).is_none())
                         && i.columns.len() >= fk.columns.len()
                         && fk
@@ -2266,5 +2271,69 @@ impl Database {
         self.note_catalog_table(table_id);
         self.commit_ddl_catalog_txn()?;
         Ok(true)
+    }
+}
+
+impl Database {
+    fn fk_validate_candidate_domains(&self, candidate: &TableSchema) -> Result<(), QueryError> {
+        let mut pairs = Vec::new();
+        for fk in &candidate.foreign_keys {
+            let key = table_key(&fk.referenced_database, &fk.referenced_table);
+            let parent = if key == candidate.qualified_name() {
+                Arc::new(candidate.clone())
+            } else if !self.catalog().tables.contains_key(&key) {
+                continue;
+            } else {
+                self.table(&key)?
+            };
+            pairs.push((Arc::new(candidate.clone()), parent, fk.clone()));
+        }
+        for edge in &candidate.fk_referenced_by {
+            let child = if edge.child_table_key == candidate.qualified_name() {
+                continue;
+            } else {
+                self.table(&edge.child_table_key)?
+            };
+            for fk in child
+                .foreign_keys
+                .iter()
+                .filter(|fk| fk.name.eq_ignore_ascii_case(&edge.fk_name))
+            {
+                pairs.push((child.clone(), Arc::new(candidate.clone()), fk.clone()));
+            }
+        }
+        for (child, parent, fk) in pairs {
+            for (child_name, parent_name) in fk.columns.iter().zip(&fk.referenced_columns) {
+                let c = &child.columns[child.column_index(child_name)?];
+                let p = &parent.columns[parent.column_index(parent_name)?];
+                if !c.nullable && matches!(fk.on_delete, ReferentialAction::SetNull)
+                    || !c.nullable && matches!(fk.on_update, ReferentialAction::SetNull)
+                {
+                    return Err(error(
+                        crate::error::catalog::ER_FK_COLUMN_NOT_NULL,
+                        format!(
+                            "Column '{}' cannot be NOT NULL: needed in foreign key '{}' SET NULL",
+                            c.name, fk.name
+                        ),
+                    ));
+                }
+                if !fk_types_compatible(&c.data_type, c.unsigned, &p.data_type, p.unsigned)
+                    || fk_is_string_type(&c.data_type)
+                        && !c
+                            .collation
+                            .as_deref()
+                            .unwrap_or(&child.collation)
+                            .eq_ignore_ascii_case(
+                                p.collation.as_deref().unwrap_or(&parent.collation),
+                            )
+                {
+                    return Err(error(
+                        crate::error::catalog::ER_FK_INCOMPATIBLE_COLUMNS,
+                        format!("Incompatible columns in foreign key '{}'", fk.name),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }

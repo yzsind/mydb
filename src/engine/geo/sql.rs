@@ -1099,6 +1099,8 @@ where
 
 fn make_envelope(name: &str, values: &[Value]) -> Result<Value, QueryError> {
     let (left, right) = two_geoms(name, values)?;
+    require_planar(name, &left)?;
+    require_planar(name, &right)?;
     if left.srid != right.srid {
         return Err(srid_mismatch(name, left.srid, right.srid));
     }
@@ -1657,13 +1659,24 @@ fn line_interpolate(
     if !repeated {
         return geom_to_value(Geometry::new(geometry.srid, Geom::Point(point_at(step))));
     }
+    if total == 0.0 && argument > 0.0 {
+        return geom_to_value(Geometry::new(
+            geometry.srid,
+            Geom::MultiPoint(vec![coords[0]]),
+        ));
+    }
     if step == 0.0 {
         return Err(geo_err(
             crate::error::catalog::ER_DATA_OUT_OF_RANGE,
             format!("The interpolation fraction must be greater than zero in {name}."),
         ));
     }
-    let count = (total / step).floor() as usize;
+    let quotient = if absolute_distance {
+        total / step
+    } else {
+        1.0 / argument
+    };
+    let count = (quotient + 4.0 * f64::EPSILON * quotient.abs()).floor() as usize;
     let _arena = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
         crate::engine::executor::mem_budget::ControlledMemoryCategory::Executor,
         count.saturating_mul(std::mem::size_of::<Coord>()),
@@ -1675,7 +1688,7 @@ fn line_interpolate(
             format!("Out of memory while evaluating {name}."),
         )
     })?;
-    points.extend((1..=count).map(|index| point_at(step * index as f64)));
+    points.extend((1..=count).map(|index| point_at((step * index as f64).min(total))));
     geom_to_value(Geometry::new(geometry.srid, Geom::MultiPoint(points)))
 }
 

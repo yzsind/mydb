@@ -369,6 +369,18 @@ impl CollatedTokenizer {
         let mut bytes = Vec::new();
         crate::charset::collation_search_key_by_id_into(self.collation_id, token, &mut bytes);
         let mut output = String::with_capacity(token.len());
+        if !self.ascii.pairs.is_empty() && self.ascii.single.iter().all(Option::is_none) {
+            for unit in bytes.chunks_exact(2) {
+                if let Some(ch) = self.ascii.pairs.get(&[unit[0], unit[1]]) {
+                    output.push(*ch);
+                } else {
+                    for byte in unit {
+                        output.push(char::from_u32(0xe000 + u32::from(*byte)).unwrap());
+                    }
+                }
+            }
+            return output;
+        }
         let mut offset = 0;
         while offset < bytes.len() {
             if let Some(ch) = self.ascii.single[usize::from(bytes[offset])] {

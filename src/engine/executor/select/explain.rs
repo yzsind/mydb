@@ -172,6 +172,13 @@ pub(in crate::engine::executor) fn execute_explain(
     if details_allowed || !(protected || crate::engine::rls::policy_access_observed()) {
         return Ok(response);
     }
+    // Rewritten SQL is part of the detailed plan and follows its security
+    // boundary; ordinary users must not receive policy expressions in notes.
+    for warning in crate::engine::api::take_statement_warnings() {
+        if warning.code() != 1003 {
+            crate::engine::api::push_sql_warning(warning);
+        }
+    }
     // Preserve validation/execution errors from the ordinary implementation.
     // Ordinary users receive a logical security overview; every expression,
     // dependency, access estimate and actual counter remains administrator-only.
@@ -415,6 +422,16 @@ fn execute_explain_inner(
         ));
     };
     prepare_select_for_planning(db, &mut select)?;
+    if !analyze && session.sysvars.sql_notes {
+        crate::engine::api::push_statement_warning(
+            crate::error::ConditionLevel::Note,
+            crate::error::catalog::ER_YES,
+            format!(
+                "/* select#1 */ {}",
+                crate::parser::select_to_explain_sql(&select)
+            ),
+        );
+    }
     if matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
         return execute_explain_formatted(db, session, registry, &select, format, analyze);
     }

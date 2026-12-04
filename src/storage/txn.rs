@@ -3119,6 +3119,39 @@ pub(crate) struct UniqueKeyLock {
 
 type UniqueLockMap = hashbrown::HashMap<Arc<UniqueKeyLock>, u64, ahash::RandomState>;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DataLockRetry {
+    UniqueKey(UniqueLockWait),
+    Table {
+        table_id: u64,
+        mode: TableLockMode,
+        blocker: u64,
+    },
+}
+
+/// A unique-key conflict can outlive the rolled-back autocommit attempt.
+/// Retain the exact reservation to validate diagnostics during the retry.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct UniqueLockWait {
+    key: UniqueKeyLock,
+    pub(crate) blocker: u64,
+}
+
+impl UniqueLockWait {
+    pub(crate) fn table_id(&self) -> u64 {
+        self.key.table_id
+    }
+}
+
+impl std::fmt::Debug for UniqueLockWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UniqueLockWait")
+            .field("table_id", &self.table_id())
+            .field("blocker", &self.blocker)
+            .finish_non_exhaustive()
+    }
+}
+
 type UniqueRangeMap = hashbrown::HashMap<
     (u64, Arc<str>, bool),
     BTreeMap<i128, (Arc<UniqueKeyRangeLock>, u64)>,
@@ -3221,6 +3254,7 @@ pub(crate) enum HeldLock {
     /// the 8-byte `RowId` no longer carries `table_id`.
     Row(u64, RowId), // legacy: implicit Exclusive
     RowMode(u64, RowId, LockMode), // M2.1: row lock with explicit mode
+    RowUpgrade(u64, RowId),        // Restore the prior shared mode on savepoint rollback.
     Rows(u64, Vec<RowId>),
     // Share the key with the lookup table and keep every log entry compact.
     Unique(Arc<UniqueKeyLock>),
@@ -4482,6 +4516,13 @@ impl LockManager {
         lock: HeldLock,
     ) {
         match lock {
+            HeldLock::RowUpgrade(table_id, row_id) => {
+                if let Some(state) = locks.get_mut(&(table_id, row_id)) {
+                    if state.sole_owner(txn_id) {
+                        state.mode = LockMode::Shared;
+                    }
+                }
+            }
             HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
                 Self::release_row_owner(locks, table_id, row_id, txn_id);
             }
@@ -5424,12 +5465,18 @@ impl LockManager {
             &lock.index_name,
             &lock.key,
         );
-        self.record_resource_wait(
-            txn_id,
-            smallvec::smallvec![owner],
-            LockWaitResource::Unique(lock),
-            None,
-        )
+        let resource = LockWaitResource::Unique(lock.clone());
+        self.record_resource_wait(txn_id, smallvec::smallvec![owner], resource, None)
+            .map_err(|error| {
+                if error.is_internal(crate::error::InternalErrorKind::LockWaitPending) {
+                    error.with_data_lock_retry(DataLockRetry::UniqueKey(UniqueLockWait {
+                        key: lock,
+                        blocker: owner,
+                    }))
+                } else {
+                    error
+                }
+            })
     }
 
     fn record_resource_wait(
@@ -5841,20 +5888,26 @@ impl LockManager {
                         .position(|row_waiter| row_waiter.txn_id == waiter);
                     matches!((owner_pos, waiter_pos), (Some(owner), Some(waiter)) if owner < waiter)
                 }),
-            LockWaitResource::Unique(lock) => {
-                self.unique_locks.get(lock).copied() == Some(owner)
-                    || unique_range_owner(
-                        &self.unique_ranges,
-                        lock.table_id,
-                        &lock.index_name,
-                        &lock.key,
-                    ) == Some(owner)
-            }
+            LockWaitResource::Unique(lock) => self.has_unique_reservation(lock, owner),
             LockWaitResource::Table(table_id) => self
                 .table_locks
                 .get(table_id)
                 .is_some_and(|state| state.holders.contains_key(&owner)),
         }
+    }
+
+    fn has_unique_reservation(&self, lock: &UniqueKeyLock, owner: u64) -> bool {
+        self.unique_locks.get(lock).copied() == Some(owner)
+            || unique_range_owner(
+                &self.unique_ranges,
+                lock.table_id,
+                &lock.index_name,
+                &lock.key,
+            ) == Some(owner)
+    }
+
+    pub(crate) fn unique_wait_blocker_still_reserves(&self, wait: &UniqueLockWait) -> bool {
+        self.has_unique_reservation(&wait.key, wait.blocker)
     }
 
     fn clear_unblocked_waits_for_owner(&mut self, owner: u64) {
@@ -6064,9 +6117,9 @@ impl LockManager {
 
     fn collect_released_rows(lock: &HeldLock, out: &mut Vec<(u64, RowId)>) {
         match lock {
-            HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
-                out.push((*table_id, *row_id))
-            }
+            HeldLock::Row(table_id, row_id)
+            | HeldLock::RowMode(table_id, row_id, _)
+            | HeldLock::RowUpgrade(table_id, row_id) => out.push((*table_id, *row_id)),
             HeldLock::Rows(table_id, rows) => out.extend(rows.iter().map(|rid| (*table_id, *rid))),
             HeldLock::Unique(_) | HeldLock::UniqueRange(_) | HeldLock::Table(_, _) => {}
         }

@@ -1041,6 +1041,7 @@ fn is_simple_body_for_scalar(s: &crate::parser::Select) -> bool {
                 && join.table.generate_series.is_none()
         })
         && s.group_by.is_empty()
+        && s.grouping_sets.is_empty()
         && s.having.is_none()
         && s.order_by.is_empty()
         && s.limit.is_none()

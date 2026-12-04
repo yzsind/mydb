@@ -471,6 +471,42 @@ mod tests {
     /// entries which don't collide.
     static TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+    #[test]
+    fn release_audit_20261203_named_idle_eviction_skips_active_fetch() {
+        let (_registry, _guard) = fresh_registry();
+        named_clear();
+        named_open(
+            61203,
+            "active".into(),
+            Arc::from("SELECT 1"),
+            vec![make_column()],
+            Box::new(CountingCursor { next: 1, limit: 2 }),
+        )
+        .unwrap();
+        let entry = named_registry()
+            .lock()
+            .cursors
+            .get(&(61203, "active".into()))
+            .unwrap()
+            .clone();
+        entry.last_active_unix_ms.store(1, Ordering::Relaxed);
+        let active_fetch = entry.state.lock();
+        assert_eq!(
+            named_evict_idle(),
+            0,
+            "an in-flight FETCH is active regardless of the previous completion time"
+        );
+        drop(active_fetch);
+        assert_eq!(
+            named_fetch(61203, "active", 1).unwrap().rows,
+            vec![vec![Value::Int(1)]]
+        );
+        entry.last_active_unix_ms.store(1, Ordering::Relaxed);
+        drop(entry);
+        assert_eq!(named_evict_idle(), 1);
+        assert!(named_fetch(61203, "active", 1).is_err());
+    }
+
     fn fresh_registry() -> (
         &'static CursorRegistry,
         parking_lot::MutexGuard<'static, ()>,
@@ -861,6 +897,11 @@ fn named_evict_idle() -> usize {
     let mut storage = named_registry().lock();
     let before = storage.cursors.len();
     storage.cursors.retain(|_key, entry| {
+        // FETCH clones under this lock, before waiting for its state lock.
+        // This covers both waiting and running pulls without blocking DECLARE.
+        if Arc::strong_count(entry) > 1 {
+            return true;
+        }
         let last = entry.last_active_unix_ms.load(Ordering::Relaxed) as i64;
         let idle = now.saturating_sub(last).max(0) as u64;
         idle < max_idle

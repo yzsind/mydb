@@ -2445,6 +2445,9 @@ pub(super) fn insert_literal_value(lit: crate::parser::Literal, target: &DataTyp
 /// 1146 table-missing, 1062's REPLACE handling above, lock-wait
 /// timeouts, deadlocks, etc.) still propagate.
 fn ignore_data_error(error: &QueryError) -> bool {
+    if error.is_from_trigger() {
+        return false;
+    }
     // E3: partition-routing errors (1526 = no partition for value,
     // 1748 = row doesn't match PARTITION clause) are downgraded to
     // warnings under INSERT IGNORE by MySQL 8.0. Keep in sync with
@@ -3118,6 +3121,9 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
         if !TRIGGERS && on_duplicate.is_some() && !replace && !ignore {
             let _partition = replace_partition_guard(&table, &values)?;
             if let Some(row_id) = find_conflicting_row_id(db, txn, &table, &values)? {
+                // A duplicate INSERT consumes the same candidate as a
+                // speculative insert, independently of trigger routing.
+                db.assign_auto_increment_candidate(&table, &mut values)?;
                 db.dml_stats().record_upsert_fast_path_hit();
                 let (changed, updated_id) = apply_insert_duplicate::<TRIGGERS>(
                     db,
@@ -3211,6 +3217,7 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                             Ok(result) => result,
                             Err(err)
                                 if ignore
+                                    && !err.is_from_trigger()
                                     && err.is_any(&[
                                         crate::error::catalog::ER_VIEW_CHECK_FAILED,
                                         crate::error::catalog::ER_DUP_ENTRY,
@@ -3399,6 +3406,14 @@ fn apply_insert_duplicate<const TRIGGERS: bool>(
     let needs_image = needs_image || auto_idx.is_some_and(|idx| changed_columns.contains(&idx));
     let mut updated_id = 0;
     let apply = |existing: &[Value]| {
+        crate::engine::rls::check_row(
+            db,
+            txn,
+            table,
+            crate::parser::rls::Command::Select,
+            false,
+            existing,
+        )?;
         updated_id = auto_increment_row_id(existing, auto_idx);
         let mut new_values = existing.to_vec();
         for assignment in updates {
@@ -3603,6 +3618,7 @@ pub(super) fn bind_on_duplicate_expr(
 pub(super) struct InsertAliasBinding {
     row_alias: String,
     columns: HashMap<String, usize>,
+    explicit_columns: bool,
 }
 
 pub(super) fn build_insert_alias_binding(
@@ -3613,6 +3629,10 @@ pub(super) fn build_insert_alias_binding(
     let Some(alias) = insert_alias else {
         return Ok(None);
     };
+    if alias.row_alias.eq_ignore_ascii_case(&table.name) {
+        return Err(crate::error::catalog::ER_NONUNIQ_TABLE
+            .error(format!("Not unique table/alias: '{}'", alias.row_alias)));
+    }
     let mut columns = HashMap::new();
     if alias.column_aliases.is_empty() {
         for (idx, column) in table.columns.iter().enumerate() {
@@ -3643,6 +3663,7 @@ pub(super) fn build_insert_alias_binding(
     }
     Ok(Some(InsertAliasBinding {
         row_alias: alias.row_alias.to_ascii_lowercase(),
+        explicit_columns: !alias.column_aliases.is_empty(),
         columns,
     }))
 }
@@ -3681,8 +3702,9 @@ fn bind_proposed_row_expr(
                 Expr::BoundValue(proposed.get(idx).cloned().unwrap_or(Value::Null))
             }
             Expr::Identifier(column) => {
-                let Some(idx) =
-                    insert_alias.and_then(|alias| alias.columns.get(&column.to_ascii_lowercase()))
+                let Some(idx) = insert_alias
+                    .filter(|alias| alias.explicit_columns)
+                    .and_then(|alias| alias.columns.get(&column.to_ascii_lowercase()))
                 else {
                     return Ok(None);
                 };

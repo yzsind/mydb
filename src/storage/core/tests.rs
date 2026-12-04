@@ -6,6 +6,194 @@ include!("replication_switchover_tests.rs");
 include!("wal_fault_replay_tests.rs");
 
 #[test]
+fn release_audit_20261203_background_purge_skips_restored_candidate() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_relaxed_test_db(dir.path());
+    create_checkpoint_test_table(&db);
+    db.drop_table("t").unwrap();
+    let candidate = db.recyclebin_entries().unwrap().pop().unwrap();
+    db.restore_recycled_table(&candidate.name(), None).unwrap();
+    db.purge_recycled_table_inner(&candidate.name(), true)
+        .unwrap();
+    assert!(db.purge_recycled_table(&candidate.name()).is_err());
+    assert!(db.table("t").is_ok());
+}
+
+#[test]
+fn release_audit_20261203_buffered_index_fallback_failure_preserves_committed_page() {
+    for mode in ["insert", "delete", "update"] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let db = open_relaxed_test_db(dir.path());
+        db.create_table(
+            "audit_wal",
+            vec![concurrent_index_test_column("id", true)],
+            vec!["id".into()],
+            vec![],
+        )
+        .unwrap();
+        let table = db.table("test.audit_wal").unwrap();
+        let committed = db.begin_dml_txn().unwrap();
+        let rows = db
+            .insert_rows(
+                committed,
+                "test.audit_wal",
+                vec![vec![Value::Int(1)], vec![Value::Int(2)]],
+            )
+            .unwrap();
+        db.commit_txn(committed.txn_id).unwrap();
+        let txn = db.begin_dml_txn().unwrap();
+        TEST_DEFERRED_WAL_FALLBACK_FAILURE.with(|flag| flag.set(true));
+        let err = db
+            .with_index_dml(table.id, "PRIMARY", |file| match mode {
+                "delete" => file.delete_deferred(
+                    txn.txn_id,
+                    IndexKey::from(vec![KeyPart::Int(2)]),
+                    rows[1],
+                    Some(&db),
+                ),
+                "update" => {
+                    let batch = smallvec::smallvec![
+                        IndexBatchEntry {
+                            kind: WalIndexOpKind::Delete,
+                            key: IndexKey::from(vec![KeyPart::Int(2)]),
+                            row_id: rows[1]
+                        },
+                        IndexBatchEntry {
+                            kind: WalIndexOpKind::Insert,
+                            key: IndexKey::from(vec![KeyPart::Int(3)]),
+                            row_id: rows[1]
+                        },
+                    ];
+                    let payload = file.preencode_mixed_index_batch_wal(txn.txn_id, &batch)?;
+                    file.apply_preencoded_batch_deferred(txn.txn_id, batch, payload, Some(&db))
+                }
+                _ => file.insert_deferred(
+                    txn.txn_id,
+                    IndexKey::from(vec![KeyPart::Int(3)]),
+                    RowId::new(1, 500),
+                    Some(&db),
+                ),
+            })
+            .unwrap_err();
+        assert!(
+            err.diagnostic_detail()
+                .is_some_and(|detail| detail.contains("injected WAL append failure")),
+            "{err:?}"
+        );
+        assert!(
+            db.ensure_operational().is_err(),
+            "a failed unlogged mutation must fail-stop before discarding a shared leaf"
+        );
+        drop(db);
+        let reopened = open_relaxed_test_db(dir.path());
+        let visible = TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted);
+        assert_eq!(
+            reopened.scan_rows("test.audit_wal", visible).unwrap().len(),
+            2
+        );
+        let table = reopened.table("test.audit_wal").unwrap();
+        assert_eq!(
+            reopened
+                .lookup_index_visible(
+                    &table,
+                    &table.indexes[0],
+                    IndexKey::from(vec![KeyPart::Int(1)]),
+                    visible
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn release_audit_20261203_heap_fallback_failure_retains_unlogged_pins() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_relaxed_test_db(dir.path());
+    db.create_table(
+        "heap_wal",
+        vec![
+            concurrent_index_test_column("id", true),
+            concurrent_index_test_column("v", false),
+        ],
+        vec!["id".into()],
+        vec![],
+    )
+    .unwrap();
+    let txn = db.begin_dml_txn().unwrap();
+    let ids = db
+        .insert_rows(
+            txn,
+            "test.heap_wal",
+            vec![vec![Value::Int(1), Value::Int(10)]],
+        )
+        .unwrap();
+    db.commit_txn(txn.txn_id).unwrap();
+    let table = db.table("test.heap_wal").unwrap();
+    let txn = db.begin_dml_txn().unwrap();
+    TEST_DEFERRED_WAL_FALLBACK_FAILURE.with(|flag| flag.set(true));
+    let result = db.update_row_by_id_with_changed_columns(txn, &table, ids[0], Some(&[1]), |_| {
+        Ok(vec![Value::Int(1), Value::Int(20)])
+    });
+    assert!(result.is_err());
+    assert!(db.ensure_operational().is_err());
+    assert!(db.buffer_pool.shards.iter().any(|shard| shard
+        .frames
+        .read()
+        .unwrap()
+        .values()
+        .any(|frame| frame.deferred_pins.load(Ordering::Acquire) > 0)));
+    drop(db);
+    let reopened = open_relaxed_test_db(dir.path());
+    assert_eq!(
+        reopened
+            .scan_rows(
+                "test.heap_wal",
+                TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted)
+            )
+            .unwrap()[0]
+            .values,
+        vec![Value::Int(1), Value::Int(10)]
+    );
+}
+
+#[test]
+fn release_audit_20261203_offline_index_scan_rejects_corrupt_heap() {
+    for corrupt_slot in [false, true] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let path = dir.path().join("1.heap");
+        let heap = HeapFile::open(path.clone(), 1, test_log(dir.path())).unwrap();
+        heap.insert_mvcc(1, RowHeader::visible(1), &[Value::Int(42)])
+            .unwrap();
+        heap.flush_dirty_pages().unwrap();
+        heap.buffer_pool.discard_pages_for_path(&path).unwrap();
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut bytes = vec![0; PAGE_SIZE];
+        file.seek(SeekFrom::Start(PAGE_SIZE as u64)).unwrap();
+        file.read_exact(&mut bytes).unwrap();
+        if corrupt_slot {
+            write_u16(&mut bytes, PAGE_HEADER_SIZE, PAGE_SIZE as u16);
+            refresh_page_checksum(&mut bytes);
+        } else {
+            bytes[16] ^= 1;
+        }
+        file.seek(SeekFrom::Start(PAGE_SIZE as u64)).unwrap();
+        file.write_all(&bytes).unwrap();
+        let mut visited = 0;
+        let result = heap.scan_mvcc_columns_direct_until(&[0], |_| {
+            visited += 1;
+            Ok(false)
+        });
+        assert!(result.is_err(),"corrupt_slot={corrupt_slot}: direct index build accepted corrupt heap ({visited} rows)");
+    }
+}
+
+#[test]
 fn snapshot_slots_preserve_other_readers_across_threads_and_reuse() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = Arc::new(open_memory_test_db(dir.path()));
@@ -9046,8 +9234,24 @@ fn undo_purge_respects_visible_frontier_during_out_of_order_commit() {
         Ok(values)
     })
     .unwrap();
-    let mut deferred_b = db.commit_txn_deferred(writer_b.txn_id).unwrap();
-    let b_commit_scn = deferred_b.commit_scn;
+    let registry = crate::engine::session_registry::SessionRegistry::new();
+    let handle = registry.register(7, "root".into(), "localhost".into(), "test".into());
+    handle.mark_busy("Query", Some("COMMIT".into()), "test");
+    handle.age_process_statement(std::time::Duration::from_secs(2));
+    let token = crate::engine::cancel::QueryCancelToken::from_session(handle);
+    let (published, commit_b) = std::sync::mpsc::channel();
+    let (finish, finish_b) = std::sync::mpsc::channel();
+    let finishing_db = db.clone();
+    let finisher = std::thread::spawn(move || {
+        let _context = crate::engine::cancel::enter(token);
+        let mut deferred_b = finishing_db.commit_txn_deferred(writer_b.txn_id).unwrap();
+        published.send(deferred_b.commit_scn).unwrap();
+        finish_b.recv().unwrap();
+        finishing_db.finish_deferred_commits(&mut [&mut deferred_b])
+    });
+    let b_commit_scn = commit_b
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(
         db.visible_scn() < b_commit_scn,
         "commit B must be published beyond the still-gapped frontier"
@@ -9059,11 +9263,40 @@ fn undo_purge_respects_visible_frontier_during_out_of_order_commit() {
         db.read_only_statement_view_with_guard(IsolationLevel::ReadCommitted, None);
     let read_result = db.scan_rows("test.t", reader);
 
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let observe = || {
+        registry
+            .processlist_snapshot(0, "root", true, true, true)
+            .into_iter()
+            .next()
+            .and_then(|row| row.diagnostics?.wait)
+    };
+    let waiting = loop {
+        if observe().is_some_and(|wait| {
+            wait.event == crate::engine::process_diagnostics::WaitEvent::CommitVisibility
+        }) {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+
     // Always unblock the parked committer before asserting the read result.
     release_a.wait();
     writer_a.join().unwrap();
-    db.finish_deferred_commits(&mut [&mut deferred_b]).unwrap();
+    finisher.join().unwrap().unwrap();
     super::commit_visibility_test_hook::clear();
+    assert!(
+        waiting,
+        "commit B must report the gap in the commit frontier"
+    );
+    assert!(
+        observe().is_none(),
+        "publication must clear the commit wait"
+    );
 
     let rows = read_result
         .expect("purge must retain B's undo while visible_scn is behind B's out-of-order commit");
@@ -15511,7 +15744,7 @@ fn oversize_index_page_returns_error_instead_of_panicking() {
 }
 
 #[test]
-fn wal_redo_recovers_index_meta_page_without_index_flush() {
+fn wal_redo_recovers_index_meta_page_without_index_flush_release_audit_20261203() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(".mydb-test-fresh-data-dir"), []).unwrap();
     let index_path = t_index_path(dir.path(), "t", 1, "PRIMARY", "idx");
@@ -15587,7 +15820,12 @@ fn wal_redo_recovers_index_meta_page_without_index_flush() {
         file.sync_data().unwrap();
     }
 
+    crate::wal::TEST_WAL_SYNCS.with(|count| count.set(0));
     let result = recover_from_wal(dir.path(), DurabilityMode::Strict).unwrap();
+    assert!(
+        crate::wal::TEST_WAL_SYNCS.with(|count| count.get()) > 0,
+        "recovery-generated structural WAL must be synced even without losers"
+    );
     let index = IndexFile::open(index_path, test_log(dir.path())).unwrap();
     let rows = index
         .get(&IndexKey::from(vec![KeyPart::Int(1999)]), false)

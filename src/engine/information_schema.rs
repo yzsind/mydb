@@ -2591,10 +2591,10 @@ fn rows(
         ("information_schema", "tables") => tables_rows(db, request),
         ("information_schema", "columns") => Ok(columns_rows(db, request)),
         ("information_schema", "statistics") => Ok(statistics_rows(db, request)),
-        ("information_schema", "table_constraints") => Ok(table_constraints_rows(db)),
-        ("information_schema", "key_column_usage") => Ok(key_column_usage_rows(db)),
-        ("information_schema", "referential_constraints") => Ok(referential_constraints_rows(db)),
-        ("information_schema", "check_constraints") => Ok(check_constraints_rows(db)),
+        ("information_schema", "table_constraints") => table_constraints_rows(db, request),
+        ("information_schema", "key_column_usage") => key_column_usage_rows(db, request),
+        ("information_schema", "referential_constraints") => referential_constraints_rows(db, request),
+        ("information_schema", "check_constraints") => check_constraints_rows(db, request),
         ("information_schema", "mydb_row_security_policies") => crate::engine::rls::metadata_rows(db, |schema, table| scan_request_matches_table(request, schema, table)),
         ("information_schema", "views") => Ok(views_rows(db)),
         ("information_schema", "view_table_usage") => Ok(view_table_usage_rows(db)),
@@ -2715,7 +2715,7 @@ fn rows(
             Ok(mydb_temporal_history_rows(db))
         }
         ("information_schema", "mydb_stats_health") => Ok(mydb_stats_health_rows(db)),
-        ("information_schema", "mydb_zone_maps") => Ok(filter_visible_object_rows(
+        ("information_schema", "mydb_zone_maps") => Ok(filter_visible_value_rows(
             db,
             db.zone_map_diagnostic_rows_filtered(
                 request.table_schema.as_deref(),
@@ -3137,6 +3137,24 @@ impl Visibility {
             return false;
         };
         auth.account_has_privilege(ctx, &RequiredPrivilege { privilege, scope }, false)
+    }
+
+    fn can_read_table_values(&self, db: &Database, table: &TableSchema) -> bool {
+        if !self.has_table_privilege(Privilege::Select, &table.database, &table.name) {
+            return false;
+        }
+        self.rls_values_visible(db, table)
+    }
+
+    fn rls_values_visible(&self, db: &Database, table: &TableSchema) -> bool {
+        if !crate::engine::rls::statement_security_enabled(db, table).unwrap_or(true) {
+            return true;
+        }
+        self.unrestricted
+            || self
+                .guard
+                .as_ref()
+                .is_some_and(|(auth, ctx)| crate::engine::rls::can_bypass(auth, ctx, false))
     }
 
     fn has_table_privilege(&self, privilege: Privilege, schema: &str, table: &str) -> bool {
@@ -3981,13 +3999,18 @@ fn append_table_statistics_rows(
     }
 }
 
-fn table_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
+fn table_constraints_rows(
+    db: &Database,
+    request: &SystemScanRequest,
+) -> Result<Vec<Vec<Value>>, QueryError> {
     let vis = Visibility::compute(db);
     let mut rows = Vec::new();
-    for table in db.catalog().tables.values() {
+    let catalog = db.catalog();
+    visit_requested_tables(&catalog, request, |table| {
         if !vis.table_visible(&table.database, &table.name) {
-            continue;
+            return Ok(());
         }
+        let table = db.table(&table.qualified_name())?;
         for index in table.iter_public_indexes().filter(|index| index.unique) {
             rows.push(vec![
                 s("def"),
@@ -4025,17 +4048,23 @@ fn table_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
                 s("YES"),
             ]);
         }
-    }
-    rows
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
-fn key_column_usage_rows(db: &Database) -> Vec<Vec<Value>> {
+fn key_column_usage_rows(
+    db: &Database,
+    request: &SystemScanRequest,
+) -> Result<Vec<Vec<Value>>, QueryError> {
     let vis = Visibility::compute(db);
     let mut rows = Vec::new();
-    for table in db.catalog().tables.values() {
+    let catalog = db.catalog();
+    visit_requested_tables(&catalog, request, |table| {
         if !vis.table_visible(&table.database, &table.name) {
-            continue;
+            return Ok(());
         }
+        let table = db.table(&table.qualified_name())?;
         for index in table.iter_public_indexes().filter(|index| index.unique) {
             for (idx, column) in index.columns.iter().enumerate() {
                 if index.key_expression(idx).is_some() {
@@ -4076,26 +4105,31 @@ fn key_column_usage_rows(db: &Database) -> Vec<Vec<Value>> {
                 ]);
             }
         }
-    }
-    rows
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
-fn referential_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
+fn referential_constraints_rows(
+    db: &Database,
+    request: &SystemScanRequest,
+) -> Result<Vec<Vec<Value>>, QueryError> {
     let vis = Visibility::compute(db);
     let mut rows = Vec::new();
     let catalog = db.catalog();
-    for table in catalog.tables.values() {
+    visit_requested_tables(&catalog, request, |table| {
         if !vis.table_visible(&table.database, &table.name) {
-            continue;
+            return Ok(());
         }
+        let table = db.table(&table.qualified_name())?;
         for fk in &table.foreign_keys {
             // Name of the referenced UNIQUE/PRIMARY index on the parent.
-            let unique_name = catalog
-                .tables
-                .get(&crate::storage::table_key(
+            let unique_name = db
+                .table(&crate::storage::table_key(
                     &fk.referenced_database,
                     &fk.referenced_table,
                 ))
+                .ok()
                 .and_then(|parent| {
                     parent
                         .indexes
@@ -4125,17 +4159,23 @@ fn referential_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
                 s(&fk.referenced_table),
             ]);
         }
-    }
-    rows
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
-fn check_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
+fn check_constraints_rows(
+    db: &Database,
+    request: &SystemScanRequest,
+) -> Result<Vec<Vec<Value>>, QueryError> {
     let vis = Visibility::compute(db);
     let mut rows = Vec::new();
-    for table in db.catalog().tables.values() {
+    let catalog = db.catalog();
+    visit_requested_tables(&catalog, request, |table| {
         if !vis.table_visible(&table.database, &table.name) {
-            continue;
+            return Ok(());
         }
+        let table = db.table(&table.qualified_name())?;
         for check in &table.check_constraints {
             rows.push(vec![
                 s("def"),
@@ -4144,8 +4184,9 @@ fn check_constraints_rows(db: &Database) -> Vec<Vec<Value>> {
                 s(&check.expr),
             ]);
         }
-    }
-    rows
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
 fn views_rows(db: &Database) -> Vec<Vec<Value>> {
@@ -5322,6 +5363,34 @@ fn role_routine_grants_rows(db: &Database) -> Vec<Vec<Value>> {
         .collect()
 }
 
+fn filter_visible_value_rows(
+    db: &Database,
+    rows: Vec<Vec<Value>>,
+    schema_idx: usize,
+    table_idx: usize,
+) -> Vec<Vec<Value>> {
+    let visibility = Visibility::compute(db);
+    rows.into_iter()
+        .filter(|row| {
+            let schema = row[schema_idx].to_display_string();
+            let name = row[table_idx].to_display_string();
+            let Ok(table) = db.table(&format!("{schema}.{name}")) else {
+                return false;
+            };
+            let column = row[7].to_display_string();
+            visibility.rls_values_visible(db, &table)
+                && visibility.has_privilege(
+                    Privilege::Select,
+                    PrivilegeScope::Column {
+                        database: schema,
+                        table: name,
+                        column,
+                    },
+                )
+        })
+        .collect()
+}
+
 fn column_statistics_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError> {
     let visibility = Visibility::compute(db);
     let mut rows = Vec::new();
@@ -5335,6 +5404,9 @@ fn column_statistics_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError> 
         // Startup headers intentionally omit distributions. Resolve the bounded
         // descriptor before reading user-requested histogram metadata.
         let table = db.table(&header.qualified_name())?;
+        if !visibility.rls_values_visible(db, &table) {
+            continue;
+        }
         for (column, histogram) in &table.stats.explicit_histograms {
             if !table
                 .iter_visible_columns()
@@ -5342,10 +5414,14 @@ fn column_statistics_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError> 
             {
                 continue;
             }
-            if visibility
-                .column_privileges(&table.database, &table.name, column)
-                .is_empty()
-            {
+            if !visibility.has_privilege(
+                Privilege::Select,
+                PrivilegeScope::Column {
+                    database: table.database.clone(),
+                    table: table.name.clone(),
+                    column: column.clone(),
+                },
+            ) {
                 continue;
             }
             rows.push(vec![
@@ -7083,6 +7159,9 @@ fn innodb_ft_index_table_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryErr
     let Some((table, indexes)) = selected_fulltext_indexes(db) else {
         return Ok(Vec::new());
     };
+    if !Visibility::compute(db).can_read_table_values(db, &table) {
+        return Ok(Vec::new());
+    }
     let mut postings = Vec::new();
     for index in indexes {
         postings.extend(db.fulltext_diagnostic_postings(&table, &index)?);

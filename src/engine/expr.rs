@@ -88,6 +88,7 @@ pub(crate) struct SessionExprInfo {
     time_zone: String,
     timestamp_override: f64,
     statement_now_micros: i64,
+    join_size_limit: Option<u64>,
     explicit_defaults_for_timestamp: bool,
     block_encryption_mode: String,
     default_week_format: u32,
@@ -193,7 +194,7 @@ impl PolicyExpressionSettings {
             || self.temporal_sql_mode_bits & crate::engine::api::TEMPORAL_MODE_EXPLICIT == 0;
         info.strict_numeric_materialization = STRICT_NUMERIC_MATERIALIZATION
             .with(std::cell::Cell::get)
-            || (DML_EXPRESSION_DEPTH.with(|depth| depth.get() != 0) && strict);
+            || (DML_EXPRESSION_STATE.with(|state| state.get().depth != 0) && strict);
     }
 }
 
@@ -450,6 +451,8 @@ fn capture_session_expr_info_with_variables(
         != 0
         || session.temporal_sql_mode_bits & crate::engine::api::TEMPORAL_MODE_EXPLICIT == 0;
     SessionExprInfo {
+        join_size_limit: (!session.sysvars.sql_big_selects)
+            .then_some(session.sysvars.max_join_size),
         database: session.current_database.clone(),
         user: session_login_identity(session),
         current_user: session.authenticated_as.current_user_value(),
@@ -506,7 +509,7 @@ fn capture_session_expr_info_with_variables(
         vector_search: vector_search_config_from_session(session),
         field_numeric_materialization: STRICT_NUMERIC_MATERIALIZATION.with(std::cell::Cell::get),
         strict_numeric_materialization: STRICT_NUMERIC_MATERIALIZATION.with(std::cell::Cell::get)
-            || (DML_EXPRESSION_DEPTH.with(|depth| depth.get() != 0) && strict_mode),
+            || (DML_EXPRESSION_STATE.with(|state| state.get().depth != 0) && strict_mode),
         rand_state: std::sync::Arc::clone(&session.sysvars.rand_state),
     }
 }
@@ -1793,6 +1796,16 @@ pub(crate) fn session_temporal_sql_mode_bits() -> u16 {
     with_session_view(|view| view.map(|v| v.temporal_sql_mode_bits()).unwrap_or(0))
 }
 
+pub(crate) fn session_join_size_limit() -> Option<u64> {
+    with_session_view(|view| match view {
+        Some(SessionView::Borrowed(session)) => {
+            (!session.sysvars.sql_big_selects).then_some(session.sysvars.max_join_size)
+        }
+        Some(SessionView::Owned(info)) => info.join_size_limit,
+        None => None,
+    })
+}
+
 /// Whether the active session's `sql_mode` enables `ONLY_FULL_GROUP_BY`
 /// (P2-C2). mydb's default sql_mode is empty (permissive, hidden-first-value
 /// semantics); the flag is enforced only when the user explicitly sets it,
@@ -1977,8 +1990,19 @@ fn warn_utf8mb3_unrepresentable(text: &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DmlExpressionState {
+    depth: u32,
+    // None outside a functional key; Some(None) captures no condition yet.
+    functional_condition: Option<Option<u16>>,
+}
+
+const _: () = assert!(std::mem::size_of::<DmlExpressionState>() <= 8);
+
 std::thread_local! {
-    static DML_EXPRESSION_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DML_EXPRESSION_STATE: Cell<DmlExpressionState> = const {
+        Cell::new(DmlExpressionState { depth: 0, functional_condition: None })
+    };
 }
 
 thread_local! {
@@ -2065,16 +2089,122 @@ impl Drop for CompensationExpressionGuard {
 /// the identical SELECT expression remains NULL plus a warning.
 pub(crate) struct DmlExpressionGuard;
 
+/// Capture conversion conditions before warning deduplication or routing.
+/// Share the DML scope so a successful functional key enters and restores
+/// thread-local state only once, without allocation or a warning-list scan.
+pub(crate) struct FunctionalIndexExpressionGuard {
+    previous: DmlExpressionState,
+    finished: bool,
+}
+
+impl FunctionalIndexExpressionGuard {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        let previous = DML_EXPRESSION_STATE.with(|slot| {
+            let previous = slot.get();
+            slot.set(DmlExpressionState {
+                depth: previous.depth.saturating_add(1),
+                functional_condition: Some(None),
+            });
+            previous
+        });
+        Self {
+            previous,
+            finished: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn finish(mut self) -> Option<u16> {
+        self.finished = true;
+        DML_EXPRESSION_STATE.with(|slot| slot.replace(self.previous).functional_condition.flatten())
+    }
+}
+
+impl Drop for FunctionalIndexExpressionGuard {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.finished {
+            DML_EXPRESSION_STATE.with(|slot| slot.set(self.previous));
+        }
+    }
+}
+
+pub(crate) fn functional_index_conversion_spec(code: u16) -> Option<crate::error::ErrorSpec> {
+    use crate::error::catalog::*;
+    match code {
+        1264 | 1690 => Some(ER_WARN_DATA_OUT_OF_RANGE_FUNCTIONAL_INDEX),
+        1265 | 1292 | 1366 => Some(ER_WARN_DATA_TRUNCATED_FUNCTIONAL_INDEX),
+        _ => None,
+    }
+}
+
+pub(crate) fn capture_functional_index_condition(code: u16) -> bool {
+    if functional_index_conversion_spec(code).is_none() {
+        return false;
+    }
+    DML_EXPRESSION_STATE.with(|slot| {
+        let mut state = slot.get();
+        let Some(previous) = state.functional_condition else {
+            return false;
+        };
+        state.functional_condition = Some(previous.or(Some(code)));
+        slot.set(state);
+        true
+    })
+}
+
+#[cfg(test)]
+mod functional_index_scope_tests {
+    use super::*;
+
+    #[test]
+    fn functional_index_conditions_restore_nested_dml_and_unwind_scopes() {
+        let initial = DML_EXPRESSION_STATE.with(Cell::get);
+        let outer = FunctionalIndexExpressionGuard::new();
+        assert!(capture_functional_index_condition(1264));
+        {
+            let _dml = DmlExpressionGuard::new();
+            let inner = FunctionalIndexExpressionGuard::new();
+            assert!(capture_functional_index_condition(1292));
+            assert_eq!(inner.finish(), Some(1292));
+        }
+        assert_eq!(outer.finish(), Some(1264));
+        let restored = DML_EXPRESSION_STATE.with(Cell::get);
+        assert_eq!(restored.depth, initial.depth);
+        assert_eq!(restored.functional_condition, initial.functional_condition);
+
+        let unwind = std::panic::catch_unwind(|| {
+            let _guard = FunctionalIndexExpressionGuard::new();
+            assert!(capture_functional_index_condition(1264));
+            panic!("injected functional-index evaluator panic");
+        });
+        assert!(unwind.is_err());
+        let restored = DML_EXPRESSION_STATE.with(Cell::get);
+        assert_eq!(restored.depth, initial.depth);
+        assert_eq!(restored.functional_condition, initial.functional_condition);
+        assert!(!capture_functional_index_condition(1264));
+    }
+}
+
 impl DmlExpressionGuard {
     pub(crate) fn new() -> Self {
-        DML_EXPRESSION_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        DML_EXPRESSION_STATE.with(|slot| {
+            let mut state = slot.get();
+            state.depth = state.depth.saturating_add(1);
+            slot.set(state);
+        });
         Self
     }
 }
 
 impl Drop for DmlExpressionGuard {
     fn drop(&mut self) {
-        DML_EXPRESSION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        DML_EXPRESSION_STATE.with(|slot| {
+            let mut state = slot.get();
+            state.depth = state.depth.saturating_sub(1);
+            slot.set(state);
+        });
     }
 }
 
@@ -2083,7 +2213,7 @@ fn division_by_zero_value() -> Result<Value, QueryError> {
     let bits = session_temporal_sql_mode_bits();
     let strict = bits & crate::engine::api::TEMPORAL_MODE_STRICT != 0
         || bits & crate::engine::api::TEMPORAL_MODE_EXPLICIT == 0;
-    if (DML_EXPRESSION_DEPTH.with(|depth| depth.get() != 0)
+    if (DML_EXPRESSION_STATE.with(|state| state.get().depth != 0)
         || strict_numeric_materialization_active())
         && strict
         && session_div_zero_warns()
@@ -2104,7 +2234,7 @@ fn strict_numeric_conversion_is_error() -> bool {
     if with_session_view(|view| view.is_some_and(|view| view.strict_numeric_materialization())) {
         return true;
     }
-    if !DML_EXPRESSION_DEPTH.with(|depth| depth.get() != 0) {
+    if !DML_EXPRESSION_STATE.with(|state| state.get().depth != 0) {
         return false;
     }
     let bits = session_temporal_sql_mode_bits();
@@ -2137,7 +2267,7 @@ fn strict_sql_mode() -> bool {
 
 #[inline]
 pub(crate) fn strict_dml_expression() -> bool {
-    DML_EXPRESSION_DEPTH.with(|depth| depth.get() != 0) && strict_sql_mode()
+    DML_EXPRESSION_STATE.with(|state| state.get().depth != 0) && strict_sql_mode()
 }
 
 /// Zero-date casts are warnings yielding NULL in query expressions. Strict
@@ -6372,7 +6502,7 @@ fn eval_function_inner(
         }
         "__IS_TRUE" => {
             expect_arg_count(name, args, 1)?;
-            Ok(Value::Int(truthy(&eval_arg(&args[0])?) as i64))
+            Ok(Value::Int(predicate_truthy(&eval_arg(&args[0])?) as i64))
         }
         "__SET_USER_VAR" => {
             // MySQL `@var := expr`: evaluate `expr`, assign it to the session
@@ -6406,7 +6536,7 @@ fn eval_function_inner(
             expect_arg_count(name, args, 1)?;
             let value = eval_arg(&args[0])?;
             Ok(Value::Int(
-                (!matches!(value, Value::Null) && !truthy(&value)) as i64,
+                (!matches!(value, Value::Null) && !predicate_truthy(&value)) as i64,
             ))
         }
         "__LIKE_DYNAMIC_ESCAPE" => {
@@ -6827,16 +6957,25 @@ fn eval_function_inner(
             // the string domain even when the bound runtime value happens to
             // be DATETIME; treating that value as a temporal literal emits a
             // spurious ER_WRONG_VALUE warning.
-            let equal = if crate::engine::params::has_active_params()
-                && matches!(args[0], Expr::Placeholder(_))
-            {
-                compare_strings_with_scope(
-                    &string_value(&first_for_comparison),
-                    &string_value(&second),
-                ) == Ordering::Equal
-            } else {
-                compare_values(&first_for_comparison, &second)? == Ordering::Equal
-            };
+            let collation = aggregate_static_expr_collations(&[&args[0], &args[1]], "nullif")?;
+            let equal = with_compare_collation(collation, || -> Result<bool, QueryError> {
+                Ok(
+                    if crate::engine::params::has_active_params()
+                        && matches!(args[0], Expr::Placeholder(_))
+                        && matches!(
+                            second,
+                            Value::String(_) | Value::SmallString(_) | Value::Bytes(_)
+                        )
+                    {
+                        compare_strings_with_scope(
+                            &string_value(&first_for_comparison),
+                            &string_value(&second),
+                        ) == Ordering::Equal
+                    } else {
+                        compare_values(&first_for_comparison, &second)? == Ordering::Equal
+                    },
+                )
+            })?;
             if equal {
                 Ok(Value::Null)
             } else {
@@ -7048,7 +7187,17 @@ fn eval_function_inner(
             } else {
                 None
             };
-            let value = eval_arg(&args[0])?;
+            let value = if target == "BINARY" {
+                if let Some((inner, charset)) = convert_using_args(&args[0]) {
+                    eval_convert_using_bytes(inner, charset, &mut eval_arg)?
+                        .map(Value::Bytes)
+                        .unwrap_or(Value::Null)
+                } else {
+                    eval_arg(&args[0])?
+                }
+            } else {
+                eval_arg(&args[0])?
+            };
             let value = if matches!(target.as_str(), "DECIMAL" | "DOUBLE" | "FLOAT")
                 && expr_is_numeric_hexbit_literal(&args[0])
             {
@@ -7133,8 +7282,8 @@ fn eval_function_inner(
                     } else {
                         0
                     };
-                    let converted =
-                        parse_time_value_components_inner(&value).map(|(negative, h, m, s, us)| {
+                    let converted = parse_time_value_components_with_rounding(&value, false).map(
+                        |(negative, h, m, s, us)| {
                             let magnitude =
                                 (i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s))
                                     .min(TIME_MAX_SECONDS + 1)
@@ -7146,7 +7295,8 @@ fn eval_function_inner(
                                 &string_value(&value),
                                 fsp,
                             ))
-                        });
+                        },
+                    );
                     match converted {
                         Ok(Value::Time(micros)) => {
                             let limit = TIME_MAX_SECONDS * 1_000_000;
@@ -7317,6 +7467,12 @@ fn eval_function_inner(
                         }
                     }
                     let year = match &value {
+                        Value::Date(_) | Value::DateTime(_) | Value::Timestamp(_) => {
+                            match parse_datetime_null_on_zero(&value)? {
+                                Some(dt) => i64::from(dt.year()),
+                                None => 0,
+                            }
+                        }
                         Value::String(s) => lenient_str_to_i64(s)?,
                         Value::SmallString(s) => {
                             lenient_str_to_i64(unsafe { std::str::from_utf8_unchecked(s) })?
@@ -7479,28 +7635,7 @@ fn eval_function_inner(
                 eval_repeat_core(&values[0], string_extent_arg(&values[1]))
             })
         }
-        "SPACE" => {
-            let value = eval_one(name, args, &mut eval_arg)?;
-            null_or(value, |value| {
-                let warning_start = crate::engine::api::statement_warning_count();
-                let extent = string_extent_arg(&value);
-                // MySQL's SPACE string-to-integer coercion reports the same
-                // truncation diagnostic in both its length-resolution and
-                // value-evaluation phases. Preserve that observable warning
-                // multiplicity for invalid string arguments.
-                if warning_start == 0
-                    && crate::engine::api::statement_warning_count() > warning_start
-                {
-                    if let Some(warning) = crate::engine::api::statement_warnings_snapshot()
-                        .get(warning_start)
-                        .cloned()
-                    {
-                        crate::engine::api::push_sql_warning(warning);
-                    }
-                }
-                eval_space_core(extent)
-            })
-        }
+        "SPACE" => eval_space_value(eval_one(name, args, &mut eval_arg)?),
         // P2-B1 — MySQL 8.0 Enterprise data masking functions.
         // mydb ships the OSS-equivalent so applications that target
         // MySQL's `mysql.mask_*` family don't have to fall back to
@@ -7584,7 +7719,15 @@ fn eval_function_inner(
             null_if_any(values, |values| {
                 let key_id = string_value(&values[0]);
                 let key_type = string_value(&values[1]);
-                let length = int_value(&values[2])? as u32;
+                let invalid_length = || {
+                    crate::error::catalog::ER_WRONG_VALUE_FOR_VAR
+                        .error("KEYRING_KEY_GENERATE length must be an unsigned 32-bit integer")
+                };
+                let length = match &values[2] {
+                    Value::UInt(value) => u32::try_from(*value).map_err(|_| invalid_length())?,
+                    value => u32::try_from(int_value(value).map_err(|_| invalid_length())?)
+                        .map_err(|_| invalid_length())?,
+                };
                 let ok = crate::engine::keyring::generate(&key_id, &key_type, length)?;
                 Ok(Value::Int(if ok { 1 } else { 0 }))
             })
@@ -7595,8 +7738,8 @@ fn eval_function_inner(
             null_if_any(values, |values| {
                 let key_id = string_value(&values[0]);
                 let key_type = string_value(&values[1]);
-                let blob = string_value(&values[2]);
-                let ok = crate::engine::keyring::store_key(&key_id, &key_type, blob.as_bytes())?;
+                let blob = value_bytes(&values[2]);
+                let ok = crate::engine::keyring::store_key(&key_id, &key_type, &blob)?;
                 Ok(Value::Int(if ok { 1 } else { 0 }))
             })
         }
@@ -7606,9 +7749,7 @@ fn eval_function_inner(
             null_or(value, |value| {
                 let key_id = string_value(&value);
                 Ok(match crate::engine::keyring::fetch(&key_id) {
-                    Some(entry) => {
-                        Value::String(String::from_utf8_lossy(&entry.key_bytes).to_string())
-                    }
+                    Some(entry) => Value::Bytes(entry.key_bytes),
                     None => Value::Null,
                 })
             })
@@ -7761,9 +7902,12 @@ fn eval_function_inner(
                 if value_is_stringish(&value) && str_value(&value).is_empty() {
                     return Ok(Value::Null);
                 }
+                if matches!(value, Value::Time(micros) if micros < 0) {
+                    return Ok(Value::String("0".into()));
+                }
                 // BIN/OCT use the integer prefix; HEX uses rounding.
                 let rounded = round_or_truncate_value(&value, 0, false)?;
-                let n = int_value(&rounded)? as u64;
+                let n = uint_value(&cast_to_integer(&rounded, true)?)?;
                 Ok(Value::String(format!("{:b}", n)))
             })
         }
@@ -7774,7 +7918,7 @@ fn eval_function_inner(
                     return Ok(Value::Null);
                 }
                 let rounded = round_or_truncate_value(&value, 0, false)?;
-                let n = int_value(&rounded)? as u64;
+                let n = uint_value(&cast_to_integer(&rounded, true)?)?;
                 Ok(Value::String(format!("{:o}", n)))
             })
         }
@@ -7859,6 +8003,19 @@ fn eval_function_inner(
             null_if_any(values, |values| {
                 let binary =
                     matches!(values[0], Value::Bytes(_)) || matches!(values[1], Value::Bytes(_));
+                if binary {
+                    let needle = value_bytes(&values[0]);
+                    let haystack = value_bytes(&values[1]);
+                    let pos = if haystack.is_empty() {
+                        0
+                    } else {
+                        haystack
+                            .split(|byte| *byte == b',')
+                            .position(|part| part == needle)
+                            .map_or(0, |index| index + 1)
+                    };
+                    return Ok(Value::Int(pos as i64));
+                }
                 let needle = string_value(&values[0]);
                 let haystack = string_value(&values[1]);
                 if needle.is_empty() && haystack.is_empty() {
@@ -8315,22 +8472,10 @@ fn eval_function_inner(
             }
             let is_sub = upper == "DATE_SUB" || upper == "SUBDATE";
             if prepared_dynamic_first {
-                let text = string_value(&date_val);
-                let time_only = text.contains(':')
-                    && !(text.len() >= 10
-                        && text.as_bytes().get(4) == Some(&b'-')
-                        && text.as_bytes().get(7) == Some(&b'-'));
-                let unit_has_time = {
-                    let upper = unit.to_ascii_uppercase();
-                    upper.contains("HOUR") || upper.contains("MINUTE") || upper.contains("SECOND")
-                };
-                if time_only && unit_has_time {
-                    crate::engine::api::push_statement_warning(
-                        crate::error::ConditionLevel::Warning,
-                        crate::mysql::errors::ER_DATETIME_FUNCTION_OVERFLOW,
-                        "Datetime function field overflow",
-                    );
-                    return Ok(Value::Null);
+                if let Some(result) =
+                    prepared_incomplete_date_add(&date_val, &amount, &unit, is_sub)?
+                {
+                    return Ok(result);
                 }
             }
             let result = eval_date_add_values(&date_val, &amount, &unit, is_sub)?;
@@ -8527,6 +8672,7 @@ fn eval_function_inner(
                 return Ok(Value::Null);
             }
             let h = match hour {
+                Value::UInt(value) => i64::try_from(value).unwrap_or(i64::MAX),
                 Value::Double(value)
                     if !value.is_finite() || value < i64::MIN as f64 || value > i64::MAX as f64 =>
                 {
@@ -8816,13 +8962,33 @@ fn eval_function_inner(
                 } else {
                     fsp
                 };
-                let (neg2, h2, m2, s2, us2) = match parse_time_components(&str_value(&values[1])) {
+                let second_text = str_value(&values[1]);
+                let typed_temporal = matches!(
+                    values[1],
+                    Value::Date(_) | Value::DateTime(_) | Value::Timestamp(_) | Value::Time(_)
+                );
+                if !typed_temporal
+                    && crate::util::temporal::parse_delimited_datetime_components(&second_text)
+                        .is_some_and(|parts| parts.is_datetime)
+                {
+                    return Ok(warn_invalid_temporal_cast("time", &values[1]));
+                }
+                let second_time = if typed_temporal || date_only_time_prefix(&second_text).is_some()
+                {
+                    parse_time_value_components_inner(&values[1])
+                } else {
+                    parse_time_components(&second_text)
+                };
+                let (neg2, h2, m2, s2, us2) = match second_time {
                     Ok(parts) => parts,
                     Err(err) if !strict_dml_expression() => {
                         return Ok(warn_invalid_temporal_function("time", &values[1], err));
                     }
                     Err(err) => return Err(err),
                 };
+                if h2 > 838 {
+                    return Ok(warn_invalid_temporal_cast("time", &values[1]));
+                }
                 let delta_us: i64 = (h2 as i64) * 3_600_000_000
                     + (m2 as i64) * 60_000_000
                     + (s2 as i64) * 1_000_000
@@ -8843,10 +9009,17 @@ fn eval_function_inner(
                             // with it. Everything else is treated as TIME.
                             let s = string_value(other);
                             let bytes = s.as_bytes();
-                            let date_only = bytes.len() >= 10
-                                && bytes.get(4) == Some(&b'-')
-                                && bytes.get(7) == Some(&b'-');
-                            !date_only && !bytes.contains(&b' ') && !bytes.contains(&b'T')
+                            let trimmed = s.trim();
+                            let day_time = trimmed.split_once(char::is_whitespace).is_some_and(
+                                |(day, time)| {
+                                    let day = day.trim_start_matches(['+', '-']);
+                                    !day.is_empty()
+                                        && day.bytes().all(|byte| byte.is_ascii_digit())
+                                        && time.contains(':')
+                                },
+                            );
+                            !bytes.contains(&b'T')
+                                && (!trimmed.contains(char::is_whitespace) || day_time)
                         }
                     };
 
@@ -8854,10 +9027,8 @@ fn eval_function_inner(
                     // TIME arithmetic in i64 microseconds, saturating to
                     // ±838:59:59.999999.
                     let first_text = string_value(&values[0]);
-                    let prepared_date_only = prepared_dynamic_first
-                        && first_text.len() == 10
-                        && first_text.as_bytes().get(4) == Some(&b'-')
-                        && first_text.as_bytes().get(7) == Some(&b'-');
+                    let date_prefix = date_only_time_prefix(&first_text);
+                    let prepared_date_only = date_prefix.is_some();
                     let prepared_datetime = prepared_dynamic_first
                         && (first_text.contains(' ') || first_text.contains('T'));
                     let time_text = if prepared_date_only {
@@ -8870,7 +9041,9 @@ fn eval_function_inner(
                             crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
                             format!("Truncated incorrect time value: '{first_text}'"),
                         );
-                        first_text[..4].to_string()
+                        date_prefix
+                            .expect("date-only text has a numeric prefix")
+                            .to_string()
                     } else if prepared_datetime {
                         first_text
                             .split_once([' ', 'T'])
@@ -8946,11 +9119,18 @@ fn eval_function_inner(
                         .error("Incorrect arguments to period_add"));
                 }
                 let (y, m) = checked_period_to_ym(period, "period_add")?;
-                let months_to_add = int_value(&values[1])?;
-                let total = y as i64 * 12 + m as i64 - 1 + months_to_add;
+                // The month offset is a signed integer context, including
+                // the two's-complement conversion of UNSIGNED arguments.
+                let months_to_add = i128::from(int_value(&values[1])?);
+                let total = i128::from(y) * 12 + i128::from(m) - 1 + months_to_add;
                 let ny = total.div_euclid(12);
                 let nm = total.rem_euclid(12) + 1;
-                Ok(Value::Int(ny * 100 + nm))
+                i64::try_from(ny * 100 + nm).map(Value::Int).map_err(|_| {
+                    error(
+                        crate::error::catalog::ER_DATA_OUT_OF_RANGE,
+                        "PERIOD_ADD result is out of range",
+                    )
+                })
             })
         }
         "PERIOD_DIFF" => {
@@ -9096,7 +9276,7 @@ fn eval_function_inner(
                 if matches!(path_val, Value::Null) {
                     return Ok(Value::Null);
                 }
-                paths.push(string_value(&path_val));
+                paths.push(json_path_text(&path_val)?.into_owned());
             }
             json_extract_binary(&doc_bytes, &paths)
         }
@@ -9141,18 +9321,8 @@ fn eval_function_inner(
             if matches!(schema_val, Value::Null) || matches!(doc_val, Value::Null) {
                 return Ok(Value::Null);
             }
-            let schema = json_doc_arg(&schema_val, 1, "json_schema_valid")?;
-            let document = json_doc_arg(&doc_val, 2, "json_schema_valid")?;
-            // MySQL rejects a non-object schema at the root with 3853
-            // (ER_INVALID_JSON_TYPE). Mirror it so tooling that probes
-            // for the error gets the same code.
-            if !schema.is_object() {
-                return Err(error(
-                    crate::error::catalog::ER_INVALID_JSON_TYPE,
-                    "The JSON Schema document must be an object.",
-                ));
-            }
-            let validator = crate::engine::func_cache::cached_json_schema(&schema)?;
+            let (validator, document) =
+                json_schema_validator_and_document(&schema_val, &doc_val, "json_schema_valid")?;
             let valid = validator.is_valid(&document);
             Ok(Value::Int(if valid { 1 } else { 0 }))
         }
@@ -9167,22 +9337,25 @@ fn eval_function_inner(
             if matches!(schema_val, Value::Null) || matches!(doc_val, Value::Null) {
                 return Ok(Value::Null);
             }
-            let schema = json_doc_arg(&schema_val, 1, "json_schema_validation_report")?;
-            let document = json_doc_arg(&doc_val, 2, "json_schema_validation_report")?;
-            if !schema.is_object() {
-                return Err(error(
-                    crate::error::catalog::ER_INVALID_JSON_TYPE,
-                    "The JSON Schema document must be an object.",
-                ));
-            }
-            let validator = crate::engine::func_cache::cached_json_schema(&schema)?;
+            let (validator, document) = json_schema_validator_and_document(
+                &schema_val,
+                &doc_val,
+                "json_schema_validation_report",
+            )?;
             let report = match validator.iter_errors(&document).next() {
                 None => serde_json::json!({ "valid": true }),
                 Some(failure) => {
-                    let keyword = failure.kind().keyword();
+                    let compiler_keyword = failure.kind().keyword();
+                    let keyword = if compiler_keyword
+                        == crate::engine::func_cache::MYSQL_INVALID_SCHEMA_TYPE
+                    {
+                        "type"
+                    } else {
+                        compiler_keyword
+                    };
                     let document_location = format!("#{}", failure.instance_path());
                     let mut schema_path = failure.schema_path().to_string();
-                    let keyword_suffix = format!("/{keyword}");
+                    let keyword_suffix = format!("/{compiler_keyword}");
                     if schema_path.ends_with(&keyword_suffix) {
                         schema_path.truncate(schema_path.len() - keyword_suffix.len());
                     }
@@ -9231,7 +9404,8 @@ fn eval_function_inner(
                 if matches!(path_val, Value::Null) {
                     return Ok(Value::Null);
                 }
-                let path = crate::engine::func_cache::cached_json_path(&string_value(&path_val))?;
+                let path =
+                    crate::engine::func_cache::cached_json_path(&json_path_text(&path_val)?)?;
                 let root = crate::engine::json::JsonbRef::new(&doc_bytes)?;
                 let matches = path.eval(root);
                 if matches.is_empty() {
@@ -9272,7 +9446,7 @@ fn eval_function_inner(
                     return Ok(Value::Null);
                 }
                 // JSON_KEYS's path arg is single-value context (see JSON_LENGTH).
-                json_keys_path_target(&doc_bytes, &string_value(&path_val))?
+                json_keys_path_target(&doc_bytes, &json_path_text(&path_val)?)?
                     .map(std::borrow::Cow::Owned)
             } else {
                 Some(doc_bytes)
@@ -9353,7 +9527,8 @@ fn eval_function_inner(
                 if matches!(path_val, Value::Null) {
                     return Ok(Value::Null);
                 }
-                let path = crate::engine::func_cache::cached_json_path(&string_value(&path_val))?;
+                let path =
+                    crate::engine::func_cache::cached_json_path(&json_path_text(&path_val)?)?;
                 if path.has_wildcard {
                     return Err(crate::error::catalog::ER_INVALID_JSON_PATH_WILDCARD.error("In this situation, path expressions may not contain the * and ** tokens or an array range."));
                 }
@@ -9387,7 +9562,7 @@ fn eval_function_inner(
                     return Ok(Value::Null);
                 }
                 let new_val = eval_arg(&pair[1])?;
-                let path = string_value(&path_val);
+                let path = json_path_text(&path_val)?;
                 let json_val = OwnedJsonb::decode(&value_to_jsonb_typed(
                     &new_val,
                     expr_is_boolean_typed(&pair[1]),
@@ -9408,7 +9583,7 @@ fn eval_function_inner(
                 if matches!(path_val, Value::Null) {
                     return Ok(Value::Null);
                 }
-                let path = string_value(&path_val);
+                let path = json_path_text(&path_val)?;
                 if path == "$" {
                     return Err(crate::error::catalog::ER_JSON_VACUOUS_PATH
                         .error("The path expression '$' is not allowed in this context."));
@@ -9733,7 +9908,9 @@ where
                         bytes.iter().map(|byte| byte.count_ones() as i64).sum(),
                     ));
                 }
-                Ok(Value::Int((int_value(&value)? as u64).count_ones() as i64))
+                Ok(Value::Int(
+                    bit_aggregate_int_value(&value)?.count_ones() as i64
+                ))
             })
         }
         "DIV" => {
@@ -9931,11 +10108,19 @@ where
             if matches!(source, Value::Null) {
                 return Ok(Value::Null);
             }
-            let Value::Timestamp(utc_micros) = source else {
-                return Err(error(
-                    crate::error::catalog::ER_INVALID_CAST,
-                    "Cannot cast value to TIMESTAMP WITH TIME ZONE.",
-                ));
+            let utc_micros = match source {
+                Value::Timestamp(micros) => micros,
+                // A TIMESTAMP literal normally has DATETIME wall-clock
+                // semantics, but retains timestamp provenance in this cast.
+                Value::DateTime(micros) if matches!(&args[0], Expr::Function { name, .. } if name == "__TIMESTAMP_LITERAL") => {
+                    session_local_datetime_to_utc_timestamp_micros(micros)?
+                }
+                _ => {
+                    return Err(error(
+                        crate::error::catalog::ER_INVALID_CAST,
+                        "Cannot cast value to TIMESTAMP WITH TIME ZONE.",
+                    ))
+                }
             };
             let zone = eval_arg(&args[1])?;
             if matches!(zone, Value::Null) {
@@ -10034,7 +10219,7 @@ where
                 if !(1..=1024).contains(&len) {
                     return Err(error(
                         crate::error::catalog::ER_DATA_OUT_OF_RANGE,
-                        "RANDOM_BYTES length is out of range",
+                        "length value is out of range in 'random_bytes'",
                     ));
                 }
                 let mut bytes = vec![0u8; len as usize];
@@ -11352,7 +11537,13 @@ pub(crate) fn round_or_truncate_value(
         | Value::DecimalWide(..)
         | Value::Decimal(_) => value
             .exact_decimal()
-            .map(|value| Value::from_exact_decimal(dk::round_exact(value, d, round)))
+            .map(|value| {
+                Value::from_exact_decimal(dk::round_exact(
+                    value,
+                    d.min(i32::from(dk::MAX_DECIMAL_SCALE)),
+                    round,
+                ))
+            })
             .ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
@@ -12031,7 +12222,7 @@ pub(crate) fn parse_conv(n: &str, from_base: u32) -> Option<(u64, bool)> {
     if saturated {
         magnitude = u64::MAX;
     }
-    let value = if negative {
+    let value = if negative && !saturated {
         0u64.wrapping_sub(magnitude)
     } else {
         magnitude
@@ -12198,9 +12389,12 @@ where
         // operation; comparing each pair independently would let an integer
         // encountered earlier force later character operands through numeric
         // conversion (and emit spurious 1292 warnings).
-        let string_context = values
-            .iter()
-            .any(|value| matches!(value, Value::String(_) | Value::SmallString(_)));
+        let string_context = values.iter().any(|value| {
+            matches!(
+                value,
+                Value::String(_) | Value::SmallString(_) | Value::Bytes(_)
+            )
+        });
         let binary_string_context =
             string_context && values.iter().any(|value| matches!(value, Value::Bytes(_)));
         for value in values.into_iter().skip(1) {
@@ -12274,7 +12468,10 @@ pub(crate) fn extract_datetime_part(
                 | Value::Decimal128(..)
                 | Value::DecimalWide(_)
         ) && numeric(value).is_ok_and(|n| n >= 0.0 && n < 1.0))
-        && matches!(part.as_str(), "YEAR" | "MONTH" | "DAY" | "DAYOFMONTH")
+        && matches!(
+            part.as_str(),
+            "YEAR" | "MONTH" | "DAY" | "DAYOFMONTH" | "QUARTER"
+        )
     {
         return Ok(Value::Int(0));
     }
@@ -12329,11 +12526,24 @@ pub(crate) fn extract_datetime_part(
         }
         _ => None,
     };
-    if let Some(p) = partial.filter(|p| p.month == 0 || p.day == 0) {
+    if let Some(p) = partial.filter(|p| {
+        p.month == 0
+            || p.day == 0
+            || (part == "QUARTER"
+                && session_temporal_sql_mode_bits()
+                    & crate::engine::api::TEMPORAL_MODE_ALLOW_INVALID_DATES
+                    != 0
+                && invalid_date_components_are_preservable(p.year, p.month, p.day))
+    }) {
         return Ok(match part.as_str() {
             "YEAR" | "YEARS" => Value::Int(p.year as i64),
             "MONTH" | "MONTHS" => Value::Int(p.month as i64),
             "DAY" | "DAYS" | "DAYOFMONTH" => Value::Int(p.day as i64),
+            "QUARTER" => Value::Int(if p.month == 0 {
+                0
+            } else {
+                i64::from((p.month - 1) / 3 + 1)
+            }),
             "YEAR_MONTH" => Value::Int((p.year * 100 + p.month) as i64),
             _ => Value::Null,
         });
@@ -12464,6 +12674,18 @@ pub(crate) fn extract_datetime_part(
     } else {
         None
     };
+    if normalized.is_none()
+        && matches!(
+            part.as_str(),
+            "YEAR" | "MONTH" | "DAY" | "DAYOFMONTH" | "DATE" | "QUARTER"
+        )
+        && value_is_stringish(value)
+    {
+        let text = str_value(value);
+        if text.contains(':') && !text.contains([' ', 'T', '-', '/']) {
+            return Ok(warn_invalid_temporal_cast("datetime", value));
+        }
+    }
     let dt = match parse_datetime(normalized.as_ref().unwrap_or(value)) {
         Ok(dt) => dt,
         Err(e) => {
@@ -12609,8 +12831,9 @@ pub(crate) fn int_value(value: &Value) -> Result<i64, QueryError> {
         Value::DecimalCompact(mag, scale) => {
             // Drop the fractional part — `int_value` is MySQL's
             // integer-context coercion, which truncates toward zero.
-            let divisor = 10i64.pow(*scale as u32);
-            Ok(*mag / divisor)
+            Ok(10i64
+                .checked_pow(*scale as u32)
+                .map_or(0, |divisor| *mag / divisor))
         }
         Value::Decimal128(mag, scale) => {
             let value =
@@ -13537,8 +13760,28 @@ pub(crate) fn mask_ssn_core(s: &str) -> String {
     format!("XXX-XX-{suffix}")
 }
 
-/// Core of SPACE: negative count → empty string, over-cap → NULL +
-/// warning 1301.
+/// Shared SPACE coercion and diagnostics for interpreted and compiled calls.
+pub(crate) fn eval_space_value(value: Value) -> Result<Value, QueryError> {
+    null_or(value, |value| {
+        let warning_start = crate::engine::api::statement_warning_count();
+        let extent = string_extent_arg(&value);
+        // MySQL's SPACE string-to-integer coercion reports the same
+        // truncation diagnostic in both its length-resolution and
+        // value-evaluation phases. Preserve that observable warning
+        // multiplicity for invalid string arguments.
+        if warning_start == 0 && crate::engine::api::statement_warning_count() > warning_start {
+            if let Some(warning) = crate::engine::api::statement_warnings_snapshot()
+                .get(warning_start)
+                .cloned()
+            {
+                crate::engine::api::push_sql_warning(warning);
+            }
+        }
+        eval_space_core(extent)
+    })
+}
+
+/// Core of SPACE: negative count → empty string, over-cap → NULL + warning 1301.
 pub(crate) fn eval_space_core(n: i64) -> Result<Value, QueryError> {
     let bytes = n.max(0) as usize;
     if string_result_exceeds_packet("space", bytes as u64) {
@@ -13919,7 +14162,7 @@ fn set_bitmask_of(target: &str, variants: &[Value], binary_collation: bool) -> u
         if element.is_empty() {
             continue;
         }
-        if let Some(pos) = variants.iter().position(|v| {
+        if let Some(pos) = variants.iter().take(u64::BITS as usize).position(|v| {
             let variant = string_value(v);
             if binary_collation {
                 crate::util::pad_space::pad_space_trim_end_str(&variant)
@@ -14013,6 +14256,13 @@ fn reject_zero_date_text(value: &Value) -> bool {
 }
 
 pub(crate) fn eval_date_format_values(v: &Value, fmt: &Value) -> Result<Value, QueryError> {
+    if value_is_numeric(v) && numeric(v).is_ok_and(|n| (0.0..1.0).contains(&n)) {
+        warn_invalid_temporal_cast("datetime", v);
+        return Ok(Value::String(mysql_date_format_components(
+            (0, 0, 0, 0, 0, 0, 0),
+            &str_value(fmt),
+        )));
+    }
     if reject_zero_date_text(v) {
         return Ok(warn_invalid_temporal_cast("datetime", v));
     }
@@ -14043,6 +14293,9 @@ pub(crate) fn eval_date_format_values(v: &Value, fmt: &Value) -> Result<Value, Q
             .map(|p| (p.year, p.month, p.day, p.hour, p.minute, p.second, p.micros))
     });
     if let Some(parts) = tagged {
+        if date_format_has_spec(&format, b"aWwUuVvXx") {
+            return Ok(warn_invalid_temporal_cast("datetime", v));
+        }
         return Ok(Value::String(mysql_date_format_components(parts, &format)));
     }
     // Zero date → NULL (it has no representable chrono form; erroring —
@@ -14083,6 +14336,16 @@ fn mysql_date_format_components(
             break;
         };
         match spec {
+            'j' => {
+                let day_number = if (year, month, day) == (0, 0, 0) {
+                    0
+                } else {
+                    mysql_calendar_day_number(year as i32, month, day)
+                        - mysql_calendar_day_number(year as i32, 1, 1)
+                        + 1
+                };
+                let _ = write!(out, "{day_number:03}");
+            }
             'b' => {
                 if let Some(name) = month
                     .checked_sub(1)
@@ -14196,6 +14459,16 @@ pub(crate) fn eval_unix_timestamp_value(v: &Value) -> Result<Value, QueryError> 
             make_exact_decimal_value(secs as i128 * 1_000_000 + frac as i128, 6)
         });
     }
+    if value_is_stringish(v) {
+        let text = str_value(v);
+        // A clock string must not acquire an implicit epoch date. Keep the
+        // canonical datetime parser on its single-pass fast path.
+        if text.contains(':') && !text.contains([' ', 'T', '-', '/']) {
+            return Err(
+                crate::error::catalog::ER_TRUNCATED_WRONG_VALUE.error("incorrect datetime value")
+            );
+        }
+    }
     let dt = parse_datetime(v)?;
     let tz = session_tz_spec()?;
     let local_epoch = dt.and_utc().timestamp();
@@ -14212,12 +14485,47 @@ pub(crate) fn eval_unix_timestamp_value(v: &Value) -> Result<Value, QueryError> 
     })
 }
 
+fn unix_timestamp_text_parts(text: &str) -> Option<crate::util::temporal::DateTimeParts> {
+    let text = text.trim();
+    let parts = crate::util::temporal::parse_delimited_datetime_components(text).or_else(|| {
+        (text.split('.').next()?.len() >= 6)
+            .then(|| crate::util::temporal::parse_compact_datetime(text))
+            .flatten()
+    })?;
+    if parts.month != 0 && parts.day != 0 {
+        NaiveDate::from_ymd_opt(parts.year as i32, parts.month, parts.day)?;
+    }
+    Some(parts)
+}
+
+fn unix_timestamp_text_fsp(text: &str) -> u8 {
+    let Some(parts) = unix_timestamp_text_parts(text) else {
+        return 6;
+    };
+    text.rsplit_once('.').map_or(0, |(main, fraction)| {
+        if parts.is_datetime || main.bytes().all(|byte| byte.is_ascii_digit()) {
+            fraction.len().min(6) as u8
+        } else {
+            0
+        }
+    })
+}
+
 pub(crate) fn eval_unix_timestamp_scalar_value(v: &Value) -> Result<Value, QueryError> {
     match eval_unix_timestamp_value(v) {
         Ok(value) => Ok(value),
         Err(err) if !strict_dml_expression() => {
             warn_invalid_temporal_function("datetime", v, err);
-            Ok(Value::Int(0))
+            let fsp = if matches!(v, Value::String(_) | Value::SmallString(_)) {
+                unix_timestamp_text_fsp(&str_value(v))
+            } else {
+                0
+            };
+            Ok(if fsp == 0 {
+                Value::Int(0)
+            } else {
+                Value::DecimalCompact(0, fsp)
+            })
         }
         Err(err) => Err(err),
     }
@@ -14257,13 +14565,7 @@ fn temporal_month_component(v: &Value) -> Result<Option<u32>, QueryError> {
 }
 
 pub(crate) fn eval_quarter_value(v: &Value) -> Result<Value, QueryError> {
-    Ok(temporal_month_component(v)?.map_or(Value::Null, |month| {
-        Value::Int(if month == 0 {
-            0
-        } else {
-            i64::from((month - 1) / 3 + 1)
-        })
-    }))
+    extract_datetime_part("QUARTER", "QUARTER", v)
 }
 
 pub(crate) fn mysql_calendar_day_number(year: i32, month: u32, day: u32) -> i64 {
@@ -14406,6 +14708,105 @@ fn typed_textual_temporal_result(result: NaiveDateTime, date_only: bool, fsp: us
     } else {
         format_datetime_fsp(result, fsp)
     })
+}
+
+/// Prepared DATE arguments permit incomplete calendar components. Calendar
+/// intervals operate on those components; clock intervals still require a
+/// real day. Ordinary string expressions retain their stricter function rules.
+fn prepared_incomplete_date_add(
+    value: &Value,
+    amount: &Value,
+    unit: &str,
+    subtract: bool,
+) -> Result<Option<Value>, QueryError> {
+    if matches!(amount, Value::Null) {
+        return Ok(Some(Value::Null));
+    }
+    let normalized = date_context_colon_value(value);
+    let text = str_value(normalized.as_ref().unwrap_or(value));
+    let Some(parts) = crate::util::temporal::parse_delimited_datetime_components(&text) else {
+        return Ok(None);
+    };
+    if parts.month != 0 && parts.day != 0 {
+        return Ok(None);
+    }
+    let bits = session_temporal_sql_mode_bits();
+    let all_zero = parts.year == 0 && parts.month == 0 && parts.day == 0;
+    if (all_zero && bits & crate::engine::api::TEMPORAL_MODE_NO_ZERO_DATE != 0)
+        || (!all_zero && bits & crate::engine::api::TEMPORAL_MODE_NO_ZERO_IN_DATE != 0)
+    {
+        return Ok(Some(warn_invalid_temporal_cast("datetime", value)));
+    }
+    let overflow = || {
+        crate::engine::api::push_statement_warning(
+            crate::error::ConditionLevel::Warning,
+            crate::error::catalog::ER_DATETIME_FUNCTION_OVERFLOW,
+            "Datetime function: datetime field overflow",
+        );
+        Some(Value::Null)
+    };
+    let n = if value_is_stringish(amount) {
+        int_value(amount)?
+    } else {
+        int_value(&round_or_truncate_value(amount, 0, true)?)?
+    };
+    let Some(n) = (if subtract { n.checked_neg() } else { Some(n) }) else {
+        return Ok(overflow());
+    };
+    let date = match unit {
+        "DAY" | "WEEK" => {
+            let base = if all_zero {
+                0
+            } else {
+                mysql_calendar_day_number(parts.year as i32, parts.month, parts.day)
+            };
+            let Some(number) = n
+                .checked_mul(if unit == "WEEK" { 7 } else { 1 })
+                .and_then(|n| base.checked_add(n))
+            else {
+                return Ok(overflow());
+            };
+            if !(0..=3_652_424).contains(&number) {
+                return Ok(overflow());
+            }
+            if number <= 365 {
+                Value::Date(crate::types::ZERO_DATE)
+            } else {
+                let Some(date) = NaiveDate::from_num_days_from_ce_opt((number - 365) as i32) else {
+                    return Ok(overflow());
+                };
+                Value::Date(date.num_days_from_ce() - 719_163)
+            }
+        }
+        "YEAR" | "MONTH" | "QUARTER" => {
+            let (year, month) = if unit == "YEAR" {
+                let Some(year) = i64::from(parts.year)
+                    .checked_add(n)
+                    .filter(|year| (0..=9999).contains(year))
+                else {
+                    return Ok(overflow());
+                };
+                (year as u32, parts.month)
+            } else {
+                let Some(period) = n
+                    .checked_mul(if unit == "QUARTER" { 3 } else { 1 })
+                    .and_then(|n| {
+                        (i64::from(parts.year) * 12 + i64::from(parts.month) - 1).checked_add(n)
+                    })
+                    .filter(|period| (0..120_000).contains(period))
+                else {
+                    return Ok(overflow());
+                };
+                ((period / 12) as u32, (period % 12 + 1) as u32)
+            };
+            let Some(date) = date_value_from_components(year, month, parts.day) else {
+                return Ok(overflow());
+            };
+            date
+        }
+        _ => return Ok(overflow()),
+    };
+    Ok(Some(date))
 }
 
 pub(crate) fn eval_date_add_values(
@@ -14979,20 +15380,32 @@ pub(crate) fn coerce_comparison_constant_for_type(
         DataTypeKind::Date => match value {
             Value::Date(_) => Some(value.clone()),
             Value::String(_) | Value::SmallString(_) | Value::Decimal(_) | Value::Bytes(_) => {
-                wall_micros(value).and_then(|micros| {
-                    if micros.rem_euclid(86_400_000_000) != 0 {
-                        return None;
-                    }
-                    let datetime = chrono::DateTime::from_timestamp_micros(micros)?;
-                    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)?;
-                    datetime
-                        .date_naive()
-                        .signed_duration_since(epoch)
-                        .num_days()
-                        .try_into()
-                        .ok()
-                        .map(Value::Date)
-                })
+                wall_micros(value)
+                    .and_then(|micros| {
+                        if micros.rem_euclid(86_400_000_000) != 0 {
+                            return None;
+                        }
+                        let datetime = chrono::DateTime::from_timestamp_micros(micros)?;
+                        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)?;
+                        datetime
+                            .date_naive()
+                            .signed_duration_since(epoch)
+                            .num_days()
+                            .try_into()
+                            .ok()
+                            .map(Value::Date)
+                    })
+                    .or_else(|| {
+                        let parts = crate::util::temporal::parse_delimited_datetime_components(
+                            &str_value(value),
+                        )?;
+                        (parts.hour == 0
+                            && parts.minute == 0
+                            && parts.second == 0
+                            && parts.micros == 0)
+                            .then(|| date_value_from_components(parts.year, parts.month, parts.day))
+                            .flatten()
+                    })
             }
             _ => None,
         },
@@ -15005,7 +15418,24 @@ pub(crate) fn coerce_comparison_constant_for_type(
             | Value::String(_)
             | Value::SmallString(_)
             | Value::Decimal(_)
-            | Value::Bytes(_) => wall_micros(value).map(Value::DateTime),
+            | Value::Bytes(_) => wall_micros(value).map(Value::DateTime).or_else(|| {
+                let parts =
+                    crate::util::temporal::parse_delimited_datetime_components(&str_value(value))?;
+                invalid_date_components_are_preservable(parts.year, parts.month, parts.day)
+                    .then(|| {
+                        crate::types::encode_tagged_datetime(
+                            parts.year,
+                            parts.month,
+                            parts.day,
+                            parts.hour,
+                            parts.minute,
+                            parts.second,
+                            parts.micros,
+                        )
+                    })
+                    .flatten()
+                    .map(Value::DateTime)
+            }),
             _ => None,
         },
         DataTypeKind::Timestamp { .. } => match value {
@@ -15420,8 +15850,13 @@ fn add_interval_value(
                     let Some(signed_us) = us.checked_mul(sign) else {
                         return Ok(None);
                     };
-                    return Ok(dt.checked_add_signed(chrono::Duration::microseconds(signed_us)));
+                    return Ok(dt
+                        .checked_add_signed(chrono::Duration::microseconds(signed_us))
+                        .filter(|value| (0..=9999).contains(&value.year())));
                 }
+            }
+            if matches!(amount, Value::UInt(value) if *value > i64::MAX as u64) {
+                return Ok(None);
             }
             let n = if value_is_stringish(amount) {
                 int_value(amount)?
@@ -15456,13 +15891,25 @@ fn fractional_seconds_to_micros(amount: &Value) -> Option<i64> {
         Value::Double(f) => f.fract() != 0.0,
         Value::Float(f) => f.fract() != 0.0,
         Value::Decimal(s) => s.contains('.'),
-        Value::DecimalCompact(_, scale) => *scale > 0,
+        Value::DecimalCompact(_, scale) | Value::Decimal128(_, scale) => *scale > 0,
+        Value::DecimalWide(value) => value.scale > 0,
         Value::String(s) => s.contains('.'),
         Value::SmallString(b) => std::str::from_utf8(b).map_or(false, |s| s.contains('.')),
         _ => false,
     };
     if !has_frac {
         return None;
+    }
+    if let Some(exact) = amount.exact_decimal() {
+        use num_traits::{Signed, ToPrimitive};
+        let (magnitude, _) = crate::util::decimal::rescale_exact(exact, 6, true).into_big_parts();
+        return Some(magnitude.to_i64().unwrap_or_else(|| {
+            if magnitude.is_negative() {
+                i64::MIN
+            } else {
+                i64::MAX
+            }
+        }));
     }
     let f = numeric(amount).ok()?;
     let scaled = (f * 1_000_000.0).round();
@@ -15682,6 +16129,20 @@ fn month_diff(dt1: NaiveDateTime, dt2: NaiveDateTime) -> i64 {
 /// Returns `None` on any mismatch; the caller renders that as NULL,
 /// matching MySQL's non-STRICT default (`STRICT` mode surfacing is
 /// handled at the DML boundary, not here).
+pub(crate) fn date_format_has_spec(format: &str, specs: &[u8]) -> bool {
+    let mut bytes = format.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            if let Some(spec) = bytes.next() {
+                if spec != b'%' && specs.contains(&spec) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn str_to_date_native(input: &str, fmt: &str) -> Option<Value> {
     let mut b = StrToDateBuilder::default();
     let input = input.trim();
@@ -15723,11 +16184,7 @@ pub(crate) fn str_to_date_native(input: &str, fmt: &str) -> Option<Value> {
         return None;
     }
     b.finalize_hour_from_12h();
-    if fmt
-        .as_bytes()
-        .windows(2)
-        .any(|part| part[0] == b'%' && b"HkhIlisSfrTp".contains(&part[1]))
-    {
+    if date_format_has_spec(fmt, b"HkhIlisSfrTp") {
         b.hour.get_or_insert(0);
     }
     b.finalize_hour_from_12h();
@@ -18085,6 +18542,44 @@ fn json_doc_arg(
     }
 }
 
+/// Preserve schema-before-document parsing errors on a miss. A text cache
+/// hit already proves the schema valid, so only the document needs decoding.
+fn json_schema_validator_and_document(
+    schema_value: &Value,
+    document_value: &Value,
+    function: &str,
+) -> Result<
+    (
+        std::sync::Arc<crate::engine::func_cache::Governed<jsonschema::Validator>>,
+        serde_json::Value,
+    ),
+    QueryError,
+> {
+    use crate::engine::func_cache::JsonSchemaInput;
+    let input = match schema_value {
+        Value::String(text) => Some(JsonSchemaInput::Text(text)),
+        Value::SmallString(text) => std::str::from_utf8(text).ok().map(JsonSchemaInput::Text),
+        Value::Json(bytes) => Some(JsonSchemaInput::Binary(bytes)),
+        _ => None,
+    };
+    if let Some(validator) = input.and_then(crate::engine::func_cache::lookup_json_schema_input) {
+        return Ok((validator, json_doc_arg(document_value, 2, function)?));
+    }
+    let schema = json_doc_arg(schema_value, 1, function)?;
+    let document = json_doc_arg(document_value, 2, function)?;
+    if !schema.is_object() {
+        return Err(crate::error::catalog::ER_INVALID_JSON_TYPE
+            .error("The JSON Schema document must be an object."));
+    }
+    let validator = match input {
+        Some(input) => {
+            crate::engine::func_cache::cached_json_schema_with_input(&schema, Some(input))?
+        }
+        None => crate::engine::func_cache::cached_json_schema(&schema)?,
+    };
+    Ok((validator, document))
+}
+
 /// Wrap a serde DOM as a binary `Value::Json`. JSON-document-returning
 /// functions use this so their result is a real JSON value (correctly
 /// typed, MySQL-canonical text on output, no re-parse when chained).
@@ -18209,6 +18704,14 @@ fn json_doc_bytes<'a>(
     }
 }
 
+/// Preserve charset provenance before converting a JSON path to text.
+fn json_path_text(value: &Value) -> Result<std::borrow::Cow<'_, str>, QueryError> {
+    if matches!(value, Value::Bytes(_) | Value::Geometry(_)) {
+        return Err(crate::engine::json::binary_charset_error());
+    }
+    Ok(str_value(value))
+}
+
 /// Evaluate one-or-more JSON paths against a binary document and apply
 /// MySQL's autowrap rule: a single non-wildcard path that matches returns
 /// the bare value; multiple paths or any wildcard wraps the matches into a
@@ -18267,7 +18770,7 @@ pub(crate) fn json_extract_value_refs(doc: &Value, paths: &[&Value]) -> Result<V
         if matches!(value, Value::Null) {
             return Ok(Value::Null);
         }
-        texts.push(str_value(value));
+        texts.push(json_path_text(value)?);
     }
     json_extract_binary(&bytes, &texts)
 }
@@ -18313,7 +18816,7 @@ where
             return Ok(Value::Null);
         }
         let append_value = eval_arg(&pair[1])?;
-        let path = string_value(&path_value);
+        let path = json_path_text(&path_value)?;
         let append_val = OwnedJsonb::decode(&value_to_jsonb_typed(
             &append_value,
             expr_is_boolean_typed(&pair[1]),
@@ -18389,7 +18892,7 @@ where
         if matches!(path, Value::Null) {
             return Ok(Value::Null);
         }
-        let jp = crate::engine::func_cache::cached_json_path(&string_value(path))?;
+        let jp = crate::engine::func_cache::cached_json_path(&json_path_text(path)?)?;
         if jp.eval(root).is_empty() {
             all_hit = false;
             if one {
@@ -18632,7 +19135,7 @@ where
             if matches!(pv, Value::Null) {
                 return Ok(Value::Null);
             }
-            let path = crate::engine::func_cache::cached_json_path(&string_value(pv))?;
+            let path = crate::engine::func_cache::cached_json_path(&json_path_text(pv)?)?;
             if !null_search {
                 for node in path.eval_without_auto_wrap(root) {
                     scopes.push((node.identity(), priority));
@@ -18963,7 +19466,7 @@ where
     }
     let path_text = match &args[1] {
         Expr::Literal(Literal::String(text)) => Cow::Borrowed(text.as_str()),
-        _ => str_value(path_value.as_ref().expect("evaluated path")),
+        _ => json_path_text(path_value.as_ref().expect("evaluated path"))?,
     };
     let doc = match json_doc_bytes(&doc_value, 1, name) {
         Ok(doc) => doc,
@@ -20758,7 +21261,11 @@ pub(super) fn function_metadata_decimals(name: &str, args: &[Expr]) -> Option<u8
         }
         "SEC_TO_TIME" if matches!(args.first(), Some(Expr::Literal(Literal::String(_)))) => Some(6),
         "MAKETIME" => args.get(2).and_then(literal_fsp),
-        "FROM_UNIXTIME" | "SEC_TO_TIME" | "TIME" | "UNIX_TIMESTAMP" | "__TIMESTAMP_LITERAL" => {
+        "UNIX_TIMESTAMP" => match args.first() {
+            Some(Expr::Literal(Literal::String(text))) => Some(unix_timestamp_text_fsp(text)),
+            _ => args.first().and_then(literal_fsp),
+        },
+        "FROM_UNIXTIME" | "SEC_TO_TIME" | "TIME" | "__TIMESTAMP_LITERAL" => {
             args.first().and_then(literal_fsp)
         }
         "STR_TO_DATE" => match args.get(1) {
@@ -21604,6 +22111,26 @@ where
         ));
     }
     if let Some(target) = winner {
+        if target.charset != "binary" && !is_unicode_charset(target.charset) {
+            for &(expr, candidate) in &collated {
+                if candidate.charset != target.charset
+                    && candidate.charset != "binary"
+                    && !is_unicode_charset(candidate.charset)
+                    && candidate.coercibility > target.coercibility
+                    && !expr_has_ascii_repertoire(expr, table)
+                {
+                    let left = crate::charset::resolve_collation_id(target.collation_id).unwrap();
+                    let right =
+                        crate::charset::resolve_collation_id(candidate.collation_id).unwrap();
+                    return Err(crate::error::catalog::ER_CANT_AGGREGATE_2COLLATIONS.error(
+                        format!(
+                        "Illegal mix of collations ({},{}) and ({},{}) for operation '{operation}'",
+                        left.name, target.coercibility, right.name, candidate.coercibility
+                    ),
+                    ));
+                }
+            }
+        }
         if target.charset != "binary" {
             for expr in operands {
                 let bytes = match expr {
@@ -21622,6 +22149,44 @@ where
         }
     }
     Ok(winner)
+}
+
+/// Repertoire is a property of the SQL expression domain, not the bytes
+/// observed in one row. In particular DATE_FORMAT may produce locale text.
+fn expr_has_ascii_repertoire(expr: &Expr, table: &TableSchema) -> bool {
+    match expr {
+        Expr::Literal(Literal::String(text)) | Expr::BoundValue(Value::String(text)) => {
+            text.is_ascii()
+        }
+        Expr::Literal(
+            Literal::Null
+            | Literal::Int(_)
+            | Literal::UInt(_)
+            | Literal::Float(_)
+            | Literal::Decimal(_)
+            | Literal::Bool(_),
+        ) => true,
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+            expr_collation(expr, table).is_some_and(|c| c.charset == "ascii")
+        }
+        Expr::Function { name, args, .. } => {
+            let upper = name.to_ascii_uppercase();
+            match upper.as_str() {
+                "COLLATE" | "CONVERT_USING" | "__COLLATED_CONST" | "MIN" | "MAX" | "LOWER"
+                | "UPPER" | "SUBSTRING" | "TRIM" => args
+                    .first()
+                    .is_some_and(|arg| expr_has_ascii_repertoire(arg, table)),
+                "IFNULL" | "COALESCE" | "CONCAT" | "CONCAT_WS" => {
+                    args.iter().all(|arg| expr_has_ascii_repertoire(arg, table))
+                }
+                "IF" => args.get(1..).is_some_and(|args| {
+                    args.iter().all(|arg| expr_has_ascii_repertoire(arg, table))
+                }),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 fn cannot_convert_string_error(bytes: &[u8], from: &str, to: &str) -> QueryError {
@@ -21749,7 +22314,10 @@ where
         let op_val = eval(operand)?;
         for (cond, result) in conditions.iter().zip(results.iter()) {
             let cond_val = eval(cond)?;
-            if compare_case_values(&op_val, &cond_val)? == Ordering::Equal {
+            let collation = aggregate_static_expr_collations(&[operand.as_ref(), cond], "case")?;
+            if with_compare_collation(collation, || compare_case_values(&op_val, &cond_val))?
+                == Ordering::Equal
+            {
                 return eval(result);
             }
         }
@@ -22211,7 +22779,31 @@ pub(crate) fn eval_binary_legacy(
             }
         }
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-            let evaluate = || eval_arithmetic_expression(left, right, &l, op, &r);
+            let temporal_operand = |expr: &Expr, value: &Value| {
+                if !matches!(
+                    value,
+                    Value::Time(_) | Value::DateTime(_) | Value::Timestamp(_)
+                ) {
+                    return None;
+                }
+                let fsp = match crate::engine::expr_type::infer_expr_type_in_table(expr, table).kind
+                {
+                    crate::engine::expr_type::ExprTypeKind::Temporal { fsp, .. } => fsp,
+                    _ => 0,
+                };
+                temporal_arithmetic_operand(value, fsp)
+            };
+            let left_temporal = temporal_operand(left, &l);
+            let right_temporal = temporal_operand(right, &r);
+            let evaluate = || {
+                eval_arithmetic_expression(
+                    left,
+                    right,
+                    left_temporal.as_ref().unwrap_or(&l),
+                    op,
+                    right_temporal.as_ref().unwrap_or(&r),
+                )
+            };
             let value = if table_expr_uses_silent_implicit_string_conversion(left, table)
                 || table_expr_uses_silent_implicit_string_conversion(right, table)
             {
@@ -22555,7 +23147,10 @@ pub(crate) fn exact_integer_comparison_constant(value: &Value) -> Option<Value> 
         _ => None,
     };
     if let Some(value) = float {
-        if !value.is_finite() || value.fract() != 0.0 {
+        // Beyond the consecutive-integer range, DOUBLE comparison may match
+        // multiple BIGINTs. Converting that operand into an exact integer
+        // would change equality and ordering, including prepared parameters.
+        if !value.is_finite() || value.fract() != 0.0 || value.abs() >= (1u64 << 53) as f64 {
             return None;
         }
         return if value >= i64::MIN as f64 && value < -(i64::MIN as f64) {
@@ -23704,7 +24299,14 @@ pub(crate) fn validate_expr_numeric_operands(
                 {
                     return Err(error(
                         crate::error::catalog::ER_WRONG_ARGUMENTS,
-                        format!("Incorrect arguments to {name}"),
+                        format!(
+                            "Incorrect arguments to {}",
+                            if matches!(upper.as_str(), "ATAN" | "ATAN2") {
+                                "atan"
+                            } else {
+                                name
+                            }
+                        ),
                     ));
                 }
                 for arg in args {
@@ -24206,6 +24808,7 @@ pub(crate) fn validate_expr_temporal_literals_with_resolver<'a>(
                             .is_some();
                     calendar_valid
                         || zero_date
+                        || (zero_in_date && !matches!(data_type, DataTypeKind::Timestamp { .. }))
                         || (!matches!(data_type, DataTypeKind::Timestamp { .. })
                             && !zero_in_date
                             && bits & crate::engine::api::TEMPORAL_MODE_ALLOW_INVALID_DATES != 0)
@@ -25685,16 +26288,7 @@ pub(crate) fn cast_to_integer(value: &Value, unsigned: bool) -> Result<Value, Qu
                     !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&r)
                 }
             {
-                crate::engine::api::push_statement_warning(
-                    crate::error::ConditionLevel::Warning,
-                    crate::error::catalog::ER_WARN_DATA_OUT_OF_RANGE,
-                    "Out of range value for CAST to integer",
-                );
-                return Ok(if unsigned {
-                    Value::UInt(if r < 0.0 { i64::MIN as u64 } else { u64::MAX })
-                } else {
-                    Value::Int(if r < 0.0 { i64::MIN } else { i64::MAX })
-                });
+                return Err(integer_overflow_error(unsigned));
             }
             r as i128
         }
@@ -25712,16 +26306,7 @@ pub(crate) fn cast_to_integer(value: &Value, unsigned: bool) -> Result<Value, Qu
                     !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&r)
                 }
             {
-                crate::engine::api::push_statement_warning(
-                    crate::error::ConditionLevel::Warning,
-                    crate::error::catalog::ER_WARN_DATA_OUT_OF_RANGE,
-                    "Out of range value for CAST to integer",
-                );
-                return Ok(if unsigned {
-                    Value::UInt(if r < 0.0 { i64::MIN as u64 } else { u64::MAX })
-                } else {
-                    Value::Int(if r < 0.0 { i64::MIN } else { i64::MAX })
-                });
+                return Err(integer_overflow_error(unsigned));
             }
             r as i128
         }
@@ -25819,6 +26404,13 @@ pub(crate) fn cast_to_decimal(
     // A character source is a conversion boundary, but syntactically clean
     // fixed-point and exponent text can be parsed and rounded without loss.
     // Dirty coercions retain the approximate/warning rules below.
+    if let Value::SmallString(text) = value {
+        return cast_to_decimal(
+            &Value::String(String::from_utf8_lossy(text).into_owned()),
+            precision,
+            scale,
+        );
+    }
     if let Value::String(text) = value {
         if let Some((magnitude, source_scale)) = dk::parse_exact_decimal_big(text) {
             return finish_cast_to_decimal_exact(
@@ -26485,7 +27077,9 @@ pub(crate) fn eval_logical_xor(left: &Value, right: &Value) -> Result<Value, Que
     if matches!(left, Value::Null) || matches!(right, Value::Null) {
         return Ok(Value::Null);
     }
-    Ok(Value::Int((truthy(left) ^ truthy(right)) as i64))
+    Ok(Value::Int(
+        (predicate_truthy(left) ^ predicate_truthy(right)) as i64,
+    ))
 }
 
 /// Decompose a value into `(magnitude, scale)` if it can be represented
@@ -26679,6 +27273,12 @@ pub(crate) fn eval_arithmetic_expression(
     op: BinaryOp,
     right: &Value,
 ) -> Result<Value, QueryError> {
+    let temporal_left =
+        temporal_arithmetic_operand(left, expression_metadata_decimals(left_expr).unwrap_or(0));
+    let temporal_right =
+        temporal_arithmetic_operand(right, expression_metadata_decimals(right_expr).unwrap_or(0));
+    let left = temporal_left.as_ref().unwrap_or(left);
+    let right = temporal_right.as_ref().unwrap_or(right);
     let prepared_left = prepared_numeric_operand(left_expr);
     let prepared_right = prepared_numeric_operand(right_expr);
     let left = prepared_left.as_ref().unwrap_or(left);
@@ -26692,6 +27292,25 @@ pub(crate) fn eval_arithmetic_expression(
         BinaryOp::Mod => eval_modulo_expression(left_expr, right_expr, left, right),
         _ => eval_arithmetic(left, op, right),
     }
+}
+
+/// Preserve declared temporal precision independently of the current payload.
+pub(crate) fn temporal_arithmetic_operand(value: &Value, fsp: u8) -> Option<Value> {
+    if fsp == 0 {
+        return None;
+    }
+    let number = crate::types::temporal_to_mysql_number(value)?;
+    let magnitude = i128::from(number.int_part) * 1_000_000 + i128::from(number.frac_micros);
+    let signed = if number.negative {
+        -magnitude
+    } else {
+        magnitude
+    };
+    let scale = fsp.min(6);
+    Some(make_exact_decimal_value(
+        signed / 10i128.pow(u32::from(6 - scale)),
+        scale,
+    ))
 }
 
 /// MOD reads an exact literal through MySQL's full nine-word decimal scratch
@@ -28062,6 +28681,19 @@ fn compare_temporal_string_values(
     } else {
         "DATETIME"
     };
+    let data_type = if kind == "DATE" {
+        DataTypeKind::Date
+    } else {
+        DataTypeKind::DateTime { fsp: 6 }
+    };
+    if let Some(converted) = coerce_comparison_constant_for_type(literal, &data_type) {
+        let ordering = compare_values(temporal, &converted)?;
+        return Ok(Some(if flipped {
+            ordering.reverse()
+        } else {
+            ordering
+        }));
+    }
     report_invalid_date_comparison(kind, literal)?;
     if TEMPORAL_STRING_CONSTANT.with(|slot| slot.get()) != Some(false) {
         TEMPORAL_COMPARISON_CONVERSION_FAILED.with(|failed| failed.set(true));
@@ -29115,10 +29747,9 @@ where
                 "MIN" | "MAX" | "ABS" | "ROUND" | "TRUNCATE" | "CEIL" | "CEILING" | "FLOOR" => args
                     .first()
                     .is_some_and(|arg| expr_result_unsigned(arg, resolve_column)),
-                // MySQL marks YEAR()'s integer result UNSIGNED. This matters
-                // to subtraction: YEAR(1999)-YEAR(2000) raises 1690 unless
-                // NO_UNSIGNED_SUBTRACTION is enabled.
-                "YEAR" | "CRC32" | "__SET_ORDINAL" | "__SET_ORDINAL_BINARY" => true,
+                // YEAR() returns a signed INT; the YEAR column type itself
+                // remains unsigned in catalog-based resolution.
+                "CRC32" | "__SET_ORDINAL" | "__SET_ORDINAL_BINARY" => true,
                 "BIT_AND" | "BIT_OR" | "BIT_XOR" => true,
                 "IFNULL" | "COALESCE" => {
                     !args.is_empty()
@@ -29575,7 +30206,12 @@ pub(crate) fn truthiness_may_warn(value: &Value) -> bool {
     )
 }
 
+#[inline]
 pub(crate) fn truthy(value: &Value) -> bool {
+    truthy_in_context::<false>(value)
+}
+
+fn truthy_in_context<const PREDICATE: bool>(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Int(v) => *v != 0,
@@ -29599,7 +30235,13 @@ pub(crate) fn truthy(value: &Value) -> bool {
         Value::Year(y) => *y != 0,
         // JSON truthiness follows its numeric coercion (JSON `true`/non-zero
         // number/numeric string → true).
-        Value::Json(b) => crate::engine::json::coerce_f64(b) != 0.0,
+        Value::Json(b) => {
+            if PREDICATE {
+                crate::engine::json::JsonbRef::new(b).is_ok_and(|value| value.as_f64() != Some(0.0))
+            } else {
+                crate::engine::json::coerce_f64(b) != 0.0
+            }
+        }
         // Geometry has no boolean coercion; treat as false in a logical
         // context (a bare geometry is never a truth value in MySQL).
         Value::Geometry(_) => false,
@@ -29609,13 +30251,20 @@ pub(crate) fn truthy(value: &Value) -> bool {
     }
 }
 
+/// A bare JSON predicate follows JSON comparison with numeric zero. Scalar
+/// control-flow functions such as IF retain numeric JSON conversion instead.
+#[inline]
+pub(crate) fn predicate_truthy(value: &Value) -> bool {
+    truthy_in_context::<true>(value)
+}
+
 /// Three-valued classification of a value for SQL logical operators.
 /// Returns `None` for SQL NULL (logically unknown), otherwise `Some(truthiness)`.
 pub(crate) fn logical_value(value: &Value) -> Option<bool> {
     if matches!(value, Value::Null) {
         None
     } else {
-        Some(truthy(value))
+        Some(predicate_truthy(value))
     }
 }
 
@@ -30288,7 +30937,7 @@ pub(crate) fn eval_json_arrow(doc: Value, path: Value, unquote: bool) -> Result<
     if matches!(doc, Value::Null) || matches!(path, Value::Null) {
         return Ok(Value::Null);
     }
-    let path_str = string_value(&path);
+    let path_str = json_path_text(&path)?;
     let json_path = path_str;
     let doc_bytes = json_doc_bytes(&doc, 1, "json_extract")?;
     let extracted = json_extract_binary(&doc_bytes, &[json_path])?;
@@ -30926,6 +31575,19 @@ pub(crate) fn mysql_calc_week(date: chrono::NaiveDate, mode: u32) -> (i32, u32) 
     (year, (days / 7 + 1) as u32)
 }
 
+fn date_only_time_prefix(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if !text.contains(['-', '/']) {
+        return None;
+    }
+    let parts = crate::util::temporal::parse_delimited_datetime_components(text)?;
+    if parts.is_datetime {
+        return None;
+    }
+    let end = text.bytes().take_while(u8::is_ascii_digit).count();
+    (end != 0).then(|| &text[..end])
+}
+
 /// Parses a MySQL TIME string, supporting "HH:MM:SS[.uuuuuu]" / "[-]H..H:MM:SS" /
 /// plain numeric HHMMSS / full DATETIME strings. Returns (negative, hour, minute, second, microsecond).
 pub(crate) fn parse_time_components(s: &str) -> Result<(bool, u32, u32, u32, u32), QueryError> {
@@ -30963,9 +31625,18 @@ pub(crate) fn parse_time_components(s: &str) -> Result<(bool, u32, u32, u32, u32
         if chrono::NaiveDate::parse_from_str(main, "%Y-%m-%d").is_ok() {
             return Ok((neg, 0, 0, 0, micros));
         }
+        return Err(invalid(crate::util::temporal::TimeParseError::Syntax));
     }
 
-    let parts = crate::util::temporal::parse_time_duration(s).map_err(invalid)?;
+    let (parts, truncated) =
+        crate::util::temporal::parse_time_duration_prefix(s).map_err(invalid)?;
+    if truncated {
+        crate::engine::api::push_statement_warning(
+            crate::error::ConditionLevel::Warning,
+            crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+            format!("Truncated incorrect time value: '{s}'"),
+        );
+    }
     Ok((
         parts.neg,
         parts.hour,
@@ -31026,6 +31697,15 @@ pub(crate) fn value_to_time_string(value: &Value, fsp: u8) -> Result<Value, Quer
 pub(crate) fn parse_time_value_components(
     value: &Value,
 ) -> Result<(bool, u32, u32, u32, u32), QueryError> {
+    parse_time_value_components_with_rounding(value, true)
+}
+
+// CAST retains source digits until its target-FSP quantizer runs. Other TIME
+// consumers round once to microseconds here.
+fn parse_time_value_components_with_rounding(
+    value: &Value,
+    round_fraction: bool,
+) -> Result<(bool, u32, u32, u32, u32), QueryError> {
     let (negative, h, m, s, us) = parse_time_value_components_inner(value)?;
     // Native TIME is already quantized to microseconds. In-range values need
     // neither textual fraction inspection nor a session-mode lookup.
@@ -31035,9 +31715,10 @@ pub(crate) fn parse_time_value_components(
         return Ok((negative, h, m, s, us));
     }
     let numeric_input = value_is_numeric(value);
-    let round_up = session_temporal_sql_mode_bits()
-        & crate::engine::api::TEMPORAL_MODE_TIME_TRUNCATE_FRACTIONAL
-        == 0
+    let round_up = round_fraction
+        && session_temporal_sql_mode_bits()
+            & crate::engine::api::TEMPORAL_MODE_TIME_TRUNCATE_FRACTIONAL
+            == 0
         && comparison_fraction_rounds_up(value);
     // Character TIME conversion clips at the whole-second endpoint. Numeric
     // input retains its distinct NULL-on-overflow rule above.
@@ -31115,19 +31796,13 @@ fn parse_time_value_components_inner(
         ));
     }
     let text = str_value(value);
-    if matches!(
-        value,
-        Value::String(_) | Value::SmallString(_) | Value::Bytes(_)
-    ) && text.len() == 10
-        && text.as_bytes()[4] == b'-'
-        && text.as_bytes()[7] == b'-'
-    {
+    if value_is_stringish(value) && date_only_time_prefix(&text).is_some() {
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Warning,
             crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
             format!("Truncated incorrect time value: '{text}'"),
         );
-        return parse_time_components(&text[..4]);
+        return parse_time_components(date_only_time_prefix(&text).expect("checked date prefix"));
     }
 
     let main = text
@@ -31277,7 +31952,7 @@ where
             return Ok(Value::Null);
         }
         let inserted_value = eval_arg(&pair[1])?;
-        let path = string_value(&path_value);
+        let path = json_path_text(&path_value)?;
         let insert_val = OwnedJsonb::decode(&value_to_jsonb_typed(
             &inserted_value,
             expr_is_boolean_typed(&pair[1]),
@@ -32084,9 +32759,9 @@ fn statement_digest_text_tokens<'a>(
 
 fn digest_input_string(value: &Value) -> Result<String, QueryError> {
     match value {
-        Value::Geometry(_) | Value::Json(_) | Value::Vector(_) => Err(error(
-            crate::error::catalog::ER_FUNCTION_DOES_NOT_SUPPORT_CHARACTER_SET,
-            "This function does not support the supplied character set.",
+        Value::Geometry(_) | Value::Vector(_) | Value::Json(_) => Err(error(
+            crate::error::catalog::ER_UNDISCLOSED_PARSE_ERROR_IN_DIGEST_FN,
+            "Could not parse argument to digest function.",
         )),
         Value::Bytes(bytes) => String::from_utf8(bytes.clone()).map_err(|_| {
             error(

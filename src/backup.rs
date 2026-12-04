@@ -588,6 +588,7 @@ fn collect_files<'a>(
         "system/catalog",
         "system/undo",
         "system/object-owners",
+        "system/lob-reclaim",
         "system/xa-binlog",
     ] {
         collect_tree(data_dir, &data_dir.join(root), &mut files)?;

@@ -128,6 +128,14 @@ fn lock_select_rows_attempt(
         crate::error::catalog::ER_BAD_FIELD_ERROR
             .error("locking target is not a source of this query")
     })?;
+    if lock_clause.wait == crate::parser::LockWaitMode::NoWait {
+        let mode = if lock_clause.mode == crate::parser::LockClauseMode::ForShare {
+            crate::storage::LockMode::Shared
+        } else {
+            crate::storage::LockMode::Exclusive
+        };
+        db.try_acquire_row_locks_nowait(txn, &table, &[], mode)?;
+    }
     let fulltext = super::select::fulltext_row::Providers::new(db, txn, &table, stmt)?;
     // Fast path: unique-key exact match (the common SELECT pk = ? FOR UPDATE
     // shape used by TPC-C's district/customer/warehouse access). Skips the
@@ -1757,7 +1765,7 @@ pub(super) fn changed_columns_after_trigger(
     changed_columns
 }
 
-fn update_expr_is_generated_default(expr: &Expr, column: &str) -> bool {
+pub(super) fn update_expr_is_generated_default(expr: &Expr, column: &str) -> bool {
     match expr {
         Expr::Default(None) => true,
         Expr::Default(Some(name)) => name.eq_ignore_ascii_case(column),
@@ -1793,7 +1801,8 @@ pub(super) fn execute_delete(
     if stmt.joins.is_empty() {
         super::routines::check_trigger_write_target(&stmt.table)?;
         let table = db.table(&stmt.table)?;
-        let read_required = stmt.selection.is_some() || stmt.returning.is_some();
+        let read_required =
+            stmt.selection.is_some() || stmt.returning.is_some() || !stmt.order_by.is_empty();
         stmt.selection = super::rls::dml_filter(
             db,
             &table,
@@ -1838,6 +1847,9 @@ pub(super) fn execute_delete(
         if let Some(selection) = &mut stmt.selection {
             materialize_subqueries(db, txn, selection)?;
         }
+    }
+    for order in &mut stmt.order_by {
+        materialize_subqueries(db, txn, &mut order.expr)?;
     }
     if let Some(selection) = &stmt.selection {
         crate::engine::expr::validate_expr_temporal_literals(selection, &table)?;
@@ -3238,8 +3250,12 @@ fn select_inner_columns(
     db: &Arc<Database>,
     sel: &Select,
 ) -> Option<std::collections::HashSet<String>> {
-    if sel.derived.is_some() || sel.values.is_some() || sel.json_table.is_some() {
-        return None;
+    if sel.derived.is_some()
+        || sel.values.is_some()
+        || sel.json_table.is_some()
+        || sel.joins.iter().any(|join| join.derived.is_some())
+    {
+        return crate::planner::select_source_column_names(db, sel).ok();
     }
     let mut columns = std::collections::HashSet::new();
     for table_ref in sel

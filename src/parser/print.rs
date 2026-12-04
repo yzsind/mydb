@@ -318,6 +318,12 @@ pub fn expr_to_sql(expr: &Expr) -> String {
     render_expr(expr, false)
 }
 
+/// Diagnostic SQL may include bound SEMI/ANTI joins. Executable SQL still
+/// passes the source validator, which rejects those internal join kinds.
+pub(crate) fn select_to_explain_sql(select: &super::Select) -> String {
+    query::select_sql(select)
+}
+
 fn render_expr(expr: &Expr, canonical: bool) -> String {
     render_expr_options(expr, canonical, false)
 }

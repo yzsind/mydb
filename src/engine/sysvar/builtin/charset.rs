@@ -22,6 +22,12 @@ pub(crate) fn server_charset_defaults() -> (&'static str, &'static str) {
 static CONNECTION_CHARSET: std::sync::RwLock<Option<(&'static str, &'static str)>> =
     std::sync::RwLock::new(None);
 
+static DATABASE_CHARSET: std::sync::RwLock<(&'static str, &'static str)> =
+    std::sync::RwLock::new((
+        crate::charset::DEFAULT_CHARSET,
+        crate::charset::DEFAULT_COLLATION,
+    ));
+
 fn global_block_encryption_mode_cell() -> &'static std::sync::RwLock<String> {
     static VALUE: std::sync::OnceLock<std::sync::RwLock<String>> = std::sync::OnceLock::new();
     VALUE.get_or_init(|| std::sync::RwLock::new("aes-128-ecb".to_string()))
@@ -155,7 +161,17 @@ pub(crate) fn register(reg: &mut Registry) {
                 let pair = if charset_variable {
                     let charset = crate::charset::resolve_charset(&raw)?;
                     let collation = if charset.name == "utf8mb4" {
-                        ctx.session.sysvars.default_collation_for_utf8mb4
+                        if ctx.is_global() {
+                            let value = super::super::registry().read(
+                                "default_collation_for_utf8mb4",
+                                Scope::Global,
+                                Some(ctx.session),
+                                ctx.db,
+                            )?;
+                            crate::charset::resolve_collation(&value.to_display_string())?.name
+                        } else {
+                            ctx.session.sysvars.default_collation_for_utf8mb4
+                        }
                     } else {
                         crate::charset::default_collation_for_charset(charset.name)?
                     };
@@ -297,14 +313,14 @@ pub(crate) fn register(reg: &mut Registry) {
     // character_set_database / collation_database — derive from the current
     // database's stored charset/collation; settable in MySQL 8 but
     // deprecated. We accept SET and stash the override on the session.
-    reg.register(SysVar::session_backed(
+    reg.register(SysVar::settable(
         SysVarDef::new(
             "character_set_database",
             Scope::Both,
             DataType::String { max_len: Some(64) },
         )
         .with_doc("Charset of the default database for this session."),
-        |ctx| match ctx.session {
+        |ctx| match ctx.session.filter(|_| ctx.scope == Scope::Session) {
             Some(s) => {
                 if let Some(override_cs) = &s.sysvars.character_set_database {
                     SysVarValue::String(override_cs.clone())
@@ -317,26 +333,33 @@ pub(crate) fn register(reg: &mut Registry) {
                     SysVarValue::String(crate::charset::DEFAULT_CHARSET.to_string())
                 }
             }
-            None => SysVarValue::String(crate::charset::DEFAULT_CHARSET.to_string()),
+            None => SysVarValue::String(DATABASE_CHARSET.read().unwrap().0.into()),
         },
         |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
             let raw = v.to_display_string();
             let cs = crate::charset::resolve_client_charset(&raw)?;
             warn_deprecated_charset(cs.name);
+            if ctx.is_global() {
+                *DATABASE_CHARSET.write().unwrap() = (
+                    cs.name,
+                    crate::charset::default_collation_for_charset(cs.name)?,
+                );
+                return Ok(());
+            }
             ctx.session.sysvars.character_set_database = Some(cs.name.to_string());
             ctx.session.sysvars.collation_database =
                 Some(crate::charset::default_collation_for_charset(cs.name)?.into());
             Ok(())
         },
     ));
-    reg.register(SysVar::session_backed(
+    reg.register(SysVar::settable(
         SysVarDef::new(
             "collation_database",
             Scope::Both,
             DataType::String { max_len: Some(64) },
         )
         .with_doc("Collation of the default database for this session."),
-        |ctx| match ctx.session {
+        |ctx| match ctx.session.filter(|_| ctx.scope == Scope::Session) {
             Some(s) => {
                 if let Some(override_co) = &s.sysvars.collation_database {
                     SysVarValue::String(override_co.clone())
@@ -349,12 +372,16 @@ pub(crate) fn register(reg: &mut Registry) {
                     SysVarValue::String(crate::charset::DEFAULT_COLLATION.to_string())
                 }
             }
-            None => SysVarValue::String(crate::charset::DEFAULT_COLLATION.to_string()),
+            None => SysVarValue::String(DATABASE_CHARSET.read().unwrap().1.into()),
         },
         |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
             let raw = v.to_display_string();
             let col = crate::charset::resolve_collation(&raw)?;
             warn_deprecated_collation(col.charset);
+            if ctx.is_global() {
+                *DATABASE_CHARSET.write().unwrap() = (col.charset, col.name);
+                return Ok(());
+            }
             ctx.session.sysvars.collation_database = Some(col.name.to_string());
             ctx.session.sysvars.character_set_database = Some(col.charset.into());
             Ok(())

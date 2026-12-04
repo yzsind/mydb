@@ -113,6 +113,60 @@ fn release1202_dump_refuses_an_interior_file_gap() {
     manager.rotate().unwrap();manager.rotate().unwrap();
     let first=manager.binary_logs().unwrap()[0].name.clone();
     manager.state.lock().files.remove(1);
-    let err=manager.events_after(&first,4).unwrap_err();
-    assert_eq!(err.code(),1236);
+    let err = manager.events_after(&first, 4).unwrap_err();
+    assert_eq!(err.code(), 1236);
+}
+
+#[test]
+fn release_report_explicit_purge_preserves_dump_pins() {
+    for before in [false, true] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let manager =
+            BinlogSourceManager::open(dir.path().into(), test_config(dir.path())).unwrap();
+        manager.rotate().unwrap();
+        manager.rotate().unwrap();
+        let files = manager.binary_logs().unwrap();
+        assert!(manager.dir.join(&files[1].name).exists());
+        let pin = manager.pin_dump_file(&files[1].name);
+        if before {
+            manager.purge_before("2099-01-01").unwrap();
+        } else {
+            manager.purge_to(&files[2].name).unwrap();
+        }
+        assert!(
+            manager.dir.join(&files[1].name).exists(),
+            "pinned binlog must survive"
+        );
+        assert!(
+            !manager.dir.join(&files[0].name).exists(),
+            "unprotected prefix may be purged"
+        );
+        drop(pin);
+        manager.purge_to(&files[2].name).unwrap();
+        assert_eq!(manager.binary_logs().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn release_report_byte_retention_preserves_dump_pin_and_active_file() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let mut manager =
+        BinlogSourceManager::open(dir.path().into(), test_config(dir.path())).unwrap();
+    manager.rotate().unwrap();
+    manager.rotate().unwrap();
+    let files = manager.binary_logs().unwrap();
+    manager.config.retention_bytes = Some(1);
+    let pin = manager.pin_dump_file(&files[1].name);
+    manager
+        .apply_retention_locked(&mut manager.state.lock())
+        .unwrap();
+    let retained = manager.binary_logs().unwrap();
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0].name, files[1].name);
+    assert_eq!(retained[1].name, files[2].name);
+    drop(pin);
+    manager
+        .apply_retention_locked(&mut manager.state.lock())
+        .unwrap();
+    assert_eq!(manager.binary_logs().unwrap().len(), 1);
 }

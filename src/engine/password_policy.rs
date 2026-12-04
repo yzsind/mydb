@@ -182,7 +182,15 @@ pub(crate) fn validate_with_installation(
     // check_user_name: reject a password identical to the account's user part.
     if check_user_name() {
         if let Some(user) = user_name {
-            if !user.is_empty() && password.eq_ignore_ascii_case(user) {
+            if !user.is_empty()
+                && (password.eq_ignore_ascii_case(user)
+                    || password.chars().rev().eq(user.chars())
+                    || password
+                        .to_lowercase()
+                        .chars()
+                        .rev()
+                        .eq(user.to_lowercase().chars()))
+            {
                 return Err(too_weak());
             }
         }

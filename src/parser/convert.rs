@@ -189,6 +189,9 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
                 })
             }
             ObjectType::Index if names.len() == 1 => {
+                if if_exists {
+                    return unsupported("DROP INDEX IF EXISTS");
+                }
                 let mut names = names;
                 let Some(table) = table else {
                     return unsupported("DROP INDEX without ON table");
@@ -199,6 +202,9 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
                 })
             }
             ObjectType::View => {
+                if cascade || restrict {
+                    return unsupported("DROP VIEW CASCADE/RESTRICT");
+                }
                 let mut converted = Vec::with_capacity(names.len());
                 for name in names {
                     converted.push(object_name_to_qualified(name)?);
@@ -343,8 +349,15 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
             statement,
             format,
             analyze,
+            verbose,
+            query_plan,
+            estimate,
+            options,
             ..
         } => {
+            if verbose || query_plan || estimate || options.is_some() {
+                return unsupported("EXPLAIN modifiers");
+            }
             let target = convert_statement(sql, *statement)?;
             Ok(Statement::Explain {
                 target: Box::new(target),
@@ -2972,6 +2985,7 @@ fn convert_select(
         if let SelectItem::Expr { expr, alias } = internal {
             if alias.is_none()
                 && (crate::engine::expr::expr_name(expr) == "expr"
+                    || matches!(expr, Expr::Default(_) | Expr::DefaultQualified(_))
                     || matches!(sql_item, SqlSelectItem::UnnamedExpr(SqlExpr::RLike { .. }))
                     || matches!(
                         expr,
@@ -2989,7 +3003,7 @@ fn convert_select(
                     // spelling rather than letting a depth-zero FROM truncate
                     // every form to the same `' '` column name.
                     if matches!(sql_expr, SqlExpr::Trim { .. } | SqlExpr::Extract { .. }) {
-                        *alias = Some(adapter::display_sql(sql_expr));
+                        *alias = Some(implicit_expression_label(adapter::display_sql(sql_expr)));
                     } else {
                         // sqlparser 0.61 gives RLIKE an empty span. Its left
                         // operand still identifies the source expression.
@@ -2998,7 +3012,7 @@ fn convert_select(
                             _ => sql_expr.span().start,
                         };
                         if let Some(raw) = capture_select_item_text(sql, start)? {
-                            *alias = Some(raw);
+                            *alias = Some(implicit_expression_label(raw));
                         }
                     }
                 }
@@ -3495,6 +3509,32 @@ fn convert_delete(sql: &str, delete: sqlparser::ast::Delete) -> Result<Statement
             .first()
             .map(|t| !t.joins.is_empty())
             .unwrap_or(false);
+    let mut table_refs = table_refs.iter().collect::<Vec<_>>();
+    let right_groups = table_refs
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| {
+            group.joins.iter().any(|join| {
+                matches!(
+                    join.join_operator,
+                    JoinOperator::Right(_)
+                        | JoinOperator::RightOuter(_)
+                        | JoinOperator::FullOuter(_)
+                )
+            })
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if table_refs.len() > 1 && right_groups.len() > 1 {
+        return Ok(Statement::Unsupported {
+            kind: "DELETE comma list containing multiple RIGHT/FULL join groups".into(),
+            sql: sql.into(),
+        });
+    }
+    if let Some(&index) = right_groups.first() {
+        let group = table_refs.remove(index);
+        table_refs.insert(0, group);
+    }
     let (table, primary_alias, joins, targets, partitions) = if is_multi_table {
         // Combine `FROM t1, t2 JOIN t3 ON ...` into one (base, joins) list. The
         // executor treats comma joins as CROSS joins and relies on the WHERE
@@ -4320,7 +4360,35 @@ fn convert_data_type_with_unsigned(
         // spatial names; anything else falls through to the unsupported arm.
         SqlDataType::Custom(name, modifiers) => {
             let name_str = name.to_string();
-            if let Some(extensions::Extension::TextLength(length)) = extensions::get(&name_str) {
+            if matches!(
+                name_str.as_str(),
+                "__MYDB_ENUM_LITERALS" | "__MYDB_SET_LITERALS"
+            ) {
+                let members = modifiers
+                    .iter()
+                    .map(|encoded| {
+                        let (tag, hex) = encoded.split_at_checked(1).ok_or_else(|| {
+                            parse_error_at_zero("invalid encoded ENUM/SET member")
+                        })?;
+                        let bytes = decode_hex_bytes(hex).ok_or_else(|| {
+                            parse_error_at_zero("invalid encoded ENUM/SET member")
+                        })?;
+                        match tag {
+                            "B" => Ok(Literal::HexBytes(bytes)),
+                            "S" => String::from_utf8(bytes)
+                                .map(Literal::String)
+                                .map_err(|_| parse_error_at_zero("invalid encoded ENUM/SET text")),
+                            _ => Err(parse_error_at_zero("invalid encoded ENUM/SET member")),
+                        }
+                    })
+                    .collect::<Result<Vec<_>, ParseError>>()?;
+                DataType::EnumSetLiterals {
+                    is_set: name_str == "__MYDB_SET_LITERALS",
+                    members,
+                }
+            } else if let Some(extensions::Extension::TextLength(length)) =
+                extensions::get(&name_str)
+            {
                 DataType::TextLength(length)
             } else if name_str.eq_ignore_ascii_case("VECTOR") {
                 // `VECTOR(n)` — the dimension arrives as a string modifier.
@@ -5042,14 +5110,10 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             let cop = convert_binary_op(op)?;
             let cleft = convert_expr(left)?;
             let cright = convert_expr(right)?;
-            // sqlparser gives the JSON `->` / `->>` operators a lower
-            // precedence than MySQL does, so `j -> '$.x' = 5` mis-parses as
-            // `j -> ('$.x' = 5)`. In MySQL these bind very tightly and their
-            // right operand is always a path literal, so any binary structure
-            // there is a precedence artifact: re-thread the arrow down the
-            // left spine of its right operand so it binds the path leaf.
+            // Arrow already binds above comparisons. A binary RHS is an
+            // explicitly grouped expression, not a precedence artifact.
             if matches!(cop, BinaryOp::Arrow | BinaryOp::LongArrow) {
-                return rethread_json_arrow(cleft, cop, cright);
+                return json_arrow_expr(cleft, cop, cright);
             }
             Ok(Expr::Binary {
                 left: Box::new(cleft),
@@ -5116,31 +5180,6 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
         } => {
             reject_predicate_as_predicate_lhs(expr)?;
 
-            // bool_pri comparison predicate: `2 = 1 BETWEEN 0 AND 1`
-            // means `2 = (1 BETWEEN 0 AND 1)`. A flat Pratt table first
-            // yields `(2 = 1) BETWEEN ...`; rotate the comparison's RHS into
-            // the predicate while the SqlExpr::Nested boundary is available.
-            if let SqlExpr::BinaryOp {
-                left: cmp_left,
-                op: cmp_op,
-                right: cmp_right,
-            } = expr.as_ref()
-            {
-                if is_sql_comparison_op(cmp_op) {
-                    reject_predicate_as_predicate_lhs(cmp_right)?;
-                    return Ok(Expr::Binary {
-                        left: Box::new(convert_expr(cmp_left)?),
-                        op: convert_binary_op(cmp_op)?,
-                        right: Box::new(convert_expr(&SqlExpr::Between {
-                            expr: cmp_right.clone(),
-                            low: low.clone(),
-                            high: high.clone(),
-                            negated: *negated,
-                        })?),
-                    });
-                }
-            }
-
             // IS applies to the whole BETWEEN. Retain parentheses: a Nested
             // upper operand is an explicit bound and must not be rotated.
             let truth_bound = match high.as_ref() {
@@ -5194,6 +5233,31 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
                         })?),
                         op: convert_binary_op(high_op)?,
                         right: Box::new(convert_expr(high_right)?),
+                    });
+                }
+            }
+
+            // bool_pri comparison predicate: `2 = 1 BETWEEN 0 AND 1`
+            // means `2 = (1 BETWEEN 0 AND 1)`. A flat Pratt table first
+            // yields `(2 = 1) BETWEEN ...`; rotate the comparison's RHS into
+            // the predicate while the SqlExpr::Nested boundary is available.
+            if let SqlExpr::BinaryOp {
+                left: cmp_left,
+                op: cmp_op,
+                right: cmp_right,
+            } = expr.as_ref()
+            {
+                if is_sql_comparison_op(cmp_op) {
+                    reject_predicate_as_predicate_lhs(cmp_right)?;
+                    return Ok(Expr::Binary {
+                        left: Box::new(convert_expr(cmp_left)?),
+                        op: convert_binary_op(cmp_op)?,
+                        right: Box::new(convert_expr(&SqlExpr::Between {
+                            expr: cmp_right.clone(),
+                            low: low.clone(),
+                            high: high.clone(),
+                            negated: *negated,
+                        })?),
                     });
                 }
             }
@@ -5537,6 +5601,10 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             distinct: false,
         }),
         SqlExpr::Ceil { expr, field } => {
+            if matches!(field, CeilFloorKind::DateTimeField(unit) if !matches!(unit, sqlparser::ast::DateTimeField::NoDateTime))
+            {
+                return Err(parse_error_at_zero("CEIL TO unit is not supported"));
+            }
             let mut args = vec![convert_expr(expr)?];
             if let CeilFloorKind::Scale(value) = field {
                 args.push(convert_value(value, expr.span())?);
@@ -5548,6 +5616,10 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             })
         }
         SqlExpr::Floor { expr, field } => {
+            if matches!(field, CeilFloorKind::DateTimeField(unit) if !matches!(unit, sqlparser::ast::DateTimeField::NoDateTime))
+            {
+                return Err(parse_error_at_zero("FLOOR TO unit is not supported"));
+            }
             let mut args = vec![convert_expr(expr)?];
             if let CeilFloorKind::Scale(value) = field {
                 args.push(convert_value(value, expr.span())?);
@@ -6639,6 +6711,13 @@ fn convert_binary_op(op: &SqlBinaryOperator) -> Result<BinaryOp, ParseError> {
     })
 }
 
+fn implicit_expression_label(mut label: String) -> String {
+    let charset = crate::charset::resolve_charset(crate::engine::expr::connection_charset()).ok();
+    let end = crate::charset::prefix_with_encoded_byte_limit(charset, &label, 255).len();
+    label.truncate(end);
+    label
+}
+
 fn convert_select_item(item: &SqlSelectItem) -> Result<SelectItem, ParseError> {
     match item {
         SqlSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
@@ -7160,6 +7239,11 @@ fn convert_table_factor(
                     false,
                 ));
             }
+            if !table_alias_columns(alias.as_ref()).is_empty() {
+                return Err("base-table column aliases are not supported"
+                    .to_owned()
+                    .into());
+            }
             let system_time = match version {
                 None => None,
                 Some(sqlparser::ast::TableVersion::ForSystemTimeAsOf(expr)) => {
@@ -7268,6 +7352,11 @@ fn convert_table_factor(
             columns,
             alias,
         } => {
+            if !table_alias_columns(alias.as_ref()).is_empty() {
+                return Err("JSON_TABLE column aliases are not supported"
+                    .to_owned()
+                    .into());
+            }
             let alias_name = alias
                 .as_ref()
                 .map(table_alias_name)
@@ -9244,22 +9333,9 @@ fn function_args_distinct(args: &FunctionArguments) -> bool {
     }
 }
 
-/// Re-associate a JSON `->` / `->>` operator so it binds the path leaf at
-/// the bottom-left of its (possibly mis-grouped) right operand, fixing the
-/// precedence mismatch between sqlparser and MySQL. Recurses down the left
-/// spine so chained shapes like `j -> '$.x' = 5 AND ...` rotate correctly at
-/// any depth.
-fn rethread_json_arrow(left: Expr, op: BinaryOp, right: Expr) -> Result<Expr, ParseError> {
+/// Validate the path operand without changing the user's expression tree.
+fn json_arrow_expr(left: Expr, op: BinaryOp, right: Expr) -> Result<Expr, ParseError> {
     match right {
-        Expr::Binary {
-            left: rl,
-            op: rop,
-            right: rr,
-        } => Ok(Expr::Binary {
-            left: Box::new(rethread_json_arrow(left, op, *rl)?),
-            op: rop,
-            right: rr,
-        }),
         leaf @ Expr::Literal(Literal::String(_)) => Ok(Expr::Binary {
             left: Box::new(left),
             op,

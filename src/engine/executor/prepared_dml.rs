@@ -369,7 +369,7 @@ fn compile_prepared_dml_in_context(
                     db,
                     &table,
                     crate::parser::rls::Command::Delete,
-                    d.selection.is_some(),
+                    d.selection.is_some() || d.returning.is_some() || !d.order_by.is_empty(),
                     d.selection.take(),
                 )
                 .ok()?
@@ -627,11 +627,18 @@ pub(super) fn execute_prepared_dml_plan(
                     dml_exec::execute_update(db, session, txn, stmt.clone(), registry)
                 }
                 Statement::Delete(stmt) => {
-                    if let Some(point) = dp
-                        .point_write
-                        .as_ref()
-                        .filter(|point| matches!(point.kind, PreparedPointWriteKind::Delete))
-                    {
+                    if let Some(point) = dp.point_write.as_ref().filter(|point| {
+                        matches!(point.kind, PreparedPointWriteKind::Delete)
+                            && stmt.selection.as_ref().is_some_and(|selection| {
+                                index_access_covers_all_conjuncts_memo(
+                                    &dp.point_write_cover_memo,
+                                    &point.table,
+                                    &point.index,
+                                    selection,
+                                    &point.key,
+                                )
+                            })
+                    }) {
                         return dml_exec::execute_prepared_point_delete(
                             db, session, txn, stmt, point,
                         );
@@ -1119,8 +1126,11 @@ pub(super) fn execute_homogeneous_point_update_batch(
                     session.statement_insert_id = 0;
                     session.pending_statement_matched_rows = last.matched_rows;
                     session.pending_statement_info = Some(last.info.clone());
-                    session.last_row_count = last.affected_rows as i64;
-                    session.found_rows = 0;
+                    session.last_row_count = if session.client_found_rows {
+                        last.matched_rows.unwrap_or(last.affected_rows) as i64
+                    } else {
+                        last.affected_rows as i64
+                    };
                 }
             }
             Ok(Some(response))

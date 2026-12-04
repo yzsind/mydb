@@ -3411,6 +3411,7 @@ impl HeapFile {
         txn_id: u64,
         new_undo_ptr: u64,
         prepared: PreparedHeapPatch,
+        wal_owner: &Database,
     ) -> Result<bool, QueryError> {
         let PreparedHeapPatch {
             row_id,
@@ -3518,7 +3519,7 @@ impl HeapFile {
                     // probe (rollback/cancellation races with this statement).
                     // The page is already changed and pinned, so preserve the
                     // WAL-before-data contract through an eager append and
-                    // balance the pin on both success and failure.
+                    // retain its pin until either WAL publication or restart recovery.
                     let appended = crate::wal::LogManager::pre_encode_record(txn_id, payload)
                         .and_then(|pre| {
                             crate::wal::LogManager::append_pre_encoded_to(&self.log, pre)
@@ -3530,9 +3531,8 @@ impl HeapFile {
                             }
                         }
                         Err(err) => {
-                            for key in &keys {
-                                self.buffer_pool.finalize_deferred(key, 0);
-                            }
+                            wal_owner.quarantine_mvcc(format!("transaction {txn_id} deferred heap WAL append failed: {}; restart recovery required", err.message()));
+                            // Unlogged bytes stay unflushable through shutdown.
                             return Err(err);
                         }
                     }

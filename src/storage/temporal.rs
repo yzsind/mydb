@@ -945,28 +945,21 @@ impl TemporalHistory {
             index_name: index_name.clone(),
             key,
         };
-        let low_bound = match low {
-            Some(bound) if bound.inclusive => {
-                std::ops::Bound::Included(composite(bound.key.clone()))
-            }
-            Some(bound) => std::ops::Bound::Excluded(composite(bound.key.clone())),
-            None => std::ops::Bound::Included(composite(IndexKey::from(Vec::new()))),
-        };
-        let high_bound = match high {
-            Some(bound) if bound.inclusive => {
-                std::ops::Bound::Included(composite(bound.key.clone()))
-            }
-            Some(bound) => std::ops::Bound::Excluded(composite(bound.key.clone())),
-            None => std::ops::Bound::Unbounded,
-        };
+        let low_bound =
+            composite(low.map_or_else(|| IndexKey::from(Vec::new()), |bound| bound.key.clone()));
         let history = self
             .history
             .read()
             .unwrap_or_else(|poison| poison.into_inner());
         history
             .by_key
-            .range((low_bound, high_bound))
-            .take_while(|(key, _)| key.table_id == table_id && key.index_name == index_name)
+            .range(low_bound..)
+            .take_while(|(key, _)| {
+                key.table_id == table_id
+                    && key.index_name == index_name
+                    && super::core::index_key_in_bounds(&key.key, None, high)
+            })
+            .filter(|(key, _)| super::core::index_key_in_bounds(&key.key, low, None))
             .flat_map(|(key, versions)| {
                 versions.iter().filter_map(|version| {
                     (version.commit_scn > txn.snapshot_scn)

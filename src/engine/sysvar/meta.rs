@@ -283,11 +283,75 @@ impl DataType {
                     }
                     _ => return Err(wrong_value_for_var(name, &raw.to_display_string())),
                 };
+                let alias = if name == "transaction_isolation" {
+                    s.replace(' ', "-")
+                } else if name == "completion_type" {
+                    match s.as_str() {
+                        "0" => "NO_CHAIN".into(),
+                        "1" => "CHAIN".into(),
+                        "2" => "RELEASE".into(),
+                        _ => s.clone(),
+                    }
+                } else {
+                    s.clone()
+                };
                 let canonical =
-                    match_enum(values, &s).ok_or_else(|| wrong_value_for_var(name, &s))?;
+                    match_enum(values, &alias).ok_or_else(|| wrong_value_for_var(name, &s))?;
                 Ok(SysVarValue::String(canonical.to_string()))
             }
             DataType::SetType { values } => {
+                if let SysVarValue::Int(_) | SysVarValue::UInt(_) = &raw {
+                    let bits = raw
+                        .as_u64()
+                        .ok_or_else(|| wrong_value_for_var(name, &raw.to_display_string()))?;
+                    let sql_modes = [
+                        (0, "REAL_AS_FLOAT"),
+                        (1, "PIPES_AS_CONCAT"),
+                        (2, "ANSI_QUOTES"),
+                        (3, "IGNORE_SPACE"),
+                        (5, "ONLY_FULL_GROUP_BY"),
+                        (6, "NO_UNSIGNED_SUBTRACTION"),
+                        (7, "NO_DIR_IN_CREATE"),
+                        (18, "ANSI"),
+                        (19, "NO_AUTO_VALUE_ON_ZERO"),
+                        (20, "NO_BACKSLASH_ESCAPES"),
+                        (21, "STRICT_TRANS_TABLES"),
+                        (22, "STRICT_ALL_TABLES"),
+                        (23, "NO_ZERO_IN_DATE"),
+                        (24, "NO_ZERO_DATE"),
+                        (25, "ALLOW_INVALID_DATES"),
+                        (26, "ERROR_FOR_DIVISION_BY_ZERO"),
+                        (27, "TRADITIONAL"),
+                        (29, "HIGH_NOT_PRECEDENCE"),
+                        (30, "NO_ENGINE_SUBSTITUTION"),
+                        (31, "PAD_CHAR_TO_FULL_LENGTH"),
+                        (32, "TIME_TRUNCATE_FRACTIONAL"),
+                    ];
+                    let entries: Vec<(u64, &str)> = if name == "sql_mode" {
+                        sql_modes
+                            .iter()
+                            .map(|(bit, mode)| (1u64 << bit, *mode))
+                            .collect()
+                    } else {
+                        values
+                            .iter()
+                            .enumerate()
+                            .take(64)
+                            .map(|(bit, mode)| (1u64 << bit, *mode))
+                            .collect()
+                    };
+                    let allowed = entries.iter().fold(0, |mask, (bit, _)| mask | bit);
+                    if bits & !allowed != 0 {
+                        return Err(wrong_value_for_var(name, &raw.to_display_string()));
+                    }
+                    return Ok(SysVarValue::String(
+                        entries
+                            .into_iter()
+                            .filter_map(|(bit, mode)| (bits & bit != 0).then_some(mode))
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ));
+                }
                 let s = match &raw {
                     SysVarValue::String(s) => s.clone(),
                     SysVarValue::Bool(b) => {

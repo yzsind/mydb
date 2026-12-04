@@ -136,12 +136,20 @@ pub(crate) fn begin(query: &str) {
 /// A prepared or dynamic statement can reveal external effects after the
 /// outer SQL text was published. Redact before executing its bound body.
 pub(crate) fn redact_external() {
+    redact("[redacted HTTP statement]");
+}
+
+pub(crate) fn redact_row_security() {
+    redact("[redacted row security statement]");
+}
+
+fn redact(marker: &str) {
     let Some(connection_id) = event_connection() else {
         return;
     };
     let mut traces = store().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(trace) = traces.working.get_mut(&connection_id) {
-        trace.query = "[redacted HTTP statement]".into();
+        trace.query = marker.into();
         trace.redact_details = true;
         for event in &mut trace.events {
             if event.get("detail").is_some() {
@@ -149,7 +157,7 @@ pub(crate) fn redact_external() {
             }
         }
     } else if let Some(trace) = traces.last.get_mut(&connection_id) {
-        trace.query = "[redacted HTTP statement]".into();
+        trace.query = marker.into();
         trace.trace = json!({"redacted":true}).to_string();
         trace.missing_bytes = 0;
     }

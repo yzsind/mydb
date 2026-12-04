@@ -652,7 +652,13 @@ fn unify_setop_numeric_columns(
         }
         if matches!(
             left_type,
-            ColumnType::VarString | ColumnType::Blob | ColumnType::Decimal { .. }
+            ColumnType::VarString
+                | ColumnType::Blob
+                | ColumnType::Decimal { .. }
+                | ColumnType::Date
+                | ColumnType::DateTime
+                | ColumnType::Timestamp
+                | ColumnType::Time
         ) {
             for (rows, source) in [
                 (&mut left.rows, &left_sources[i]),

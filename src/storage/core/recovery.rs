@@ -1038,7 +1038,8 @@ fn recover_from_wal_with_options(
     }
     if wal_modified {
         if let Some(log) = &recovery_log {
-            log.lock().flush()?;
+            let end = log.lock().last_lsn();
+            LogManager::sync_durable_to(log, end)?;
         }
         scan.refresh(data_dir)?;
     }

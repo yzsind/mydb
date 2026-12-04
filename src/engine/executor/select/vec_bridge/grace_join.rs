@@ -2030,8 +2030,11 @@ pub(super) fn run_vec_grace_hash_join_stream(
     let mut build_rows = 0u64;
     let mut build_resident_bytes = 0u64;
     let mut probe_rows = 0u64;
+    let mut build_progress =
+        crate::engine::cancel::enter_blocking_work("hash_partition_build", "rows_consumed", None);
     for batch in &build_prefix {
-        build_rows = build_rows.saturating_add(batch.visible_rows() as u64);
+        let rows = batch.visible_rows() as u64;
+        build_rows = build_rows.saturating_add(rows);
         build_resident_bytes = build_resident_bytes
             .saturating_add(batch.memory_bytes() as u64)
             .saturating_add(vec_hash_join::estimate_build_index_bytes(
@@ -2049,6 +2052,9 @@ pub(super) fn run_vec_grace_hash_join_stream(
             grace_bloom.as_mut(),
             false,
         )?;
+        if let Some(progress) = &mut build_progress {
+            progress.advance(rows);
+        }
     }
     // The crossing prefix has been persisted and is no longer an input to
     // replay. Keeping it alive until every partition completed retained a
@@ -2063,7 +2069,8 @@ pub(super) fn run_vec_grace_hash_join_stream(
         );
         let _batch_charge = mem_budget::force_charge_scoped(batch_bytes)?;
         build_resident_bytes = build_resident_bytes.saturating_add(batch_bytes as u64);
-        build_rows = build_rows.saturating_add(batch.visible_rows() as u64);
+        let rows = batch.visible_rows() as u64;
+        build_rows = build_rows.saturating_add(rows);
         spill_vec_join_batch(
             &batch,
             build_keys,
@@ -2076,12 +2083,18 @@ pub(super) fn run_vec_grace_hash_join_stream(
             grace_bloom.as_mut(),
             false,
         )?;
+        if let Some(progress) = &mut build_progress {
+            progress.advance(rows);
+        }
     }
     // Build and probe partitioning are strictly phase-serial. Close the build
     // descriptors and release their governed buffers before opening probe
     // writers; keeping both pools alive halved every writer buffer and doubled
     // the live descriptor set without enabling any overlap.
     let build_spill_bytes = build_writers.finish()?;
+    drop(build_progress);
+    let mut probe_progress =
+        crate::engine::cancel::enter_blocking_work("hash_partition_probe", "rows_consumed", None);
     let mut probe_writers = VecJoinSpillWriterPool::new(
         tmp.path(),
         "probe",
@@ -2099,7 +2112,8 @@ pub(super) fn run_vec_grace_hash_join_stream(
     let mut probe_null_sequence = 0u64;
     let mut bloom_filtered = 0u64;
     while let Some(batch) = probe.next_batch()? {
-        probe_rows = probe_rows.saturating_add(batch.visible_rows() as u64);
+        let rows = batch.visible_rows() as u64;
+        probe_rows = probe_rows.saturating_add(rows);
         bloom_filtered = bloom_filtered.saturating_add(spill_vec_join_batch(
             &batch,
             probe_keys,
@@ -2112,8 +2126,12 @@ pub(super) fn run_vec_grace_hash_join_stream(
             grace_bloom.as_mut(),
             true,
         )?);
+        if let Some(progress) = &mut probe_progress {
+            progress.advance(rows);
+        }
     }
     let spill_bytes = build_spill_bytes.saturating_add(probe_writers.finish()?);
+    drop(probe_progress);
     VEC_HASH_JOIN_SPILL_BYTES.fetch_add(spill_bytes, std::sync::atomic::Ordering::Relaxed);
     analyze_stats::add_pending_hash_join_spill(spill_bytes, partitions as u64);
     if bloom_filtered > 0 {
@@ -2174,6 +2192,11 @@ pub(super) fn run_vec_grace_hash_join_stream(
             .unwrap_or_else(|| semi_out_schema.clone()),
     };
     let mut output = GraceJoinOutput::empty(output_schema);
+    let mut replay_progress = crate::engine::cancel::enter_blocking_work(
+        "hash_partition_replay",
+        "partitions",
+        Some(partitions as u64),
+    );
     if workers == 1 {
         for partition in 0..partitions {
             let batches = run_vec_grace_partition(
@@ -2199,6 +2222,9 @@ pub(super) fn run_vec_grace_hash_join_stream(
                 output_columns,
             )?;
             output.append(batches);
+            if let Some(progress) = &mut replay_progress {
+                progress.advance(1);
+            }
         }
     } else {
         VEC_HASH_JOIN_GRACE_PARALLEL_WORKERS
@@ -2220,9 +2246,12 @@ pub(super) fn run_vec_grace_hash_join_stream(
                 let probe_schema = probe_schema.clone();
                 let semi_out_schema = semi_out_schema.clone();
                 let semi_residual = semi_residual.clone();
+                let mut progress = replay_progress
+                    .as_ref()
+                    .map(|progress| progress.worker_meter());
                 handles.push(scope.spawn(
                     move || -> Result<Vec<(usize, GraceJoinOutput)>, QueryError> {
-                        let run = || -> Result<Vec<(usize, GraceJoinOutput)>, QueryError> {
+                        let run = move || -> Result<Vec<(usize, GraceJoinOutput)>, QueryError> {
                             let mut local = Vec::new();
                             loop {
                                 let partition =
@@ -2253,6 +2282,9 @@ pub(super) fn run_vec_grace_hash_join_stream(
                                     output_columns,
                                 )?;
                                 local.push((partition, batches));
+                                if let Some(progress) = &mut progress {
+                                    progress.advance(1);
+                                }
                             }
                             Ok(local)
                         };

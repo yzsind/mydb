@@ -3244,7 +3244,13 @@ fn time_assignment_accepts_compact_numeric_day_and_displacement_forms() {
         &mut session,
         "SELECT t FROM time_inputs ORDER BY dt, t LIMIT 2",
     );
-    assert!(invalid.iter().all(|row| as_text(&row[0]) == "00:00:00"));
+    assert_eq!(
+        invalid
+            .iter()
+            .map(|row| as_text(&row[0]))
+            .collect::<Vec<_>>(),
+        vec!["00:00:00", "00:00:10.22"]
+    );
 
     let converted = all_rows_s(
         &engine,
@@ -3252,7 +3258,7 @@ fn time_assignment_accepts_compact_numeric_day_and_displacement_forms() {
         "SELECT TIME('10000090000:10:10'), TIME('0000-00-00'), \
                 CAST(0.2359591234567e+30 AS TIME)",
     );
-    assert_eq!(as_text(&converted[0][0]), "838:59:59");
+    assert_eq!(converted[0][0], Value::Null);
     assert_eq!(as_text(&converted[0][1]), "00:00:00");
     assert_eq!(converted[0][2], Value::Null);
 }
@@ -3312,7 +3318,10 @@ fn invalid_temporal_scalar_inputs_warn_and_return_null_after_dml() {
         &mut session,
         "SELECT MONTHNAME(0), UNIX_TIMESTAMP('a'), TIMESTAMP('0000-00-01')",
     );
-    assert_eq!(row, vec![Value::Null, Value::Int(0), Value::Null]);
+    assert_eq!(
+        row,
+        vec![Value::Null, Value::DecimalCompact(0, 6), Value::Null]
+    );
 
     let rows = all_rows_s(
         &engine,

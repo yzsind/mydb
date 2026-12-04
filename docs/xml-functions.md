@@ -51,17 +51,16 @@ SELECT UPDATEXML('<a><b/><b/></a>', '//b', '<c/>');       -- unchanged
 - XPath functions include `boolean`, `ceiling`, `concat`, `contains`, `count`,
   `false`, `floor`, `last`, `not`, `number`, `position`, `round`, `string-length`,
   `substring`, `sum` and `true`. Their coercion, formatting and argument rules
-  follow MySQL, including its differences from the XPath standard.
+  follow MySQL, subject to the intentional corrections described below.
 - `$@name` reads a session user variable. `$name` reads a local variable or
   parameter in the current stored-program scope; an unknown local name is
   an error. Cached paths never retain variable values.
 - String comparisons use the SQL arguments' aggregated collation. XML names
   remain case-sensitive. Namespace prefixes are literal parts of names;
   namespace URI resolution is not performed.
-- MySQL's node-type tests and its following/preceding/namespace axis spellings
-  retain MySQL's existing behavior; these functions are not a general XPath
-  1.0 implementation. Node-set-to-node-set comparisons and unsupported XPath
-  functions produce MySQL-compatible diagnostics.
+- MySQL's node-type tests retain their existing behavior. These functions
+  are not a general XPath 1.0 implementation. Unsupported axes, functions
+  and node-set-to-node-set comparisons return explicit errors.
 - A malformed source fragment returns `NULL` with warning 1525. An invalid
   XPath produces an error, normally 1105. Argument counts, character-set
   conversion failures and numeric conversion diagnostics are checked too.
@@ -73,3 +72,12 @@ SELECT UPDATEXML('<a><b/><b/></a>', '//b', '<c/>');       -- unchanged
 
 See the [MySQL 8.0 XML-function reference](https://dev.mysql.com/doc/refman/8.0/en/xml-functions.html)
 for the original interface and dialect examples.
+
+## Intentional corrections to MySQL quirks
+
+XPath `concat()` includes every argument. `UPDATEXML()` replaces the complete
+selected tag, including whitespace before its closing `>`, without leaving
+trailing tag fragments. The unsupported `following`, `following-sibling`,
+`preceding`, `preceding-sibling` and `namespace` axes return an XPath error;
+they never silently act as `child`. These choices avoid discarded arguments
+and malformed replacements while retaining the supported MySQL dialect.

@@ -359,7 +359,8 @@ pub(super) fn execute(
         let (current, _snapshot) = db.session_statement_view_with_guard(
             txn.txn_id,
             txn.isolation,
-            Some(txn.snapshot_scn),
+            (txn.isolation != crate::storage::IsolationLevel::ReadCommitted)
+                .then_some(txn.snapshot_scn),
             false,
         );
         let mut query = stmt.clone();

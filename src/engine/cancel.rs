@@ -381,6 +381,24 @@ pub(crate) fn enter_work(
     })
 }
 
+pub(crate) fn enter_blocking_work(
+    stage: &'static str,
+    unit: &'static str,
+    total: Option<u64>,
+) -> Option<super::process_diagnostics::WorkGuard> {
+    CURRENT_TOKEN.with(|cell| {
+        let slot = cell.borrow();
+        let token = slot.as_ref().filter(|token| token.statement != 0)?;
+        token.process_handle()?.enter_process_work_with_priority(
+            token.statement,
+            stage,
+            unit,
+            total,
+            super::process_diagnostics::WorkPriority::Blocking,
+        )
+    })
+}
+
 pub(crate) fn add_stage_work(stage: Option<&str>, unit: &'static str, amount: u64) {
     CURRENT_TOKEN.with(|cell| {
         let slot = cell.borrow();
@@ -397,6 +415,16 @@ pub(crate) fn set_diagnostic_stage(stage: &'static str) {
         if let Some(token) = cell.borrow().as_ref().filter(|token| token.statement != 0) {
             if let Some(handle) = token.process_handle() {
                 handle.set_diagnostic_stage(token.statement, stage);
+            }
+        }
+    });
+}
+
+pub(super) fn identify_executing_stage(stage: &'static str) {
+    CURRENT_TOKEN.with(|cell| {
+        if let Some(token) = cell.borrow().as_ref().filter(|token| token.statement != 0) {
+            if let Some(handle) = token.process_handle() {
+                handle.identify_executing_stage(token.statement, stage);
             }
         }
     });

@@ -3269,6 +3269,36 @@ pub enum DataTypeKind {
     Bit { len: Option<usize> },
 }
 
+/// SET retains declared positions, including duplicates, but permits at most
+/// 64 distinct members under its collation. Recovery must use the same limit
+/// as DDL; a duplicate declaration after position 63 does not add a stored bit.
+pub(crate) fn valid_set_member_count(values: &[String], collation: Option<&str>) -> bool {
+    if values.is_empty() {
+        return false;
+    }
+    if values.len() <= 64 {
+        return true;
+    }
+    let mut seen = crate::util::fast_hash::ah_hash_set();
+    for value in values {
+        let key = enum_set_member_key(value, collation);
+        if seen.insert(key) && seen.len() > 64 {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn enum_set_member_key(value: &str, collation: Option<&str>) -> Vec<u8> {
+    if let Some(collation) = collation.filter(|value| !value.is_empty()) {
+        crate::charset::collation_key(collation, value)
+    } else {
+        crate::util::pad_space::pad_space_trim_end_str(value)
+            .to_ascii_lowercase()
+            .into_bytes()
+    }
+}
+
 /// Convert result-set metadata back into the in-memory type descriptor used by
 /// expression evaluation over derived/CTE/projected rows. Unlike a storage
 /// column, a result column has no catalog `DataType`, so declared wire
@@ -5204,7 +5234,7 @@ impl TableSchema {
                     )
                 }
                 Some(IndexKeyPart::Expression(expr_part)) => {
-                    let value = self.eval_index_expression(expr_part, values)?;
+                    let value = self.eval_index_expression(expr_part, values, &index.name)?;
                     // Canonicalise the runtime value to the expression's
                     // catalogued key type. Functions may return a more
                     // specific signedness variant than the coarse static
@@ -5281,7 +5311,7 @@ impl TableSchema {
             ));
         };
         let elements = self
-            .eval_multi_valued_index_expression(expr_part, values)
+            .eval_multi_valued_index_expression(expr_part, values, &index.name)
             .map_err(|err| {
                 if err.is_any(&[
                     crate::error::catalog::ER_INVALID_JSON_VALUE_FOR_FUNC_INDEX,
@@ -5316,7 +5346,7 @@ impl TableSchema {
                             )
                         }
                         Some(IndexKeyPart::Expression(expr)) => {
-                            let value = self.eval_index_expression(expr, values)?;
+                            let value = self.eval_index_expression(expr, values, &index.name)?;
                             KeyPart::for_target(value, index_expression_param_target(expr))?
                         }
                         None => {
@@ -5489,8 +5519,9 @@ impl TableSchema {
         &self,
         expr: &IndexExpression,
         values: &[Value],
+        index_name: &str,
     ) -> Result<Value, QueryError> {
-        let _dml = crate::engine::expr::DmlExpressionGuard::new();
+        let conversion = crate::engine::expr::FunctionalIndexExpressionGuard::new();
         let result = if let Some(program) = expr.program.as_ref() {
             Some(program.eval(self, values))
         } else {
@@ -5498,20 +5529,32 @@ impl TableSchema {
                 .as_ref()
                 .map(|ast| crate::engine::expr::eval_expr_legacy(ast, self, values))
         };
-        if let Some(result) = result {
-            return result.map_err(|err| {
-                if err.is_any(&[
-                    crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
-                    crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-                ]) {
-                    crate::error::catalog::ER_WARN_DATA_TRUNCATED_FUNCTIONAL_INDEX.error(format!(
-                        "Data truncated for functional index expression '{}'",
-                        expr.expr_sql
-                    ))
+        let condition = conversion.finish();
+        let index_condition = |code| {
+            crate::engine::expr::functional_index_conversion_spec(code).map(|spec| {
+                let message = if spec.code().get() == 3752 {
+                    format!("Value is out of range for functional index '{index_name}' at row 1")
                 } else {
-                    err
+                    format!("Data truncated for functional index '{index_name}' at row 1")
+                };
+                (spec, message)
+            })
+        };
+        if let Some(result) = result {
+            let value = result.map_err(|err| {
+                index_condition(err.code()).map_or(err, |(spec, message)| spec.error(message))
+            })?;
+            if let Some((spec, message)) = condition.and_then(index_condition) {
+                if super::core::coercion_strict() {
+                    return Err(spec.error(message));
                 }
-            });
+                crate::engine::api::push_statement_warning(
+                    crate::error::ConditionLevel::Warning,
+                    spec,
+                    message,
+                );
+            }
+            return Ok(value);
         }
         Err(error(
             crate::error::catalog::ER_UNKNOWN_ERROR,
@@ -5526,12 +5569,17 @@ impl TableSchema {
         &self,
         expr: &IndexExpression,
         values: &[Value],
+        index_name: &str,
     ) -> Result<Vec<Value>, QueryError> {
         let Some(Expr::Function { name, args, .. }) = expr.ast.as_ref() else {
-            return multi_valued_index_elements(&self.eval_index_expression(expr, values)?);
+            return multi_valued_index_elements(
+                &self.eval_index_expression(expr, values, index_name)?,
+            );
         };
         if !name.eq_ignore_ascii_case("CAST") || args.len() < 2 {
-            return multi_valued_index_elements(&self.eval_index_expression(expr, values)?);
+            return multi_valued_index_elements(
+                &self.eval_index_expression(expr, values, index_name)?,
+            );
         }
         let source = crate::engine::expr::eval_expr_legacy(&args[0], self, values)?;
         let target = match &args[1] {
@@ -5807,6 +5855,11 @@ impl From<DataType> for DataTypeKind {
             DataType::Vector(dim, datatype) => Self::Vector { dim, datatype },
             DataType::Enum(values) => Self::Enum { values },
             DataType::Set(values) => Self::Set { values },
+            mut raw @ DataType::EnumSetLiterals { .. } => {
+                raw.resolve_enum_set_literals(crate::engine::expr::connection_charset())
+                    .expect("connection charset is registered");
+                Self::from(raw)
+            }
             // Preserve the declaration exactly until DDL validation. In
             // particular BIT(0) is invalid (3013), while a bare BIT (`None`)
             // means BIT(1). Normalizing zero here made an invalid definition
@@ -6568,7 +6621,11 @@ fn validate_functional_index_expression(expr: &Expr, source: &str) -> Result<(),
 }
 
 pub(crate) fn is_nondeterministic_function(name: &str) -> bool {
-    if crate::engine::http::is_function(name) {
+    if crate::engine::http::is_function(name)
+        || name
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("KEYRING_"))
+    {
         return true;
     }
     matches!(

@@ -194,6 +194,12 @@ static OPTION_SPECS: &[OptionSpec] = &[
     ),
     spec!(
         cli,
+        "rest_max_sessions_per_key",
+        "MYDB_REST_MAX_SESSIONS_PER_KEY",
+        OptionKind::U64Range(1, 1073741824)
+    ),
+    spec!(
+        cli,
         "rest_max_inflight",
         "MYDB_REST_MAX_INFLIGHT",
         OptionKind::U64Range(1, 1073741824)
@@ -321,7 +327,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
         cli: true,
         sensitive: false,
     },
-    spec!(cli, "port", "MYDB_PORT", OptionKind::U16),
+    spec!(cli, "port", "MYDB_PORT", OptionKind::U64Range(1, 65535)),
     OptionSpec {
         name: "data_dir",
         env: "MYDB_DATA_DIR",
@@ -1919,6 +1925,23 @@ fn at(path: &Path, line: usize, message: impl fmt::Display) -> ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_audit_20261203_tcp_port_rejects_zero_in_config_and_environment() {
+        let entries = parse(b"[mydb]\nport=0\n").unwrap();
+        assert!(resolve_fixed_entries(&entries, &BTreeMap::new()).is_err());
+        assert!(
+            resolve_fixed_entries(&[], &BTreeMap::from([("MYDB_PORT".into(), "0".into())]))
+                .is_err()
+        );
+        for port in ["1", "65535"] {
+            assert!(resolve_fixed_entries(
+                &parse(format!("[mydb]\nport={port}\n").as_bytes()).unwrap(),
+                &BTreeMap::new()
+            )
+            .is_ok());
+        }
+    }
 
     fn parse(text: &[u8]) -> Result<Vec<Entry>, ConfigError> {
         parse_option_file(text, Path::new("test.cnf"))

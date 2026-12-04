@@ -1822,34 +1822,64 @@ fn sys_config_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError> {
 
 fn schema_object_overview_rows(db: &Database) -> Vec<Vec<Value>> {
     let mut counts: BTreeMap<(String, String), i64> = BTreeMap::new();
+    let session = crate::engine::expr::with_active_session(|s| s.cloned());
+    let visible = |schema: &str, table: Option<&str>| {
+        session.as_ref().is_none_or(|s| {
+            crate::engine::information_schema::object_visible_to_session(db, s, schema, table)
+        })
+    };
     let catalog = db.catalog();
     for table in catalog.tables.values() {
+        if !visible(&table.database, Some(&table.name)) {
+            continue;
+        }
         *counts
             .entry((table.database.clone(), table.table_type.clone()))
             .or_default() += 1;
     }
     for view in catalog.views.values() {
+        if !visible(&view.database, Some(&view.name)) {
+            continue;
+        }
         *counts
             .entry((view.database.clone(), "VIEW".to_string()))
             .or_default() += 1;
     }
     for routine in catalog.routines.values() {
+        if session.as_ref().is_some_and(|s| {
+            !crate::engine::information_schema::routine_visible_to_session(db, s, routine)
+        }) {
+            continue;
+        }
         *counts
             .entry((routine.database.clone(), routine.kind.as_str().to_string()))
             .or_default() += 1;
     }
     for trigger in catalog.triggers.values() {
+        if session.as_ref().is_some_and(|s| {
+            !crate::engine::show::has_trigger_privilege(
+                db,
+                s,
+                &trigger.table_database,
+                &trigger.table_name,
+            )
+        }) {
+            continue;
+        }
         *counts
             .entry((trigger.database.clone(), "TRIGGER".to_string()))
             .or_default() += 1;
     }
     for event in db.all_events() {
+        if !visible(&event.database, None) {
+            continue;
+        }
         *counts
             .entry((event.database, "EVENT".to_string()))
             .or_default() += 1;
     }
     for def in definitions() {
-        if def.hidden {
+        if def.hidden || !visible(def.schema, Some(def.name)) {
             continue;
         }
         *counts
@@ -1944,7 +1974,7 @@ fn processlist_rows(
                 Value::Null,
                 Value::Null,
                 Value::Null,
-                s(if p.current_txn.is_some() { "NO" } else { "YES" }),
+                s(if p.autocommit { "YES" } else { "NO" }),
                 Value::Null,
                 Value::Null,
             ]
@@ -2008,7 +2038,18 @@ fn execute_table_exists(
         "TEMPORARY"
     } else if let Some(def) = crate::engine::information_schema::find_system_table(&schema, &table)
     {
-        def.table_type
+        if def.hidden {
+            ""
+        } else {
+            def.table_type
+        }
+    } else if !crate::engine::information_schema::object_visible_to_session(
+        db,
+        session,
+        &schema,
+        Some(&table),
+    ) {
+        ""
     } else if db.table_in_database(&schema, &table).is_ok() {
         "BASE TABLE"
     } else if db.view_definition(&schema, &table).is_some() {
