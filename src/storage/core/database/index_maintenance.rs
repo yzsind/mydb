@@ -916,7 +916,8 @@ impl Drop for ForegroundBulkDdlGuard<'_> {
 /// These indexes allow several physical owners of a key. Their read paths
 /// already resolve row visibility; the retained mark disables heap-free scans.
 fn index_supports_delete_mark(index: &IndexSchema) -> bool {
-    !index.unique
+    !index.is_global()
+        && !index.unique
         && !index.primary
         && index.state == crate::storage::schema::IndexState::Public
         && index.index_type.eq_ignore_ascii_case("BTREE")
@@ -2800,7 +2801,8 @@ impl Database {
                 continue;
             }
             for key in table.index_keys(index, values)? {
-                self.with_index_dml(storage_id, &index.name, |index_file| {
+                let (owner, key) = Self::index_write_address(table, index, storage_id, key)?;
+                self.with_index_dml(owner, &index.name, |index_file| {
                     index_file.insert_deferred(txn_id, key, row_id, Some(self))
                 })?;
             }
@@ -2858,6 +2860,8 @@ impl Database {
                     table.index_keys(index, new_values)?.into_iter().collect();
                 for old_key in table.stored_index_keys(index, old_values)? {
                     if !new_keys.contains(&old_key) {
+                        let (_, key) =
+                            Self::index_write_address(table, index, storage_id, old_key)?;
                         repairs.push((
                             IndexRepairKey {
                                 table_id: if index.is_spatial() {
@@ -2866,7 +2870,7 @@ impl Database {
                                     table.id
                                 },
                                 index_name: normalize_name(&index.name),
-                                key: old_key,
+                                key,
                             },
                             false,
                         ));
@@ -2921,6 +2925,7 @@ impl Database {
                     cache_charge = None;
                 }
             }
+            let (_, key) = Self::index_write_address(table, index, storage_id, old_key)?;
             repairs.push((
                 IndexRepairKey {
                     table_id: if index.is_spatial() {
@@ -2929,9 +2934,9 @@ impl Database {
                         table.id
                     },
                     index_name: normalize_name(&index.name),
-                    key: old_key,
+                    key,
                 },
-                true,
+                !index.is_global(),
             ));
         }
         let cached = cacheable.then_some(ScalarUpdateKeys {
@@ -3064,8 +3069,18 @@ impl Database {
         mut index_entries: BTreeMap<String, Vec<(IndexKey, RowId)>>,
     ) -> Result<(), QueryError> {
         for index in &table.indexes {
-            let entries = index_entries.remove(&index.name).unwrap_or_default();
-            self.insert_index_batch_deferred_at(txn_id, storage_id, index, entries)?;
+            let mut entries = index_entries.remove(&index.name).unwrap_or_default();
+            let owner = if index.is_global() {
+                let member = Self::global_index_member_at(table, storage_id)?;
+                entries = entries
+                    .into_iter()
+                    .map(|(key, row_id)| (global_index_key(key, member), row_id))
+                    .collect();
+                table.id
+            } else {
+                storage_id
+            };
+            self.insert_index_batch_deferred_at(txn_id, owner, index, entries)?;
         }
         Ok(())
     }
@@ -3287,13 +3302,20 @@ impl Database {
                 let new_keys = table.index_keys(index, new_values)?;
                 let old_set: std::collections::HashSet<&IndexKey> = old_keys.iter().collect();
                 let new_set: std::collections::HashSet<&IndexKey> = new_keys.iter().collect();
-                self.with_index_dml(storage_id, &index.name, |index_file| {
+                let owner = if index.is_global() {
+                    table.id
+                } else {
+                    storage_id
+                };
+                self.with_index_dml(owner, &index.name, |index_file| {
                     for key in &old_keys {
                         if !new_set
                             .get(key)
                             .is_some_and(|stored| stored.same_stored_value(key))
                         {
-                            index_file.delete_deferred(txn_id, key.clone(), row_id, Some(self))?;
+                            let (_, key) =
+                                Self::index_write_address(table, index, storage_id, key.clone())?;
+                            index_file.delete_deferred(txn_id, key, row_id, Some(self))?;
                         }
                     }
                     for key in &new_keys {
@@ -3301,7 +3323,9 @@ impl Database {
                             .get(key)
                             .is_some_and(|stored| stored.same_stored_value(key))
                         {
-                            index_file.insert_deferred(txn_id, key.clone(), row_id, Some(self))?;
+                            let (_, key) =
+                                Self::index_write_address(table, index, storage_id, key.clone())?;
+                            index_file.insert_deferred(txn_id, key, row_id, Some(self))?;
                         }
                     }
                     Ok(())
@@ -3329,6 +3353,8 @@ impl Database {
             if old_key.same_stored_value(&new_key) {
                 continue;
             }
+            let (owner, old_key) = Self::index_write_address(table, index, storage_id, old_key)?;
+            let (_, new_key) = Self::index_write_address(table, index, storage_id, new_key)?;
             // Combine delete+insert into a single `IndexBatch` WAL record
             // — two ops in one batch means one log-mutex acquisition and
             // one record header instead of two. Recovery semantics are
@@ -3347,7 +3373,7 @@ impl Database {
                     row_id,
                 },
             ];
-            self.with_index_dml(storage_id, &index.name, |index_file| {
+            self.with_index_dml(owner, &index.name, |index_file| {
                 let preencoded = index_file.preencode_mixed_index_batch_wal(txn_id, &entries)?;
                 index_file.apply_preencoded_batch_deferred(txn_id, entries, preencoded, Some(self))
             })?;
@@ -3368,6 +3394,11 @@ impl Database {
         row_id: RowId,
     ) -> Result<(), QueryError> {
         for index in &table.indexes {
+            let owner = if index.is_global() {
+                table.id
+            } else {
+                storage_id
+            };
             let new_keys = table.index_keys(index, new_values)?;
             let old_keys = match table.stored_index_keys(index, old_values) {
                 Ok(keys) => keys,
@@ -3377,12 +3408,18 @@ impl Database {
                     // Remove whatever physical entries were actually
                     // published for this row, then rebuild from the valid
                     // before-image. This is an error-only O(index) fallback.
-                    let physical = self.with_index_read(storage_id, &index.name, |index_file| {
-                        index_file.entries()
-                    })?;
-                    self.with_index_dml(storage_id, &index.name, |index_file| {
+                    let member = index
+                        .is_global()
+                        .then(|| Self::global_index_member_at(table, storage_id))
+                        .transpose()?;
+                    let physical = self
+                        .with_index_read(owner, &index.name, |index_file| index_file.entries())?;
+                    self.with_index_dml(owner, &index.name, |index_file| {
                         for (key, physical_row_id) in physical {
-                            if physical_row_id == row_id {
+                            if physical_row_id == row_id
+                                && member
+                                    .is_none_or(|id| key.0.last() == Some(&KeyPart::UInt(id.0)))
+                            {
                                 index_file.delete_deferred(
                                     txn_id_for_ddl(),
                                     key,
@@ -3392,7 +3429,14 @@ impl Database {
                             }
                         }
                         for key in &new_keys {
-                            index_file.insert_deferred(txn_id_for_ddl(), key.clone(), row_id, Some(self))?;
+                            let (_, key) =
+                                Self::index_write_address(table, index, storage_id, key.clone())?;
+                            index_file.insert_deferred(
+                                txn_id_for_ddl(),
+                                key,
+                                row_id,
+                                Some(self),
+                            )?;
                         }
                         Ok(())
                     })?;
@@ -3401,13 +3445,15 @@ impl Database {
             };
             let old_set: std::collections::HashSet<&IndexKey> = old_keys.iter().collect();
             let new_set: std::collections::HashSet<&IndexKey> = new_keys.iter().collect();
-            self.with_index_dml(storage_id, &index.name, |index_file| {
+            self.with_index_dml(owner, &index.name, |index_file| {
                 for key in &old_keys {
                     if !new_set
                         .get(key)
                         .is_some_and(|stored| stored.same_stored_value(key))
                     {
-                        index_file.delete_deferred(txn_id_for_ddl(), key.clone(), row_id, Some(self))?;
+                        let (_, key) =
+                            Self::index_write_address(table, index, storage_id, key.clone())?;
+                        index_file.delete_deferred(txn_id_for_ddl(), key, row_id, Some(self))?;
                     }
                 }
                 for key in &new_keys {
@@ -3415,7 +3461,9 @@ impl Database {
                         .get(key)
                         .is_some_and(|stored| stored.same_stored_value(key))
                     {
-                        index_file.insert_deferred(txn_id_for_ddl(), key.clone(), row_id, Some(self))?;
+                        let (_, key) =
+                            Self::index_write_address(table, index, storage_id, key.clone())?;
+                        index_file.insert_deferred(txn_id_for_ddl(), key, row_id, Some(self))?;
                     }
                 }
                 Ok(())
@@ -4402,6 +4450,7 @@ impl Database {
         let mut deletes = Vec::new();
         for index in &table.indexes {
             for key in table.stored_index_keys(index, values)? {
+                let (owner, key) = Self::index_write_address(table, index, storage_id, key)?;
                 repairs.push((
                     IndexRepairKey {
                         table_id: if index.is_spatial() {
@@ -4412,9 +4461,9 @@ impl Database {
                         index_name: normalize_name(&index.name),
                         key: key.clone(),
                     },
-                    !index.is_fulltext() && !index.has_multi_valued_parts(),
+                    !index.is_global() && !index.is_fulltext() && !index.has_multi_valued_parts(),
                 ));
-                deletes.push((index, key));
+                deletes.push((owner, index, key));
             }
         }
         if !repairs.is_empty() {
@@ -4428,8 +4477,8 @@ impl Database {
         // Publish old-key ownership before removing physical entries, as the
         // batched DELETE and key-changing UPDATE paths already do. Otherwise
         // a concurrent snapshot can probe the gap before its repair exists.
-        for (index, key) in deletes {
-            self.with_index_dml(storage_id, &index.name, |index_file| {
+        for (owner, index, key) in deletes {
+            self.with_index_dml(owner, &index.name, |index_file| {
                 index_file.delete_deferred(txn_id, key, row_id, Some(self))
             })?;
         }
@@ -4503,11 +4552,20 @@ impl Database {
         mut batches: BTreeMap<String, Vec<IndexBatchEntry>>,
     ) -> Result<(), QueryError> {
         for index in &table.indexes {
-            let entries = batches.remove(&index.name).unwrap_or_default();
+            let mut entries = batches.remove(&index.name).unwrap_or_default();
             if entries.is_empty() {
                 continue;
             }
-            self.with_index_dml(storage_id, &index.name, |index_file| {
+            let owner = if index.is_global() {
+                let member = Self::global_index_member_at(table, storage_id)?;
+                for entry in &mut entries {
+                    entry.key.0.push(KeyPart::UInt(member.0));
+                }
+                table.id
+            } else {
+                storage_id
+            };
+            self.with_index_dml(owner, &index.name, |index_file| {
                 index_file.apply_batch_deferred(txn_id, entries, Some(self))
             })?;
         }
@@ -4958,6 +5016,9 @@ impl Database {
         degree: usize,
         scratch_bytes: usize,
     ) -> Result<SortedIndexEntries, QueryError> {
+        if index.is_global() {
+            return self.collect_global_index_entries(table, index, &table.storage_ids(), degree, scratch_bytes);
+        }
         if index.is_vector() {
             return self.collect_vector_registry_entries(
                 table,

@@ -25,6 +25,7 @@ Creates a persistent table or a session temporary table, defining columns, const
 ## Behavior and Limitations
 
 - Supports primary keys, unique keys, CHECK, foreign keys, generated columns, invisible columns, column/table character sets, and the implemented forms of B-tree, FULLTEXT, SPATIAL, vector, and multi-valued indexes.
+- Table-level primary, unique, and ordinary BTREE indexes can place `GLOBAL` or `LOCAL` immediately after the key columns. `GLOBAL` requires a persistent partitioned table and enforces uniqueness across all leaves. A global primary or unique key can omit the partitioning columns. [Index scope and maintenance](create-index.md#behavior-and-limitations)
 - An inline INDEX/KEY or UNIQUE definition can end with `WHERE <expr>` to create a [partial index](../../partial-indexes.md). Predicates use deterministic local expressions; a primary key cannot be partial, and foreign keys need complete supporting indexes.
 - Table options and partitions are accepted only within the documented syntax and limitations. `ENGINE=InnoDB` and `ENGINE=mydb` select the same native engine; unknown engines return 1286. Named TABLESPACE options are unsupported and return 1235. Accepted metadata-only options such as ROW_FORMAT are persisted and diagnosed; see [compatibility](../../mysql80-compatibility.md#table-ddl).
 - TEMPORARY tables belong to the session and take precedence over persistent tables of the same name; ON COMMIT behavior applies only to supported temporary table forms.
@@ -43,8 +44,8 @@ Creates a persistent table or a session temporary table, defining columns, const
                  | [ 'GENERATED ALWAYS' ] 'AS' '(' <expr> ')' [ 'VIRTUAL' | 'STORED' ]
                  | 'PRIMARY KEY' | 'UNIQUE' [ 'KEY' ] | 'CHECK' '(' <expr> ')'
 <table-constraint> ::= [ 'CONSTRAINT' <identifier> ]
-                      ( 'PRIMARY KEY' '(' <index-key-list> ')'
-                      | 'UNIQUE' [ 'KEY' ] [ <identifier> ] '(' <index-key-list> ')'
+                      ( 'PRIMARY KEY' '(' <index-key-list> ')' [ 'GLOBAL' | 'LOCAL' ]
+                      | 'UNIQUE' [ 'KEY' ] [ <identifier> ] '(' <index-key-list> ')' [ 'GLOBAL' | 'LOCAL' ]
                       | 'CHECK' '(' <expr> ')' [ [ 'NOT' ] 'ENFORCED' ]
                       | 'FOREIGN KEY' [ <identifier> ] '(' <identifier-list> ')'
                         'REFERENCES' <qualified-name> '(' <identifier-list> ')'
@@ -89,6 +90,18 @@ CREATE TEMPORARY TABLE work_queue (
   id BIGINT PRIMARY KEY,
   payload JSON
 ) ON COMMIT DELETE ROWS;
+
+CREATE TABLE partitioned_orders (
+  id BIGINT NOT NULL,
+  order_day DATE NOT NULL,
+  external_id VARCHAR(64),
+  PRIMARY KEY (id) GLOBAL,
+  UNIQUE KEY uq_external (external_id) GLOBAL,
+  KEY ix_order_day (order_day) LOCAL
+) PARTITION BY RANGE COLUMNS (order_day) (
+  PARTITION older VALUES LESS THAN ('2027-01-01'),
+  PARTITION latest VALUES LESS THAN (MAXVALUE)
+);
 ```
 
 ## See Also

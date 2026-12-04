@@ -1109,12 +1109,13 @@ fn plan_redo_file_partitions_with_context(
             // Replaying older pages first can extend a truncated file with old
             // rows even when its new page zero already covers the reset LSN.
             // Discard that obsolete prefix in both serial and parallel redo.
-            let starts_vector_image = header.record_type == T::VectorIndexImage
+            let starts_index_image = matches!(header.record_type, T::VectorIndexImage | T::GlobalIndexImage)
                 && matches!(
                     records.record(idx)?.payload,
                     WalPayload::VectorIndexImage { offset: 0, .. }
+                        | WalPayload::GlobalIndexImage { offset: 0, .. }
                 );
-            if starts_vector_image || matches!(header.record_type, T::FileDelete | T::FileCreate) {
+            if starts_index_image || matches!(header.record_type, T::FileDelete | T::FileCreate) {
                 heap.remove(path.as_ref());
                 indexes.remove(path.as_ref());
             }
@@ -1315,6 +1316,24 @@ fn apply_redo_record_inner(
             bytes,
         } if should_redo_record(record, redoable, redo_cutoff) => {
             redo_vector_image(data_dir, path, *offset, *total, bytes, record.lsn)?;
+            state.redone_records += 1;
+        }
+        WalPayload::GlobalIndexImage { path, offset, total, bytes }
+            if should_redo_record(record, redoable, redo_cutoff) =>
+        {
+            state.recovery_indexes.remove(path);
+            if physical_replica && *offset == 0 && is_global_index_image_path(path) {
+                // The full image is in the redo range. Discard any partially
+                // flushed replica layout before reapplying its logical tail.
+                // A continuation that starts within the image retains its
+                // base's staging file and resumes at the next offset.
+                match fs::remove_file(global_index_image_receipt(&data_dir.join(path))) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(io_err(err)),
+                }
+            }
+            redo_global_index_image(data_dir, path, *offset, *total, bytes, record.lsn)?;
             state.redone_records += 1;
         }
         WalPayload::FileClr { path, action, .. } if record.lsn >= redo_cutoff => {
@@ -1529,7 +1548,9 @@ fn apply_redo_record_inner(
         WalPayload::IndexBatch { path, ops }
             if should_redo_record(record, redoable, redo_cutoff) =>
         {
-            if physical_replica {
+            let index_path = data_dir.join(path);
+            let global_baseline = global_index_image_receipt(&index_path).is_file();
+            if (physical_replica && !global_baseline) || (global_baseline && !index_path.is_file()) {
                 // Replica trees have a local page layout. A crash can persist
                 // only part of a split; replaying source logical operations on
                 // that topology cannot repair its leaf chain. Rebuild from
@@ -3274,6 +3295,54 @@ pub(crate) fn redo_vector_image(
     bytes: &[u8],
     lsn: u64,
 ) -> Result<(), QueryError> {
+    redo_index_image(data_dir, relative, offset, total, bytes, lsn, false)
+}
+
+fn global_index_image_receipt(path: &Path) -> PathBuf {
+    path.with_extension("idx.gpub")
+}
+
+fn is_global_index_image_path(relative: &str) -> bool {
+    let mut parts = relative.split('/');
+    if parts.next() != Some("objects") || parts.next() != Some("indexes") {
+        return false;
+    }
+    let nonzero_id = |part: &str| part.parse::<u64>().is_ok_and(|id| {
+        id != 0 && part.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && !part.starts_with('0')
+    });
+    parts.next().is_some_and(nonzero_id)
+        && parts.next().is_some_and(nonzero_id)
+        && parts.next().and_then(|part| part.strip_suffix(".idx")).is_some_and(nonzero_id)
+        && parts.next().is_none()
+}
+
+fn redo_global_index_image(
+    data_dir: &Path,
+    relative: &str,
+    offset: u64,
+    total: u64,
+    bytes: &[u8],
+    lsn: u64,
+) -> Result<(), QueryError> {
+    if !is_global_index_image_path(relative) || total % PAGE_SIZE as u64 != 0 || offset % PAGE_SIZE as u64 != 0
+        || bytes.len() % PAGE_SIZE != 0
+    {
+        return Err(error(crate::error::catalog::ER_INDEX_CORRUPT,
+            "invalid global index baseline"));
+    }
+    redo_index_image(data_dir, relative, offset, total, bytes, lsn, true)
+}
+
+fn redo_index_image(
+    data_dir: &Path,
+    relative: &str,
+    offset: u64,
+    total: u64,
+    bytes: &[u8],
+    lsn: u64,
+    global: bool,
+) -> Result<(), QueryError> {
     let path = Path::new(relative);
     if path.is_absolute()
         || path
@@ -3283,7 +3352,7 @@ pub(crate) fn redo_vector_image(
         || !matches!(
             path.extension().and_then(|ext| ext.to_str()),
             Some("hvec" | "hnsw")
-        )
+        ) && !global
         || bytes.is_empty()
         || bytes.len() > 1024 * 1024
         || offset
@@ -3292,14 +3361,15 @@ pub(crate) fn redo_vector_image(
     {
         return Err(error(
             crate::error::catalog::ER_INDEX_CORRUPT,
-            "invalid vector image publication",
+            "invalid index image publication",
         ));
     }
     let path = data_dir.join(path);
-    let receipt = path.with_extension(format!(
-        "{}.vpub",
-        path.extension().unwrap().to_string_lossy()
-    ));
+    let receipt = if global {
+        global_index_image_receipt(&path)
+    } else {
+        vector_image_receipt(&path)
+    };
     match fs::read(&receipt) {
         Ok(bytes) => {
             if bytes.len() != 12
@@ -3308,7 +3378,7 @@ pub(crate) fn redo_vector_image(
             {
                 return Err(error(
                     crate::error::catalog::ER_INDEX_CORRUPT,
-                    "invalid vector publication receipt",
+                    "invalid index publication receipt",
                 ));
             }
             if u64::from_le_bytes(bytes[..8].try_into().unwrap()) >= lsn {
@@ -3333,7 +3403,7 @@ pub(crate) fn redo_vector_image(
     if file.metadata().map_err(io_err)?.len() < offset {
         return Err(error(
             crate::error::catalog::ER_INDEX_CORRUPT,
-            "vector image chunk has no contiguous predecessor",
+            "index image chunk has no contiguous predecessor",
         ));
     }
     file.seek(SeekFrom::Start(offset)).map_err(io_err)?;
@@ -3342,26 +3412,42 @@ pub(crate) fn redo_vector_image(
         file.set_len(total).map_err(io_err)?;
         crate::platform::fs::sync_standard_file_at(&file, &incoming).map_err(io_err)?;
         drop(file);
+        if global {
+            IndexFile::quick_validate(incoming.clone())?;
+        }
         invalidate_recovery_page_io(data_dir, relative);
         rename_owned_file(&incoming, &path).map_err(io_err)?;
-        persist_vector_image_receipt(&path, lsn)?;
+        if global {
+            let mut meta = vec![0; PAGE_SIZE];
+            fs::File::open(&path).and_then(|mut file| file.read_exact(&mut meta)).map_err(io_err)?;
+            if has_classic_identity(&meta) {
+                let owner = meta[40..56].try_into().unwrap();
+                publish_page_owner(&path, &owner).map_err(io_err)?;
+            }
+        }
+        persist_index_image_receipt(&receipt, lsn)?;
     }
     Ok(())
 }
 
+fn vector_image_receipt(path: &Path) -> PathBuf {
+    path.with_extension(format!("{}.vpub", path.extension().unwrap().to_string_lossy()))
+}
+
 pub(crate) fn persist_vector_image_receipt(path: &Path, lsn: u64) -> Result<(), QueryError> {
-    let receipt = path.with_extension(format!(
-        "{}.vpub",
-        path.extension().unwrap().to_string_lossy()
-    ));
-    let tmp = receipt.with_extension("vpub.tmp");
+    persist_index_image_receipt(&vector_image_receipt(path), lsn)
+}
+
+fn persist_index_image_receipt(receipt: &Path, lsn: u64) -> Result<(), QueryError> {
+    let suffix = receipt.extension().unwrap().to_string_lossy();
+    let tmp = receipt.with_extension(format!("{suffix}.tmp"));
     let mut bytes = lsn.to_le_bytes().to_vec();
     bytes.extend_from_slice(&crc32fast::hash(&bytes).to_le_bytes());
     let mut file = fs::File::create(&tmp).map_err(io_err)?;
     file.write_all(&bytes).map_err(io_err)?;
     crate::platform::fs::sync_standard_file_at(&file, &tmp).map_err(io_err)?;
-    rename_owned_file(&tmp, &receipt).map_err(io_err)?;
-    crate::platform::fs::sync_path(path.parent().unwrap()).map_err(io_err)
+    rename_owned_file(&tmp, receipt).map_err(io_err)?;
+    crate::platform::fs::sync_path(receipt.parent().unwrap()).map_err(io_err)
 }
 
 pub(crate) fn redo_vector_manifest(

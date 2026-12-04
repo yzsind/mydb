@@ -2490,29 +2490,6 @@ pub(super) fn replace_probe_first() -> bool {
 /// small bound is ample. Exceeding it surfaces the underlying 1062.
 pub(super) const REPLACE_MAX_RETRY: u32 = 8;
 
-/// Pin the partition-router prune set to a REPLACE row's routed partition for
-/// the duration of its conflict handling (returns `None` for non-partitioned
-/// tables). Per-partition RowIds are ambiguous across partitions — every
-/// partition numbers its rows from the same origin — so the unique-index probe
-/// (`find_all_conflicting_row_ids`) and the subsequent `delete_row_by_id`
-/// (`locate_row_storage_id`) must both resolve within the *same* single
-/// partition. Without this, a conflict in partition N can make the delete land
-/// on an identically-numbered row in partition 0 (silent wrong-row delete +
-/// duplicate insert). A partitioned unique key always includes the partition
-/// column, so every conflict for this row lives in its one routed partition.
-pub(super) fn replace_partition_guard(
-    table: &TableSchema,
-    values: &[Value],
-) -> Result<Option<crate::engine::executor::partition_router::PrunedPartitionsGuard>, QueryError> {
-    if !table.is_partitioned() {
-        return Ok(None);
-    }
-    let routed = table.route_row_to_partition(values)?;
-    Ok(Some(
-        crate::engine::executor::partition_router::push_pruned_partitions(vec![routed.storage_id]),
-    ))
-}
-
 const BATCH_ODKU_MIN_ROWS: usize = 64;
 // Keep a normal replication batch together. Splitting a 10K-row,
 // conflict-free statement at 4096 made storage visit every secondary index
@@ -3119,8 +3096,7 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
         // Keep the speculative INSERT on triggered ODKU: it participates in
         // AUTO_INCREMENT allocation. The ordinary probe-first optimization stays.
         if !TRIGGERS && on_duplicate.is_some() && !replace && !ignore {
-            let _partition = replace_partition_guard(&table, &values)?;
-            if let Some(row_id) = find_conflicting_row_id(db, txn, &table, &values)? {
+            if let Some(row) = find_insert_conflicts(db, txn, &table, &values, true)?.pop() {
                 // A duplicate INSERT consumes the same candidate as a
                 // speculative insert, independently of trigger routing.
                 db.assign_auto_increment_candidate(&table, &mut values)?;
@@ -3130,7 +3106,7 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                     &mut hooks,
                     txn,
                     &table,
-                    row_id,
+                    row,
                     &values,
                     on_duplicate.unwrap(),
                     alias_binding.as_ref(),
@@ -3193,8 +3169,8 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                         db.rollback_to_statement_savepoint(txn.txn_id, savepoint)?;
                     }
                     if let Some(updates) = on_duplicate {
-                        let _partition = replace_partition_guard(&table, &values)?;
-                        let Some(row_id) = find_conflicting_row_id(db, txn, &table, &values)?
+                        let Some(row) =
+                            find_insert_conflicts(db, txn, &table, &values, true)?.pop()
                         else {
                             // The conflict vanished while waiting; retry INSERT.
                             continue;
@@ -3205,7 +3181,7 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                             &mut hooks,
                             txn,
                             &table,
-                            row_id,
+                            row,
                             &values,
                             updates,
                             alias_binding.as_ref(),
@@ -3282,7 +3258,6 @@ fn execute_insert_rows_with_ids<const TRIGGERS: bool>(
                     values[idx] = Value::UInt(inserted.first_insert_id);
                 }
             }
-            let _partition = replace_partition_guard(&table, &values)?;
             let row_id = inserted.row_ids.first().copied().ok_or_else(|| {
                 error(
                     crate::error::catalog::ER_UNKNOWN_ERROR,
@@ -3358,7 +3333,7 @@ fn apply_insert_duplicate<const TRIGGERS: bool>(
     hooks: &mut Option<InsertTriggers<'_>>,
     txn: TxnView,
     table: &TableSchema,
-    row_id: RowId,
+    row: crate::storage::DmlRowRef,
     proposed: &[Value],
     updates: &[crate::parser::Assignment],
     alias: Option<&InsertAliasBinding>,
@@ -3473,8 +3448,15 @@ fn apply_insert_duplicate<const TRIGGERS: bool>(
         Some(write_columns.as_slice())
     };
     if needs_image {
-        let (changed, images) =
-            db.update_row_with_images_at(txn, table, None, row_id, writes, Some(compare), apply)?;
+        let (changed, images) = db.update_row_with_images_at(
+            txn,
+            table,
+            Some(row.storage_id),
+            row.row_id,
+            writes,
+            Some(compare),
+            apply,
+        )?;
         if let Some(crate::storage::DmlRowImages {
             old_values: old,
             new_values: new,
@@ -3499,10 +3481,11 @@ fn apply_insert_duplicate<const TRIGGERS: bool>(
         }
         Ok((changed, if changed { updated_id } else { 0 }))
     } else {
-        let changed = db.update_row_by_id_with_changed_columns_noop(
+        let changed = db.update_row_by_id_with_changed_columns_noop_at(
             txn,
             table,
-            row_id,
+            Some(row.storage_id),
+            row.row_id,
             writes,
             Some(compare),
             apply,
@@ -3531,21 +3514,15 @@ fn replace_insert_row<const TRIGGERS: bool>(
     view_replace_predicate: Option<&Expr>,
 ) -> Result<(crate::storage::InsertRowsResult, u64), QueryError> {
     let _security = crate::engine::rls::StrictOldScope::enter();
-    let _partition = replace_partition_guard(table, values)?;
     let mut deleted = 0u64;
     let mut attempt = 0;
     loop {
-        for row_id in find_all_conflicting_row_ids(db, txn, table, values)? {
+        for row in find_insert_conflicts(db, txn, table, values, false)? {
             crate::engine::cancel::check_cancelled()?;
             let mut old = None;
-            let sid = if table.is_partitioned() {
-                table.route_row_to_partition(values)?.storage_id
-            } else {
-                table.id
-            };
             let removed = if TRIGGERS || view_replace_predicate.is_some() {
                 // Validate the locked current image before exposing it to triggers.
-                db.delete_row_by_id_at_if(txn, table, sid, row_id, |current| {
+                db.delete_row_by_id_at_if(txn, table, row.storage_id, row.row_id, |current| {
                     if let Some(predicate) = view_replace_predicate {
                         if !super::dml::eval_view_check(db, txn, predicate, table, current, None)? {
                             return Err(error(crate::error::catalog::ER_REPLACE_INACCESSIBLE_ROWS,
@@ -3561,7 +3538,7 @@ fn replace_insert_row<const TRIGGERS: bool>(
                     Ok(true)
                 })?
             } else {
-                db.delete_row_by_id(txn, table, row_id)?
+                db.delete_row_by_id_at(txn, table, row.storage_id, row.row_id)?
             };
             if removed {
                 if TRIGGERS {
@@ -3744,12 +3721,23 @@ fn bind_proposed_row_expr(
     })
 }
 
-pub(super) fn find_conflicting_row_id(
+fn find_insert_conflicts(
     db: &Arc<Database>,
     txn: TxnView,
     table: &TableSchema,
     values: &[Value],
-) -> Result<Option<RowId>, QueryError> {
+    first_only: bool,
+) -> Result<smallvec::SmallVec<[crate::storage::DmlRowRef; 1]>, QueryError> {
+    // A local unique key includes the partitioning columns. Route once and
+    // carry the leaf identity out of the probe for ODKU and REPLACE.
+    let (storage_id, _partition) = if table.is_partitioned() {
+        let storage_id = table.route_row_to_partition(values)?.storage_id;
+        let scope = super::partition_router::push_pruned_partitions(vec![storage_id]);
+        (storage_id, Some(scope))
+    } else {
+        (table.id, None)
+    };
+    let mut conflicts = smallvec::SmallVec::new();
     for index in table.indexes.iter().filter(|i| i.enforces_uniqueness()) {
         if !table.index_contains_row(index, values)? {
             continue;
@@ -3758,35 +3746,22 @@ pub(super) fn find_conflicting_row_id(
         if key.0.iter().any(|p| matches!(p, KeyPart::Null)) && !index.primary {
             continue;
         }
-        if let Some(id) = db.lock_unique_index_row_for_write(txn, table, index, key)? {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
-}
-
-pub(super) fn find_all_conflicting_row_ids(
-    db: &Arc<Database>,
-    txn: TxnView,
-    table: &TableSchema,
-    values: &[Value],
-) -> Result<Vec<RowId>, QueryError> {
-    let mut all_ids: Vec<RowId> = Vec::new();
-    for index in table.indexes.iter().filter(|i| i.enforces_uniqueness()) {
-        if !table.index_contains_row(index, values)? {
-            continue;
-        }
-        let key = table.index_key(index, values)?;
-        if key.0.iter().any(|p| matches!(p, KeyPart::Null)) && !index.primary {
-            continue;
-        }
-        if let Some(id) = db.lock_unique_index_row_for_write(txn, table, index, key)? {
-            if !all_ids.contains(&id) {
-                all_ids.push(id);
+        let conflict = if index.is_global() {
+            db.lock_global_index_conflict(txn, table, index, &key)?
+        } else {
+            db.lock_unique_index_row_for_write_at(txn, table, index, key, Some(storage_id))?
+        };
+        if let Some(row) = conflict {
+            super::partition_clause::check_partition_write(table.id, row.storage_id)?;
+            if !conflicts.contains(&row) {
+                conflicts.push(row);
+            }
+            if first_only {
+                break;
             }
         }
     }
-    Ok(all_ids)
+    Ok(conflicts)
 }
 
 /// Scatter an ordered projection backwards in the row's existing allocation.

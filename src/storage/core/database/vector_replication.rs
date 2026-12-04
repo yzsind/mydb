@@ -286,7 +286,7 @@ impl Database {
 }
 
 impl Database {
-    fn restore_replica_vector_completion(
+    fn restore_replica_index_jobs(
         &self,
         records: &(impl crate::wal::WalRecordSource + ?Sized),
     ) -> Result<(), QueryError> {
@@ -299,6 +299,8 @@ impl Database {
             crate::wal::WalRecordType::CommitTxn,
             crate::wal::WalRecordType::VectorIndexComplete,
             crate::wal::WalRecordType::VectorIndexImage,
+            crate::wal::WalRecordType::GlobalIndexImage,
+            crate::wal::WalRecordType::FileDelete,
             crate::wal::WalRecordType::AbortTxn,
         ]) {
             let record = record?;
@@ -319,6 +321,12 @@ impl Database {
                         self.replica_vector_state.lock().images.remove(path);
                     }
                 }
+                WalPayload::GlobalIndexImage { path, offset: 0, .. } => {
+                    self.replica_vector_state.lock().images.insert(path.clone(), record.lsn);
+                }
+                WalPayload::FileDelete { path, .. } => {
+                    self.replica_vector_state.lock().images.remove(path);
+                }
                 WalPayload::VectorIndexBatch { .. } | WalPayload::VectorIndexModel { .. } => {
                     self.note_replica_vector_record(&record)?
                 }
@@ -335,6 +343,15 @@ impl Database {
                     self.vector_pending_wal.lock().remove(&record.txn_id);
                 }
                 _ => {}
+            }
+        }
+        let global_paths = self.replica_vector_state.lock().images.keys()
+            .filter(|path| path.ends_with(".idx"))
+            .cloned()
+            .collect::<Vec<_>>();
+        for path in global_paths {
+            if self.parse_index_table_and_name(&path).is_some() {
+                self.replica_vector_state.lock().images.remove(&path);
             }
         }
         Ok(())
@@ -469,7 +486,7 @@ impl Database {
             self.vector_pending_wal.lock().remove(&txn_id);
         }
         drop(state);
-        self.finish_promoted_vector_images()?;
+        self.finish_promoted_index_images()?;
         self.resume_failed_vector_jobs()?;
         self.replica_vector_signal.notify_all();
         Ok(())
@@ -477,7 +494,8 @@ impl Database {
 }
 
 impl Database {
-    fn finish_promoted_vector_images(&self) -> Result<(), QueryError> {
+    fn finish_promoted_index_images(&self) -> Result<(), QueryError> {
+        self.await_replica_global_index_baselines(None, true)?;
         let images = self
             .replica_vector_state
             .lock()
@@ -490,11 +508,13 @@ impl Database {
         }
         let mut active = HashSet::new();
         for table in self.user_table_snapshots()? {
-            for index in table
-                .indexes
-                .iter()
-                .filter(|index| index.is_vector() && index.state == IndexState::Public)
-            {
+            for index in table.iter_public_indexes() {
+                if index.is_global() {
+                    active.insert(self.index_path_for_table_schema(&table, table.id, &index.name));
+                }
+                if !index.is_vector() {
+                    continue;
+                }
                 for sid in table.storage_ids() {
                     let path = if vector_storage_paged() {
                         self.active_native_vector_path(&table, index, sid)?.0
@@ -509,15 +529,21 @@ impl Database {
         for relative in &images {
             let path = self.data_dir.join(relative);
             if active.contains(&path) {
+                if relative.ends_with(".idx") && global_index_image_receipt(&path).is_file() {
+                    continue;
+                }
                 return Err(error(
                     crate::error::catalog::ER_INDEX_CORRUPT,
-                    "promotion blocked: an active vector structure has an incomplete source image",
+                    "promotion blocked: an active index has an incomplete source image",
                 ));
             }
             let incoming = path.with_extension(format!(
                 "{}.incoming",
                 path.extension().unwrap().to_string_lossy()
             ));
+            if relative.ends_with(".idx") {
+                retiring.push(global_index_image_receipt(&path));
+            }
             retiring.extend([path, incoming]);
         }
         let mut last = 0;

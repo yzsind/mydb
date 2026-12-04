@@ -45,7 +45,7 @@ impl<'a> CopyPublicationGuard<'a> {
         let db = self.db;
         self.retain_file(&db.table_path(storage))?;
         self.retain_file(&db.overflow_path(storage))?;
-        for index in &table.indexes {
+        for index in table.indexes.iter().filter(|index| !index.is_global()) {
             self.retain_file(&db.index_path(storage, &index.name))?;
             if index.is_vector() {
                 for path in db.owned_vector_files(table, index, storage)? {
@@ -204,7 +204,7 @@ impl Database {
     ) -> Result<(), QueryError> {
         let heap = self.heap_handle(storage)?;
         self.buffer_pool.flush_file_pages(&heap.read().file_key)?;
-        for index in &table.indexes {
+        for index in table.indexes.iter().filter(|index| !index.is_global()) {
             self.with_index_read(storage, &index.name, |file| file.flush_without_sync())?;
         }
         if self.overflow_path(storage).exists() {

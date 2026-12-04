@@ -414,6 +414,7 @@ pub enum WalRecordType {
     FilePublish = 45,
     /// All locally published COPY files have completed their data barrier.
     FilePublishComplete = 46,
+    GlobalIndexImage = 47,
 }
 
 impl WalRecordType {
@@ -464,6 +465,7 @@ impl WalRecordType {
             44 => Self::CommitVisibility,
             45 => Self::FilePublish,
             46 => Self::FilePublishComplete,
+            47 => Self::GlobalIndexImage,
             38 => Self::VectorIndexModel,
             _ => {
                 return Err(error(
@@ -683,6 +685,14 @@ pub enum WalPayload {
     /// A bounded chunk of an immutable initial index image. The last chunk
     /// publishes the file; subsequent physical records retain source page LSNs.
     VectorIndexImage {
+        path: String,
+        offset: u64,
+        total: u64,
+        bytes: Vec<u8>,
+    },
+    /// Initial pages of a private global B-tree generation. Logical batches
+    /// follow the complete image, before the catalog can reference the file.
+    GlobalIndexImage {
         path: String,
         offset: u64,
         total: u64,
@@ -5147,6 +5157,7 @@ impl WalPayload {
             WalPayload::VectorIndexBatch { .. } => WalRecordType::VectorIndexBatch,
             WalPayload::VectorIndexModel { .. } => WalRecordType::VectorIndexModel,
             WalPayload::VectorIndexImage { .. } => WalRecordType::VectorIndexImage,
+            WalPayload::GlobalIndexImage { .. } => WalRecordType::GlobalIndexImage,
             WalPayload::VectorIndexComplete { .. } => WalRecordType::VectorIndexComplete,
             WalPayload::VectorIndexManifest { .. } => WalRecordType::VectorIndexManifest,
             WalPayload::SpatialPageBatch { .. } => WalRecordType::SpatialPageBatch,
@@ -6457,6 +6468,12 @@ fn encode_payload_into(payload: &WalPayload, mut out: &mut Vec<u8>) -> Result<()
             offset,
             total,
             bytes,
+        }
+        | WalPayload::GlobalIndexImage {
+            path,
+            offset,
+            total,
+            bytes,
         } => {
             write_string(&mut out, path)?;
             write_u64_vec(&mut out, *offset);
@@ -6874,7 +6891,8 @@ fn encoded_payload_len(payload: &WalPayload) -> Result<usize, QueryError> {
             encoded_bytes_len(path.len())?,
             encoded_bytes_len(bytes.len())?,
         ]),
-        WalPayload::VectorIndexImage { path, bytes, .. } => checked_sum([
+        WalPayload::VectorIndexImage { path, bytes, .. }
+        | WalPayload::GlobalIndexImage { path, bytes, .. } => checked_sum([
             encoded_bytes_len(path.len())?,
             16,
             encoded_bytes_len(bytes.len())?,
@@ -7379,6 +7397,12 @@ fn decode_payload(record_type: WalRecordType, input: &[u8]) -> Result<WalPayload
             bytes: read_bytes(input, &mut offset)?,
         },
         WalRecordType::VectorIndexImage => WalPayload::VectorIndexImage {
+            path: read_string(input, &mut offset)?,
+            offset: read_u64_checked(input, &mut offset)?,
+            total: read_u64_checked(input, &mut offset)?,
+            bytes: read_bytes(input, &mut offset)?,
+        },
+        WalRecordType::GlobalIndexImage => WalPayload::GlobalIndexImage {
             path: read_string(input, &mut offset)?,
             offset: read_u64_checked(input, &mut offset)?,
             total: read_u64_checked(input, &mut offset)?,

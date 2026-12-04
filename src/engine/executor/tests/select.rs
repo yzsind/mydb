@@ -3590,7 +3590,7 @@ fn information_schema_registry_and_real_producers_are_queryable() {
     else {
         panic!("expected SHOW FULL TABLES result");
     };
-    assert_eq!(tables.rows.len(), 106);
+    assert_eq!(tables.rows.len(), 107);
     let names = tables
         .rows
         .iter()
@@ -3630,6 +3630,7 @@ fn information_schema_registry_and_real_producers_are_queryable() {
         "mydb_zone_maps",
         "mydb_zone_map_storage",
         "mydb_engine_status",
+        "mydb_indexes",
     ] {
         assert!(
             names.iter().any(|name| name.eq_ignore_ascii_case(required)),

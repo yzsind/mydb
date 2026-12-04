@@ -410,7 +410,7 @@ impl Database {
                 auto_values.remove(&(storage_id, source_id)),
             )?;
             check_online_copy_tail_value(&values, deadline, &mut tail_bytes)?;
-            let location = self.insert_online_copy_value(shadow, statistics, ddl_txn, values)?;
+            let location = self.insert_online_copy_value(shadow, statistics, ddl_txn, values, false)?;
             mapping.insert(source_id, location)?;
         }
         check_online_copy_deadline(deadline)?;
@@ -454,7 +454,7 @@ impl Database {
                 heap_file.sync_data().map_err(io_err)?;
             }
         }
-        for index in &shadow.indexes {
+        for index in shadow.indexes.iter().filter(|index| !index.is_global()) {
             self.with_index_read(shadow.id, &index.name, |file| file.flush())?;
         }
         let lob = self.overflow_path(shadow.id);
@@ -570,7 +570,8 @@ impl Database {
         }
         for index in &target.indexes {
             for key in target.index_keys(index, &old.values)? {
-                self.with_index_dml(location.storage_id, &index.name, |file| {
+                let (owner, key) = Self::index_write_address(target, index, location.storage_id, key)?;
+                self.with_index_dml(owner, &index.name, |file| {
                     file.delete_deferred(txn.txn_id, key, location.row_id, Some(self))
                 })?;
             }
@@ -601,6 +602,7 @@ impl Database {
         statistics: Option<&TableSchema>,
         txn: TxnView,
         values: Vec<Value>,
+        private_global: bool,
     ) -> Result<crate::storage::DmlRowRef, QueryError> {
         let storage_id = if target.is_partitioned() {
             target.route_row_to_partition(&values)?.storage_id
@@ -610,17 +612,26 @@ impl Database {
         let mut keys = Vec::new();
         for index in &target.indexes {
             for key in target.index_keys(index, &values)? {
-                if index.unique
-                    && (index.primary || !key.0.iter().any(|part| matches!(part, KeyPart::Null)))
+                // The live tree enforces the unchanged constraint while a
+                // reorganization copies the rows to their new locators.
+                if (!index.is_global() || private_global) && index.unique
+                    && (index.primary || !key.contains_null())
                 {
-                    if self
-                        .with_index_read(storage_id, &index.name, |file| file.get_unique_one(&key))?
-                        .is_some()
-                    {
+                    let owner = if index.is_global() { target.id } else { storage_id };
+                    let bound = IndexBound { key: key.clone(), inclusive: true };
+                    let occupied = self.with_index_read(owner, &index.name, |file| {
+                        if index.is_global() {
+                            Ok(!file.range_entries_chunk(Some(&bound), Some(&bound), None, 1)?.is_empty())
+                        } else {
+                            Ok(file.get_unique_one(&key)?.is_some())
+                        }
+                    })?;
+                    if occupied {
                         return Err(duplicate_entry_error(target, index, &key));
                     }
                 }
-                keys.push((&index.name, key));
+                let (owner, key) = Self::index_write_address(target, index, storage_id, key)?;
+                keys.push((owner, &index.name, key));
             }
         }
         let vector_values = target
@@ -652,8 +663,8 @@ impl Database {
                 rows.iter().map(|row| (None, Some(row.as_slice()))),
             )?;
         }
-        for (name, key) in keys {
-            self.with_index_dml(storage_id, name, |file| {
+        for (owner, name, key) in keys {
+            self.with_index_dml(owner, name, |file| {
                 file.insert_deferred(txn.txn_id, key, row_id, Some(self))
             })?;
         }
@@ -817,7 +828,7 @@ impl Database {
                     "online partition rewrite would write into a retained leaf",
                 ));
             }
-            let location = self.insert_online_copy_value(target, statistics, txn, values)?;
+            let location = self.insert_online_copy_value(target, statistics, txn, values, target.id != source.id)?;
             dirty.insert(location.storage_id);
             maps.get_mut(&storage_id)
                 .unwrap()
@@ -900,6 +911,7 @@ impl Database {
             let mut leaf = target.clone();
             leaf.id = *id;
             leaf.partitioning = None;
+            leaf.indexes.retain(|index| !index.is_global());
             let mut builders = DdlCopyIndexBuilders::new(&leaf)?;
             let plans = builders.key_plans(&leaf);
             let pages = self.with_heap_read(*id, |heap| heap.page_count())?;
@@ -940,6 +952,8 @@ impl Database {
         // A private writer transaction alone does not pin RC undo. Register
         // the read horizon atomically with purge before choosing its snapshot.
         let is_reorg = rewrite.is_some();
+        let private_globals = !is_reorg && target.indexes.iter().any(IndexSchema::is_global);
+        let _capture = self.guard_global_index_publication(private_globals)?;
         let truncate = rewrite
             .as_ref()
             .is_some_and(|layout| layout.operation == "truncate_partition");
@@ -970,6 +984,14 @@ impl Database {
         if !is_reorg {
             self.try_online_index_data_barrier(txn.txn_id, &lock_ids)?;
         }
+        if private_globals {
+            let new_owner = self.catalog_write()?.allocate_table_id()?;
+            target.id = new_owner;
+            target.active_generation = new_owner;
+            for index in target.indexes.iter_mut().filter(|index| index.is_global()) {
+                index.global.as_mut().unwrap().file_generation = new_owner;
+            }
+        }
         let build_ids = if let Some(layout) = &rewrite {
             layout.build_ids.clone()
         } else {
@@ -996,13 +1018,33 @@ impl Database {
             }
             build_ids
         };
+        let private_global_paths = if private_globals {
+            target.partitioning.as_mut().expect("partitioned copy").global_index_members =
+                GlobalIndexMembers::from_leaves(
+                    build_ids.iter().map(|&id| (id, target.active_generation)),
+                );
+            target.indexes.iter().filter(|index| index.is_global())
+                .map(|index| self.relative_path(
+                    &self.index_path_for_table_schema(&target, target.id, &index.name),
+                ))
+                .collect()
+        } else {
+            Vec::new()
+        };
         target.build_column_index();
         let names = target
             .indexes
             .iter()
+            .filter(|index| !index.is_global())
             .map(|index| index.name.clone())
             .collect::<Vec<_>>();
         let mut journal = PartitionReorgJournal {
+            rebound_table_id: private_globals.then_some(target.id),
+            private_global_paths,
+            global_index_cleanup: Default::default(),
+            shadow_global_members: is_reorg && !truncate && target.indexes.iter().any(IndexSchema::is_global),
+            global_exchange: None,
+            retired_global_members: Self::global_members_for_storage(&source, &source_ids),
             job_id: job.job_id,
             table_id: source.id,
             database: source.database.clone(),
@@ -1193,6 +1235,22 @@ impl Database {
             self.build_partition_copy_indexes(&target, &build_ids, txn, || {
                 Self::check_alter_copy_cancelled(&job)
             })?;
+            if private_globals {
+                for index in target.iter_public_indexes().filter(|index| index.is_global()) {
+                    let mut file = self.build_global_index_file(&target, index)?;
+                    file.flush()?;
+                    self.log_global_index_baseline(
+                        &self.index_path_for_table_schema(&target, target.id, &index.name),
+                    )?;
+                    file.retain_buffered_pages_on_drop();
+                    self.publish_index_handle(
+                        target.id, &index.name, Arc::new(parking_lot::RwLock::new(file)),
+                    );
+                }
+            }
+            if journal.shadow_global_members {
+                self.build_shadow_global_members(&target, &build_ids, txn.txn_id)?;
+            }
             for id in &build_ids {
                 self.build_online_copy_vectors(&target, *id)?;
             }
@@ -1215,7 +1273,7 @@ impl Database {
                         &mut warnings,
                         None,
                     )?;
-                    for id in source_ids.iter().chain(&build_ids) {
+                    for id in source_ids.iter().filter(|_| source.id == target.id).chain(&build_ids) {
                         let mut leaf = target.clone();
                         leaf.id = *id;
                         self.flush_online_copy_shadow(&leaf)?;
@@ -1223,6 +1281,14 @@ impl Database {
                     }
                     if let Some(guard) = &mut sync_guard {
                         for id in &build_ids { guard.retain_storage(&target, *id)?; }
+                    }
+                    if private_globals {
+                        for index in target.iter_public_indexes().filter(|index| index.is_global()) {
+                            self.with_index_read(target.id, &index.name, |file| file.flush())?;
+                            if let Some(guard) = &mut sync_guard {
+                                guard.retain_file(&self.index_path_for_table_schema(&target, target.id, &index.name))?;
+                            }
+                        }
                     }
                     for map in maps.values_mut() {
                         map.prepare_final_tail()?;
@@ -1285,6 +1351,14 @@ impl Database {
                                 self.flush_copy_storage_pages_without_sync(&target, *id)?;
                             }
                         }
+                        if private_globals && !dirty_targets.is_empty() {
+                            for index in target.iter_public_indexes().filter(|index| index.is_global()) {
+                                self.with_index_read(target.id, &index.name, |file| file.flush_without_sync())?;
+                            }
+                            if let Some(guard) = &mut sync_guard {
+                                guard.pending = true;
+                            }
+                        }
                         _held = Some(held);
                         break;
                     }
@@ -1309,11 +1383,14 @@ impl Database {
                     self.flush_online_copy_vectors(&target, *id)?;
                 }
             }
-            if is_reorg && partition_reorg_crash_at("before_swap") {
+            if (is_reorg || private_globals) && partition_reorg_crash_at("before_swap") {
                 preserve_intent = true;
                 return Ok(warnings);
             }
             Self::enter_alter_copy_finalizing(&job)?;
+            if source.id != target.id {
+                self.stage_rebound_partition_owner(&source, &target)?;
+            }
             self.publish_alter_copy_auto_increment(&target, &job)?;
             if is_reorg {
                 let live = self.table(&source.qualified_name())?;
@@ -1361,6 +1438,9 @@ impl Database {
                 .tables
                 .insert(key.clone(), Arc::new(target.clone()));
             self.note_catalog_table(source.id);
+            if source.id != target.id {
+                self.note_catalog_table(target.id);
+            }
             #[cfg(test)]
             self.copy_file_test_point(3)?;
             if let Err(err) = self.commit_catalog_txn_existing(txn) {
@@ -1373,15 +1453,19 @@ impl Database {
             }
             self.drop_table_modification_delta(source.id);
             committed = true;
+            if source.id != target.id {
+                self.finish_retired_table_publication(&source);
+                self.request_catalog_retirement_cleanup();
+            }
             #[cfg(test)]
             self.copy_file_test_point(4)?;
-            if is_reorg && partition_reorg_crash_at("after_swap") {
+            if (is_reorg || private_globals) && partition_reorg_crash_at("after_swap") {
                 preserve_intent = true;
             }
             self.primary_definition_highwater
                 .fetch_max(self.visible_scn(), Ordering::Release);
             self.table_locks_sharded
-                .set_schema_floor(source.id, target.schema_version);
+                .set_schema_floor(target.id, target.schema_version);
             for id in &build_ids {
                 self.table_locks_sharded
                     .set_schema_floor(*id, target.schema_version);
@@ -1447,9 +1531,24 @@ impl Database {
             }
             return Err(err);
         }
-        if committed && self.partition_cleanup_background.load(Ordering::Acquire) {
+        if committed && source.id != target.id {
+            self.unregister_reorg_storage_locs(&build_ids);
+            self.remove_partition_reorg_journal(&journal_path)?;
+            return result;
+        }
+        if journal.shadow_global_members
+            || committed
+            && (self.partition_cleanup_background.load(Ordering::Acquire)
+                || target.indexes.iter().any(IndexSchema::is_global))
+        {
             self.unregister_reorg_storage_locs(&build_ids);
             return result;
+        }
+        if !committed && private_globals {
+            for index in target.iter_public_indexes().filter(|index| index.is_global()) {
+                self.remove_index_cache_entry(target.id, &index.name)?;
+            }
+            self.remove_private_global_files(&journal.private_global_paths)?;
         }
         let victims = if committed { &source_ids } else { &build_ids };
         self.vector_indexes

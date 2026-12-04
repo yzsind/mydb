@@ -163,6 +163,7 @@ pub(super) fn mark_covering_index_recursive_with_extra(
             table,
             index,
             filter,
+            covering: marked_covering,
             ..
         } => {
             // First check if this range scan would now cover; if so, swap
@@ -170,7 +171,8 @@ pub(super) fn mark_covering_index_recursive_with_extra(
             let mut covering = false;
             let scan_extra = combine_optional_exprs(extra_columns_expr.cloned(), filter.clone());
             apply_covering_check(table, index, &mut covering, select, scan_extra.as_ref());
-            if covering {
+            *marked_covering = covering;
+            if covering && !index.is_global() {
                 convert_range_to_fast_scan(ctx, plan);
             }
         }

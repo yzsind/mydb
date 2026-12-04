@@ -617,6 +617,7 @@ fn fk_build_one(
                 index_names.insert(normalize_name(&idx_name));
                 let n = child_cols.len();
                 let index = IndexSchema {
+                    global: None,
                     predicate: None,
                     readable_from_scn: 0,
                     index_id: 0,

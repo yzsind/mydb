@@ -900,10 +900,12 @@ pub(in crate::engine::executor::select) fn inlj_consecutive_semi_anti_fusion_app
     else {
         return false;
     };
-    if !matches!(
-        outer_join_type,
-        crate::parser::JoinType::Semi | crate::parser::JoinType::Anti
-    ) {
+    if outer_index.is_global()
+        || !matches!(
+            outer_join_type,
+            crate::parser::JoinType::Semi | crate::parser::JoinType::Anti
+        )
+    {
         return false;
     }
     let PhysicalPlan::IndexNestedLoopJoin {
@@ -1327,6 +1329,7 @@ pub(in crate::engine::executor::select) fn inlj_runtime_chunk_rows(max_rows: usi
 pub(in crate::engine::executor::select) struct InljMrrSharedCaches {
     pub(super) entries: MrrBoundsCache<Arc<Vec<(IndexKey, RowId)>>>,
     pub(super) ids: MrrBoundsCache<Arc<Vec<RowId>>>,
+    global_rows: MrrBoundsCache<Arc<Vec<PlanRow>>>,
 }
 
 impl InljMrrSharedCaches {
@@ -1340,6 +1343,7 @@ impl InljMrrSharedCaches {
         Self {
             entries: MrrBoundsCache::with_initial_capacity(cap, use_lru, initial),
             ids: MrrBoundsCache::with_initial_capacity(cap, use_lru, initial),
+            global_rows: MrrBoundsCache::with_initial_capacity(cap, use_lru, initial),
         }
     }
 }
@@ -1564,6 +1568,30 @@ pub(super) fn execute_index_nested_loop_join_from_left_rows_inner(
         split_residual = split_right_only_residual(plan.residual.as_ref(), right_table, &left_refs);
         (split_residual.0.as_ref(), split_residual.1.as_ref())
     };
+    if right_index.is_global() {
+        let mut local_cache;
+        let cache = if let Some(shared) = shared_mrr {
+            &mut shared.global_rows
+        } else {
+            local_cache =
+                MrrBoundsCache::with_initial_capacity(8192, true, left_rows.len().min(1024));
+            &mut local_cache
+        };
+        return execute_global_index_join(
+            db,
+            txn,
+            left_rows,
+            right_table,
+            right_index,
+            join_type,
+            plan,
+            right_covering,
+            right_projected_columns,
+            right_only_residual,
+            joined_residual,
+            cache,
+        );
+    }
     let mut out = Vec::new();
     let join_lk = new_join_lookup();
     let semi_or_anti = matches!(
@@ -1848,6 +1876,102 @@ pub(super) fn execute_index_nested_loop_join_from_left_rows_inner(
                 crate::parser::JoinType::Anti => {
                     out.push(left_row.clone());
                 }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn execute_global_index_join(
+    db: &Arc<Database>,
+    txn: TxnView,
+    left_rows: &[PlanRow],
+    right_table: &PlanTable,
+    right_index: &IndexSchema,
+    join_type: crate::parser::JoinType,
+    plan: &IndexLookupPlan,
+    covering: bool,
+    projection: Option<&[usize]>,
+    right_residual: Option<&Expr>,
+    joined_residual: Option<&Expr>,
+    cache: &mut MrrBoundsCache<Arc<Vec<PlanRow>>>,
+) -> Result<Vec<PlanRow>, QueryError> {
+    use crate::parser::JoinType;
+
+    let txn = crate::engine::executor::temporal::txn_for_table(txn, right_table);
+    let mut out = Vec::new();
+    let mut eval_ctx = EvalQueryContext::default();
+    let mut residual_pre = LazyJoinedResidualPre::new();
+    let join_lk = new_join_lookup();
+    let semi_or_anti = matches!(join_type, JoinType::Semi | JoinType::Anti);
+    let cacheable = !crate::engine::rls::statement_security_enabled(db, &right_table.schema)?;
+    let max_rows = if semi_or_anti && right_residual.is_none() && joined_residual.is_none() {
+        1
+    } else {
+        usize::MAX
+    };
+    for left_row in left_rows {
+        crate::engine::cancel::check_cancelled()?;
+        let mut matched = false;
+        if let Some(bounds) = build_bounds_from_plan(plan, left_row)? {
+            let cached = cacheable.then(|| cache.get(&bounds)).flatten();
+            let rows = if let Some(rows) = cached {
+                Arc::clone(rows)
+            } else {
+                let _scope = MaterializationChargeScope::enter();
+                let rows = Arc::new(read_global_scan_rows(
+                    db,
+                    txn,
+                    right_table,
+                    right_index,
+                    [bounds.clone()],
+                    false,
+                    covering,
+                    None,
+                    projection,
+                    max_rows,
+                )?);
+                if cacheable {
+                    let bytes = rows
+                        .iter()
+                        .map(|row| estimate_row_bytes(row) as usize)
+                        .sum();
+                    cache.insert(bounds, Arc::clone(&rows), bytes);
+                }
+                rows
+            };
+            for right_row in rows.iter().cloned() {
+                if join_type == JoinType::Anti && matched {
+                    break;
+                }
+                if let Some(predicate) = right_residual {
+                    if !eval_plan_bool_with_db(db, txn, predicate, &right_row, &mut eval_ctx)? {
+                        continue;
+                    }
+                }
+                emit_inlj_pair!(
+                    db,
+                    txn,
+                    join_type,
+                    semi_or_anti,
+                    joined_residual,
+                    residual_pre,
+                    join_lk,
+                    left_row,
+                    right_row,
+                    out,
+                    matched,
+                    eval_ctx
+                );
+            }
+        }
+        if !matched {
+            match join_type {
+                JoinType::Left => {
+                    out.push(null_extend_right_table(left_row, right_table, projection))
+                }
+                JoinType::Anti => out.push(left_row.clone()),
                 _ => {}
             }
         }
@@ -2931,7 +3055,7 @@ pub(super) fn try_fuse_consecutive_semi_anti_inlj(
     outer_plan: &IndexLookupPlan,
     outer_right_projected_columns: Option<&[usize]>,
 ) -> Result<Option<Vec<PlanRow>>, QueryError> {
-    if !inlj_fuse_semi_anti_enabled() {
+    if outer_right_index.is_global() || !inlj_fuse_semi_anti_enabled() {
         return Ok(None);
     }
     if !matches!(

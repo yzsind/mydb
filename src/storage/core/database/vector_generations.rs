@@ -897,7 +897,7 @@ impl Database {
 }
 
 impl Database {
-    fn cleanup_unpublished_vector_generations(&self) -> Result<(), QueryError> {
+    fn cleanup_unpublished_index_generations(&self) -> Result<(), QueryError> {
         if self.open_mode != DatabaseOpenMode::ReadWrite || self.physical_replica_mode() {
             return Ok(());
         }
@@ -908,8 +908,14 @@ impl Database {
         let mut live_vector_dirs = HashSet::new();
         for table in &tables {
             for index in &table.indexes {
-                for sid in table.storage_ids() {
-                    live.insert(self.index_path_for_table_schema(table, sid, &index.name));
+                if index.is_global() {
+                    let path = self.index_path_for_table_schema(table, table.id, &index.name);
+                    live.insert(global_index_image_receipt(&path));
+                    live.insert(path);
+                } else {
+                    for sid in table.storage_ids() {
+                        live.insert(self.index_path_for_table_schema(table, sid, &index.name));
+                    }
                 }
             }
             for index in table.indexes.iter().filter(|index| index.is_vector()) {
@@ -1010,7 +1016,14 @@ impl Database {
                                     .is_some_and(|id| id.parse::<u64>().is_ok())
                             })
                     });
-                if (!(in_generation_directory && generated) && !orphan_index && !orphan_manifest)
+                let orphan_global_stage = path.file_name().and_then(|name| name.to_str())
+                    .and_then(|name| name.split_once('.'))
+                    .is_some_and(|(id, suffix)| {
+                        id.parse::<u64>().is_ok()
+                            && matches!(suffix, "idx.gpub" | "idx.gpub.tmp" | "idx.incoming")
+                    });
+                if (!(in_generation_directory && generated)
+                    && !orphan_index && !orphan_manifest && !orphan_global_stage)
                     || live.contains(&path)
                 {
                     continue;

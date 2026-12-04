@@ -717,6 +717,9 @@ impl Database {
         if unsatisfiable {
             return Ok(Vec::new());
         }
+        if index.is_global() {
+            return self.global_index_row_locations(table, index, &key);
+        }
         if table.is_partitioned() {
             let candidate_sids: Vec<u64> =
                 match crate::engine::executor::partition_router::current_pruned_partitions() {
@@ -1165,6 +1168,19 @@ impl Database {
         index: &IndexSchema,
         key: IndexKey,
     ) -> Result<Option<RowId>, QueryError> {
+        self.lock_unique_index_row_for_write_at(txn, table, index, key, None)
+            .map(|row| row.map(|row| row.row_id))
+    }
+
+    /// The caller binds index probing to `storage_id` for a local leaf index.
+    pub(crate) fn lock_unique_index_row_for_write_at(
+        &self,
+        txn: TxnView,
+        table: &TableSchema,
+        index: &IndexSchema,
+        key: IndexKey,
+        storage_id: Option<u64>,
+    ) -> Result<Option<crate::storage::DmlRowRef>, QueryError> {
         self.check_primary_read_view(table, txn)?;
         let (key, unsatisfiable) = resolve_index_key(index, key)?;
         if unsatisfiable {
@@ -1189,7 +1205,10 @@ impl Database {
                 Ok((candidate, locked))
             })?;
             if locked {
-                return Ok(candidate);
+                return Ok(candidate.map(|row_id| crate::storage::DmlRowRef {
+                    storage_id: table.id,
+                    row_id,
+                }));
             }
             if candidate.is_none() {
                 self.recheck_unique_index_miss(
@@ -1210,12 +1229,15 @@ impl Database {
             self.lookup_unique_index_for_write_one(txn, table, index, key.clone())?
         };
         while let Some(row_id) = candidate {
-            let storage_id = self.locate_row_storage_id(table, row_id)?;
+            let storage_id = match storage_id {
+                Some(storage_id) => storage_id,
+                None => self.locate_row_storage_id(table, row_id)?,
+            };
             self.acquire_row_lock_blocking(txn.txn_id, storage_id, row_id, LockMode::Exclusive)?;
             let confirmed =
                 self.lookup_unique_index_for_write_one(txn, table, index, key.clone())?;
             if confirmed == candidate {
-                return Ok(candidate);
+                return Ok(Some(crate::storage::DmlRowRef { storage_id, row_id }));
             }
             candidate = confirmed;
         }
@@ -2571,6 +2593,14 @@ impl Database {
     ) -> Result<IndexRangeCursor, QueryError> {
         let (low, low_unsat) = resolve_index_bound(index, low)?;
         let (high, high_unsat) = resolve_index_bound(index, high)?;
+        if index.is_global() {
+            let handle = self.cached_index_handle(table.id, &index.name)?;
+            if low_unsat || high_unsat {
+                return Ok(IndexRangeCursor::empty(handle, true));
+            }
+            // Bare slot IDs can repeat in consecutive entries on this tree.
+            return IndexRangeCursor::new(handle, true, low, high);
+        }
         let unique = index.unique;
         // Partitioned tables keep one physical B-tree per partition; a
         // forward cursor walks a single partition's local index, chosen
@@ -2654,6 +2684,13 @@ impl Database {
     ) -> Result<IndexRangeReverseCursor, QueryError> {
         let (low, low_unsat) = resolve_index_bound(index, low)?;
         let (high, high_unsat) = resolve_index_bound(index, high)?;
+        if index.is_global() {
+            let handle = self.cached_index_handle(table.id, &index.name)?;
+            if low_unsat || high_unsat {
+                return Ok(IndexRangeReverseCursor::empty(handle, true));
+            }
+            return IndexRangeReverseCursor::new(handle, true, low, high);
+        }
         let unique = index.unique;
         // Same per-partition resolution as the forward cursor.
         let Some(storage_id) = self.index_cursor_storage_id(table) else {
@@ -3250,8 +3287,9 @@ impl Database {
             return Ok(());
         }
         self.with_index_leaf_range_read(table.id, &index.name, |index_file| {
+            let dedup_row_ids = !index.unique && !index.is_global();
             let mut last_row_id: Option<RowId> = None;
-            if !index.unique {
+            if dedup_row_ids {
                 if let Some(seed_leaf_id) = seed_leaf_id {
                     let seed_page = index_file.read_page(seed_leaf_id)?;
                     let seed_leaf = match seed_page.as_ref() {
@@ -3291,7 +3329,7 @@ impl Database {
                 let page_bound = leaf.page_max_trx_id();
                 let mut entry_buf: Vec<(&IndexKey, RowId)> = Vec::with_capacity(ENTRY_CHUNK);
                 for entry in &leaf.entries[start..end] {
-                    if !index.unique && last_row_id == Some(entry.row_id) {
+                    if dedup_row_ids && last_row_id == Some(entry.row_id) {
                         continue;
                     }
                     last_row_id = Some(entry.row_id);

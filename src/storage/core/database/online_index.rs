@@ -381,6 +381,78 @@ impl Database {
         owner: u64,
         allow_dml: bool,
     ) -> Result<(), QueryError> {
+        self.build_indexes_online(table_name, indexes, options, owner, allow_dml, None)
+    }
+
+    pub(crate) fn replace_index_scope_online(
+        &self,
+        table_name: &str,
+        old_name: &str,
+        index: IndexSchema,
+        options: IndexBuildOptions,
+        owner: u64,
+        allow_dml: bool,
+    ) -> Result<(), QueryError> {
+        let source = self.table(table_name)?;
+        let old = source.iter_public_indexes().find(|old| old.name.eq_ignore_ascii_case(old_name))
+            .ok_or_else(|| error(crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY, format!("index '{old_name}' does not exist")))?;
+        if !source.is_partitioned() || old.is_global() == index.is_global() || old.primary != index.primary
+            || !old.index_type.eq_ignore_ascii_case("BTREE") || !index.index_type.eq_ignore_ascii_case("BTREE")
+        {
+            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET, "scope replacement requires compatible BTREE index kinds on a partitioned table"));
+        }
+        validate_mysql_identifier(&index.name)?;
+        if !index.primary && index.name.eq_ignore_ascii_case("PRIMARY") {
+            return Err(error(crate::error::catalog::ER_WRONG_NAME_FOR_INDEX, "Incorrect index name 'PRIMARY'"));
+        }
+        if source.indexes.iter().any(|other| other.index_id != old.index_id && other.name.eq_ignore_ascii_case(&index.name)) {
+            return Err(error(crate::error::catalog::ER_DUP_KEYNAME, format!("duplicate index '{}'", index.name)));
+        }
+        self.fk_reject_index_drop(&source, &old.name)?;
+        if let Some(auto) = source.auto_increment_column_index() {
+            let name = &source.columns[auto].name;
+            if !source.iter_public_indexes().filter(|other| other.index_id != old.index_id)
+                .chain(std::iter::once(&index)).any(|candidate| candidate.columns.first().is_some_and(|column| column.eq_ignore_ascii_case(name)))
+            {
+                return Err(error(crate::error::catalog::ER_WRONG_AUTO_KEY, "AUTO_INCREMENT column must remain indexed"));
+            }
+        }
+        self.build_indexes_online(table_name, vec![index.clone()], options, owner, allow_dml,
+            Some((old.clone(), index.name)))
+    }
+
+    pub(crate) fn repair_global_indexes_online(
+        &self,
+        table_name: &str,
+        owner: u64,
+    ) -> Result<(), QueryError> {
+        self.acquire_alter_execution_mdl(
+            owner, table_name, MdlLockType::SharedUpgradable, self.config.lock_wait,
+        )?;
+        let source = self.table(table_name)?;
+        let options = IndexBuildOptions::from_environment();
+        for old in source.iter_public_indexes().filter(|index| index.is_global()) {
+            let mut replacement = old.clone();
+            let generation = self.catalog_write()?.allocate_table_id()?;
+            self.ensure_table_id_highwater(self.current_next_table_id()?)?;
+            replacement.global.as_mut().unwrap().file_generation = generation;
+            self.build_indexes_online(
+                table_name, vec![replacement], options, owner, true,
+                Some((old.clone(), old.name.clone())),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn build_indexes_online(
+        &self,
+        table_name: &str,
+        mut indexes: Vec<IndexSchema>,
+        options: IndexBuildOptions,
+        owner: u64,
+        allow_dml: bool,
+        replacement: Option<(IndexSchema, String)>,
+    ) -> Result<(), QueryError> {
         if indexes.is_empty() {
             return Ok(());
         }
@@ -393,6 +465,8 @@ impl Database {
                 "online index build requires BTREE, FULLTEXT, SPATIAL, HNSW or IVF indexes",
             ));
         }
+        let has_global_indexes = indexes.iter().any(IndexSchema::is_global);
+        let _capture = self.guard_global_index_publication(has_global_indexes)?;
         let source = self.table(table_name)?;
         if !allow_dml {
             // Retain both DDL ownership (SU) and writer exclusion (SNW) for
@@ -408,8 +482,8 @@ impl Database {
         // Index addition preserves heap slots/encoding, including a primary
         // key. Read-side snapshot fences hide newly established key and NOT
         // NULL facts until the reader's snapshot is covered by publication.
-        let read_compatible = true;
-        let barrier_mode = MdlLockType::SharedNoWrite;
+        let read_compatible = replacement.is_none();
+        let barrier_mode = if read_compatible { MdlLockType::SharedNoWrite } else { MdlLockType::Exclusive };
         let mut lock_ids = source.storage_ids();
         lock_ids.push(source.id);
         lock_ids.sort_unstable();
@@ -428,6 +502,17 @@ impl Database {
             db: self,
             txn_id: ddl_txn.txn_id,
         };
+        if let Some(index) = indexes.first_mut().filter(|index| replacement.is_some() && !index.primary) {
+            let mut ordinal = 0;
+            loop {
+                let name = format!("__mydb_scope_{}_{ordinal}", ddl_txn.txn_id);
+                if !source.indexes.iter().any(|current| current.name.eq_ignore_ascii_case(&name)) {
+                    index.name = name;
+                    break;
+                }
+                ordinal += 1;
+            }
+        }
         let _descriptor_guard = OnlineIndexDescriptorGuard {
             db: self,
             table_id: source.id,
@@ -445,6 +530,7 @@ impl Database {
             .collect::<Vec<_>>()
             .join(",");
         let job = self.register_ddl_job_with_subject(&source, "INDEX", false, subjects);
+        let _global_wal = has_global_indexes.then(|| self.pin_global_index_build_wal(job.job_id));
         Self::set_alter_copy_job_total(&job, self.index_build_row_count_hint(&source) as u64);
         let _job_cancel_scope = crate::engine::cancel::enter(job.cancel_token.clone());
         Self::set_alter_copy_job_state(&job, "INDEX_BUILD");
@@ -454,7 +540,8 @@ impl Database {
                 self.pin_online_index_descriptor(&source)?;
                 for index in indexes {
                     let (_, table, name) =
-                        self.prepare_index_build(table_name, index, Some(ddl_txn.txn_id), true, true)?;
+                        self.prepare_index_build(table_name, index, Some(ddl_txn.txn_id), true, true,
+                            replacement.as_ref().map(|(old, _)| old.index_id))?;
                     names.push(name.clone());
                     let mut index = table
                         .indexes
@@ -471,11 +558,11 @@ impl Database {
                         index.unique = true;
                     }
                     prepared_version = table.schema_version;
-                    let storage_ids = table
-                        .partitioning
-                        .as_ref()
-                        .map(|p| p.storage_ids())
-                        .unwrap_or_else(|| vec![table.id]);
+                    let storage_ids = if index.is_global() {
+                        vec![table.id]
+                    } else {
+                        table.storage_ids()
+                    };
                     for storage_id in storage_ids {
                         let mut leaf = table.clone();
                         leaf.id = storage_id;
@@ -565,6 +652,12 @@ impl Database {
             // The snapshot keeps undo and deleted slots alive during scanning
             // and replay; writers still use their ordinary IX/row locks.
             self.build_online_index_targets(&mut targets, options)?;
+            for target in targets.iter().filter(|target| target.index.is_global()) {
+                let path = self.index_path_for_table_schema(
+                    &target.table, target.table.id, &target.index.name,
+                );
+                self.log_global_index_baseline(&path)?;
+            }
             for candidate in &mut vector_builds {
                 candidate.build()?;
             }
@@ -580,6 +673,10 @@ impl Database {
             #[cfg(test)]
             if let Some(hook) = self.online_index_replay_test_hook.lock().unwrap().clone() {
                 hook.pause();
+            }
+            #[cfg(test)]
+            if targets.iter().any(|target| target.index.is_global()) {
+                partition_reorg_crash_at("global_index_before_publish");
             }
             self.replay_online_index_targets(&mut targets, false)?;
             for target in &mut targets {
@@ -715,16 +812,26 @@ impl Database {
                         },
                     )?;
                 }
+                let mut retirement = None;
+                if let Some((old, _)) = &replacement {
+                    let storage_ids = if old.is_global() { vec![source.id] } else { source.storage_ids() };
+                    retirement = Some(self.index_retirement_intent(&source, old, &storage_ids)?);
+                    for storage_id in storage_ids {
+                        self.remove_index_cache_entry(storage_id, &old.name)?;
+                    }
+                }
                 for target in &mut targets {
                     let file = target.file.take().unwrap();
                     let mut cache = self.index_cache.write();
                     self.invalidate_storage_handle_open_epoch(target.table.id);
                     let name = if target.index.primary {
                         "PRIMARY"
+                    } else if let Some((_, final_name)) = &replacement {
+                        final_name
                     } else {
                         &target.index.name
                     };
-                    if target.index.primary {
+                    if target.index.primary || replacement.is_some() {
                         cache.remove(&(target.table.id, normalize_name(&target.index.name)));
                     }
                     cache.insert(
@@ -759,9 +866,21 @@ impl Database {
                             "index source disappeared",
                         )
                     })?);
+                    if let Some((old, _)) = &replacement {
+                        table.indexes.retain(|index| index.state != IndexState::Public || index.index_id != old.index_id);
+                        table.stats.indexes.remove(&normalize_name(&old.name));
+                        for stats in table.stats.partition_stats.values_mut() {
+                            stats.indexes.remove(&normalize_name(&old.name));
+                        }
+                    }
                     for index in &mut table.indexes {
                         if names.contains(&index.name) {
                             index.state = IndexState::Public;
+                            if let Some((old, final_name)) = &replacement {
+                                if !old.primary {
+                                    index.name.clone_from(final_name);
+                                }
+                            }
                             if index.is_fulltext() {
                                 // MATCH still needs the tokenizer definition for
                                 // a pre-publication snapshot's heap fallback.
@@ -776,7 +895,7 @@ impl Database {
                         let slot = table
                             .indexes
                             .iter_mut()
-                            .find(|i| i.index_id == pending.final_index.index_id)
+                            .find(|i| i.name == pending.capture_name)
                             .ok_or_else(|| {
                                 error(
                                     crate::error::catalog::ER_GET_ERRNO,
@@ -833,8 +952,15 @@ impl Database {
                         24,
                         self.log_state_atomics.next_lsn().saturating_sub(1),
                     )?;
+                } else if let Some(intent) = &retirement {
+                    self.prepare_index_retirement(intent)?.commit_ddl()?;
+                    self.request_catalog_retirement_cleanup();
                 } else {
                     self.commit_ddl_catalog_txn()?;
+                }
+                #[cfg(test)]
+                if targets.iter().any(|target| target.index.is_global()) {
+                    partition_reorg_crash_at("global_index_after_publish");
                 }
                 Ok(())
             })();
@@ -950,9 +1076,20 @@ impl Database {
                 }
             }
             for id in &storage_ids {
-                let path = self.index_path(*id, &index.name);
+                if index.is_global() && *id != schema.id {
+                    continue;
+                }
+                let path = if index.is_global() {
+                    self.index_path_for_table_schema(&schema, *id, &index.name)
+                } else {
+                    self.index_path(*id, &index.name)
+                };
                 self.remove_index_cache_entry(*id, &index.name)?;
-                self.delete_logged_file(txn_id_for_ddl(), path.clone())?;
+                if index.is_global() {
+                    self.remove_private_global_files(&[self.relative_path(&path)])?;
+                } else {
+                    self.delete_logged_file(txn_id_for_ddl(), path.clone())?;
+                }
                 match fs::remove_file(path) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -1006,8 +1143,7 @@ impl Database {
             let Some(pending) = table.pending_primary_key.as_ref() else {
                 continue;
             };
-            if !table.primary_key.is_empty() || pending.source_generation != table.active_generation
-            {
+            if pending.source_generation != table.active_generation {
                 return Err(error(
                     crate::error::catalog::ER_GET_ERRNO,
                     "inconsistent pending primary-key definition",
@@ -1079,6 +1215,11 @@ impl Database {
             else {
                 continue;
             };
+            if primary.is_global() {
+                // Global generations have a private WAL baseline and are
+                // validated by global startup recovery.
+                continue;
+            }
             for id in storage_ids {
                 let path = self.index_path(id, &primary.name);
                 // A received commit can be replayed before the applier ever
@@ -1342,7 +1483,10 @@ impl Database {
                 })
                 .collect();
             if self.config.durability != DurabilityMode::Memory
-                && table.indexes.iter().all(encoded_btree_build_eligible)
+                && table
+                    .indexes
+                    .iter()
+                    .all(|index| !index.is_global() && encoded_btree_build_eligible(index))
             {
                 let validation_indexes = group
                     .iter()
@@ -1449,8 +1593,8 @@ impl Database {
                 batch
                     .entries
                     .iter()
-                    .map(|e| e.key.clone())
-                    .collect::<BTreeSet<_>>()
+                    .map(|e| Self::online_index_logical_key(&target.index, &e.key))
+                    .collect::<Result<BTreeSet<_>, QueryError>>()?
             } else {
                 BTreeSet::new()
             };
@@ -1497,6 +1641,20 @@ impl Database {
         ))
     }
 
+    fn online_index_logical_key(
+        index: &IndexSchema,
+        key: &IndexKey,
+    ) -> Result<IndexKey, QueryError> {
+        if index.is_global() {
+            return split_global_index_key(
+                key.clone(),
+                index.columns.len() + index.included_columns.len(),
+            )
+            .map(|(key, _)| key);
+        }
+        Ok(key.clone())
+    }
+
     fn adjust_online_index_count(
         count: &mut u64,
         before: bool,
@@ -1537,8 +1695,9 @@ impl Database {
                 return Ok(());
             }
             for (key, _) in &entries {
+                let key = Self::online_index_logical_key(&target.index, key)?;
                 let null = key.0.iter().any(|p| matches!(p, KeyPart::Null));
-                if previous.as_ref() == Some(key) {
+                if previous.as_ref() == Some(&key) {
                     if !null && !repeated {
                         target.duplicate_key_groups += 1;
                     }
@@ -1549,7 +1708,7 @@ impl Database {
                     }
                     repeated = false;
                 }
-                previous = Some(key.clone());
+                previous = Some(key);
             }
             resume = entries.last().cloned();
         }
@@ -1574,10 +1733,11 @@ impl Database {
                     break;
                 }
                 for (key, _) in &entries {
-                    if !key.contains_null() && previous.as_ref() == Some(key) {
-                        return Err(duplicate_entry_error_for_index(&target.index.name, key));
+                    let key = Self::online_index_logical_key(&target.index, key)?;
+                    if !key.contains_null() && previous.as_ref() == Some(&key) {
+                        return Err(duplicate_entry_error_for_index(&target.index.name, &key));
                     }
-                    previous = Some(key.clone());
+                    previous = Some(key);
                 }
                 resume = entries.last().cloned();
             }

@@ -2004,6 +2004,9 @@ fn execute_create_table_as_select(
     query: crate::parser::QueryExpr,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
+    for index in &target.indexes {
+        index.scope.require_local()?;
+    }
     if target.temporary {
         let user_transaction = session.explicit_txn || !session.autocommit;
         let result = execute_temp_ddl_in_transaction(db, session, |db, session| {
@@ -3169,6 +3172,7 @@ fn create_index_schema_from_parts(
         &comment,
     )?;
     Ok(IndexSchema {
+        global: None,
         predicate: predicate.map(crate::storage::schema::IndexPredicate::new),
         readable_from_scn: 0,
         index_id: 0,
@@ -6233,7 +6237,19 @@ fn execute_table_maintenance_status(
                 .unwrap_or_else(|| qualify_table_name(session, tbl));
             ensure_base_table(db, &resolved)?;
             let schema = db.table(&resolved)?;
+            if op == "repair" && schema.iter_public_indexes().any(IndexSchema::is_global) {
+                db.repair_global_indexes_online(
+                    &schema.qualified_name(),
+                    session.connection_id as u64,
+                )?;
+            }
             if op == "optimize" {
+                if schema.indexes.iter().any(IndexSchema::is_global) {
+                    return Err(error(
+                        crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                        "OPTIMIZE TABLE does not yet maintain global indexes",
+                    ));
+                }
                 db.optimize_table_online(&schema.qualified_name(), session.connection_id as u64)?;
                 // Log only the targets that actually succeeded. The generic
                 // DDL audit cannot distinguish per-table maintenance failures.
@@ -6284,8 +6300,9 @@ fn execute_table_maintenance_status(
                 }
                 let (msg_type, msg_text): (&str, &str) = match op {
                     "optimize" => ("status", "OK"),
-                    // REPAIR: mydb has no MyISAM-style on-disk repair
-                    // path; surface MySQL's standard Note row.
+                    "repair" if schema.iter_public_indexes().any(IndexSchema::is_global) => {
+                        ("status", "OK")
+                    }
                     "repair" => (
                         "note",
                         "The storage engine for the table doesn't support repair",
@@ -8815,6 +8832,45 @@ pub(super) fn execute_qualified_statement(
             Ok(QueryResponse::Ok)
         }
         Statement::AlterTable(stmt) => {
+            let replacement_name = if stmt.partition_actions.is_empty()
+                && matches!(
+                    stmt.algorithm,
+                    AlterAlgorithm::Default | AlterAlgorithm::Inplace
+                ) {
+                match stmt.actions.as_slice() {
+                    [AlterAction::DropIndex(name), AlterAction::AddIndex(index)]
+                        if index.index_type.eq_ignore_ascii_case("BTREE") =>
+                    {
+                        Some(name.clone())
+                    }
+                    [AlterAction::DropPrimaryKey, AlterAction::AddIndex(index)]
+                        if index.index_type.eq_ignore_ascii_case("BTREE") =>
+                    {
+                        Some("PRIMARY".into())
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let adds_global = stmt.actions.iter().any(|action| {
+                matches!(action, AlterAction::AddIndex(index) if index.scope == crate::parser::IndexScope::Global)
+            });
+            let index_only = stmt.partition_actions.is_empty()
+                && matches!(
+                    stmt.algorithm,
+                    AlterAlgorithm::Default | AlterAlgorithm::Inplace
+                )
+                && stmt.actions.iter().all(|action| {
+                    matches!(action, AlterAction::AddIndex(index)
+                    if Database::online_index_type_supported(&index.index_type))
+                });
+            if adds_global && !index_only && replacement_name.is_none() {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "GLOBAL index creation requires an index-only ALTER TABLE",
+                ));
+            }
             // MySQL 8.0 permits only LOCK=DEFAULT with an explicitly
             // requested INSTANT algorithm. A non-default LOCK is not an
             // additional promise to validate action-by-action; the pair is
@@ -8830,6 +8886,9 @@ pub(super) fn execute_qualified_statement(
                 // ALTER TABLE on a temporary table is still an implicit-commit
                 // statement in MySQL; only CREATE/DROP TEMPORARY receive the
                 // no-implicit-commit exception.
+                if adds_global {
+                    crate::parser::IndexScope::Global.require_local()?;
+                }
                 implicit_commit_for_ddl(db, session)?;
                 return execute_temp_alter_table(db, session, stmt);
             }
@@ -8874,6 +8933,77 @@ pub(super) fn execute_qualified_statement(
             // Otherwise a cold metadata-only ALTER can persist zero columns.
             ensure_base_table(db, &table_name)?;
             let _alter_source = db.table(&table_name)?;
+            let replaces_scope = replacement_name.as_ref().is_some_and(|old_name| {
+                let Some(AlterAction::AddIndex(index)) = stmt.actions.get(1) else {
+                    return false;
+                };
+                let target_global = index.scope == crate::parser::IndexScope::Global;
+                _alter_source
+                    .indexes
+                    .iter()
+                    .find(|old| old.name.eq_ignore_ascii_case(old_name))
+                    .map_or(target_global, |old| old.is_global() != target_global)
+            });
+            let safe_partition_change =
+                stmt.actions.is_empty()
+                    && stmt.partition_actions.iter().all(|action| {
+                        matches!(
+                            action,
+                            crate::parser_partition::PartitionAction::AddPartitions(_)
+                                | crate::parser_partition::PartitionAction::DropPartitions(_)
+                                | crate::parser_partition::PartitionAction::TruncatePartitions(_)
+                                | crate::parser_partition::PartitionAction::AnalyzePartitions(_)
+                                | crate::parser_partition::PartitionAction::CheckPartitions(_)
+                                | crate::parser_partition::PartitionAction::ExchangePartition { .. }
+                        ) || crate::storage::partition_reorg_streaming_enabled()
+                            && matches!(action,
+                        crate::parser_partition::PartitionAction::RebuildPartitions(_)
+                        | crate::parser_partition::PartitionAction::OptimizePartitions(_)
+                        | crate::parser_partition::PartitionAction::RepairPartitions(_)
+                        | crate::parser_partition::PartitionAction::ReorganizePartitions { .. }
+                        | crate::parser_partition::PartitionAction::AddPartitionCount(_)
+                        | crate::parser_partition::PartitionAction::CoalescePartitions(_)
+                        | crate::parser_partition::PartitionAction::PartitionBy(_)
+                        | crate::parser_partition::PartitionAction::RemovePartitioning)
+                    });
+            let index_metadata_only = stmt.partition_actions.is_empty()
+                && stmt.actions.iter().all(|action| {
+                    matches!(
+                        action,
+                        AlterAction::DropIndex(_)
+                            | AlterAction::DropPrimaryKey
+                            | AlterAction::RenameIndex { .. }
+                            | AlterAction::AlterIndexVisibility { .. }
+                    )
+                });
+            let has_global_indexes = _alter_source.indexes.iter().any(IndexSchema::is_global);
+            let global_column_copy = has_global_indexes
+                && stmt.partition_actions.is_empty()
+                && stmt.actions.iter().all(|action| {
+                    matches!(
+                        action,
+                        AlterAction::ModifyColumn(_)
+                            | AlterAction::ChangeColumn { .. }
+                            | AlterAction::ConvertToCharset { .. }
+                    )
+                })
+                && (stmt.algorithm == AlterAlgorithm::Copy
+                    || stmt.actions.iter().any(|action| {
+                        db.alter_action_requires_copy(&table_name, action)
+                            .unwrap_or(false)
+                    }));
+            if !index_only
+                && !safe_partition_change
+                && !global_column_copy
+                && !index_metadata_only
+                && !replaces_scope
+                && has_global_indexes
+            {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "this ALTER TABLE operation does not maintain global indexes",
+                ));
+            }
             let _ddl_definition = db.pin_ddl_table(&table_name)?;
             let mut stmt = stmt;
             let mut used_names: HashSet<String> = _alter_source
@@ -8910,6 +9040,54 @@ pub(super) fn execute_qualified_statement(
                 }
             }
             db.validate_alter_table_actions(&table_name, &stmt.actions)?;
+            if replaces_scope {
+                validate_alter_algorithm_for_required(stmt.algorithm, AlterAlgorithm::Inplace)?;
+                let [_, AlterAction::AddIndex(index)] = stmt.actions.as_slice() else {
+                    unreachable!("scope replacement shape")
+                };
+                let primary = index
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("PRIMARY"));
+                let mut schema = create_index_schema_from_parts(
+                    db,
+                    &table_name,
+                    index.name.clone(),
+                    index.columns.clone(),
+                    index.column_prefix_lengths.clone(),
+                    index.column_descending.clone(),
+                    index.key_expressions.clone(),
+                    index.key_expression_multi_valued.clone(),
+                    index.unique,
+                    primary,
+                    index.included_columns.clone(),
+                    index.index_type.clone(),
+                    index.visible,
+                    index.comment.clone(),
+                    index.fulltext_parser.clone(),
+                    index.vector_options.clone(),
+                    false,
+                    index.predicate.clone(),
+                )?;
+                schema.global = (index.scope == crate::parser::IndexScope::Global).then_some(
+                    crate::storage::global_index::GlobalIndexMeta {
+                        file_generation: 1,
+                        file_owner: None,
+                    },
+                );
+                db.replace_index_scope_online(
+                    &table_name,
+                    replacement_name.as_deref().unwrap(),
+                    schema,
+                    index_build_options,
+                    session.connection_id as u64,
+                    matches!(stmt.lock, AlterLock::None | AlterLock::Default),
+                )?;
+                let (database, table) =
+                    crate::storage::split_table_name(&session.current_database, &stmt.table);
+                revalidate_altered_table_views(db, session, &database, &table)?;
+                return Ok(QueryResponse::Ok);
+            }
             let alter_plan = plan_persistent_alter(db, session, &stmt)?;
             validate_alter_algorithm_for_required(stmt.algorithm, alter_plan.required)?;
             db.acquire_alter_execution_mdl(
@@ -9119,6 +9297,12 @@ pub(super) fn execute_qualified_statement(
                         meta
                     });
                     indexes.push(IndexSchema {
+                        global: (index.scope == crate::parser::IndexScope::Global).then_some(
+                            crate::storage::global_index::GlobalIndexMeta {
+                                file_generation: 1,
+                                file_owner: None,
+                            },
+                        ),
                         predicate: index
                             .predicate
                             .map(crate::storage::schema::IndexPredicate::new),
@@ -9320,6 +9504,7 @@ pub(super) fn execute_qualified_statement(
                                 db.add_index_with_async_options(
                                     &table_name,
                                     IndexSchema {
+                                        global: None,
                                         predicate: index.predicate.map(crate::storage::schema::IndexPredicate::new),
                                         readable_from_scn: 0,
                                         index_id: 0,
@@ -9770,12 +9955,14 @@ pub(super) fn execute_qualified_statement(
                 ));
             }
             if is_session_temp_table_ref(session, &stmt.table) {
+                stmt.scope.require_local()?;
                 implicit_commit_for_ddl(db, session)?;
                 return execute_create_temp_index(db, session, stmt);
             }
             implicit_commit_for_ddl(db, session)?;
             ensure_base_table(db, &qualify_persistent_table_name(session, &stmt.table))?;
             let CreateIndex {
+                scope,
                 name,
                 table,
                 algorithm: _,
@@ -9830,6 +10017,12 @@ pub(super) fn execute_qualified_statement(
             db.add_indexes_for_sql(
                 &qualified_table,
                 vec![IndexSchema {
+                    global: (scope == crate::parser::IndexScope::Global).then_some(
+                        crate::storage::global_index::GlobalIndexMeta {
+                            file_generation: 1,
+                            file_owner: None,
+                        },
+                    ),
                     predicate: predicate.map(crate::storage::schema::IndexPredicate::new),
                     readable_from_scn: 0,
                     index_id: 0,
@@ -9988,9 +10181,6 @@ pub(super) fn execute_qualified_statement(
             execute_table_maintenance_status(db, session, &tables, "check")
         }
         Statement::RepairTable { tables } => {
-            // REPAIR TABLE — same story as CHECK: there is nothing for an
-            // MVCC engine to repair short of a replica re-clone. Surface
-            // MySQL's standard InnoDB note rather than silently no-op.
             implicit_commit_for_ddl(db, session)?;
             execute_table_maintenance_status(db, session, &tables, "repair")
         }

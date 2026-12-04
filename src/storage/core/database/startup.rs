@@ -50,6 +50,8 @@ impl Database {
                 let mut entries = Vec::new();
                 for index in &table.indexes {
                     for key in table.index_keys(index, &visible.values)? {
+                        let (_, key) =
+                            Self::index_write_address(&table, index, record.table_id, key)?;
                         entries.push((
                             IndexRepairKey {
                                 table_id: if index.is_spatial() {
@@ -61,7 +63,9 @@ impl Database {
                                 key,
                             },
                             record.row_id,
-                            !index.is_fulltext() && !index.has_multi_valued_parts(),
+                            !index.is_global()
+                                && !index.is_fulltext()
+                                && !index.has_multi_valued_parts(),
                         ));
                     }
                 }
@@ -325,6 +329,49 @@ impl Database {
                 continue;
             };
             let table = &tables[position];
+            if let Some(global) = crate::storage::data_dictionary::index_global_metadata(&row)? {
+                let path = crate::storage::naming::index_object_path_by_id(
+                    &self.data_dir,
+                    global.owner(table.object_id),
+                    global.file_generation,
+                    index_id,
+                    "idx",
+                );
+                if path
+                    .with_extension("idx.corrupt")
+                    .try_exists()
+                    .map_err(io_err)?
+                    || path
+                        .with_extension("idx.failed")
+                        .try_exists()
+                        .map_err(io_err)?
+                    || validation.validate(path).is_err()
+                {
+                    self.ensure_writable()?;
+                    let full_table =
+                        self.load_table_descriptor_from_dd(table_id)?
+                            .ok_or_else(|| {
+                                error(
+                                    crate::error::catalog::ER_GET_ERRNO,
+                                    "global index repair table is missing",
+                                )
+                            })?;
+                    let index = full_table
+                        .indexes
+                        .iter()
+                        .find(|index| index.index_id == index_id)
+                        .ok_or_else(|| {
+                            error(
+                                crate::error::catalog::ER_GET_ERRNO,
+                                "global index repair definition is missing",
+                            )
+                        })?;
+                    self.rebuild_global_index(&full_table, index)?;
+                    summary.repaired_indexes += 1;
+                }
+                summary.checked_index_files += 1;
+                continue;
+            }
             for storage_id in table.storage_ids() {
                 if crate::storage::data_dictionary::index_is_spatial(&row) {
                     let path = crate::storage::naming::index_object_path_by_id(
@@ -461,7 +508,7 @@ impl Database {
                     })?;
                 if table.is_partitioned() {
                     let mut repair = (*table).clone();
-                    repair.indexes.retain(|i| !i.is_spatial());
+                    repair.indexes.retain(|i| !i.is_spatial() && !i.is_global());
                     self.rebuild_indexes_for_partition_storage_ids(&repair, &storage_ids)?;
                 } else {
                     self.rebuild_indexes(&table)?;
@@ -731,8 +778,16 @@ impl Database {
                 // Partitioned tables store heaps and local indexes on leaves;
                 // the logical parent has no physical heap to rebuild from.
                 let mut repair = table.clone();
-                repair.indexes.retain(|index| !index.is_spatial());
+                repair
+                    .indexes
+                    .retain(|index| !index.is_spatial() && !index.is_global());
                 self.rebuild_indexes_for_partition_storage_ids(&repair, &table.storage_ids())?;
+                for index in table
+                    .iter_public_indexes()
+                    .filter(|index| index.is_global())
+                {
+                    self.rebuild_global_index(&table, index)?;
+                }
             } else {
                 self.rebuild_indexes(&table)?;
             }
@@ -754,7 +809,17 @@ impl Database {
         }
         for table in self.user_table_snapshots()? {
             if table_ids.contains(&table.id) {
-                self.rebuild_indexes(&table)?;
+                if table.is_partitioned() {
+                    self.rebuild_indexes_for_partition_storage_ids(&table, &table.storage_ids())?;
+                    for index in table
+                        .iter_public_indexes()
+                        .filter(|index| index.is_global())
+                    {
+                        self.rebuild_global_index(&table, index)?;
+                    }
+                } else {
+                    self.rebuild_indexes(&table)?;
+                }
             }
         }
         Ok(())

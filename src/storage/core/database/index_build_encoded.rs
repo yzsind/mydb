@@ -7980,6 +7980,7 @@ mod encoded_index_program_tests {
 
     fn dummy_index() -> IndexSchema {
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,

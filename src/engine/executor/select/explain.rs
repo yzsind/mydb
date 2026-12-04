@@ -4221,6 +4221,16 @@ fn format_plan_tree_nodes(
                     (crate::engine::cbo::PLANNING_MRR_WINDOW_ROWS as u64).to_string(),
                 ));
             }
+            if access.index.is_global() {
+                details.push(("index scope", "GLOBAL".to_string()));
+                details.push(("covering", access.covering.to_string()));
+                if matches!(access.kind, IndexAccessKind::Range { .. }) {
+                    details.push((
+                        "index direction",
+                        if access.reverse { "reverse" } else { "forward" }.to_string(),
+                    ));
+                }
+            }
             push_partition_tree_detail(&mut details, access.table, access.filter.as_ref());
             if let Some(condition) = access.condition() {
                 details.push(("index condition", condition));
@@ -4807,6 +4817,7 @@ fn format_plan_tree_nodes(
             index,
             low,
             high,
+            reverse,
             filter,
             degree,
             hint_note,
@@ -4818,6 +4829,13 @@ fn format_plan_tree_nodes(
                 idx = index.name
             );
             let mut details = Vec::new();
+            if index.is_global() {
+                details.push(("index scope", "GLOBAL".to_string()));
+                details.push((
+                    "index direction",
+                    if *reverse { "reverse" } else { "forward" }.to_string(),
+                ));
+            }
             push_partition_tree_detail(&mut details, table, filter.as_ref());
             if let Some(condition) = index_range_condition(index, low, high) {
                 details.push(("index condition", condition));
@@ -5443,6 +5461,12 @@ fn json_close_node_with_actual(out: &mut String, indent: &str, actual: Option<No
             extra.push_str(&format!(
                 ", \"index_entries_examined\": {}, \"heap_rows_fetched\": {}, \"heap_page_probes\": {}",
                 s.index_entries_examined, s.heap_rows_fetched, s.heap_page_probes
+            ));
+        }
+        if s.index_members_filtered > 0 || s.index_repair_windows > 0 {
+            extra.push_str(&format!(
+                ", \"index_members_filtered\": {}, \"index_repair_windows\": {}",
+                s.index_members_filtered, s.index_repair_windows
             ));
         }
         if s.runtime_index_probes > 0 {
@@ -6077,6 +6101,9 @@ fn format_plan_json_node(
             json_string_field(out, &indent, "table_name", &table_display_name(table));
             json_string_field(out, &indent, "algorithm", algorithm);
             json_string_field(out, &indent, "key", &merge.keys);
+            if root.has_global_index() {
+                out.push_str(&format!("{indent}  \"uses_global_index\": true,\n"));
+            }
             out.push_str(&format!(
                 "{indent}  \"rows_examined_per_scan\": {},\n",
                 estimated_rows.ceil() as u64
@@ -6100,6 +6127,18 @@ fn format_plan_json_node(
             );
             json_possible_keys(out, access.possible_keys, &indent);
             out.push_str(&format!("{indent}  \"key\": \"{}\",\n", access.index.name));
+            if access.index.is_global() {
+                json_string_field(out, &indent, "index_scope", "GLOBAL");
+                out.push_str(&format!("{indent}  \"covering\": {},\n", access.covering));
+                if matches!(access.kind, IndexAccessKind::Range { .. }) {
+                    json_string_field(
+                        out,
+                        &indent,
+                        "index_direction",
+                        if access.reverse { "reverse" } else { "forward" },
+                    );
+                }
+            }
             out.push_str(&format!(
                 "{indent}  \"key_length\": \"{}\",\n",
                 access.key_length()

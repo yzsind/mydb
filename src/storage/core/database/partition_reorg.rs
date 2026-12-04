@@ -158,6 +158,32 @@ struct PartitionReorgJournal {
     replay_watermark: Option<u64>,
     #[serde(default)]
     error_message: Option<String>,
+    #[serde(default)]
+    global_index_cleanup: GlobalIndexCleanupProgress,
+    #[serde(default)]
+    shadow_global_members: bool,
+    #[serde(default)]
+    global_exchange: Option<GlobalExchangeCleanup>,
+    #[serde(default)]
+    retired_global_members: Vec<u64>,
+    #[serde(default)]
+    rebound_table_id: Option<u64>,
+    #[serde(default)]
+    private_global_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct GlobalExchangeCleanup {
+    pending_member: u64,
+    retired_member: u64,
+    outgoing_storage: u64,
+    outgoing_local_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GlobalIndexCleanupProgress {
+    index_id: u64,
+    after: Option<(IndexKey, RowId)>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -256,6 +282,17 @@ impl Drop for PartitionCleanupMdlGuard<'_> {
 type PartitionReadTxnGuard<'a> = RollbackTxnGuard<'a>;
 
 impl Database {
+    fn stage_rebound_partition_owner(&self, source: &TableSchema, target: &TableSchema) -> Result<(), QueryError> {
+        let intent = self.build_drop_table_intent(source)?;
+        if source.auto_increment_column_index().is_some() {
+            let max = self.auto_increment_state(source.id, 0)?.max_value.load(Ordering::Acquire);
+            if max != 0 {
+                self.persist_auto_increment_max(target.id, max)?;
+            }
+        }
+        self.stage_table_retirement(&intent)
+    }
+
     /// Call with writers excluded, before publishing a replacement layout.
     /// Reuse fresh analyzed leaf counts; count missing/stale retained leaves
     /// in bounded batches rather than falling back to the table total.
@@ -497,17 +534,41 @@ impl Database {
         key: &str,
         table_name: &str,
         source: &Arc<TableSchema>,
-        candidate: TableSchema,
+        mut candidate: TableSchema,
         build_sids: Vec<u64>,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
+        if source.indexes.iter().any(IndexSchema::is_global) {
+            let generation = candidate.active_generation.max(1);
+            let partitioning = candidate
+                .partitioning
+                .as_mut()
+                .expect("ADD PARTITION requires partitioning");
+            partitioning
+                .global_index_members
+                .add_empty_leaves(build_sids.iter().map(|&id| (id, generation)));
+            partitioning
+                .global_index_members
+                .validate(&partitioning.storage_ids(), generation)?;
+        }
         let mut journal = PartitionReorgJournal {
+            rebound_table_id: None,
+            private_global_paths: Vec::new(),
+            global_index_cleanup: Default::default(),
+            shadow_global_members: false,
+            global_exchange: None,
+            retired_global_members: Vec::new(),
             job_id: self.allocate_nontransaction_id(),
             table_id: source.id,
             database: source.database.clone(),
             table_name: source.name.clone(),
             op: "add_partition".into(),
-            index_names: source.indexes.iter().map(|i| i.name.clone()).collect(),
+            index_names: source
+                .indexes
+                .iter()
+                .filter(|index| !index.is_global())
+                .map(|i| i.name.clone())
+                .collect(),
             generation: source.active_generation.max(1),
             index_ids: source
                 .indexes
@@ -925,15 +986,45 @@ impl Database {
             })
     }
 
-    pub fn partition_ddl_job_snapshots(&self) -> Vec<PartitionDdlJobSnapshot> {
-        let Ok(entries) = std::fs::read_dir(partition_reorg_dir(&self.data_dir)) else {
-            return Vec::new();
-        };
-        let mut jobs = entries
+    fn partition_ddl_intents(&self) -> impl Iterator<Item = PartitionDdlIntent> {
+        std::fs::read_dir(partition_reorg_dir(&self.data_dir))
+            .into_iter()
+            .flatten()
             .filter_map(Result::ok)
             .filter(|entry| entry.path().extension().is_some_and(|e| e == "json"))
             .filter_map(|entry| std::fs::read(entry.path()).ok())
             .filter_map(|bytes| serde_json::from_slice::<PartitionDdlIntent>(&bytes).ok())
+    }
+
+    pub(crate) fn global_index_cleanup_jobs(&self) -> HashMap<u64, Vec<(u64, Vec<u64>)>> {
+        let mut jobs: HashMap<u64, Vec<_>> = HashMap::new();
+        for intent in self.partition_ddl_intents() {
+            if let PartitionDdlIntent::Reorg(journal) = intent {
+                let members = if let Some(exchange) = journal.global_exchange {
+                    vec![exchange.retired_member, exchange.pending_member]
+                } else if journal.phase == PartitionDdlPhase::Failed && journal.shadow_global_members {
+                    journal.build_sids
+                } else if journal.retired_global_members.is_empty() {
+                    journal.source_sids
+                } else {
+                    journal.retired_global_members
+                };
+                if matches!(
+                    journal.phase,
+                    PartitionDdlPhase::Swapped | PartitionDdlPhase::Cleanup | PartitionDdlPhase::Failed
+                ) {
+                    jobs.entry(journal.table_id)
+                        .or_default()
+                        .push((journal.global_index_cleanup.index_id, members));
+                }
+            }
+        }
+        jobs
+    }
+
+    pub fn partition_ddl_job_snapshots(&self) -> Vec<PartitionDdlJobSnapshot> {
+        let mut jobs = self
+            .partition_ddl_intents()
             .filter_map(|intent| match intent {
                 PartitionDdlIntent::Reorg(journal) => Some(PartitionDdlJobSnapshot {
                     job_id: journal.job_id,
@@ -1020,10 +1111,18 @@ impl Database {
         op: &str,
         source_sids: Vec<u64>,
         build_sids: Vec<u64>,
-        candidate: TableSchema,
+        mut candidate: TableSchema,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
         reset_reorg_peak_batch_rows();
+        if candidate.indexes.iter().any(IndexSchema::is_global) {
+            let generation = candidate.active_generation.max(1);
+            let partitioning = candidate.partitioning.as_mut().expect("global indexes require partitions");
+            partitioning.global_index_members = Self::global_index_members(table)?.clone();
+            partitioning.global_index_members.retire_leaves(&source_sids);
+            partitioning.global_index_members.add_empty_leaves(build_sids.iter().map(|&id| (id, generation)));
+            partitioning.global_index_members.validate(&partitioning.storage_ids(), generation)?;
+        }
         if let Some((owner, timeout, true)) = cutover {
             let job = self.register_ddl_job_with_subject(table, "PARTITION", true, op.to_string());
             let mut target = candidate;
@@ -1045,11 +1144,22 @@ impl Database {
             return result.map(|_| ());
         }
         DDL_COPY_TOTAL.fetch_add(1, Ordering::Relaxed);
-        let index_names: Vec<String> = table.indexes.iter().map(|i| i.name.clone()).collect();
+        let index_names: Vec<String> = table
+            .indexes
+            .iter()
+            .filter(|i| !i.is_global())
+            .map(|i| i.name.clone())
+            .collect();
         let database = table.database.clone();
         let owner_name = table.name.clone();
 
         let mut journal = PartitionReorgJournal {
+            rebound_table_id: None,
+            private_global_paths: Vec::new(),
+            global_index_cleanup: Default::default(),
+            shadow_global_members: op != "truncate_partition" && candidate.indexes.iter().any(IndexSchema::is_global),
+            global_exchange: None,
+            retired_global_members: Self::global_members_for_storage(table, &source_sids),
             job_id: self.allocate_nontransaction_id(),
             table_id: table.id,
             database: database.clone(),
@@ -1112,6 +1222,10 @@ impl Database {
                     log_message(format_args!("committed partition DDL cleanup pending; durable intent retained: {failure}"));
                     return Ok(());
                 }
+                return result;
+            }
+            if journal.shadow_global_members {
+                self.unregister_reorg_storage_locs(&build_sids);
                 return result;
             }
             self.evict_partition_vector_graphs(candidate.id, &build_sids);
@@ -1338,6 +1452,9 @@ impl Database {
                 Ok(())
             }
         })?;
+        if journal.shadow_global_members {
+            self.build_shadow_global_members(candidate, build_sids, txn_id_for_ddl())?;
+        }
         drop(index_guard);
         // Writes are excluded by SQL's SharedNoWrite/Exclusive MDL. There
         // is no incremental replay stream, so do not fabricate a watermark.
@@ -1480,7 +1597,11 @@ impl Database {
             journal.phase = PartitionDdlPhase::Publishing;
             self.update_partition_reorg_journal_locked(&journal_path, journal)?;
         }
-        self.evict_partition_vector_graphs(candidate.id, source_sids);
+        let rebound_source = (journal.table_id != candidate.id).then(|| self.table_by_id(journal.table_id)).flatten();
+        if let Some(source) = &rebound_source {
+            self.stage_rebound_partition_owner(source, candidate)?;
+        }
+        self.evict_partition_vector_graphs(journal.table_id, source_sids);
         {
             let mut catalog = self.catalog_write()?;
             let table_arc = catalog.tables.get_mut(key).ok_or_else(|| {
@@ -1490,6 +1611,7 @@ impl Database {
                 )
             })?;
             let table_mut = Arc::make_mut(table_arc);
+            table_mut.id = candidate.id;
             table_mut.partitioning = candidate.partitioning.clone();
             table_mut.indexes = candidate.indexes.clone();
             table_mut.next_index_id = candidate.next_index_id;
@@ -1498,10 +1620,17 @@ impl Database {
             table_mut.stats.heap_page_count = table_page_count;
             table_mut.bump_schema_version();
         }
+        if let Some(source) = &rebound_source {
+            self.note_catalog_table(source.id);
+        }
         self.note_catalog_table(candidate.id);
         // Publication errors can be ambiguous. Retain both generations for
         // recovery once the in-memory catalog references the target.
         journal.phase = PartitionDdlPhase::Swapped;
+        if let Some(source) = &rebound_source {
+            self.finish_retired_table_publication(source);
+            self.request_catalog_retirement_cleanup();
+        }
         self.commit_ddl_catalog_txn().map_err(|err| {
             self.quarantine_mvcc(format!(
                 "partition DDL catalog publication failed; restart recovery required: {}",
@@ -1533,9 +1662,14 @@ impl Database {
         if partition_reorg_crash_at("after_swap") {
             return Ok(());
         }
+        if rebound_source.is_some() {
+            return self.remove_partition_reorg_journal(&journal_path);
+        }
 
         // 5) Post-commit: drop the source files (idempotent cleanup).
-        if self.partition_cleanup_background.load(Ordering::Acquire) {
+        if self.partition_cleanup_background.load(Ordering::Acquire)
+            || candidate.indexes.iter().any(IndexSchema::is_global)
+        {
             return Ok(());
         }
         for sid in source_sids {
@@ -1568,6 +1702,28 @@ impl Database {
             .store(enabled, Ordering::Release);
     }
 
+    fn partition_job_global_victims(table: &TableSchema, journal: &PartitionReorgJournal) -> Vec<u64> {
+        let Some(part) = &table.partitioning else {
+            return Vec::new();
+        };
+        let members = &part.global_index_members;
+        if let Some(exchange) = &journal.global_exchange {
+            let id = GlobalIndexMemberId(exchange.pending_member);
+            return vec![if members.member(id).is_some() || members.is_retired(id) {
+                exchange.retired_member
+            } else {
+                exchange.pending_member
+            }];
+        }
+        if journal.phase == PartitionDdlPhase::Failed {
+            return if journal.shadow_global_members { journal.build_sids.clone() } else { Vec::new() };
+        }
+        if journal.retired_global_members.is_empty() {
+            return journal.source_sids.clone();
+        }
+        journal.retired_global_members.clone()
+    }
+
     pub(crate) fn maintain_partition_cleanup_until(
         &self,
         stop: impl Fn() -> bool,
@@ -1579,9 +1735,9 @@ impl Database {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(err) => return Err(io_err(err)),
         };
-        let mut completed = 0;
+        let mut ready = VecDeque::new();
         for entry in entries {
-            if stop() || completed == 8 {
+            if stop() || ready.len() == 64 {
                 break;
             }
             let path = entry.map_err(io_err)?.path();
@@ -1603,6 +1759,16 @@ impl Database {
                 PartitionDdlPhase::Cleanup | PartitionDdlPhase::Done | PartitionDdlPhase::Failed
             ) {
                 continue;
+            }
+            if self.active_alter_copy_job(journal.table_id).is_some() {
+                continue;
+            }
+            ready.push_back((path, journal));
+        }
+        let mut completed = 0;
+        while let Some((path, journal)) = ready.pop_front() {
+            if stop() || completed >= 8 {
+                break;
             }
             if self.active_alter_copy_job(journal.table_id).is_some() {
                 continue;
@@ -1634,8 +1800,47 @@ impl Database {
                     continue;
                 }
             }
-            self.recover_reorg_journal_until(&path, journal, &stop)?;
-            completed += 1;
+            let mut group = vec![(path, journal)];
+            if let Some(table) = current.as_ref().filter(|table| {
+                !self.physical_replica_mode() && table.indexes.iter().any(IndexSchema::is_global)
+            }) {
+                let mut progress = group[0].1.global_index_cleanup.clone();
+                let table_id = group[0].1.table_id;
+                let mut victims = Self::partition_job_global_victims(table, &group[0].1);
+                if !victims.is_empty() {
+                    ready.retain(|(path, job)| {
+                        if group.len() + completed >= 8
+                            || job.table_id != table_id || job.global_index_cleanup != progress
+                        {
+                            return true;
+                        }
+                        let more = Self::partition_job_global_victims(table, job);
+                        if more.is_empty() {
+                            return true;
+                        }
+                        victims.extend(more);
+                        group.push((path.clone(), job.clone()));
+                        false
+                    });
+                    if group.len() > 1 {
+                        victims.sort_unstable();
+                        victims.dedup();
+                        let finished = self.sweep_retired_global_index_members(table, &victims, &mut progress)?;
+                        for (path, job) in &mut group {
+                            job.global_index_cleanup = progress.clone();
+                            self.update_partition_reorg_journal(path, job)?;
+                        }
+                        if !finished {
+                            completed += group.len();
+                            continue;
+                        }
+                    }
+                }
+            }
+            for (path, job) in group {
+                self.recover_reorg_journal_until(&path, job, &stop)?;
+                completed += 1;
+            }
         }
         Ok(completed)
     }
@@ -1774,9 +1979,59 @@ impl Database {
     fn recover_reorg_journal_until(
         &self,
         path: &Path,
-        journal: PartitionReorgJournal,
+        mut journal: PartitionReorgJournal,
         stop: impl Fn() -> bool,
     ) -> Result<(), QueryError> {
+        if let Some(exchange) = &journal.global_exchange {
+            let table = self.table_by_id(journal.table_id);
+            let published = table.as_ref().and_then(|table| table.partitioning.as_ref()).is_some_and(|part| {
+                let id = GlobalIndexMemberId(exchange.pending_member);
+                part.global_index_members.member(id).is_some() || part.global_index_members.is_retired(id)
+            });
+            if !self.physical_replica_mode() {
+                let victim = if published { exchange.retired_member } else { exchange.pending_member };
+                if let Some(table) = table.as_ref().filter(|table| table.indexes.iter().any(IndexSchema::is_global)) {
+                    if !self.sweep_retired_global_index_members(table, &[victim], &mut journal.global_index_cleanup)? {
+                        self.update_partition_reorg_journal(path, &mut journal)?;
+                        return Ok(());
+                    }
+                }
+            }
+            if !published {
+                let physical_owner = self.table_by_id(exchange.outgoing_storage);
+                for relative in &exchange.outgoing_local_files {
+                    let file = self.data_dir.join(relative);
+                    if physical_owner.as_ref().is_some_and(|table| table.id != journal.table_id) {
+                        continue;
+                    }
+                    self.buffer_pool.discard_pages_for_path(&file)?;
+                    match fs::remove_file(file) {
+                        Ok(()) => {},
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+                        Err(err) => return Err(io_err(err)),
+                    }
+                }
+            }
+            return self.remove_partition_reorg_journal(path);
+        }
+        if let Some(id) = journal.rebound_table_id {
+            if matches!(journal.phase, PartitionDdlPhase::Cleanup | PartitionDdlPhase::Swapped | PartitionDdlPhase::Done)
+                || self.table_by_id(id).is_some_and(|table| table.id == id)
+            {
+                // The source's retirement is in the same catalog commit.
+                return self.remove_partition_reorg_journal(path);
+            }
+            self.remove_private_global_files(&journal.private_global_paths)?;
+        }
+        if journal.op == "remove_partitioning"
+            && journal.build_sids.as_slice() != [journal.table_id]
+            && (matches!(journal.phase, PartitionDdlPhase::Cleanup | PartitionDdlPhase::Swapped | PartitionDdlPhase::Done)
+                || journal.build_sids.first().is_some_and(|&id| self.table_by_id(id).is_some_and(|table| table.id == id)))
+        {
+            // A rebound owner publishes its full retirement manifest in the
+            // same dictionary transaction as the single-heap definition.
+            return self.remove_partition_reorg_journal(path);
+        }
         // Derive commit state from the live catalog: if the shadow ids are
         // the current partition set the swap committed (roll forward),
         // otherwise it did not (roll back).
@@ -1803,6 +2058,25 @@ impl Database {
         };
 
         let table_dropped = self.table_by_id(journal.table_id).is_none();
+        let published = committed || matches!(journal.phase, PartitionDdlPhase::Cleanup | PartitionDdlPhase::Swapped | PartitionDdlPhase::Done);
+        if !self.physical_replica_mode() && (published || journal.shadow_global_members) {
+            let members = if !published { &journal.build_sids }
+                else if journal.retired_global_members.is_empty() { &journal.source_sids }
+                else { &journal.retired_global_members };
+            if let Some(table) = self.table_by_id(journal.table_id) {
+                if table.indexes.iter().any(IndexSchema::is_global)
+                    && !self.sweep_retired_global_index_members(
+                        &table,
+                        members,
+                        &mut journal.global_index_cleanup,
+                    )?
+                {
+                    journal.phase = if published { PartitionDdlPhase::Cleanup } else { PartitionDdlPhase::Failed };
+                    self.update_partition_reorg_journal(path, &mut journal)?;
+                    return Ok(());
+                }
+            }
+        }
         // Committed cleanup never owns its public target files. Later DDL
         // (possibly on a table that acquired them through EXCHANGE) owns
         // their lifetime. At startup, an uncertain publication can safely

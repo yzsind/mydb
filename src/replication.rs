@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{QueryEngine, QueryResponse, ResultSet, SessionContext, StorageQueryEngine};
 use crate::parser::Statement;
 use crate::storage::{
-    error, value_to_string, DataTypeKind, Database, DeferredCommit, RowId, TableSchema, TxnView,
+    error, value_to_string, DataTypeKind, Database, DeferredCommit, DmlRowRef, RowId, TableSchema,
+    TxnView,
 };
 use crate::types::{QueryError, Value};
 use crate::util::logging::log_message;
@@ -4722,14 +4723,21 @@ fn apply_update_rows(
     for update in rows {
         let before =
             materialize_replication_identity(db, &schema, &update.before, materialize_identity)?;
-        let _partition = replication_partition_guard(&schema, &before)?;
         let before_match = match keyless.as_mut() {
             Some(m) => m.take_match(&before),
             None => find_matching_row(db, txn, &schema, &before)?,
         };
-        if let Some(row_id) = before_match {
+        if let Some(row) = before_match {
             let after = update.after.clone();
-            db.update_row_by_id(txn, &schema, row_id, move |_| Ok(after.clone()))?;
+            db.update_row_by_id_with_changed_columns_noop_at(
+                txn,
+                &schema,
+                Some(row.storage_id),
+                row.row_id,
+                None,
+                None,
+                move |_| Ok(after.clone()),
+            )?;
         } else {
             if apply_is_idempotent() {
                 continue;
@@ -4781,13 +4789,12 @@ fn apply_delete_rows(
     let mut keyless = keyless_matcher(db, txn, &schema, rows.iter().map(Vec::as_slice))?;
     for row in rows {
         let row = materialize_replication_identity(db, &schema, row, materialize_identity)?;
-        let _partition = replication_partition_guard(&schema, &row)?;
         let matched = match keyless.as_mut() {
             Some(m) => m.take_match(&row),
             None => find_matching_row(db, txn, &schema, &row)?,
         };
-        if let Some(row_id) = matched {
-            db.delete_row_by_id(txn, &schema, row_id)?;
+        if let Some(row) = matched {
+            db.delete_row_by_id_at(txn, &schema, row.storage_id, row.row_id)?;
         } else if apply_is_idempotent() {
             // Row already absent (idempotent re-apply) or
             // slave_exec_mode=IDEMPOTENT / crash recovery — skip silently.
@@ -4825,39 +4832,33 @@ fn materialize_replication_identity<'a>(
     Ok(std::borrow::Cow::Owned(values))
 }
 
-// FULL row images carry every partition key. Keep the identity probe and
-// mutation in that same physical leaf; RowId alone is only leaf-local.
-fn replication_partition_guard(
-    table: &TableSchema,
-    image: &[Value],
-) -> Result<Option<crate::engine::executor::partition_router::PrunedPartitionsGuard>, QueryError> {
-    if !table.is_partitioned() {
-        return Ok(None);
-    }
-    let partition = table.route_row_to_partition(image)?;
-    Ok(Some(
-        crate::engine::executor::partition_router::push_pruned_partitions(vec![
-            partition.storage_id,
-        ]),
-    ))
-}
-
 fn find_matching_row(
     db: &Arc<Database>,
     txn: TxnView,
     table: &TableSchema,
     image: &[Value],
-) -> Result<Option<RowId>, QueryError> {
+) -> Result<Option<DmlRowRef>, QueryError> {
+    // FULL images carry the partition columns needed by local indexes.
+    // An authoritative global key can bind the row without evaluating them.
+    let partitioned = table.is_partitioned();
+    let route = || {
+        if partitioned {
+            table
+                .route_row_to_partition(image)
+                .map(|partition| partition.storage_id)
+        } else {
+            Ok(table.id)
+        }
+    };
+    let mut local_storage = None;
     for index in table
-        .indexes
-        .iter()
+        .iter_public_indexes()
         .filter(|index| (index.primary || index.unique) && index.predicate.is_none())
     {
         if index.key_expressions.iter().any(Option::is_some) {
             continue;
         }
         let key = table.index_key(index, image)?;
-        let ids = db.lookup_index_visible(table, index, key, txn)?;
         // A PRIMARY KEY — or a UNIQUE index whose columns are all NOT NULL —
         // is an authoritative row identity: in row-based replication the
         // before-image's key columns *are* the row identity, so a matched key
@@ -4871,10 +4872,43 @@ fn find_matching_row(
         // key is not a guaranteed identity (duplicated across NULLs), so it
         // keeps MySQL's HASH_SCAN full-row verification.
         let authoritative = index.primary || index_columns_all_not_null(table, index);
-        for row_id in ids {
-            if let Some(row) = db.read_row(table, row_id, txn)? {
+        if index.is_global() {
+            let bound = crate::storage::IndexBound {
+                key,
+                inclusive: true,
+            };
+            for row in
+                db.read_global_index_range(table, index, txn, Some(&bound), Some(&bound), None)?
+            {
                 if authoritative || row_values_match(table, &row.values, image) {
-                    return Ok(Some(row.row_id));
+                    return Ok(Some(row.row_ref));
+                }
+            }
+            if authoritative {
+                return Ok(None);
+            }
+            continue;
+        }
+        let storage_id = match local_storage {
+            Some(id) => id,
+            None => {
+                let id = route()?;
+                local_storage = Some(id);
+                id
+            }
+        };
+        let ids = if partitioned {
+            crate::engine::executor::partition_router::with_pruned_partitions(
+                vec![storage_id],
+                || db.lookup_index_visible(table, index, key, txn),
+            )?
+        } else {
+            db.lookup_index_visible(table, index, key, txn)?
+        };
+        for row_id in ids {
+            if let Some(row) = db.read_row_at(table, storage_id, row_id, txn)? {
+                if authoritative || row_values_match(table, &row.values, image) {
+                    return Ok(Some(DmlRowRef { storage_id, row_id }));
                 }
             }
         }
@@ -4882,10 +4916,19 @@ fn find_matching_row(
             return Ok(None);
         }
     }
+    let _partition = if partitioned {
+        let storage_id = match local_storage {
+            Some(id) => id,
+            None => route()?,
+        };
+        Some(crate::engine::executor::partition_router::push_pruned_partitions(vec![storage_id]))
+    } else {
+        None
+    };
     let mut matched = None;
     db.dml_candidate_rows_with_origin_streaming_until(table, txn, |row| {
         if row_values_match(table, &row.values, image) {
-            matched = Some(row.row_ref.row_id);
+            matched = Some(row.row_ref);
         }
         Ok(matched.is_some())
     })?;
@@ -4985,6 +5028,7 @@ fn has_usable_unique_index(table: &TableSchema) -> bool {
 /// `HASH_SCAN`). Matched row-ids are consumed so duplicate keyless rows and
 /// repeated images in one event map to distinct physical rows.
 struct KeylessRowIndex {
+    storage_id: u64,
     indices: Vec<(usize, bool)>,
     map: std::collections::HashMap<Vec<Option<ImageMatchValue>>, Vec<RowId>>,
     _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
@@ -4997,6 +5041,7 @@ impl KeylessRowIndex {
         table: &TableSchema,
         images: impl IntoIterator<Item = &'a [Value]>,
     ) -> Result<Self, QueryError> {
+        debug_assert!(!table.is_partitioned());
         use crate::engine::executor::mem_budget::{
             ControlledMemoryCategory, ControlledMemoryCharge,
         };
@@ -5040,6 +5085,7 @@ impl KeylessRowIndex {
             })?;
         }
         Ok(Self {
+            storage_id: table.id,
             indices,
             map,
             _charge: charge,
@@ -5053,14 +5099,17 @@ impl KeylessRowIndex {
             .collect()
     }
 
-    fn take_match(&mut self, image: &[Value]) -> Option<RowId> {
+    fn take_match(&mut self, image: &[Value]) -> Option<DmlRowRef> {
         let key = Self::image_key(&self.indices, image);
         let ids = self.map.get_mut(&key)?;
         let id = ids.pop();
         if ids.is_empty() {
             self.map.remove(&key);
         }
-        id
+        id.map(|row_id| DmlRowRef {
+            storage_id: self.storage_id,
+            row_id,
+        })
     }
 }
 
@@ -9311,6 +9360,114 @@ mod tests {
         )
         .unwrap();
         assert_eq!(converted, Value::Geometry(bytes));
+    }
+
+    #[test]
+    fn row_apply_keeps_partition_origin_when_heap_slots_match() {
+        std::fs::create_dir_all("/tmp/mydb").unwrap();
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = StorageQueryEngine::open(dir.path()).unwrap();
+        engine.execute(
+            "CREATE TABLE pt (id INT, p INT, v INT, PRIMARY KEY (id,p)) PARTITION BY HASH(p) PARTITIONS 2",
+        ).unwrap();
+        let db = engine.database_for_replication();
+        let unchanged = vec![Value::Int(1), Value::Int(0), Value::Int(10)];
+        let before = vec![Value::Int(1), Value::Int(1), Value::Int(20)];
+        let after = vec![Value::Int(1), Value::Int(2), Value::Int(30)];
+        let txn = db.begin_txn().unwrap();
+        apply_write_rows(db, txn, "test", "pt", &[unchanged.clone(), before.clone()]).unwrap();
+        db.commit_txn(txn.txn_id).unwrap();
+
+        let txn = db.begin_txn().unwrap();
+        let table = db.table("test.pt").unwrap();
+        let left = find_matching_row(db, txn, &table, &unchanged)
+            .unwrap()
+            .unwrap();
+        let right = find_matching_row(db, txn, &table, &before)
+            .unwrap()
+            .unwrap();
+        assert_eq!(left.row_id, right.row_id);
+        assert_ne!(left.storage_id, right.storage_id);
+        apply_update_rows(
+            db,
+            txn,
+            "test",
+            "pt",
+            &[RowUpdate {
+                before: before.clone(),
+                after: after.clone(),
+            }],
+        )
+        .unwrap();
+        assert!(find_matching_row(db, txn, &table, &before)
+            .unwrap()
+            .is_none());
+        let moved = find_matching_row(db, txn, &table, &after).unwrap().unwrap();
+        assert_eq!(moved.storage_id, left.storage_id);
+        apply_delete_rows(db, txn, "test", "pt", &[after.clone()]).unwrap();
+        assert!(find_matching_row(db, txn, &table, &after)
+            .unwrap()
+            .is_none());
+        let stored = db
+            .read_row_at(&table, left.storage_id, left.row_id, txn)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&stored.values[..unchanged.len()], unchanged.as_slice());
+        db.commit_txn(txn.txn_id).unwrap();
+    }
+
+    #[test]
+    fn row_apply_keeps_partition_origin_for_global_primary_key() {
+        std::fs::create_dir_all("/tmp/mydb").unwrap();
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = StorageQueryEngine::open(dir.path()).unwrap();
+        engine.execute("CREATE TABLE pt (id INT, p INT, v INT, PRIMARY KEY(id) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20))").unwrap();
+        let db = engine.database_for_replication();
+        let left = vec![Value::Int(1), Value::Int(0), Value::Int(10)];
+        let right = vec![Value::Int(2), Value::Int(11), Value::Int(20)];
+        let txn = db.begin_txn().unwrap();
+        apply_write_rows(db, txn, "test", "pt", &[left.clone(), right.clone()]).unwrap();
+        db.commit_txn(txn.txn_id).unwrap();
+
+        let txn = db.begin_txn().unwrap();
+        let table = db.table("test.pt").unwrap();
+        let left = find_matching_row(db, txn, &table, &left).unwrap().unwrap();
+        let right = find_matching_row(db, txn, &table, &right).unwrap().unwrap();
+        assert_eq!(left.row_id, right.row_id);
+        assert_ne!(left.storage_id, right.storage_id);
+        let before = vec![Value::Int(2), Value::Int(50), Value::Int(30)];
+        let after = vec![Value::Int(2), Value::Int(1), Value::Int(40)];
+        assert_eq!(
+            find_matching_row(db, txn, &table, &before).unwrap(),
+            Some(right)
+        );
+        apply_update_rows(
+            db,
+            txn,
+            "test",
+            "pt",
+            &[RowUpdate {
+                before,
+                after: after.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            find_matching_row(db, txn, &table, &after)
+                .unwrap()
+                .unwrap()
+                .storage_id,
+            left.storage_id
+        );
+        apply_delete_rows(db, txn, "test", "pt", &[after.clone()]).unwrap();
+        assert!(find_matching_row(db, txn, &table, &after)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .read_row_at(&table, left.storage_id, left.row_id, txn)
+            .unwrap()
+            .is_some());
+        db.commit_txn(txn.txn_id).unwrap();
     }
 
     #[test]

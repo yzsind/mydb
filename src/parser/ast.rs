@@ -1901,6 +1901,8 @@ impl DataType {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndexDef {
+    #[serde(default)]
+    pub scope: IndexScope,
     pub predicate: Option<String>,
     pub name: Option<String>,
     /// For column key parts, the column name. For MySQL 8.0 functional
@@ -1940,6 +1942,25 @@ pub struct IndexDef {
     pub vector_options: Option<crate::storage::vector_config::VectorIndexOptions>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum IndexScope {
+    #[default]
+    Local,
+    Global,
+}
+
+impl IndexScope {
+    pub(crate) fn require_local(self) -> Result<(), crate::types::QueryError> {
+        match self {
+            Self::Local => Ok(()),
+            Self::Global => Err(crate::storage::error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "GLOBAL indexes are not supported by this statement",
+            )),
+        }
+    }
+}
+
 impl IndexDef {
     /// Whether this is a FULLTEXT index (decided at parse time from an index-type string of `FULLTEXT`).
     pub fn is_fulltext(&self) -> bool {
@@ -1960,6 +1981,8 @@ impl IndexDef {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateIndex {
+    #[serde(default)]
+    pub scope: IndexScope,
     pub predicate: Option<String>,
     pub name: String,
     pub table: String,

@@ -26,6 +26,17 @@ impl Database {
                 .find(|(id, _)| *id == old.id)
                 .and_then(|(_, table)| table.as_ref());
             for index in &old.indexes {
+                if index.is_global() {
+                    let retained = new.is_some_and(|table| {
+                        table.indexes.iter().any(|candidate| {
+                            candidate.index_id == index.index_id && candidate.global == index.global
+                        })
+                    });
+                    if !retained {
+                        self.remove_index_cache_entry(old.id, &index.name)?;
+                    }
+                    continue;
+                }
                 for sid in old.storage_ids() {
                     let retained = new.is_some_and(|table| {
                         table.active_generation == old.active_generation
@@ -126,10 +137,50 @@ impl Database {
                 .unwrap_or_default();
             for id in table.storage_ids() {
                 self.set_cached_heap_codec(id, table.row_codec.clone())?;
+            }
+            for index in table
+                .indexes
+                .iter()
+                .filter(|i| i.is_global() && i.state == IndexState::Public)
+            {
+                let old_index = old_table
+                    .and_then(|old| old.indexes.iter().find(|i| i.index_id == index.index_id));
+                let same_file = old_table.zip(old_index).is_some_and(|(previous, old)| {
+                    old.is_global() && old.state == IndexState::Public
+                        && self.index_path_for_table_schema(previous, previous.id, &old.name)
+                            == self.index_path_for_table_schema(table, table.id, &index.name)
+                });
+                // Member changes in a retained tree are logical index batches
+                // preceding the catalog commit. Rebuilding would discard the
+                // original snapshot's retired keys and serialize replica apply
+                // on every partition publication.
+                if same_file {
+                    if let Some(old) =
+                        old_index.filter(|old| !old.name.eq_ignore_ascii_case(&index.name))
+                    {
+                        let mut cache = self.index_cache.write();
+                        self.invalidate_storage_handle_open_epoch(table.id);
+                        if let Some(handle) = cache.remove(&(table.id, normalize_name(&old.name))) {
+                            cache.insert((table.id, normalize_name(&index.name)), handle);
+                        }
+                    }
+                    continue;
+                }
+                let path = self.index_path_for_table_schema(table, table.id, &index.name);
+                if !global_index_image_receipt(&path).is_file() {
+                    return Err(error(
+                        crate::error::catalog::ER_INDEX_CORRUPT,
+                        format!("global index '{}' publication has no durable baseline", index.name),
+                    ));
+                }
+                IndexFile::quick_validate(path.clone())?;
+                self.replica_vector_state.lock().images.remove(&self.relative_path(&path));
+            }
+            for id in table.storage_ids() {
                 for index in table
                     .indexes
                     .iter()
-                    .filter(|i| i.state == IndexState::Public)
+                    .filter(|i| !i.is_global() && i.state == IndexState::Public)
                 {
                     let old = old_states.get(&(table.id, index.index_id));
                     if let Some((IndexState::Public, old_name)) = old.filter(|_| {

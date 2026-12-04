@@ -1811,6 +1811,7 @@ fn rename_index_preserves_stable_physical_path() {
     db.add_index(
         "stable_index",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -3303,6 +3304,7 @@ fn spatial_index_search_over_persistent_pages() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("sp".into()),
             columns: vec!["loc".into()],
@@ -3518,6 +3520,7 @@ fn char_rows_store_compact_and_read_compact() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("c_idx".into()),
             columns: vec!["c".into()],
@@ -4177,6 +4180,7 @@ fn add_index_bulk_builds_large_table_without_dirty_index_cache() {
     db.add_index(
         "test.t",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -4310,6 +4314,7 @@ fn fulltext_backfill_builds_inverted_index() {
     db.add_index(
         "test.docs",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -4409,6 +4414,7 @@ fn fulltext_insert_delete_maintains_inverted_index() {
     db.add_index(
         "test.docs",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -4534,6 +4540,7 @@ fn fulltext_postings_carry_payload_stats() {
     db.add_index(
         "test.docs",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -4717,6 +4724,7 @@ fn batched_add_index_encoded_keys_keep_lookup_semantics() {
     );
 
     let index = |name: &str, columns: &[&str]| IndexSchema {
+        global: None,
         predicate: None,
         readable_from_scn: 0,
         index_id: 0,
@@ -4831,6 +4839,7 @@ fn offline_add_index_respects_existing_table_ix_lock() {
         .add_index(
             "test.t",
             IndexSchema {
+                global: None,
                 predicate: None,
                 readable_from_scn: 0,
                 index_id: 0,
@@ -4912,6 +4921,7 @@ fn add_primary_key_on_empty_table_persists_rebuilt_index_meta() {
         db.add_index(
             "test.t",
             IndexSchema {
+                global: None,
                 predicate: None,
                 readable_from_scn: 0,
                 index_id: 0,
@@ -5168,6 +5178,7 @@ fn analyze_table_keeps_small_table_stats_exact() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("vw_idx".into()),
             columns: vec!["v".into(), "w".into()],
@@ -5266,6 +5277,7 @@ fn drop_index_removes_index_stats_without_refreshing_table_stats() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("v_idx".into()),
             columns: vec!["v".into()],
@@ -5365,6 +5377,7 @@ fn analyze_table_large_high_cardinality_stats_are_bounded_and_stable() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("v_idx".into()),
             columns: vec!["v".into()],
@@ -5542,6 +5555,7 @@ fn analyze_table_sampled_pages_estimate_stats_for_large_tables() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("v_idx".into()),
             columns: vec!["v".into()],
@@ -11263,6 +11277,7 @@ fn rollback_persists_restored_heap_and_indexes_before_end_txn() {
             ],
             vec!["id".into()],
             vec![crate::parser::IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("k_1".into()),
                 columns: vec!["k".into()],
@@ -11360,6 +11375,7 @@ fn create_concurrent_index_update_table(db: &Database, rows: i64) {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("k_1".into()),
             columns: vec!["k".into()],
@@ -12447,6 +12463,7 @@ fn rollback_to_savepoint_rebuilds_indexes_after_secondary_update() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("k_1".into()),
             columns: vec!["k".into()],
@@ -12558,6 +12575,7 @@ fn rollback_to_savepoint_removes_batch_inserted_rows_and_indexes() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("k_idx".into()),
             columns: vec!["k".into()],
@@ -12838,6 +12856,7 @@ fn concurrent_composite_pk_insert_batches_commit_and_recover_consistently() {
             .unwrap(),
         );
         let secondary = |name: &str, columns: &[&str]| crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some(name.into()),
             columns: columns.iter().map(|column| (*column).into()).collect(),
@@ -13115,6 +13134,7 @@ fn batch_index_entry_lookup_matches_scalar_prefix_and_exact_paths() {
     db.add_index(
         "test.batch_idx",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -13295,6 +13315,7 @@ fn routed_batch_lookup_matches_scalar_for_leaf_spanning_prefixes() {
     db.add_index(
         "test.routed_idx",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -16542,6 +16563,7 @@ fn read_committed_dml_serializes_delete_insert_pairs() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("k_1".into()),
             columns: vec!["k".into()],
@@ -17259,6 +17281,7 @@ fn unique_key_wait_participates_in_deadlock_detection() {
         ],
         vec!["id".into()],
         vec![crate::parser::IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("u_idx".into()),
             columns: vec!["u".into()],
@@ -17781,6 +17804,7 @@ fn btree_forward_range_cursor_matches_full_range_across_chunks() {
     db.add_index(
         "test.t",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -17880,6 +17904,7 @@ fn range_cursor_row_id_and_leaf_walkers_match_entries_oracle() {
         db.add_index(
             "test.t",
             IndexSchema {
+                global: None,
                 predicate: None,
                 readable_from_scn: 0,
                 index_id: 0,
@@ -18122,6 +18147,7 @@ fn analyze_computes_index_heap_order_correlation() {
         db.add_index(
             "test.t",
             IndexSchema {
+                global: None,
                 predicate: None,
                 readable_from_scn: 0,
                 index_id: 0,
@@ -18189,6 +18215,7 @@ fn analyze_sparse_heap_sample_preserves_repeated_composite_index_fanout() {
             ],
             vec!["id".into()],
             vec![crate::parser::IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("ab".into()),
                 columns: vec!["a".into(), "b".into()],
@@ -21328,6 +21355,7 @@ fn assert_offline_bulk_dense_integer_index(db: &Database, total: i64) {
     db.add_index(
         "test.t",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -25961,6 +25989,7 @@ fn rebuild_indexes_encoded_path_is_stable() {
     }
     fn idx(name: &str, columns: Vec<String>) -> IndexSchema {
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -27757,6 +27786,7 @@ fn fulltext_unicode_prefix_generic_matches_fast_path() {
     db.add_index(
         "test.docs",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -30901,6 +30931,7 @@ fn buffered_partial_index_insert_recovers_and_rolls_back_across_leaf_boundaries(
             ],
             vec!["id".into()],
             vec![crate::parser::IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("v_idx".into()),
                 columns: vec!["v".into()],

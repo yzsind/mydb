@@ -2136,13 +2136,22 @@ impl Database {
                     if !batch.table.index_contains_row(index, &row.values)? {
                         continue;
                     }
-                    entries.push(IndexEntry {
-                        key: batch.table.index_key(index, &row.values)?,
-                        row_id: row.row_id,
-                    });
+                    for key in batch.table.index_keys(index, &row.values)? {
+                        let (_, key) =
+                            Self::index_write_address(&batch.table, index, batch.storage_id, key)?;
+                        entries.push(IndexEntry {
+                            key,
+                            row_id: row.row_id,
+                        });
+                    }
                 }
                 entries.sort_unstable();
-                self.with_index_dml(batch.storage_id, &index.name, |file| {
+                let owner = if index.is_global() {
+                    batch.table.id
+                } else {
+                    batch.storage_id
+                };
+                self.with_index_dml(owner, &index.name, |file| {
                     file.insert_entries_logged(maintenance, entries, false, Some(self))
                 })?;
                 #[cfg(test)]
@@ -2316,21 +2325,36 @@ impl Database {
                 if !scan_fallback_indexes.contains(&index.name) {
                     continue;
                 }
+                let member = index
+                    .is_global()
+                    .then(|| Self::global_index_member_at(table, table_id))
+                    .transpose()?;
+                let owner = if member.is_some() { table.id } else { table_id };
                 let physical =
-                    self.with_index_read(table_id, &index.name, |index_file| index_file.entries())?;
+                    self.with_index_read(owner, &index.name, |index_file| index_file.entries())?;
                 let entries = index_deletes
                     .get_mut(&index.name)
                     .expect("index delete batch should exist");
-                entries.extend(
-                    physical
-                        .into_iter()
-                        .filter(|(_, row_id)| target_row_ids.contains(row_id))
-                        .map(|(key, row_id)| IndexBatchEntry {
-                            kind: WalIndexOpKind::Delete,
+                for (mut key, row_id) in physical {
+                    if !target_row_ids.contains(&row_id) {
+                        continue;
+                    }
+                    if let Some(member) = member {
+                        let (logical, stored_member) = split_global_index_key(
                             key,
-                            row_id,
-                        }),
-                );
+                            index.columns.len() + index.included_columns.len(),
+                        )?;
+                        if stored_member != member {
+                            continue;
+                        }
+                        key = logical;
+                    }
+                    entries.push(IndexBatchEntry {
+                        kind: WalIndexOpKind::Delete,
+                        key,
+                        row_id,
+                    });
+                }
             }
             self.apply_index_batches_deferred_at(txn_id_for_ddl(), table_id, table, index_deletes)?;
         }

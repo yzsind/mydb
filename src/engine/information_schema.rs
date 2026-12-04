@@ -1604,6 +1604,22 @@ const MYDB_DDL_JOBS_COLUMNS: &[SystemColumn] = &[
     i64c!("CAN_CANCEL").comment("Whether the DDL job can currently be cancelled."),
 ];
 
+const MYDB_INDEXES_COLUMNS: &[SystemColumn] = &[
+    v!("TABLE_SCHEMA").comment("Schema containing the indexed table."),
+    v!("TABLE_NAME").comment("Name of the indexed table."),
+    v!("INDEX_NAME").comment("Name of the logical index."),
+    v!("INDEX_SCOPE").comment("Local or global index scope."),
+    SystemColumn::unsigned_bigint("FILE_GENERATION", false)
+        .comment("Generation of the index file binding."),
+    v!("STATE").comment("Index publication state."),
+    SystemColumn::unsigned_bigint("ACTIVE_MEMBERS", false)
+        .comment("Number of active heap members for a global index."),
+    SystemColumn::unsigned_bigint("RETIRED_MEMBERS", false)
+        .comment("Number of retired member identifiers retained in the catalog."),
+    SystemColumn::unsigned_bigint("PENDING_CLEANUP_JOBS", false)
+        .comment("Number of partition cleanup jobs yet to finish scanning this index."),
+];
+
 const MYDB_PREPARED_XA_TRANSACTIONS_COLUMNS: &[SystemColumn] = &[
     i64c!("FORMAT_ID").comment("XA transaction format identifier."),
     i64c!("GTRID_LENGTH").comment("Length in bytes of the global XA transaction identifier."),
@@ -2031,6 +2047,7 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     mydb_def("MYDB_SEQUENCES", SEQUENCES_COLUMNS),
     mydb_def("MYDB_RECYCLEBIN", MYDB_RECYCLEBIN_COLUMNS),
     mydb_def("MYDB_DDL_JOBS", MYDB_DDL_JOBS_COLUMNS),
+    mydb_def("MYDB_INDEXES", MYDB_INDEXES_COLUMNS),
     mydb_def(
         "MYDB_PREPARED_XA_TRANSACTIONS",
         MYDB_PREPARED_XA_TRANSACTIONS_COLUMNS,
@@ -2696,6 +2713,7 @@ fn rows(
             Ok(db.recyclebin_entries()?.iter().map(crate::recyclebin::metadata_row).collect())
         },
         ("information_schema", "mydb_ddl_jobs") => Ok(mydb_ddl_jobs_rows(db)),
+        ("information_schema", "mydb_indexes") => Ok(mydb_indexes_rows(db, request)),
         ("information_schema", "mydb_prepared_xa_transactions") => Ok(mydb_prepared_xa_transactions_rows(db)),
         ("information_schema", "mydb_cursors") => Ok(mydb_cursors_rows(db)),
         ("information_schema", "mydb_caches") => Ok(mydb_caches_rows(db)),
@@ -8221,6 +8239,60 @@ fn mydb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
             ]);
         }
     }
+    rows
+}
+
+fn mydb_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<Vec<Value>> {
+    use crate::storage::schema::IndexState;
+
+    let visibility = Visibility::compute(db);
+    let catalog = db.catalog();
+    let cleanup = db.global_index_cleanup_jobs();
+    let mut rows = Vec::new();
+    visit_requested_table_descriptors(db, &catalog, request, |table| {
+        if !visibility.table_visible(&table.database, &table.name) {
+            return;
+        }
+        for index in &table.indexes {
+            let members = index
+                .global
+                .and_then(|_| table.partitioning.as_ref())
+                .map(|partitioning| &partitioning.global_index_members);
+            let pending_cleanup = members.map_or(0, |members| {
+                cleanup
+                    .get(&table.id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(next_index, source_ids)| {
+                        *next_index <= index.index_id
+                            && source_ids.iter().any(|&id| {
+                                members.is_retired(
+                                    crate::storage::global_index::GlobalIndexMemberId(id),
+                                )
+                            })
+                    })
+                    .count()
+            });
+            rows.push(vec![
+                s(&table.database),
+                s(&table.name),
+                s(&index.name),
+                s(if index.is_global() { "GLOBAL" } else { "LOCAL" }),
+                Value::UInt(
+                    index
+                        .global
+                        .map_or(table.active_generation.max(1), |meta| meta.file_generation),
+                ),
+                s(match index.state {
+                    IndexState::Public => "PUBLIC",
+                    IndexState::Building => "BUILDING",
+                }),
+                Value::UInt(members.map_or(0, |members| members.active_count() as u64)),
+                Value::UInt(members.map_or(0, |members| members.retired_count() as u64)),
+                Value::UInt(pending_cleanup as u64),
+            ]);
+        }
+    });
     rows
 }
 

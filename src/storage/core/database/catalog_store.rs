@@ -11,6 +11,7 @@ pub(super) struct CatalogManager {
     /// Stable object/storage id -> normalized table key.  This is the small
     /// startup-resident object-header index; child descriptors remain lazy.
     table_keys_by_id: RwLock<HashMap<u64, String>>,
+    rebound_tables: parking_lot::RwLock<HashMap<u64, u64>>,
     table_headers: RwLock<HashMap<String, Arc<TableSchema>>>,
     descriptor_cache: Mutex<DescriptorCacheState>,
     dd_rows_by_object: RwLock<HashMap<(u64, u64), Vec<RowId>>>,
@@ -98,6 +99,7 @@ impl CatalogManager {
             .map(|mib| mib.saturating_mul(1024 * 1024))
             .unwrap_or(default_limit);
         let table_keys_by_id = Self::table_key_index(&catalog);
+        let rebound_tables = Self::rebound_table_index(&catalog);
         let table_headers: HashMap<String, Arc<TableSchema>> = catalog
             .tables
             .iter()
@@ -129,6 +131,7 @@ impl CatalogManager {
             row_security,
             live: RwLock::new(catalog),
             table_keys_by_id: RwLock::new(table_keys_by_id),
+            rebound_tables: parking_lot::RwLock::new(rebound_tables),
             table_headers: RwLock::new(table_headers),
             descriptor_cache: Mutex::new(DescriptorCacheState::default()),
             dd_rows_by_object: RwLock::new(HashMap::new()),
@@ -276,6 +279,15 @@ impl CatalogManager {
         keys
     }
 
+    fn rebound_table_index(catalog: &Catalog) -> HashMap<u64, u64> {
+        catalog.tables.values().filter(|table| table.object_id != table.id)
+            .map(|table| (table.object_id, table.id)).collect()
+    }
+
+    fn rebound_table_id(&self, object_id: u64) -> Option<u64> {
+        self.rebound_tables.read().get(&object_id).copied()
+    }
+
     fn replace_live(&self, catalog: Catalog) -> Result<(), QueryError> {
         self.row_security.reset(catalog.tables.values())?;
         let _publication = self.publication.lock();
@@ -296,6 +308,7 @@ impl CatalogManager {
             }
         }
         let keys = Self::table_key_index(&catalog);
+        let rebound = Self::rebound_table_index(&catalog);
         let table_id_highwater = catalog.next_table_id;
         let sequence_id_highwater = catalog.next_sequence_id;
         let has_foreign_keys = catalog
@@ -318,6 +331,7 @@ impl CatalogManager {
                 "catalog id index lock poisoned",
             )
         })? = keys;
+        *self.rebound_tables.write() = rebound;
         *self.table_headers.write().map_err(|_| {
             error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -388,6 +402,12 @@ impl CatalogManager {
     /// Release the startup-resident header and descriptor accounting only
     /// after the DROP catalog transaction has committed.
     fn forget_dropped_table(&self, key: &str, table: &TableSchema) {
+        {
+            let mut rebound = self.rebound_tables.write();
+            if rebound.get(&table.object_id) == Some(&table.id) {
+                rebound.remove(&table.object_id);
+            }
+        }
         if let Ok(mut headers) = self.table_headers.write() {
             if headers.get(key).is_some_and(|header| header.id == table.id) {
                 let header = headers.remove(key).expect("header checked above");
@@ -614,6 +634,8 @@ impl CatalogManager {
                         let old = headers.get(key).filter(|old| old.id == *id)?;
                         Some((
                             key.clone(),
+                            old.object_id,
+                            old.id,
                             std::iter::once(old.id)
                                 .chain(old.storage_ids())
                                 .collect::<Vec<_>>(),
@@ -626,8 +648,21 @@ impl CatalogManager {
             .iter()
             .filter_map(|(_, current)| current.clone())
             .collect::<Vec<_>>();
+        {
+            let mut rebound = self.rebound_tables.write();
+            for (_, object_id, id, _) in &old_aliases {
+                if rebound.get(object_id) == Some(id) {
+                    rebound.remove(object_id);
+                }
+            }
+            for (_, table) in &descriptors {
+                if table.object_id != table.id {
+                    rebound.insert(table.object_id, table.id);
+                }
+            }
+        }
         if let Ok(mut keys) = self.table_keys_by_id.write() {
-            for (key, aliases) in old_aliases {
+            for (key, _, _, aliases) in old_aliases {
                 for id in aliases {
                     if keys.get(&id) == Some(&key) {
                         keys.remove(&id);

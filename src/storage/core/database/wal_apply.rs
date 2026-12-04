@@ -370,6 +370,9 @@ impl Database {
                 }
                 self.invalidate_buffer_pool_path(path)?;
             }
+            WalPayload::GlobalIndexImage { path, offset, total, bytes } => {
+                self.stage_replica_global_index_baseline(lsn, path, *offset, *total, bytes)?;
+            }
             WalPayload::VectorIndexBatch { .. } | WalPayload::VectorIndexModel { .. } => {
                 self.note_replica_vector_record(record)?
             }
@@ -789,6 +792,7 @@ impl Database {
                 self.invalidate_buffer_pool_path(path)?;
             }
             WalPayload::IndexBatch { path, ops } => {
+                self.await_replica_global_index_baselines(Some(path), false)?;
                 self.apply_index_batch_record(path, lsn, txn_id, ops)?;
             }
             WalPayload::IndexInsert { path, key, row_id } => {
@@ -941,6 +945,12 @@ impl Database {
                 self.invalidate_buffer_pool_path(path)?;
             }
             WalPayload::FileDelete { path, .. } => {
+                let pending_image = self.replica_vector_state.lock().images.contains_key(path);
+                if pending_image && path.ends_with(".idx") {
+                    self.await_replica_global_index_baselines(Some(path), true)?;
+                    self.replica_vector_state.lock().images.remove(path);
+                    let _ = fs::remove_file(self.data_dir.join(path).with_extension("idx.incoming"));
+                }
                 heap_redo.files.remove(path);
                 if let Err(err) = std::fs::remove_file(self.data_dir.join(path)) {
                     if err.kind() != std::io::ErrorKind::NotFound {
@@ -1203,19 +1213,40 @@ impl Database {
         // Startup keeps compact catalog headers without index definitions.
         // Resolve through the bounded descriptor cache by physical storage ID;
         // a numeric index ID must never be reinterpreted as a SQL index name.
-        let table = self.table_by_id(info.table_id)?;
-        let index = if let Ok(index_id) = info.part.parse::<u64>() {
-            table
-                .indexes
-                .iter()
-                .find(|index| index.index_id == index_id)
-        } else {
-            table
-                .indexes
-                .iter()
-                .find(|index| crate::storage::naming::sanitize_fs_name(&index.name) == info.part)
-        }?;
-        Some((info.table_id, index.name.clone()))
+        let generation = relative
+            .rsplit('/')
+            .nth(1)
+            .and_then(|part| part.parse::<u64>().ok());
+        let index_id = info.part.parse::<u64>().ok();
+        let resolve = |table: Arc<TableSchema>, local_storage: bool| {
+            let index = table.indexes.iter().find(|index| {
+                if index.is_global() && index.state != IndexState::Public {
+                    return false;
+                }
+                index_id.map_or_else(
+                    || crate::storage::naming::sanitize_fs_name(&index.name) == info.part,
+                    |id| index.index_id == id,
+                ) && index.global.is_none_or(|global| Some(global.file_generation) == generation)
+            })?;
+            let storage_id = if let Some(global) = index.global {
+                if global.owner(table.object_id) != info.table_id
+                    || generation != Some(global.file_generation)
+                {
+                    return None;
+                }
+                table.id
+            } else if local_storage {
+                info.table_id
+            } else {
+                return None;
+            };
+            Some((storage_id, index.name.clone()))
+        };
+        // A global generation is independent of the owner's current heap ID,
+        // including repairs after a whole-table copy.
+        self.catalog.rebound_table_id(info.table_id)
+            .and_then(|owner| resolve(self.table_by_id(owner)?, false))
+            .or_else(|| self.table_by_id(info.table_id).and_then(|table| resolve(table, true)))
     }
 
     fn apply_begin_txn(&self, txn_id: u64, start_scn: u64, lsn: u64) {
@@ -1310,6 +1341,12 @@ impl Database {
             if let Some(table) = self.table_by_id(id) {
                 old_tables.push(table);
             }
+        }
+        if !old_tables.is_empty()
+            || self.applier_dd_dirty_txns.lock().get(&txn_id).is_some_and(|delta| delta.dd_touched)
+        {
+            // Do not wait for baseline I/O while excluding SQL readers.
+            self.await_replica_global_index_baselines(None, false)?;
         }
         let requests: Vec<_> = old_tables
             .iter()
@@ -1909,7 +1946,9 @@ impl Database {
                                 .find(|index| index.name.eq_ignore_ascii_case(&index_name))
                         })
                         .is_none_or(|index| {
-                            !index.is_fulltext() && !index.has_multi_valued_parts()
+                            !index.is_global()
+                                && !index.is_fulltext()
+                                && !index.has_multi_valued_parts()
                         });
                     self.index_repair_state.register(
                         txn_id,
@@ -1997,6 +2036,7 @@ fn replica_payload_is_write(payload: &WalPayload) -> bool {
 fn replica_payload_path(payload: &WalPayload) -> Option<&str> {
     match payload {
         WalPayload::VectorIndexImage { path, .. }
+        | WalPayload::GlobalIndexImage { path, .. }
         | WalPayload::VectorIndexManifest { path, .. }
         | WalPayload::PageUpdate { path, .. }
         | WalPayload::PageDelta { path, .. }

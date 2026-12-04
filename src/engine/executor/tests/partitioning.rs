@@ -2765,6 +2765,252 @@ fn drop_partitioned_table_removes_all_partition_files() {
 }
 
 #[test]
+fn partition_index_scope_builds_and_uses_global_btrees() {
+    std::fs::create_dir_all("/tmp/mydb").unwrap();
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_test_engine(dir.path());
+    engine.execute("CREATE TABLE t (id INT, p INT, PRIMARY KEY (id,p) LOCAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("CREATE INDEX by_id ON t (id) LOCAL")
+        .unwrap();
+    engine
+        .execute("ALTER TABLE t DROP INDEX by_id, ADD INDEX by_id (id) GLOBAL, LOCK=NONE")
+        .unwrap();
+    engine.execute("INSERT INTO t VALUES (1,0),(1,1)").unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM t FORCE INDEX(by_id) WHERE id=1 ORDER BY p"
+        ),
+        vec![vec![Value::Int(0)], vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        engine
+            .execute("ALTER TABLE t ADD UNIQUE KEY uq (id) LOCAL")
+            .unwrap_err()
+            .code(),
+        1503
+    );
+    let error = engine
+        .execute("CREATE UNIQUE INDEX uq ON t (id) GLOBAL ALGORITHM=INPLACE LOCK=NONE")
+        .unwrap_err();
+    assert_eq!(error.code(), 1062);
+
+    engine.execute("CREATE TABLE g (id INT, p INT, k INT, PRIMARY KEY (id) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("INSERT INTO g VALUES (10,0,7),(20,1,7)")
+        .unwrap();
+    assert_eq!(
+        engine
+            .execute("INSERT INTO g VALUES (10,1,8)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    let point = partition_test_rows(&engine, "EXPLAIN SELECT p FROM g WHERE id=10");
+    assert!(
+        point
+            .iter()
+            .flatten()
+            .any(|value| crate::storage::value_to_string(value).contains("global index")),
+        "{point:?}"
+    );
+    engine
+        .execute("CREATE INDEX ix_k ON g (k) GLOBAL ALGORITHM=INPLACE LOCK=NONE")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM g FORCE INDEX(ix_k) WHERE k=7 ORDER BY id"
+        ),
+        vec![vec![Value::Int(10)], vec![Value::Int(20)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM g PARTITION(p1) FORCE INDEX(ix_k) WHERE k=7"
+        ),
+        vec![vec![Value::Int(20)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM g FORCE INDEX(ix_k) WHERE k IN (4, 7, 7, 9) ORDER BY id"
+        ),
+        vec![vec![Value::Int(10)], vec![Value::Int(20)]]
+    );
+    let plan = partition_test_rows(
+        &engine,
+        "EXPLAIN SELECT id FROM g FORCE INDEX(ix_k) WHERE k>=7 AND k<8",
+    );
+    assert!(
+        plan.iter()
+            .flatten()
+            .any(|value| crate::storage::value_to_string(value).contains("global index")),
+        "{plan:?}"
+    );
+    assert_eq!(partition_test_rows(&engine,
+        "SELECT id FROM g PARTITION(p1) FORCE INDEX(ix_k) WHERE k>=7 AND k<8 ORDER BY k DESC LIMIT 1"),
+        vec![vec![Value::Int(20)]]);
+    assert!(
+        partition_test_rows(&engine, "SELECT id FROM g FORCE INDEX(ix_k) WHERE k>7").is_empty()
+    );
+    assert_eq!(partition_test_rows(&engine, "SELECT INDEX_NAME, INDEX_SCOPE, STATE, ACTIVE_MEMBERS FROM information_schema.MYDB_INDEXES WHERE TABLE_SCHEMA='test' AND TABLE_NAME='g' ORDER BY INDEX_NAME"),
+        vec![
+            vec![Value::String("ix_k".into()), Value::String("GLOBAL".into()), Value::String("PUBLIC".into()), Value::UInt(2)],
+            vec![Value::String("PRIMARY".into()), Value::String("GLOBAL".into()), Value::String("PUBLIC".into()), Value::UInt(2)],
+        ]);
+    let ddl = partition_test_rows(&engine, "SHOW CREATE TABLE g");
+    let ddl = crate::storage::value_to_string(&ddl[0][1]);
+    assert!(ddl.contains("PRIMARY KEY (`id`) GLOBAL"), "{ddl}");
+    assert!(ddl.contains("KEY `ix_k` (`k`) GLOBAL"), "{ddl}");
+
+    engine
+        .execute("INSERT INTO g VALUES (20,0,8) ON DUPLICATE KEY UPDATE p=0, k=8")
+        .unwrap();
+    engine.execute("REPLACE INTO g VALUES (10,1,9)").unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p, k FROM g FORCE INDEX(PRIMARY) WHERE id=20"
+        ),
+        vec![vec![Value::Int(0), Value::Int(8)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p, k FROM g FORCE INDEX(PRIMARY) WHERE id=10"
+        ),
+        vec![vec![Value::Int(1), Value::Int(9)]]
+    );
+
+    engine
+        .execute("CREATE TABLE pk_add (id INT, p INT) PARTITION BY HASH(p) PARTITIONS 2")
+        .unwrap();
+    engine
+        .execute("INSERT INTO pk_add VALUES (5,0),(6,1)")
+        .unwrap();
+    engine
+        .execute("ALTER TABLE pk_add ADD PRIMARY KEY(id) GLOBAL, LOCK=NONE")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM pk_add FORCE INDEX(PRIMARY) WHERE id=6"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        engine
+            .execute("INSERT INTO pk_add VALUES (5,1)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+
+    let original = engine.database().table("test.g").unwrap();
+    engine.execute("ANALYZE TABLE g").unwrap();
+    engine
+        .execute("ALTER TABLE g ANALYZE PARTITION p1")
+        .unwrap();
+    engine
+        .execute("ALTER TABLE g RENAME INDEX ix_k TO ix_renamed")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM g FORCE INDEX(ix_renamed) WHERE k=9"
+        ),
+        vec![vec![Value::Int(10)]]
+    );
+    engine.execute("TRUNCATE TABLE g").unwrap();
+    let truncated = engine.database().table("test.g").unwrap();
+    assert_eq!(original.object_id, truncated.object_id);
+    assert_ne!(original.indexes[0].global, truncated.indexes[0].global);
+    assert!(
+        partition_test_rows(&engine, "SELECT id FROM g FORCE INDEX(PRIMARY) WHERE id=10")
+            .is_empty()
+    );
+    engine.execute("INSERT INTO g VALUES(10,0,2)").unwrap();
+    engine
+        .execute("INSERT INTO g VALUES(11,1,5),(12,0,3),(13,1,4)")
+        .unwrap();
+    engine
+        .execute("CREATE INDEX ix_partial ON g (k) GLOBAL WHERE k>=4")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM g FORCE INDEX(ix_partial) WHERE k>=4 ORDER BY id"
+        ),
+        vec![vec![Value::Int(11)], vec![Value::Int(13)]],
+    );
+    assert_eq!(partition_test_rows(&engine,
+        "SELECT id FROM g FORCE INDEX(ix_renamed) WHERE k>=2 AND k<=5 ORDER BY k DESC LIMIT 2 OFFSET 1"),
+        vec![vec![Value::Int(13)], vec![Value::Int(12)]]);
+    engine
+        .execute("ALTER TABLE g DROP INDEX ix_renamed")
+        .unwrap();
+    engine.execute("ALTER TABLE g DROP PRIMARY KEY").unwrap();
+    engine.execute("INSERT INTO g VALUES(10,1,3)").unwrap();
+
+    engine
+        .execute("CREATE UNIQUE INDEX invisible_key ON pk_add (p) GLOBAL INVISIBLE")
+        .unwrap();
+    assert_eq!(
+        engine
+            .execute("INSERT INTO pk_add VALUES(7,0)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    engine
+        .execute("ALTER TABLE pk_add ALTER INDEX invisible_key VISIBLE")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM pk_add FORCE INDEX(invisible_key) WHERE p=0"
+        ),
+        vec![vec![Value::Int(5)]]
+    );
+}
+
+#[test]
+fn partition_index_scope_releases_keys_when_members_are_retired() {
+    std::fs::create_dir_all("/tmp/mydb").unwrap();
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_test_engine(dir.path());
+    engine.execute("CREATE TABLE m (id INT, p INT, PRIMARY KEY (id) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20))").unwrap();
+    engine.execute("INSERT INTO m VALUES(1,0),(2,10)").unwrap();
+    engine
+        .execute("ALTER TABLE m ADD PARTITION (PARTITION p2 VALUES LESS THAN(30)), LOCK=NONE")
+        .unwrap();
+    assert_eq!(
+        engine
+            .execute("INSERT INTO m VALUES(1,21)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    engine.execute("ALTER TABLE m DROP PARTITION p0").unwrap();
+    engine.execute("INSERT INTO m VALUES(1,21)").unwrap();
+    engine
+        .execute("ALTER TABLE m TRUNCATE PARTITION p1, LOCK=NONE")
+        .unwrap();
+    engine.execute("INSERT INTO m VALUES(2,22)").unwrap();
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM m FORCE INDEX(PRIMARY) WHERE id=1"),
+        vec![vec![Value::Int(21)]]
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM m FORCE INDEX(PRIMARY) WHERE id=2"),
+        vec![vec![Value::Int(22)]]
+    );
+    assert!(partition_test_rows(&engine, "SELECT id FROM m PARTITION(p1)").is_empty());
+}
+
+#[test]
 fn mysql80_partition_unique_key_must_include_partition_column_on_create() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_partition_test_engine(dir.path());
@@ -5397,6 +5643,205 @@ fn partition_ddl_ambiguous_catalog_failure_requires_recovery() {
 }
 
 #[test]
+fn partition_global_index_replacement_keeps_old_constraints_until_publish() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_recovery_test_engine(dir.path());
+    engine.execute("CREATE TABLE t(id INT, p INT, u INT, PRIMARY KEY(id,p), UNIQUE KEY uq(u,p) LOCAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("INSERT INTO t VALUES(1,0,5),(1,1,6)")
+        .unwrap();
+    let replace_pk =
+        "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(id) GLOBAL, ALGORITHM=INPLACE, LOCK=NONE";
+    assert_eq!(engine.execute(replace_pk).unwrap_err().code(), 1062);
+    assert!(!engine.database().table("test.t").unwrap().indexes[0].is_global());
+    engine.execute("DELETE FROM t WHERE p=1").unwrap();
+    engine.execute(replace_pk).unwrap();
+    assert_eq!(
+        engine
+            .execute("INSERT INTO t VALUES(1,1,6)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    engine
+        .execute("ALTER TABLE t DROP INDEX uq, ADD UNIQUE INDEX uq(u) GLOBAL, LOCK=NONE")
+        .unwrap();
+    assert_eq!(
+        engine
+            .execute("INSERT INTO t VALUES(2,1,5)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    engine
+        .execute("ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(id,p) LOCAL, LOCK=NONE")
+        .unwrap();
+    engine
+        .execute("ALTER TABLE t DROP INDEX uq, ADD UNIQUE INDEX uq(u,p) LOCAL, LOCK=NONE")
+        .unwrap();
+    engine.execute("INSERT INTO t VALUES(1,1,5)").unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM t FORCE INDEX(PRIMARY) WHERE id=1 ORDER BY p"
+        ),
+        vec![vec![Value::Int(0)], vec![Value::Int(1)]]
+    );
+}
+
+#[test]
+fn partition_global_exchange_validates_retained_members_and_rebuilds_outgoing_indexes() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = std::sync::Arc::new(open_partition_recovery_test_engine(dir.path()));
+    engine.execute("CREATE TABLE t(id INT, p INT, u INT, PRIMARY KEY(id) GLOBAL, UNIQUE KEY uq(u) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(MAXVALUE))").unwrap();
+    engine
+        .execute("CREATE TABLE stage(id INT, p INT, u INT, PRIMARY KEY(id), UNIQUE KEY uq(u))")
+        .unwrap();
+    engine
+        .execute("INSERT INTO t VALUES(1,1,11),(2,11,22)")
+        .unwrap();
+    engine.execute("INSERT INTO stage VALUES(3,3,22)").unwrap();
+    assert_eq!(engine.execute("ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE stage WITHOUT VALIDATION, LOCK=NONE").unwrap_err().code(), 1062);
+    engine.execute("UPDATE stage SET id=1,u=11").unwrap();
+    let hook = engine.database().install_online_copy_publish_test_hook();
+    let worker = engine.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 9063;
+        worker.execute_with_session(
+            &mut session,
+            "ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE stage, LOCK=NONE",
+        )
+    });
+    if !hook.wait_until_reached(Duration::from_secs(5)) {
+        hook.release();
+        panic!("exchange validation not reached: {:?}", ddl.join().unwrap());
+    }
+    let updated = engine.execute("UPDATE stage SET p=4,u=14");
+    let outgoing = engine.execute("UPDATE t SET u=15 WHERE id=1");
+    hook.release();
+    updated.unwrap();
+    outgoing.unwrap();
+    ddl.join().unwrap().unwrap();
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM t FORCE INDEX(uq) WHERE u=14"),
+        vec![vec![Value::Int(4)]]
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM stage FORCE INDEX(uq) WHERE u=15"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert!(partition_test_rows(&engine, "SELECT p FROM t FORCE INDEX(uq) WHERE u=11").is_empty());
+    engine
+        .execute("ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE stage, LOCK=NONE")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM t FORCE INDEX(PRIMARY) WHERE id=1"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM stage FORCE INDEX(PRIMARY) WHERE id=1"
+        ),
+        vec![vec![Value::Int(4)]]
+    );
+    drop(engine);
+    let engine = open_partition_recovery_test_engine(dir.path());
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM t FORCE INDEX(uq) WHERE u=15"),
+        vec![vec![Value::Int(1)]]
+    );
+}
+
+#[test]
+fn partition_global_exchange_tail_rejects_new_retained_conflict() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = std::sync::Arc::new(open_partition_recovery_test_engine(dir.path()));
+    engine.execute("CREATE TABLE g(id INT, p INT, PRIMARY KEY(id) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(MAXVALUE))").unwrap();
+    engine
+        .execute("CREATE TABLE s(id INT PRIMARY KEY,p INT)")
+        .unwrap();
+    engine.execute("INSERT INTO g VALUES(1,1),(2,11)").unwrap();
+    engine.execute("INSERT INTO s VALUES(3,3)").unwrap();
+    let hook = engine.database().install_online_copy_publish_test_hook();
+    let worker = engine.clone();
+    let exchange = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 9064;
+        worker.execute_with_session(
+            &mut session,
+            "ALTER TABLE g EXCHANGE PARTITION p0 WITH TABLE s, LOCK=NONE",
+        )
+    });
+    let reached = hook.wait_until_reached(Duration::from_secs(5));
+    let update = engine.execute("UPDATE g SET id=3 WHERE id=2");
+    hook.release();
+    assert!(reached);
+    update.unwrap();
+    assert_eq!(exchange.join().unwrap().unwrap_err().code(), 1062);
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM g FORCE INDEX(PRIMARY) WHERE id=3"),
+        vec![vec![Value::Int(11)]]
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT p FROM s FORCE INDEX(PRIMARY) WHERE id=3"),
+        vec![vec![Value::Int(3)]]
+    );
+}
+
+#[test]
+fn partition_global_indexes_replay_online_layout_changes() {
+    for action in [
+        "REORGANIZE PARTITION p0 INTO(PARTITION q0 VALUES LESS THAN(5), PARTITION q1 VALUES LESS THAN(10))",
+        "REBUILD PARTITION p0",
+        "REMOVE PARTITIONING",
+    ] {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = std::sync::Arc::new(open_partition_recovery_test_engine(dir.path()));
+        engine.execute("CREATE TABLE t(id INT, p INT, v INT, PRIMARY KEY(id) GLOBAL, UNIQUE KEY uv(v) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(MAXVALUE))").unwrap();
+        engine.execute("INSERT INTO t VALUES(1,0,10),(2,8,20),(3,12,30)").unwrap();
+        let before = engine.database().table("test.t").unwrap();
+        let hook = engine.database().install_online_copy_publish_test_hook();
+        let worker = engine.clone();
+        let sql = format!("ALTER TABLE t {action}, LOCK=NONE");
+        let ddl = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 9061;
+            worker.execute_with_session(&mut session, &sql)
+        });
+        if !hook.wait_until_reached(Duration::from_secs(5)) {
+            hook.release();
+            panic!("online cutover not reached for {action}: {:?}", ddl.join().unwrap());
+        }
+        let mut writer = SessionContext::default();
+        writer.connection_id = 9062;
+        let writes = ["BEGIN", "UPDATE t SET p=11,v=11 WHERE id=1", "UPDATE t SET p=3,v=31 WHERE id=3",
+                      "DELETE FROM t WHERE id=2", "INSERT INTO t VALUES(4,6,40)", "COMMIT"]
+            .map(|sql| engine.execute_with_session(&mut writer, sql));
+        hook.release();
+        for write in writes { write.unwrap(); }
+        ddl.join().unwrap().unwrap();
+        let after = engine.database().table("test.t").unwrap();
+        assert_eq!(before.object_id, after.object_id);
+        if action == "REMOVE PARTITIONING" {
+            assert!(!after.is_partitioned());
+            assert!(after.indexes.iter().all(|index| !index.is_global()));
+        } else {
+            assert_eq!(before.partitioning.as_ref().unwrap().storage_ids_for_name("p1"), after.partitioning.as_ref().unwrap().storage_ids_for_name("p1"));
+        }
+        let check = |engine: &StorageQueryEngine| {
+            assert_eq!(partition_test_rows(engine, "SELECT id FROM t FORCE INDEX(uv) WHERE v BETWEEN 11 AND 40 ORDER BY id"),
+                vec![vec![Value::Int(1)], vec![Value::Int(3)], vec![Value::Int(4)]]);
+            assert_eq!(engine.execute("INSERT INTO t VALUES(5,15,31)").unwrap_err().code(), 1062);
+        };
+        check(&engine);
+        drop(engine);
+        check(&open_partition_recovery_test_engine(dir.path()));
+    }
+}
+
+#[test]
 fn partition_online_reorg_replays_cross_leaf_writes_and_rollback() {
     for (definition, action) in [
         ("PARTITION BY HASH(id) PARTITIONS 3", "ADD PARTITION PARTITIONS 1"),
@@ -5635,6 +6080,33 @@ fn partition_ddl_process_crash_child() {
         return;
     };
     let engine = open_partition_recovery_test_engine(std::path::Path::new(&path));
+    let kind = std::env::var("MYDB_PARTITION_CRASH_KIND");
+    if kind
+        .as_ref()
+        .is_ok_and(|value| value.starts_with("global_"))
+    {
+        engine.execute("CREATE TABLE t(id INT, p INT, k INT, PRIMARY KEY(id) GLOBAL, KEY ix_k(k) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20))").unwrap();
+        engine
+            .execute("INSERT INTO t VALUES(1,0,5),(2,10,5)")
+            .unwrap();
+        engine.execute("UPDATE t SET k=6 WHERE id=2").unwrap();
+        let sql = match kind.as_deref().unwrap() {
+            "global_drop" => "ALTER TABLE t DROP PARTITION p0",
+            "global_build" => "CREATE INDEX ix_new ON t(k,p) GLOBAL ALGORITHM=INPLACE LOCK=NONE",
+            "global_repair" => "REPAIR TABLE t",
+            "global_copy" => "ALTER TABLE t MODIFY COLUMN k BIGINT, ALGORITHM=COPY, LOCK=NONE",
+            "global_reorg" => "ALTER TABLE t REORGANIZE PARTITION p0 INTO (PARTITION pa VALUES LESS THAN (5), PARTITION pb VALUES LESS THAN (10)), LOCK=NONE",
+            "global_remove" => "ALTER TABLE t REMOVE PARTITIONING, LOCK=NONE",
+            "global_exchange" => {
+                engine.execute("CREATE TABLE stage(id INT PRIMARY KEY, p INT, k INT, KEY ix_k(k))").unwrap();
+                engine.execute("INSERT INTO stage VALUES(3,1,7)").unwrap();
+                "ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE stage, LOCK=NONE"
+            }
+            other => panic!("unknown crash fixture {other}"),
+        };
+        engine.execute(sql).unwrap();
+        panic!("global partition crash injection was not reached");
+    }
     engine.execute(if std::env::var("MYDB_PARTITION_CRASH_KIND").as_deref() == Ok("add") {
             "CREATE TABLE t(id INT PRIMARY KEY, payload TEXT, INDEX ip(payload(8))) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10))"
         } else { "CREATE TABLE t(id INT PRIMARY KEY, payload TEXT, INDEX ip(payload(8))) PARTITION BY HASH(id) PARTITIONS 2" }).unwrap();
@@ -5651,6 +6123,265 @@ fn partition_ddl_process_crash_child() {
         )
         .unwrap();
     panic!("crash injection was not reached");
+}
+
+#[test]
+fn partition_global_index_covering_merge_join_and_parallel_scan() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE g(id INT, p INT, a INT, b INT, PRIMARY KEY(id) GLOBAL, KEY ga(a) GLOBAL INCLUDE (p), KEY lb(b)) PARTITION BY HASH(p) PARTITIONS 4").unwrap();
+    engine
+        .execute("INSERT INTO g VALUES(1,0,1,9),(2,1,8,2),(3,2,1,2),(4,3,1,3),(5,0,1,2)")
+        .unwrap();
+    engine.db_for_tests().gc_committed_txn_slots();
+    let before = engine
+        .db_for_tests()
+        .storage_status()
+        .index_page_max_trx_shortcut_hits;
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM g PARTITION(p0,p2) FORCE INDEX(ga) WHERE a=1 ORDER BY p"
+        ),
+        vec![
+            vec![Value::Int(0)],
+            vec![Value::Int(0)],
+            vec![Value::Int(2)]
+        ],
+    );
+    assert!(
+        engine
+            .db_for_tests()
+            .storage_status()
+            .index_page_max_trx_shortcut_hits
+            > before
+    );
+    for (predicate, operation, expected) in [
+        ("a=1 OR b=2", "union", vec![1, 2, 3, 4, 5]),
+        ("a=1 AND b=2", "intersection", vec![3, 5]),
+    ] {
+        let sql =
+            format!("SELECT /*+ INDEX_MERGE(g ga lb) */ id FROM g WHERE {predicate} ORDER BY id");
+        let explain = explain_analyze_tree(&engine, &sql);
+        assert!(
+            explain.contains("Index merge") && explain.contains(operation),
+            "{explain}"
+        );
+        assert_eq!(
+            partition_test_rows(&engine, &sql),
+            expected
+                .into_iter()
+                .map(|id| vec![Value::Int(id)])
+                .collect::<Vec<_>>()
+        );
+    }
+    engine
+        .execute("CREATE TABLE probe(seq INT PRIMARY KEY, k INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO probe VALUES(1,1),(2,3),(3,1),(4,99),(5,NULL)")
+        .unwrap();
+    let join = "SELECT /*+ INDEX_NLJ(probe g) NO_HASH_JOIN(probe g) */ probe.seq,g.p FROM probe LEFT JOIN g PARTITION(p0,p2) ON g.id=probe.k ORDER BY probe.seq";
+    let explain = explain_analyze_tree(&engine, join);
+    assert!(
+        explain.to_ascii_lowercase().contains("index nested loop"),
+        "{explain}"
+    );
+    assert_eq!(
+        partition_test_rows(&engine, join),
+        vec![
+            vec![Value::Int(1), Value::Int(0)],
+            vec![Value::Int(2), Value::Int(2)],
+            vec![Value::Int(3), Value::Int(0)],
+            vec![Value::Int(4), Value::Null],
+            vec![Value::Int(5), Value::Null],
+        ]
+    );
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET @probe_calls=0")
+        .unwrap();
+    let join = "SELECT /*+ INDEX_NLJ(probe g) NO_HASH_JOIN(probe g) */ probe.seq FROM probe JOIN g PARTITION(p0,p2) ON g.id=probe.k AND g.p+(@probe_calls:=@probe_calls+1)>0 ORDER BY probe.seq";
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(&mut session, join)
+        .unwrap()
+        .materialize()
+        .unwrap()
+    else {
+        panic!("expected join result");
+    };
+    assert_eq!(result.rows.len(), 3);
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(&mut session, "SELECT @probe_calls")
+        .unwrap()
+    else {
+        panic!("expected probe count");
+    };
+    assert_eq!(result.rows[0][0].to_display_string(), "3");
+    engine
+        .execute("INSERT INTO g SELECT n+100,n%4,n+1000,n FROM generate_series(1,4096) s(n)")
+        .unwrap();
+    let range = "SELECT /*+ PARALLEL(2) */ id,a FROM g FORCE INDEX(ga) WHERE a>=1 ORDER BY a,id";
+    let serial = "SELECT /*+ NO_PARALLEL */ id,a FROM g FORCE INDEX(ga) WHERE a>=1 ORDER BY a,id";
+    let explain = explain_analyze_tree(&engine, range);
+    assert!(
+        explain.to_ascii_lowercase().contains("parallel index"),
+        "{explain}"
+    );
+    assert_eq!(
+        partition_test_rows(&engine, range),
+        partition_test_rows(&engine, serial)
+    );
+    let descending =
+        "SELECT /*+ PARALLEL(2) */ id,a FROM g FORCE INDEX(ga) WHERE a>=1001 ORDER BY a DESC";
+    let serial_desc =
+        "SELECT /*+ NO_PARALLEL */ id,a FROM g FORCE INDEX(ga) WHERE a>=1001 ORDER BY a DESC";
+    let explain = explain_analyze_tree(&engine, descending);
+    assert!(
+        explain.to_ascii_lowercase().contains("parallel index"),
+        "{explain}"
+    );
+    assert_eq!(
+        partition_test_rows(&engine, descending),
+        partition_test_rows(&engine, serial_desc)
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "CHECK TABLE g")[0][3],
+        Value::String("OK".into())
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "ALTER TABLE g CHECK PARTITION p0, LOCK=NONE")[0][3],
+        Value::String("OK".into())
+    );
+}
+
+#[test]
+fn partition_global_indexes_recover_moving_publications() {
+    for (kind, stage) in [
+        ("global_reorg", "swap"),
+        ("global_remove", "swap"),
+        ("global_exchange", "exchange"),
+    ] {
+        for committed in [false, true] {
+            let point = match (stage, committed) {
+                ("exchange", false) => "abort_exchange_before_commit",
+                ("exchange", true) => "abort_exchange_after_commit",
+                (_, false) => "abort_before_swap",
+                (_, true) => "abort_after_swap",
+            };
+            let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+            let log_path = dir.path().join("child.log");
+            let log = std::fs::File::create(&log_path).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
+                    "--nocapture",
+                ])
+                .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
+                .env("MYDB_PARTITION_CRASH_KIND", kind)
+                .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(86),
+                "{kind}/{point}: {}",
+                std::fs::read_to_string(log_path).unwrap()
+            );
+            let engine = open_partition_recovery_test_engine(dir.path());
+            let exchanged = committed && kind == "global_exchange";
+            let expected_id = if exchanged { 3 } else { 1 };
+            assert_eq!(
+                partition_test_rows(
+                    &engine,
+                    "SELECT id FROM t FORCE INDEX(ix_k) WHERE k BETWEEN 5 AND 7 ORDER BY id"
+                ),
+                vec![
+                    vec![Value::Int(expected_id.min(2))],
+                    vec![Value::Int(expected_id.max(2))]
+                ],
+                "{kind}/{point}",
+            );
+            assert_eq!(
+                engine
+                    .execute(&format!("INSERT INTO t VALUES({expected_id},11,8)"))
+                    .unwrap_err()
+                    .code(),
+                1062
+            );
+            let table = engine.database().table("test.t").unwrap();
+            assert_eq!(
+                table.is_partitioned(),
+                !(committed && kind == "global_remove")
+            );
+            if kind == "global_reorg" {
+                assert_eq!(
+                    partition_names(&engine, "t").len(),
+                    if committed { 3 } else { 2 }
+                );
+            }
+            if kind == "global_exchange" {
+                assert_eq!(
+                    partition_test_rows(
+                        &engine,
+                        "SELECT id FROM stage FORCE INDEX(ix_k) WHERE k BETWEEN 5 AND 7"
+                    ),
+                    vec![vec![Value::Int(if committed { 1 } else { 3 })]],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn partition_global_indexes_recover_across_drop_publication() {
+    std::fs::create_dir_all("/tmp/mydb").unwrap();
+    for (point, committed) in [("abort_before_swap", false), ("abort_after_swap", true)] {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let log_path = dir.path().join("child.log");
+        let log = std::fs::File::create(&log_path).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
+                "--nocapture",
+            ])
+            .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
+            .env("MYDB_PARTITION_CRASH_KIND", "global_drop")
+            .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .status()
+            .unwrap();
+        assert_eq!(
+            status.code(),
+            Some(86),
+            "{}",
+            std::fs::read_to_string(log_path).unwrap()
+        );
+        let engine = open_partition_recovery_test_engine(dir.path());
+        assert_eq!(
+            partition_test_rows(&engine, "SELECT id FROM t FORCE INDEX(ix_k) WHERE k=6"),
+            vec![vec![Value::Int(2)]]
+        );
+        let old = partition_test_rows(&engine, "SELECT id FROM t FORCE INDEX(ix_k) WHERE k=5");
+        if committed {
+            assert!(old.is_empty());
+            engine.execute("INSERT INTO t VALUES(1,11,8)").unwrap();
+        } else {
+            assert_eq!(old, vec![vec![Value::Int(1)]]);
+            assert_eq!(
+                engine
+                    .execute("INSERT INTO t VALUES(1,11,8)")
+                    .unwrap_err()
+                    .code(),
+                1062
+            );
+        }
+    }
 }
 
 #[test]
@@ -6810,4 +7541,212 @@ fn audit1123_partition_identifiers_count_characters() {
     );
     let too_long = "分".repeat(65);
     assert_eq!(engine.execute(&format!("CREATE TABLE long_part(k INT) PARTITION BY RANGE(k)(PARTITION `{too_long}` VALUES LESS THAN MAXVALUE)")).unwrap_err().code(),1059);
+}
+
+#[test]
+fn partition_global_index_column_copy_and_collation_rekey() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_recovery_test_engine(dir.path());
+    engine.execute("CREATE TABLE rekey(id INT, p INT, k VARCHAR(40), PRIMARY KEY(id) GLOBAL, UNIQUE KEY uk(k) GLOBAL) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("INSERT INTO rekey VALUES(1,0,'Alpha'),(2,1,'alpha')")
+        .unwrap();
+    let before = engine.database().table("test.rekey").unwrap();
+    let convert = "ALTER TABLE rekey CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci, ALGORITHM=COPY, LOCK=NONE";
+    assert_eq!(engine.execute(convert).unwrap_err().code(), 1062);
+    assert_eq!(engine.database().table("test.rekey").unwrap().id, before.id);
+    engine.execute("DELETE FROM rekey WHERE id=2").unwrap();
+    let hook = engine.database().install_online_copy_publish_test_hook();
+    std::thread::scope(|threads| {
+        let ddl = threads.spawn(|| {
+            let mut session = SessionContext::default();
+            session.connection_id = 8912;
+            engine.execute_with_session(&mut session, convert)
+        });
+        let reached = hook.wait_until_reached(Duration::from_secs(10));
+        let insert = if reached {
+            Some(engine.execute("INSERT INTO rekey VALUES(2,1,'alpha')"))
+        } else {
+            None
+        };
+        hook.release();
+        let result = ddl.join().unwrap();
+        assert!(reached, "{result:?}");
+        insert.unwrap().unwrap();
+        assert_eq!(result.unwrap_err().code(), 1062);
+    });
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT id FROM rekey WHERE k='alpha'"),
+        vec![vec![Value::Int(2)]]
+    );
+    engine.execute("DELETE FROM rekey WHERE id=2").unwrap();
+    engine.execute(convert).unwrap();
+    engine
+        .execute("ALTER TABLE rekey MODIFY COLUMN id BIGINT NOT NULL, ALGORITHM=COPY, LOCK=NONE")
+        .unwrap();
+    let after = engine.database().table("test.rekey").unwrap();
+    assert_eq!(after.object_id, before.object_id);
+    assert_ne!(after.id, before.id);
+    for (old, new) in before.indexes.iter().zip(&after.indexes) {
+        assert_eq!(old.index_id, new.index_id);
+        assert_ne!(
+            old.global.unwrap().file_generation,
+            new.global.unwrap().file_generation
+        );
+    }
+    assert_eq!(
+        engine
+            .execute("INSERT INTO rekey VALUES(2,1,'ALPHA')")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    engine
+        .execute("INSERT INTO rekey VALUES(4294967296,1,'Beta')")
+        .unwrap();
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM rekey FORCE INDEX(PRIMARY) WHERE id=4294967296"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM rekey FORCE INDEX(uk) WHERE k='ALPHA'"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "CHECK TABLE rekey")[0][3],
+        Value::String("OK".into())
+    );
+}
+
+#[test]
+fn partition_global_repair_replaces_corrupt_file_and_retains_identity() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_recovery_test_engine(dir.path());
+    engine.execute("CREATE TABLE repair_global(id INT, p INT, k INT, PRIMARY KEY(id) GLOBAL, KEY ik(k) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("INSERT INTO repair_global VALUES(1,0,5),(2,1,6)")
+        .unwrap();
+    let db = engine.database();
+    db.checkpoint().unwrap();
+    let before = db.table("test.repair_global").unwrap();
+    let primary = before.indexes.iter().find(|index| index.primary).unwrap();
+    let global = primary.global.unwrap();
+    let path = crate::storage::naming::index_object_path_by_id(
+        dir.path(),
+        global.owner(before.object_id),
+        global.file_generation,
+        primary.index_id,
+        "idx",
+    );
+    std::fs::remove_file(&path).unwrap();
+    let secondary = before
+        .indexes
+        .iter()
+        .find(|index| index.name == "ik")
+        .unwrap();
+    let global = secondary.global.unwrap();
+    let path = crate::storage::naming::index_object_path_by_id(
+        dir.path(),
+        global.owner(before.object_id),
+        global.file_generation,
+        secondary.index_id,
+        "idx",
+    );
+    std::fs::write(path, b"damaged index header").unwrap();
+    let rows = partition_test_rows(&engine, "REPAIR TABLE repair_global");
+    assert_eq!(rows[0][3], Value::String("OK".into()), "{rows:?}");
+    let after = db.table("test.repair_global").unwrap();
+    let repaired = after.indexes.iter().find(|index| index.primary).unwrap();
+    assert_eq!(repaired.index_id, primary.index_id);
+    assert_ne!(
+        repaired.global.unwrap().file_generation,
+        primary.global.unwrap().file_generation
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p FROM repair_global FORCE INDEX(PRIMARY) WHERE id=2"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        engine
+            .execute("INSERT INTO repair_global VALUES(1,1,7)")
+            .unwrap_err()
+            .code(),
+        1062
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "CHECK TABLE repair_global")[0][3],
+        Value::String("OK".into())
+    );
+}
+
+#[test]
+fn partition_global_index_baselines_recover_across_publication() {
+    for kind in ["global_build", "global_repair", "global_copy"] {
+        for committed in [false, true] {
+            let point = match (kind, committed) {
+                ("global_copy", false) => "abort_before_swap",
+                ("global_copy", true) => "abort_after_swap",
+                (_, false) => "abort_global_index_before_publish",
+                (_, true) => "abort_global_index_after_publish",
+            };
+            let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
+                ])
+                .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
+                .env("MYDB_PARTITION_CRASH_KIND", kind)
+                .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(86),
+                "{kind}/{point}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let engine = open_partition_recovery_test_engine(dir.path());
+            let table = engine.database().table("test.t").unwrap();
+            assert_eq!(
+                table.iter_public_indexes().any(|i| i.name == "ix_new"),
+                committed && kind == "global_build"
+            );
+            assert_eq!(
+                table
+                    .iter_public_indexes()
+                    .find(|i| i.primary)
+                    .unwrap()
+                    .global
+                    .unwrap()
+                    .file_generation
+                    > 1,
+                committed && matches!(kind, "global_copy" | "global_repair")
+            );
+            assert_eq!(
+                partition_test_rows(&engine, "SELECT id FROM t FORCE INDEX(ix_k) WHERE k=6"),
+                vec![vec![Value::Int(2)]]
+            );
+            assert_eq!(
+                engine
+                    .execute("INSERT INTO t VALUES(1,10,9)")
+                    .unwrap_err()
+                    .code(),
+                1062
+            );
+            assert_eq!(
+                partition_test_rows(&engine, "CHECK TABLE t")[0][3],
+                Value::String("OK".into())
+            );
+        }
+    }
 }

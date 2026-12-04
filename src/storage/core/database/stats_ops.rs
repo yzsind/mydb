@@ -1462,6 +1462,7 @@ impl Database {
             let mut leaf_schema = table.clone();
             leaf_schema.id = storage_id;
             leaf_schema.partitioning = None;
+            leaf_schema.indexes.retain(|index| !index.is_global());
             let (leaf, _) = self.collect_table_stats_with_sample_pages_and_zone(
                 &leaf_schema,
                 None,
@@ -1877,7 +1878,7 @@ impl Database {
                     }
                     correlation
                 };
-                let total_pages = if table.is_partitioned() {
+                let total_pages = if table.is_partitioned() && !index.is_global() {
                     partition_stats
                         .keys()
                         .map(|storage_id| self.index_page_count(*storage_id, &index.name))
@@ -2758,7 +2759,10 @@ impl Database {
         row_count: u64,
         sample_prefixes: bool,
     ) -> (Option<f64>, Vec<Option<u64>>) {
-        if !index.index_type.eq_ignore_ascii_case("BTREE") || index.fulltext.is_some() {
+        if index.is_global()
+            || !index.index_type.eq_ignore_ascii_case("BTREE")
+            || index.fulltext.is_some()
+        {
             return (None, Vec::new());
         }
         const MAX_SAMPLE_LEAVES: usize = 128;

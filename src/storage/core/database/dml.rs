@@ -4852,11 +4852,15 @@ impl Database {
     /// Vector graphs have their own storage format and are not B-trees.
     pub(crate) fn check_table_index_integrity(&self, table: &TableSchema) -> Vec<String> {
         let mut problems = Vec::new();
-        for sid in table.storage_ids() {
-            for index in table
-                .iter_public_indexes()
-                .filter(|index| !index.is_vector())
-            {
+        let mut storage_ids = table.storage_ids();
+        if table.indexes.iter().any(IndexSchema::is_global) {
+            storage_ids.push(table.id);
+        }
+        for sid in storage_ids {
+            for index in table.iter_public_indexes().filter(|index| {
+                !index.is_vector()
+                    && (!table.is_partitioned() || index.is_global() == (sid == table.id))
+            }) {
                 let result = (|| {
                     let handle = self.index_handle(sid, &index.name)?;
                     #[cfg(test)]
@@ -4867,7 +4871,12 @@ impl Database {
                     file.validate_structure_online(|| {
                         #[cfg(test)]
                         self.pause_ddl_backfill_for_test();
-                    })
+                    })?;
+                    drop(file);
+                    if index.is_global() {
+                        self.check_global_index_online(table, index)?;
+                    }
+                    Ok::<_, QueryError>(())
                 })();
                 if let Err(err) = result {
                     problems.push(format!(

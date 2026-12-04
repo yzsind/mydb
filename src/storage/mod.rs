@@ -12,6 +12,7 @@ pub(crate) mod file_generation;
 pub(crate) mod format_golden;
 pub mod format_versions;
 pub(crate) mod fulltext;
+pub(crate) mod global_index;
 pub mod image;
 pub(crate) mod image_io;
 pub(crate) mod mdl;
@@ -55,6 +56,7 @@ pub(crate) use core::default_buffer_pool_bytes;
 pub(crate) use core::enum_set_numeric_assignment;
 pub(crate) use core::index_build_extended_perf_snapshot;
 pub(crate) use core::is_lock_wait_pending_error;
+pub(crate) use core::partition_reorg_streaming_enabled;
 pub(crate) use core::quantize_time_text_micros;
 #[cfg(test)]
 pub(crate) use core::set_update_delta_enabled_for_test;
