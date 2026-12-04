@@ -539,7 +539,7 @@ fn mysql_key_field_bytes(
             let text = value.to_display_string();
             let selected: std::collections::HashSet<&str> = text.split(',').collect();
             let mask = values.iter().enumerate().fold(0u64, |mask, (idx, item)| {
-                if selected.contains(item.as_str()) {
+                if idx < 64 && selected.contains(item.as_str()) {
                     mask | (1u64 << idx)
                 } else {
                     mask

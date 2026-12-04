@@ -910,7 +910,13 @@ fn value_to_hash_integer_strict(value: &Value) -> Result<i128, QueryError> {
         Value::Null => 0,
         Value::Int(v) => *v as i128,
         Value::UInt(v) => *v as i128,
-        Value::Year(y) => *y as i128,
+        Value::Year(y) => {
+            if *y == 0 {
+                0
+            } else {
+                1900 + i128::from(*y)
+            }
+        }
         Value::Date(d) => *d as i128,
         Value::Time(t) => *t as i128,
         Value::DateTime(t) => *t as i128,
@@ -1362,4 +1368,20 @@ fn parse_timestamp_value(s: &str) -> Option<Value> {
     crate::engine::expr::session_local_datetime_to_utc_timestamp_micros(wall)
         .ok()
         .map(Value::Timestamp)
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    #[test]
+    fn report1204_hash_year_uses_logical_value() {
+        for y in [0, 1, 120, 255] {
+            let logical = if y == 0 { 0 } else { 1900 + i64::from(y) };
+            for count in [3, 7, 13] {
+                assert_eq!(
+                    super::hash_value_to_bucket(&crate::types::Value::Year(y), count).unwrap(),
+                    super::hash_value_to_bucket(&crate::types::Value::Int(logical), count).unwrap()
+                );
+            }
+        }
+    }
 }

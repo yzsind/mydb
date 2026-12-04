@@ -99,9 +99,13 @@ impl BatchOperator for GraphTableBatchStream<'_> {
                     - std::mem::size_of::<Vec<Value>>(),
             )
         });
-        let batch = value_rows_into_batches(self.schema.clone(), rows).pop();
-        input.charge.release_bytes(consumed_bytes);
-        Ok(batch)
+        let charge = input
+            .charge
+            .split(consumed_bytes.min(input.charge.charged()));
+        value_rows_into_batches(self.schema.clone(), rows)
+            .pop()
+            .map(|batch| batch.with_memory_charge(charge))
+            .transpose()
     }
 }
 

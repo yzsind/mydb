@@ -2884,8 +2884,12 @@ pub fn record_ddl_autocommit_with(
         return Ok(());
     }
     let manager = require_manager()?;
-    let _commit_gate = commit_gate();
-    manager.append_query_event(database, sql, ctx)
+    let (file, end_pos) = {
+        let _commit_gate = commit_gate();
+        manager.append_query_event(database, sql, ctx)?
+    };
+    manager.semi_sync_wait(&file, end_pos);
+    Ok(())
 }
 
 /// Stage a DDL query event inside an existing row transaction. Atomic CTAS
@@ -3163,6 +3167,13 @@ impl BinlogSourceManager {
             .map(|m| m.sequence_number)
             .unwrap_or_default()
             .max(next_gno.saturating_sub(1));
+        for info in &files {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(dir.join(&info.name))
+                .map_err(io_error)?;
+            crate::wal::sync_wal_file(&file)?;
+        }
         write_index_file(&index_path, &files)?;
         write_manifest_file(
             &manifest_path,
@@ -4253,6 +4264,7 @@ impl BinlogSourceManager {
             .disk_prefixes
             .retain(|name, _| !purged_set.contains(name.as_str()));
         state.rebuild_file_index();
+        self.sync_manifest_target(&state.active_file)?;
         write_index_file(&self.index_path, &state.files)?;
         write_manifest_file(
             &self.manifest_path,
@@ -4343,7 +4355,7 @@ impl BinlogSourceManager {
         database: &str,
         sql: &str,
         ctx: &BinlogQueryContext,
-    ) -> Result<(), QueryError> {
+    ) -> Result<(String, u64), QueryError> {
         // DDL writes directly to the active file. Drain every earlier staged
         // transaction first so a direct append can never overtake queued
         // transaction bytes.
@@ -4391,6 +4403,7 @@ impl BinlogSourceManager {
             ));
         }
         let chunks = self.append_events_locked(&mut state, encoded, false, true, true)?;
+        let target = (state.active_file.clone(), state.active_pos);
         let order = self.commit_order.allocate(false);
         drop(state);
         // A DDL event can be appended after a transaction whose group fsync /
@@ -4409,7 +4422,7 @@ impl BinlogSourceManager {
         self.commit_order.finish_publish(order);
         persist_result?;
         self.notify.notify_waiters();
-        Ok(())
+        Ok(target)
     }
 
     fn stage_txn_commit(
@@ -4543,7 +4556,14 @@ impl BinlogSourceManager {
             self.commit_order.wait_wal(commit.order)?;
             self.commit_order.finish_wal(commit.order);
         }
-        self.publish_txn_commit(commit)
+        let target = commit
+            .as_ref()
+            .map(|commit| (commit.reference.file.clone(), commit.reference.end_pos));
+        self.publish_txn_commit(commit)?;
+        if let Some((file, end_pos)) = target {
+            self.semi_sync_wait(&file, end_pos);
+        }
+        Ok(())
     }
 
     fn sync_staged_commit(&self, commit: &BinlogCommit) -> Result<(), QueryError> {
@@ -4809,7 +4829,15 @@ impl BinlogSourceManager {
     ) -> Result<(), QueryError> {
         self.commit_order.wait_publish(barrier)?;
         let state = self.state.lock();
-        let result = write_index_file(&self.index_path, &state.files).and_then(|()| {
+        let result = (|| {
+            // The durable manifest replaces WAL references as recovery's
+            // authority. Closed files were synced at rotation; persist this
+            // target before publishing it, even with sync_binlog disabled.
+            self.sync_manifest_target(&active_file)?;
+            write_index_file(&self.index_path, &state.files)?;
+            Ok(())
+        })()
+        .and_then(|()| {
             write_manifest_file(
                 &self.manifest_path,
                 &self.config,
@@ -5002,7 +5030,7 @@ impl BinlogSourceManager {
             /* sync_now */ !durable_cleanup,
             /* write_now */ true,
         )?;
-        if durable_cleanup {
+        {
             let old = OpenOptions::new()
                 .write(true)
                 .open(self.dir.join(&state.active_file))
@@ -5155,7 +5183,19 @@ impl BinlogSourceManager {
         Ok(())
     }
 
+    fn sync_manifest_target(&self, active_file: &str) -> Result<(), QueryError> {
+        // Closed files are synced before rotation retires them, and startup
+        // syncs its recovered prefix. Only this target can have new dirty
+        // bytes; do not reopen/fsync the entire retention history per DDL.
+        let file = OpenOptions::new()
+            .write(true)
+            .open(self.dir.join(active_file))
+            .map_err(io_error)?;
+        self.sync_file(&file)
+    }
+
     fn persist_locked(&self, state: &BinlogState) -> Result<(), QueryError> {
+        self.sync_manifest_target(&state.active_file)?;
         write_index_file(&self.index_path, &state.files)?;
         write_manifest_file(
             &self.manifest_path,
@@ -11273,5 +11313,44 @@ mod tests {
         set_log_replica_updates(false).unwrap();
         assert_eq!(read(), "OFF");
         assert!(!config_snapshot().log_replica_updates);
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    use super::*;
+    #[test]
+    fn report1204_checkpoint_refuses_missing_binlog_before_publishing_manifest() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut config = super::tests::test_config(dir.path());
+        config.sync_binlog = 0;
+        let manager = BinlogSourceManager::open(dir.path().to_path_buf(), config).unwrap();
+        let prior = std::fs::read(&manager.manifest_path).unwrap();
+        let file = manager.state.lock().active_file.clone();
+        std::fs::remove_file(manager.dir.join(file)).unwrap();
+        assert!(manager.checkpoint_manifest().is_err());
+        assert_eq!(std::fs::read(&manager.manifest_path).unwrap(), prior);
+    }
+    #[test]
+    fn report1204_binlog_only_commit_obeys_semi_sync() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let manager = BinlogSourceManager::open(
+            dir.path().to_path_buf(),
+            super::tests::test_config(dir.path()),
+        )
+        .unwrap();
+        manager.semi_sync.enabled.store(true, Ordering::Relaxed);
+        manager.semi_sync.timeout_ms.store(5, Ordering::Relaxed);
+        manager
+            .push_op(
+                11,
+                BinlogTxnOp::Write {
+                    table: binlog_table_from_schema(&super::tests::test_table()).unwrap(),
+                    rows: vec![vec![Value::Int(1), Value::String("a".into())]],
+                },
+            )
+            .unwrap();
+        manager.commit_txn(11, 99).unwrap();
+        assert_eq!(manager.semi_sync.no_tx.load(Ordering::Relaxed), 1);
     }
 }

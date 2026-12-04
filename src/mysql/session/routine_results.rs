@@ -14,7 +14,10 @@ struct PacketBatch {
     charge: ControlledMemoryCharge,
 }
 
-pub(super) struct PacketReceiver(mpsc::Receiver<PacketBatch>);
+pub(super) struct PacketReceiver(
+    mpsc::Receiver<PacketBatch>,
+    Option<crate::engine::cancel::QueryCancelToken>,
+);
 
 struct Encoder {
     sender: mpsc::Sender<PacketBatch>,
@@ -108,10 +111,10 @@ impl Encoder {
         let send_metadata = self.capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA == 0
             || session.resultset_metadata_full;
         let mut count = Vec::new();
+        write_lenenc_int(&mut count, columns.len() as u64);
         if self.capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA != 0 {
             count.push(u8::from(send_metadata));
         }
-        write_lenenc_int(&mut count, columns.len() as u64);
         self.packet(session, count)?;
         let fallback = session
             .character_set_results
@@ -220,11 +223,18 @@ impl<E: QueryEngine> Session<E> {
             Some(Box::new(move |session, response| {
                 encoder.response(session, response)
             })),
-            Some(PacketReceiver(receiver)),
+            Some(PacketReceiver(
+                receiver,
+                self.context.current_cancel_token().cloned(),
+            )),
         )
     }
 
-    async fn write_routine_packet_batch(&mut self, batch: &PacketBatch) -> io::Result<()> {
+    async fn write_routine_packet_batch(
+        &mut self,
+        batch: &PacketBatch,
+        cancel: Option<&crate::engine::cancel::QueryCancelToken>,
+    ) -> io::Result<()> {
         let handle = self.handle.as_ref().map(Arc::clone);
         let write = async {
             let mut writer = self.codec.batch_writer(&mut self.stream);
@@ -235,18 +245,13 @@ impl<E: QueryEngine> Session<E> {
         };
         tokio::pin!(write);
         if let Some(handle) = handle {
-            loop {
-                if handle.kill_flag().load(Ordering::Acquire) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "connection killed during routine result write",
-                    ));
+            tokio::select! {
+                biased;
+                _ = wait_for_statement_cancellation(Some(&handle), cancel) => {
+                    Err(io::Error::new(io::ErrorKind::ConnectionAborted,
+                        "statement cancelled during routine result write"))
                 }
-                tokio::select! {
-                    biased;
-                    result = &mut write => return result,
-                    _ = handle.notified() => {},
-                }
+                result = &mut write => result,
             }
         } else {
             write.await
@@ -258,14 +263,17 @@ impl<E: QueryEngine> Session<E> {
         job: crate::util::blocking_pool::BlockingHandle<T>,
         receiver: Option<PacketReceiver>,
     ) -> Result<T, crate::util::blocking_pool::BlockingError> {
-        if let Some(PacketReceiver(mut receiver)) = receiver {
+        if let Some(PacketReceiver(mut receiver, cancel)) = receiver {
             // Earlier statements in COM_QUERY may have staged OK packets.
             let mut write_failed = self.flush_text_batch_packets().await.is_err();
             while !write_failed {
                 let Some(batch) = receiver.recv().await else {
                     break;
                 };
-                write_failed = self.write_routine_packet_batch(&batch).await.is_err();
+                write_failed = self
+                    .write_routine_packet_batch(&batch, cancel.as_ref())
+                    .await
+                    .is_err();
                 if !write_failed {
                     if let Some(progress) = self.text_batch.as_mut() {
                         progress.sequence_id = batch.next_sequence;

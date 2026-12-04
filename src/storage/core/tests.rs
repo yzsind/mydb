@@ -32491,3 +32491,46 @@ fn audit1122_partial_batch_preserves_the_successful_logical_watermark() {
         assert!(db.is_txn_active(900_002));
     }
 }
+
+#[test]
+fn report1204_catalog_snapshot_recovers_from_readable_poison() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Database::open_with_config(
+        dir.path(),
+        test_storage_config(DurabilityMode::Strict, false),
+    )
+    .unwrap();
+    pmtx_test_table(&db);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _catalog = db.catalog.write().unwrap();
+        panic!("injected catalog lock panic without mutation");
+    }));
+    assert!(db.catalog().tables.contains_key("test.pmtx"));
+}
+
+#[test]
+fn report1204_abandoned_published_commit_quarantines_database() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Database::open_with_config(
+        dir.path(),
+        test_storage_config(DurabilityMode::Strict, false),
+    )
+    .unwrap();
+    pmtx_test_table(&db);
+    let txn = db.begin_txn().unwrap();
+    db.insert_rows(
+        txn,
+        "test.pmtx",
+        vec![vec![Value::Int(1), Value::String("committing".into())]],
+    )
+    .unwrap();
+    let deferred = db.commit_txn_deferred(txn.txn_id).unwrap();
+    assert!(db.ensure_operational().is_ok());
+    drop(deferred);
+    let error = db.begin_txn().unwrap_err();
+    assert_eq!(
+        error.code(),
+        crate::error::catalog::ER_SERVER_SHUTDOWN.code()
+    );
+    assert!(error.message().contains("dropped before"));
+}

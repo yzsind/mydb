@@ -364,6 +364,15 @@ pub(super) fn execute_insert(
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
     super::routines::check_trigger_write_target(&stmt.table)?;
+    if stmt.insert_alias.is_some() && stmt.on_duplicate_key_update.is_some() {
+        let table = db.table(&stmt.table)?;
+        let indexes = insert_column_indexes(&table, stmt.columns.as_deref())?;
+        let binding = build_insert_alias_binding(&table, &indexes, stmt.insert_alias.as_ref())?;
+        let placeholders = vec![Value::Null; table.columns.len()];
+        for assignment in stmt.on_duplicate_key_update.as_ref().unwrap() {
+            bind_proposed_row_expr(&assignment.value, &table, &placeholders, binding.as_ref())?;
+        }
+    }
     let _dml_expression_guard = crate::engine::expr::DmlExpressionGuard::new();
     if let Some(predicate) = &mut stmt.view_check_predicate {
         let table = db.table(&stmt.table)?;
@@ -3612,8 +3621,8 @@ pub(super) fn build_insert_alias_binding(
     }
     let mut columns = HashMap::new();
     if alias.column_aliases.is_empty() {
-        for (idx, column) in table.columns.iter().enumerate() {
-            columns.insert(column.name.to_ascii_lowercase(), idx);
+        for &idx in column_indexes {
+            columns.insert(table.columns[idx].name.to_ascii_lowercase(), idx);
         }
     } else {
         if alias.column_aliases.len() != column_indexes.len() {

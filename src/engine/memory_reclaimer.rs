@@ -903,6 +903,7 @@ pub(crate) fn try_reserve_process_headroom(
         return Ok(());
     }
 
+    PRESSURE_ALLOWANCE_BYTES.swap(0, Ordering::AcqRel);
     let effective = effective_pressure_limit_bytes(pressure_limit_bytes);
     let used = current_nonreclaimable_pressure_bytes().unwrap_or(0);
     if cache_headroom_reclaim_bytes(bytes) != 0 {

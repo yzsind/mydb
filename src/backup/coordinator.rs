@@ -1028,6 +1028,7 @@ impl Coordinator {
                     .unwrap();
                 let operation = repo.root.join("staging").join(&base_id);
                 fs::create_dir(&operation).map_err(|e| io_err("create base operation", e))?;
+                super::gc::own_staged_base(&repo, &base_id)?;
                 let source_id = load_or_create_source_id(db.data_dir())?;
                 let mut stream_id = None;
                 {

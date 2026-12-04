@@ -52,6 +52,14 @@ impl CleanupLease<'_> {
 
 impl DiskPressure {
     pub(crate) fn open(root: &Path, wal_segment: u64) -> Result<Option<Self>, QueryError> {
+        Self::open_with_sample(root, wal_segment, volume_available(root))
+    }
+
+    fn open_with_sample(
+        root: &Path,
+        wal_segment: u64,
+        sampled_free: Option<u64>,
+    ) -> Result<Option<Self>, QueryError> {
         let reserve_file = root.join(RESERVE_FILE);
         let reserve = config_bytes("MYDB_DISK_RECOVERY_RESERVE_BYTES")?
             .unwrap_or(DEFAULT_RECOVERY_RESERVE_BYTES);
@@ -95,11 +103,11 @@ impl DiskPressure {
                 .error("disk_write_min_free_bytes must cover one WAL segment plus 32 MiB"));
         }
         let resume = low.saturating_add((low / 8).max(4 * MIB));
-        let free = volume_available(root).unwrap_or(0);
+        let free = sampled_free.unwrap_or(0);
         let mut armed = reserve_is_allocated(&reserve_file, reserve)?;
         // Only startup, under the directory lock, may spend the recovery
         // reserve. A second crash simply leaves the physical reserve absent.
-        if !armed || free < reserve || free < low {
+        if !armed || sampled_free.is_some_and(|free| free < reserve || free < low) {
             if remove_reserve(&reserve_file)? {
                 crate::util::logging::log_message(
                     "disk protection: released dedicated startup recovery reserve",
@@ -302,6 +310,27 @@ impl DiskPressure {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report1204_failed_disk_sample_keeps_allocated_recovery_reserve() {
+        std::env::set_var("MYDB_DISK_RECOVERY_RESERVE_BYTES", (2 * MIB).to_string());
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        fs::create_dir(dir.path().join("system")).unwrap();
+        let path = dir.path().join(RESERVE_FILE);
+        create_reserve(&path, 2 * MIB).unwrap();
+        let protection = DiskPressure::open_with_sample(dir.path(), MIB, None)
+            .unwrap()
+            .unwrap();
+        assert!(protection.is_armed());
+        assert!(reserve_is_allocated(&path, 2 * MIB).unwrap());
+        drop(protection);
+        let protection = DiskPressure::open_with_sample(dir.path(), MIB, Some(0))
+            .unwrap()
+            .unwrap();
+        assert!(!protection.is_armed());
+        assert!(!path.exists());
+        std::env::remove_var("MYDB_DISK_RECOVERY_RESERVE_BYTES");
+    }
 
     #[test]
     fn recovery_space_is_allocated_and_released_independently_of_wal() {

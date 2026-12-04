@@ -402,16 +402,6 @@ fn charge_controlled_once(
     } else {
         operational_memory_limit_bytes()
     };
-    if let Err(error) = crate::engine::memory_reclaimer::try_reserve_process_headroom(
-        bytes,
-        pressure_limit,
-        record_rejection,
-    ) {
-        if record_rejection {
-            record_controlled_rejection(category);
-        }
-        return Err(error);
-    }
     let is_buffer = category == ControlledMemoryCategory::BufferRaw;
     if is_buffer {
         let limit = controlled_buffer_limit_bytes();
@@ -480,6 +470,21 @@ fn charge_controlled_once(
             .fetch_add(bytes, Ordering::Relaxed)
             .saturating_add(bytes)
     };
+    if let Err(error) = crate::engine::memory_reclaimer::try_reserve_process_headroom(
+        bytes,
+        pressure_limit,
+        record_rejection,
+    ) {
+        saturating_atomic_sub(category_counter, bytes);
+        saturating_atomic_sub(&CONTROLLED_MEMORY_USED, bytes);
+        if is_buffer {
+            saturating_atomic_sub(&CONTROLLED_BUFFER_USED, bytes);
+        }
+        if record_rejection {
+            record_controlled_rejection(category);
+        }
+        return Err(error);
+    }
     record_category_alloc(category, bytes, category_total);
     // The peak only grows; skip the contended read-modify-write once the
     // process is below its established high watermark.
@@ -561,7 +566,7 @@ fn charge_controlled_impl(
     }
 
     let admission = RECLAIM_ADMISSION.get_or_init(|| Mutex::new(()));
-    let _guard = admission
+    let mut admission_guard = admission
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // A peer may have released memory while this caller waited.
@@ -601,7 +606,11 @@ fn charge_controlled_impl(
                     // a bounded chance to become clean instead of exhausting
                     // every retry before the first I/O can finish. Neither
                     // the logical nor physical admission ceiling changes.
+                    drop(admission_guard);
                     std::thread::sleep(std::time::Duration::from_millis(1 << pass.min(6)));
+                    admission_guard = admission
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             }
             Err(_error) if !final_pass => {
