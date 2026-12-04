@@ -93,6 +93,7 @@ pub const NATIVE_REPLICATION_PROTOCOL_VERSION: u32 = 4;
 pub const COMMIT_CLOCK_VERSION: u32 = 2;
 /// Local repository namespaces and bundle/catalog maintenance formats.
 pub const BACKUP_REPOSITORY_FORMAT: &str = "MYDB_BACKUP_REPOSITORY/3";
+pub const REMOTE_BACKUP_REPOSITORY_FORMAT: &str = "MYDB_OBJECT_BACKUP_REPOSITORY/1";
 pub const BACKUP_BUNDLE_VERSION: u32 = 3;
 pub const BACKUP_CHECKPOINT_VERSION: u32 = 1;
 pub const BACKUP_LINEAGE_VERSION: u32 = 1;

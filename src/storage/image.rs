@@ -143,6 +143,16 @@ pub struct Snapshot {
 }
 
 pub fn inspect(path: &Path) -> Result<Option<Snapshot>, QueryError> {
+    if path
+        .join(crate::storage::image_io::REMOTE_MARKER)
+        .try_exists()
+        .map_err(|e| io_err("inspect object image runtime", e))?
+        && crate::storage::image_io::remote_image(path).is_none()
+    {
+        return Err(backup_err(
+            "object backup image must be opened through its repository URI",
+        ));
+    }
     let bytes = match File::open(path.join(MARKER)) {
         Ok(file) => {
             let mut bytes = Vec::new();
@@ -167,23 +177,52 @@ pub fn inspect(path: &Path) -> Result<Option<Snapshot>, QueryError> {
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(backup_err("native marker exceeds metadata size limit"));
     }
-    let parse_memory = ControlledMemoryCharge::try_new(
-        ControlledMemoryCategory::SystemMetadata,
-        bytes.len().saturating_mul(16),
-    )?;
     let mode = crate::storage::image_io::read_mode(path)?
         .ok_or_else(|| backup_err("image mode marker is missing"))?;
     if mode.marker_digest != sha256_hex(&bytes) {
         return Err(backup_err("image mode/manifest digest mismatch"));
     }
-    let mut snapshot: Snapshot = serde_json::from_slice(&bytes)
-        .map_err(|err| backup_err(format!("invalid native snapshot marker: {err}")))?;
-    snapshot._memory = Some(std::sync::Arc::new(parse_memory));
+    let mut snapshot = decode_snapshot(&bytes)?;
     let id = String::from_utf8(read_bounded(&path.join(ID_FILE), 128)?)
         .map_err(|_| backup_err("invalid native snapshot identity"))?;
     if id != snapshot.manifest.backup_id {
         return Err(backup_err("native snapshot identity mismatch"));
     }
+    if mode.kind
+        != match snapshot.kind {
+            ImageKind::SealedBase => "SealedBase",
+            ImageKind::RestoredImage => "RestoredImage",
+        }
+    {
+        return Err(backup_err("image kind/mode mismatch"));
+    }
+    let state = match mode.state.as_str() {
+        "preparing" => State::Preparing,
+        "read_only" => State::ReadOnly,
+        "writable" => State::Writable,
+        _ => return Err(backup_err("invalid image mode")),
+    };
+    // A completed restored manifest stays immutable through promotion. Only
+    // the small, checksummed mode pointer commits the writable capability.
+    if state != snapshot.state
+        && !(snapshot.state == State::ReadOnly
+            && snapshot.kind == ImageKind::RestoredImage
+            && state == State::Writable)
+    {
+        return Err(backup_err("image kind/mode mismatch"));
+    }
+    snapshot.state = state;
+    Ok(Some(snapshot))
+}
+
+pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, QueryError> {
+    let parse_memory = ControlledMemoryCharge::try_new(
+        ControlledMemoryCategory::SystemMetadata,
+        bytes.len().saturating_mul(16),
+    )?;
+    let mut snapshot: Snapshot = serde_json::from_slice(bytes)
+        .map_err(|err| backup_err(format!("invalid native snapshot marker: {err}")))?;
+    snapshot._memory = Some(std::sync::Arc::new(parse_memory));
     if snapshot.version != VERSION
         || snapshot.manifest.backup_format_version != BACKUP_FORMAT_VERSION
         || snapshot.manifest.storage_compatibility
@@ -215,31 +254,7 @@ pub fn inspect(path: &Path) -> Result<Option<Snapshot>, QueryError> {
             return Err(backup_err("invalid image seal/source visibility"));
         }
     }
-    if mode.kind
-        != match snapshot.kind {
-            ImageKind::SealedBase => "SealedBase",
-            ImageKind::RestoredImage => "RestoredImage",
-        }
-    {
-        return Err(backup_err("image kind/mode mismatch"));
-    }
-    let state = match mode.state.as_str() {
-        "preparing" => State::Preparing,
-        "read_only" => State::ReadOnly,
-        "writable" => State::Writable,
-        _ => return Err(backup_err("invalid image mode")),
-    };
-    // A completed restored manifest stays immutable through promotion. Only
-    // the small, checksummed mode pointer commits the writable capability.
-    if state != snapshot.state
-        && !(snapshot.state == State::ReadOnly
-            && snapshot.kind == ImageKind::RestoredImage
-            && state == State::Writable)
-    {
-        return Err(backup_err("image kind/mode mismatch"));
-    }
-    snapshot.state = state;
-    Ok(Some(snapshot))
+    Ok(snapshot)
 }
 
 pub fn is_snapshot(path: &Path) -> Result<bool, QueryError> {
@@ -452,6 +467,62 @@ pub(crate) fn validate_open(path: &Path) -> Result<(), QueryError> {
         ));
     }
     validate_inventory(path, &snapshot)?;
+    validate_continuation_contracts(&snapshot)?;
+    let mut seen = BTreeSet::new();
+    let mut wal_files = 0;
+    for file in &snapshot.manifest.files {
+        validate_restore_path(&file.path)?;
+        if !seen.insert(&file.path) {
+            return Err(backup_err("duplicate native snapshot file"));
+        }
+        let mut absolute = path.to_path_buf();
+        for part in Path::new(&file.path).components() {
+            absolute.push(part);
+            if fs::symlink_metadata(&absolute)
+                .map_err(|err| io_err("inspect native snapshot path", err))?
+                .file_type()
+                .is_symlink()
+            {
+                return Err(backup_err("symlinks are not allowed in native snapshots"));
+            }
+        }
+        let metadata =
+            fs::metadata(&absolute).map_err(|err| io_err("inspect native snapshot file", err))?;
+        let expected_local_len =
+            if let Some(remote) = crate::storage::image_io::remote_file(&absolute) {
+                if remote.len() != file.len || file.class == FileClass::RecoveryWal {
+                    return Err(backup_err("invalid object backup projection"));
+                }
+                0
+            } else {
+                file.len
+            };
+        if !metadata.is_file() || metadata.len() != expected_local_len {
+            return Err(backup_err("native snapshot file length mismatch"));
+        }
+        if file.class == FileClass::RecoveryWal {
+            wal_files += 1;
+            let mut input = File::open(absolute).map_err(|err| io_err("read sealed WAL", err))?;
+            let mut bytes = vec![0; CHUNK_BYTES];
+            for chunk in &file.chunks {
+                input
+                    .read_exact(&mut bytes[..chunk.len as usize])
+                    .map_err(|err| io_err("read sealed WAL chunk", err))?;
+                if sha256_hex(&bytes[..chunk.len as usize]) != chunk.hash {
+                    return Err(backup_err("sealed WAL checksum mismatch"));
+                }
+            }
+        }
+    }
+    if wal_files == 0 {
+        return Err(backup_err(
+            "native snapshot must contain one prepared WAL file",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_continuation_contracts(snapshot: &Snapshot) -> Result<(), QueryError> {
     let seal = snapshot
         .seal
         .as_ref()
@@ -504,48 +575,6 @@ pub(crate) fn validate_open(path: &Path) -> Result<(), QueryError> {
     {
         return Err(backup_err(
             "invalid prepared transaction dependency closure",
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    let mut wal_files = 0;
-    for file in &snapshot.manifest.files {
-        validate_restore_path(&file.path)?;
-        if !seen.insert(&file.path) {
-            return Err(backup_err("duplicate native snapshot file"));
-        }
-        let mut absolute = path.to_path_buf();
-        for part in Path::new(&file.path).components() {
-            absolute.push(part);
-            if fs::symlink_metadata(&absolute)
-                .map_err(|err| io_err("inspect native snapshot path", err))?
-                .file_type()
-                .is_symlink()
-            {
-                return Err(backup_err("symlinks are not allowed in native snapshots"));
-            }
-        }
-        let metadata =
-            fs::metadata(&absolute).map_err(|err| io_err("inspect native snapshot file", err))?;
-        if !metadata.is_file() || metadata.len() != file.len {
-            return Err(backup_err("native snapshot file length mismatch"));
-        }
-        if file.class == FileClass::RecoveryWal {
-            wal_files += 1;
-            let mut input = File::open(absolute).map_err(|err| io_err("read sealed WAL", err))?;
-            let mut bytes = vec![0; CHUNK_BYTES];
-            for chunk in &file.chunks {
-                input
-                    .read_exact(&mut bytes[..chunk.len as usize])
-                    .map_err(|err| io_err("read sealed WAL chunk", err))?;
-                if sha256_hex(&bytes[..chunk.len as usize]) != chunk.hash {
-                    return Err(backup_err("sealed WAL checksum mismatch"));
-                }
-            }
-        }
-    }
-    if wal_files == 0 {
-        return Err(backup_err(
-            "native snapshot must contain one prepared WAL file",
         ));
     }
     Ok(())
@@ -608,6 +637,7 @@ pub(crate) fn validate_inventory(path: &Path, snapshot: &Snapshot) -> Result<(),
                             | ID_FILE
                             | "mydb-image-mode.json"
                             | "mydb-image-mode.pending"
+                            | crate::storage::image_io::REMOTE_MARKER
                             | "system/mydb.lock"
                     )
                 {

@@ -1,4 +1,5 @@
 //! Bounded range validation and source-domain continuation in a private image.
+use super::remote::Address;
 use super::repository::{Base, Range, Repository};
 use super::*;
 use std::io::{Seek, SeekFrom};
@@ -112,19 +113,8 @@ pub(crate) fn visit_range(
     let _validated = ValidatedRange::new(range)?;
     let mut span_index = 0usize;
     let mut span_offset = range.source_spans[0].start_offset;
-    let path = repo
-        .root
-        .join("streams")
-        .join(&range.stream_id)
-        .join("ranges")
-        .join(&range.id);
-    reject_symlink_path(&repo.root, path.strip_prefix(&repo.root).unwrap())?;
-    let manifest = read_bounded(&path.join("manifest"), MAX_METADATA_BYTES)?;
-    let commit: String = serde_json::from_slice(&read_bounded(&path.join("commit"), 4096)?)
-        .map_err(|e| backup_err(e.to_string()))?;
-    if sha256_hex(&manifest) != commit
-        || serde_json::to_vec(range).map_err(|e| backup_err(e.to_string()))? != manifest
-    {
+    let manifest = repo.range_metadata(&range.stream_id, &range.id)?;
+    if serde_json::to_vec(range).map_err(|e| backup_err(e.to_string()))? != manifest {
         return Err(backup_err("WAL range commit mismatch"));
     }
     let _buffer_charge =
@@ -372,6 +362,7 @@ impl Spool {
         Ok(())
     }
 }
+#[cfg(test)]
 pub(crate) fn restore(
     repository: &Path,
     base_id: Option<&str>,
@@ -392,8 +383,31 @@ pub(crate) fn restore(
         false,
     )
 }
+#[cfg(test)]
 pub(crate) fn restore_with_resume(
     repository: &Path,
+    base_id: Option<&str>,
+    stream: Option<&str>,
+    target: Target,
+    destination: &Path,
+    key_file: Option<&Path>,
+    writable: bool,
+    resume: bool,
+) -> Result<Report, QueryError> {
+    restore_at(
+        &Address::Local(repository.to_path_buf()),
+        base_id,
+        stream,
+        target,
+        destination,
+        key_file,
+        writable,
+        resume,
+    )
+}
+
+pub(super) fn restore_at(
+    repository: &Address,
     base_id: Option<&str>,
     stream: Option<&str>,
     target: Target,
@@ -407,11 +421,11 @@ pub(crate) fn restore_with_resume(
             "restore --resume requires --base and a fixed base/LSN/time target",
         ));
     }
-    let mut pinned = super::plan::PinnedCatalog::open(repository, key_file)?;
+    let mut pinned = super::plan::PinnedCatalog::open_at(repository, key_file)?;
     let position = pinned.position.clone();
     let repo = &mut pinned.repo;
     let destination = resolved_destination(destination)?;
-    validate_destination(&repo.root, &destination)?;
+    validate_destination(repository, &destination)?;
     let selection = super::plan::Selection::new(&repo, &position, base_id, stream, target)?;
     let base = &selection.base;
     let fixed_lsn = selection.fixed_lsn;
@@ -466,7 +480,11 @@ pub(crate) fn restore_with_resume(
         })?;
     let plan_bytes = plan.storage_bytes()?;
     let fixed_bytes = base_bytes
-        .checked_mul(if resume { 2 } else { 1 })
+        .checked_mul(if resume || repo.remote.is_some() {
+            2
+        } else {
+            1
+        })
         .and_then(|bytes| bytes.checked_add(plan_bytes))
         .ok_or_else(|| backup_err("restore size overflow"))?;
     super::resources::check_spool(fixed_bytes)?;
@@ -476,7 +494,11 @@ pub(crate) fn restore_with_resume(
     let time = resolved.record_time;
     let source = repo.root.join("bases").join(&base.id).join("data");
     let mut reused = 0;
-    let cached = if resume {
+    let cached = if let Some(remote) = &repo.remote {
+        let cache = work.data.join("base-cache");
+        reused = remote.materialize_base(base, &cache)?;
+        Some(cache)
+    } else if resume {
         let cache = work.data.join("base-cache");
         reused = native::cache_base(&source, &cache)?;
         Some(cache)
@@ -709,10 +731,10 @@ impl VerifiedFrames {
 }
 
 pub(super) fn validate_destination(
-    repository: &Path,
+    repository: &Address,
     destination: &Path,
 ) -> Result<(), QueryError> {
-    reject_overlap(repository, destination)?;
+    repository.check_destination_overlap(destination)?;
     if destination.exists()
         && fs::read_dir(&destination)
             .map_err(|e| io_err("inspect restore target", e))?

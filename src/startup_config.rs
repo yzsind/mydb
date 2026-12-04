@@ -1199,6 +1199,16 @@ static OPTION_SPECS: &[OptionSpec] = &[
         "MYDB_BACKUP_FREEZE_BUDGET_MS",
         OptionKind::U64Range(1, 30000)
     ),
+    spec!(
+        "object_store_config",
+        "MYDB_OBJECT_STORE_CONFIG",
+        OptionKind::NonEmpty
+    ),
+    spec!(
+        "backup_remote_spool_dir",
+        "MYDB_BACKUP_REMOTE_SPOOL_DIR",
+        OptionKind::NonEmpty
+    ),
     OptionSpec {
         name: "backup_key_file",
         env: "MYDB_BACKUP_KEY_FILE",

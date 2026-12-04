@@ -138,8 +138,14 @@ const INDEX_KEY_IMMEDIATE_END: u8 = 95;
 
 #[inline]
 fn is_unsigned_key_tag(tag: u8) -> bool {
-    matches!(tag, 2 | INDEX_KEY_UINT8 | INDEX_KEY_UINT16 | INDEX_KEY_UINT24 | INDEX_KEY_UINT32
-        | INDEX_KEY_IMMEDIATE..=INDEX_KEY_IMMEDIATE_END)
+    matches!(
+        tag,
+        2 | INDEX_KEY_UINT8
+            | INDEX_KEY_UINT16
+            | INDEX_KEY_UINT24
+            | INDEX_KEY_UINT32
+            | INDEX_KEY_IMMEDIATE..=INDEX_KEY_IMMEDIATE_END
+    )
 }
 
 #[inline]
@@ -163,7 +169,9 @@ fn append_compact_unsigned_key_part(value: u64, out: &mut Vec<u8>) {
 
 #[inline]
 fn write_compact_unsigned_key_part(
-    buf: &mut [u8], offset: &mut usize, value: u64,
+    buf: &mut [u8],
+    offset: &mut usize,
+    value: u64,
 ) -> Result<(), QueryError> {
     let (tag, width) = compact_unsigned_key_part(value);
     write_index_payload_u8(buf, offset, tag)?;
@@ -1744,15 +1752,26 @@ mod raw_internal_route_tests {
     #[test]
     fn tagged_unsigned_parts_round_trip_at_width_transitions() {
         for (value, bytes) in [
-            (0, 1), (63, 1), (64, 2), (255, 2), (256, 3), (65535, 3),
-            (65536, 4), (0xff_ffff, 4), (0x100_0000, 5), (u32::MAX as u64, 5),
+            (0, 1),
+            (63, 1),
+            (64, 2),
+            (255, 2),
+            (256, 3),
+            (65535, 3),
+            (65536, 4),
+            (0xff_ffff, 4),
+            (0x100_0000, 5),
+            (u32::MAX as u64, 5),
             (u64::MAX, 9),
         ] {
             let mut encoded = Vec::new();
             append_compact_unsigned_key_part(value, &mut encoded);
             assert_eq!(encoded.len(), bytes);
             let mut end = 1;
-            assert_eq!(read_unsigned_key_part(&encoded, &mut end, encoded[0]).unwrap(), value);
+            assert_eq!(
+                read_unsigned_key_part(&encoded, &mut end, encoded[0]).unwrap(),
+                value
+            );
             assert_eq!(end, bytes);
             for n in 1..bytes {
                 assert!(read_unsigned_key_part(&encoded[..n], &mut 1, encoded[0]).is_err());
@@ -1834,15 +1853,16 @@ mod raw_internal_route_tests {
         .into_iter()
         .enumerate()
         .map(|(slot, (value, bytes))| IndexEntry {
-            key: IndexKey::from(vec![KeyPart::UInt(value), KeyPart::Bytes(vec![0xff; bytes])]),
+            key: IndexKey::from(vec![
+                KeyPart::UInt(value),
+                KeyPart::Bytes(vec![0xff; bytes]),
+            ]),
             row_id: row(11, slot as u16),
         })
         .collect();
-        let buffer = encode_index_tree_page(&IndexPage::Leaf(IndexLeafPage::new(
-            entries.clone(),
-            None,
-        )))
-        .unwrap();
+        let buffer =
+            encode_index_tree_page(&IndexPage::Leaf(IndexLeafPage::new(entries.clone(), None)))
+                .unwrap();
         let header = parse_leaf_payload_header(&buffer).unwrap();
         for (slot, entry) in entries.iter().enumerate() {
             let start = header.read_slot_offset(slot);
@@ -1856,7 +1876,9 @@ mod raw_internal_route_tests {
             );
             assert_eq!(cursor, end);
             let mut cursor = start;
-            let KeyPart::Bytes(expected) = &entry.key.0[1] else { unreachable!() };
+            let KeyPart::Bytes(expected) = &entry.key.0[1] else {
+                unreachable!()
+            };
             assert_eq!(
                 header.decode_bytes_part_at(&mut cursor, 1, false).unwrap(),
                 Some(expected.as_slice()),
@@ -1879,7 +1901,10 @@ mod raw_internal_route_tests {
             let mut cursor = 0;
             encode_index_entry_for_run_stream(entry, &mut stream, &mut cursor).unwrap();
             assert_eq!(stream[4], 2);
-            assert_eq!(decode_index_entry_from_run_stream(&stream, &mut 0).unwrap(), *entry);
+            assert_eq!(
+                decode_index_entry_from_run_stream(&stream, &mut 0).unwrap(),
+                *entry
+            );
         }
     }
 
@@ -3073,11 +3098,12 @@ impl IndexFile {
         } else {
             Some(crate::storage::image_io::open_data_file(&path).map_err(io_err)?)
         };
-        let len = file
-            .as_ref()
-            .map(|file| file.metadata().map_err(io_err).map(|meta| meta.len()))
-            .transpose()?
-            .unwrap_or(0);
+        let remote = crate::storage::image_io::remote_file(&path);
+        let len = match (&remote, &file) {
+            (Some(remote), _) => remote.len(),
+            (None, Some(file)) => file.metadata().map_err(io_err)?.len(),
+            (None, None) => 0,
+        };
         if len > 0 && len < PAGE_SIZE as u64 {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -3103,10 +3129,11 @@ impl IndexFile {
         let (meta, meta_image) = if initialized {
             let meta_page = match cached_meta {
                 Some(image) => image,
-                None => read_index_page(
+                None => read_image_index_page(
                     file.as_mut()
                         .expect("index file should be open outside memory mode"),
                     INDEX_META_PAGE,
+                    remote.as_ref(),
                 )?,
             };
             validate_page_owner(&meta_page, &page_owner(&path), 0)?;
@@ -3299,10 +3326,15 @@ impl IndexFile {
             return spatial_index::SpatialIndexFile::quick_validate(path);
         }
         Self::check_rebuild_marker(&path)?;
+        let remote = crate::storage::image_io::remote_file(&path);
         let mut file = OpenOptions::new().read(true).open(path).map_err(io_err)?;
-        let meta = decode_index_meta(&read_index_page(&mut file, INDEX_META_PAGE)?)?;
-        validate_index_page_tree(&mut file, meta.root_page)?;
-        validate_index_freelist(&mut file, meta.free_page_head)?;
+        let meta = decode_index_meta(&read_image_index_page(
+            &mut file,
+            INDEX_META_PAGE,
+            remote.as_ref(),
+        )?)?;
+        validate_index_page_tree(&mut file, meta.root_page, remote.as_ref())?;
+        validate_index_freelist(&mut file, meta.free_page_head, remote.as_ref())?;
         Ok(())
     }
 
@@ -3357,8 +3389,12 @@ impl IndexFile {
             return spatial_index::SpatialIndexFile::quick_validate(path);
         }
         Self::check_rebuild_marker(&path)?;
+        let remote = crate::storage::image_io::remote_file(&path);
         let mut file = OpenOptions::new().read(true).open(path).map_err(io_err)?;
-        let len = file.metadata().map_err(io_err)?.len();
+        let len = match &remote {
+            Some(file) => file.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
         if len == 0 || len % PAGE_SIZE as u64 != 0 {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -3366,14 +3402,22 @@ impl IndexFile {
             ));
         }
         let page_count = len / PAGE_SIZE as u64;
-        let meta = decode_index_meta(&read_index_page(&mut file, INDEX_META_PAGE)?)?;
+        let meta = decode_index_meta(&read_image_index_page(
+            &mut file,
+            INDEX_META_PAGE,
+            remote.as_ref(),
+        )?)?;
         if meta.root_page == INDEX_META_PAGE || meta.root_page >= page_count {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "corrupt index: root page out of range",
             ));
         }
-        validate_index_page_header(&read_index_page(&mut file, meta.root_page)?)?;
+        validate_index_page_header(&read_image_index_page(
+            &mut file,
+            meta.root_page,
+            remote.as_ref(),
+        )?)?;
         Ok(())
     }
 
@@ -3432,8 +3476,8 @@ impl IndexFile {
             // split/merge whose parent and leaf-chain views disagree. Validate
             // before publishing any replay mutation; the caller fences failures
             // and rebuilds the derived index from its authoritative heap.
-            validate_index_page_tree(&mut file, meta.root_page)?;
-            validate_index_freelist(&mut file, meta.free_page_head)?;
+            validate_index_page_tree(&mut file, meta.root_page, None)?;
+            validate_index_freelist(&mut file, meta.free_page_head, None)?;
         }
         // Data pages can reach disk before the allocation watermark in the
         // meta page. Reusing such a page ID during logical REDO overwrites a
@@ -13205,6 +13249,22 @@ fn read_index_page(file: &mut File, page_id: u64) -> Result<Vec<u8>, QueryError>
     Ok(buf)
 }
 
+fn read_image_index_page(
+    file: &mut File,
+    page_id: u64,
+    remote: Option<&crate::storage::image_io::RemoteImageFile>,
+) -> Result<Vec<u8>, QueryError> {
+    if let Some(remote) = remote {
+        let mut bytes = vec![0; PAGE_SIZE];
+        remote
+            .read_at(&mut bytes, page_id * PAGE_SIZE as u64)
+            .map_err(io_err)?;
+        Ok(bytes)
+    } else {
+        read_index_page(file, page_id)
+    }
+}
+
 fn write_index_page(file: &mut File, page_id: u64, buf: &[u8]) -> Result<(), QueryError> {
     file.seek(SeekFrom::Start(page_id * PAGE_SIZE as u64))
         .map_err(io_err)?;
@@ -13581,7 +13641,10 @@ impl EncodedLeafPageBuilder {
     }
 
     fn finish_unsealed(
-        &mut self, next: Option<u64>, lsn: u64, txn_id: u64,
+        &mut self,
+        next: Option<u64>,
+        lsn: u64,
+        txn_id: u64,
     ) -> Result<Vec<u8>, QueryError> {
         let count = self.slots.len();
         for slot in self.slots.drain(..) {
@@ -15304,12 +15367,14 @@ impl<'a> LeafPayloadHeader<'a> {
                     0 => None,
                     1 => Some(read_i64_checked(self.payload, cursor)?),
                     tag if is_unsigned_key_tag(tag) => Some(
-                        i64::try_from(read_unsigned_key_part(self.payload, cursor, tag)?).map_err(|_| {
-                            error(
-                                crate::error::catalog::ER_GET_ERRNO,
-                                "unsigned index key exceeds integer leaf projection range",
-                            )
-                        })?,
+                        i64::try_from(read_unsigned_key_part(self.payload, cursor, tag)?).map_err(
+                            |_| {
+                                error(
+                                    crate::error::catalog::ER_GET_ERRNO,
+                                    "unsigned index key exceeds integer leaf projection range",
+                                )
+                            },
+                        )?,
                     ),
                     9 => Some(i64::from(read_i32_checked(self.payload, cursor)?)),
                     10 | 11 => Some(read_i64_checked(self.payload, cursor)?),
@@ -18210,7 +18275,10 @@ fn decode_raw_leaf_row_id_at(
 }
 
 fn invalid_unsigned_key_tuple() -> QueryError {
-    error(crate::error::catalog::ER_GET_ERRNO, "Invalid unsigned index tuple")
+    error(
+        crate::error::catalog::ER_GET_ERRNO,
+        "Invalid unsigned index tuple",
+    )
 }
 
 fn project_unsigned_key_tuple<const N: usize>(key: &IndexKey) -> Result<[u64; N], QueryError> {
@@ -18219,14 +18287,17 @@ fn project_unsigned_key_tuple<const N: usize>(key: &IndexKey) -> Result<[u64; N]
         return Err(invalid_unsigned_key_tuple());
     }
     for (output, part) in values.iter_mut().zip(&key.0) {
-        let KeyPart::UInt(value) = part else { return Err(invalid_unsigned_key_tuple()) };
+        let KeyPart::UInt(value) = part else {
+            return Err(invalid_unsigned_key_tuple());
+        };
         *output = *value;
     }
     Ok(values)
 }
 
 fn decode_unsigned_leaf_tuple<const N: usize>(
-    hdr: &LeafPayloadHeader<'_>, offset: &mut usize,
+    hdr: &LeafPayloadHeader<'_>,
+    offset: &mut usize,
 ) -> Result<[u64; N], QueryError> {
     if hdr.key_layout != KEY_LAYOUT_GENERIC {
         return project_unsigned_key_tuple(&hdr.decode_key_at(offset)?);
@@ -18422,7 +18493,14 @@ fn range_leaf_entries_page_bytes(
     max_entries: usize,
 ) -> Result<RawLeafRangeEntries, QueryError> {
     range_leaf_entries_page_bytes_projected(
-        buf, low, high, entry_idx, positioned, last_row_id, unique, max_entries,
+        buf,
+        low,
+        high,
+        entry_idx,
+        positioned,
+        last_row_id,
+        unique,
+        max_entries,
         |hdr, cursor| hdr.decode_key_at(cursor),
         |key, row_id| IndexEntry { key, row_id },
     )
@@ -19272,18 +19350,28 @@ impl IndexRangeCursor {
             return Ok((Vec::new(), 0));
         }
         if let Some(leaf) = self.physical_read(|cursor| {
-            cursor.fill_one_leaf_projected(|c| read_raw_leaf!(c, |buf| {
-                range_leaf_entries_page_bytes_projected(
-                    buf, c.low.as_ref(), c.high.as_ref(), c.entry_idx, c.positioned,
-                    c.last_row_id, c.unique, soft_cap,
-                    decode_unsigned_leaf_tuple::<N>,
-                    |values, row| (values, row),
-                )
-            }))
+            cursor.fill_one_leaf_projected(|c| {
+                read_raw_leaf!(c, |buf| {
+                    range_leaf_entries_page_bytes_projected(
+                        buf,
+                        c.low.as_ref(),
+                        c.high.as_ref(),
+                        c.entry_idx,
+                        c.positioned,
+                        c.last_row_id,
+                        c.unique,
+                        soft_cap,
+                        decode_unsigned_leaf_tuple::<N>,
+                        |values, row| (values, row),
+                    )
+                })
+            })
         })? {
             return Ok(leaf);
         }
-        let entries = self.repaired_chunk(soft_cap)?.into_iter()
+        let entries = self
+            .repaired_chunk(soft_cap)?
+            .into_iter()
             .map(|(key, row)| project_unsigned_key_tuple(&key).map(|values| (values, row)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((entries, u64::MAX))
@@ -22641,8 +22729,15 @@ fn decode_validated_index_tree_page(buf: &[u8]) -> Result<IndexPage, QueryError>
     }
 }
 
-fn validate_index_freelist(file: &mut File, head: Option<u64>) -> Result<(), QueryError> {
-    let page_count = file.metadata().map_err(io_err)?.len() / PAGE_SIZE as u64;
+fn validate_index_freelist(
+    file: &mut File,
+    head: Option<u64>,
+    remote: Option<&crate::storage::image_io::RemoteImageFile>,
+) -> Result<(), QueryError> {
+    let page_count = match remote {
+        Some(file) => file.len(),
+        None => file.metadata().map_err(io_err)?.len(),
+    } / PAGE_SIZE as u64;
     let mut visited = HashSet::new();
     let mut current = head;
     while let Some(page_id) = current {
@@ -22652,7 +22747,7 @@ fn validate_index_freelist(file: &mut File, head: Option<u64>) -> Result<(), Que
                 "corrupt index: invalid freelist link",
             ));
         }
-        current = match decode_index_tree_page(&read_index_page(file, page_id)?)? {
+        current = match decode_index_tree_page(&read_image_index_page(file, page_id, remote)?)? {
             IndexPage::Free(page) => page.next_free,
             _ => {
                 return Err(error(
@@ -22665,10 +22760,17 @@ fn validate_index_freelist(file: &mut File, head: Option<u64>) -> Result<(), Que
     Ok(())
 }
 
-fn validate_index_page_tree(file: &mut File, root_page: u64) -> Result<(), QueryError> {
-    let page_count = file.metadata().map_err(io_err)?.len() / PAGE_SIZE as u64;
+fn validate_index_page_tree(
+    file: &mut File,
+    root_page: u64,
+    remote: Option<&crate::storage::image_io::RemoteImageFile>,
+) -> Result<(), QueryError> {
+    let page_count = match remote {
+        Some(file) => file.len(),
+        None => file.metadata().map_err(io_err)?.len(),
+    } / PAGE_SIZE as u64;
     validate_index_tree(root_page, page_count, &mut |page_id| {
-        decode_index_tree_page(&read_index_page(file, page_id)?)
+        decode_index_tree_page(&read_image_index_page(file, page_id, remote)?)
     })
 }
 
@@ -23539,7 +23641,9 @@ fn read_index_bytes_ref<'a>(buf: &'a [u8], offset: &mut usize) -> Result<&'a [u8
 
 #[inline]
 fn read_tagged_index_bytes_ref<'a>(
-    buf: &'a [u8], offset: &mut usize, tag: u8,
+    buf: &'a [u8],
+    offset: &mut usize,
+    tag: u8,
 ) -> Result<&'a [u8], QueryError> {
     let len = if tag == INDEX_KEY_BYTES8 {
         usize::from(read_u8_checked(buf, offset)?)
@@ -25272,7 +25376,7 @@ mod round2_tree_tests {
             file.write_all(&encode_index_tree_page(&page).unwrap())
                 .unwrap();
         }
-        assert!(validate_index_page_tree(&mut file, 1).is_err());
+        assert!(validate_index_page_tree(&mut file, 1, None).is_err());
         file.seek(SeekFrom::Start(PAGE_SIZE as u64)).unwrap();
         file.write_all(
             &encode_index_tree_page(&IndexPage::Internal(IndexInternalPage::new_generic(
@@ -25282,7 +25386,7 @@ mod round2_tree_tests {
             .unwrap(),
         )
         .unwrap();
-        validate_index_page_tree(&mut file, 1).unwrap();
+        validate_index_page_tree(&mut file, 1, None).unwrap();
     }
 }
 

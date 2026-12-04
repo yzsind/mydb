@@ -394,6 +394,7 @@ pub(crate) fn export(
         source.require_key(key_file)?;
     }
     let export = Repository {
+        remote: None,
         root: root.clone(),
         header: source.header.clone(),
         key: source.key.clone(),

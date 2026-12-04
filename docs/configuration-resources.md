@@ -1043,10 +1043,22 @@ Online backup and WAL archiving are configured through `BACKUP DATABASE` and
 does not enable archiving. Archive policy, repository binding and WAL retention
 are persisted by the source and reloaded on restart.
 
+For S3 and OSS repositories, `object_store_config` / `MYDB_OBJECT_STORE_CONFIG`
+points to an absolute JSON configuration file with allowed buckets, prefixes,
+regional endpoints, addressing options, and optional per-bucket credentials and CA certificates.
+The offline backup CLI reads the same environment setting. Online full backup
+to object storage also requires
+`backup_remote_spool_dir` / `MYDB_BACKUP_REMOTE_SPOOL_DIR`, an absolute local
+temporary directory outside the source data directory. See
+[the object storage setup](backup-and-recovery.md#24-amazon-s3-and-alibaba-cloud-oss).
+
 `backup_repository` / `MYDB_BACKUP_REPOSITORY` selects the direct read-only
-baseline query entry point. It requires `base` / `MYDB_BACKUP_BASE` and an external
+baseline query entry point and accepts a local path, `s3://bucket/prefix`, or
+`oss://bucket/prefix`. It requires `base` / `MYDB_BACKUP_BASE` and an external
 `runtime_dir` / `MYDB_BACKUP_RUNTIME_DIR`, and cannot be combined with `data_dir` /
-`MYDB_DATA_DIR`. It is not the source archive configuration. WAL encoding and the
+`MYDB_DATA_DIR`. Remote readers use the configured object store and stage
+startup files under the runtime directory. The source archive configuration is
+set through `ALTER MYDB BACKUP`. WAL encoding and the
 optional key ID are fixed by `mydb-backup init`; the server obtains the key ID
 from the repository header. Key material is supplied through the sensitive
 startup option `MYDB_BACKUP_KEY_FILE`, which must also be provided on encrypted

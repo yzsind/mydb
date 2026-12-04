@@ -8,13 +8,13 @@ MyDB is a public preview. See the [Feature Overview](feature-overview.md) for re
 
 | Capability | Entry point | Result and purpose |
 | --- | --- | --- |
-| Online full backup | `BACKUP DATABASE` | Creates a complete, sealed physical base that supports direct read-only queries and subsequent WAL recovery |
+| Online full backup | `BACKUP DATABASE` | Creates a sealed physical base in a local, S3, or OSS repository for subsequent recovery |
 | Manual WAL archiving | `WAL_ARCHIVE=MANUAL`, `BACKUP WAL` | Retains unarchived WAL on the source; an administrator or external scheduler triggers transfer |
 | Continuous WAL archiving | `WAL_ARCHIVE=CONTINUOUS` | Automatically transfers subsequent WAL without periodic archive SQL commands |
 | Point-in-time recovery (PITR) | `mydb-backup restore` | Uses a full base and continuous WAL to recover to a specified time, LSN, or latest confirmed position |
-| Direct backup queries | `mydb --backup-repository ... --base ...` | Starts a read-only instance at the base's fixed position without copying the whole database or replaying WAL |
+| Direct backup queries | `mydb --backup-repository ... --base ...` | Starts a read-only instance from a local, S3-compatible, or OSS repository at the base's fixed position |
 | Independent writable recovery | `restore --writable` or `promote` | Creates an independent instance for service recovery or development validation |
-| Offline migration and retention management | `export`, `import`, `prune` | Creates a self-contained bundle, imports it into a new repository, or removes history according to a recovery window |
+| Offline migration and retention management | `export`, `import`, `prune` | Creates a self-contained bundle, imports it into a local repository, or removes local history according to a recovery window |
 
 `BACKUP DATABASE` covers **the persistent database state of the entire instance**, regardless of the current `USE` database. It does not accept an individual database or table name. There is currently no separate incremental backup command based on changed data-file blocks; incremental recovery after a full backup relies on WAL archiving.
 
@@ -61,7 +61,7 @@ Commands in this guide use Linux/macOS shell syntax. All example directories are
 | `/tmp/mydb/restored` | Independent restored data directory |
 | `/tmp/mydb/verify-work` | Temporary workspace for recovery rehearsals |
 
-SQL repository arguments accept absolute local paths or `file:///absolute/path`; paths are interpreted on **the server host**. Offline tools use absolute filesystem paths for repository, data, work, input, and output locations, not `file://` URIs. S3, HTTP, and remote database backup destinations are not currently supported.
+SQL repository arguments accept absolute local paths, `file:///absolute/path`, `s3://bucket/prefix`, or `oss://bucket/prefix`. Local SQL paths and object store configuration are interpreted on **the server host**. Offline tools accept absolute filesystem paths for local repositories, data, work, input, and output locations. For cloud repositories, use an S3 or OSS URI with the supported commands below.
 
 The source directory, repository, and recovery target must not overlap or be nested within each other. The recovery target must not exist or must be empty, and cannot be inside another database directory. Backup paths cannot contain `.` or `..` components or user-supplied symbolic links; symbolic links inside the repository are also rejected.
 
@@ -72,6 +72,131 @@ The repository filesystem must support the file locking, durable synchronization
 Reserve separate space for source WAL retention, full bases, backup sealing, recovery workspaces, and query temporary files. A full backup performs a checkpoint, file copying, image recovery, index preparation, and verification. Its final size and duration depend on the data and indexes; no fixed size multiplier or throughput can be promised.
 
 Most data-copying stages allow concurrent DML. Initial and final capture barriers pause writes and wait for conflicting work. The initial drain can wait up to 30 seconds; a write waiting on a frozen barrier can fail with a lock-wait timeout after two seconds and should be retried. DDL or maintenance statements may be rejected during capture. Long write transactions, heavy DDL, I/O pressure, or space pressure may cause backup timeouts or failures. Create full backups during quieter periods and monitor application latency and backup job errors. `backup_freeze_budget_ms` limits the final drain and rejects a completed barrier that exceeded its budget; it is not a hard upper bound on write-pause duration because checkpoint, lock, and filesystem operations cannot always be interrupted. An index corruption fence requires repairing or dropping the affected index before a backup can be sealed.
+
+### 2.4 Amazon S3 and Alibaba Cloud OSS
+
+Set `MYDB_OBJECT_STORE_CONFIG` to the absolute path of a JSON file on the source
+and each recovery host. The source also needs an absolute
+`MYDB_BACKUP_REMOTE_SPOOL_DIR` outside its data directory for online full backups.
+The source seals the physical image there before uploading it. Keep enough
+local space for the existing capture budget. During restore, MyDB needs space
+for the downloaded baseline, the restored image, and the verified WAL and plan
+files beside the destination. The backup spool limit applies to this temporary
+work.
+
+```json
+{
+  "buckets": [
+    {
+      "service": "s3",
+      "bucket": "mydb-s3-backups",
+      "region": "us-east-1",
+      "endpoint": "https://s3.us-east-1.amazonaws.com",
+      "allowed_prefixes": ["prod"]
+    },
+    {
+      "service": "oss",
+      "bucket": "mydb-oss-backups",
+      "region": "cn-hangzhou",
+      "endpoint": "https://oss-cn-hangzhou.aliyuncs.com",
+      "allowed_prefixes": ["prod"]
+    }
+  ]
+}
+```
+
+Use the regional service endpoint without a bucket name or path. MyDB uses virtual
+host addressing by default. Set `"path_style": true` for an S3 endpoint that requires
+path-style requests. Restore hosts may use different authorized credentials and
+regional endpoints for the same repository. Each URI must include a nonempty
+prefix. Use separate, non-overlapping prefixes for individual repositories.
+Prefix components use ASCII letters, digits, periods, hyphens, and underscores.
+The allowed prefixes authorize the exact path and slash-delimited descendants.
+On Unix, the configuration file must be writable only by its owner.
+
+For an endpoint that uses a private CA, set `"ca_file": "/etc/mydb/minio-ca.pem"`
+inside its bucket entry. This absolute path names a readable PEM file containing
+one or more CA certificates. MyDB adds them to the built-in trust roots for
+this bucket's HTTPS requests. The endpoint certificate must match the
+configured hostname, including the bucket subdomain when virtual-host
+addressing is used. Configure the file on each host that accesses the bucket
+and restart MyDB after replacing its contents.
+
+MyDB selects credentials independently for each configured bucket in this order.
+
+1. Use the bucket's `credentials` or `credentials_env` entry. Choose one entry per bucket.
+2. When the bucket has no credential entry, read the service-specific variables
+   from the process environment.
+3. When those variables are all unset, use the provider's default credential chain.
+   Existing `AWS_*` and `ALIBABA_CLOUD_*` settings, AWS profiles, IAM roles, and
+   RAM roles are still supported through those chains.
+
+| Service | Access key ID | Secret access key | Session token, if required |
+| --- | --- | --- | --- |
+| S3 and MinIO | `S3_ACCESS_KEY_ID` | `S3_SECRET_ACCESS_KEY` | `S3_SESSION_TOKEN` |
+| OSS | `OSS_ACCESS_KEY_ID` | `OSS_ACCESS_KEY_SECRET` | `OSS_SESSION_TOKEN` |
+
+A `credentials_env` entry names the environment variables for this bucket.
+For example, add this field inside a MinIO bucket entry to use a different
+identity from the AWS S3 buckets in the same process.
+
+```json
+"credentials_env": {
+  "access_key_id": "MY_MINIO_ACCESS_KEY_ID",
+  "secret_access_key": "MY_MINIO_SECRET_ACCESS_KEY"
+}
+```
+
+A `credentials` entry uses the same fields with literal values. Both shapes
+accept an optional `session_token`. On Unix, store inline credentials in a file
+with owner-only permissions, such as `0600`. Set variables in the environment
+of the database service for SQL backups and in the environment of the offline
+tool for verification or restore. MyDB checks explicit credential groups when
+loading the configuration and rejects missing or blank values. Restart the
+server after updating its configuration or static credentials.
+
+For S3, the download role needs `s3:ListBucket` and `s3:GetObject` and the backup
+role also needs `s3:PutObject` under the selected prefix. For OSS, grant
+`oss:ListObjects` and `oss:GetObject` for reading, plus `oss:PutObject` and bucket
+versioning inspection for writing. The OSS bucket must **never have enabled
+versioning**. Enabled and suspended states both disable the server's
+no-overwrite condition. Keep this setting fixed during the repository's
+lifetime. Bucket-level encryption can protect native baseline objects.
+The MyDB WAL key applies to archived WAL only.
+
+A repository uses immutable object data and numbered catalog commits.
+Give MyDB write access for conditional creates, and protect active repository
+prefixes from lifecycle expiry, external overwrites, and deletion. Interrupted uploads
+can leave unreferenced objects. GC, pruning, manual checkpoint, bundle
+operations, and diagnostic records require a local repository. Each remote
+catalog is internally checkpointed as it grows.
+
+```sql
+ALTER MYDB BACKUP TO 'oss://mydb-oss-backups/prod' SET WAL_ARCHIVE=CONTINUOUS;
+BACKUP DATABASE TO 'oss://mydb-oss-backups/prod';
+SHOW MYDB BACKUPS FROM 'oss://mydb-oss-backups/prod';
+```
+
+```bash
+mydb-backup list --repository oss://mydb-oss-backups/prod
+mydb-backup verify --repository oss://mydb-oss-backups/prod
+mydb-backup restore --repository oss://mydb-oss-backups/prod \
+  --target latest --data-dir /tmp/mydb/restored
+```
+
+The same commands accept S3 URIs. Use `init` to configure WAL encoding or an
+encryption key before the first server backup. `verify --recover-check --work-dir`
+performs a recovery rehearsal. `restore --dry-run` verifies the selected
+dependencies without installing an image. With an explicit base and a fixed
+target, `restore --resume` validates cached chunks and downloads any missing or
+damaged chunks.
+
+A job completes after its catalog commit is confirmed. Network and service
+errors are reported in the existing job and archive status fields. The source
+retains required WAL until its confirmed remote receipt has been saved locally.
+In continuous mode an idle remote stream publishes a new time fence at most
+once per 60 seconds. New WAL and explicit `BACKUP WAL` requests follow their
+normal archive paths.
 
 ## 3. Create and Confirm a Full Backup
 
@@ -195,6 +320,18 @@ mydb --backup-repository /tmp/mydb/repository \
   --host 127.0.0.1 --port 4838
 ```
 
+For MinIO or Amazon S3, pass the `s3://bucket/prefix` URI. For Alibaba Cloud
+OSS, pass the `oss://bucket/prefix` URI. Set `MYDB_OBJECT_STORE_CONFIG` as in
+[the object storage setup](#24-amazon-s3-and-alibaba-cloud-oss). The query
+process can use bucket credentials with list and read permissions only.
+
+```bash
+MYDB_OBJECT_STORE_CONFIG=/etc/mydb/object-store.json \
+  mydb --backup-repository oss://mydb-oss-backups/prod \
+    --base BASE_ID --runtime-dir /var/tmp/mydb-query \
+    --host 127.0.0.1 --port 4838
+```
+
 Connect from another terminal:
 
 ```bash
@@ -203,7 +340,27 @@ mysql --host=127.0.0.1 --port=4838 --user=root --password
 
 This instance queries the base's fixed `Source_End_LSN`; it neither follows the source nor applies additional archived WAL. To query another point in time, first perform an independent restore as described in Section 6.
 
-Persistent backup files are opened read-only, without copying the database, replaying WAL, checkpointing, or repairing indexes. Runtime logs and query spill files go in `--runtime-dir` outside the repository. Multiple query processes can share a base using separate ports and runtime directories. Readers hold a shared repository lease, so pruning reports the repository as busy while they run.
+Local readers open sealed files in place and hold a shared repository lease.
+Remote readers verify the selected base and stage its catalog, transaction and
+undo metadata, sealed recovery WAL, and specialized data files such as vector
+and spatial indexes in a private workspace. They fetch ordinary heap, B-tree,
+and large-object data in verified chunks of up to 4 MiB as needed. The shared
+process cache holds up to eight chunks. Missing or damaged chunks fail the
+affected read. A query can scan the entire base, so remote reads may be sizable
+even though these chunks stay in memory and are never installed as a local
+data directory. Explicit full startup validation can read all data pages.
+
+Provide an absolute `--runtime-dir` with local space for the staged files,
+runtime logs, and query spill files. The process discards its staging directory on
+orderly shutdown. Multiple query processes can share a base using separate
+ports and runtime directories. Remote prefixes must retain all committed
+objects for as long as any process queries them.
+
+For a remote base, `SHOW MYDB BACKUP STATUS` includes
+`Object_Bootstrap_Bytes` and `Object_Deferred_Bytes`, the logical sizes of the
+staged and on-demand files. `Object_Query_Read_Bytes` and
+`Object_Query_Read_Chunks` count verified data fetched on demand since opening
+the base, including reads during startup and repeat downloads after eviction.
 
 `--backup-repository`, `--base`, and `--runtime-dir` must be supplied together and cannot be combined with `--data-dir` or an inherited `MYDB_DATA_DIR`. Remove `MYDB_DATA_DIR` from the query process's environment if it is set. Do not pass the repository's internal `bases/BASE_ID/data` directory to an ordinary `--data-dir` startup.
 

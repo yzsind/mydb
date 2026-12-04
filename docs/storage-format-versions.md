@@ -32,7 +32,8 @@ The current development format is incompatible with earlier versions. If version
 | native replication metadata / protocol | 3 / 4 |
 | commit clock watermark | 2 |
 | native backup image / mode pointer | 6 / 2 |
-| backup repository | MYDB_BACKUP_REPOSITORY/3 |
+| local backup repository | MYDB_BACKUP_REPOSITORY/3 |
+| object backup repository | MYDB_OBJECT_BACKUP_REPOSITORY/1 |
 | backup bundle | 3 |
 | backup catalog checkpoint / packed lineage | 1 / 1 |
 

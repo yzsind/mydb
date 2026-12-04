@@ -1,5 +1,6 @@
 //! Strict typed backup SQL; retired syntax is rejected before execution.
 use super::coordinator::{Coordinator, Policy};
+use super::remote::Address;
 use super::*;
 use sqlparser::{
     dialect::MySqlDialect,
@@ -81,6 +82,13 @@ impl Tokens {
             )),
         }
     }
+    fn repository(&mut self) -> Result<String, QueryError> {
+        let value = self.string()?;
+        match Address::parse(&value, true)? {
+            Address::Local(_) => Ok(value),
+            Address::Object(location) => Ok(location.to_string()),
+        }
+    }
     fn symbol(&mut self, token: Token) -> bool {
         if self.values.get(self.index) == Some(&token) {
             self.index += 1;
@@ -114,8 +122,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
             t.expect("WAL")?;
         }
         t.expect("TO")?;
-        let repository = t.string()?;
-        repository_from_uri(&repository)?;
+        let repository = t.repository()?;
         if database {
             BackupCommand::Database { repository }
         } else {
@@ -125,8 +132,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
         t.expect("MYDB")?;
         t.expect("BACKUP")?;
         t.expect("TO")?;
-        let repository = t.string()?;
-        repository_from_uri(&repository)?;
+        let repository = t.repository()?;
         t.expect("SET")?;
         let mut policy = None;
         let mut discard = false;
@@ -200,8 +206,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
         t.expect("MYDB")?;
         if t.word("BACKUPS") {
             t.expect("FROM")?;
-            let repository = t.string()?;
-            repository_from_uri(&repository)?;
+            let repository = t.repository()?;
             BackupCommand::List { repository }
         } else {
             t.expect("BACKUP")?;
@@ -314,8 +319,8 @@ pub(crate) fn execute(
     match command {
         List { repository } => {
             let repo =
-                super::repository::Repository::open(&repository_from_uri(repository)?, None)?;
-            let _lease = super::repository::Lease::acquire(&repo.root, false)?;
+                super::repository::Repository::open_at(&Address::parse(repository, true)?, None)?;
+            let _lease = repo.lease(false)?;
             let mut rows = Vec::new();
             let mut deleted = BTreeSet::new();
             repo.visit_live(&repo.position()?, |_, event| {
@@ -350,22 +355,27 @@ pub(crate) fn execute(
                 rows,
             ))
         }
-        Status if db.is_snapshot_read_only() => Ok(result(
-            &["Name", "Value"],
-            vec![vec![
+        Status if db.is_snapshot_read_only() => {
+            let mut rows = vec![vec![
                 Value::String("Lifecycle".into()),
                 Value::String("READ_ONLY_IMAGE".into()),
-            ]],
-        )),
+            ]];
+            if let Some(image) = crate::storage::image_io::remote_image(db.data_dir()) {
+                rows.extend(image.metrics().into_iter().map(|(name, value)| {
+                    vec![Value::String(name.into()), Value::String(value.to_string())]
+                }));
+            }
+            Ok(result(&["Name", "Value"], rows))
+        }
         Jobs if db.is_snapshot_read_only() => Ok(jobs_result(vec![])),
         _ => {
             let coordinator = Coordinator::get(db)?;
             match command {
                 Database { repository } => Ok(jobs_result(vec![
-                    coordinator.backup(&repository_from_uri(repository)?)?
+                    coordinator.backup_at(&Address::parse(repository, true)?)?
                 ])),
                 Wal { repository } => Ok(jobs_result(vec![
-                    coordinator.backup_wal(&repository_from_uri(repository)?)?
+                    coordinator.backup_wal_at(&Address::parse(repository, true)?)?
                 ])),
                 Alter {
                     repository,
@@ -373,8 +383,8 @@ pub(crate) fn execute(
                     discard_pending,
                     max_pending_wal_bytes,
                 } => {
-                    let job = coordinator.configure_patch(
-                        &repository_from_uri(repository)?,
+                    let job = coordinator.configure_at(
+                        &Address::parse(repository, true)?,
                         *policy,
                         *discard_pending,
                         *max_pending_wal_bytes,

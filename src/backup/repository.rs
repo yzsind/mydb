@@ -1,4 +1,5 @@
 //! Immutable local repository objects and append-only, hash-linked publication.
+use super::remote::{Address, Remote};
 use super::*;
 use aes_gcm::aead::Payload;
 #[path = "catalog_checkpoint.rs"]
@@ -121,12 +122,12 @@ pub(crate) enum Publication {
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Event {
+pub(super) struct Event {
     #[serde(skip)]
-    _memory: Option<Arc<ControlledMemoryCharge>>,
-    generation: u64,
-    previous: String,
-    publication: Publication,
+    pub(super) _memory: Option<Arc<ControlledMemoryCharge>>,
+    pub(super) generation: u64,
+    pub(super) previous: String,
+    pub(super) publication: Publication,
 }
 
 pub(crate) struct Lease(std::fs::File);
@@ -157,6 +158,7 @@ impl Drop for PublishLease {
 
 pub(crate) struct Repository {
     pub root: PathBuf,
+    pub(super) remote: Option<Remote>,
     pub header: Header,
     pub key: Option<CryptoKey>,
     pub(super) history_index_cache: Mutex<Option<(String, Arc<history::HistoryIndex>)>>,
@@ -253,6 +255,7 @@ impl Repository {
         operation.install()?;
         Ok(Self {
             root: destination.to_path_buf(),
+            remote: None,
             header,
             key,
             history_index_cache: Mutex::new(None),
@@ -263,30 +266,7 @@ impl Repository {
         let resolved = resolved_destination(root)?;
         let root = resolved.as_path();
         let header: Header = read_json(&root.join("repository.json"))?;
-        if header.format != FORMAT
-            || header.storage_fingerprint
-                != crate::storage::format_versions::physical_backup_compatibility()
-        {
-            return Err(backup_err(
-                "unsupported repository/storage format; legacy repositories are not upgraded",
-            ));
-        }
-        validate_id(&header.id)?;
-        if header.wal_key_id.is_some() != header.key_fingerprint.is_some() {
-            return Err(backup_err("inconsistent WAL key configuration"));
-        }
-        if let Some(id) = &header.wal_key_id {
-            validate_id(id)?;
-            if id == "plain" {
-                return Err(backup_err("reserved WAL key namespace"));
-            }
-        }
-        if let Some(hash) = &header.key_fingerprint {
-            validate_hash(hash)?;
-        }
-        if header.wal_encoding != "ADAPTIVE_LZ4" && header.wal_encoding != "NONE" {
-            return Err(backup_err("unknown WAL encoding"));
-        }
+        Self::validate_header(&header, FORMAT)?;
         for name in [
             "gc.lock",
             "publish.lock",
@@ -318,6 +298,7 @@ impl Repository {
         };
         let repo = Self {
             root: root.to_path_buf(),
+            remote: None,
             header,
             key,
             history_index_cache: Mutex::new(None),
@@ -328,7 +309,137 @@ impl Repository {
         }
         Ok(repo)
     }
-    fn check_key(&self, key: &CryptoKey) -> Result<(), QueryError> {
+    pub(super) fn validate_header(header: &Header, format: &str) -> Result<(), QueryError> {
+        if header.format != format
+            || header.storage_fingerprint
+                != crate::storage::format_versions::physical_backup_compatibility()
+        {
+            return Err(backup_err(
+                "unsupported repository/storage format; legacy repositories are not upgraded",
+            ));
+        }
+        validate_id(&header.id)?;
+        if header.wal_key_id.is_some() != header.key_fingerprint.is_some() {
+            return Err(backup_err("inconsistent WAL key configuration"));
+        }
+        if let Some(id) = &header.wal_key_id {
+            validate_id(id)?;
+            if id == "plain" {
+                return Err(backup_err("reserved WAL key namespace"));
+            }
+        }
+        if let Some(hash) = &header.key_fingerprint {
+            validate_hash(hash)?;
+        }
+        if header.wal_encoding != "ADAPTIVE_LZ4" && header.wal_encoding != "NONE" {
+            return Err(backup_err("unknown WAL encoding"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_at(address: &Address, key_file: Option<&Path>) -> Result<Self, QueryError> {
+        match address {
+            Address::Local(path) => Self::open(path, key_file),
+            Address::Object(location) => Remote::open(location, None, key_file, None, false),
+        }
+    }
+
+    pub(super) fn init_at(
+        address: &Address,
+        key_id: Option<&str>,
+        key_file: Option<&Path>,
+        encoding: &str,
+    ) -> Result<Self, QueryError> {
+        match address {
+            Address::Local(path) => Self::init_with_encoding(path, key_id, key_file, encoding),
+            Address::Object(location) => {
+                Remote::open(location, key_id, key_file, Some(encoding), true)
+            }
+        }
+    }
+
+    pub(super) fn for_source(
+        address: &Address,
+        source: &Path,
+        initialize: bool,
+    ) -> Result<Self, QueryError> {
+        let mut repo = match address {
+            Address::Local(path) if initialize && !path.join("repository.json").exists() => {
+                Self::init(path, None, None)?
+            }
+            Address::Object(location) => Remote::open(location, None, None, None, initialize)?,
+            _ => Self::open_at(address, None)?,
+        };
+        if let Some(remote) = &mut repo.remote {
+            remote.set_source(source);
+            remote.recover_intent()?;
+            remote.check_write()?;
+        }
+        Ok(repo)
+    }
+
+    pub(super) fn address(&self) -> Address {
+        self.remote.as_ref().map_or_else(
+            || Address::Local(self.root.clone()),
+            |remote| Address::Object(remote.location.clone()),
+        )
+    }
+
+    pub(super) fn lease(&self, exclusive: bool) -> Result<Option<Lease>, QueryError> {
+        if self.remote.is_some() {
+            // Committed object repositories have no operation that removes payloads.
+            Ok(None)
+        } else {
+            Lease::acquire(&self.root, exclusive).map(Some)
+        }
+    }
+
+    pub(super) fn base_exists(&self, id: &str) -> Result<bool, QueryError> {
+        validate_id(id)?;
+        if let Some(remote) = &self.remote {
+            remote.exists(&format!("bases/{id}/ready"))
+        } else {
+            self.root
+                .join("bases")
+                .join(id)
+                .try_exists()
+                .map_err(|e| io_err("inspect base publication", e))
+        }
+    }
+
+    pub(super) fn stream_exists(&self, id: &str) -> Result<bool, QueryError> {
+        validate_id(id)?;
+        if let Some(remote) = &self.remote {
+            remote.exists(&format!("streams/{id}/descriptor"))
+        } else {
+            Ok(self
+                .root
+                .join("streams")
+                .join(id)
+                .join("descriptor")
+                .exists())
+        }
+    }
+
+    pub(super) fn range_metadata(&self, stream: &str, id: &str) -> Result<Vec<u8>, QueryError> {
+        validate_id(stream)?;
+        validate_id(id)?;
+        let relative = format!("streams/{stream}/ranges/{id}");
+        if let Some(remote) = &self.remote {
+            return remote.get(&format!("{relative}/manifest"), MAX_METADATA_BYTES);
+        }
+        reject_symlink_path(&self.root, Path::new(&relative))?;
+        let path = self.root.join(relative);
+        let manifest = read_bounded(&path.join("manifest"), MAX_METADATA_BYTES)?;
+        let commit: String = serde_json::from_slice(&read_bounded(&path.join("commit"), 4096)?)
+            .map_err(|e| backup_err(e.to_string()))?;
+        if sha256_hex(&manifest) != commit {
+            return Err(backup_err("WAL range commit mismatch"));
+        }
+        Ok(manifest)
+    }
+
+    pub(super) fn check_key(&self, key: &CryptoKey) -> Result<(), QueryError> {
         if self.header.wal_key_id.as_deref() != Some(&key.id)
             || self.header.key_fingerprint.as_deref() != Some(&sha256_hex(&key.bytes))
         {
@@ -350,6 +461,12 @@ impl Repository {
         validate_id(&descriptor.anchor_base)?;
         if descriptor.version != 1 || descriptor.repository_id != self.header.id {
             return Err(backup_err("stream repository identity mismatch"));
+        }
+        if let Some(remote) = &self.remote {
+            return remote.immutable(
+                &format!("streams/{}/descriptor", descriptor.stream_id),
+                &json(descriptor)?,
+            );
         }
         let directory = self.root.join("streams").join(&descriptor.stream_id);
         reject_symlink_path(&self.root, directory.strip_prefix(&self.root).unwrap())?;
@@ -375,8 +492,13 @@ impl Repository {
     pub(crate) fn stream(&self, id: &str) -> Result<StreamDescriptor, QueryError> {
         validate_id(id)?;
         let relative = PathBuf::from("streams").join(id).join("descriptor");
-        reject_symlink_path(&self.root, &relative)?;
-        let value: StreamDescriptor = read_json(&self.root.join(relative))?;
+        let value: StreamDescriptor = if let Some(remote) = &self.remote {
+            let bytes = remote.get(&format!("streams/{id}/descriptor"), MAX_METADATA_BYTES)?;
+            serde_json::from_slice(&bytes).map_err(|e| backup_err(e.to_string()))?
+        } else {
+            reject_symlink_path(&self.root, &relative)?;
+            read_json(&self.root.join(relative))?
+        };
         if value.version != 1 || value.stream_id != id || value.repository_id != self.header.id {
             return Err(backup_err("invalid immutable stream descriptor"));
         }
@@ -389,6 +511,13 @@ impl Repository {
         lsn: u64,
         time: u64,
     ) -> Result<Position, QueryError> {
+        if self.remote.is_some() {
+            return self.publish(Publication::Fence {
+                stream_id: id.into(),
+                lsn,
+                time,
+            });
+        }
         let _lock = self.publish_lock()?;
         self.stream(id)?;
         let anchor = self.position()?;
@@ -433,6 +562,9 @@ impl Repository {
         id: &str,
         position: &Position,
     ) -> Result<Option<TimeFence>, QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.fence_at(self, position, id);
+        }
         let _lock = self.publish_lock()?;
         self.stream(id)?;
         let Some(fence) = self.read_fence(id)? else {
@@ -445,6 +577,9 @@ impl Repository {
         Ok(Some(fence))
     }
     pub(crate) fn position(&self) -> Result<Position, QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.position();
+        }
         read_json(&self.root.join("catalog/CURRENT"))
     }
     fn publish_lock(&self) -> Result<PublishLease, QueryError> {
@@ -455,6 +590,9 @@ impl Repository {
         Ok(PublishLease(file))
     }
     pub(crate) fn publish(&self, publication: Publication) -> Result<Position, QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.publish(self, publication);
+        }
         // Also confirm an installation left visible by an earlier parent-sync error.
         sync_dir(
             self.root
@@ -521,6 +659,9 @@ impl Repository {
         Ok(position)
     }
     pub(crate) fn confirm_position(&self, position: &Position) -> Result<(), QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.confirm(position);
+        }
         if position.generation > 0 {
             let path = self.root.join(format!(
                 "catalog/generations/{:020}-{}",
@@ -653,7 +794,9 @@ impl Repository {
             }
             visit(generation, event)
         };
-        if !self.visit_checkpoint(position, &mut filter)? {
+        if let Some(remote) = &self.remote {
+            remote.visit_live(position, &mut filter)?;
+        } else if !self.visit_checkpoint(position, &mut filter)? {
             self.visit(position, &mut filter)?;
         }
         Ok(())
@@ -669,7 +812,8 @@ impl Repository {
         if current.generation < after.generation {
             return Err(backup_err("catalog rollback"));
         }
-        if current.generation.saturating_sub(after.generation) > 1024
+        if self.remote.is_none()
+            && current.generation.saturating_sub(after.generation) > 1024
             && self.visit_since_checkpoint(position, after, &mut visit)?
         {
             return Ok(());
@@ -702,6 +846,9 @@ impl Repository {
         self.base_impl(id, false)
     }
     fn base_impl(&self, id: &str, full_hash: bool) -> Result<(Base, native::Snapshot), QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.base(id, full_hash);
+        }
         validate_id(id)?;
         let path = self.root.join("bases").join(id);
         reject_symlink_path(&self.root, Path::new("bases").join(id).as_path())?;
@@ -742,6 +889,10 @@ impl Repository {
         base: Base,
         image: &native::Snapshot,
     ) -> Result<Position, QueryError> {
+        if let Some(remote) = &self.remote {
+            remote.upload_base(operation, &base, image)?;
+            return self.publish(Publication::Base { base });
+        }
         let manifest = json(&base)?;
         let seal = json(&image.seal)?;
         write_sync(&operation.join("manifest"), &manifest)?;
@@ -785,7 +936,7 @@ impl Repository {
         let path = self.blob_path(&digest);
         let aad = format!(
             "{}:{}:{}:{}:{}",
-            FORMAT,
+            self.header.format,
             self.header.id,
             self.header.wal_encoding,
             bytes.len(),
@@ -826,7 +977,16 @@ impl Repository {
             hash: digest,
             len: bytes.len() as u64,
         };
-        atomic_write_new_ready(&path, &stored, || self.read_blob(&reference).map(|_| ()))?;
+        if let Some(remote) = &self.remote {
+            let namespace = self.header.wal_key_id.as_deref().unwrap_or("plain");
+            remote.put_or_verify(
+                &format!("blobs/{namespace}/{}", reference.hash),
+                &stored,
+                || self.read_blob(&reference).map(|_| ()),
+            )?;
+        } else {
+            atomic_write_new_ready(&path, &stored, || self.read_blob(&reference).map(|_| ()))?;
+        }
         Ok(reference)
     }
     pub(crate) fn read_blob(&self, reference: &ChunkRef) -> Result<Vec<u8>, QueryError> {
@@ -838,8 +998,16 @@ impl Repository {
         }
         super::resources::throttle(reference.len)?;
         let path = self.blob_path(&reference.hash);
-        reject_symlink_path(&self.root, path.strip_prefix(&self.root).unwrap())?;
-        let stored = read_bounded(&path, CHUNK_BYTES + 1024)?;
+        let stored = if let Some(remote) = &self.remote {
+            let namespace = self.header.wal_key_id.as_deref().unwrap_or("plain");
+            remote.get(
+                &format!("blobs/{namespace}/{}", reference.hash),
+                CHUNK_BYTES + 1024,
+            )?
+        } else {
+            reject_symlink_path(&self.root, path.strip_prefix(&self.root).unwrap())?;
+            read_bounded(&path, CHUNK_BYTES + 1024)?
+        };
         super::resources::io()
             .blob_read_bytes
             .fetch_add(stored.len() as u64, Ordering::Relaxed);
@@ -852,7 +1020,11 @@ impl Repository {
             }
             let aad = format!(
                 "{}:{}:{}:{}:{}",
-                FORMAT, self.header.id, self.header.wal_encoding, reference.len, reference.hash
+                self.header.format,
+                self.header.id,
+                self.header.wal_encoding,
+                reference.len,
+                reference.hash
             );
             Aes256Gcm::new_from_slice(&key.bytes)
                 .map_err(|_| backup_err("invalid WAL key"))?
@@ -903,6 +1075,17 @@ impl Repository {
                 != Some(range.raw_bytes)
         {
             return Err(backup_err("invalid WAL range identity/coverage"));
+        }
+        if let Some(remote) = &self.remote {
+            let bytes = json(&range)?;
+            if bytes.len() > MAX_METADATA_BYTES {
+                return Err(backup_err("WAL range manifest exceeds metadata budget"));
+            }
+            remote.immutable(
+                &format!("streams/{}/ranges/{}/manifest", range.stream_id, range.id),
+                &bytes,
+            )?;
+            return self.publish(Publication::Range { range });
         }
         let parent = self
             .root

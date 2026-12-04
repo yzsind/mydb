@@ -1,4 +1,5 @@
 //! One fixed catalog and target-selection contract for recovery and export.
+use super::remote::Address;
 use super::repository::{Base, Lease, Position, Publication, Repository};
 use super::restore::{Spool, Target};
 use super::*;
@@ -6,12 +7,16 @@ use super::*;
 pub(super) struct PinnedCatalog {
     pub repo: Repository,
     pub position: Position,
-    _lease: Lease,
+    _lease: Option<Lease>,
 }
 impl PinnedCatalog {
     pub fn open(path: &Path, key: Option<&Path>) -> Result<Self, QueryError> {
-        let repo = Repository::open(path, key)?;
-        let lease = Lease::acquire(&repo.root, false)?;
+        Self::open_at(&Address::Local(path.to_path_buf()), key)
+    }
+
+    pub(super) fn open_at(address: &Address, key: Option<&Path>) -> Result<Self, QueryError> {
+        let repo = Repository::open_at(address, key)?;
+        let lease = repo.lease(false)?;
         let position = repo.position()?;
         Ok(Self {
             repo,
@@ -306,6 +311,7 @@ pub(super) struct PreflightReport {
     pub exact_base: bool,
     pub warnings: Vec<String>,
 }
+#[cfg(test)]
 pub(super) fn preflight(
     repository: &Path,
     base: Option<&str>,
@@ -314,9 +320,27 @@ pub(super) fn preflight(
     destination: &Path,
     key: Option<&Path>,
 ) -> Result<PreflightReport, QueryError> {
-    let mut pin = PinnedCatalog::open(repository, key)?;
+    preflight_at(
+        &Address::Local(repository.to_path_buf()),
+        base,
+        stream,
+        target,
+        destination,
+        key,
+    )
+}
+
+pub(super) fn preflight_at(
+    repository: &Address,
+    base: Option<&str>,
+    stream: Option<&str>,
+    target: Target,
+    destination: &Path,
+    key: Option<&Path>,
+) -> Result<PreflightReport, QueryError> {
+    let mut pin = PinnedCatalog::open_at(repository, key)?;
     let destination = resolved_destination(destination)?;
-    super::restore::validate_destination(&pin.repo.root, &destination)?;
+    super::restore::validate_destination(repository, &destination)?;
     let selection = Selection::new(&pin.repo, &pin.position, base, stream, target)?;
     // This command changes neither repository nor destination. All disposable
     // planning files belong to the process's separate scratch tree.
@@ -354,7 +378,7 @@ pub(super) fn preflight(
         confirmed_time_fence:match target { Target::Time(t)=>t,Target::Latest=>selection.covered_time,_=>resolved.record_time },
         prepared_xa:selection.image.seal.as_ref().map_or(0,|s|s.visibility_state.prepared.len()),
         base_bytes,dependency_ranges,dependency_digest:ranges.digest(),wal_frames:resolved.frames,wal_bytes:resolved.raw_bytes,
-        minimum_work_bytes:base_bytes.saturating_add(resolved.raw_bytes),maximum_work_bytes:None,
+        minimum_work_bytes:base_bytes.saturating_mul(if pin.repo.remote.is_some() { 2 } else { 1 }).saturating_add(resolved.raw_bytes),maximum_work_bytes:None,
         available_bytes:crate::engine::executor::spill_quota::available_bytes(parent),validation:"BASE_SHA256_AND_WAL_AUTH_CRC".into(),
         wal_key_id:pin.repo.header.wal_key_id.clone(),baseline_encrypted:false,exact_base:selection.exact_base,
         warnings:vec!["Recovery, undo and index rebuilding can grow beyond the minimum space estimate; free space is not a reservation.".into()],

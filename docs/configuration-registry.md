@@ -35,6 +35,7 @@ See [interface stability](configuration.md#interface-stability).
 | `backup_key_file` | `MYDB_BACKUP_KEY_FILE` | `Nonempty string` | — | No |
 | `backup_open_files` | `MYDB_BACKUP_OPEN_FILES` | `Integer 16..4096` | — | No |
 | `backup_queue_capacity` | `MYDB_BACKUP_QUEUE_CAPACITY` | `Integer 1..256` | — | No |
+| `backup_remote_spool_dir` | `MYDB_BACKUP_REMOTE_SPOOL_DIR` | `Nonempty string` | — | No |
 | `backup_repository` | `MYDB_BACKUP_REPOSITORY` | `Nonempty string` | — | Yes |
 | `backup_spool_limit_bytes` | `MYDB_BACKUP_SPOOL_LIMIT_BYTES` | `Integer 4 << 20..u64::MAX` | — | No |
 | `backup_workers` | `MYDB_BACKUP_WORKERS` | `Integer 1..8` | — | No |
@@ -106,6 +107,7 @@ See [interface stability](configuration.md#interface-stability).
 | `mcp_max_result_rows` | `MYDB_MCP_MAX_RESULT_ROWS` | `Integer 1..1073741824` | — | Yes |
 | `memory_target` | `MYDB_MEMORY_TARGET` | `MiB (bare number)` | mydb_memory_target_mb | No |
 | `min_examined_row_limit` | `MYDB_MIN_EXAMINED_ROW_LIMIT` | `Unsigned 64-bit integer` | — | Yes |
+| `object_store_config` | `MYDB_OBJECT_STORE_CONFIG` | `Nonempty string` | — | No |
 | `open_files_limit` | `MYDB_OPEN_FILES_LIMIT` | `Unsigned 64-bit integer` | — | No |
 | `parallel_degree` | `MYDB_PARALLEL_DEGREE` | `Unsigned 64-bit integer` | — | No |
 | `parallel_disable` | `MYDB_PARALLEL_DISABLE` | `ON/OFF` | — | No |

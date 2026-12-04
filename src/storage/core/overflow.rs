@@ -256,9 +256,13 @@ impl OverflowFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io_err(e)),
         };
-        let len = match &file {
-            Some(file) => file.metadata().map_err(io_err)?.len(),
-            None => 0,
+        let len = if let Some(remote) = crate::storage::image_io::remote_file(&path) {
+            remote.len()
+        } else {
+            match &file {
+                Some(file) => file.metadata().map_err(io_err)?.len(),
+                None => 0,
+            }
         };
         let heap_path = path.with_extension("heap");
         let required = if heap_path.exists() {
@@ -1210,21 +1214,32 @@ impl OverflowFile {
     // Allocation advances generation; free-only and shrink operations change
     // the remaining fields. A complete cycle cannot restore this stamp.
     fn integrity_stamp(&self) -> (u64, u64, u64, u64) {
-        (self.next_generation, self.page_count, self.free_head, self.free_count)
+        (
+            self.next_generation,
+            self.page_count,
+            self.free_head,
+            self.free_count,
+        )
     }
 
     fn validate_free_batch(&self, next: &mut u64, count: &mut u64) -> Result<(), QueryError> {
         for _ in 0..32 {
-            if *next == 0 { break; }
+            if *next == 0 {
+                break;
+            }
             crate::engine::cancel::check_cancelled()?;
             if *next >= self.page_count || *count >= self.page_count {
-                return Err(error(crate::error::catalog::ER_GET_ERRNO,
-                    "corrupt overflow free list (cycle or out-of-range page)"));
+                return Err(error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "corrupt overflow free list (cycle or out-of-range page)",
+                ));
             }
             self.validate_page_range(*next, *next + 1)?;
-            *next = self.buffer_pool.with_raw_page(self.page_key(*next), |page| {
-                Ok(read_u64(page, OVFL_OFF_NEXT))
-            })?;
+            *next = self
+                .buffer_pool
+                .with_raw_page(self.page_key(*next), |page| {
+                    Ok(read_u64(page, OVFL_OFF_NEXT))
+                })?;
             *count += 1;
         }
         Ok(())
