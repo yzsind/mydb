@@ -1001,9 +1001,9 @@ Procedure bodies support the full procedural language: `BEGIN…END`, `DECLARE` 
   where required. Runtime configuration cannot disable privilege filtering.
 - **Data dictionary source of truth**: the catalog's source of truth is the data dictionary heap (`mysql.tables/columns/indexes/foreign_keys/…`); the raw DD heap is invisible to clients, exposing only the public SHOW / IS / mysql projections.
 
-`information_schema` uses a single registry that currently registers **106 surfaces**:
+`information_schema` uses a single registry that currently registers **107 surfaces**:
 76 MySQL 8.0.46 Community standard tables, 3 historical compatibility tables,
-7 optional plugin-compatibility tables, and 20 mydb-native views. Zone-map
+7 optional plugin-compatibility tables, and 21 mydb-native views. Zone-map
 diagnostics are exposed as `MYDB_ZONE_MAPS` and `MYDB_ZONE_MAP_STORAGE`.
 RESOURCE_GROUPS, TABLESPACES, and TABLESPACES_EXTENSIONS are not registered and do not participate in SHOW/IS
 catalog echoing; direct access explicitly returns 1235.
@@ -1049,13 +1049,13 @@ in WAL and included in native replication and physical/PITR recovery. The InnoDB
 name in `SHOW CREATE TABLE` exists purely for MySQL-compatible display.
 - `mysql`: `user`, `db`, `tables_priv`, `columns_priv`, `procs_priv`, `global_grants`, `role_edges`, `default_roles`, `password_history`, `help_*`, `time_zone*`, `server_cost`/`engine_cost`, `innodb_{table,index}_stats`, `slave_*_info`, `gtid_executed`, etc.; `general_log`/`slow_log` are CSV-engine tables.
 
-➕ **mydb-specific IS views** (namespaced by the `MYDB_` prefix): `MYDB_DDL_JOBS`, `MYDB_PREPARED_XA_TRANSACTIONS`, `MYDB_CURSORS`, `MYDB_CACHES`, `MYDB_PLAN_CACHE_ENTRIES`, `MYDB_VECTOR_INDEXES`, `MYDB_MEMORY_ADVISOR`, `MYDB_UNDO_HISTORY`, `MYDB_TEMPORAL_HISTORY`, `MYDB_STATS_HEALTH`, `MYDB_ZONE_MAPS`, `MYDB_ZONE_MAP_STORAGE`, `MYDB_SEQUENCES`, `MYDB_ROW_SECURITY_POLICIES`, `MYDB_AI_MODELS`, `MYDB_AI_CONNECTIONS`, `MYDB_AI_SECRETS`, `MYDB_AI_RUNTIME_STATUS`, `MYDB_RECYCLEBIN`, `MYDB_ENGINE_STATUS`.
+➕ **mydb-specific IS views** (namespaced by the `MYDB_` prefix): `MYDB_DDL_JOBS`, `MYDB_INDEXES`, `MYDB_PREPARED_XA_TRANSACTIONS`, `MYDB_CURSORS`, `MYDB_CACHES`, `MYDB_PLAN_CACHE_ENTRIES`, `MYDB_VECTOR_INDEXES`, `MYDB_MEMORY_ADVISOR`, `MYDB_UNDO_HISTORY`, `MYDB_TEMPORAL_HISTORY`, `MYDB_STATS_HEALTH`, `MYDB_ZONE_MAPS`, `MYDB_ZONE_MAP_STORAGE`, `MYDB_SEQUENCES`, `MYDB_ROW_SECURITY_POLICIES`, `MYDB_AI_MODELS`, `MYDB_AI_CONNECTIONS`, `MYDB_AI_SECRETS`, `MYDB_AI_RUNTIME_STATUS`, `MYDB_RECYCLEBIN`, `MYDB_ENGINE_STATUS`.
 
 Native table and column names follow the [metadata naming contract](metadata-naming.md).
 
 The machine-readable [metadata compatibility matrix](mysql80-metadata-compat-matrix.json)
-contains 106 registered surfaces: 76 Community, 3 legacy, 7 optional-plugin and
-20 mydb-native entries. `MYDB_SEQUENCES` exposes catalog-backed recovery and
+contains 107 registered surfaces: 76 Community, 3 legacy, 7 optional-plugin and
+21 mydb-native entries. `MYDB_SEQUENCES` exposes catalog-backed recovery and
 synchronization state, filtered by SELECT/UPDATE privileges on each sequence.
 
 ### SHOW Statements
