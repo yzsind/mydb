@@ -176,6 +176,7 @@ fn run_lineitem() -> Result<(), QueryError> {
         // lineitem's orderkey/partkey/suppkey single-col indexes.
         vec![
             IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("idx_orderkey".to_string()),
                 columns: vec!["l_orderkey".to_string()],
@@ -192,6 +193,7 @@ fn run_lineitem() -> Result<(), QueryError> {
                 vector_options: None,
             },
             IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("idx_partkey".to_string()),
                 columns: vec!["l_partkey".to_string()],
@@ -208,6 +210,7 @@ fn run_lineitem() -> Result<(), QueryError> {
                 vector_options: None,
             },
             IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 name: Some("idx_suppkey".to_string()),
                 columns: vec!["l_suppkey".to_string()],

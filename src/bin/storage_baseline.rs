@@ -318,6 +318,7 @@ fn create_schema(db: &Database) -> Result<(), QueryError> {
         ],
         vec!["id".to_string()],
         vec![IndexDef {
+            scope: Default::default(),
             predicate: None,
             name: Some("k_idx".to_string()),
             columns: vec!["k".to_string()],

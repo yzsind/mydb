@@ -336,6 +336,11 @@ pub(crate) struct PartitionMetadataRuntime {
 /// Per-table partitioning metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartitionInfo {
+    #[serde(
+        default,
+        skip_serializing_if = "super::global_index::GlobalIndexMembers::is_empty"
+    )]
+    pub(crate) global_index_members: super::global_index::GlobalIndexMembers,
     pub method: PartitionMethod,
     /// For RANGE/LIST/HASH: canonical SQL text of the partition
     /// expression. Empty for `RangeColumns` / `ListColumns` / `Key`
@@ -739,6 +744,7 @@ mod tests {
     #[test]
     fn partition_info_storage_ids_use_leaf_subpartitions_when_present() {
         let info = PartitionInfo {
+            global_index_members: Default::default(),
             method: PartitionMethod::Range,
             expr_sql: "y".to_string(),
             columns: Vec::new(),

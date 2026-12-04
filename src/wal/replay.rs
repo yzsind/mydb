@@ -223,6 +223,7 @@ impl<S: WalRecordSource + ?Sized> WalRecordSource for PublishedReplay<'_, S> {
                 let path = match payload {
                     WalPayload::VectorIndexManifest { path, .. }
                     | WalPayload::VectorIndexImage { path, .. }
+                    | WalPayload::GlobalIndexImage { path, .. }
                     | WalPayload::FileClr { path, .. }
                     | WalPayload::FileCreate { path, .. }
                     | WalPayload::FileDelete { path, .. }
@@ -853,6 +854,7 @@ fn type_has_redo_path(ty: WalRecordType) -> bool {
             | WalRecordType::SpatialPageBatch
             | WalRecordType::VectorIndexManifest
             | WalRecordType::VectorIndexImage
+            | WalRecordType::GlobalIndexImage
             | WalRecordType::FileClr
             | WalRecordType::FileCreate
             | WalRecordType::FileDelete
@@ -876,6 +878,7 @@ fn payload_redo_path(payload: &WalPayload) -> Option<&str> {
     match payload {
         WalPayload::VectorIndexManifest { path, .. }
         | WalPayload::VectorIndexImage { path, .. }
+        | WalPayload::GlobalIndexImage { path, .. }
         | WalPayload::FileClr { path, .. }
         | WalPayload::FileCreate { path, .. }
         | WalPayload::FileDelete { path, .. }

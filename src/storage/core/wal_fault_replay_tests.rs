@@ -80,7 +80,7 @@ fn wal_fault_replica_recovery_defers_incomplete_paged_graph() {
         },
     ];
     db.replay_persistent_vector_wal(&records).unwrap();
-    db.restore_replica_vector_completion(&records).unwrap();
+    db.restore_replica_index_jobs(&records).unwrap();
     assert!(db.replica_vector_state.lock().transactions[&100].completing);
     assert!(db.vector_indexes.read().is_empty());
     engine

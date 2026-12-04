@@ -466,6 +466,30 @@ pub(super) fn candidate_row_refs_with_wait(
         });
     }
 
+    if wait == crate::parser::LockWaitMode::Default
+        && txn.isolation == IsolationLevel::ReadCommitted
+    {
+        if let Some((index, key)) = selection
+            .and_then(|filter| best_global_point_access(table, filter, |index| index.unique))
+        {
+            let allowed = super::partition_router::current_pruned_partitions();
+            let bound = IndexBound {
+                key,
+                inclusive: true,
+            };
+            let rows = db.read_global_index_range(
+                table,
+                index,
+                txn,
+                Some(&bound),
+                Some(&bound),
+                allowed.as_deref(),
+            )?;
+            crate::engine::api::add_statement_dml_candidate_rows(rows.len() as u64);
+            return Ok(Some(rows.into_iter().map(|row| row.row_ref).collect()));
+        }
+    }
+
     let mut out = Vec::new();
     for storage_id in super::partition_router::in_scope_storage_ids(table) {
         let _scope = super::partition_router::push_pruned_partitions(vec![storage_id]);
@@ -555,12 +579,48 @@ pub(super) fn best_index_access<'a>(
     table: &'a TableSchema,
     expr: &Expr,
 ) -> Option<(&'a IndexSchema, EngineIndexAccess)> {
+    best_index_access_in(table, expr, table.iter_queryable_indexes())
+}
+
+fn best_global_point_access<'a>(
+    table: &'a TableSchema,
+    expr: &Expr,
+    allow: impl Fn(&IndexSchema) -> bool,
+) -> Option<(&'a IndexSchema, IndexKey)> {
+    let (index, access) = best_global_index_access(table, expr, allow)?;
+    match access {
+        EngineIndexAccess::Lookup { key, exact: true } if !key.contains_null() => {
+            Some((index, key))
+        }
+        _ => None,
+    }
+}
+
+fn best_global_index_access<'a>(
+    table: &'a TableSchema,
+    expr: &Expr,
+    allow: impl Fn(&IndexSchema) -> bool,
+) -> Option<(&'a IndexSchema, EngineIndexAccess)> {
+    best_index_access_in(
+        table,
+        expr,
+        table
+            .iter_queryable_global_indexes()
+            .filter(|index| allow(index)),
+    )
+}
+
+fn best_index_access_in<'a>(
+    table: &'a TableSchema,
+    expr: &Expr,
+    indexes: impl Iterator<Item = &'a IndexSchema>,
+) -> Option<(&'a IndexSchema, EngineIndexAccess)> {
     let mut eq_values = HashMap::new();
     let mut ranges = HashMap::new();
     collect_index_constraints(table, expr, &mut eq_values, &mut ranges);
     let mut best = None;
     let mut best_score = 0usize;
-    for index in table.iter_queryable_indexes() {
+    for index in indexes {
         let mut parts = Vec::new();
         for (pos, column) in index.columns.iter().enumerate() {
             let Some(value) = eq_values.get(&normalize_expr_column(column)) else {

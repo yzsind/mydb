@@ -1211,6 +1211,7 @@ pub struct Database {
     /// Private COPY / ADD INDEX tails remain pinned through catalog publication.
     vector_ddl_publications: parking_lot::Mutex<HashSet<u64>>,
     replica_vector_state: parking_lot::Mutex<ReplicaVectorState>,
+    replica_global_index_images: parking_lot::Mutex<ReplicaGlobalIndexImages>,
     replica_vector_signal: parking_lot::Condvar,
     vector_retired_graphs: parking_lot::Mutex<HashMap<PathBuf, std::sync::Weak<VectorGraph>>>,
     vector_snapshot_dirty: parking_lot::Mutex<HashSet<u64>>,
@@ -4780,6 +4781,7 @@ include!("core/database/dml.rs");
 include!("core/database/scan.rs");
 include!("core/database/read.rs");
 include!("core/database/index_access.rs");
+include!("core/database/global_index.rs");
 include!("core/database/constraints_dml.rs");
 include!("core/database/foreign_keys.rs");
 include!("core/database/index_build_encoded.rs");

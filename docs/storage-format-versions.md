@@ -12,7 +12,7 @@ The current development format is incompatible with earlier versions. If version
 | semantic view / graph storage / partial-index predicate | 3 / 1 / 1 |
 | row codec specification | 1 |
 | collation key semantics | 4 |
-| catalog / WAL | 75 / 43 |
+| catalog / WAL | 76 / 44 |
 | heap page / MVCC row | 15 / 9 |
 | B-tree index file / page | 26 / 18 |
 | undo binary / tablespace | 15 / 3 |

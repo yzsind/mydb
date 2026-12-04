@@ -62,8 +62,12 @@ struct RetiredTableCache {
 
 impl RetiredTableCache {
     fn for_table(table: &TableSchema) -> Self {
+        let mut storage_ids = table.storage_ids();
+        if table.indexes.iter().any(IndexSchema::is_global) {
+            storage_ids.push(table.id);
+        }
         Self {
-            storage_ids: table.storage_ids(),
+            storage_ids,
             index_names: table.indexes.iter().map(|index| index.name.clone()).collect(),
         }
     }
@@ -335,8 +339,13 @@ impl Database {
                 return retired.prefixes.iter().any(|prefix| prefix.is_live(&table));
             }
             intent.retired_index.is_none_or(|(id, generation)| {
-                table.active_generation.max(1) == generation
-                    && table.indexes.iter().any(|index| index.index_id == id)
+                table.indexes.iter().any(|index| {
+                    index.index_id == id
+                        && index
+                            .global
+                            .map_or(table.active_generation.max(1), |meta| meta.file_generation)
+                            == generation
+                })
             })
         })
     }
@@ -780,11 +789,19 @@ impl Database {
         let mut files = Vec::new();
         let mut vector_files = Vec::new();
         let mut vector_directories = Vec::new();
+        for index in table.indexes.iter().filter(|index| index.is_global()) {
+            let path = self.index_path_for_table_schema(table, table.id, &index.name);
+            files.push(self.relative_path(&path));
+            files.push(self.relative_path(&global_index_image_receipt(&path)));
+        }
         for sid in table.storage_ids() {
             files.push(self.relative_path(&self.table_path(sid)));
             files.push(self.relative_path(&self.overflow_path(sid)));
             files.push(self.relative_path(&self.zone_map_file_path(sid)));
             for index in &table.indexes {
+                if index.is_global() {
+                    continue;
+                }
                 files.push(self.relative_path(&self.index_path_for_table_schema(table, sid, &index.name)));
                 if index.is_vector() {
                     vector_directories.push(self.relative_path(&self.vector_index_path_for_parts(sid, table.active_generation.max(1), index.index_id, "vmanifest").with_extension("vector")));
@@ -1057,8 +1074,13 @@ impl Database {
             };
             let uncommitted = self.table_by_id(intent.table_id).is_some_and(|table| {
                 intent.retired_index.is_none_or(|(index_id, generation)| {
-                    table.active_generation.max(1) == generation
-                        && table.indexes.iter().any(|index| index.index_id == index_id)
+                    table.indexes.iter().any(|index| {
+                        index.index_id == index_id
+                            && index
+                                .global
+                                .map_or(table.active_generation.max(1), |meta| meta.file_generation)
+                                == generation
+                    })
                 })
             });
             if uncommitted {

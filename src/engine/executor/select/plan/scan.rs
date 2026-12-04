@@ -4533,6 +4533,13 @@ pub(crate) struct IndexEntryProjector {
 }
 
 impl IndexEntryProjector {
+    pub(super) fn can_project_global_chunk(&self, entries: &[(IndexKey, RowId)]) -> bool {
+        self.key_positions.iter().all(Option::is_some)
+            && !entries
+                .iter()
+                .any(|(key, _)| self.float_restorer.needs_restore(key))
+    }
+
     pub(crate) fn retained_bytes(&self) -> Option<usize> {
         struct Count(usize);
         impl std::io::Write for Count {

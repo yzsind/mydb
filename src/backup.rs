@@ -665,7 +665,10 @@ fn push_source_file(
     if relative.ends_with(".idx.corrupt") || relative.ends_with(".rtree.corrupt") {
         return Err(backup_err(format!("source index corruption fence '{relative}': repair or drop the affected index before backup")));
     }
-    if relative.ends_with(".hvec.incoming") || relative.ends_with(".vpub.tmp") {
+    if [".hvec.incoming", ".vpub.tmp", ".gpub.tmp"]
+        .iter()
+        .any(|suffix| relative.ends_with(suffix))
+    {
         return Ok(());
     }
 

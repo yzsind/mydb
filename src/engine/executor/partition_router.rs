@@ -155,14 +155,22 @@ pub fn current_pruned_partitions() -> Option<Vec<u64>> {
 /// inside that context this returns exactly that one partition, which
 /// makes both the index read and the subsequent heap read unambiguous.
 pub fn in_scope_storage_ids(table: &TableSchema) -> Vec<u64> {
-    if !table.is_partitioned() {
+    let Some(partitioning) = &table.partitioning else {
         return vec![table.id];
-    }
-    let all = table.storage_ids();
-    match current_pruned_partitions() {
-        Some(pruned) => all.into_iter().filter(|s| pruned.contains(s)).collect(),
-        None => all,
-    }
+    };
+    PRUNED_PARTITIONS.with(|cell| match cell.borrow().as_deref() {
+        Some([]) => Vec::new(),
+        // The local index cursor runs once per leaf. Resolve that binding
+        // directly to avoid allocating and filtering the full partition list.
+        Some([storage_id]) if partitioning.owns_storage_id(*storage_id) => vec![*storage_id],
+        Some([_]) => Vec::new(),
+        Some(pruned) => partitioning
+            .storage_ids()
+            .into_iter()
+            .filter(|id| pruned.contains(id))
+            .collect(),
+        None => partitioning.storage_ids(),
+    })
 }
 
 /// Intersect predicate pruning with an explicit/inherited partition scope.

@@ -1073,7 +1073,13 @@ impl Database {
                     .iter()
                     .find(|new| new.index_id == old.index_id)
                     .filter(|new| normalize_name(&new.name) != normalize_name(&old.name))
-                    .map(|new| (normalize_name(&old.name), normalize_name(&new.name)))
+                    .map(|new| {
+                        (
+                            old.is_global(),
+                            normalize_name(&old.name),
+                            normalize_name(&new.name),
+                        )
+                    })
             })
             .collect::<Vec<_>>();
         if renames.is_empty() {
@@ -1085,8 +1091,15 @@ impl Database {
             .flat_map(|id| {
                 renames
                     .iter()
-                    .map(move |(old, new)| ((id, old.clone()), (id, new.clone())))
+                    .filter(|(global, _, _)| !global)
+                    .map(move |(_, old, new)| ((id, old.clone()), (id, new.clone())))
             })
+            .chain(
+                renames
+                    .iter()
+                    .filter(|(global, _, _)| *global)
+                    .map(|(_, old, new)| ((before.id, old.clone()), (before.id, new.clone()))),
+            )
             .collect::<Vec<_>>();
         macro_rules! rebind {
             ($cache:expr, $keys:expr) => {{
@@ -1694,6 +1707,22 @@ impl Database {
             let _publication = open_epoch.publication.read_recursive();
             let epoch = open_epoch.load(Ordering::Acquire);
             let path = self.index_path(table_id, index_name);
+            if self.config.durability != DurabilityMode::Memory
+                && fs::metadata(&path).is_err()
+                && self.table_by_id(table_id).is_some_and(|table| {
+                    table.id == table_id
+                        && table.indexes.iter().any(|index| {
+                            index.is_global()
+                                && index.state == IndexState::Public
+                                && index.name.eq_ignore_ascii_case(index_name)
+                        })
+                })
+            {
+                return Err(error(
+                    crate::error::catalog::ER_INDEX_CORRUPT,
+                    "global index file is missing or inaccessible",
+                ));
+            }
             #[cfg(test)]
             after_storage_path_resolution_for_test();
             // Serialize the side-effecting open with cache installation. In
@@ -2089,6 +2118,7 @@ impl Database {
                 .and_then(|location| location.index_ids.as_ref())
                 .and_then(|ids| ids.get(normalize_name_cow(index_name).as_ref()).copied())
         });
+        let mut catalog_index = None;
         let mut index_id = private_index_id
             .or_else(|| {
                 crate::storage::data_dictionary::dd_table_schema(table_id).and_then(|table| {
@@ -2105,9 +2135,24 @@ impl Database {
                         .indexes
                         .iter()
                         .find(|index| index.name.eq_ignore_ascii_case(index_name))
-                        .map(|index| index.index_id)
+                        .map(|index| {
+                            if table.id == table_id {
+                                catalog_index =
+                                    index.global.map(|global| (table.object_id, global));
+                            }
+                            index.index_id
+                        })
                 })
             });
+        if let (Some(index_id), Some((object_id, global))) = (index_id, catalog_index) {
+            return crate::storage::naming::index_object_path_by_id(
+                &self.data_dir,
+                global.owner(object_id),
+                global.file_generation,
+                index_id,
+                "idx",
+            );
+        }
         // A private generation uses a fresh storage id that is deliberately
         // absent from the public catalog. Resolve its owning logical table
         // through the reorg map so existing indexes keep their stable IDs;
@@ -2172,10 +2217,22 @@ impl Database {
                 }
             ));
         }
-        let index_id = table
+        let index = table
             .indexes
             .iter()
-            .find(|index| index.name.eq_ignore_ascii_case(index_name))
+            .find(|index| index.name.eq_ignore_ascii_case(index_name));
+        if let Some(index) = index {
+            if let Some(global) = index.global {
+                return crate::storage::naming::index_object_path_by_id(
+                    &self.data_dir,
+                    global.owner(table.object_id),
+                    global.file_generation,
+                    index.index_id,
+                    "idx",
+                );
+            }
+        }
+        let index_id = index
             .map(|index| index.index_id)
             .unwrap_or_else(|| stable_missing_index_id(index_name));
         crate::storage::naming::index_object_path_by_id(

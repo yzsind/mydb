@@ -801,7 +801,8 @@ fn try_covering_selection(
     else {
         return Ok(None);
     };
-    if txn.dirty_read
+    if index.is_global()
+        || txn.dirty_read
         || txn.historical
         || db.has_pending_index_repairs_for(table.schema.id, &index.name)
     {
@@ -1138,14 +1139,14 @@ fn charge_predicate_rows(rows: &[(RowId, Vec<Value>)]) -> Result<VectorQueryChar
 }
 
 fn scalar_index_access(access: &PhysicalPlan) -> bool {
-    matches!(
-        access,
-        PhysicalPlan::IndexLookup { .. }
-            | PhysicalPlan::IndexMultiLookup { .. }
-            | PhysicalPlan::IndexRangeScan { .. }
-            | PhysicalPlan::IndexFastScan { .. }
-            | PhysicalPlan::IndexMerge { .. }
-    )
+    match access {
+        PhysicalPlan::IndexLookup { index, .. }
+        | PhysicalPlan::IndexMultiLookup { index, .. }
+        | PhysicalPlan::IndexRangeScan { index, .. }
+        | PhysicalPlan::IndexFastScan { index, .. } => !index.is_global(),
+        PhysicalPlan::IndexMerge { root, .. } => !root.has_global_index(),
+        _ => false,
+    }
 }
 
 fn visit_scalar_access_ids(

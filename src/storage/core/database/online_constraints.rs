@@ -987,7 +987,7 @@ impl Database {
         let result = (|| {
             for index in indexes {
                 let (_, table, name) =
-                    self.prepare_index_build(table_name, index, Some(lock_txn.txn_id), true, true)?;
+                    self.prepare_index_build(table_name, index, Some(lock_txn.txn_id), true, true, None)?;
                 index_names.push(name.clone());
                 let index = table
                     .indexes

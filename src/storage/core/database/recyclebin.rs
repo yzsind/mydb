@@ -163,6 +163,11 @@ impl Database {
         table.database = crate::recyclebin::DATABASE.into();
         table.name = format!("r_{id}");
         table.object_id = id;
+        for index in &mut table.indexes {
+            if let Some(global) = &mut index.global {
+                global.file_owner.get_or_insert(source.object_id);
+            }
+        }
         table.row_generation_txn_id = txn_id;
         table.primary_definition_scn = self.visible_scn().saturating_add(1);
         table.bump_schema_version();

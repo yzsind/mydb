@@ -35,7 +35,8 @@
 /// v73: persisted partial-index predicates and expression semantics.
 /// v74: transactional FULLTEXT corpus identities and MVCC counter dictionary.
 /// v75: FULLTEXT posting/corpus snapshot publication fences.
-pub const CATALOG_VERSION: u32 = 75;
+/// v76: table-wide B-tree generations and partition member bindings.
+pub const CATALOG_VERSION: u32 = 76;
 /// v27: adds `AutoIncrementAdvance` and the AUTO_INCREMENT coverage fence in
 /// `CheckpointEnd`.
 /// v29: CRC covers the WAL frame header and payload.
@@ -51,7 +52,7 @@ pub const CATALOG_VERSION: u32 = 75;
 /// v41: durable commit-visibility proofs for voided SCNs and source restart.
 /// v42: transactional private-to-final COPY file bindings.
 /// v43: Zstd frames for checkpoint-driven heap full-page images.
-pub const WAL_VERSION: u32 = 43;
+pub const WAL_VERSION: u32 = 44;
 /// v14: reduced-redo pages require an FPI before later physiological writes.
 pub const HEAP_PAGE_VERSION: u16 = 15;
 pub const MVCC_ROW_VERSION: u8 = 9;

@@ -59,6 +59,10 @@ fn sealed_partition_indexes_use_leaf_heaps() {
         source.execute(&format!("CREATE TABLE {table}(id INT PRIMARY KEY,v INT,INDEX iv(v)) {partitioning}")).unwrap();
         source.execute(&format!("INSERT INTO {table} VALUES(1,11),(2,12),(20,22),(21,23)")).unwrap();
     }
+    source.execute("CREATE TABLE global_parts(id INT, p INT, v INT, PRIMARY KEY(id) GLOBAL, KEY iv(v) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    source
+        .execute("INSERT INTO global_parts VALUES(1,0,11),(2,1,12),(20,0,22),(21,1,23)")
+        .unwrap();
     let coordinator = Coordinator::get(source.db_handle()).unwrap();
     let repository = root.path().join("repository");
     let base = job(&coordinator, coordinator.backup(&repository).unwrap())
@@ -74,7 +78,7 @@ fn sealed_partition_indexes_use_leaf_heaps() {
         vec![],
     )
     .unwrap();
-    for table in ["parts", "subparts"] {
+    for table in ["parts", "subparts", "global_parts"] {
         for sql in [
             format!("SELECT id,v FROM {table} ORDER BY id"),
             format!("SELECT id,v FROM {table} FORCE INDEX(PRIMARY) WHERE id>=2 ORDER BY id"),
@@ -86,6 +90,100 @@ fn sealed_partition_indexes_use_leaf_heaps() {
         }
     }
     backup.shutdown().unwrap();
+    discard_source(source, coordinator);
+}
+
+#[test]
+fn global_index_pitr_restores_both_sides_of_online_publication() {
+    let root = root();
+    let source = engine(&root.path().join("source"));
+    source.execute("CREATE TABLE g(id INT, p INT, k INT, PRIMARY KEY(id) GLOBAL, KEY ik(k) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20))").unwrap();
+    source
+        .execute("INSERT INTO g VALUES(1,0,10),(2,12,20)")
+        .unwrap();
+    let coordinator = Coordinator::get(source.db_handle()).unwrap();
+    let repository = root.path().join("repository");
+    coordinator
+        .configure(&repository, Policy::Manual, false, None)
+        .unwrap();
+    let base = job(&coordinator, coordinator.backup(&repository).unwrap())
+        .base_id
+        .unwrap();
+
+    source.execute("ALTER TABLE g REORGANIZE PARTITION p0 INTO (PARTITION p00 VALUES LESS THAN(5),PARTITION p01 VALUES LESS THAN(10)), LOCK=NONE").unwrap();
+    source.execute("UPDATE g SET p=7,k=11 WHERE id=1").unwrap();
+    source.db_handle().checkpoint().unwrap();
+    let before = source
+        .db_handle()
+        .storage_status()
+        .current_lsn
+        .saturating_sub(1);
+    source
+        .execute("CREATE INDEX new_k ON g(k,p) GLOBAL ALGORITHM=INPLACE LOCK=NONE")
+        .unwrap();
+    source
+        .execute("ALTER TABLE g MODIFY COLUMN id BIGINT NOT NULL, ALGORITHM=COPY, LOCK=NONE")
+        .unwrap();
+    source.execute("REPAIR TABLE g").unwrap();
+    source
+        .execute("INSERT INTO g VALUES(4294967296,17,40)")
+        .unwrap();
+    source.db_handle().checkpoint().unwrap();
+    let rebuilt = source
+        .db_handle()
+        .storage_status()
+        .current_lsn
+        .saturating_sub(1);
+    source
+        .execute("ALTER TABLE g REMOVE PARTITIONING, LOCK=NONE")
+        .unwrap();
+    source.execute("UPDATE g SET k=12 WHERE id=1").unwrap();
+    let archive = job(&coordinator, coordinator.backup_wal(&repository).unwrap());
+    for (label, lsn, is_global, key) in [
+        ("partitioned", before, true, 11),
+        ("rebuilt", rebuilt, true, 11),
+        ("standalone", archive.requested_lsn, false, 12),
+    ] {
+        let target = root.path().join(label);
+        super::restore::restore(
+            &repository,
+            Some(&base),
+            None,
+            Target::Lsn(lsn),
+            &target,
+            None,
+            false,
+        )
+        .unwrap();
+        let recovered = engine(&target);
+        let table = recovered.db_handle().table("test.g").unwrap();
+        assert_eq!(table.is_partitioned(), is_global);
+        assert!(table
+            .indexes
+            .iter()
+            .all(|index| index.is_global() == is_global));
+        assert_eq!(
+            rows(
+                &recovered,
+                &format!("SELECT id,p FROM g FORCE INDEX(ik) WHERE k={key}")
+            ),
+            vec![vec![Value::Int(1), Value::Int(7)]]
+        );
+        assert_eq!(
+            rows(
+                &recovered,
+                "SELECT p FROM g FORCE INDEX(PRIMARY) WHERE id=1"
+            ),
+            vec![vec![Value::Int(7)]]
+        );
+        assert!(rows(&recovered, "SELECT id FROM g FORCE INDEX(ik) WHERE k=10").is_empty());
+        if label == "rebuilt" {
+            assert_eq!(
+                rows(&recovered, "SELECT id FROM g FORCE INDEX(new_k) WHERE k=40"),
+                vec![vec![Value::Int(4294967296)]]
+            );
+        }
+    }
     discard_source(source, coordinator);
 }
 

@@ -2,6 +2,52 @@
 
 use super::*;
 
+#[test]
+fn index_scope_binds_to_its_own_key_list() {
+    let sql = "CREATE TABLE t (id INT, p INT, `global` INT, \
+               CONSTRAINT pk PRIMARY KEY (id) /* scope */ GLOBAL, \
+               KEY local_key (p) LOCAL, UNIQUE KEY uq (`global`) GLOBAL INVISIBLE) \
+               PARTITION BY HASH(p) PARTITIONS 2";
+    let Statement::CreateTable(table) = parse_statement(sql).unwrap() else {
+        panic!("expected CREATE TABLE");
+    };
+    assert!(table.primary_key.is_empty());
+    assert_eq!(table.indexes[0].name.as_deref(), Some("PRIMARY"));
+    assert_eq!(table.indexes[0].columns, ["id"]);
+    assert_eq!(table.indexes[0].scope, IndexScope::Global);
+    assert_eq!(table.indexes[1].scope, IndexScope::Local);
+    assert_eq!(table.indexes[2].columns, ["global"]);
+    assert_eq!(table.indexes[2].scope, IndexScope::Global);
+    assert!(!table.indexes[2].visible);
+
+    let Statement::AlterTable(table) = parse_statement(
+        "ALTER TABLE t ADD PRIMARY KEY (p) LOCAL, ADD INDEX g (id DESC) GLOBAL, LOCK=NONE",
+    )
+    .unwrap() else {
+        panic!("expected ALTER TABLE");
+    };
+    let [AlterAction::AddIndex(primary), AlterAction::AddIndex(other)] = &table.actions[..] else {
+        panic!("expected two index actions");
+    };
+    assert_eq!(primary.scope, IndexScope::Local);
+    assert_eq!(other.scope, IndexScope::Global);
+    assert_eq!(other.column_descending, [true]);
+
+    let Statement::CreateIndex(index) =
+        parse_statement("CREATE UNIQUE INDEX g ON t (id) GLOBAL ALGORITHM=INPLACE LOCK=NONE")
+            .unwrap()
+    else {
+        panic!("expected CREATE INDEX");
+    };
+    assert_eq!(index.scope, IndexScope::Global);
+    assert_eq!(index.columns, ["id"]);
+    assert!(index.unique);
+    assert_eq!(index.lock, AlterLock::None);
+
+    assert!(parse_statement("CREATE INDEX g ON t (id) GLOBAL LOCAL").is_err());
+    assert!(parse_statement("CREATE TABLE t (id INT, KEY g (id) LOCAL GLOBAL)").is_err());
+}
+
 #[derive(Default)]
 struct PlaceholderIndexCollector {
     indexes: Vec<usize>,

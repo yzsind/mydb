@@ -26,7 +26,9 @@ pub(super) use fulltext_stream::FULLTEXT_BATCH_ROWS;
 mod filtered_vector;
 #[cfg(test)]
 mod filtered_vector_tests;
+mod global_merge;
 mod scan;
+use global_merge::read_global_index_merge;
 mod sql_rowid;
 pub(super) use sql_rowid::is_direct as is_sql_rowid_direct_scan;
 #[cfg(test)]
@@ -2164,6 +2166,14 @@ pub(in crate::engine::executor) fn generate_series_decimal_value(mag: i128, scal
 /// sequential scan for partitioned tables in the planner.
 fn partitioned_btree_index_scan_table(plan: &PhysicalPlan) -> Option<&PlanTable> {
     let table = match plan {
+        PhysicalPlan::IndexLookup { index, .. }
+        | PhysicalPlan::IndexRangeScan { index, .. }
+        | PhysicalPlan::IndexMultiLookup { index, .. }
+            if index.is_global() =>
+        {
+            return None
+        }
+        PhysicalPlan::IndexMerge { root, .. } if root.has_global_index() => return None,
         PhysicalPlan::IndexMerge { table, .. }
         | PhysicalPlan::IndexLookup { table, .. }
         | PhysicalPlan::IndexMultiLookup { table, .. }
@@ -2173,6 +2183,182 @@ fn partitioned_btree_index_scan_table(plan: &PhysicalPlan) -> Option<&PlanTable>
         _ => return None,
     };
     table.schema.is_partitioned().then_some(table)
+}
+
+pub(super) fn global_scan_members(table: &PlanTable, filter: Option<&Expr>) -> Option<Vec<u64>> {
+    match (
+        table.resolved_partition_storage_ids(filter),
+        crate::engine::executor::partition_router::current_pruned_partitions(),
+    ) {
+        (Some(mut planned), Some(active)) => {
+            planned.retain(|id| active.contains(id));
+            Some(planned)
+        }
+        (planned, active) => planned.or(active),
+    }
+}
+
+pub(super) fn read_global_scan_rows(
+    db: &Arc<Database>,
+    txn: TxnView,
+    table: &PlanTable,
+    index: &IndexSchema,
+    bounds: impl IntoIterator<Item = (Option<IndexBound>, Option<IndexBound>)>,
+    reverse: bool,
+    covering: bool,
+    filter: Option<&Expr>,
+    projection: Option<&[usize]>,
+    max_rows: usize,
+) -> Result<Vec<PlanRow>, QueryError> {
+    let allowed = global_scan_members(table, filter);
+    if max_rows == 0 {
+        return Ok(Vec::new());
+    }
+    if allowed.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    db.check_index_read_view(&table.schema, index, txn)?;
+    let projector = if covering
+        && !txn.historical
+        && !crate::engine::rls::statement_security_enabled(db, &table.schema)?
+    {
+        Some(IndexEntryProjector::new(table, index, projection))
+    } else {
+        None
+    };
+    let mut seen = index.has_multi_valued_parts().then(ah_hash_set);
+    let mut out = Vec::with_capacity(max_rows.min(64));
+    let mut eval_ctx = EvalQueryContext::default();
+    let mut heap_pages = super::analyze_stats::is_recording().then(ah_hash_set);
+    let mut examined = 0u64;
+    let mut fetched = 0u64;
+    let mut members_filtered = 0u64;
+    let mut repaired = 0u64;
+    let recording = heap_pages.is_some();
+    for (low, high) in bounds {
+        if out.len() == max_rows {
+            break;
+        }
+        let mut cursor = AnyRangeCursor::open(db, txn, &table.schema, index, low, high, reverse)?;
+        while out.len() < max_rows {
+            crate::engine::cancel::check_cancelled()?;
+            let window = (max_rows - out.len()).clamp(1, 256);
+            let (mut entries, page_writer) = if projector.is_some() || recording {
+                cursor.next_leaf_chunk(window)?
+            } else {
+                (cursor.next_chunk(window)?, u64::MAX)
+            };
+            if entries.is_empty() {
+                if cursor.is_finished() {
+                    break;
+                }
+                continue;
+            }
+            examined += entries.len() as u64;
+            if recording {
+                repaired += u64::from(page_writer == u64::MAX);
+                let before = entries.len();
+                db.retain_global_index_members(
+                    &table.schema,
+                    index,
+                    &mut entries,
+                    allowed.as_deref(),
+                )?;
+                members_filtered += (before - entries.len()) as u64;
+            }
+            if let Some(projector) = projector.as_ref().filter(|projector| {
+                !db.has_pending_index_repairs_for(table.schema.id, &index.name)
+                    && db.index_page_all_visible(page_writer, txn)
+                    && projector.can_project_global_chunk(&entries)
+            }) {
+                if !recording {
+                    db.retain_global_index_members(
+                        &table.schema,
+                        index,
+                        &mut entries,
+                        allowed.as_deref(),
+                    )?;
+                }
+                for (key, _) in entries {
+                    let row = projector.project(&key)?;
+                    if let Some(predicate) = filter {
+                        if !eval_plan_bool_with_db(db, txn, predicate, &row, &mut eval_ctx)? {
+                            continue;
+                        }
+                    }
+                    charge_transient_materialization(estimate_row_bytes(&row) as usize)?;
+                    out.push(row);
+                }
+                continue;
+            }
+            let rows =
+                db.read_global_index_chunk(&table.schema, index, txn, entries, allowed.as_deref())?;
+            fetched += rows.len() as u64;
+            for stored in rows {
+                if let Some(pages) = &mut heap_pages {
+                    pages.insert((stored.row_ref.storage_id, stored.row_ref.row_id.page_id));
+                }
+                if seen
+                    .as_mut()
+                    .is_some_and(|seen| !seen.insert(stored.row_ref))
+                {
+                    continue;
+                }
+                if let Some(row) = global_scan_plan_row(
+                    db,
+                    txn,
+                    table,
+                    stored.values,
+                    filter,
+                    projection,
+                    &mut eval_ctx,
+                )? {
+                    out.push(row);
+                }
+                if out.len() == max_rows {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(pages) = heap_pages {
+        super::analyze_stats::add_range_scan_work(examined, fetched, pages.len() as u64);
+        super::analyze_stats::add_global_index_scan_work(members_filtered, repaired);
+    }
+    Ok(out)
+}
+
+pub(super) fn global_scan_plan_row(
+    db: &Arc<Database>,
+    txn: TxnView,
+    table: &PlanTable,
+    values: Vec<Value>,
+    filter: Option<&Expr>,
+    projection: Option<&[usize]>,
+    eval: &mut EvalQueryContext,
+) -> Result<Option<PlanRow>, QueryError> {
+    if !crate::engine::rls::row_allowed(
+        db,
+        txn,
+        &table.schema,
+        crate::parser::rls::Command::Select,
+        false,
+        &values,
+    )? {
+        return Ok(None);
+    }
+    let row = if let Some(projection) = projection {
+        stored_row_to_plan_row_projected(table, values, projection)?
+    } else {
+        stored_row_to_plan_row(table, values)?
+    };
+    if let Some(predicate) = filter {
+        if !eval_plan_bool_with_db(db, txn, predicate, &row, eval)? {
+            return Ok(None);
+        }
+    }
+    charge_transient_materialization(estimate_row_bytes(&row) as usize)?;
+    Ok(Some(row))
 }
 
 fn synthetic_plan_metas(relation: &str, columns: &[crate::types::Column]) -> Vec<ColMetaRef> {
@@ -2541,6 +2727,16 @@ pub(super) fn execute_plan_rows_inner(
             ..
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
+            if root.has_global_index() {
+                return read_global_index_merge(
+                    db,
+                    txn,
+                    table,
+                    root,
+                    filter.as_ref(),
+                    projected_columns.as_deref().map(|v| v.as_slice()),
+                );
+            }
             let ids = execute_index_merge_row_ids(db, txn, &table.schema, root)?;
             charge_transient_materialization(
                 ids.capacity().saturating_mul(std::mem::size_of::<RowId>()),
@@ -2566,6 +2762,26 @@ pub(super) fn execute_plan_rows_inner(
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
             let projection = projected_columns.as_deref().map(|v| v.as_slice());
+            if index.is_global() {
+                let bound = IndexBound {
+                    key: key.clone(),
+                    inclusive: true,
+                };
+                return super::analyze_stats::with_range_scan_plan(plan, || {
+                    read_global_scan_rows(
+                        db,
+                        txn,
+                        table,
+                        index,
+                        [(Some(bound.clone()), Some(bound))],
+                        false,
+                        *covering,
+                        filter.as_ref(),
+                        projection,
+                        usize::MAX,
+                    )
+                });
+            }
             let residual_filter = match filter.as_ref() {
                 None => None,
                 Some(expr)
@@ -2635,6 +2851,39 @@ pub(super) fn execute_plan_rows_inner(
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
             let projection = projected_columns.as_deref().map(|v| v.as_slice());
+            if index.is_global() {
+                let mut resolved = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let (key, unsatisfiable) =
+                        crate::storage::resolve_index_key(index, key.clone())?;
+                    if !unsatisfiable {
+                        resolved.push(key);
+                    }
+                }
+                resolved.sort_unstable();
+                resolved.dedup();
+                let bounds = resolved.into_iter().map(|key| {
+                    let bound = IndexBound {
+                        key,
+                        inclusive: true,
+                    };
+                    (Some(bound.clone()), Some(bound))
+                });
+                return super::analyze_stats::with_range_scan_plan(plan, || {
+                    read_global_scan_rows(
+                        db,
+                        txn,
+                        table,
+                        index,
+                        bounds,
+                        false,
+                        *covering,
+                        filter.as_ref(),
+                        projection,
+                        usize::MAX,
+                    )
+                });
+            }
             if *covering {
                 let entries = execute_index_multi_lookup_entries(
                     db,
@@ -2678,6 +2927,22 @@ pub(super) fn execute_plan_rows_inner(
         } => {
             let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
             let projection = projected_columns.as_deref().map(|v| v.as_slice());
+            if index.is_global() {
+                return super::analyze_stats::with_range_scan_plan(plan, || {
+                    read_global_scan_rows(
+                        db,
+                        txn,
+                        table,
+                        index,
+                        [(low.clone(), high.clone())],
+                        *reverse,
+                        *covering,
+                        filter.as_ref(),
+                        projection,
+                        usize::MAX,
+                    )
+                });
+            }
             if *covering {
                 read_plan_table_entries_streamed(
                     db,
@@ -3511,6 +3776,7 @@ pub(super) fn execute_plan_rows_inner(
             index,
             low,
             high,
+            reverse,
             filter,
             projected_columns,
             degree,
@@ -3522,6 +3788,7 @@ pub(super) fn execute_plan_rows_inner(
             index,
             low.clone(),
             high.clone(),
+            *reverse,
             filter.as_ref(),
             projected_columns.as_deref().map(|v| v.as_slice()),
             *degree,
@@ -4897,7 +5164,23 @@ fn execute_plan_stream_limited(
             let projection = projected_columns.as_deref().map(|v| v.as_slice());
             let start = super::analyze_stats::is_recording().then(std::time::Instant::now);
             let io_start = start.map(|_| db.buffer_stats_counts());
-            let rows = if *covering {
+            let rows = if index.is_global() {
+                let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
+                super::analyze_stats::with_range_scan_plan(plan, || {
+                    read_global_scan_rows(
+                        db,
+                        txn,
+                        table,
+                        index,
+                        [(low.clone(), high.clone())],
+                        *reverse,
+                        *covering,
+                        filter.as_ref(),
+                        projection,
+                        max_rows,
+                    )
+                })?
+            } else if *covering {
                 read_plan_table_entries_chunked_limited(
                     db,
                     txn,
@@ -5272,6 +5555,24 @@ fn try_execute_index_ordered_limit_window(
             projected_columns,
             ..
         } => {
+            if index.is_global() {
+                let projection = projected_columns.as_deref().map(|v| v.as_slice());
+                let rows = super::analyze_stats::with_range_scan_plan(input, || {
+                    read_global_scan_rows(
+                        db,
+                        txn,
+                        table,
+                        index,
+                        [(low.clone(), high.clone())],
+                        *reverse,
+                        *covering,
+                        filter.as_ref(),
+                        projection,
+                        offset.saturating_add(limit),
+                    )
+                })?;
+                return Ok(Some(rows.into_iter().skip(offset).collect()));
+            }
             if db.has_pending_index_repairs_for(table.schema.id, &index.name) {
                 return Ok(None);
             }

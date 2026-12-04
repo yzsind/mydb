@@ -1812,6 +1812,8 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
         let sql = rewrite_sql(sql, |sql| {
             strip_index_key_block_size(sql, prescan.has_key_block_size)
         });
+        let (sql, global_index_scope) =
+            try_rewrite_sql_with(sql, |sql| strip_index_scope(sql, prescan.has_index_scope))?;
         // Compute the shared inline-index gate only when either feature occurs.
         // Prefix comparisons need no full-SQL uppercase allocation.
         let inline_indexes = (prescan.has_index_visibility || prescan.has_include) && {
@@ -1899,6 +1901,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
             create_zone_options,
             inline_index_visibility,
             inline_index_includes,
+            global_index_scope,
             index_predicates,
             vector_options,
         };
@@ -2666,6 +2669,7 @@ pub(crate) struct PreScan {
     pub has_like: bool,
     pub has_key_block_size: bool,
     pub has_index_visibility: bool,
+    pub has_index_scope: bool,
     pub has_column_format_or_storage: bool,
     pub has_include: bool,
     pub has_index_where: bool,
@@ -2734,6 +2738,7 @@ pub(crate) fn prescan_keywords(sql: &str, head: &[u8]) -> PreScan {
         if matches!(head, b"CREATE" | b"ALTER") {
             ps.has_key_block_size |= is(b"KEY_BLOCK_SIZE");
             ps.has_index_visibility |= is(b"INVISIBLE") || is(b"VISIBLE");
+            ps.has_index_scope |= is(b"GLOBAL") || is(b"LOCAL");
             ps.has_column_format_or_storage |= is(b"COLUMN_FORMAT") || is(b"STORAGE");
             ps.has_include |= is(b"INCLUDE");
             ps.has_index_where |= is(b"WHERE");

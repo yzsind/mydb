@@ -213,6 +213,8 @@ pub(crate) struct NodeStats {
     pub probe_rows: u64,
     pub match_rows: u64,
     pub index_entries_examined: u64,
+    pub index_members_filtered: u64,
+    pub index_repair_windows: u64,
     pub runtime_index_probes: u64,
     pub runtime_index_candidates: u64,
     pub runtime_index_fallbacks: u64,
@@ -843,6 +845,24 @@ pub(crate) fn add_range_scan_work(
         heap_rows_fetched,
         heap_page_probes,
     );
+}
+
+pub(super) fn add_global_index_scan_work(members_filtered: u64, repair_windows: u64) {
+    let Some(key) = current_range_scan_plan_key() else {
+        return;
+    };
+    STATS_COLLECTOR.with(|cell| {
+        if let Some(collector) = cell.borrow().as_ref() {
+            if let Ok(mut map) = collector.stats.lock() {
+                let entry = map.entry(key).or_default();
+                entry.index_members_filtered = entry
+                    .index_members_filtered
+                    .saturating_add(members_filtered);
+                entry.index_repair_windows =
+                    entry.index_repair_windows.saturating_add(repair_windows);
+            }
+        }
+    });
 }
 
 pub(crate) fn add_range_scan_work_for_plan(
@@ -1865,6 +1885,12 @@ pub(super) fn mirror_key(from_key: PlanNodeId, to_key: PlanNodeId) {
                     entry.index_entries_examined = entry
                         .index_entries_examined
                         .saturating_add(stats.index_entries_examined);
+                    entry.index_members_filtered = entry
+                        .index_members_filtered
+                        .saturating_add(stats.index_members_filtered);
+                    entry.index_repair_windows = entry
+                        .index_repair_windows
+                        .saturating_add(stats.index_repair_windows);
                     entry.runtime_index_probes = entry
                         .runtime_index_probes
                         .saturating_add(stats.runtime_index_probes);
@@ -2120,6 +2146,12 @@ pub(super) fn format_tree_suffix(stats: Option<NodeStats>) -> String {
                 suffix.push_str(&format!(
                     " index_entries_examined={}",
                     s.index_entries_examined
+                ));
+            }
+            if s.index_members_filtered > 0 || s.index_repair_windows > 0 {
+                suffix.push_str(&format!(
+                    " index_members_filtered={} index_repair_windows={}",
+                    s.index_members_filtered, s.index_repair_windows
                 ));
             }
             if s.runtime_index_probes > 0 {

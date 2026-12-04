@@ -931,6 +931,7 @@ fn prepare_create_table_schema(
         )?;
         enforce_key_columns_not_null(&primary_key, &mut column_schemas)?;
         index_schemas.push(IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -952,6 +953,18 @@ fn prepare_create_table_schema(
     }
 
     for mut index in indexes {
+        let global = (index.scope == crate::parser::IndexScope::Global).then_some(
+            crate::storage::global_index::GlobalIndexMeta {
+                file_generation: 1,
+                file_owner: None,
+            },
+        );
+        if global.is_some() && (temporary || partition.is_none()) {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "GLOBAL requires a persistent partitioned table",
+            ));
+        }
         let prefix_lengths =
             normalized_index_prefix_lengths(index.column_prefix_lengths, index.columns.len());
         let mut directions = index
@@ -1280,7 +1293,14 @@ fn prepare_create_table_schema(
         });
         validate_mysql_identifier(&resolved_name)?;
         check_comment_len(CommentTarget::Index, &resolved_name, &index.comment)?;
+        if global.is_some() && !index.index_type.eq_ignore_ascii_case("BTREE") {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "GLOBAL requires a BTREE index",
+            ));
+        }
         index_schemas.push(IndexSchema {
+            global,
             predicate: index
                 .predicate
                 .map(crate::storage::schema::IndexPredicate::new),
@@ -1420,7 +1440,15 @@ impl PreparedCreateTableSchema {
         validate_bit_widths(&table)?;
         validate_row_fits_page(&table)?;
         if let Some(partition) = self.partition.as_ref() {
-            let info = build_partition_info_from_def(partition, &table, partition_storage_ids)?;
+            let mut info = build_partition_info_from_def(partition, &table, partition_storage_ids)?;
+            if table.indexes.iter().any(IndexSchema::is_global) {
+                info.global_index_members = GlobalIndexMembers::from_leaves(
+                    partition_storage_ids
+                        .iter()
+                        .map(|&id| (id, table.active_generation)),
+                );
+                info.global_index_members.validate(&info.storage_ids(), table.active_generation.max(1))?;
+            }
             table.partitioning = Some(info);
             table.build_column_index();
         }
@@ -1527,6 +1555,9 @@ impl Database {
         mysql_table_options: Vec<(String, String)>,
         requested_engine: Option<String>,
     ) -> Result<(), QueryError> {
+        let _capture = self.guard_global_index_publication(
+            indexes.iter().any(|index| index.scope == crate::parser::IndexScope::Global),
+        )?;
         let (database, table_name) = split_table_name(DEFAULT_DATABASE, name);
         validate_create_table_identifiers(&table_name, &columns)?;
         let key = table_key(&database, &table_name);
@@ -1685,6 +1716,9 @@ impl Database {
                 self.persist_auto_increment_max(id, auto_increment_max)?;
             }
             if let Some(table) = self.table_by_id(id) {
+                for index in table.indexes.iter().filter(|index| index.is_global()) {
+                    self.prepare_empty_global_index(&table, index)?;
+                }
                 self.initialize_empty_spatial_indexes(&table)?;
                 self.initialize_empty_zone_maps_for_table(&table)?;
                 let vector_names = table
@@ -1993,6 +2027,9 @@ impl Database {
     }
 
     pub fn create_table_like(&self, name: &str, source: &TableSchema) -> Result<(), QueryError> {
+        let _capture = self.guard_global_index_publication(
+            source.indexes.iter().any(IndexSchema::is_global),
+        )?;
         let (database, table_name) = split_table_name(DEFAULT_DATABASE, name);
         validate_mysql_identifier(&table_name)?;
         if source.visible_column_count() > MYSQL_MAX_COLUMNS_PER_TABLE {
@@ -2079,6 +2116,20 @@ impl Database {
             partitioning,
             current_unix_ms(),
         );
+        if let Some(partitioning) = table.partitioning.as_mut() {
+            partitioning.global_index_members = if table.indexes.iter().any(IndexSchema::is_global)
+            {
+                GlobalIndexMembers::from_leaves(partition_ids.iter().map(|&id| (id, 1)))
+            } else {
+                GlobalIndexMembers::default()
+            };
+        }
+        for index in &mut table.indexes {
+            if let Some(global) = &mut index.global {
+                global.file_generation = 1;
+                global.file_owner = None;
+            }
+        }
         table.build_column_index();
         table.row_security = crate::engine::rls::copied_security(source, &table)?;
         validate_auto_increment_schema(&table)?;
@@ -2124,6 +2175,9 @@ impl Database {
             self.remove_heap_cache_entry(id)?;
             if let Some(table) = self.table_by_id(id) {
                 self.initialize_empty_spatial_indexes(&table)?;
+                for index in table.indexes.iter().filter(|index| index.is_global()) {
+                    self.prepare_empty_global_index(&table, index)?;
+                }
             }
             for storage_id in &partition_ids {
                 self.remove_heap_cache_entry(*storage_id)?;
@@ -3780,6 +3834,9 @@ impl Database {
         let table = self
             .table_by_key(&key)
             .ok_or_else(|| ddl_table_not_found(&name))?;
+        let _capture = self.guard_global_index_publication(
+            table.indexes.iter().any(IndexSchema::is_global),
+        )?;
         // M2.2 - DDL X lock check.
         self.check_ddl_table_lock(table.id)?;
         // MySQL allows self-referencing FKs here, but rejects references
@@ -3826,6 +3883,19 @@ impl Database {
         }
         self.ensure_table_id_highwater(self.current_next_table_id()?)?;
         candidate.active_generation = 1;
+        if candidate.indexes.iter().any(IndexSchema::is_global) {
+            let storage_ids = candidate.storage_ids();
+            if let Some(partitioning) = &mut candidate.partitioning {
+                partitioning.global_index_members =
+                    GlobalIndexMembers::from_leaves(storage_ids.into_iter().map(|id| (id, 1)));
+            }
+            for index in &mut candidate.indexes {
+                if let Some(global) = &mut index.global {
+                    global.file_generation = candidate.id;
+                    global.file_owner = None;
+                }
+            }
+        }
         candidate.row_generation_txn_id = 0;
         candidate.stats = TableStats::empty();
         candidate.bump_schema_version();
@@ -3873,6 +3943,12 @@ impl Database {
         let private_path = self.write_drop_table_intent(&private)?;
         for path in &private.files {
             self.create_logged_file(txn_id_for_ddl(), self.data_dir.join(path), Vec::new())?;
+        }
+        for index in candidate.indexes.iter().filter(|index| index.is_global()) {
+            let path = self.index_path_for_table_schema(&candidate, candidate.id, &index.name);
+            private.files.push(self.relative_path(&path));
+            self.write_drop_table_intent(&private)?;
+            self.prepare_empty_global_index(&candidate, index)?;
         }
         self.initialize_empty_spatial_indexes(&candidate)?;
         let vector_names = candidate
@@ -4761,7 +4837,7 @@ impl Database {
         ddl_txn_id: Option<u64>,
         prepare_empty_file: bool,
     ) -> Result<(String, TableSchema, String), QueryError> {
-        self.prepare_index_build(table_name, index, ddl_txn_id, prepare_empty_file, false)
+        self.prepare_index_build(table_name, index, ddl_txn_id, prepare_empty_file, false, None)
     }
 
     fn prepare_index_build(
@@ -4771,6 +4847,7 @@ impl Database {
         ddl_txn_id: Option<u64>,
         prepare_empty_file: bool,
         capture_online: bool,
+        replacing_index_id: Option<u64>,
     ) -> Result<(String, TableSchema, String), QueryError> {
         if index.is_fulltext() {
             crate::storage::fulltext::snapshot_tokenizer_config_into(
@@ -4829,6 +4906,43 @@ impl Database {
             .table_by_key(&key)
             .ok_or_else(|| ddl_table_not_found(&table_name))?;
         implicit_spatial_index(&mut index, &table);
+        let global_members = if let Some(global) = &mut index.global {
+            if table.object_id != table.id && global.file_generation == 1 {
+                global.file_generation = table.id;
+            }
+            if !index.index_type.eq_ignore_ascii_case("BTREE") {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "GLOBAL requires a BTREE index",
+                ));
+            }
+            global.validate(&index.index_type)?;
+            let Some(partitioning) = table.partitioning.as_ref() else {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "GLOBAL requires a partitioned table",
+                ));
+            };
+            if !capture_online {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "GLOBAL index build requires the online B-tree builder",
+                ));
+            }
+            let storage = partitioning.storage_ids();
+            if partitioning.global_index_members.is_empty() {
+                Some(GlobalIndexMembers::from_leaves(
+                    storage
+                        .into_iter()
+                        .map(|id| (id, self.storage_generation(id))),
+                ))
+            } else {
+                partitioning.global_index_members.validate(&storage, table.active_generation.max(1))?;
+                None
+            }
+        } else {
+            None
+        };
         warn_btree_descending(&index.index_type, &index.column_directions);
         if index.is_fulltext() {
             let collation = index
@@ -4850,7 +4964,7 @@ impl Database {
                 .get(&key)
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
             if index.primary
-                && (table.indexes.iter().any(|existing| existing.primary)
+                && (table.indexes.iter().any(|existing| existing.primary && replacing_index_id != Some(existing.index_id))
                     || table.pending_primary_key.is_some())
             {
                 return Err(error(
@@ -4861,7 +4975,7 @@ impl Database {
             if table
                 .indexes
                 .iter()
-                .any(|existing| existing.name.eq_ignore_ascii_case(&index.name))
+                .any(|existing| existing.name.eq_ignore_ascii_case(&index.name) && replacing_index_id != Some(existing.index_id))
             {
                 return Err(error(
                     crate::error::catalog::ER_DUP_KEYNAME,
@@ -4887,6 +5001,7 @@ impl Database {
             }
             if table.is_partitioned() {
                 let mut candidate = table.as_ref().clone();
+                candidate.indexes.retain(|index| replacing_index_id != Some(index.index_id));
                 if index.primary {
                     for column_name in &index.columns {
                         if let Some(column) = candidate
@@ -4948,7 +5063,13 @@ impl Database {
             } else if table
                 .indexes
                 .iter()
-                .any(|existing| existing.index_id == index.index_id)
+                .any(|existing| {
+                    existing.index_id == index.index_id
+                        && (replacing_index_id != Some(existing.index_id)
+                            || existing.global.zip(index.global).is_none_or(|(old, new)| {
+                                old.file_generation == new.file_generation
+                            }))
+                })
             {
                 return Err(error(
                     crate::error::catalog::ER_DUP_KEYNAME,
@@ -4958,7 +5079,7 @@ impl Database {
             if table
                 .indexes
                 .iter()
-                .any(|existing| existing.name.eq_ignore_ascii_case(&index.name))
+                .any(|existing| existing.name.eq_ignore_ascii_case(&index.name) && replacing_index_id != Some(existing.index_id))
             {
                 return Err(error(
                     crate::error::catalog::ER_DUP_KEYNAME,
@@ -4983,7 +5104,7 @@ impl Database {
             }
             validate_add_index_definition(table, &index)?;
             if index.primary
-                && (table.indexes.iter().any(|existing| existing.primary)
+                && (table.indexes.iter().any(|existing| existing.primary && replacing_index_id != Some(existing.index_id))
                     || table.pending_primary_key.is_some())
             {
                 return Err(error(
@@ -4993,6 +5114,7 @@ impl Database {
             }
             if table.is_partitioned() {
                 let mut candidate = table.clone();
+                candidate.indexes.retain(|index| replacing_index_id != Some(index.index_id));
                 if index.primary {
                     for column_name in &index.columns {
                         if let Some(column) = candidate
@@ -5058,6 +5180,13 @@ impl Database {
             }
             let mut building_index = index.clone();
             building_index.state = crate::storage::IndexState::Building;
+            if let Some(members) = global_members {
+                table
+                    .partitioning
+                    .as_mut()
+                    .expect("global index partition layout")
+                    .global_index_members = members;
+            }
             table.indexes.push(building_index);
             table.assign_fulltext_corpora();
             table.bump_schema_version();
@@ -5786,6 +5915,71 @@ impl Database {
         Ok(())
     }
 
+    fn index_retirement_intent(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        storage_ids: &[u64],
+    ) -> Result<DropTableIntent, QueryError> {
+        let mut retired = DropTableIntent {
+            retired_table_cache: None,
+            retired_fulltext: None,
+            table_id: table.id,
+            retired_index: Some((
+                index.index_id,
+                index
+                    .global
+                    .map_or(table.active_generation.max(1), |meta| {
+                        meta.file_generation
+                    }),
+            )),
+            had_auto_increment: false,
+            database: table.database.clone(),
+            table_name: table.name.clone(),
+            files: Vec::new(),
+            vector_files: Vec::new(),
+            vector_directories: Vec::new(),
+        };
+        for &storage_id in storage_ids {
+            let path =
+                self.index_path_for_table_schema(table, storage_id, &index.name);
+            retired.files.push(self.relative_path(&path));
+            if index.is_global() {
+                retired.files.push(self.relative_path(&global_index_image_receipt(&path)));
+            }
+            let suffix = if index.is_spatial() {
+                "rtree"
+            } else {
+                "idx"
+            };
+            for extension in [format!("{suffix}.corrupt"), format!("{suffix}.failed")] {
+                retired
+                    .files
+                    .push(self.relative_path(&path.with_extension(extension)));
+            }
+            if index.is_vector() {
+                retired.vector_directories.push(
+                    self.relative_path(
+                        &self
+                            .vector_index_path_for_parts(
+                                storage_id,
+                                table.active_generation.max(1),
+                                index.index_id,
+                                "vmanifest",
+                            )
+                            .with_extension("vector"),
+                    ),
+                );
+                retired.vector_files.extend(
+                    self.owned_vector_files(table, index, storage_id)?
+                        .iter()
+                        .map(|path| self.relative_path(path)),
+                );
+            }
+        }
+        Ok(retired)
+    }
+
     pub fn drop_index(&self, table_name: &str, index_name: &str) -> Result<(), QueryError> {
         #[cfg(test)]
         let _hold = FulltextDropHoldTimer(Instant::now());
@@ -5869,67 +6063,12 @@ impl Database {
             build_fk_runtime(&mut catalog);
             (table_snapshot, dropped_index)
         };
-        let mut retired = DropTableIntent {
-            retired_table_cache: None,
-            retired_fulltext: None,
-            table_id: table_snapshot.id,
-            retired_index: Some((
-                dropped_index.index_id,
-                table_snapshot.active_generation.max(1),
-            )),
-            had_auto_increment: false,
-            database: database.clone(),
-            table_name: table_only,
-            files: Vec::new(),
-            vector_files: Vec::new(),
-            vector_directories: Vec::new(),
+        let storage_ids = if dropped_index.is_global() {
+            vec![table_snapshot.id]
+        } else {
+            table_snapshot.storage_ids()
         };
-        for storage_id in table_snapshot.storage_ids() {
-            retired.files.push(self.relative_path(
-                &crate::storage::naming::index_object_path_by_id(
-                    &self.data_dir,
-                    storage_id,
-                    table_snapshot.active_generation.max(1),
-                    dropped_index.index_id,
-                    if dropped_index.is_spatial() {
-                        "rtree"
-                    } else {
-                        "idx"
-                    },
-                ),
-            ));
-            let path =
-                self.index_path_for_table_schema(&table_snapshot, storage_id, &dropped_index.name);
-            let suffix = if dropped_index.is_spatial() {
-                "rtree"
-            } else {
-                "idx"
-            };
-            for extension in [format!("{suffix}.corrupt"), format!("{suffix}.failed")] {
-                retired
-                    .files
-                    .push(self.relative_path(&path.with_extension(extension)));
-            }
-            if dropped_index.is_vector() {
-                retired.vector_directories.push(
-                    self.relative_path(
-                        &self
-                            .vector_index_path_for_parts(
-                                storage_id,
-                                table_snapshot.active_generation.max(1),
-                                dropped_index.index_id,
-                                "vmanifest",
-                            )
-                            .with_extension("vector"),
-                    ),
-                );
-                retired.vector_files.extend(
-                    self.owned_vector_files(&table_snapshot, &dropped_index, storage_id)?
-                        .iter()
-                        .map(|path| self.relative_path(path)),
-                );
-            }
-        }
+        let retired = self.index_retirement_intent(&table_snapshot, &dropped_index, &storage_ids)?;
         self.note_catalog_table(table_snapshot.id);
         let catalog_txn = match self.prepare_index_retirement(&retired) {
             Ok(txn) => txn,
@@ -5943,7 +6082,7 @@ impl Database {
         };
         // Retire cache handles before the committed manifest becomes visible
         // to maintenance, preventing later writeback from resurrecting files.
-        for storage_id in table_snapshot.storage_ids() {
+        for storage_id in storage_ids {
             if let Err(err) = self.remove_index_cache_entry(storage_id, index_name) {
                 self.quarantine_mvcc(format!(
                     "index retirement cache flush failed: {}",
@@ -6134,10 +6273,18 @@ impl Database {
         let key = table_key(&database, &table_only);
         let source = self.table(table_name)?;
         self.check_ddl_table_lock(source.id)?;
-        let files = source
-            .storage_ids()
+        let storage_ids = if source
+            .indexes
+            .iter()
+            .any(|index| index.primary && index.is_global())
+        {
+            vec![source.id]
+        } else {
+            source.storage_ids()
+        };
+        let files = storage_ids
             .into_iter()
-            .map(|id| (id, self.index_path(id, "PRIMARY")))
+            .map(|id| (id, self.index_path_for_table_schema(&source, id, "PRIMARY")))
             .collect::<Vec<_>>();
         {
             let mut catalog = self.catalog_write()?;
@@ -12457,6 +12604,7 @@ impl Database {
                 )
             })?;
             updated.indexes.push(IndexSchema {
+                global: None,
                 predicate: None,
                 readable_from_scn: 0,
                 index_id,
@@ -12746,6 +12894,19 @@ impl Database {
                 }
             }
         }
+        if truncate && !partitioning.global_index_members.is_empty() {
+            partitioning
+                .global_index_members
+                .retire_leaves(&source_sids);
+            partitioning.global_index_members.add_empty_leaves(
+                build_sids
+                    .iter()
+                    .map(|&id| (id, candidate.active_generation.max(1))),
+            );
+            partitioning
+                .global_index_members
+                .validate(&partitioning.storage_ids(), candidate.active_generation.max(1))?;
+        }
         candidate.build_column_index();
         self.execute_partition_reorg_streaming(
             &key,
@@ -12813,8 +12974,17 @@ impl Database {
             let mut indexes = Vec::new();
             let mut stable = true;
             if online {
+                for index in table.iter_public_indexes().filter(|index| index.is_global()) {
+                    let handle = self.index_handle(table.id, &index.name)?;
+                    let generation = handle.read().stable_generation();
+                    if let Some(generation) = generation {
+                        indexes.push((handle, generation));
+                    } else {
+                        stable = false;
+                    }
+                }
                 for sid in storage_ids {
-                    for index in table.iter_public_indexes() {
+                    for index in table.iter_public_indexes().filter(|index| !index.is_global()) {
                         let handle = self.index_handle(*sid, &index.name)?;
                         let generation = handle.read().stable_generation();
                         if let Some(generation) = generation {
@@ -12870,26 +13040,29 @@ impl Database {
         online: bool,
     ) -> Result<Vec<(u64, u64, u64)>, QueryError> {
         let mut checked = Vec::with_capacity(storage_ids.len());
+        let local_indexes = table.iter_public_indexes().filter(|index| !index.is_global()).collect::<Vec<_>>();
+        for index in table.iter_public_indexes().filter(|index| index.is_global()) {
+            self.validate_global_index_contents(table, index, storage_ids, txn)?;
+        }
         for storage_id in storage_ids {
             let page_count = self.with_heap_read(*storage_id, |heap| heap.page_count())?;
-            let scratch = if table.indexes.is_empty() {
+            let scratch = if local_indexes.is_empty() {
                 0
             } else {
                 crate::engine::executor::mem_budget::query_mem_limit_bytes()
                     .saturating_div(2)
                     .min(64 * 1024 * 1024)
-                    .max(table.indexes.len() * 1024 * 1024)
+                    .max(local_indexes.len() * 1024 * 1024)
             };
             let _scratch = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
                 crate::engine::executor::mem_budget::ControlledMemoryCategory::PartitionDdl,
                 scratch,
             )?;
-            let mut expected_indexes = table
-                .indexes
+            let mut expected_indexes = local_indexes
                 .iter()
                 .map(|_| {
                     IndexEntryExternalSorter::with_exact_run_bytes(
-                        scratch / (table.indexes.len() + 1),
+                        scratch / (local_indexes.len() + 1),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -12907,7 +13080,7 @@ impl Database {
                             format!("partition integrity error: row {:?} is stored in leaf {} but routes to {}",
                                 visible.row_id, storage_id, routed.storage_id)));
                     }
-                    for (index, sorter) in table.indexes.iter().zip(&mut expected_indexes) {
+                    for (index, sorter) in local_indexes.iter().zip(&mut expected_indexes) {
                         for key in table.index_keys(index, &visible.values)? {
                             sorter.push(
                                 self.data_dir(),
@@ -12920,7 +13093,7 @@ impl Database {
                     }
                 }
             }
-            for (index, sorter) in table.indexes.iter().zip(expected_indexes) {
+            for (&index, sorter) in local_indexes.iter().zip(expected_indexes) {
                 let mut expected: Box<dyn Iterator<Item = Result<IndexEntry, QueryError>>> =
                     match sorter.finish(self.data_dir())? {
                         SortedIndexEntries::Memory(rows) => Box::new(rows.into_iter().map(Ok)),
@@ -12939,7 +13112,7 @@ impl Database {
                     // Spatial order differs from key order. Spill actual
                     // entries too, within the same reserved scratch budget.
                     let mut actual = IndexEntryExternalSorter::with_exact_run_bytes(
-                        scratch / (table.indexes.len() + 1),
+                        scratch / (local_indexes.len() + 1),
                     );
                     self.with_index_read(*storage_id, &index.name, |file| {
                         let spatial = file.spatial.as_ref().expect("SPATIAL backend");
@@ -13122,6 +13295,12 @@ impl Database {
         // A durable intent makes post-publication cleanup restartable.
         // Recovery commits the drop iff none of the source ids remain live.
         let mut journal = PartitionReorgJournal {
+            rebound_table_id: None,
+            private_global_paths: Vec::new(),
+            global_index_cleanup: Default::default(),
+            shadow_global_members: false,
+            global_exchange: None,
+            retired_global_members: Self::global_members_for_storage(&table, &drop_leaf_sids),
             job_id: self.allocate_nontransaction_id(),
             table_id: table.id,
             database: database.clone(),
@@ -13130,6 +13309,7 @@ impl Database {
             index_names: table
                 .indexes
                 .iter()
+                .filter(|index| !index.is_global())
                 .map(|index| index.name.clone())
                 .collect(),
             generation: table.active_generation.max(1),
@@ -13167,6 +13347,10 @@ impl Database {
                 table_mut.stats.partition_stats.remove(storage_id);
             }
             let remaining_ids = part_mut.storage_ids();
+            if !part_mut.global_index_members.is_empty() {
+                part_mut.global_index_members.retire_leaves(&drop_leaf_sids);
+                part_mut.global_index_members.validate(&remaining_ids, table_mut.active_generation.max(1))?;
+            }
             if remaining_ids
                 .iter()
                 .all(|storage_id| table_mut.stats.partition_stats.contains_key(storage_id))
@@ -13209,7 +13393,9 @@ impl Database {
             }
             journal.phase = PartitionDdlPhase::Cleanup;
             self.update_partition_reorg_journal(&journal_path, &mut journal)?;
-            if self.partition_cleanup_background.load(Ordering::Acquire) {
+            if self.partition_cleanup_background.load(Ordering::Acquire)
+                || table.indexes.iter().any(IndexSchema::is_global)
+            {
                 return Ok(());
             }
             self.evict_partition_vector_graphs(table.id, &drop_leaf_sids);
@@ -13728,6 +13914,20 @@ impl Database {
         // the sole shadow storage id we build + fill.
         let mut candidate = table.as_ref().clone();
         candidate.partitioning = None;
+        if candidate.indexes.iter().any(IndexSchema::is_global) {
+            if !partition_reorg_streaming_enabled() {
+                return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "REMOVE PARTITIONING with global indexes requires the streaming builder"));
+            }
+            // The old logical root owns the global files and remains writable
+            // during the copy. Give the new heap and local indexes their own
+            // storage identity while preserving the catalog object identity.
+            candidate.id = self.catalog_write()?.allocate_table_id()?;
+            self.ensure_table_id_highwater(self.current_next_table_id()?)?;
+            for index in &mut candidate.indexes {
+                index.global = None;
+            }
+        }
         // The logical root is reused as physical storage. Give every shared
         // FULLTEXT corpus a fresh identity so deferred old-root retirement and
         // its retained MVCC versions cannot alias the new incarnation.
@@ -13751,7 +13951,7 @@ impl Database {
             meta.snapshot_origin_txn_id = u64::MAX;
         }
         candidate.build_column_index();
-        let build_sids = vec![table.id];
+        let build_sids = vec![candidate.id];
 
         if partition_reorg_streaming_enabled() {
             return self.execute_partition_reorg_streaming(
@@ -14088,6 +14288,11 @@ impl Database {
         let (database, name) = split_table_name(&source.database, other_table_name);
         let other_key = table_key(&database, &name);
         let other = self.table(&other_key)?;
+        let capture_global_changes = cutover.is_some_and(|(_, _, online)| online)
+            && source.id != other.id
+            && source.indexes.iter().any(IndexSchema::is_global)
+            && source.indexes.iter().chain(&other.indexes)
+                .all(|index| index.index_type.eq_ignore_ascii_case("BTREE"));
         let _descriptors = {
             let _catalog = self.catalog_write()?;
             self.catalog
@@ -14099,9 +14304,11 @@ impl Database {
         let job = self.register_ddl_job_with_subject(
             &source,
             "EXCHANGE",
-            false,
+            capture_global_changes,
             format!("{partition_name} WITH {other_table_name}"),
         );
+        let other_job = capture_global_changes
+            .then(|| self.register_ddl_job(&other, "EXCHANGE", true));
         let _cancel = crate::engine::cancel::enter(job.cancel_token.clone());
         Self::set_alter_copy_job_state(&job, "VALIDATING");
         crate::engine::cancel::set_diagnostic_stage("table_copy_validate");
@@ -14112,8 +14319,12 @@ impl Database {
             with_validation,
             cutover,
             &job,
+            other_job.as_deref(),
         );
         self.unregister_alter_copy_job(source.id, result.as_ref().err());
+        if other_job.is_some() {
+            self.unregister_alter_copy_job(other.id, result.as_ref().err());
+        }
         result
     }
 
@@ -14125,6 +14336,7 @@ impl Database {
         with_validation: bool,
         cutover: Option<(u64, Duration, bool)>,
         job: &AlterCopyJob,
+        other_job: Option<&AlterCopyJob>,
     ) -> Result<(), QueryError> {
         let (database, name) = split_table_name(DEFAULT_DATABASE, table_name);
         let key = table_key(&database, &name);
@@ -14380,7 +14592,7 @@ impl Database {
                 "EXCHANGE PARTITION: tables have different secondary index definitions",
             ));
         }
-        if table.indexes.iter().any(|index| {
+        if table.indexes.iter().filter(|index| !index.is_global()).any(|index| {
             other_table.indexes.iter().any(|other| {
                 index.name.eq_ignore_ascii_case(&other.name) && index.index_id != other.index_id
             })
@@ -14434,7 +14646,7 @@ impl Database {
             analyzed_at_unix_ms: other_table.stats.analyzed_at_unix_ms,
             check_ok: None,
         };
-        let prepared = self.prepare_exchange(
+        let mut prepared = self.prepare_exchange(
             &table,
             &other_table,
             partition_storage_id,
@@ -14442,6 +14654,7 @@ impl Database {
             with_validation,
             cutover,
             job,
+            other_job,
         )?;
         let (outgoing, incoming, total) = prepared.counts;
         incoming_partition_stats.row_count = incoming;
@@ -14499,6 +14712,11 @@ impl Database {
                 part_mut.partitions[part_idx].subpartitions[sub_idx].storage_id = other_table.id;
             } else {
                 part_mut.partitions[part_idx].storage_id = other_table.id;
+            }
+            if let Some(global) = &prepared.global {
+                part_mut.global_index_members.retire_leaves(&[partition_storage_id]);
+                part_mut.global_index_members.add_member(global.member, other_table.id, table_mut.active_generation.max(1));
+                part_mut.global_index_members.validate(&part_mut.storage_ids(), table_mut.active_generation.max(1))?;
             }
             // The schema Arc clone may carry initialized derived maps from
             // the pre-swap generation. Never publish them with new storage
@@ -14596,8 +14814,15 @@ impl Database {
             renames: Vec::new(),
         };
         let journal_path = self.write_partition_exchange_journal(&exchange_journal)?;
+        if let Some(global) = prepared.global.take() {
+            for (name, file) in global.local_files {
+                self.publish_index_handle(partition_storage_id, &name, Arc::new(parking_lot::RwLock::new(file)));
+            }
+        }
         #[cfg(test)]
         self.exchange_test_point(1)?;
+        #[cfg(test)]
+        partition_reorg_crash_at("exchange_before_commit");
 
         // Durable commit point: persist the storage-id swap. After this
         // returns, recovery treats the swap as committed and will finish
@@ -14641,6 +14866,8 @@ impl Database {
             .set_schema_floor(other_table.id, self.table(&key)?.schema_version);
         #[cfg(test)]
         self.exchange_test_point(2)?;
+        #[cfg(test)]
+        partition_reorg_crash_at("exchange_after_commit");
         if partition_reorg_crash_point().as_deref() == Some("exchange_after_catalog") {
             return Ok(());
         }
@@ -15365,6 +15592,7 @@ pub(crate) fn build_partition_info_from_def(
     // validate_mysql80_partition_compat before catalog publication.
 
     Ok(PartitionInfo {
+        global_index_members: Default::default(),
         method,
         expr_sql: def.expr_sql.clone().unwrap_or_default(),
         columns: def.columns.clone(),
@@ -16110,7 +16338,7 @@ fn validate_partition_unique_keys_mysql80(table: &TableSchema) -> Result<(), Que
     let unique_indexes = table
         .indexes
         .iter()
-        .filter(|idx| idx.unique || idx.primary)
+        .filter(|idx| !idx.is_global() && (idx.unique || idx.primary))
         .collect::<Vec<_>>();
     if unique_indexes.is_empty() {
         return Ok(());

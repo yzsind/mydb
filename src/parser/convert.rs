@@ -311,6 +311,7 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
                 ));
             }
             Ok(Statement::CreateIndex(CreateIndex {
+                scope: IndexScope::Local,
                 predicate: predicate
                     .as_ref()
                     .map(|expr| {
@@ -1227,6 +1228,7 @@ fn convert_create_table(
         if column.unique {
             let columns = ConvertedIndexColumns::bare(vec![column.name.clone()]);
             indexes.push(IndexDef {
+                scope: Default::default(),
                 predicate: None,
                 // MySQL derives an unnamed inline UNIQUE index name from
                 // the first key column, not from a private `_uniq` suffix.
@@ -1275,12 +1277,21 @@ fn convert_create_table(
                         sql: sql.to_string(),
                     });
                 }
-                if columns.has_prefix_or_desc() || !comment.is_empty() {
+                if columns.has_prefix_or_desc()
+                    || !comment.is_empty()
+                    || columns.names.iter().any(|name| {
+                        matches!(
+                            extensions::get(name),
+                            Some(extensions::Extension::GlobalIndexScope)
+                        )
+                    })
+                {
                     // MySQL supports prefix / DESC key parts on the PK
                     // (mandatory for BLOB/TEXT keys). Route through the
                     // generic index machinery, which preserves both —
                     // storage recognises the PRIMARY-named IndexDef.
                     indexes.push(IndexDef {
+                        scope: Default::default(),
                         predicate: None,
                         name: Some("PRIMARY".to_string()),
                         columns: columns.names,
@@ -1321,6 +1332,7 @@ fn convert_create_table(
                     });
                 }
                 indexes.push(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.index_name.or(constraint.name))?,
                     columns: columns.names,
@@ -1352,6 +1364,7 @@ fn convert_create_table(
                     });
                 }
                 indexes.push(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.name)?,
                     columns: columns.names,
@@ -1384,6 +1397,7 @@ fn convert_create_table(
                     });
                 }
                 indexes.push(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.opt_index_name)?,
                     columns: columns.names,
@@ -1407,6 +1421,7 @@ fn convert_create_table(
                 let columns = convert_index_columns(constraint.columns)?;
                 validate_spatial_index_columns(&columns)?;
                 indexes.push(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.opt_index_name)?,
                     columns: columns.names,
@@ -1623,6 +1638,7 @@ fn column_alter_actions(
         for is_primary in [true, false] {
             if (is_primary && primary) || (!is_primary && unique) {
                 actions.push(AlterAction::AddIndex(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: is_primary.then(|| "PRIMARY".to_string()),
                     columns: vec![column.clone()],
@@ -1701,6 +1717,7 @@ fn convert_alter_table_action(
                     &constraint.index_options,
                 )?;
                 AlterAction::AddIndex(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.index_name.or(constraint.name))?,
                     columns: columns.names,
@@ -1738,6 +1755,7 @@ fn convert_alter_table_action(
                     }));
                 }
                 AlterAction::AddIndex(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: Some("PRIMARY".to_string()),
                     columns: columns.names,
@@ -1761,6 +1779,7 @@ fn convert_alter_table_action(
                     &constraint.index_options,
                 )?;
                 AlterAction::AddIndex(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.name)?,
                     columns: columns.names,
@@ -1808,6 +1827,7 @@ fn convert_alter_table_action(
                     "SPATIAL"
                 };
                 AlterAction::AddIndex(IndexDef {
+                    scope: Default::default(),
                     predicate: None,
                     name: ordinary_index_name(constraint.opt_index_name)?,
                     columns: columns.names,
@@ -7980,6 +8000,7 @@ fn validate_spatial_index_columns(columns: &ConvertedIndexColumns) -> Result<(),
                 Some(
                     extensions::Extension::IndexPredicate
                         | extensions::Extension::IndexVisibility
+                        | extensions::Extension::GlobalIndexScope
                         | extensions::Extension::IndexInclude(_)
                 )
             )

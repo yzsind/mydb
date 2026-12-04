@@ -260,6 +260,15 @@ pub enum IndexMergeNode {
 }
 
 impl IndexMergeNode {
+    pub(crate) fn has_global_index(&self) -> bool {
+        match self {
+            Self::Leaf(leaf) => leaf.index.is_global(),
+            Self::Union { children, .. } | Self::Intersection { children } => {
+                children.iter().any(Self::has_global_index)
+            }
+        }
+    }
+
     pub(crate) fn leaf_count(&self) -> usize {
         match self {
             Self::Leaf(_) => 1,
@@ -1215,6 +1224,7 @@ pub enum PhysicalPlan {
         index: IndexSchema,
         low: Option<IndexBound>,
         high: Option<IndexBound>,
+        reverse: bool,
         filter: Option<Expr>,
         estimated_rows: f64,
         access_rows: f64,
@@ -9742,17 +9752,12 @@ fn parallelize_seq_scans(
             hint_note,
             projected_columns,
         } => {
-            if order_sensitive {
+            if (*reverse || table.schema.is_partitioned() || order_sensitive) && !index.is_global()
+                || index.is_global() && index.has_multi_valued_parts()
+            {
                 return;
             }
-            if *reverse {
-                return;
-            }
-            // Worker threads do not inherit partition pruning; generic parameter
-            // bounds have unreliable cardinality and can make tiny probes parallel.
-            if table.schema.is_partitioned() {
-                return;
-            }
+            // Generic parameter bounds can make a tiny probe parallel.
             let bound_has_param = low
                 .as_ref()
                 .map(|b| b.key.contains_param())
@@ -9808,6 +9813,7 @@ fn parallelize_seq_scans(
                     index: index.clone(),
                     low: low.clone(),
                     high: high.clone(),
+                    reverse: *reverse,
                     filter: filter.clone(),
                     estimated_rows: *estimated_rows,
                     access_rows: *access_rows,
@@ -9886,7 +9892,8 @@ fn parallelize_seq_scans(
         PhysicalPlan::StreamingAggregate { input, .. }
         | PhysicalPlan::StreamingRollupAggregate { input, .. }
         | PhysicalPlan::StreamingGroupingSetsAggregate { input, .. }
-        | PhysicalPlan::StreamingDistinct { input, .. } => {
+        | PhysicalPlan::StreamingDistinct { input, .. }
+        | PhysicalPlan::IncrementalSort { input, .. } => {
             parallelize_seq_scans(input, degree, mode, true);
         }
         PhysicalPlan::Limit { input, .. }
@@ -10201,7 +10208,7 @@ fn provided_order_prefix_len(plan: &PhysicalPlan, order_by: &[OrderBy]) -> usize
             index,
             filter,
             ..
-        } if !table.schema.is_partitioned() => {
+        } if !table.schema.is_partitioned() || index.is_global() => {
             index_order_prefix_len(table, index, filter.as_ref(), order_by, false)
         }
         PhysicalPlan::IndexRangeScan {
@@ -10217,7 +10224,7 @@ fn provided_order_prefix_len(plan: &PhysicalPlan, order_by: &[OrderBy]) -> usize
             filter,
             reverse,
             ..
-        } if !table.schema.is_partitioned() => {
+        } if !table.schema.is_partitioned() || (index.is_global() && !index.has_multi_valued_parts()) => {
             index_order_prefix_len(table, index, filter.as_ref(), order_by, *reverse)
         }
         _ => 0,
@@ -12984,11 +12991,15 @@ fn choose_scan(
                     .iter()
                     .any(|i| i.name.eq_ignore_ascii_case(name) && i.predicate.is_some())
             })
-            && !table.schema.iter_queryable_indexes().any(|i| {
-                hint.index_names
-                    .iter()
-                    .any(|n| n.eq_ignore_ascii_case(&i.name))
-            })
+            && !table
+                .schema
+                .iter_queryable_indexes()
+                .chain(table.schema.iter_queryable_global_indexes())
+                .any(|i| {
+                    hint.index_names
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&i.name))
+                })
         {
             return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
                 "FORCE INDEX cannot use a partial index: query does not imply its WHERE predicate under the current expression settings"));
@@ -13155,6 +13166,7 @@ fn choose_scan(
                     index: index.clone(),
                     low: low.clone(),
                     high: high.clone(),
+                    reverse: false,
                     filter: filter.clone(),
                     estimated_rows: *estimated_rows,
                     access_rows: *access_rows,
@@ -13311,8 +13323,64 @@ fn choose_scan(
             row_width,
         )
     });
+    let global_choice = filter.as_ref().and_then(|expr| {
+        let members = &table.schema.partitioning.as_ref()?.global_index_members;
+        if table.system_time.is_some() || members.is_empty() {
+            return None;
+        }
+        let leaf_count = members.active_count();
+        let selected_members = table
+            .resolved_partition_storage_ids(Some(expr))
+            .map_or(leaf_count, |selected| selected.len());
+        let member_fraction = selected_members as f64 / leaf_count.max(1) as f64;
+        let heap_pages = if table.schema.stats.heap_page_count > 0 {
+            table.schema.stats.heap_page_count as f64
+        } else {
+            operator_cost::estimated_heap_pages(table_total_rows, heap_row_width)
+        };
+        let (access, cost) = best_global_index_access(
+            &ctx,
+            &table.schema,
+            expr,
+            hints,
+            table_total_rows,
+            heap_pages,
+            row_width,
+            member_fraction,
+        )?;
+        Some(GlobalScanChoice {
+            access,
+            cost,
+            selected_members,
+            member_fraction,
+        })
+    });
     let forced_index_merge =
         query_hint_index_merge(hints.query_hints, hints.table_name, &table.schema.name).is_some();
+    let zone_hint = query_hint_zone_map(hints.query_hints, hints.table_name, &table.schema.name);
+    let global_wins_early = global_choice.as_ref().is_some_and(|choice| {
+        let local_cost = index_choice.as_ref().map_or(f64::INFINITY, |(_, cost)| *cost);
+        let beats_local = choice.cost.weighted_total() <= local_cost;
+        if choice.is_forced(hints) && beats_local {
+            return true;
+        }
+        // A selective unique point needs no sampled heap alternative. Pricing
+        // a zone map may otherwise open each heap before the point probe.
+        !forced_index_merge && zone_hint != Some(true)
+            && choice.access.index.unique
+            && matches!(&choice.access.kind, IndexAccessKind::Lookup { key, exact: true } if !key.contains_null())
+            && (choice.access.index.primary
+                || (beats_local && choice.cost.weighted_total() <= seq_cost.weighted_total()))
+    });
+    if global_wins_early {
+        return Ok(global_choice.unwrap().materialize(
+            table,
+            filter,
+            hints,
+            table_total_rows,
+            possible_keys,
+        ));
+    }
     let no_index_merge =
         query_hint_no_index_merge(hints.query_hints, hints.table_name, &table.schema.name);
     let (mut merge_union_allowed, mut merge_sort_union_allowed, mut merge_intersection_allowed) =
@@ -13347,7 +13415,6 @@ fn choose_scan(
     });
     let mut selected_seq_access_rows = seq_access_rows;
     let mut selected_zone_map: Option<ZoneMapPlanInfo> = None;
-    let zone_hint = query_hint_zone_map(hints.query_hints, hints.table_name, &table.schema.name);
     // Zone-map metadata can only price predicates the scan itself will own.
     // Subquery conjuncts are lowered to Apply after physical planning; using
     // them here used to advertise a small candidate range and then fall back
@@ -13370,6 +13437,9 @@ fn choose_scan(
             let mut frontier = AccessPathFrontier::new(seq_cost.weighted_total());
             if let Some((_, index_cost)) = index_choice.as_ref() {
                 frontier.consider(*index_cost);
+            }
+            if let Some(choice) = &global_choice {
+                frontier.consider(choice.cost.weighted_total());
             }
             let estimate = if forced {
                 db.zone_map_cost_details_forced(&table.schema, expr)
@@ -13936,6 +14006,25 @@ fn choose_scan(
                 projected_columns: None,
             };
             return Ok(set_scan_query_hint_note(plan, hints));
+        }
+    }
+
+    if let Some(choice) = global_choice {
+        let local_cost = index_choice
+            .as_ref()
+            .map_or(f64::INFINITY, |(_, cost)| *cost);
+        let scan_cost = anticipated_seq_scan_cost_parts(
+            table,
+            seq_output_rows,
+            selected_seq_access_rows,
+            seq_cost,
+            hints,
+        );
+        if choice.is_forced(hints)
+            || (choice.cost.weighted_total() <= local_cost
+                && choice.cost.weighted_total() <= scan_cost.weighted_total())
+        {
+            return Ok(choice.materialize(table, filter, hints, table_total_rows, possible_keys));
         }
     }
 
@@ -15217,9 +15306,21 @@ fn choose_covering_index_scan(
     }
     let index_hints = ScanIndexHints::new(hints, &table.schema.name);
     let mut best: Option<&IndexSchema> = None;
-    for index in table.schema.iter_queryable_indexes().filter(|i| {
-        !i.is_fulltext() && !i.is_spatial() && !i.is_vector() && !i.has_multi_valued_parts()
-    }) {
+    for index in table
+        .schema
+        .iter_queryable_indexes()
+        .chain(
+            table
+                .schema
+                .iter_queryable_global_indexes()
+                .filter(|index| {
+                    !table.schema.row_security.enabled && !index.has_expression_parts()
+                }),
+        )
+        .filter(|i| {
+            !i.is_fulltext() && !i.is_spatial() && !i.is_vector() && !i.has_multi_valued_parts()
+        })
+    {
         if index.has_prefix_columns() {
             continue;
         }
@@ -15260,6 +15361,37 @@ fn choose_covering_index_scan(
     let height = index_cost_height(&table.schema, index, total_rows);
     let leaf_pages = index_cost_leaf_pages(&table.schema, index, total_rows, total_rows);
     let cost = operator_cost::index_fast_scan(ctx, height, leaf_pages, total_rows, row_width);
+    if index.is_global() {
+        let member_count = table.resolved_partition_storage_ids(None).map_or_else(
+            || {
+                table
+                    .schema
+                    .partitioning
+                    .as_ref()
+                    .map_or(0, |part| part.global_index_members.active_count())
+            },
+            |ids| ids.len(),
+        );
+        let mut keys = possible_keys.to_vec();
+        if !keys.contains(&index.name) {
+            keys.push(index.name.clone());
+        }
+        return Some(PhysicalPlan::IndexRangeScan {
+            table: table.clone(),
+            index: index.clone(),
+            low: None,
+            high: None,
+            filter: None,
+            estimated_rows: total_rows,
+            access_rows: total_rows,
+            cost,
+            possible_keys: keys,
+            covering: true,
+            reverse: false,
+            projected_columns: None,
+            hint_note: Some(format!("global index, partitions={member_count}")),
+        });
+    }
     Some(PhysicalPlan::IndexFastScan {
         table: table.clone(),
         index: index.clone(),
@@ -16785,6 +16917,197 @@ fn best_index_access(
     table_pages: f64,
     row_width: f64,
 ) -> Option<(IndexAccess, f64)> {
+    index_access_candidates(table, expr, hints, false)
+        .into_iter()
+        .map(|access| {
+            let cost = effective_index_access_cost(
+                ctx,
+                table,
+                &access,
+                expr,
+                hints,
+                total_rows,
+                table_pages,
+                row_width,
+            );
+            (access, cost)
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+}
+
+struct GlobalScanChoice {
+    access: IndexAccess,
+    cost: crate::engine::cbo::Cost,
+    selected_members: usize,
+    member_fraction: f64,
+}
+
+impl GlobalScanChoice {
+    fn is_forced(&self, hints: &ScanHints<'_>) -> bool {
+        hints.index_hints.iter().any(|hint| {
+            hint.hint_type == IndexHintType::Force
+                && matches!(hint.scope, IndexHintScope::All | IndexHintScope::Join)
+                && hint
+                    .index_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&self.access.index.name))
+        })
+    }
+
+    fn materialize(
+        self,
+        table: &PlanTable,
+        filter: Option<Expr>,
+        hints: &ScanHints<'_>,
+        total_rows: f64,
+        mut possible_keys: Vec<String>,
+    ) -> PhysicalPlan {
+        let access_rows = estimate_index_access_rows(&table.schema, &self.access, total_rows);
+        let estimated_rows = if self.selected_members == 0 {
+            0.0
+        } else {
+            estimate_index_output_rows(
+                &table.schema,
+                filter.as_ref(),
+                access_rows * self.member_fraction,
+                total_rows,
+            )
+        };
+        let index = self.access.index;
+        if !possible_keys.contains(&index.name) {
+            possible_keys.push(index.name.clone());
+        }
+        let hint_note = Some(format!(
+            "global index, partitions={}",
+            self.selected_members
+        ));
+        let cost = self.cost;
+        match self.access.kind {
+            IndexAccessKind::Lookup { key, exact } => PhysicalPlan::IndexLookup {
+                table: table.clone(),
+                index,
+                key,
+                exact,
+                filter,
+                estimated_rows,
+                access_rows,
+                cost,
+                possible_keys,
+                covering: false,
+                hint_note,
+                projected_columns: None,
+            },
+            IndexAccessKind::Range { low, high } => {
+                let reverse = order_by_index_direction(hints.order_by) == Some(true)
+                    && index_order_covers_order_by(
+                        &table.schema,
+                        &index,
+                        filter.as_ref(),
+                        hints.order_by,
+                    );
+                PhysicalPlan::IndexRangeScan {
+                    table: table.clone(),
+                    index,
+                    low,
+                    high,
+                    filter,
+                    estimated_rows,
+                    access_rows,
+                    cost,
+                    possible_keys,
+                    covering: false,
+                    reverse,
+                    hint_note,
+                    projected_columns: None,
+                }
+            }
+            IndexAccessKind::MultiLookup { keys, exact } => PhysicalPlan::IndexMultiLookup {
+                table: table.clone(),
+                index,
+                keys,
+                exact,
+                filter,
+                estimated_rows,
+                access_rows,
+                cost,
+                possible_keys,
+                covering: false,
+                hint_note,
+                projected_columns: None,
+            },
+        }
+    }
+}
+
+fn best_global_index_access(
+    ctx: &crate::engine::cbo::CboContext,
+    table: &TableSchema,
+    expr: &Expr,
+    hints: &ScanHints<'_>,
+    total_rows: f64,
+    table_pages: f64,
+    row_width: f64,
+    member_fraction: f64,
+) -> Option<(IndexAccess, crate::engine::cbo::Cost)> {
+    use crate::engine::cbo::operator_cost;
+
+    index_access_candidates(table, expr, hints, true)
+        .into_iter()
+        .map(|access| {
+            let index = &access.index;
+            let height = index_cost_height(table, index, total_rows);
+            let entries = estimate_index_access_rows(table, &access, total_rows);
+            let candidates = entries * member_fraction;
+            let covering = !table.row_security.enabled
+                && !index.has_multi_valued_parts()
+                && index_would_cover(index, hints);
+            let mut cost = match &access.kind {
+                IndexAccessKind::Lookup { .. } | IndexAccessKind::MultiLookup { .. } => {
+                    let heap_pages = if covering { 0.0 } else { table_pages };
+                    operator_cost::index_lookup(ctx, height, candidates, heap_pages, row_width)
+                }
+                IndexAccessKind::Range { .. } if covering => {
+                    let leaf_pages = index_cost_leaf_pages(table, index, entries, total_rows);
+                    operator_cost::index_fast_scan(ctx, height, leaf_pages, candidates, row_width)
+                }
+                IndexAccessKind::Range { .. } => {
+                    let leaf_pages = index_cost_leaf_pages(table, index, entries, total_rows);
+                    operator_cost::estimate_index_range_scan(
+                        ctx,
+                        operator_cost::IndexRangeScanInput {
+                            index_height: height,
+                            leaf_pages,
+                            matched_rows: candidates,
+                            table_rows: total_rows,
+                            table_pages,
+                            output_width: row_width,
+                            correlation: index_cost_correlation(table, index),
+                            mrr_chunk_rows: range_scan_mrr_chunk_rows(),
+                        },
+                    )
+                    .cost
+                }
+            };
+            let probe_cpu = match &access.kind {
+                IndexAccessKind::MultiLookup { keys, .. } => {
+                    extra_multi_lookup_cpu(height, keys.len())
+                }
+                _ => 0.0,
+            };
+            let filter_cpu = entries * ctx.model.cpu_operator_cost + probe_cpu;
+            cost.total += filter_cpu;
+            cost.cpu_units += filter_cpu;
+            (access, cost)
+        })
+        .min_by(|left, right| left.1.weighted_total().total_cmp(&right.1.weighted_total()))
+}
+
+fn index_access_candidates(
+    table: &TableSchema,
+    expr: &Expr,
+    hints: &ScanHints<'_>,
+    global: bool,
+) -> Vec<IndexAccess> {
     let mut eq_values = HashMap::new();
     let mut ranges = HashMap::new();
     let mut in_values = HashMap::new();
@@ -16803,19 +17126,29 @@ fn best_index_access(
     collect_index_expression_constraints(table, expr, &mut eq_values_by_expr, &mut ranges_by_expr);
     collect_index_expression_in_constraints(expr, &mut in_values_by_expr);
     collect_multi_valued_index_constraints(expr, &mut multi_valued_values_by_expr);
-    let mut candidates = tuple_access::candidates(table, expr, &eq_values);
+    let indexes = || {
+        (!global)
+            .then(|| table.iter_queryable_indexes())
+            .into_iter()
+            .flatten()
+            .chain(
+                global
+                    .then(|| table.iter_queryable_global_indexes())
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter(|index| !index.is_fulltext() && !index.is_spatial() && !index.is_vector())
+    };
+    let mut candidates = if global {
+        Vec::new()
+    } else {
+        tuple_access::candidates(table, expr, &eq_values)
+    };
     if boolean_range::has_range_or(expr) {
-        candidates.extend(
-            table
-                .iter_queryable_indexes()
-                .filter(|i| !i.is_fulltext() && !i.is_spatial() && !i.is_vector())
-                .filter_map(|index| boolean_range::candidate(table, index, expr)),
-        );
+        candidates
+            .extend(indexes().filter_map(|index| boolean_range::candidate(table, index, expr)));
     }
-    for index in table
-        .iter_queryable_indexes()
-        .filter(|i| !i.is_fulltext() && !i.is_spatial() && !i.is_vector())
-    {
+    for index in indexes() {
         if let Some(candidate) = multi_valued_index_access(
             table,
             index,
@@ -17018,21 +17351,6 @@ fn best_index_access(
         candidates.retain(|c| !no_idx.iter().any(|n| c.index.name.eq_ignore_ascii_case(n)));
     }
     candidates
-        .into_iter()
-        .map(|access| {
-            let cost = effective_index_access_cost(
-                ctx,
-                table,
-                &access,
-                expr,
-                hints,
-                total_rows,
-                table_pages,
-                row_width,
-            );
-            (access, cost)
-        })
-        .min_by(|left, right| left.1.total_cmp(&right.1))
 }
 
 #[derive(Debug, Clone)]
@@ -17115,28 +17433,29 @@ fn index_merge_leaf_from_expr(
     table_pages: f64,
     row_width: f64,
 ) -> Option<CostedIndexMergeNode> {
-    let (access, cost) =
-        best_index_access(ctx, table, expr, hints, total_rows, table_pages, row_width)?;
-    if let Some(only) = query_hint_index_merge(hints.query_hints, hints.table_name, &table.name) {
-        if !only.is_empty()
-            && !only
-                .iter()
-                .any(|name| access.index.name.eq_ignore_ascii_case(name))
-        {
-            return None;
-        }
-    }
-    if let Some(blocked) =
-        query_hint_no_index_merge(hints.query_hints, hints.table_name, &table.name)
-    {
-        if blocked.is_empty()
-            || blocked
-                .iter()
-                .any(|name| access.index.name.eq_ignore_ascii_case(name))
-        {
-            return None;
-        }
-    }
+    let local = best_index_access(ctx, table, expr, hints, total_rows, table_pages, row_width);
+    let global = table
+        .partitioning
+        .as_ref()
+        .filter(|part| !part.global_index_members.is_empty())
+        .and_then(|_| {
+            best_global_index_access(
+                ctx,
+                table,
+                expr,
+                hints,
+                total_rows,
+                table_pages,
+                row_width,
+                1.0,
+            )
+        })
+        .map(|(access, cost)| (access, cost.weighted_total()));
+    let (access, cost) = local
+        .into_iter()
+        .chain(global)
+        .filter(|(access, _)| index_merge_index_allowed(table, hints, &access.index.name))
+        .min_by(|left, right| left.1.total_cmp(&right.1))?;
     let rows = estimate_index_access_rows(table, &access, total_rows);
     let row_id_ordered = matches!(access.kind, IndexAccessKind::Lookup { exact: true, .. });
     Some(CostedIndexMergeNode {
@@ -17148,6 +17467,22 @@ fn index_merge_leaf_from_expr(
         rows,
         cost,
     })
+}
+
+fn index_merge_index_allowed(table: &TableSchema, hints: &ScanHints<'_>, index: &str) -> bool {
+    if let Some(only) = query_hint_index_merge(hints.query_hints, hints.table_name, &table.name) {
+        if !only.is_empty() && !only.iter().any(|name| index.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+    }
+    if let Some(blocked) =
+        query_hint_no_index_merge(hints.query_hints, hints.table_name, &table.name)
+    {
+        if blocked.is_empty() || blocked.iter().any(|name| index.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Build a safe RowId superset for a boolean subtree. OR requires both sides;
@@ -21796,12 +22131,7 @@ fn dependent_range_join_index(
         }
         _ => return None,
     };
-    // A partitioned inner table keeps one index/heap per partition and a
-    // RowId is only unique within a partition; the INLJ probe issues a
-    // per-outer-row index lookup against the base `table.id` index, which
-    // is empty. Don't offer an index NLJ over a partitioned inner — hash
-    // join / plain NLJ scan it partition-safely instead.
-    if table.schema.is_partitioned() {
+    if table.schema.is_partitioned() && table.system_time.is_some() {
         return None;
     }
     // The executor merges the inner scan predicate into the probe condition.
@@ -21825,9 +22155,16 @@ fn dependent_range_join_index(
     let no_index_hints = query_hint_no_index(query_hints, hint_table_name, &table.schema.name);
     table
         .schema
-        .iter_queryable_indexes()
+        .iter_queryable_global_indexes()
+        .chain(
+            (!table.schema.is_partitioned())
+                .then(|| table.schema.iter_queryable_indexes())
+                .into_iter()
+                .flatten(),
+        )
         .filter(|index| {
             !index.has_prefix_columns()
+                && !index.has_multi_valued_parts()
                 && (use_index_hints.is_empty()
                     || use_index_hints
                         .iter()
@@ -28942,6 +29279,9 @@ fn apply_covering_check(
     // Revalidate an earlier covering choice after physical predicate
     // placement; newly required columns can invalidate that choice.
     *covering = false;
+    if index.is_global() && index.has_multi_valued_parts() {
+        return;
+    }
     if index.has_prefix_columns() {
         return;
     }

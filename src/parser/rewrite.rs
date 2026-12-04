@@ -75,6 +75,7 @@ pub(super) struct PostParseState {
     pub(super) create_zone_options: Vec<(String, String)>,
     pub(super) inline_index_visibility: Vec<(String, bool)>,
     pub(super) inline_index_includes: Vec<Vec<String>>,
+    pub(super) global_index_scope: Option<GlobalIndexScopeTarget>,
     pub(super) index_predicates: Vec<(String, String)>,
     pub(super) vector_options: Vec<crate::storage::vector_config::VectorIndexOptions>,
 }
@@ -83,6 +84,9 @@ impl PostParseState {
     pub(super) fn apply(self, statement: &mut Statement, sql: &str) -> Result<(), ParseError> {
         match &mut *statement {
             Statement::CreateIndex(index) => {
+                if self.global_index_scope == Some(GlobalIndexScopeTarget::Standalone) {
+                    index.scope = IndexScope::Global;
+                }
                 index.query_hints = self.ddl_query_hints;
                 index.hint_warnings = self.ddl_hint_warnings;
             }
@@ -173,6 +177,9 @@ impl PostParseState {
         apply_index_predicates(statement, &self.index_predicates)?;
         apply_inline_index_visibility(statement, &self.inline_index_visibility)?;
         apply_inline_index_includes(statement, &self.inline_index_includes)?;
+        if let Some(GlobalIndexScopeTarget::Inline(count)) = self.global_index_scope {
+            apply_inline_global_index_scope(statement, count)?;
+        }
         apply_vector_options(statement, &self.vector_options)?;
         Ok(())
     }
@@ -4407,6 +4414,140 @@ impl<'a> Iterator for IndexDefinitionScanner<'a> {
         }
         None
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GlobalIndexScopeTarget {
+    Standalone,
+    Inline(usize),
+}
+
+/// Lower an index scope immediately following its key list. An inline GLOBAL
+/// marker follows the owning key through sqlparser's AST conversion.
+pub(super) fn strip_index_scope(
+    sql: &str,
+    enabled: bool,
+) -> Result<(Cow<'_, str>, Option<GlobalIndexScopeTarget>), ParseError> {
+    use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    let unchanged = (Cow::Borrowed(sql), None);
+    if !enabled {
+        return Ok(unchanged);
+    }
+    let mode = SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
+    let mut tokens = SqlTokenCursor::new(sql, mode, MYSQL_VERSION_ID);
+    let mut next_word = || match tokens.next() {
+        Ok(Some(token)) if token.kind == SqlTokenKind::Word => {
+            Some(tokens.token_text(&token).to_ascii_uppercase())
+        }
+        _ => None,
+    };
+    let standalone = match next_word().as_deref() {
+        Some("CREATE") => match next_word().as_deref() {
+            Some("INDEX") => true,
+            Some("UNIQUE" | "FULLTEXT" | "SPATIAL") if next_word().as_deref() == Some("INDEX") => {
+                true
+            }
+            Some("TABLE") => false,
+            Some("TEMPORARY") if next_word().as_deref() == Some("TABLE") => false,
+            _ => return Ok(unchanged),
+        },
+        Some("ALTER") if next_word().as_deref() == Some("TABLE") => false,
+        _ => return Ok(unchanged),
+    };
+    let mut scanner = IndexDefinitionScanner::new(sql, true);
+    if standalone {
+        scanner.base_depth = 0;
+        scanner.alter = true;
+        scanner.kind = IndexSegmentKind::Index;
+    }
+    let mut edits = Vec::new();
+    for word in scanner {
+        let global = word.text.eq_ignore_ascii_case(b"GLOBAL");
+        if !(global || word.text.eq_ignore_ascii_case(b"LOCAL"))
+            || !matches!(
+                word.kind,
+                IndexSegmentKind::Index | IndexSegmentKind::PrimaryKey
+            )
+        {
+            continue;
+        }
+        let Some(close) = word.key_close else {
+            continue;
+        };
+        let mut tail = SqlTokenCursor::new(&sql[close + 1..], mode, MYSQL_VERSION_ID);
+        let scope = tail.next().map_err(|err| parse_lex_error(sql, err))?;
+        if !scope.is_some_and(|token| close + 1 + token.span.start == word.start) {
+            continue;
+        }
+        if tail
+            .next()
+            .map_err(|err| parse_lex_error(sql, err))?
+            .is_some_and(|token| {
+                let text = tail.token_text(&token);
+                token.kind == SqlTokenKind::Word
+                    && (text.eq_ignore_ascii_case("GLOBAL") || text.eq_ignore_ascii_case("LOCAL"))
+            })
+        {
+            return Err(parse_error_at_zero("an index can declare only one scope"));
+        }
+        if standalone {
+            let mut rewritten = sql.to_string();
+            rewritten.replace_range(word.start..word.end, " ");
+            return Ok((
+                Cow::Owned(rewritten),
+                global.then_some(GlobalIndexScopeTarget::Standalone),
+            ));
+        }
+        edits.push((close, word.start, word.end, global));
+    }
+    if edits.is_empty() {
+        return Ok(unchanged);
+    }
+    let mut rewritten = String::with_capacity(sql.len());
+    let mut previous = 0;
+    let mut global_count = 0;
+    for (close, start, end, global) in edits {
+        rewritten.push_str(&sql[previous..close]);
+        if global {
+            global_count += 1;
+            let sentinel = extensions::register(sql, extensions::Extension::GlobalIndexScope);
+            rewritten.push_str(", `");
+            rewritten.push_str(&sentinel);
+            rewritten.push('`');
+        }
+        rewritten.push_str(&sql[close..start]);
+        rewritten.push(' ');
+        previous = end;
+    }
+    rewritten.push_str(&sql[previous..]);
+    Ok((
+        Cow::Owned(rewritten),
+        (global_count != 0).then_some(GlobalIndexScopeTarget::Inline(global_count)),
+    ))
+}
+
+fn apply_inline_global_index_scope(
+    statement: &mut Statement,
+    expected: usize,
+) -> Result<(), ParseError> {
+    let mut applied = 0;
+    for_each_inline_index(statement, |index| {
+        if let Some(pos) = index.columns.iter().position(|name| {
+            matches!(
+                extensions::get(name),
+                Some(extensions::Extension::GlobalIndexScope)
+            )
+        }) {
+            remove_index_key_part(index, pos);
+            index.scope = IndexScope::Global;
+            applied += 1;
+        }
+        Ok(())
+    })?;
+    if applied != expected && !matches!(statement, Statement::Unsupported { .. }) {
+        return Err(parse_error_at_zero("cannot attribute GLOBAL to an index"));
+    }
+    Ok(())
 }
 
 pub(super) fn strip_inline_index_visibility(

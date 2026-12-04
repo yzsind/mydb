@@ -21,6 +21,7 @@ pub(super) enum Extension {
     ReturningTarget(String),
     IndexInclude(usize),
     IndexVisibility,
+    GlobalIndexScope,
     IndexPredicate,
     VectorOptions(usize),
     TextLength(u32),

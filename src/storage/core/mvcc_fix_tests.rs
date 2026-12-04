@@ -390,6 +390,7 @@ fn mvcc_fix_lob_update_prefix_keys_and_repeated_purge() {
     db.add_index(
         "test.t",
         IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,

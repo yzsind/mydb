@@ -157,6 +157,22 @@ pub(crate) struct CaptureState {
 fn err(s: impl Into<String>) -> QueryError {
     super::error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, s)
 }
+thread_local! {
+    static ADMITTED_PHYSICAL_DDL: std::cell::Cell<*const CaptureState> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+pub(crate) struct AdmittedPhysicalDdl<'a> {
+    previous: *const CaptureState,
+    _scope: std::marker::PhantomData<(&'a CaptureState, std::rc::Rc<()>)>,
+}
+
+impl Drop for AdmittedPhysicalDdl<'_> {
+    fn drop(&mut self) {
+        ADMITTED_PHYSICAL_DDL.with(|scope| scope.set(self.previous));
+    }
+}
+
 impl CaptureState {
     pub(crate) fn open(root: &Path, read_only: bool) -> Result<Self, QueryError> {
         let path = root.join("system/wal-retention.json");
@@ -236,11 +252,23 @@ impl CaptureState {
     pub(crate) fn redo_required(&self) -> bool {
         self.active.load(Ordering::Acquire) || self.floor().is_some()
     }
+    pub(crate) fn admit_physical_ddl(&self) -> Result<AdmittedPhysicalDdl<'_>, QueryError> {
+        self.ensure_write()?;
+        let previous = ADMITTED_PHYSICAL_DDL.with(|scope| scope.replace(self));
+        Ok(AdmittedPhysicalDdl {
+            previous,
+            _scope: std::marker::PhantomData,
+        })
+    }
+
     pub(crate) fn ensure_write(&self) -> Result<(), QueryError> {
         self.budget.check(1)?;
-        // Existing writers use Admission::for_active_writer and may finish.
-        // Refuse new writers while capture drains, before freezing mutations.
-        if self.draining.load(Ordering::SeqCst) && !self.frozen.load(Ordering::SeqCst) {
+        // An admitted physical DDL can finish its internal transactions
+        // while backup drains the job. It still obeys the freeze barrier.
+        if self.draining.load(Ordering::SeqCst)
+            && !self.frozen.load(Ordering::SeqCst)
+            && !ADMITTED_PHYSICAL_DDL.with(|scope| std::ptr::eq(scope.get(), self))
+        {
             return Err(super::error(
                 crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
                 "new writes are paused while physical backup drains active writers; retry",

@@ -55,7 +55,10 @@ fn audit1128_keyless_binary_images_do_not_collapse() {
             }
             .unwrap();
             assert_eq!(
-                db.read_row(&table, id, txn).unwrap().unwrap().values,
+                db.read_row_at(&table, id.storage_id, id.row_id, txn)
+                    .unwrap()
+                    .unwrap()
+                    .values,
                 image,
                 "{ty}, hashed={hashed}"
             );

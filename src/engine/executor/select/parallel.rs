@@ -1593,10 +1593,25 @@ pub(super) fn execute_parallel_index_range_scan(
     index: &IndexSchema,
     low: Option<IndexBound>,
     high: Option<IndexBound>,
+    reverse: bool,
     filter: Option<&Expr>,
     projected_columns: Option<&[usize]>,
     degree: u32,
 ) -> Result<Vec<PlanRow>, QueryError> {
+    if index.is_global() {
+        return execute_parallel_global_range(
+            db,
+            txn,
+            table,
+            index,
+            low,
+            high,
+            reverse,
+            filter,
+            projected_columns,
+            degree,
+        );
+    }
     if db.has_pending_index_repairs_for(table.schema.id, &index.name) {
         return super::plan::read_plan_table_entries_chunked_for_parallel_fallback(
             db,
@@ -1731,6 +1746,175 @@ pub(super) fn execute_parallel_index_range_scan(
             }));
         }
         collect_scan_workers(handles, "parallel index range scan worker panicked")
+    })
+}
+
+fn execute_parallel_global_range(
+    db: &Arc<Database>,
+    txn: TxnView,
+    table: &PlanTable,
+    index: &IndexSchema,
+    low: Option<IndexBound>,
+    high: Option<IndexBound>,
+    reverse: bool,
+    filter: Option<&Expr>,
+    projection: Option<&[usize]>,
+    degree: u32,
+) -> Result<Vec<PlanRow>, QueryError> {
+    let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
+    let serial = || {
+        super::plan::read_global_scan_rows(
+            db,
+            txn,
+            table,
+            index,
+            [(low.clone(), high.clone())],
+            reverse,
+            false,
+            filter,
+            projection,
+            usize::MAX,
+        )
+    };
+    let allowed = super::plan::global_scan_members(table, filter);
+    if allowed.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    db.check_index_read_view(&table.schema, index, txn)?;
+    if db.has_pending_index_repairs_for(table.schema.id, &index.name) {
+        return serial();
+    }
+    let leaf_ids = db.range_index_leaf_ids(&table.schema, index, low.clone(), high.clone())?;
+    let degree = effective_degree_for_items(degree, leaf_ids.len());
+    if degree <= 1 {
+        drop(leaf_ids);
+        return serial();
+    }
+    let context = super::execution_context::ExecutionContext::capture(txn);
+    let allowed = allowed.as_deref();
+    let range_plan_key = super::analyze_stats::current_range_scan_plan_key();
+    PARALLEL_INDEX_RANGE_SCAN_COUNT.fetch_add(1, AtomicOrdering::Relaxed);
+    PARALLEL_WORKERS_SPAWNED.fetch_add(degree as u64, AtomicOrdering::Relaxed);
+    crate::util::thread_spawn::scope(|scope| {
+        let mut handles = Vec::with_capacity(degree as usize);
+        let mut parts = item_partition(leaf_ids.len(), degree);
+        if reverse {
+            parts.reverse();
+        }
+        for (start, end) in parts {
+            let leaves = &leaf_ids[start..end];
+            let worker_context = context.clone();
+            let (low, high) = (low.clone(), high.clone());
+            handles.push(scope.spawn(move || {
+                super::analyze_stats::with_range_scan_plan_key_if_present(range_plan_key, || {
+                    worker_context.run(db, || {
+                        let mut repairs = db.snapshot_leaf_repairs(
+                            &table.schema,
+                            index,
+                            low.clone(),
+                            high.clone(),
+                            txn,
+                        );
+                        let mut eval = super::eval::EvalQueryContext::default();
+                        let mut examined = 0u64;
+                        let mut fetched = 0u64;
+                        let mut filtered = 0u64;
+                        let mut repaired = 0u64;
+                        let mut pages = super::analyze_stats::is_recording()
+                            .then(crate::util::fast_hash::ah_hash_set);
+                        let recording = pages.is_some();
+                        let mut out = Vec::new();
+                        for pos in 0..leaves.len() {
+                            let leaf = if reverse {
+                                leaves[leaves.len() - 1 - pos]
+                            } else {
+                                leaves[pos]
+                            };
+                            let mut heap_rows = Vec::new();
+                            let mut leaf_entries = 0u64;
+                            let mut leaf_filtered = 0u64;
+                            let mut leaf_repaired = 0u64;
+                            // Evaluate SQL once after the repair-aware leaf read.
+                            loop {
+                                let complete = db.visit_index_leaf_entry_chunks_for_snapshot(
+                                    &mut repairs,
+                                    &table.schema,
+                                    index,
+                                    &[leaf],
+                                    None,
+                                    low.clone(),
+                                    high.clone(),
+                                    |entries, writer| {
+                                        crate::engine::cancel::check_cancelled()?;
+                                        leaf_entries += entries.len() as u64;
+                                        let mut entries: Vec<_> = entries
+                                            .iter()
+                                            .map(|(key, id)| ((*key).clone(), *id))
+                                            .collect();
+                                        if recording {
+                                            leaf_repaired += u64::from(writer == u64::MAX);
+                                            let before = entries.len();
+                                            db.retain_global_index_members(
+                                                &table.schema,
+                                                index,
+                                                &mut entries,
+                                                allowed,
+                                            )?;
+                                            leaf_filtered += (before - entries.len()) as u64;
+                                        }
+                                        heap_rows.extend(db.read_global_index_chunk(
+                                            &table.schema,
+                                            index,
+                                            txn,
+                                            entries,
+                                            allowed,
+                                        )?);
+                                        Ok(())
+                                    },
+                                )?;
+                                if complete {
+                                    break;
+                                }
+                                leaf_entries = 0;
+                                leaf_filtered = 0;
+                                leaf_repaired = 0;
+                                heap_rows.clear();
+                            }
+                            examined += leaf_entries;
+                            fetched += heap_rows.len() as u64;
+                            filtered += leaf_filtered;
+                            repaired += leaf_repaired;
+                            if reverse {
+                                heap_rows.reverse();
+                            }
+                            for row in heap_rows {
+                                if let Some(pages) = &mut pages {
+                                    pages.insert((
+                                        row.row_ref.storage_id,
+                                        row.row_ref.row_id.page_id,
+                                    ));
+                                }
+                                if let Some(row) = super::plan::global_scan_plan_row(
+                                    db, txn, table, row.values, filter, projection, &mut eval,
+                                )? {
+                                    out.push(row);
+                                }
+                            }
+                        }
+                        if let Some(pages) = pages {
+                            super::analyze_stats::add_range_scan_work(
+                                examined,
+                                fetched,
+                                pages.len() as u64,
+                            );
+                            super::analyze_stats::add_global_index_scan_work(filtered, repaired);
+                        }
+                        Ok(out)
+                    })
+                })
+            }));
+        }
+        collect_scan_workers(handles, "parallel global index range worker panicked")
     })
 }
 

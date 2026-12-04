@@ -2440,7 +2440,12 @@ pub(crate) fn create_table_sql_with_auto_increment(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        defs.push(format!("  PRIMARY KEY ({columns})"));
+        let scope = if primary.is_some_and(|index| index.is_global()) {
+            " GLOBAL"
+        } else {
+            ""
+        };
+        defs.push(format!("  PRIMARY KEY ({columns}){scope}"));
     }
     // Building indexes are omitted from SHOW CREATE TABLE: the index
     // is not yet queryable so surfacing it in DDL output would
@@ -2557,8 +2562,9 @@ pub(crate) fn create_table_sql_with_auto_increment(
             .map(|p| format!(" WHERE ({})", p.expr_sql))
             .unwrap_or_default();
         defs.push(format!(
-            "  {key_kind}KEY `{}` ({columns}){include_suffix}{using_suffix}{parser_suffix}{comment}{visible}{predicate_suffix}",
-            index.name.replace('`', "``")
+            "  {key_kind}KEY `{}` ({columns}){}{include_suffix}{using_suffix}{parser_suffix}{comment}{visible}{predicate_suffix}",
+            index.name.replace('`', "``"),
+            if index.is_global() { " GLOBAL" } else { "" },
         ));
     }
     for check in &table.check_constraints {

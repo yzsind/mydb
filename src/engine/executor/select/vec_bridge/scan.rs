@@ -2549,6 +2549,9 @@ pub(super) fn try_build_direct_index_batch_scan<'a>(
             ),
             _ => return Ok(None),
         };
+    if index.is_global() {
+        return Ok(None);
+    }
     let txn = crate::engine::executor::temporal::txn_for_table(txn, table);
     if let vec_index_scan::IndexBatchAccess::Range { low, high, .. } = &mut access {
         crate::planner::boolean_range::refine_runtime(

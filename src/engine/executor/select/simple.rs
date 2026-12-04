@@ -2432,7 +2432,7 @@ pub(super) fn simple_scan_source(
             // so covering / INCLUDE-bearing indexes must fall through to
             // the full plan executor — that's the only path that can
             // decode column values from the index entry instead.
-            if *covering || !index.included_columns.is_empty() {
+            if index.is_global() || *covering || !index.included_columns.is_empty() {
                 return Ok(None);
             }
             let ids = if *exact {
@@ -2463,7 +2463,7 @@ pub(super) fn simple_scan_source(
             covering,
             ..
         } => {
-            if *covering || !index.included_columns.is_empty() {
+            if index.is_global() || *covering || !index.included_columns.is_empty() {
                 return Ok(None);
             }
             let ids = super::plan::execute_index_multi_lookup_ids(
@@ -2485,7 +2485,7 @@ pub(super) fn simple_scan_source(
             covering,
             ..
         } => {
-            if *covering || !index.included_columns.is_empty() {
+            if index.is_global() || *covering || !index.included_columns.is_empty() {
                 return Ok(None);
             }
             let ids = db.range_index_bounds_visible(

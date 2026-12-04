@@ -458,6 +458,7 @@ fn indexes_table() -> TableSchema {
                 DataTypeKind::Text { max_len: 65_535 },
                 true,
             ),
+            col("global_index_json", varchar(128), true),
         ],
     )
 }
@@ -1470,6 +1471,7 @@ fn push_table_rows(
             uv(index.readable_from_scn),
             jsonv(&index.predicate),
             jsonv(&index.vector),
+            jsonv(&index.global),
         ]);
         let mut ord = 0u64;
         for pos in 0..index.columns.len() {
@@ -2040,6 +2042,7 @@ fn catalog_from_dd_rows_with_auth(
         if let Some(partitioning) = &table.partitioning {
             partitioning.validate_rowid_tags()?;
         }
+        validate_global_index_members(&table)?;
         validate_persisted_layouts(&table)?;
         table.build_column_index();
         table.compile_index_predicates()?;
@@ -2245,11 +2248,17 @@ pub(crate) fn validate_persisted_layouts(
     {
         return Err(fail());
     }
-    let mut index_ids = std::collections::BTreeSet::new();
+    let mut index_files = std::collections::BTreeSet::new();
+    let mut public_index_ids = std::collections::BTreeSet::new();
     for index in &table.indexes {
         if index.index_id == 0
             || index.index_id >= table.next_index_id
-            || !index_ids.insert(index.index_id)
+            || !index_files.insert((
+                index.index_id,
+                index.global.map(|global| global.file_generation),
+            ))
+            || (index.state == crate::storage::IndexState::Public
+                && !public_index_ids.insert(index.index_id))
         {
             return Err(fail());
         }
@@ -2374,6 +2383,12 @@ pub(crate) fn index_storage_identity(row: &[Value]) -> Option<(u64, u64)> {
         .then(|| (r_u64(row, 0), r_u64(row, 10)))
 }
 
+pub(crate) fn index_global_metadata(
+    row: &[Value],
+) -> Result<Option<super::global_index::GlobalIndexMeta>, crate::types::QueryError> {
+    r_json(row, 15)
+}
+
 fn reconstruct_index(
     irow: &[Value],
     mut parts: Vec<&Vec<Value>>,
@@ -2446,7 +2461,12 @@ fn reconstruct_index(
             "invalid persisted FULLTEXT corpus identity",
         ));
     }
+    let global = index_global_metadata(irow)?;
+    if let Some(global) = global {
+        global.validate(&index_type)?;
+    }
     Ok(IndexSchema {
+        global,
         predicate: r_json(irow, 13)?,
         readable_from_scn: r_u64(irow, 12),
         index_id: r_u64(irow, 10),
@@ -2465,6 +2485,21 @@ fn reconstruct_index(
         fulltext,
         vector: r_json(irow, 14)?,
     })
+}
+
+fn validate_global_index_members(table: &TableSchema) -> Result<(), crate::types::QueryError> {
+    if !table.indexes.iter().any(IndexSchema::is_global) {
+        return Ok(());
+    }
+    let partitions = table.partitioning.as_ref().ok_or_else(|| {
+        super::error(
+            crate::error::catalog::ER_GET_ERRNO,
+            "global index requires a partitioned table",
+        )
+    })?;
+    partitions
+        .global_index_members
+        .validate(&partitions.storage_ids(), table.active_generation.max(1))
 }
 
 // ---- views ----
@@ -3044,6 +3079,7 @@ mod tests {
             primary_key: vec!["id".to_string()],
             indexes: vec![
                 IndexSchema {
+                    global: None,
                     predicate: None,
                     readable_from_scn: 0,
                     index_id: 0,
@@ -3063,6 +3099,7 @@ mod tests {
                     fulltext: None,
                 },
                 IndexSchema {
+                    global: None,
                     predicate: None,
                     readable_from_scn: 0,
                     index_id: 0,

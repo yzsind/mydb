@@ -694,6 +694,8 @@ impl Database {
             ReplayType::VectorIndexModel,
             ReplayType::VectorIndexComplete,
             ReplayType::VectorIndexImage,
+            ReplayType::GlobalIndexImage,
+            ReplayType::FileDelete,
             ReplayType::CommitTxn,
             ReplayType::AbortTxn,
             ReplayType::EndTxn,
@@ -840,6 +842,7 @@ impl Database {
             vector_pending_wal: parking_lot::Mutex::new(BTreeMap::new()),
             vector_ddl_publications: parking_lot::Mutex::new(HashSet::new()),
             replica_vector_state: parking_lot::Mutex::new(ReplicaVectorState::default()),
+            replica_global_index_images: parking_lot::Mutex::default(),
             replica_vector_signal: parking_lot::Condvar::new(),
             vector_retired_graphs: parking_lot::Mutex::new(HashMap::new()),
             vector_snapshot_dirty: parking_lot::Mutex::new(HashSet::new()),
@@ -1222,7 +1225,7 @@ impl Database {
             db.drain_recovered_vector_purges()?;
         }
         db.restore_prepared_vector_mutations(&zone_replay)?;
-        db.restore_replica_vector_completion(&zone_replay)?;
+        db.restore_replica_index_jobs(&zone_replay)?;
         if db.open_mode == DatabaseOpenMode::ReadWrite && !db.physical_replica_mode() {
             db.resume_failed_vector_jobs()?;
         }
@@ -1260,7 +1263,7 @@ impl Database {
                     .map(|slot| (slot.txn_id, slot.status, slot.commit_scn.unwrap_or(0))),
             );
         }
-        db.cleanup_unpublished_vector_generations()?;
+        db.cleanup_unpublished_index_generations()?;
         db.restore_fulltext_live_row_counts()?;
         recovery.wal_recovery_us = wal_recovery_us;
         recovery.total_startup_us = startup_started

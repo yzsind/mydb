@@ -13,6 +13,7 @@ Creates the supported forms of regular, unique, full-text, spatial, functional, 
                    [ 'USING' ( 'BTREE' | 'HASH' ) ]
                    'ON' <qualified-name>
                    '(' <index-key> { ',' <index-key> } ')'
+                   [ 'GLOBAL' | 'LOCAL' ]
                    [ 'INCLUDE' '(' <identifier-list> ')' ]
                    [ 'USING' ( 'BTREE' | 'HASH' | 'HNSW' | 'IVF' ) ]
                    [ 'WITH' '(' <name> '=' <value> { ',' <name> '=' <value> } ')' ]
@@ -28,6 +29,15 @@ Creates the supported forms of regular, unique, full-text, spatial, functional, 
 - `WHERE` creates a [partial index](../../partial-indexes.md): only rows whose predicate is TRUE are stored. UNIQUE applies within that membership. Primary keys and foreign-key supporting indexes must remain complete; query hints cannot bypass the membership proof.
 - Vector indexes use `CREATE INDEX name ON table_name(vector_column) USING HNSW` or `USING IVF`; metric, build/search parameters, and quantization use `WITH (...)`, immediately after `USING`. The same options apply to inline `CREATE TABLE` indexes and `ALTER TABLE ... ADD INDEX`. COMMENT is descriptive text. See [vector indexes](../../vector-indexes.md).
 - Regular/unique indexes are persisted as B-trees. USING HASH is normalized to BTREE without a warning, matching the native single-engine compatibility behavior; it does not create a hash access structure.
+- `LOCAL` explicitly selects the default index scope. On a partitioned table, each physical leaf has its own local index. `GLOBAL` creates one BTREE across all leaves of a persistent partitioned table.
+- A global `UNIQUE` index checks keys across all partitions and can omit the partitioning columns. Inline `PRIMARY KEY (...) GLOBAL` applies the same rule to primary keys. Local unique keys still require the columns used by the partitioning function.
+- `GLOBAL` works with the online index builder. Partition reorganization builds entries for replacement leaves and publishes their member bindings with the new layout. `REMOVE PARTITIONING` converts all global indexes to ordinary single-table indexes in the same publication. A two-action `ALTER TABLE` can drop an index and add its replacement with the other scope.
+- A new global B-tree generation is logged as bounded private image slices before its logical changes and catalog publication. Native replicas assemble the image on a background worker and wait for the finished file before taking the catalog publication lock. Catalog publication reads only bounded index metadata. This format requires WAL version 44.
+- `EXCHANGE PARTITION` matches each global index to an equivalent ordinary index on the standalone table. The incoming partition is checked against the retained members for global uniqueness. `WITHOUT VALIDATION` skips routing validation only. For BTREE participants, publication can replay a bounded set of captured changes on both sides. A changed validation snapshot or a larger tail can cause preparation to retry.
+- `TRUNCATE TABLE` publishes empty index files alongside new heaps. `RENAME INDEX`, `DROP INDEX`, `DROP PRIMARY KEY`, and visibility changes are available independently.
+- `DROP PARTITION` and `TRUNCATE PARTITION` remove retired members from queries and unique checks at publication. Background cleanup scans index pages in batches to remove retired entries. The scan can reach the entire tree even when the retired partition contains few rows. A retired member's keys can be reused before cleanup completes.
+- `SHOW CREATE TABLE` includes `GLOBAL`, and `SHOW INDEX` and `information_schema.STATISTICS` retain the standard `BTREE` method. `information_schema.MYDB_INDEXES` reports one row per index with its scope, file generation, publication state, member counts, and pending cleanup jobs.
+- `EXPLAIN` identifies global access and the effective partition count. Equality, `IN`, and range predicates use one tree. Covering scans read all-visible leaf entries directly and consult the owning heap when visibility or values require it. Index Merge combines local and global results by full row address and can spill sorted address sets. Index nested-loop joins can probe a global index. Eligible range scans can divide the global tree into parallel leaf ranges and collect them in forward or reverse index order.
 - FULLTEXT, SPATIAL, and HNSW/IVF only accept the column types and options implemented by their respective modules.
 - BTREE, FULLTEXT, SPATIAL, HNSW and IVF indexes are built online by default; setting `MYDB_DDL_ASYNC` is not required. Prepare and publish briefly exclude writers while allowing readers; `INSERT`, `UPDATE`, and `DELETE` are allowed during scanning, bulk construction and main catch-up. Vector graphs and their initial durable images are built privately outside writer exclusion, including partitioned, typed, quantized and partial forms.
 - `CREATE INDEX ... ALGORITHM=INPLACE LOCK=NONE` explicitly selects the online build; `LOCK=SHARED/EXCLUSIVE` selects a blocking build. `ALGORITHM=INSTANT/COPY` returns 1846 on CREATE INDEX — use ALTER TABLE for COPY.
@@ -49,7 +59,7 @@ Creates the supported forms of regular, unique, full-text, spatial, functional, 
                  | 'VISIBLE' | 'INVISIBLE'
 <index-definition> ::= [ 'UNIQUE' | 'FULLTEXT' | 'SPATIAL' ]
                        ( 'INDEX' | 'KEY' ) [ <identifier> ]
-                       '(' <index-key-list> ')' { <index-option> }
+                       '(' <index-key-list> ')' [ 'GLOBAL' | 'LOCAL' ] { <index-option> }
                        [ 'WHERE' <expr> ]
 ```
 
@@ -71,6 +81,8 @@ CREATE INDEX idx_order_created ON orders (created_at) ALGORITHM=INPLACE LOCK=NON
 CREATE UNIQUE INDEX uk_customer_email ON customer (email);
 CREATE INDEX idx_payload_cover ON event (kind) INCLUDE (created_at, payload);
 CREATE INDEX idx_ready_job ON jobs (created_at) WHERE state = 'ready';
+CREATE UNIQUE INDEX uq_external ON partitioned_orders (external_id) GLOBAL
+    ALGORITHM=INPLACE LOCK=NONE;
 ```
 
 ## See Also
@@ -78,3 +90,4 @@ CREATE INDEX idx_ready_job ON jobs (created_at) WHERE state = 'ready';
 - [DDL category index](README.md)
 - [Syntax notation](../syntax-conventions.md)
 - [SHOW CREATE TABLE](../metadata/show-create-table.md)
+- [Storage format versions](../../storage-format-versions.md)

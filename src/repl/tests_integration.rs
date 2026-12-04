@@ -1960,6 +1960,311 @@ mod online_apply {
     }
 
     #[tokio::test]
+    async fn physical_replica_publishes_global_indexes_and_replays_partition_moves() {
+        let (source, _source_dir, service) =
+            build_master_engine_with_background_workers(false).await;
+        let (replica, replica_dir, mut lifecycle, _status) =
+            spawn_replica(service.bind_addr()).await;
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.execute("CREATE TABLE gr(id INT, p INT, k INT, PRIMARY KEY(id) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+            writer.execute("INSERT INTO gr VALUES(10,0,7),(20,1,7)").unwrap();
+            writer.execute("CREATE INDEX ix_k ON gr(k) GLOBAL ALGORITHM=INPLACE LOCK=NONE").unwrap();
+            writer.execute("UPDATE gr SET p=0,k=8 WHERE id=20").unwrap();
+        }).await.unwrap();
+        let expected = vec![vec![Value::Int(20), Value::Int(0)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT id,p FROM gr FORCE INDEX(ix_k) WHERE k=8",
+                &expected,
+                5000,
+            )
+            .await,
+            expected
+        );
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.execute("TRUNCATE TABLE gr").unwrap();
+            writer.execute("INSERT INTO gr VALUES(20,1,8)").unwrap();
+        })
+        .await
+        .unwrap();
+        let expected = vec![vec![Value::Int(20), Value::Int(1)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT id,p FROM gr FORCE INDEX(ix_k) WHERE k=8",
+                &expected,
+                5000,
+            )
+            .await,
+            expected
+        );
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.execute("CREATE TABLE grm(id INT, p INT, PRIMARY KEY(id) GLOBAL) PARTITION BY RANGE(p) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20))").unwrap();
+            writer.execute("INSERT INTO grm VALUES(1,0),(2,10)").unwrap();
+            writer.execute("ALTER TABLE grm DROP PARTITION p0").unwrap();
+            writer.execute("INSERT INTO grm VALUES(1,11)").unwrap();
+        }).await.unwrap();
+        let expected = vec![vec![Value::Int(11)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT p FROM grm FORCE INDEX(PRIMARY) WHERE id=1",
+                &expected,
+                5000,
+            )
+            .await,
+            expected
+        );
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.execute("ALTER TABLE grm REORGANIZE PARTITION p1 INTO (PARTITION pa VALUES LESS THAN(12), PARTITION pb VALUES LESS THAN(20)), LOCK=NONE").unwrap();
+            writer.execute("CREATE TABLE stage(id INT PRIMARY KEY,p INT)").unwrap();
+            writer.execute("INSERT INTO stage VALUES(7,14)").unwrap();
+            writer.execute("ALTER TABLE grm EXCHANGE PARTITION pb WITH TABLE stage, LOCK=NONE").unwrap();
+            writer.execute("UPDATE grm SET p=15 WHERE id=7").unwrap();
+        }).await.unwrap();
+        let expected = vec![vec![Value::Int(15)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT p FROM grm FORCE INDEX(PRIMARY) WHERE id=7",
+                &expected,
+                5000
+            )
+            .await,
+            expected,
+        );
+        let writer = source.clone();
+        let replay = source.db_handle().install_online_index_replay_test_hook();
+        let ddl = tokio::task::spawn_blocking(move || {
+            let mut session = crate::engine::SessionContext::default();
+            session.connection_id = 6081;
+            writer.execute_with_session(
+                &mut session,
+                "CREATE INDEX ix_tail ON grm(p) GLOBAL ALGORITHM=INPLACE LOCK=NONE",
+            )
+        });
+        let hook = replay.clone();
+        let reached = tokio::task::spawn_blocking(move || {
+            hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(
+                10,
+            )))
+        })
+        .await
+        .unwrap();
+        if !reached {
+            replay.release();
+            panic!(
+                "global index DDL did not stage its baseline: {:?}",
+                ddl.await.unwrap()
+            );
+        }
+        assert!(source.db_handle().has_active_backup_conflicts());
+        let cutoff = source.db_handle().storage_status().current_lsn - 1;
+        let deadline = std::time::Instant::now()
+            + crate::util::file::test_wait_timeout(Duration::from_secs(15));
+        while replica.db_handle().replica_applied_lsn() < cutoff {
+            if std::time::Instant::now() >= deadline {
+                replay.release();
+                panic!("replica did not receive the private global baseline");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        lifecycle.stop_and_wait().await;
+        tokio::task::spawn_blocking(move || replica.shutdown().unwrap())
+            .await
+            .unwrap();
+        let (replica, mut lifecycle) =
+            resume_copy_replica(replica_dir.path(), service.bind_addr()).await;
+        assert!(replica
+            .db_handle()
+            .table("test.grm")
+            .unwrap()
+            .iter_public_indexes()
+            .all(|index| index.name != "ix_tail"));
+        let writer = source.clone();
+        let update =
+            tokio::task::spawn_blocking(move || writer.execute("UPDATE grm SET p=16 WHERE id=7"))
+                .await;
+        replay.release();
+        update.unwrap().unwrap();
+        ddl.await.unwrap().unwrap();
+        let expected = vec![vec![Value::Int(7)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT id FROM grm FORCE INDEX(ix_tail) WHERE p=16",
+                &expected,
+                5000
+            )
+            .await,
+            expected
+        );
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer
+                .execute(
+                    "ALTER TABLE grm MODIFY COLUMN id BIGINT NOT NULL, ALGORITHM=COPY, LOCK=NONE",
+                )
+                .unwrap();
+            let crate::engine::QueryResponse::ResultSet(result) = writer
+                .execute("REPAIR TABLE grm")
+                .unwrap()
+                .materialize()
+                .unwrap()
+            else {
+                panic!("expected REPAIR TABLE status");
+            };
+            assert_eq!(
+                result.rows[0][3],
+                Value::String("OK".into()),
+                "{:?}",
+                result.rows
+            );
+            writer
+                .execute("INSERT INTO grm VALUES(4294967296,17)")
+                .unwrap();
+            writer
+                .execute("UPDATE grm SET p=18 WHERE id=4294967296")
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let expected = vec![vec![Value::Int(18)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT p FROM grm FORCE INDEX(PRIMARY) WHERE id=4294967296",
+                &expected,
+                5000
+            )
+            .await,
+            expected
+        );
+        lifecycle.stop_and_wait().await;
+        drop(replica);
+        let endpoint = service.bind_addr();
+        service.shutdown().await;
+        let runtime = tokio::runtime::Handle::current();
+        let promoted = tokio::task::spawn_blocking(move || {
+            let manager =
+                super::lifecycle_tests::build_manager(endpoint, replica_dir.path().to_path_buf());
+            manager.install_runtime_handle_for_tests(runtime);
+            manager
+                .handle_promote(
+                    "PROMOTE TO MASTER FORCE FENCED",
+                    &crate::engine::SessionContext::default(),
+                )
+                .unwrap();
+            assert_eq!(manager.role(), crate::repl::Role::Master);
+            assert_eq!(
+                manager
+                    .engine
+                    .execute("INSERT INTO grm VALUES(7,10)")
+                    .unwrap_err()
+                    .code(),
+                1062
+            );
+            manager
+                .engine
+                .execute("UPDATE grm SET p=11 WHERE id=7")
+                .unwrap();
+            (manager, replica_dir)
+        })
+        .await
+        .unwrap();
+        let expected = vec![vec![Value::Int(11)]];
+        assert_eq!(
+            poll_select_exact(
+                &promoted.0.engine,
+                "SELECT p FROM grm FORCE INDEX(PRIMARY) WHERE id=7",
+                &expected,
+                5000
+            )
+            .await,
+            expected,
+        );
+        promoted.0.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn physical_replica_seed_drains_an_admitted_global_index_build() {
+        let (source, _dir, service) = build_master_engine_with_background_workers(false).await;
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.execute("CREATE TABLE seed_global(id INT, p INT, k INT, PRIMARY KEY(id) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+            writer.execute("INSERT INTO seed_global VALUES(1,0,5),(2,1,8)").unwrap();
+        }).await.unwrap();
+        let replay = source.db_handle().install_online_index_replay_test_hook();
+        let writer = source.clone();
+        let ddl = tokio::task::spawn_blocking(move || {
+            writer.execute("CREATE INDEX ik ON seed_global(k) GLOBAL ALGORITHM=INPLACE LOCK=NONE")
+        });
+        let hook = replay.clone();
+        let reached = tokio::task::spawn_blocking(move || {
+            hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(
+                10,
+            )))
+        })
+        .await
+        .unwrap();
+        if !reached {
+            replay.release();
+            panic!(
+                "global index did not reach replay: {:?}",
+                ddl.await.unwrap()
+            );
+        }
+        let endpoint = service.bind_addr();
+        let replica = tokio::spawn(spawn_replica(endpoint));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !source
+            .db_handle()
+            .capture
+            .draining
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            if std::time::Instant::now() >= deadline {
+                replay.release();
+                panic!("native seed did not begin draining the global index job");
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        replay.release();
+        ddl.await.unwrap().unwrap();
+        let (replica, _replica_dir, mut lifecycle, _) = replica.await.unwrap();
+        let seeded = replica.db_handle().table("test.seed_global").unwrap();
+        assert!(seeded
+            .iter_public_indexes()
+            .any(|index| index.name == "ik" && index.is_global()));
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            writer
+                .execute("UPDATE seed_global SET k=9 WHERE id=2")
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let expected = vec![vec![Value::Int(2)]];
+        assert_eq!(
+            poll_select_exact(
+                &replica,
+                "SELECT id FROM seed_global FORCE INDEX(ik) WHERE k=9",
+                &expected,
+                5000
+            )
+            .await,
+            expected
+        );
+        lifecycle.stop_and_wait().await;
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn physical_replica_index_retirement_reuses_names_without_local_wal() {
         let (source, _source_dir, service) =
             build_master_engine_with_background_workers(false).await;
@@ -2793,7 +3098,7 @@ mod lifecycle_tests {
     /// touching `OnceLock`-backed `GLOBAL`. The manager's role state
     /// is forced to Replica with `master_endpoint` pointing at
     /// `master_addr`.
-    fn build_manager(
+    pub(super) fn build_manager(
         master_addr: std::net::SocketAddr,
         data_dir: std::path::PathBuf,
     ) -> Arc<MydbReplManager> {

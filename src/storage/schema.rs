@@ -1225,6 +1225,7 @@ impl TableSchema {
         .map(str::to_string)
         .collect::<Vec<_>>();
         let make_index = |name: &str, columns: Vec<String>, primary: bool| IndexSchema {
+            global: None,
             predicate: None,
             readable_from_scn: 0,
             index_id: 0,
@@ -2409,6 +2410,8 @@ pub struct ColumnSchema {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) global: Option<super::global_index::GlobalIndexMeta>,
     #[serde(default)]
     pub predicate: Option<Arc<IndexPredicate>>,
     /// Earliest snapshot whose complete key set is represented by this index.
@@ -2866,6 +2869,10 @@ pub enum IndexState {
 }
 
 impl IndexSchema {
+    pub(crate) fn is_global(&self) -> bool {
+        self.global.is_some()
+    }
+
     /// Candidate unique indexes are validated by DDL before publication;
     /// they must not impose a new constraint on concurrent business DML.
     pub fn enforces_uniqueness(&self) -> bool {
@@ -4900,7 +4907,17 @@ impl TableSchema {
     pub fn iter_queryable_indexes(&self) -> impl Iterator<Item = &IndexSchema> {
         let include_invisible = invisible_indexes_enabled();
         self.indexes.iter().filter(move |index| {
-            self.index_readable_without_predicate(index, include_invisible)
+            !index.is_global()
+                && self.index_readable_without_predicate(index, include_invisible)
+                && partial_index_queryable(self, index)
+        })
+    }
+
+    pub(crate) fn iter_queryable_global_indexes(&self) -> impl Iterator<Item = &IndexSchema> {
+        let include_invisible = invisible_indexes_enabled();
+        self.indexes.iter().filter(move |index| {
+            index.is_global()
+                && self.index_readable_without_predicate(index, include_invisible)
                 && partial_index_queryable(self, index)
         })
     }
