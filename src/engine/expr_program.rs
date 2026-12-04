@@ -12756,7 +12756,11 @@ mod legacy_escape_tests {
         let program = ExprCompiler::compile(&cast_sum, &schema).expect("compile CAST(a+b)");
         match &program.root {
             ExprNode::Function {
-                kernel: FunctionKernel::LegacyDeterministic("CAST"),
+                kernel:
+                    FunctionKernel::IntegerCast {
+                        unsigned: false,
+                        direct: false,
+                    },
                 args,
                 ..
             } => assert!(
@@ -12764,12 +12768,23 @@ mod legacy_escape_tests {
                 "CAST value arg should lower to a native Binary node, got {:?}",
                 args[0]
             ),
-            other => panic!("CAST should compile to a LegacyDeterministic kernel, got {other:?}"),
+            other => {
+                panic!("CAST should compile to a provenance-aware integer kernel, got {other:?}")
+            }
         }
         assert_parity(
             &cast_sum,
             &[("a", ColumnType::Double), ("b", ColumnType::Double)],
             vec![Value::Double(2.5), Value::Double(3.0)],
+        );
+
+        assert_parity(
+            &cast_sum,
+            &[("a", ColumnType::Double), ("b", ColumnType::Double)],
+            vec![
+                Value::Double(9_223_372_036_854_775_808.0),
+                Value::Double(0.0),
+            ],
         );
 
         // EXTRACT(YEAR FROM dt), CONVERT(... USING utf8mb4), x COLLATE ...

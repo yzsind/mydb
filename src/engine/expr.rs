@@ -12325,19 +12325,33 @@ where
             .iter()
             .all(|value| matches!(value, Value::Date(_) | Value::Year(_) | Value::Null));
     if date_year_domain {
-        if values.iter().any(|value| matches!(value, Value::Null)) {
-            return Ok(Value::Null);
-        }
-        // Unlike CASE/COALESCE, MySQL 8.0 extrema with DATE and YEAR
-        // compare their character representations. YEAR is not a full date.
-        for value in &mut values {
-            if matches!(value, Value::Year(_)) {
-                crate::engine::api::push_statement_warning(
+        // YEAR is not a complete date. Compare it as a warned zero date
+        // first; a nonzero temporal winner is formatted as DATE. A zero
+        // temporal result falls back to the original strings for the whole
+        // argument list, rather than returning the failed conversion.
+        let mut greatest_date: Option<&Value> = None;
+        for value in &values {
+            match value {
+                Value::Null => return Ok(Value::Null),
+                Value::Year(_) => crate::engine::api::push_statement_warning(
                     crate::error::ConditionLevel::Warning,
                     crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
                     format!("Incorrect date value: '{}'", string_value(value)),
-                );
+                ),
+                Value::Date(days) if greatest && *days != crate::types::ZERO_DATE => {
+                    if greatest_date.is_none()
+                        || compare_values(value, greatest_date.unwrap())? == Ordering::Greater
+                    {
+                        greatest_date = Some(value);
+                    }
+                }
+                _ => {}
             }
+        }
+        if let Some(date) = greatest_date {
+            return Ok(Value::String(string_value(date)));
+        }
+        for value in &mut values {
             *value = Value::String(string_value(value));
         }
     }

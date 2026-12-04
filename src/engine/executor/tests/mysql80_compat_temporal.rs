@@ -2226,6 +2226,64 @@ fn year_equality_uses_two_digit_mapping_and_assignment_rounding() {
 }
 
 #[test]
+fn year_date_extrema_preserve_temporal_winners_and_string_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(tmp.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET sql_mode=''")
+        .unwrap();
+    for (sql, expected, warnings) in [
+        ("SELECT LEAST(CAST(2010 AS YEAR),DATE'2000-01-01'),GREATEST(DATE'2000-01-01',CAST(2010 AS YEAR))", ["2000-01-01", "2000-01-01"], 2),
+        ("SELECT LEAST(DATE'0000-00-00',CAST(1998 AS YEAR)),GREATEST(CAST(1998 AS YEAR),DATE'0000-00-00')", ["0000-00-00", "1998"], 2),
+        ("SELECT LEAST(DATE'2000-01-01',CAST(2010 AS YEAR),CAST(1998 AS YEAR)),GREATEST(CAST(2010 AS YEAR),CAST(1998 AS YEAR),DATE'2000-01-01')", ["1998", "2000-01-01"], 4),
+    ] {
+        let values = one_row_s(&engine, &mut session, sql);
+        assert_eq!(values.iter().map(as_text).collect::<Vec<_>>(), expected, "{sql}");
+        assert_eq!(session.warnings.iter().filter(|w| w.code()==1292).count(), warnings, "{sql}");
+    }
+    let nulls = one_row_s(&engine, &mut session,
+        "SELECT LEAST(DATE'2000-01-01',CAST(2010 AS YEAR),NULL),GREATEST(CAST(2010 AS YEAR),NULL,DATE'2000-01-01')");
+    assert_eq!(nulls, vec![Value::Null, Value::Null]);
+    assert_eq!(
+        session.warnings.iter().filter(|w| w.code() == 1292).count(),
+        2
+    );
+    engine.execute_with_session(&mut session,
+        "CREATE TABLE year_date_extrema(id INT,d DATE,y YEAR); INSERT INTO year_date_extrema VALUES(1,'2000-01-01',2010),(2,'2000-01-01',1998),(3,NULL,2010)").unwrap();
+    let query = "SELECT GREATEST(d,y),LEAST(d,y) FROM year_date_extrema ORDER BY id";
+    let expected = vec![
+        vec![
+            Value::String("2000-01-01".into()),
+            Value::String("2000-01-01".into()),
+        ],
+        vec![
+            Value::String("2000-01-01".into()),
+            Value::String("1998".into()),
+        ],
+        vec![Value::Null, Value::Null],
+    ];
+    assert_eq!(all_rows_s(&engine, &mut session, query), expected);
+    engine
+        .execute_with_session(
+            &mut session,
+            &format!("PREPARE year_date_extrema_stmt FROM '{query}'"),
+        )
+        .unwrap();
+    assert_eq!(
+        all_rows_s(&engine, &mut session, "EXECUTE year_date_extrema_stmt"),
+        expected
+    );
+    let controls = one_row_s(&engine,&mut session,
+        "SELECT GREATEST('2010','2000-01-01'),LEAST('2010','2000-01-01'),GREATEST(CAST(2010 AS YEAR),2001)");
+    assert_eq!(
+        controls.iter().map(as_text).collect::<Vec<_>>(),
+        ["2010", "2000-01-01", "2010"]
+    );
+    assert!(session.warnings.is_empty());
+}
+
+#[test]
 fn year_invalid_display_width_rejected_1818() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = open_test_engine(tmp.path());
