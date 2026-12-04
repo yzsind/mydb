@@ -26,6 +26,8 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
+# The reqsign profile parser uses tiny-keccak to seed compile-time randomness.
+exceptions = [{ crate = "tiny-keccak@=2.0.2", allow = ["CC0-1.0"] }]
 
 [sources]
 unknown-registry = "deny"
