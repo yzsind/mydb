@@ -8992,9 +8992,29 @@ pub(super) fn execute_qualified_statement(
                         db.alter_action_requires_copy(&table_name, action)
                             .unwrap_or(false)
                     }));
+            // These catalog changes retain every existing key encoding and
+            // physical row locator. Positioned ADD and compound metadata ADD
+            // use the same atomic row-layout publication as ordinary tables.
+            let global_metadata_only = has_global_indexes
+                && stmt.partition_actions.is_empty()
+                && stmt.algorithm != AlterAlgorithm::Copy
+                && stmt.actions.iter().all(|action| match action {
+                    AlterAction::AddColumn(_) => db
+                        .alter_action_requires_copy(&table_name, action)
+                        .is_ok_and(|copy| !copy),
+                    AlterAction::MoveColumn { .. }
+                    | AlterAction::SetColumnComment { .. }
+                    | AlterAction::SetColumnDefault { .. }
+                    | AlterAction::SetColumnVisibility { .. }
+                    | AlterAction::SetTableOptions { .. }
+                    | AlterAction::SetStorageProperties { .. }
+                    | AlterAction::Noop { .. } => true,
+                    _ => false,
+                });
             if !index_only
                 && !safe_partition_change
                 && !global_column_copy
+                && !global_metadata_only
                 && !index_metadata_only
                 && !replaces_scope
                 && has_global_indexes

@@ -928,6 +928,149 @@ mod online_apply {
     }
 
     #[tokio::test]
+    async fn audit_native_parallel_load_preserves_rows_and_following_updates() {
+        use crate::engine::api::QueryEngine;
+        let (source, _source_dir, service) = build_master_engine().await;
+        let (replica, _replica_dir, mut lifecycle, status) =
+            spawn_replica(service.bind_addr()).await;
+        // An active WAL consumer needs complete redo, including bulk DML.
+        // Use a database-scoped lease so this also covers incremental backup
+        // without depending on a process-global replication manager in tests.
+        source
+            .database_for_replication()
+            .capture
+            .set_lease(
+                "audit-native-load",
+                Some(crate::storage::capture::WalLease {
+                    floor: 1,
+                    history_retention_ms: 0,
+                    proof: "audit-native-load".into(),
+                }),
+            )
+            .unwrap();
+        let writer = source.clone();
+        let expected = tokio::task::spawn_blocking(move || {
+            writer.execute("CREATE TABLE audit_load(id INT PRIMARY KEY,s VARCHAR(64),pad VARCHAR(64))").unwrap();
+            let input = (1..=5000).map(|id| {
+                format!("{id},name_{id},{}\n", "x".repeat(id % 50))
+            }).collect::<String>();
+            let mut session = crate::engine::SessionContext::default();
+            writer.execute_load_data_statement_from_reader(
+                &mut session,
+                crate::parser::parse_statement("LOAD DATA /*+ PARALLEL(4) */ LOCAL INFILE 'client' INTO TABLE audit_load FIELDS TERMINATED BY ','").unwrap(),
+                Box::new(std::io::Cursor::new(input.into_bytes())),
+            ).unwrap();
+            let QueryResponse::ResultSet(rows) = writer.execute("SELECT * FROM audit_load ORDER BY id").unwrap() else { panic!() };
+            rows.rows
+        }).await.unwrap();
+        let target = source
+            .database_for_replication()
+            .wal_log()
+            .lock()
+            .last_lsn();
+        wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(10))
+            .await
+            .unwrap();
+        let actual = poll_select_exact(
+            &replica,
+            "SELECT * FROM audit_load ORDER BY id",
+            &expected,
+            1000,
+        )
+        .await;
+        assert!(
+            actual == expected,
+            "loaded rows differ: source={}, replica={}; {}",
+            expected.len(),
+            actual.len(),
+            status.lock()
+        );
+        for predicate in ["id=7", "id MOD 2=0", "id<=2500"] {
+            let writer = source.clone();
+            let expected = tokio::task::spawn_blocking(move || {
+                writer
+                    .execute(&format!(
+                        "UPDATE audit_load SET s=CONCAT(s,'-u') WHERE {predicate}"
+                    ))
+                    .unwrap();
+                let QueryResponse::ResultSet(rows) = writer
+                    .execute("SELECT * FROM audit_load ORDER BY id")
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                rows.rows
+            })
+            .await
+            .unwrap();
+            let actual = poll_select_exact(
+                &replica,
+                "SELECT * FROM audit_load ORDER BY id",
+                &expected,
+                10_000,
+            )
+            .await;
+            assert!(
+                actual == expected,
+                "{predicate}: loaded rows differ; {}",
+                status.lock()
+            );
+        }
+        lifecycle.stop_and_wait().await;
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn audit_native_global_metadata_alter_replicates() {
+        let (source, _source_dir, service) = build_master_engine().await;
+        let (replica, _replica_dir, mut lifecycle, status) =
+            spawn_replica(service.bind_addr()).await;
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            for sql in [
+                "CREATE TABLE global_metadata(id INT,p INT,k VARCHAR(40),PRIMARY KEY(id) GLOBAL,UNIQUE KEY uk(k) GLOBAL) PARTITION BY HASH(p) PARTITIONS 4",
+                "INSERT INTO global_metadata VALUES(1,0,'Alpha'),(2,1,'Beta')",
+                "ALTER TABLE global_metadata ADD COLUMN extra INT DEFAULT 0, ALGORITHM=INSTANT",
+                "ALTER TABLE global_metadata ADD COLUMN label VARCHAR(40) DEFAULT '默认' FIRST",
+                "ALTER TABLE global_metadata ADD COLUMN optional JSON AFTER p",
+                "UPDATE global_metadata SET p=3,extra=42,k='Gamma' WHERE id=1",
+                "INSERT INTO global_metadata(id,p,k,extra) VALUES(3,2,'Delta',9)",
+            ] { writer.execute(sql).unwrap(); }
+        }).await.unwrap();
+        let target = source
+            .database_for_replication()
+            .wal_log()
+            .lock()
+            .last_lsn();
+        wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(10))
+            .await
+            .unwrap();
+        for sql in [
+            "SELECT * FROM global_metadata ORDER BY id",
+            "SELECT id,p,extra FROM global_metadata FORCE INDEX(PRIMARY) WHERE id=1",
+            "SELECT id,label,optional FROM global_metadata FORCE INDEX(uk) WHERE k='Gamma'",
+        ] {
+            let writer = source.clone();
+            let expected = tokio::task::spawn_blocking(move || {
+                let QueryResponse::ResultSet(rows) = writer.execute(sql).unwrap() else {
+                    panic!()
+                };
+                rows.rows
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                poll_select_exact(&replica, sql, &expected, 1000).await,
+                expected,
+                "{}",
+                status.lock()
+            );
+        }
+        lifecycle.stop_and_wait().await;
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn master_insert_visible_to_replica_select_without_restart() {
         let (master_engine, _master_dir, master_service) = build_master_engine().await;
         let bind_addr = master_service.bind_addr();

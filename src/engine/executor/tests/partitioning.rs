@@ -7544,6 +7544,109 @@ fn audit1123_partition_identifiers_count_characters() {
 }
 
 #[test]
+fn audit_native_global_indexes_allow_metadata_add_columns() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    {
+        let engine = open_partition_recovery_test_engine(dir.path());
+        engine.execute("CREATE TABLE metadata_global(id INT,p INT,k VARCHAR(40),PRIMARY KEY(id) GLOBAL,UNIQUE KEY uk(k) GLOBAL) PARTITION BY HASH(p) PARTITIONS 4").unwrap();
+        engine
+            .execute("INSERT INTO metadata_global VALUES(1,0,'Alpha'),(2,1,'Beta')")
+            .unwrap();
+        let before = engine.database().table("test.metadata_global").unwrap();
+        for sql in [
+            "ALTER TABLE metadata_global ADD COLUMN extra INT DEFAULT 0, ALGORITHM=INSTANT",
+            "ALTER TABLE metadata_global ADD COLUMN label VARCHAR(40) DEFAULT '默认' FIRST, LOCK=NONE",
+            "ALTER TABLE metadata_global ADD COLUMN optional JSON AFTER p, LOCK=EXCLUSIVE",
+            "ALTER TABLE metadata_global ALTER COLUMN extra SET DEFAULT 9",
+        ] {
+            engine.execute(sql).unwrap();
+        }
+        assert_eq!(
+            partition_test_rows(
+                &engine,
+                "SELECT extra,label,optional FROM metadata_global WHERE id=1"
+            ),
+            vec![vec![
+                Value::Int(0),
+                Value::String("默认".into()),
+                Value::Null
+            ]]
+        );
+        let after = engine.database().table("test.metadata_global").unwrap();
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.active_generation, after.active_generation);
+        for (old, new) in before.indexes.iter().zip(&after.indexes) {
+            assert_eq!(old.index_id, new.index_id);
+            assert_eq!(old.global, new.global);
+        }
+        engine
+            .execute("UPDATE metadata_global SET p=3,extra=42,k='Gamma' WHERE id=1")
+            .unwrap();
+        assert_eq!(
+            engine
+                .execute("INSERT INTO metadata_global(id,p,k) VALUES(1,0,'Delta')")
+                .unwrap_err()
+                .code(),
+            1062
+        );
+        assert_eq!(
+            engine
+                .execute("INSERT INTO metadata_global(id,p,k) VALUES(3,0,'Gamma')")
+                .unwrap_err()
+                .code(),
+            1062
+        );
+        engine
+            .execute("INSERT INTO metadata_global(id,p,k) VALUES(3,0,'Delta')")
+            .unwrap();
+        assert_eq!(
+            partition_test_rows(
+                &engine,
+                "SELECT extra FROM metadata_global FORCE INDEX(uk) WHERE k='Delta'"
+            ),
+            vec![vec![Value::Int(9)]]
+        );
+        assert!(engine
+            .execute("ALTER TABLE metadata_global ADD COLUMN atomic_col INT, ADD COLUMN extra INT")
+            .is_err());
+        assert!(!engine
+            .database()
+            .table("test.metadata_global")
+            .unwrap()
+            .columns
+            .iter()
+            .any(|column| column.name == "atomic_col"));
+        assert_eq!(
+            engine
+                .execute("ALTER TABLE metadata_global ADD COLUMN computed INT AS (id*2) STORED")
+                .unwrap_err()
+                .code(),
+            1235
+        );
+        engine.database().checkpoint().unwrap();
+    }
+    let engine = open_partition_recovery_test_engine(dir.path());
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT p,extra FROM metadata_global FORCE INDEX(PRIMARY) WHERE id=1"
+        ),
+        vec![vec![Value::Int(3), Value::Int(42)]]
+    );
+    assert_eq!(
+        partition_test_rows(
+            &engine,
+            "SELECT id FROM metadata_global FORCE INDEX(uk) WHERE k='Gamma'"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        partition_test_rows(&engine, "CHECK TABLE metadata_global")[0][3],
+        Value::String("OK".into())
+    );
+}
+
+#[test]
 fn partition_global_index_column_copy_and_collation_rekey() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_partition_recovery_test_engine(dir.path());
