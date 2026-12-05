@@ -1513,6 +1513,16 @@ impl Database {
                 }
             } else {
                 for index in &table.indexes {
+                    if index.is_fulltext() && self.config.durability != DurabilityMode::Memory {
+                        let _generation =
+                            btree_logical_wal::LsnScope::new(Some(self.log.lock().last_lsn()));
+                        let file = self.build_fulltext_index_file(&table, index, options, true)?;
+                        targets.iter_mut()
+                            .find(|target| target.table.id == storage_id && target.index.name == index.name)
+                            .expect("FULLTEXT build target exists")
+                            .file = Some(file);
+                        continue;
+                    }
                     let minimum = 16 * 1024 * 1024;
                     let (_lease, _charge, scratch) = reserve_offline_index_build_scratch(
                         self,

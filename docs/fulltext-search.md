@@ -150,10 +150,16 @@ words against the visible heap row; filtering never makes separated words adjace
 visible row text. `MYDB_FT_BM25_K1` and `MYDB_FT_BM25_B` configure process-wide
 ranking parameters, defaulting to 1.2 and 0.75.
 
-Document lengths and stored token positions use unsigned 32-bit fields.
+Document lengths, term frequencies, and stored token positions use unsigned
+64-bit values.
 Writes and index builds return error 1690 when a document exceeds these
-limits, including through a large inter-column gap. They do not saturate or
+limits. They do not saturate or
 wrap positions into an invalid posting or a cross-column phrase match.
+
+Normalized terms up to 4 KiB are accepted when the entire encoded posting
+fits the B-tree separator budget. A statement that produces a larger term
+or posting returns error 1118. This limit depends on the term frequency and
+position deltas as well as the normalized term size.
 
 ## Transactional scoring statistics
 

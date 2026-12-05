@@ -7214,7 +7214,7 @@ fn innodb_ft_index_table_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryErr
                     Value::Int(saturating_i64(last)),
                     Value::Int(saturating_i64(count)),
                     Value::Int(saturating_i64(posting.doc_id)),
-                    Value::Int(i64::from(position)),
+                    Value::Int(saturating_i64(position)),
                 ]);
             }
         }

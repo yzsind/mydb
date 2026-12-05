@@ -2278,6 +2278,30 @@ pub fn parse_stmt_execute_params(
     long_data: Option<&[Option<Vec<u8>>]>,
     with_query_attributes: bool,
 ) -> Result<ParsedStmtExecute, String> {
+    parse_stmt_execute_with_long_data(
+        payload,
+        param_count,
+        cached_types,
+        with_query_attributes,
+        |idx, limit| {
+            let bytes = long_data
+                .and_then(|items| items.get(idx))
+                .and_then(Option::as_ref);
+            if bytes.is_some_and(|bytes| bytes.len() > limit) {
+                return Err("query attributes exceed 64 KiB budget".into());
+            }
+            Ok(bytes.cloned())
+        },
+    )
+}
+
+pub(super) fn parse_stmt_execute_with_long_data(
+    payload: &[u8],
+    param_count: usize,
+    cached_types: Option<&[StmtParamType]>,
+    with_query_attributes: bool,
+    mut load_long_data: impl FnMut(usize, usize) -> Result<Option<Vec<u8>>, String>,
+) -> Result<ParsedStmtExecute, String> {
     let mut cursor = Cursor::new(payload);
     let _statement_id = cursor.read_u32_le()?;
     let flags = cursor.read_u8()?;
@@ -2410,10 +2434,15 @@ pub fn parse_stmt_execute_params(
         let StmtParamType { ty, unsigned } = *types.get(idx).ok_or_else(|| {
             "COM_STMT_EXECUTE declared more parameters than bound types".to_string()
         })?;
-        if let Some(bytes) = long_data
-            .and_then(|items| items.get(idx))
-            .and_then(|item| item.as_ref())
+        let long_data_limit = if parameter_names
+            .get(idx)
+            .is_some_and(|name| !name.is_empty())
         {
+            MAX_QUERY_ATTRIBUTE_BYTES.saturating_sub(budget.bytes)
+        } else {
+            usize::MAX
+        };
+        if let Some(bytes) = load_long_data(idx, long_data_limit)? {
             if parameter_names
                 .get(idx)
                 .is_some_and(|name| !name.is_empty())
@@ -2430,9 +2459,9 @@ pub fn parse_stmt_execute_params(
                     | MYSQL_TYPE_GEOMETRY
                     | MYSQL_TYPE_VECTOR
             ) {
-                StmtParamValue::Binary(bytes.clone())
+                StmtParamValue::Binary(bytes)
             } else {
-                StmtParamValue::Bytes(bytes.clone())
+                StmtParamValue::Bytes(bytes)
             };
             if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
                 query_attributes.push((name.clone(), value.clone()));
