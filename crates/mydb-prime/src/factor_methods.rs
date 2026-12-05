@@ -45,9 +45,14 @@ pub(super) fn find<C: Context, R: Rng>(
         }
         b1 = grow_bound(b1)?;
         b2 = grow_bound(b2)?;
-        starts = starts.checked_mul(5).ok_or_else(|| {
-            super::range("factor search start count exceeds supported integer range")
-        })?;
+        // Changing the Lucas discriminant selects a group of order p-1 or
+        // p+1; it does not provide ECM's independent curve orders. Spend
+        // additional p+1 effort on wider bounds instead of ever more starts.
+        if method != FactorMethod::Pp1 {
+            starts = starts.checked_mul(5).ok_or_else(|| {
+                super::range("factor search start count exceeds supported integer range")
+            })?;
+        }
     }
 }
 
@@ -149,8 +154,14 @@ fn lucas<C: Context, R: Rng>(
     n: &BigUint,
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<BigUint, Error<C::Error>> {
-    let (mut a, mut b) = (BigUint::from(2u32), x.clone());
-    for bit in (0..=index.ilog2()).rev() {
+    if index == 0 {
+        return Ok(BigUint::from(2u32));
+    }
+    if index == 1 {
+        return Ok(x.clone());
+    }
+    let (mut a, mut b) = (x.clone(), (x * x + n - 2u32) % n);
+    for bit in (0..index.ilog2()).rev() {
         control.checkpoint(3)?;
         let cross = (&a * &b + n - x) % n;
         if index & (1 << bit) == 0 {
@@ -245,19 +256,21 @@ fn smooth<C: Context, R: Rng>(
             }
             x = next;
         }
+        if plus {
+            if let Some(d) = pp1_stage_two(n, &x, &primes[end..], control)? {
+                return Ok(Some(d));
+            }
+            continue;
+        }
         let mut previous = 0;
         let mut value = BigUint::one();
         for chunk in primes[end..].chunks(64) {
             let mut product = BigUint::one();
             let mut terms = Vec::with_capacity(chunk.len());
             for &p in chunk {
-                let term = if plus {
-                    distance(&lucas(&x, p, n, control)?, &target)
-                } else {
-                    value = (&value * apply(&x, p - previous, false, n, control)?) % n;
-                    previous = p;
-                    distance(&value, &target)
-                };
+                value = (&value * apply(&x, p - previous, false, n, control)?) % n;
+                previous = p;
+                let term = distance(&value, &target);
                 product = product * &term % n;
                 terms.push(term);
             }
@@ -266,6 +279,89 @@ fn smooth<C: Context, R: Rng>(
                 return Ok(Some(d));
             }
         }
+    }
+    Ok(None)
+}
+
+fn pp1_stage_two<C: Context, R: Rng>(
+    n: &BigUint,
+    x: &BigUint,
+    primes: &[u32],
+    control: &mut FactorControl<'_, C, R>,
+) -> Result<Option<BigUint>, Error<C::Error>> {
+    let Some(&last) = primes.last() else {
+        return Ok(None);
+    };
+    // Larger wheels amortize more giant steps, but need more baby values.
+    let stride = [2310u32, 210, 30].into_iter().find(|&d| d * d <= last);
+    let direct_end = stride.map_or(primes.len(), |d| primes.partition_point(|&p| p <= d / 2));
+    let two = BigUint::from(2u32);
+    for &p in &primes[..direct_end] {
+        let d = distance(&lucas(x, p, n, control)?, &two).gcd(n);
+        if proper(&d, n) {
+            return Ok(Some(d));
+        }
+    }
+    let primes = &primes[direct_end..];
+    let Some(&first) = primes.first() else {
+        return Ok(None);
+    };
+    let stride = stride.expect("nonempty giant-step range");
+    let baby_count = (stride / 2 + 1) as usize;
+    // Account for the optional BigUint slots and every cached limb buffer.
+    // The caller already reserves the bounded arithmetic and GCD workspace.
+    let _memory = control
+        .context
+        .reserve(
+            baby_count
+                * (std::mem::size_of::<Option<BigUint>>() + n.bits().div_ceil(64) as usize * 32),
+        )
+        .map_err(Error::Control)?;
+    let mut babies = vec![None; baby_count];
+    // Widen before rounding: a prime near u32::MAX can round above it.
+    let center_for = |p: u32| (u64::from(p) + u64::from(stride / 2)) / u64::from(stride);
+    let mut center = center_for(first);
+    let step = lucas(x, stride, n, control)?;
+    let mut giant = lucas(&step, center as u32, n, control)?;
+    let mut next = lucas(&step, center as u32 + 1, n, control)?;
+    let mut terms = Vec::with_capacity(64);
+    for chunk in primes.chunks(64) {
+        let mut product = BigUint::one();
+        for &p in chunk {
+            let target = center_for(p);
+            while center < target {
+                control.checkpoint(2)?;
+                let following = (&step * &next + n - &giant) % n;
+                giant = next;
+                next = following;
+                center += 1;
+            }
+            // For p=mD +/- j, V_p(x)=2 implies V_mD(x)=V_j(x).
+            // Cache V_j and advance V_mD with V_(k+1)D=V_D*V_kD-V_(k-1)D.
+            let j = u64::from(p).abs_diff(center * u64::from(stride)) as usize;
+            if babies[j].is_none() {
+                babies[j] = Some(lucas(x, j as u32, n, control)?);
+            }
+            let term = distance(&giant, babies[j].as_ref().unwrap());
+            control.checkpoint(1)?;
+            product = product * &term % n;
+            terms.push(term);
+        }
+        if let Some(d) = batch(n, &product, &terms) {
+            return Ok(Some(d));
+        }
+        if product == BigUint::from(0u32) {
+            // One difference also tests the reflected index mD+j. If these
+            // two indices hit different factors, its GCD is n; replay the
+            // actual prime indices to recover the split without ambiguity.
+            for &p in chunk {
+                let d = distance(&lucas(x, p, n, control)?, &two).gcd(n);
+                if proper(&d, n) {
+                    return Ok(Some(d));
+                }
+            }
+        }
+        terms.clear();
     }
     Ok(None)
 }
@@ -584,6 +680,179 @@ mod tests {
             a = b;
             b = next;
         }
+    }
+    #[test]
+    fn prime_lucas_covers_zero_indices_and_wide_residues() {
+        for bits in [7usize, 64, 128, 521, 4096] {
+            let n = (BigUint::one() << bits) - 1u32;
+            for x in [0u32.into(), 1u32.into(), 4u32.into(), &n - 1u32] {
+                let (mut a, mut b) = (BigUint::from(2u32), x.clone());
+                for k in 0..40 {
+                    assert_eq!(
+                        lucas(&x, k, &n, &mut control(&mut TestContext::default())).unwrap(),
+                        a,
+                        "bits={bits}, index={k}"
+                    );
+                    let next = (&x * &b + &n - &a) % &n;
+                    a = b;
+                    b = next;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prime_pp1_stage_two_preserves_direct_search_splits() {
+        let ranges: &[&[u32]] = &[
+            &[],
+            &[2, 3, 7, 13, 17, 19],
+            &[17, 19, 907],
+            &[107, 113, 44_101],
+            &[1163, 1223, 5_336_117],
+            &[4_294_967_279, 4_294_967_291],
+        ];
+        for n in [5u32 * 7, 13 * 17, 53 * 103, 379 * 1009] {
+            let n = BigUint::from(n);
+            for base in 0..16u32 {
+                let x = BigUint::from(base);
+                for &indices in ranges {
+                    let mut ctx = TestContext::default();
+                    let mut search = control(&mut ctx);
+                    let direct = indices.iter().any(|&p| {
+                        let term = distance(&lucas(&x, p, &n, &mut search).unwrap(), &2u32.into());
+                        proper(&term.gcd(&n), &n)
+                    });
+                    let found = pp1_stage_two(&n, &x, indices, &mut search).unwrap();
+                    assert!(
+                        !direct || found.is_some(),
+                        "n={n}, x={x}, range={indices:?}"
+                    );
+                    if let Some(d) = found {
+                        assert!(proper(&d, &n));
+                        assert!((&n % d).is_zero());
+                    }
+                    assert_eq!(ctx.used.get(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prime_pp1_stage_two_covers_wheels_and_u32_upper_bound() {
+        // Each seed has Lucas order r modulo p, with p=2r+1. The last
+        // candidate selects the wheel; the final case rounds beyond u32.
+        for (p, n, x, indices) in [
+            (47u64, 47_000_000_329u64, 8_000_000_059u64, vec![23, 907]),
+            (227, 227_000_001_589, 217_000_001_522, vec![113, 44_101]),
+            (
+                2447,
+                2_447_000_017_129,
+                1_116_000_007_815,
+                vec![1223, 5_336_117],
+            ),
+            (
+                8_589_934_583,
+                8_589_934_643_129_542_081,
+                3_877_706_968_143_948_590,
+                vec![4_294_967_291],
+            ),
+        ] {
+            let mut ctx = TestContext::default();
+            assert_eq!(
+                pp1_stage_two(&n.into(), &x.into(), &indices, &mut control(&mut ctx)).unwrap(),
+                Some(p.into())
+            );
+            assert_eq!(ctx.used.get(), 0);
+        }
+    }
+
+    #[test]
+    fn prime_pp1_stage_two_recovers_reflected_index_collision() {
+        // Modulo 103 the seed has order 17, and modulo 173 it has order 43.
+        // V_30-V_13 tests both 17 and its reflection 43, so its GCD is n.
+        let n = BigUint::from(103u32 * 173);
+        let x = BigUint::from(12937u32);
+        let mut ctx = TestContext::default();
+        assert_eq!(
+            pp1_stage_two(&n, &x, &[17, 907], &mut control(&mut ctx)).unwrap(),
+            Some(103u32.into())
+        );
+        assert_eq!(ctx.used.get(), 0);
+    }
+
+    #[test]
+    fn prime_pp1_stage_two_retains_resource_errors() {
+        for (limit, cancel_after, failure) in [
+            (0, usize::MAX, Failure::Memory),
+            (usize::MAX, 1, Failure::Cancelled),
+        ] {
+            let mut ctx = TestContext {
+                limit,
+                cancel_after,
+                ..Default::default()
+            };
+            let mut search = control(&mut ctx);
+            search.pending = 255;
+            let error = pp1_stage_two(
+                &BigUint::from(1_000_000_007u32),
+                &7u32.into(),
+                &[907, 911, 919],
+                &mut search,
+            )
+            .unwrap_err();
+            assert!(matches!(error, Error::Control(e) if e == failure));
+            assert_eq!(ctx.used.get(), 0);
+        }
+    }
+
+    #[test]
+    fn prime_pp1_stage_two_handles_wide_moduli() {
+        for bits in [64usize, 128, 521, 4096] {
+            let n = ((BigUint::one() << (bits - 9)) - 1u32) * 379u32;
+            let mut ctx = TestContext::default();
+            let mut search = control(&mut ctx);
+            let x = lucas(&4u32.into(), 360_360, &n, &mut search).unwrap();
+            let d = pp1_stage_two(&n, &x, &[17, 19, 907], &mut search)
+                .unwrap()
+                .unwrap();
+            assert!(proper(&d, &n));
+            assert!((&n % d).is_zero());
+            assert_eq!(ctx.used.get(), 0);
+        }
+    }
+
+    #[test]
+    fn prime_pp1_expands_without_exhausting_redundant_starts() {
+        let n =
+            BigUint::parse_bytes(b"7656029858654462593606148692624046289469567004069", 10).unwrap();
+        let mut ctx = TestContext {
+            limit: 80 * 1024 * 1024,
+            cancel_after: 500_000,
+            ..Default::default()
+        };
+        let factors = crate::factor(
+            n,
+            FactorMethod::Pp1,
+            &mut ctx,
+            &mut StdRng::seed_from_u64(42),
+        )
+        .unwrap();
+        assert_eq!(
+            factors,
+            [
+                (
+                    BigUint::parse_bytes(b"31193157469945135681", 10).unwrap(),
+                    1
+                ),
+                (
+                    BigUint::parse_bytes(b"245439400164318423490199259749", 10).unwrap(),
+                    1
+                ),
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(ctx.used.get(), 0);
     }
     #[test]
     fn prime_pm1_expands_after_an_unsuccessful_round() {

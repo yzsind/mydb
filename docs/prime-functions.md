@@ -147,11 +147,20 @@ stage-2 defaults. Some initial choices are:
 | 4096 | 65536 | 16 | 2048 / 16 | 16384 / 524288 | 27093 / 866976 / 5 |
 
 After an unsuccessful ECM round, B1, B2 and the number of curves each grow by
-five. Explicit p−1/p+1 likewise grow B1, B2 and the number of starts by five.
+five. Explicit p−1 likewise grows B1, B2 and the number of starts by five.
+Explicit p+1 grows B1 and B2 by five while keeping the selected number of
+starts per round constant. Changing a Lucas seed changes its discriminant
+and element order, but does not sample independent curve orders as ECM does;
+after a few seeds, wider bounds usually offer more useful coverage than
+exponentially more seeds at the same bounds.
+
 p−1 uses successive small-prime bases and then random bases if needed; p+1
-uses fresh random starts. Automatic p−1/p+1 probe only their selected initial
-profile before the scheduler moves on. Finding a divisor restarts selection
-for the resulting smaller cofactors.
+uses fresh random starts. Its second stage caches Lucas baby steps and advances
+giant steps by recurrence, with direct replay when a reflected-index collision
+produces a GCD equal to the entire cofactor. The cache is separately admitted
+against the caller's memory budget. Automatic p−1/p+1 probe only their selected
+initial profile before the scheduler moves on. Finding a divisor restarts
+selection for the resulting smaller cofactors.
 
 There is no cumulative work budget. Search continues until a divisor is found,
 the statement times out, the query is cancelled, memory admission fails, or a
