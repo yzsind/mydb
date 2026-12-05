@@ -7,6 +7,7 @@ mod formatting_tests;
 mod gtid_tests;
 pub(crate) mod math;
 pub(crate) mod network;
+pub(crate) mod prime;
 mod regexp_binary;
 pub(crate) mod xml;
 crate::engine::builtin_catalog::declare_retains_ast!();
@@ -6494,6 +6495,10 @@ fn eval_function_inner(
     }
     if xml::is_xml(name) {
         return xml::call(name, args, eval_arg);
+    }
+    if prime::is_function(upper) {
+        prime::check_arity(upper, args)?;
+        return prime::call(upper, &eval_args(args, &mut eval_arg)?);
     }
     if let Some(function) = math::MathFunction::from_name(upper) {
         function.check_arity(name, args)?;
@@ -23462,6 +23467,11 @@ pub(crate) fn expr_is_constant(expr: &Expr) -> bool {
 }
 
 fn function_is_runtime_dependent(upper: &str) -> bool {
+    // Match the sys. alias accepted by scalar dispatch; callers already uppercase names.
+    let upper = upper.strip_prefix("SYS.").unwrap_or(upper);
+    if prime::is_function(upper) {
+        return true;
+    }
     if xml::is_xml(upper) || upper.starts_with("KEYRING_") {
         return true;
     }

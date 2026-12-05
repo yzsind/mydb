@@ -4402,6 +4402,7 @@ impl UndoManager {
     ///   must never be served (that would be a use-after-free). This is
     ///   what upholds the "snapshot too old" (1236) contract: purge is the
     ///   single authority on when a version becomes unreadable.
+    #[cfg(test)]
     pub(crate) fn load_owned(&self, undo_ptr: u64) -> Option<UndoRecord> {
         // A ptr the caller still holds may have been physically relocated
         // by compaction (heap headers / before_header chains are not
@@ -4526,6 +4527,7 @@ impl UndoManager {
     /// Returns `Ok(None)` when the segment file is missing (purged) or
     /// the offset is past the segment's recorded tail; returns `Err`
     /// when the frame is physically present but corrupt.
+    #[cfg(test)]
     fn read_frame_from_segment(
         &self,
         segment_id: u32,

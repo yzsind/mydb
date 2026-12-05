@@ -17423,6 +17423,8 @@ mod auth_handshake_tests;
 
 #[cfg(test)]
 mod generate_series_tests;
+#[cfg(test)]
+mod prime_tests;
 
 #[cfg(test)]
 mod stream_tests;

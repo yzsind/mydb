@@ -686,6 +686,7 @@ compatibility for every input shape.** Category overview
 |---|---|
 | Strings | Full common set, collation-aware case handling |
 | Math | Common math functions; exact fixed-point arithmetic with half-away rounding |
+| Prime arithmetic (MyDB extension) | `IS_PRIME`, `PRIME`, `PRIME_FACTORS`; arbitrary-precision inputs with resource limits, probable-prime semantics above `u64`, and stable scalar metadata; see [Prime functions](prime-functions.md) |
 | Date and time | fsp 0-6 included; named-time-zone `CONVERT_TZ` (uses host zoneinfo); `WEEK` modes 0-7 + `default_week_format` |
 | XML | `EXTRACTVALUE` / `UPDATEXML`, MySQL XPath dialect, variables, collations and diagnostics; see [XML functions](xml-functions.md) |
 | JSON | 28+ (including `JSON_SCHEMA_VALID` / `JSON_SCHEMA_VALIDATION_REPORT`); binary JSONB storage |

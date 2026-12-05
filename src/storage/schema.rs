@@ -6606,6 +6606,9 @@ fn validate_functional_index_expression(expr: &Expr, source: &str) -> Result<(),
 }
 
 pub(crate) fn is_nondeterministic_function(name: &str) -> bool {
+    if crate::engine::expr::prime::is_function(&name.to_ascii_uppercase()) {
+        return true;
+    }
     if crate::engine::http::is_function(name)
         || crate::engine::ai::is_function(name)
         || name

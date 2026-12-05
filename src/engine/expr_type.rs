@@ -156,6 +156,9 @@ pub(crate) struct BuiltinSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinId {
+    IsPrime,
+    Prime,
+    PrimeFactors,
     XmlExtract,
     XmlUpdate,
     HttpRead,
@@ -379,6 +382,14 @@ pub(crate) fn fixed_string_result(max_octets: Option<u32>, nullable: bool) -> Ex
         nullable,
     );
     result.max_octets = max_octets;
+    result
+}
+
+fn fixed_ascii_string_result(max_octets: Option<u32>, nullable: bool) -> ExprType {
+    let mut result = fixed_string_result(max_octets, nullable);
+    // ASCII numerical text has one byte per character. An explicit charset
+    // keeps CTAS from dividing its character bound by the connection's mbmaxlen.
+    result.collation_id = Some(11); // ascii_general_ci
     result
 }
 
@@ -3509,6 +3520,11 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     .unwrap_or_else(|| ExprType::new(Unknown, true)),
                 _ => {
                     if let Some(mut spec) = builtin_spec(name) {
+                        if spec.id == BuiltinId::Prime {
+                            // Preserve the character domain through CTAS's octet conversion.
+                            spec.result.max_octets =
+                                Some(1234 * u32::from(context.connection_mbmaxlen));
+                        }
                         let arity = if crate::engine::ai::is_function(name)
                             && matches!(
                                 args.as_slice(),
