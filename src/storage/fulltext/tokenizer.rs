@@ -15,6 +15,7 @@
 
 use crate::util::env::process_bool as parse_env_bool;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 /// MySQL InnoDB's default English stopword list (`information_schema.INNODB_FT_DEFAULT_STOPWORD`).
@@ -92,8 +93,18 @@ pub trait Tokenizer: Send + Sync {
     /// Unfiltered words for exact phrase verification. Ngram tokenizers retain
     /// their established token adjacency semantics.
     fn raw_tokens(&self, text: &str) -> Vec<String> {
-        self.tokenize(text)
+        let mut tokens = Vec::new();
+        let _ = self.visit_raw_tokens(text, &mut |token| {
+            tokens.push(token.to_owned());
+            ControlFlow::Continue(())
+        });
+        tokens
     }
+    fn visit_raw_tokens(
+        &self,
+        text: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> ControlFlow<()>;
     /// Raw word offsets must survive stopword and length filtering.
     fn positioned_tokens(&self, text: &str) -> (Vec<(String, u64)>, u64) {
         let tokens = self.tokenize(text);
@@ -112,19 +123,78 @@ pub trait Tokenizer: Send + Sync {
     fn visit_positioned_tokens<'a>(
         &self,
         text: &'a str,
-        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64),
-    ) -> u64 {
+        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64) -> Result<(), QueryError>,
+    ) -> Result<u64, QueryError> {
         let (tokens, extent) = self.positioned_tokens(text);
         for (token, position) in tokens {
-            visit(std::borrow::Cow::Owned(token), position);
+            visit(std::borrow::Cow::Owned(token), position)?;
         }
-        extent
+        Ok(extent)
     }
+    fn visit_indexed_chunks(
+        &self,
+        input: &mut ChunkSource<'_>,
+        visit: &mut TermVisitor<'_>,
+    ) -> Result<u64, crate::types::QueryError>;
     /// MySQL `WITH PARSER` name: `""` for the default tokenizer (not displayed), `"ngram"` for ngram.
     /// SHOW CREATE TABLE / catalog use the persisted `FulltextMeta.parser` (no tokenizer rebuild
     /// needed), so this method currently serves only tokenizer self-description and tests.
     #[allow(dead_code)]
     fn parser_name(&self) -> &'static str;
+}
+
+type QueryError = crate::types::QueryError;
+type ByteVisitor<'a> = dyn FnMut(&[u8]) -> Result<(), QueryError> + 'a;
+pub(crate) type ChunkSource<'a> = dyn FnMut(&mut ByteVisitor<'_>) -> Result<(), QueryError> + 'a;
+type TermVisitor<'a> = dyn FnMut(&str, u64) -> Result<(), QueryError> + 'a;
+
+/// Feed UTF-8 into a tokenizer without copying complete input chunks. At
+/// most three trailing bytes can remain between calls.
+fn visit_utf8_chunks(
+    input: &mut ChunkSource<'_>,
+    mut visit: impl FnMut(&str) -> Result<(), QueryError>,
+) -> Result<(), QueryError> {
+    let invalid = || crate::error::catalog::ER_GET_ERRNO.error("invalid UTF-8 in FULLTEXT input");
+    let mut tail = [0; 4];
+    let mut tail_len = 0;
+    input(&mut |mut bytes| {
+        while tail_len != 0 && !bytes.is_empty() {
+            tail[tail_len] = bytes[0];
+            tail_len += 1;
+            bytes = &bytes[1..];
+            match std::str::from_utf8(&tail[..tail_len]) {
+                Ok(text) => {
+                    visit(text)?;
+                    tail_len = 0;
+                }
+                Err(err) if err.error_len().is_none() && tail_len < tail.len() => {}
+                Err(_) => return Err(invalid()),
+            }
+        }
+        match std::str::from_utf8(bytes) {
+            Ok(text) => visit(text),
+            Err(err) if err.error_len().is_none() => {
+                let (head, rest) = bytes.split_at(err.valid_up_to());
+                visit(std::str::from_utf8(head).expect("validated UTF-8 prefix"))?;
+                tail[..rest.len()].copy_from_slice(rest);
+                tail_len = rest.len();
+                Ok(())
+            }
+            Err(_) => Err(invalid()),
+        }
+    })?;
+    if tail_len != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn next_token_offset(offset: &mut u64) -> Result<u64, QueryError> {
+    let current = *offset;
+    *offset = current.checked_add(1).ok_or_else(|| {
+        crate::error::catalog::ER_DATA_OUT_OF_RANGE.error("FULLTEXT token offset exceeds u64")
+    })?;
+    Ok(current)
 }
 
 /// Build a tokenizer from `parser_name` and an optional per-index `ngram_size`. `""` / unknown names → default tokenizer.
@@ -224,6 +294,55 @@ pub struct DefaultTokenizer {
 }
 
 impl Tokenizer for DefaultTokenizer {
+    fn visit_indexed_chunks(
+        &self,
+        input: &mut ChunkSource<'_>,
+        visit: &mut TermVisitor<'_>,
+    ) -> Result<u64, QueryError> {
+        let mut word = String::new();
+        let mut chars = 0;
+        let mut overlong = false;
+        let mut extent = 0;
+        let mut flush = |word: &mut String, chars: &mut usize, overlong: &mut bool| {
+            if *chars != 0 || *overlong {
+                let offset = next_token_offset(&mut extent)?;
+                if !*overlong && *chars >= self.cfg.min_token_size && !is_stopword(&self.cfg, word)
+                {
+                    visit(word, offset)?;
+                }
+            }
+            word.clear();
+            *chars = 0;
+            *overlong = false;
+            Ok::<_, QueryError>(())
+        };
+        visit_utf8_chunks(input, |text| {
+            for ch in text.chars() {
+                if ch.is_alphanumeric() || ch == '_' {
+                    let mut push = |ch| {
+                        if chars == self.cfg.max_token_size {
+                            overlong = true;
+                        } else if !overlong {
+                            chars += 1;
+                            word.push(ch);
+                        }
+                    };
+                    if self.cfg.preserve_case {
+                        push(ch);
+                    } else {
+                        for lower in ch.to_lowercase() {
+                            push(lower);
+                        }
+                    }
+                } else {
+                    flush(&mut word, &mut chars, &mut overlong)?;
+                }
+            }
+            Ok(())
+        })?;
+        flush(&mut word, &mut chars, &mut overlong)?;
+        Ok(extent)
+    }
     fn normalize_word(&self, word: &str) -> String {
         if self.cfg.preserve_case {
             word.to_string()
@@ -239,31 +358,39 @@ impl Tokenizer for DefaultTokenizer {
             .collect()
     }
 
-    fn raw_tokens(&self, text: &str) -> Vec<String> {
-        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+    fn visit_raw_tokens(
+        &self,
+        text: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        for word in text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|s| !s.is_empty())
-            .map(|word| {
-                if self.cfg.preserve_case {
-                    word.to_string()
-                } else {
-                    word.chars().flat_map(char::to_lowercase).collect()
-                }
-            })
-            .collect()
+        {
+            if self.cfg.preserve_case {
+                visit(word)?;
+            } else {
+                visit(&self.normalize_word(word))?;
+            }
+        }
+        ControlFlow::Continue(())
     }
 
     fn positioned_tokens(&self, text: &str) -> (Vec<(String, u64)>, u64) {
         let mut tokens = Vec::new();
-        let extent = self.visit_positioned_tokens(text, &mut |token, position| {
-            tokens.push((token.into_owned(), position))
-        });
+        let extent = self
+            .visit_positioned_tokens(text, &mut |token, position| {
+                tokens.push((token.into_owned(), position));
+                Ok(())
+            })
+            .expect("collecting tokens is infallible");
         (tokens, extent)
     }
     fn visit_positioned_tokens<'a>(
         &self,
         text: &'a str,
-        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64),
-    ) -> u64 {
+        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64) -> Result<(), QueryError>,
+    ) -> Result<u64, QueryError> {
         use std::borrow::Cow;
         let mut extent = 0;
         for word in text
@@ -282,6 +409,16 @@ impl Tokenizer for DefaultTokenizer {
                     Cow::Borrowed(word)
                 }
             } else {
+                // Lowercasing can expand a character, but never removes one.
+                // Drop an overlong word before allocating its normalized form.
+                if word
+                    .chars()
+                    .take(self.cfg.max_token_size.saturating_add(1))
+                    .count()
+                    > self.cfg.max_token_size
+                {
+                    continue;
+                }
                 if self.cfg.preserve_case {
                     Cow::Borrowed(word)
                 } else {
@@ -297,10 +434,10 @@ impl Tokenizer for DefaultTokenizer {
                 && len <= self.cfg.max_token_size
                 && !is_stopword(&self.cfg, &token)
             {
-                visit(token, position);
+                visit(token, position)?;
             }
         }
-        extent
+        Ok(extent)
     }
 
     fn parser_name(&self) -> &'static str {
@@ -407,6 +544,16 @@ impl CollatedTokenizer {
     }
 }
 impl Tokenizer for CollatedTokenizer {
+    fn visit_indexed_chunks(
+        &self,
+        input: &mut ChunkSource<'_>,
+        visit: &mut TermVisitor<'_>,
+    ) -> Result<u64, QueryError> {
+        self.tokenizer
+            .visit_indexed_chunks(input, &mut |term, offset| {
+                visit(&self.normalize(term), offset)
+            })
+    }
     fn ngram_size(&self) -> Option<usize> {
         self.tokenizer.ngram_size()
     }
@@ -420,12 +567,13 @@ impl Tokenizer for CollatedTokenizer {
             .map(|token| self.normalize(&token))
             .collect()
     }
-    fn raw_tokens(&self, text: &str) -> Vec<String> {
+    fn visit_raw_tokens(
+        &self,
+        text: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         self.tokenizer
-            .raw_tokens(text)
-            .into_iter()
-            .map(|token| self.normalize(&token))
-            .collect()
+            .visit_raw_tokens(text, &mut |token| visit(&self.normalize(token)))
     }
     fn positioned_tokens(&self, text: &str) -> (Vec<(String, u64)>, u64) {
         let (tokens, extent) = self.tokenizer.positioned_tokens(text);
@@ -440,8 +588,8 @@ impl Tokenizer for CollatedTokenizer {
     fn visit_positioned_tokens<'a>(
         &self,
         text: &'a str,
-        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64),
-    ) -> u64 {
+        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64) -> Result<(), QueryError>,
+    ) -> Result<u64, QueryError> {
         self.tokenizer
             .visit_positioned_tokens(text, &mut |token, position| {
                 visit(std::borrow::Cow::Owned(self.normalize(&token)), position)
@@ -459,22 +607,77 @@ pub struct NgramTokenizer {
 }
 
 impl NgramTokenizer {
-    /// Emit all length-n sliding-window tokens for a run of alphanumeric characters (already lowercased).
-    /// Emit nothing when the run is shorter than n (consistent with MySQL ngram behavior).
-    fn emit_ngrams(&self, seg: &[char], out: &mut Vec<String>) {
-        if seg.len() < self.n {
-            return;
-        }
-        for window in seg.windows(self.n) {
-            let token: String = window.iter().collect();
-            if !is_stopword(&self.cfg, &token) {
-                out.push(token);
+    fn visit_ngrams<B>(
+        &self,
+        text: &str,
+        mut visit: impl FnMut(String) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let mut window = std::collections::VecDeque::<char>::new();
+        let mut push = |ch, window: &mut std::collections::VecDeque<char>| {
+            window.push_back(ch);
+            if window.len() == self.n {
+                let token: String = window.iter().collect();
+                window.pop_front();
+                if !is_stopword(&self.cfg, &token) {
+                    return visit(token);
+                }
+            }
+            ControlFlow::Continue(())
+        };
+        for ch in text.chars() {
+            if !ch.is_alphanumeric() {
+                window.clear();
+            } else if self.cfg.preserve_case {
+                push(ch, &mut window)?;
+            } else {
+                for lower in ch.to_lowercase() {
+                    push(lower, &mut window)?;
+                }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
 impl Tokenizer for NgramTokenizer {
+    fn visit_indexed_chunks(
+        &self,
+        input: &mut ChunkSource<'_>,
+        visit: &mut TermVisitor<'_>,
+    ) -> Result<u64, QueryError> {
+        let mut window = std::collections::VecDeque::new();
+        let mut term = String::new();
+        let mut extent = 0;
+        visit_utf8_chunks(input, |text| {
+            for ch in text.chars() {
+                if !ch.is_alphanumeric() {
+                    window.clear();
+                    continue;
+                }
+                let mut push = |ch| {
+                    window.push_back(ch);
+                    if window.len() == self.n {
+                        term.clear();
+                        term.extend(window.iter());
+                        window.pop_front();
+                        if !is_stopword(&self.cfg, &term) {
+                            visit(&term, next_token_offset(&mut extent)?)?;
+                        }
+                    }
+                    Ok::<_, QueryError>(())
+                };
+                if self.cfg.preserve_case {
+                    push(ch)?;
+                } else {
+                    for lower in ch.to_lowercase() {
+                        push(lower)?;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(extent)
+    }
     fn ngram_size(&self) -> Option<usize> {
         Some(self.n)
     }
@@ -487,22 +690,38 @@ impl Tokenizer for NgramTokenizer {
     }
     fn tokenize(&self, text: &str) -> Vec<String> {
         let mut out = Vec::new();
-        let mut seg: Vec<char> = Vec::new();
-        for ch in text.chars() {
-            if ch.is_alphanumeric() {
-                // to_lowercase may yield multiple chars; append them one by one (ASCII / CJK are usually 1:1).
-                if self.cfg.preserve_case {
-                    seg.push(ch);
-                } else {
-                    seg.extend(ch.to_lowercase());
-                }
-            } else {
-                self.emit_ngrams(&seg, &mut out);
-                seg.clear();
-            }
-        }
-        self.emit_ngrams(&seg, &mut out);
+        let _ = self.visit_ngrams(text, |token| {
+            out.push(token);
+            ControlFlow::<()>::Continue(())
+        });
         out
+    }
+
+    fn visit_raw_tokens(
+        &self,
+        text: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        self.visit_ngrams(text, |token| visit(&token))
+    }
+
+    fn visit_positioned_tokens<'a>(
+        &self,
+        text: &'a str,
+        visit: &mut dyn FnMut(std::borrow::Cow<'a, str>, u64) -> Result<(), QueryError>,
+    ) -> Result<u64, QueryError> {
+        let mut position = 0;
+        let flow = self.visit_ngrams(text, |token| {
+            if let Err(err) = visit(std::borrow::Cow::Owned(token), position) {
+                return ControlFlow::Break(err);
+            }
+            position += 1;
+            ControlFlow::Continue(())
+        });
+        match flow {
+            ControlFlow::Continue(()) => Ok(position),
+            ControlFlow::Break(err) => Err(err),
+        }
     }
 
     fn parser_name(&self) -> &'static str {
@@ -513,6 +732,67 @@ impl Tokenizer for NgramTokenizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positioned_visitors_abort_on_the_first_error() {
+        for parser in ["", "ngram"] {
+            for collation_id in [None, Some(255)] {
+                let meta = crate::storage::schema::FulltextMeta {
+                    parser: parser.to_owned(),
+                    collation_id,
+                    ..Default::default()
+                };
+                let tokenizer = build_tokenizer_from_meta(&meta);
+                let mut calls = 0;
+                let result =
+                    tokenizer.visit_positioned_tokens("quartz rotor zebra", &mut |_, _| {
+                        calls += 1;
+                        Err(crate::error::catalog::ER_QUERY_INTERRUPTED.error("test cancellation"))
+                    });
+                assert_eq!(result.unwrap_err().code(), 1317);
+                assert_eq!(calls, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn fulltext_stream_chunks_preserve_tokens_and_offsets() {
+        let input = "a AND naïve İSTANBUL alphabet alpha_beta 中文词 北京 ΑΒΓ𐐀";
+        for parser in ["", "ngram"] {
+            for collation_id in [None, Some(45), Some(255)] {
+                let meta = crate::storage::schema::FulltextMeta {
+                    parser: parser.into(),
+                    collation_id,
+                    max_token_size: Some(8),
+                    ngram_size: Some(2),
+                    use_stopwords: Some(true),
+                    ..Default::default()
+                };
+                let tokenizer = build_tokenizer_from_meta(&meta);
+                let expected = tokenizer.positioned_tokens(input);
+                for size in [1, 2, 3, 5, 11, 64] {
+                    let mut actual = Vec::new();
+                    let extent = tokenizer
+                        .visit_indexed_chunks(
+                            &mut |visit| input.as_bytes().chunks(size).try_for_each(visit),
+                            &mut |term, offset| {
+                                actual.push((term.to_owned(), offset));
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        (actual, extent),
+                        expected,
+                        "{parser}/{collation_id:?}/{size}"
+                    );
+                }
+            }
+        }
+        assert!(default_tok()
+            .visit_indexed_chunks(&mut |visit| visit(&[0xe2, 0x82]), &mut |_, _| Ok(()),)
+            .is_err());
+    }
 
     fn default_tok() -> DefaultTokenizer {
         DefaultTokenizer {

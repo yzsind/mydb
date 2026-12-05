@@ -206,7 +206,7 @@ fn fulltext_payload_settings_are_part_of_the_persisted_index_definition() {
         assert_eq!(
             payload.positions,
             if positions {
-                vec![1 + gap.max(1) as u32]
+                vec![1 + gap.max(1) as u64]
             } else {
                 vec![]
             }
@@ -215,15 +215,119 @@ fn fulltext_payload_settings_are_part_of_the_persisted_index_definition() {
 }
 
 #[test]
-fn fulltext_position_limits_reject_writes_and_backfill_without_corruption() {
+fn fulltext_oversized_postings_reject_before_btree_publication() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    {
+        let engine = open_strict_ft_engine(dir.path());
+        engine
+            .execute("CREATE TABLE healthy(id INT PRIMARY KEY)")
+            .unwrap();
+        engine.execute("INSERT INTO healthy VALUES(1)").unwrap();
+        engine
+            .execute("CREATE TABLE ft_page(id INT PRIMARY KEY, body TEXT, FULLTEXT ft(body))")
+            .unwrap();
+        engine
+            .execute("CREATE TABLE ft_build(id INT PRIMARY KEY, body TEXT)")
+            .unwrap();
+        engine
+            .execute("INSERT INTO ft_page VALUES(1,'xyz quartz'),(2,'xyz')")
+            .unwrap();
+        engine
+            .execute("INSERT INTO ft_build VALUES(1,REPEAT('xyz ',16263))")
+            .unwrap();
+        // 16,263 deltas fit in a leaf but do not fit in an internal separator.
+        for sql in [
+            "INSERT INTO ft_page VALUES(3,REPEAT('xyz ',16263))",
+            "UPDATE ft_page SET body=REPEAT('xyz ',16370) WHERE id=2",
+            "INSERT INTO ft_page VALUES(3,'xyz quartz'),(4,REPEAT('xyz ',16263))",
+            "CREATE FULLTEXT INDEX ft ON ft_build(body)",
+        ] {
+            let error = engine.execute(sql).unwrap_err();
+            assert_eq!(error.code(), 1118, "{sql}: {error}");
+            assert_eq!(
+                first_col(exec_set(&engine, "SELECT COUNT(*) FROM healthy")),
+                vec!["1"]
+            );
+            assert_eq!(
+                first_col(exec_set(&engine, "SELECT COUNT(*) FROM ft_page")),
+                vec!["2"]
+            );
+        }
+        engine.execute("UPDATE healthy SET id=2").unwrap();
+    }
+    let engine = open_strict_ft_engine(dir.path());
+    assert_eq!(
+        first_col(exec_set(&engine, "SELECT id FROM healthy")),
+        vec!["2"]
+    );
+    assert_eq!(
+        first_col(exec_set(
+            &engine,
+            "SELECT id FROM ft_page WHERE MATCH(body) AGAINST('xyz') ORDER BY id"
+        )),
+        vec!["1", "2"]
+    );
+    assert_eq!(
+        first_col(exec_set(&engine, "SELECT OCTET_LENGTH(body) FROM ft_build")),
+        vec!["65052"]
+    );
+}
+
+#[test]
+fn fulltext_large_count_only_lob_rollback_and_reopen() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    {
+        let engine = open_strict_ft_engine(dir.path());
+        engine
+            .execute("CREATE TABLE ft_lob(id INT PRIMARY KEY, body LONGTEXT, FULLTEXT ft(body))")
+            .unwrap();
+        let table = engine.database().table("ft_lob").unwrap();
+        let mut index = table
+            .indexes
+            .iter()
+            .find(|index| index.is_fulltext())
+            .unwrap()
+            .clone();
+        index.index_id = 0;
+        index.fulltext.as_mut().unwrap().positions = Some(false);
+        engine.execute("DROP INDEX ft ON ft_lob").unwrap();
+        engine.database().add_index("ft_lob", index).unwrap();
+        engine
+            .execute("INSERT INTO ft_lob VALUES (1,REPEAT('alpha ',200000))")
+            .unwrap();
+        let mut session = SessionContext::default();
+        for sql in [
+            "START TRANSACTION",
+            "UPDATE ft_lob SET body=REPEAT('quartz ',200000) WHERE id=1",
+            "ROLLBACK",
+        ] {
+            engine.execute_with_session(&mut session, sql).unwrap();
+        }
+    }
+    let engine = open_strict_ft_engine(dir.path());
+    assert_eq!(
+        first_col(exec_set(&engine, "SELECT OCTET_LENGTH(body) FROM ft_lob")),
+        vec!["1200000"]
+    );
+    assert_eq!(
+        first_col(exec_set(
+            &engine,
+            "SELECT id FROM ft_lob WHERE MATCH(body) AGAINST('alpha')"
+        )),
+        vec!["1"]
+    );
+    assert!(first_col(exec_set(
+        &engine,
+        "SELECT id FROM ft_lob WHERE MATCH(body) AGAINST('quartz')"
+    ))
+    .is_empty());
+}
+
+#[test]
+fn fulltext_positions_cross_u32_in_writes_backfill_and_restart() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_strict_ft_engine(dir.path());
-    for backfill in [false, true] {
-        let name = if backfill {
-            "limit_build"
-        } else {
-            "limit_write"
-        };
+    for (name, backfill) in [("wide_write", false), ("wide_build", true)] {
         engine
             .execute(&format!(
                 "CREATE TABLE {name}(id INT PRIMARY KEY,a TEXT,b TEXT,FULLTEXT KEY ft(a,b))"
@@ -238,89 +342,52 @@ fn fulltext_position_limits_reject_writes_and_backfill_without_corruption() {
             .clone();
         index.index_id = 0;
         let meta = index.fulltext.as_mut().unwrap();
-        meta.position_gap = Some(u32::MAX - 1);
+        meta.position_gap = Some(u32::MAX);
         meta.positions = Some(true);
         engine.execute(&format!("DROP INDEX ft ON {name}")).unwrap();
         if backfill {
             engine
                 .execute(&format!("INSERT INTO {name} VALUES(1,'alpha','beta beta')"))
                 .unwrap();
-            let error = engine
-                .database()
-                .add_index(name, index.clone())
-                .unwrap_err();
-            assert_eq!(error.code(), 1690, "{error}");
-            assert!(!engine
-                .database()
-                .table(name)
-                .unwrap()
-                .indexes
-                .iter()
-                .any(|index| index.is_fulltext()));
-            engine
-                .execute(&format!("UPDATE {name} SET b='beta' WHERE id=1"))
-                .unwrap();
-            engine.database().add_index(name, index).unwrap();
-        } else {
-            engine.database().add_index(name, index).unwrap();
-            engine
-                .execute(&format!("INSERT INTO {name} VALUES(1,'alpha','beta')"))
-                .unwrap();
-            let error = engine
-                .execute(&format!("UPDATE {name} SET b='beta beta' WHERE id=1"))
-                .unwrap_err();
-            assert_eq!(error.code(), 1690, "{error}");
-            assert_eq!(
-                rows_to_strings(exec_set(
-                    &engine,
-                    &format!("SELECT b FROM {name} WHERE id=1")
-                )),
-                vec![vec!["beta"]]
-            );
-            let error = engine
-                .execute(&format!("INSERT INTO {name} VALUES(2,'alpha','beta beta')"))
-                .unwrap_err();
-            assert_eq!(error.code(), 1690, "{error}");
-            assert_eq!(
-                first_col(exec_set(
-                    &engine,
-                    &format!("SELECT id FROM {name} ORDER BY id")
-                )),
-                vec!["1"]
-            );
         }
-        assert!(first_col(exec_set(
-            &engine,
-            &format!(
-                "SELECT id FROM {name} WHERE MATCH(a,b) AGAINST('\"beta alpha\"' IN BOOLEAN MODE)"
-            )
-        ))
-        .is_empty());
-        assert_eq!(
-            first_col(exec_set(
-                &engine,
-                &format!("SELECT id FROM {name} WHERE MATCH(a,b) AGAINST('beta')")
-            )),
-            vec!["1"]
-        );
+        engine.database().add_index(name, index).unwrap();
+        if !backfill {
+            engine
+                .execute(&format!(
+                    "INSERT INTO {name} VALUES(1,'alpha','beta delta')"
+                ))
+                .unwrap();
+            engine
+                .execute(&format!("UPDATE {name} SET b='beta beta' WHERE id=1"))
+                .unwrap();
+        }
     }
     drop(engine);
     let engine = open_strict_ft_engine(dir.path());
-    for name in ["limit_write", "limit_build"] {
-        assert_eq!(
-            first_col(exec_set(
-                &engine,
-                &format!("SELECT id FROM {name} WHERE MATCH(a,b) AGAINST('beta')")
-            )),
-            vec!["1"]
-        );
-        assert!(first_col(exec_set(
-            &engine,
-            &format!(
-                "SELECT id FROM {name} WHERE MATCH(a,b) AGAINST('\"beta alpha\"' IN BOOLEAN MODE)"
+    for name in ["wide_write", "wide_build"] {
+        for (phrase, expected) in [("beta beta", vec!["1"]), ("alpha beta", vec![])] {
+            assert_eq!(
+                first_col(exec_set(
+                    &engine,
+                    &format!(
+                "SELECT id FROM {name} WHERE MATCH(a,b) AGAINST('\"{phrase}\"' IN BOOLEAN MODE)"
             )
-        ))
-        .is_empty());
+                )),
+                expected
+            );
+        }
+        let table = engine.database().table(name).unwrap();
+        let index = table
+            .indexes
+            .iter()
+            .find(|index| index.is_fulltext())
+            .unwrap();
+        let rows = engine
+            .database()
+            .fulltext_diagnostic_postings(&table, index)
+            .unwrap();
+        let beta = rows.iter().find(|posting| posting.word == "beta").unwrap();
+        assert_eq!(beta.positions, vec![1 << 32, (1 << 32) + 1]);
     }
 }
 

@@ -4,6 +4,28 @@
 // through sorting and page construction; high-cardinality/oversized inputs use
 // the same bounded external merge as other encoded indexes.
 
+#[derive(Debug)]
+struct FulltextBuildLobReader {
+    collector: LobRefCollector,
+    predicate_columns: Arc<[usize]>,
+    reader: OverflowReader,
+}
+
+impl LobMaterializer for FulltextBuildLobReader {
+    fn materialize(
+        &self,
+        column: usize,
+        kind: &ColumnKind,
+        lob: LobRef,
+    ) -> Result<Value, QueryError> {
+        if self.predicate_columns.binary_search(&column).is_ok() {
+            self.reader.materialize(column, kind, lob)
+        } else {
+            self.collector.materialize(column, kind, lob)
+        }
+    }
+}
+
 fn fulltext_build_program(index: &IndexSchema) -> Arc<CompiledIndexKeyProgram> {
     Arc::new(CompiledIndexKeyProgram {
         index: index.clone(),
@@ -15,82 +37,39 @@ fn fulltext_build_program(index: &IndexSchema) -> Arc<CompiledIndexKeyProgram> {
     })
 }
 
+#[cfg(test)]
 fn fulltext_build_pending(
     tokenizer: &dyn crate::storage::fulltext::Tokenizer,
     cfg: &crate::storage::fulltext::payload::FtPayloadConfig,
     values: &[Value],
     mut append: impl FnMut(EncodedPendingIndexRecord) -> Result<(), QueryError>,
 ) -> Result<(), QueryError> {
-    use std::borrow::Cow;
-    // Owned fallback text must outlive borrowed token slices, including the
-    // string representation accepted by the existing key-building oracle.
     let texts = values
         .iter()
-        .map(|value| match value {
-            Value::String(text) => Some(Cow::Borrowed(text.as_str())),
-            Value::SmallString(text) => Some(Cow::Borrowed(
-                std::str::from_utf8(text).expect("valid SmallString UTF-8"),
-            )),
-            Value::Null => None,
-            other => Some(Cow::Owned(other.to_display_string())),
-        })
-        .collect::<Vec<_>>();
-    // Inline short position lists avoid one allocation per (term, document).
-    let mut positions = hashbrown::HashMap::<
-        Cow<'_, str>,
-        smallvec::SmallVec<[u32; 2]>,
-        ahash::RandomState,
-    >::with_capacity_and_hasher(16, ahash::RandomState::new());
-    let mut doc_len = 0u64;
-    let mut next_pos = 0u64;
-    for (column, text) in texts.iter().enumerate() {
-        let Some(text) = text else { continue };
-        if column > 0 {
-            next_pos = next_pos.saturating_add(u64::from(cfg.position_gap));
-        }
-        let mut last_position=None;
-        let extent=tokenizer.visit_positioned_tokens(text,&mut |token,offset| {
-            let position=next_pos.saturating_add(offset);
-            positions.entry(token).or_default().push(position as u32);
-            doc_len=doc_len.saturating_add(1);
-            last_position=Some(position);
-        });
-        crate::storage::fulltext::payload::validate_document_extent(doc_len,if cfg.positions {last_position} else {None})?;
-        next_pos=next_pos.saturating_add(extent);
-    }
-    let mut payload = Vec::new();
-    for (token, positions) in positions {
-        payload.clear();
-        crate::storage::fulltext::payload::write_varint(&mut payload, doc_len);
-        crate::storage::fulltext::payload::write_varint(&mut payload, positions.len() as u64);
-        if cfg.positions {
-            let mut previous = 0u32;
-            for position in positions {
-                crate::storage::fulltext::payload::write_varint(
-                    &mut payload,
-                    u64::from(position.wrapping_sub(previous)),
-                );
-                previous = position;
+        .map(crate::storage::fulltext::posting_text)
+        .collect::<smallvec::SmallVec<[_; 4]>>();
+    crate::storage::fulltext::payload::build_postings(tokenizer, cfg, &texts, |token, payload| {
+        append(fulltext_pending_record(&token, payload))
+    })
+}
+
+fn fulltext_pending_record(token: &str, payload: &[u8]) -> EncodedPendingIndexRecord {
+    let mut order_key = smallvec::SmallVec::new();
+    for bytes in [token.as_bytes(), payload] {
+        order_key.push(NON_NULL_MARKER);
+        for &byte in bytes {
+            order_key.push(byte);
+            if byte == 0 {
+                order_key.push(0xff);
             }
         }
-        let mut order_key = smallvec::SmallVec::new();
-        for bytes in [token.as_bytes(), payload.as_slice()] {
-            order_key.push(NON_NULL_MARKER);
-            for &byte in bytes {
-                order_key.push(byte);
-                if byte == 0 {
-                    order_key.push(0xff);
-                }
-            }
-            order_key.extend_from_slice(&VARLEN_TERMINATOR);
-        }
-        append(EncodedPendingIndexRecord {
-            order_key,
-            materialized_key: None,
-            has_null: false,
-        })?;
+        order_key.extend_from_slice(&VARLEN_TERMINATOR);
     }
-    Ok(())
+    EncodedPendingIndexRecord {
+        order_key,
+        materialized_key: None,
+        has_null: false,
+    }
 }
 
 fn combine_fulltext_sorters(
@@ -295,8 +274,19 @@ impl Database {
         index: &IndexSchema,
         options: IndexBuildOptions,
     ) -> Result<(), QueryError> {
+        self.build_fulltext_index_file(table, index, options, false)?;
+        Ok(())
+    }
+
+    fn build_fulltext_index_file(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        options: IndexBuildOptions,
+        online_capture: bool,
+    ) -> Result<IndexFile, QueryError> {
         use crate::engine::executor::mem_budget::{
-            ControlledMemoryCategory, ControlledMemoryCharge,
+            estimate_row_bytes, ControlledMemoryCategory, ControlledMemoryCharge,
         };
         const WORKER_SCRATCH: usize = 4 * 1024 * 1024;
         let text_columns = index
@@ -304,7 +294,11 @@ impl Database {
             .iter()
             .map(|name| table.column_index(name))
             .collect::<Result<Vec<_>, _>>()?;
-        let columns = if index.predicate.is_some() { (0..table.columns.len()).collect::<Vec<_>>() } else { text_columns.clone() };
+        let columns = if index.predicate.is_some() {
+            (0..table.columns.len()).collect::<Vec<_>>()
+        } else {
+            text_columns.clone()
+        };
         let page_count = self.with_heap_read(table.id, |heap| Ok(heap.page_count_relaxed()))?;
         let requested = options
             .effective_degree
@@ -322,23 +316,32 @@ impl Database {
         // worker needs scan/document scratch and at least a 4 MiB sort run.
         let degree = requested.min((bytes / (WORKER_SCRATCH + 4 * 1024 * 1024)).max(1));
         let budget = (bytes - degree * WORKER_SCRATCH) / degree;
+        let stream_lobs = index
+            .predicate
+            .as_ref()
+            .is_none_or(|predicate| predicate.program.is_some());
+        let overflow = if stream_lobs {
+            Some(self.overflow_handle(table.id)?)
+        } else {
+            None
+        };
+        let predicate_columns: Arc<[usize]> = if let Some(predicate) = &index.predicate {
+            let mut columns = predicate
+                .referenced_columns
+                .iter()
+                .map(|column| table.column_index(column))
+                .collect::<Result<Vec<_>, _>>()?;
+            columns.sort_unstable();
+            columns.into()
+        } else {
+            Arc::from([])
+        };
         let next_page = AtomicU64::new(0);
         let task_pages = encoded_scan_task_pages(page_count, degree);
         let cancel = crate::engine::cancel::CancellationSnapshot::capture();
         let default_meta = crate::storage::schema::FulltextMeta::default();
         let meta = index.fulltext.as_ref().unwrap_or(&default_meta);
         let cfg = crate::storage::fulltext::payload::config_from_meta(meta);
-        // Long ngrams can retain quadratically many token bytes in one row.
-        // Reserve their worst-case expansion before invoking the tokenizer.
-        let document_factor = if meta.parser == "ngram" {
-            let n = meta
-                .ngram_size
-                .map(|n| n as usize)
-                .unwrap_or_else(|| crate::storage::fulltext::tokenizer::global_config().ngram_size);
-            256usize.saturating_add(n.saturating_mul(8))
-        } else {
-            256
-        };
         let started = Instant::now();
         let outputs = self.with_heap_read(table.id, |heap| {
             crate::util::thread_spawn::scope(
@@ -351,6 +354,8 @@ impl Database {
                         let program = program.clone();
                         let cancel = cancel.clone();
                         let cfg = &cfg;
+                        let overflow = overflow.as_ref();
+                        let predicate_columns = Arc::clone(&predicate_columns);
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
                                 .name(format!("mydb-fulltext-scan-{worker}"))
@@ -367,6 +372,11 @@ impl Database {
                                         let mut sorter = EncodedIndexSorter::new(program, budget)
                                             .with_sort_degree(1);
                                         let mut rows = 0u64;
+                                        let collector = overflow.map(|overflow| Arc::new(FulltextBuildLobReader {
+                                            collector: LobRefCollector::new(),
+                                            predicate_columns,
+                                            reader: OverflowReader::new(overflow.clone()),
+                                        }));
                                         loop {
                                             crate::engine::cancel::check_cancelled()?;
                                             let start =
@@ -374,28 +384,19 @@ impl Database {
                                             if start >= page_count {
                                                 break;
                                             }
-                                            heap.scan_mvcc_columns_direct_range_impl(
+                                            let mut scan = || heap.scan_mvcc_columns_direct_range_impl(
                                                 columns,
                                                 start,
                                                 start.saturating_add(task_pages).min(page_count),
                                                 |row| {
+                                                    let refs = collector.as_ref().map(|collector| collector.collector.take());
                                                     if row.header.is_deleted() {
                                                         return Ok(false);
                                                     }
-                                                    if index.predicate.is_some() && !table.index_contains_row(index, row.values)? { return Ok(false); }
-                                                    let texts = index.predicate.as_ref().map(|_| text_columns.iter().map(|i| row.values[*i].clone()).collect::<Vec<_>>());
-                                                    let text_values = texts.as_deref().unwrap_or(row.values);
-                                                    let document_bytes = row
-                                                        .values
-                                                        .iter()
-                                                        .map(|value| match value {
-                                                            Value::String(text) => text.len(),
-                                                            Value::SmallString(text) => text.len(),
-                                                            _ => 64,
-                                                        })
-                                                        .sum::<usize>()
-                                                        .saturating_mul(document_factor);
-                                                    let extra = document_bytes
+                                                    // PostingBuilder accounts for token storage separately.
+                                                    // Here we only retain the decoded row, including LOBs
+                                                    // materialized for the partial-index predicate.
+                                                    let extra = estimate_row_bytes(row.values)
                                                         .saturating_sub(WORKER_SCRATCH / 2);
                                                     let _wide = if extra > 0 {
                                                         Some(ControlledMemoryCharge::try_new(
@@ -405,22 +406,42 @@ impl Database {
                                                     } else {
                                                         None
                                                     };
-                                                    fulltext_build_pending(
-                                                        tokenizer.as_ref(),
-                                                        cfg,
-                                                        text_values,
-                                                        |pending| {
-                                                            sorter.push(
-                                                                self.data_dir(),
-                                                                pending,
-                                                                row.row_id,
-                                                            )
-                                                        },
-                                                    )?;
+                                                    if index.predicate.is_some() && !table.index_contains_row(index, row.values)? { return Ok(false); }
+                                                    use crate::storage::fulltext::payload::PostingBuilder;
+                                                    let texts = text_columns.iter().enumerate().map(|(ordinal, &column)| {
+                                                        let slot = if index.predicate.is_some() { column } else { ordinal };
+                                                        row.values.get(slot).and_then(crate::storage::fulltext::posting_text)
+                                                    }).collect::<smallvec::SmallVec<[_; 4]>>();
+                                                    let mut builder = PostingBuilder::with_spill(cfg, self.data_dir());
+                                                    for (ordinal, (column, text)) in text_columns.iter().zip(&texts).enumerate() {
+                                                        let lob = refs.as_ref().and_then(|refs| {
+                                                            refs.iter().find(|(pos, _)| pos == column)
+                                                        });
+                                                        if let (Some((_, lob)), Some(overflow)) = (lob, overflow) {
+                                                            builder.add_stream(tokenizer.as_ref(), ordinal, &mut |visit| {
+                                                                overflow.read().visit_chain(*lob, visit)
+                                                            })?;
+                                                        } else if let Some(text) = text {
+                                                            builder.add_inline(tokenizer.as_ref(), ordinal, text)?;
+                                                        }
+                                                    }
+                                                    builder.finish(|token, payload| {
+                                                        sorter.push(
+                                                            self.data_dir(),
+                                                            fulltext_pending_record(&token, payload),
+                                                            row.row_id,
+                                                        )
+                                                    })?;
                                                     rows += 1;
                                                     Ok(false)
                                                 },
-                                            )?;
+                                            );
+                                            if let Some(collector) = &collector {
+                                                let materializer: Arc<dyn LobMaterializer> = collector.clone();
+                                                with_lob_materializer(Some(materializer), scan)?;
+                                            } else {
+                                                scan()?;
+                                            }
                                         }
                                         Ok((sorter, rows))
                                     })
@@ -455,7 +476,9 @@ impl Database {
             bytes - degree * WORKER_SCRATCH,
         )?;
         INDEX_BUILD_SORT_US.fetch_add(sort_started.elapsed().as_micros() as u64, Ordering::Relaxed);
-        self.remove_index_cache_entry(table.id, &index.name)?;
+        if !online_capture {
+            self.remove_index_cache_entry(table.id, &index.name)?;
+        }
         let path = self.index_path_for_table_schema(table, table.id, &index.name);
         self.buffer_pool
             .discard_file(&Arc::new(BufferPool::index_file_key(path.clone())))?;
@@ -463,6 +486,9 @@ impl Database {
             self, path, index, program, sorted, &mut None, degree,
         )?;
         file.flush()?;
+        if online_capture {
+            return Ok(file);
+        }
         self.remove_index_cache_entry(table.id, &index.name)?;
         INDEX_BUILD_REQUESTED_WORKERS.fetch_add(options.requested_degree as u64, Ordering::Relaxed);
         INDEX_BUILD_EFFECTIVE_WORKERS.fetch_add(degree as u64, Ordering::Relaxed);
@@ -474,7 +500,7 @@ impl Database {
         if degree < options.requested_degree {
             INDEX_BUILD_DEGREE_DOWNGRADES.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(())
+        Ok(file)
     }
 }
 
@@ -482,6 +508,27 @@ impl Database {
 mod fulltext_build_tests {
     use super::*;
     use crate::engine::executor::StorageQueryEngine;
+
+    #[test]
+    fn fulltext_partial_backfill_streams_indexed_lob_columns() {
+        use crate::engine::api::QueryResponse;
+
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = StorageQueryEngine::open(dir.path()).unwrap();
+        for sql in [
+            "CREATE TABLE ft_gate(id INT PRIMARY KEY, body LONGTEXT, gate TEXT)",
+            "INSERT INTO ft_gate VALUES (1, CONCAT(REPEAT(' ', 1200000), 'zebra kiwi'), REPEAT('x', 5000)), (2, 'zebra kiwi', 'short')",
+            "CREATE FULLTEXT INDEX ft ON ft_gate(body) WHERE LENGTH(gate) > 4096",
+        ] {
+            engine.execute(sql).unwrap();
+        }
+        let QueryResponse::ResultSet(result) = engine.execute(
+            "SELECT id FROM ft_gate WHERE LENGTH(gate) > 4096 AND MATCH(body) AGAINST ('\"zebra kiwi\"' IN BOOLEAN MODE)",
+        ).unwrap() else {
+            panic!("expected a result set");
+        };
+        assert_eq!(result.rows, vec![vec![Value::Int(1)]]);
+    }
 
     #[test]
     fn fulltext_parallel_build_reads_external_documents_and_reopens() {
@@ -501,6 +548,12 @@ mod fulltext_build_tests {
             engine
                 .execute("CREATE TABLE lob_docs(id INT PRIMARY KEY,body TEXT)")
                 .unwrap();
+            engine
+                .execute("CREATE TABLE lob_index_template(body TEXT,FULLTEXT ft(body))")
+                .unwrap();
+            let template = engine.database().table("lob_index_template").unwrap();
+            let mut index = template.indexes.iter().find(|index| index.is_fulltext()).unwrap().clone();
+            index.index_id = 0;
             let body = format!("alpha {} omega", "padding ".repeat(3000));
             let rows = (0..64)
                 .map(|id| format!("({id},'{body}')"))
@@ -509,9 +562,15 @@ mod fulltext_build_tests {
             engine
                 .execute(&format!("INSERT INTO lob_docs VALUES {rows}"))
                 .unwrap();
-            engine
-                .execute("CREATE /*+ PARALLEL(4) */ FULLTEXT INDEX ft ON lob_docs(body)")
+            let materializations = lob_full_materializations_for_test();
+            engine.database()
+                .add_index_offline_bulk_with_options("lob_docs", index, IndexBuildOptions::new(4, true))
                 .unwrap();
+            assert_eq!(lob_full_materializations_for_test(), materializations);
+            engine
+                .execute("CREATE /*+ PARALLEL(4) */ FULLTEXT INDEX ft_online ON lob_docs(body)")
+                .unwrap();
+            assert_eq!(lob_full_materializations_for_test(), materializations);
             let verify = |engine: &StorageQueryEngine| {
                 let crate::engine::api::QueryResponse::ResultSet(result) = engine
                     .execute("SELECT id FROM lob_docs WHERE MATCH(body) AGAINST('\"alpha padding\"' IN BOOLEAN MODE) ORDER BY id")
@@ -605,7 +664,7 @@ mod fulltext_build_tests {
     }
 
     #[test]
-    fn fulltext_encoded_position_limits_match_dml_before_emitting_records() {
+    fn fulltext_encoded_wide_positions_match_dml() {
         let (_dir, engine) = fixture();
         let table = engine.database().table("ft_fixture").unwrap();
         for stored_positions in [false, true] {
@@ -632,18 +691,11 @@ mod fulltext_build_tests {
                             )?);
                             Ok(())
                         });
-                    let expected = table.fulltext_index_keys(&index, &values);
-                    if stored_positions && (gap == u32::MAX || text == "beta beta") {
-                        assert_eq!(result.unwrap_err().code(), 1690);
-                        assert_eq!(expected.unwrap_err().code(), 1690);
-                        assert!(actual.is_empty());
-                    } else {
-                        result.unwrap();
-                        let mut expected = expected.unwrap();
-                        actual.sort();
-                        expected.sort();
-                        assert_eq!(actual, expected);
-                    }
+                    result.unwrap();
+                    let mut expected = table.fulltext_index_keys(&index, &values).unwrap();
+                    actual.sort();
+                    expected.sort();
+                    assert_eq!(actual, expected);
                 }
             }
         }

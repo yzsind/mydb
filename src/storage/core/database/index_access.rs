@@ -52,7 +52,7 @@ pub(crate) fn resolve_index_key(
 pub(crate) struct FulltextDiagnosticPosting {
     pub word: String,
     pub doc_id: u64,
-    pub positions: Vec<u32>,
+    pub positions: Vec<u64>,
 }
 
 /// Resolve deferred params in an optional range bound. Returns
@@ -3943,7 +3943,7 @@ impl Database {
             self.with_index_read(sid, &index.name, |index_file| {
                 index_file.fulltext_scan_token(token, |row_id, payload| {
                     if want_positions {
-                        let (doc_len, tf, pos_start, pos_len) = FtPayload::decode_into_arena(
+                        let (doc_len, tf, pos_start, pos_len) = FtPayload::copy_position_stream(
                             payload,
                             &mut batch.positions_arena,
                             crate::storage::fulltext::payload::stored_positions(index),
@@ -4039,7 +4039,7 @@ impl Database {
                 _ => &[][..],
             };
             let (doc_len, tf, pos_start, pos_len) = if want_positions {
-                FtPayload::decode_into_arena(
+                FtPayload::copy_position_stream(
                     payload,
                     &mut batch.positions_arena,
                     crate::storage::fulltext::payload::stored_positions(index),

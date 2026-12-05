@@ -4,6 +4,7 @@ pub(crate) mod control;
 mod core;
 pub(crate) use core::take_buffered_txn_begin;
 pub(crate) use core::MappedVectorNavigation;
+pub(crate) use core::BTREE_MAX_PAGE_KEY_BYTES;
 pub(crate) mod data_dictionary;
 pub(crate) mod dir_lock;
 pub(crate) mod disk_pressure;

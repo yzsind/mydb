@@ -94,6 +94,15 @@ history files use permissions `0600`. Batch execution never writes history.
 
 ## Scripts and output
 
+Use `--upload-sql` and `--upload-file` to bind a file to the single placeholder
+of a prepared write. The client sends the bytes in chunks of up to 256 KiB after
+running any `-e` statements. The server still applies its prepared parameter
+size limit.
+
+```sh
+mydb-cli -uroot -p test --upload-sql 'INSERT INTO documents(body) VALUES (?)' --upload-file document.txt
+```
+
 ```sh
 mydb-cli -uroot -p test -e 'SELECT 1; SELECT 2;'
 mydb-cli -uroot -p test < schema.sql

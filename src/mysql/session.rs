@@ -15,6 +15,7 @@ use crate::engine::api::{
     QueryEngine, QueryResponse, ResultSet, SessionContext, StreamingResultSet,
 };
 use crate::engine::auth::{AuthRequest, Privilege};
+use crate::engine::executor::spill_quota::ProtocolSpillFile;
 use crate::engine::session_registry::{ProcessState, SessionHandle, SessionRegistry};
 use crate::mysql::connection_manager::{
     handshake_timeout, record_admin_reserve_rejection, record_handshake_failure,
@@ -28,17 +29,17 @@ use crate::mysql::protocol::{
     eof_packet_with_status_warnings, initial_handshake_packet_into,
     ok_packet_with_full_payload_capabilities_into, parameter_definition_packet,
     parse_change_user_request, parse_handshake_response, parse_query_attributes, parse_ssl_request,
-    parse_stmt_execute_params, server_capabilities, stmt_param_to_sql, stmt_prepare_ok_packet,
-    uses_caching_sha2, write_lenenc_int, NegotiatedCapabilities, StmtParamType, StmtParamValue,
-    CLIENT_COMPRESS, CLIENT_DEPRECATE_EOF, CLIENT_FOUND_ROWS, CLIENT_IGNORE_SPACE,
-    CLIENT_INTERACTIVE, CLIENT_MULTI_RESULTS, CLIENT_MULTI_STATEMENTS,
-    CLIENT_OPTIONAL_RESULTSET_METADATA, CLIENT_PLUGIN_AUTH, CLIENT_PROTOCOL_41,
-    CLIENT_PS_MULTI_RESULTS, CLIENT_QUERY_ATTRIBUTES, CLIENT_SESSION_TRACK, CLIENT_SSL,
-    CLIENT_ZSTD_COMPRESSION_ALGORITHM, COM_BINLOG_DUMP, COM_BINLOG_DUMP_GTID, COM_CHANGE_USER,
-    COM_DEBUG, COM_INIT_DB, COM_PING, COM_PROCESS_INFO, COM_PROCESS_KILL, COM_QUERY, COM_QUIT,
-    COM_REFRESH, COM_REGISTER_SLAVE, COM_RESET_CONNECTION, COM_SET_OPTION, COM_STATISTICS,
-    COM_STMT_CLOSE, COM_STMT_EXECUTE, COM_STMT_FETCH, COM_STMT_PREPARE, COM_STMT_RESET,
-    COM_STMT_SEND_LONG_DATA, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS,
+    parse_stmt_execute_params, parse_stmt_execute_with_long_data, server_capabilities,
+    stmt_param_to_sql, stmt_prepare_ok_packet, uses_caching_sha2, write_lenenc_int,
+    NegotiatedCapabilities, StmtParamType, StmtParamValue, CLIENT_COMPRESS, CLIENT_DEPRECATE_EOF,
+    CLIENT_FOUND_ROWS, CLIENT_IGNORE_SPACE, CLIENT_INTERACTIVE, CLIENT_MULTI_RESULTS,
+    CLIENT_MULTI_STATEMENTS, CLIENT_OPTIONAL_RESULTSET_METADATA, CLIENT_PLUGIN_AUTH,
+    CLIENT_PROTOCOL_41, CLIENT_PS_MULTI_RESULTS, CLIENT_QUERY_ATTRIBUTES, CLIENT_SESSION_TRACK,
+    CLIENT_SSL, CLIENT_ZSTD_COMPRESSION_ALGORITHM, COM_BINLOG_DUMP, COM_BINLOG_DUMP_GTID,
+    COM_CHANGE_USER, COM_DEBUG, COM_INIT_DB, COM_PING, COM_PROCESS_INFO, COM_PROCESS_KILL,
+    COM_QUERY, COM_QUIT, COM_REFRESH, COM_REGISTER_SLAVE, COM_RESET_CONNECTION, COM_SET_OPTION,
+    COM_STATISTICS, COM_STMT_CLOSE, COM_STMT_EXECUTE, COM_STMT_FETCH, COM_STMT_PREPARE,
+    COM_STMT_RESET, COM_STMT_SEND_LONG_DATA, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS,
     SERVER_SESSION_STATE_CHANGED, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CURSOR_EXISTS,
     SERVER_STATUS_IN_TRANS, SERVER_STATUS_LAST_ROW_SENT,
 };
@@ -769,6 +770,51 @@ impl<E: QueryEngine> Drop for Session<E> {
     }
 }
 
+const PREPARED_LONG_DATA_MEMORY_BYTES: usize = 1024 * 1024;
+
+struct PreparedLongDataSpill {
+    file: ProtocolSpillFile,
+    len: usize,
+    _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+impl std::fmt::Debug for PreparedLongDataSpill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedLongDataSpill")
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+#[derive(Debug, Default)]
+enum PreparedParamLongData {
+    #[default]
+    Empty,
+    Buffered(Vec<u8>),
+    Spilled(Box<PreparedLongDataSpill>),
+}
+
+impl PreparedParamLongData {
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Buffered(bytes) => bytes.len(),
+            Self::Spilled(spill) => spill.len,
+        }
+    }
+
+    fn buffered(&self) -> Option<&Vec<u8>> {
+        match self {
+            Self::Buffered(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    fn buffered_capacity(&self) -> usize {
+        self.buffered().map_or(0, Vec::capacity)
+    }
+}
+
 #[derive(Debug)]
 struct PreparedStatement {
     numeric_context: Option<crate::engine::api::PreparedNumericContext>,
@@ -814,8 +860,9 @@ struct PreparedStatement {
     static_has_http: bool,
     /// `Com_*` status classification of `sql`, derived once at PREPARE.
     com_kind: Option<crate::engine::status_counters::ComKind>,
-    long_data: Vec<Option<Vec<u8>>>,
-    has_long_data: bool,
+    long_data: Vec<PreparedParamLongData>,
+    /// Zero-length uploads still supply a parameter for this execution.
+    long_data_bytes: Option<usize>,
     long_data_error: Option<QueryError>,
     cursor: Option<PreparedCursor>,
     result_metadata: Option<PreparedResultMetadata>,
@@ -850,12 +897,11 @@ struct PreparedStatement {
 impl PreparedStatement {
     fn estimated_memory_bytes(&self) -> u64 {
         let long_data = self.long_data.iter().fold(0u64, |sum, value| {
-            sum.saturating_add(
-                value
-                    .as_ref()
-                    .map(|bytes| bytes.capacity() as u64)
-                    .unwrap_or(0),
-            )
+            let retained = match value {
+                PreparedParamLongData::Spilled(_) => std::mem::size_of::<PreparedLongDataSpill>(),
+                _ => value.buffered_capacity(),
+            };
+            sum.saturating_add(retained as u64)
         });
         let metadata = self.result_metadata.as_ref().map_or(0u64, |meta| {
             meta.column_count_packet.len() as u64
@@ -889,7 +935,7 @@ impl PreparedStatement {
                 (self.value_scratch.capacity() * std::mem::size_of::<crate::types::Value>()) as u64,
             )
             .saturating_add(
-                (self.long_data.capacity() * std::mem::size_of::<Option<Vec<u8>>>()) as u64,
+                (self.long_data.capacity() * std::mem::size_of::<PreparedParamLongData>()) as u64,
             )
             .saturating_add(long_data)
             .saturating_add(metadata)
@@ -2941,9 +2987,9 @@ where
                 COM_STMT_SEND_LONG_DATA => {
                     self.context.refresh_cancel_generations();
                     self.mark_busy("Long Data", None);
-                    self.handle_stmt_send_long_data(&packet.payload[1..])
-                        .await?;
-                    if let Some(statement_id) = command_statement_id(&packet.payload) {
+                    let statement_id = command_statement_id(&packet.payload);
+                    self.handle_stmt_send_long_data(packet).await?;
+                    if let Some(statement_id) = statement_id {
                         self.refresh_prepared_memory(statement_id);
                         self.publish_prepared_statement(statement_id);
                     }
@@ -5545,8 +5591,10 @@ where
                 .is_some_and(crate::engine::http::statement_has_http),
             com_kind: crate::engine::status_counters::classify_query_com(&effective_sql),
             parsed,
-            long_data: vec![None; param_count],
-            has_long_data: false,
+            long_data: (0..param_count)
+                .map(|_| PreparedParamLongData::Empty)
+                .collect(),
+            long_data_bytes: None,
             long_data_error: None,
             cursor: None,
             result_metadata,
@@ -5728,6 +5776,7 @@ where
         // COM_STMT_EXECUTE just to satisfy the borrow checker) are gone —
         // `parse_stmt_execute_params` is synchronous and only reads them.
         let supports_query_attributes = self.client_capabilities() & CLIENT_QUERY_ATTRIBUTES != 0;
+        let mut _spilled_decode_charge = None;
         let (
             sql,
             original_sql,
@@ -5786,13 +5835,80 @@ where
                     .await?;
                 return Ok(());
             }
-            let parse_result = parse_stmt_execute_params(
-                payload,
-                prepared.param_count,
-                prepared.param_types.as_deref(),
-                Some(prepared.long_data.as_slice()),
-                supports_query_attributes,
-            );
+            let parse_result = if prepared.long_data_bytes.is_none() {
+                parse_stmt_execute_params(
+                    payload,
+                    prepared.param_count,
+                    prepared.param_types.as_deref(),
+                    None,
+                    supports_query_attributes,
+                )
+            } else if prepared.long_data_bytes.unwrap_or_default()
+                <= PREPARED_LONG_DATA_MEMORY_BYTES
+                || !prepared
+                    .long_data
+                    .iter()
+                    .any(|slot| matches!(slot, PreparedParamLongData::Spilled(_)))
+            {
+                parse_stmt_execute_with_long_data(
+                    payload,
+                    prepared.param_count,
+                    prepared.param_types.as_deref(),
+                    supports_query_attributes,
+                    |index, limit| {
+                        let bytes = prepared
+                            .long_data
+                            .get(index)
+                            .and_then(PreparedParamLongData::buffered);
+                        if bytes.is_some_and(|bytes| bytes.len() > limit) {
+                            return Err("query attributes exceed 64 KiB budget".into());
+                        }
+                        Ok(bytes.cloned())
+                    },
+                )
+            } else {
+                use crate::engine::executor::mem_budget::{
+                    ControlledMemoryCategory, ControlledMemoryCharge,
+                };
+                let input_charge = match ControlledMemoryCharge::try_new(
+                    ControlledMemoryCategory::ProtocolTransient,
+                    payload.len(),
+                ) {
+                    Ok(charge) => charge,
+                    Err(err) => return self.write_stmt_execute_response(Err(err)).await,
+                };
+                let payload = payload.to_vec();
+                let count = prepared.param_count;
+                let types = prepared.param_types.clone();
+                let mut slots = std::mem::take(&mut prepared.long_data);
+                let released = buffered_long_data_capacity(&slots);
+                // Keep the slot allocation for the next upload. The worker
+                // returns it empty, including on a parameter parse error.
+                prepared.long_data_bytes = None;
+                let result = tokio::task::spawn_blocking(move || {
+                    let _input_charge = input_charge;
+                    let parsed = parse_spilled_execute(
+                        &payload,
+                        count,
+                        types.as_deref(),
+                        supports_query_attributes,
+                        &mut slots,
+                    );
+                    slots.fill_with(PreparedParamLongData::default);
+                    (slots, parsed)
+                })
+                .await;
+                prepared.memory_charge.shrink(released);
+                let (slots, result) = result.map_err(io::Error::other)?;
+                prepared.long_data = slots;
+                match result {
+                    Ok((parsed, charge)) => {
+                        _spilled_decode_charge = Some(charge);
+                        parsed
+                    }
+                    Err(err) => return self.write_stmt_execute_response(Err(err)).await,
+                }
+            };
             (
                 prepared.sql.clone(),
                 prepared.original_sql.clone(),
@@ -7627,7 +7743,8 @@ where
         Ok(sequence_id.wrapping_add(1))
     }
 
-    async fn handle_stmt_send_long_data(&mut self, payload: &[u8]) -> io::Result<()> {
+    async fn handle_stmt_send_long_data(&mut self, packet: Packet) -> io::Result<()> {
+        let payload = &packet.payload[1..];
         // This command has no response, including all error paths. Keep a
         // known statement's error sticky until COM_STMT_RESET.
         let Some(id) = payload.get(..4) else {
@@ -7661,12 +7778,42 @@ where
                 crate::mysql::errors::ER_WRONG_ARGUMENTS,
                 format!("prepared parameter index {param_id} is out of range"),
             ));
-        } else if let Err(err) = append_prepared_long_data(
-            entry,
-            param_id,
-            &payload[6..],
-            self.context.sysvars.max_allowed_packet as usize,
-        ) {
+            return Ok(());
+        }
+        let limit = self.context.sysvars.max_allowed_packet as usize;
+        let incoming = &payload[6..];
+        let slot = &entry.long_data[param_id];
+        if matches!(slot, PreparedParamLongData::Spilled(_))
+            || slot.len().saturating_add(incoming.len()) > PREPARED_LONG_DATA_MEMORY_BYTES
+        {
+            let combined = match prepared_long_data_limit(entry, incoming.len(), limit) {
+                Ok(combined) => combined,
+                Err(err) => {
+                    entry.long_data_error = Some(err);
+                    return Ok(());
+                }
+            };
+            let previous = std::mem::take(&mut entry.long_data[param_id]);
+            let released = previous.buffered_capacity();
+            let remaining = entry.long_data_bytes.unwrap_or_default() - previous.len();
+            let dir = self.engine.protocol_temp_dir();
+            let connection_id = self.connection_id;
+            let result = tokio::task::spawn_blocking(move || {
+                append_prepared_spill(previous, &packet.payload[7..], &dir, connection_id)
+            })
+            .await;
+            entry.memory_charge.shrink(released);
+            match result.map_err(io::Error::other)? {
+                Ok(spill) => {
+                    entry.long_data_bytes = Some(combined);
+                    entry.long_data[param_id] = PreparedParamLongData::Spilled(spill);
+                }
+                Err(err) => {
+                    entry.long_data_bytes = Some(remaining);
+                    entry.long_data_error = Some(err);
+                }
+            }
+        } else if let Err(err) = append_prepared_long_data(entry, param_id, incoming, limit) {
             entry.long_data_error = Some(err);
         }
         Ok(())
@@ -9788,84 +9935,204 @@ fn command_statement_id(payload: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(bytes))
 }
 
+fn prepared_long_data_limit(
+    entry: &PreparedStatement,
+    incoming: usize,
+    packet_limit: usize,
+) -> Result<usize, QueryError> {
+    let combined = entry
+        .long_data_bytes
+        .unwrap_or_default()
+        .saturating_add(incoming);
+    if combined > packet_limit {
+        return Err(error(
+            crate::error::catalog::ER_NET_PACKET_TOO_LARGE,
+            format!(
+                "Prepared long data {combined} bytes exceeds max_allowed_packet {packet_limit}"
+            ),
+        ));
+    }
+    Ok(combined)
+}
+
+fn prepared_long_data_io_error(err: io::Error) -> QueryError {
+    crate::engine::executor::spill_quota::query_error_from_io(&err).unwrap_or_else(|| {
+        error(
+            crate::error::catalog::ER_UNKNOWN_ERROR,
+            format!("prepared long data temporary file: {err}"),
+        )
+    })
+}
+
+fn append_prepared_spill(
+    previous: PreparedParamLongData,
+    incoming: &[u8],
+    data_dir: &std::path::Path,
+    connection_id: u32,
+) -> Result<Box<PreparedLongDataSpill>, QueryError> {
+    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
+    use std::io::Write;
+
+    let mut spill = match previous {
+        PreparedParamLongData::Spilled(spill) => spill,
+        previous => {
+            let budget = ControlledMemoryCharge::try_new(
+                ControlledMemoryCategory::DerivedCache,
+                std::mem::size_of::<PreparedLongDataSpill>(),
+            )?;
+            let mut file = ProtocolSpillFile::create(data_dir, connection_id)?;
+            let len = previous.len();
+            if let PreparedParamLongData::Buffered(buffered) = previous {
+                file.write_all(&buffered)
+                    .map_err(prepared_long_data_io_error)?;
+            }
+            Box::new(PreparedLongDataSpill {
+                file,
+                len,
+                _charge: budget,
+            })
+        }
+    };
+    spill
+        .file
+        .write_all(incoming)
+        .map_err(prepared_long_data_io_error)?;
+    spill.len += incoming.len();
+    Ok(spill)
+}
+
+fn parse_spilled_execute(
+    payload: &[u8],
+    count: usize,
+    types: Option<&[StmtParamType]>,
+    supports_query_attributes: bool,
+    slots: &mut [PreparedParamLongData],
+) -> Result<
+    (
+        Result<crate::mysql::protocol::ParsedStmtExecute, String>,
+        crate::engine::executor::mem_budget::ControlledMemoryCharge,
+    ),
+    QueryError,
+> {
+    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
+    use std::io::Read;
+
+    let mut charge =
+        ControlledMemoryCharge::try_new(ControlledMemoryCategory::ProtocolTransient, 0)?;
+    let mut read_error = None;
+    let parsed = parse_stmt_execute_with_long_data(
+        payload,
+        count,
+        types,
+        supports_query_attributes,
+        |index, limit| {
+            let slot = std::mem::take(&mut slots[index]);
+            if slot.len() > limit {
+                return Err("query attributes exceed 64 KiB budget".into());
+            }
+            let loaded = (|| {
+                let mut spill = match slot {
+                    PreparedParamLongData::Empty => return Ok(None),
+                    PreparedParamLongData::Buffered(bytes) => {
+                        charge.try_grow(bytes.capacity())?;
+                        return Ok(Some(bytes));
+                    }
+                    PreparedParamLongData::Spilled(spill) => spill,
+                };
+                let len = spill.len;
+                charge.try_grow(len)?;
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(len).map_err(|_| {
+                    error(
+                        crate::error::catalog::ER_OUTOFMEMORY,
+                        "out of memory while reading prepared long data",
+                    )
+                })?;
+                charge.try_grow(bytes.capacity() - len)?;
+                bytes.resize(len, 0);
+                spill.file.rewind()?;
+                spill
+                    .file
+                    .read_exact(&mut bytes)
+                    .map_err(prepared_long_data_io_error)?;
+                Ok(Some(bytes))
+            })();
+            loaded.map_err(|err| {
+                read_error = Some(err);
+                "unable to read prepared long data".to_string()
+            })
+        },
+    );
+    if let Some(err) = read_error {
+        return Err(err);
+    }
+    Ok((parsed, charge))
+}
+
 fn append_prepared_long_data(
     entry: &mut PreparedStatement,
     param_id: usize,
     incoming: &[u8],
     packet_limit: usize,
 ) -> Result<(), QueryError> {
-    let (old_capacity, old_len) = entry.long_data[param_id]
-        .as_ref()
-        .map(|slot| (slot.capacity(), slot.len()))
-        .unwrap_or((0, 0));
+    let combined = prepared_long_data_limit(entry, incoming.len(), packet_limit)?;
+    let slot = &mut entry.long_data[param_id];
+    let (old_capacity, old_len) = (slot.buffered_capacity(), slot.len());
     let required = old_len.saturating_add(incoming.len());
-    let combined = entry
-        .long_data
-        .iter()
-        .enumerate()
-        .fold(required, |sum, (idx, value)| {
-            if idx == param_id {
-                sum
-            } else {
-                sum.saturating_add(value.as_ref().map_or(0, Vec::len))
-            }
-        });
-    if combined > packet_limit {
-        let err = error(
-            crate::error::catalog::ER_NET_PACKET_TOO_LARGE,
-            format!(
-                "Prepared long data {combined} bytes exceeds max_allowed_packet {packet_limit}"
-            ),
-        );
-        return Err(err);
-    }
     let minimum_growth = required.saturating_sub(old_capacity);
     if let Err(err) = entry.memory_charge.try_grow(minimum_growth) {
         return Err(err);
     }
-    let slot = entry.long_data[param_id].get_or_insert_with(Vec::new);
-    entry.has_long_data = true;
-    if slot.try_reserve_exact(required - old_len).is_err() {
+    let created = matches!(slot, PreparedParamLongData::Empty);
+    if created {
+        *slot = PreparedParamLongData::Buffered(Vec::new());
+    }
+    let PreparedParamLongData::Buffered(buffer) = slot else {
+        unreachable!("buffered upload")
+    };
+    if buffer.try_reserve_exact(incoming.len()).is_err() {
         entry.memory_charge.shrink(minimum_growth);
+        if created {
+            *slot = PreparedParamLongData::Empty;
+        }
         let err = error(
             crate::error::catalog::ER_OUTOFMEMORY,
             "out of memory while buffering COM_STMT_SEND_LONG_DATA",
         );
         return Err(err);
     }
-    let actual_growth = slot.capacity().saturating_sub(old_capacity);
+    let actual_growth = buffer.capacity().saturating_sub(old_capacity);
     if actual_growth > minimum_growth {
         let extra = actual_growth - minimum_growth;
         if let Err(err) = entry.memory_charge.try_grow(extra) {
-            entry.long_data[param_id] = None;
+            *slot = PreparedParamLongData::Empty;
+            entry.long_data_bytes = Some(entry.long_data_bytes.unwrap_or_default() - old_len);
             entry
                 .memory_charge
                 .shrink(old_capacity.saturating_add(minimum_growth));
             return Err(err);
         }
     }
-    entry.long_data[param_id]
-        .as_mut()
-        .expect("long-data slot was initialized")
-        .extend_from_slice(incoming);
+    buffer.extend_from_slice(incoming);
+    entry.long_data_bytes = Some(combined);
     Ok(())
 }
 
-fn clear_prepared_long_data(statement: &mut PreparedStatement) {
-    if !statement.has_long_data {
-        return;
-    }
-    statement.has_long_data = false;
-    let released = statement
-        .long_data
+fn buffered_long_data_capacity(slots: &[PreparedParamLongData]) -> usize {
+    slots
         .iter()
-        .filter_map(Option::as_ref)
-        .map(Vec::capacity)
-        .sum();
-    for item in &mut statement.long_data {
-        *item = None;
+        .map(PreparedParamLongData::buffered_capacity)
+        .sum()
+}
+
+fn clear_prepared_long_data(statement: &mut PreparedStatement) {
+    if statement.long_data_bytes.take().is_some() {
+        let released = buffered_long_data_capacity(&statement.long_data);
+        statement
+            .long_data
+            .fill_with(PreparedParamLongData::default);
+        statement.memory_charge.shrink(released);
     }
-    statement.memory_charge.shrink(released);
 }
 
 async fn write_result_set_header_batched<W>(
@@ -13376,6 +13643,9 @@ mod tests {
                 crate::mysql::packet::max_allowed_packet_bytes(),
             )
             .unwrap();
+            assert!(crate::engine::status_counters::try_reserve_prepared_stmt(
+                u64::MAX
+            ));
             session.prepared.insert(1, prepared);
             session.kill_flag.store(killed, Ordering::Release);
             if write_error {
@@ -13394,7 +13664,7 @@ mod tests {
                 .await;
             assert_eq!(result.is_err(), write_error);
             let completed = !killed && !write_error;
-            assert_eq!(session.prepared[&1].long_data[0].is_none(), completed);
+            assert_eq!(session.prepared[&1].long_data_bytes.is_none(), completed);
             assert_eq!(
                 engine.invalidations.load(Ordering::Relaxed),
                 usize::from(completed)
@@ -13428,8 +13698,8 @@ mod tests {
             dml_inline_retry: false,
             static_has_http: false,
             com_kind: None,
-            long_data: vec![None],
-            has_long_data: false,
+            long_data: vec![PreparedParamLongData::Empty],
+            long_data_bytes: None,
             long_data_error: None,
             cursor: None,
             result_metadata: None,
@@ -13451,6 +13721,161 @@ mod tests {
             )
             .unwrap(),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn prepared_long_data_spill_preserves_bytes_and_is_statement_scoped() {
+        use crate::mysql::packet::{read_packet, write_packet};
+        use crate::types::Value;
+
+        async fn upload<E: QueryEngine>(
+            session: &mut Session<E>,
+            client: &mut TcpStream,
+            statement: [u8; 4],
+        ) {
+            let mut payload = vec![COM_STMT_SEND_LONG_DATA];
+            payload.extend_from_slice(&statement);
+            payload.extend_from_slice(&[0, 0]);
+            payload.resize(7 + 256 * 1024, b' ');
+            for chunk in 0..6 {
+                if chunk == 5 {
+                    let tail = payload.len() - 10;
+                    payload[tail..].copy_from_slice(b"zebra kiwi");
+                }
+                let (sent, received) = tokio::join!(
+                    write_packet(client, 0, &payload),
+                    session.codec.read_packet(&mut session.stream),
+                );
+                sent.unwrap();
+                session
+                    .handle_stmt_send_long_data(received.unwrap().unwrap())
+                    .await
+                    .unwrap();
+            }
+            payload.truncate(7);
+            payload[5] = 1;
+            payload.extend_from_slice(b"buffered");
+            let (sent, received) = tokio::join!(
+                write_packet(client, 0, &payload),
+                session.codec.read_packet(&mut session.stream),
+            );
+            sent.unwrap();
+            session
+                .handle_stmt_send_long_data(received.unwrap().unwrap())
+                .await
+                .unwrap();
+            let prepared = &session.prepared[&u32::from_le_bytes(statement)];
+            assert!(
+                matches!(&prepared.long_data[0], PreparedParamLongData::Spilled(spill) if spill.len == 6 * 256 * 1024)
+            );
+            assert!(
+                matches!(&prepared.long_data[1], PreparedParamLongData::Buffered(bytes) if bytes == b"buffered")
+            );
+            assert_eq!(prepared.long_data_bytes, Some(6 * 256 * 1024 + 8));
+        }
+
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = Arc::new(crate::engine::StorageQueryEngine::open(dir.path()).unwrap());
+        engine
+            .execute("CREATE TABLE test.prepared_spill (body LONGTEXT, note TEXT)")
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut session = Session::new(
+            1,
+            peer,
+            stream,
+            None,
+            engine.clone(),
+            Arc::new(SessionRegistry::new()),
+        );
+        session.authenticated = true;
+        session.context.current_database = "test".into();
+        session
+            .handle_stmt_prepare(b"INSERT INTO prepared_spill VALUES (?, ?)")
+            .await
+            .unwrap();
+        let prepare = read_packet(&mut client).await.unwrap().unwrap();
+        assert_eq!(prepare.payload[0], 0, "{:?}", prepare.payload);
+        let statement: [u8; 4] = prepare.payload[1..5].try_into().unwrap();
+        read_packet(&mut client).await.unwrap().unwrap();
+        read_packet(&mut client).await.unwrap().unwrap();
+        read_packet(&mut client).await.unwrap().unwrap();
+        let spill_dir = crate::storage::naming::system_tmp_dir(dir.path()).join("protocol");
+        let assert_file_count =
+            |count| assert_eq!(std::fs::read_dir(&spill_dir).unwrap().count(), count);
+
+        let mut execute = statement.to_vec();
+        execute.extend_from_slice(&[
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            crate::mysql::protocol::MYSQL_TYPE_VAR_STRING,
+            0,
+            crate::mysql::protocol::MYSQL_TYPE_VAR_STRING,
+            0,
+        ]);
+        upload(&mut session, &mut client, statement).await;
+        assert_file_count(1);
+        session.handle_stmt_execute(&execute).await.unwrap();
+        let result = read_packet(&mut client).await.unwrap().unwrap();
+        assert_eq!(result.payload[0], 0, "{:?}", result.payload);
+        assert_file_count(0);
+
+        engine
+            .execute("ALTER TABLE test.prepared_spill ADD FULLTEXT INDEX body_ft (body)")
+            .unwrap();
+        let QueryResponse::ResultSet(rows) = engine.execute(
+            "SELECT OCTET_LENGTH(body), OCTET_LENGTH(note) FROM test.prepared_spill WHERE MATCH(body) AGAINST ('\"zebra kiwi\"' IN BOOLEAN MODE)"
+        ).unwrap() else { panic!("expected a result set") };
+        assert_eq!(
+            rows.rows,
+            vec![vec![Value::Int(6 * 256 * 1024), Value::Int(8)]]
+        );
+
+        session.handle_single_query("BEGIN".into()).await.unwrap();
+        assert_eq!(
+            read_packet(&mut client).await.unwrap().unwrap().payload[0],
+            0
+        );
+        upload(&mut session, &mut client, statement).await;
+        session.handle_stmt_execute(&execute).await.unwrap();
+        let result = read_packet(&mut client).await.unwrap().unwrap();
+        assert_eq!(result.payload[0], 0, "{:?}", result.payload);
+        session
+            .handle_single_query("ROLLBACK".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            read_packet(&mut client).await.unwrap().unwrap().payload[0],
+            0
+        );
+        let QueryResponse::ResultSet(rows) = engine
+            .execute("SELECT COUNT(*) FROM test.prepared_spill")
+            .unwrap()
+        else {
+            panic!("expected a result set")
+        };
+        assert_eq!(rows.rows, vec![vec![Value::Int(1)]]);
+        assert_file_count(0);
+
+        upload(&mut session, &mut client, statement).await;
+        session.handle_stmt_reset(&statement).await.unwrap();
+        assert_eq!(
+            read_packet(&mut client).await.unwrap().unwrap().payload[0],
+            0
+        );
+        assert_file_count(0);
+        upload(&mut session, &mut client, statement).await;
+        drop(session);
+        assert_file_count(0);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -13486,6 +13911,9 @@ mod tests {
             crate::mysql::packet::max_allowed_packet_bytes(),
         )
         .unwrap();
+        assert!(crate::engine::status_counters::try_reserve_prepared_stmt(
+            u64::MAX
+        ));
         session.prepared.insert(1, prepared);
         let mut payload = 1u32.to_le_bytes().to_vec();
         payload.push(2);
@@ -13496,7 +13924,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(packet.payload[0], 0xff);
-        assert!(session.prepared[&1].long_data[0].is_none());
+        assert!(session.prepared[&1].long_data_bytes.is_none());
     }
 
     #[test]
@@ -13505,7 +13933,8 @@ mod tests {
         let mut slot = Vec::with_capacity(64);
         slot.extend_from_slice(b"seed");
         prepared.memory_charge.try_grow(slot.capacity()).unwrap();
-        prepared.long_data[0] = Some(slot);
+        prepared.long_data_bytes = Some(slot.len());
+        prepared.long_data[0] = PreparedParamLongData::Buffered(slot);
         for size in [70, 1, 200, 33] {
             append_prepared_long_data(
                 &mut prepared,
@@ -13514,15 +13943,15 @@ mod tests {
                 crate::mysql::packet::max_allowed_packet_bytes(),
             )
             .unwrap();
-            let slot = prepared.long_data[0].as_ref().unwrap();
+            let slot = prepared.long_data[0].buffered().unwrap();
             assert_eq!(prepared.memory_charge.bytes(), slot.capacity());
         }
-        let slot = prepared.long_data[0].as_ref().unwrap();
+        let slot = prepared.long_data[0].buffered().unwrap();
         assert_eq!(slot.len(), 4 + 70 + 1 + 200 + 33);
         assert_eq!(&slot[..4], b"seed");
         clear_prepared_long_data(&mut prepared);
         assert_eq!(prepared.memory_charge.bytes(), 0);
-        assert!(prepared.long_data[0].is_none());
+        assert!(prepared.long_data_bytes.is_none());
     }
 
     #[test]
@@ -13530,11 +13959,11 @@ mod tests {
         let mut prepared = empty_prepared_statement();
         let base = prepared.estimated_memory_bytes();
 
-        prepared.long_data[0] = Some(Vec::with_capacity(257));
+        prepared.long_data[0] = PreparedParamLongData::Buffered(Vec::with_capacity(257));
         let with_long_data = prepared.estimated_memory_bytes();
         assert_eq!(with_long_data - base, 257);
 
-        prepared.long_data[0] = None;
+        prepared.long_data[0] = PreparedParamLongData::Empty;
         prepared.param_types = Some(Vec::with_capacity(3));
         assert_eq!(
             prepared.estimated_memory_bytes() - base,

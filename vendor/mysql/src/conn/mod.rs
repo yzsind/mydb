@@ -1104,6 +1104,69 @@ impl Conn {
         Ok(())
     }
 
+    /// Execute a prepared statement with exactly one bytes parameter, read in chunks.
+    /// The statement is closed even if the reader or the execution fails.
+    pub fn exec_single_reader(&mut self, stmt: Statement, mut source: impl io::Read) -> Result<()> {
+        if stmt.connection_id() != self.connection_id() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "statement belongs to another connection",
+            )
+            .into());
+        }
+        let result = (|| {
+            if stmt.num_params() != 1 {
+                return Err(DriverError(MismatchedStmtParams(stmt.num_params(), 1)));
+            }
+            if stmt.num_columns() != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file parameter execution requires a statement without result columns",
+                )
+                .into());
+            }
+            let chunk_bytes = (256 * 1024).min(
+                self.stream_ref()
+                    .codec()
+                    .max_allowed_packet
+                    .saturating_sub(7),
+            );
+            if chunk_bytes == 0 {
+                return Err(DriverError(crate::DriverError::PacketTooLarge));
+            }
+            let mut chunk = vec![0; chunk_bytes];
+            let mut sent = false;
+            loop {
+                let len = match source.read(&mut chunk) {
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
+                if len != 0 || !sent {
+                    let command = ComStmtSendLongData::new(stmt.id(), 0, &chunk[..len]);
+                    self.write_command_raw(&command)?;
+                    sent = true;
+                }
+                if len == 0 {
+                    break;
+                }
+            }
+            let params = [Bytes(Vec::new())];
+            let execute = ComStmtExecuteRequestBuilder::new(stmt.id()).build_as_long_data(&params);
+            self.write_command_raw(&execute)?;
+            let info = self.handle_result_set()?;
+            let meta = info.into_statement_meta(&*self, &stmt);
+            let mut result = QueryResult::<Binary>::new(ConnMut::Mut(self), meta);
+            while let Some(mut set) = result.iter() {
+                for row in set.by_ref() {
+                    row?;
+                }
+            }
+            Ok(())
+        })();
+        let closed = self.close(stmt);
+        result.and(closed)
+    }
+
     fn _execute(&mut self, stmt: &Statement, params: Params) -> Result<ResultSetInfo> {
         let params = params
             .into_values(stmt.named_params.as_deref())
@@ -1292,7 +1355,9 @@ impl Conn {
                 params.push(ParseBuf(&pld).parse(())?);
             }
             stmt = stmt.with_params(Some(params));
-            self.drop_packet()?;
+            if !self.has_capability(CapabilityFlags::CLIENT_DEPRECATE_EOF) {
+                self.drop_packet()?;
+            }
         }
         if stmt.num_columns() > 0 {
             let mut columns: Vec<Column> = Vec::with_capacity(stmt.num_columns() as usize);
@@ -1301,7 +1366,9 @@ impl Conn {
                 columns.push(ParseBuf(&pld).parse(())?);
             }
             stmt = stmt.with_columns(Some(columns));
-            self.drop_packet()?;
+            if !self.has_capability(CapabilityFlags::CLIENT_DEPRECATE_EOF) {
+                self.drop_packet()?;
+            }
         }
         Ok(stmt)
     }

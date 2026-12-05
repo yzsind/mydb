@@ -28,6 +28,7 @@
 pub(crate) mod bm25;
 pub(crate) mod boolean;
 pub(crate) mod payload;
+mod runs;
 pub(crate) mod tokenizer;
 
 #[cfg(test)]
@@ -35,23 +36,31 @@ pub(crate) use tokenizer::build_tokenizer;
 pub(crate) use tokenizer::{build_tokenizer_from_meta, snapshot_tokenizer_config_into, Tokenizer};
 
 use crate::storage::RowId;
+use crate::types::Value;
+use std::borrow::Cow;
+
+pub(crate) fn posting_text(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(text) => Some(Cow::Borrowed(text)),
+        Value::SmallString(text) => Some(Cow::Borrowed(
+            std::str::from_utf8(text).expect("valid SmallString UTF-8"),
+        )),
+        Value::Null => None,
+        other => Some(Cow::Owned(other.to_display_string())),
+    }
+}
 
 /// One decoded inverted-index posting for a `(token, document)` pair.
 ///
-/// `positions` refers into a shared `Vec<u32>` arena owned by the caller —
-/// `range` is a slice `arena[range]`. Scan APIs that build a batch of
-/// postings for one query share a single arena across all postings, so
-/// `df ≈ 22k` postings cost one `Vec<u32>` growth instead of `df` heap
-/// allocations. When positions were not stored (`MYDB_FT_POSITIONS=0`),
-/// the range is empty and phrases fall back to re-tokenising the visible
-/// row. Malformed or truncated payloads return an index corruption error.
+/// The position range addresses validated delta bytes in the owning batch.
+/// A zero-length range requests phrase verification against the visible row.
 #[derive(Debug, Clone, Copy)]
 pub struct FtPosting {
     pub row_id: RowId,
-    pub doc_len: u32,
-    pub tf: u32,
-    pub pos_start: u32,
-    pub pos_len: u32,
+    pub doc_len: u64,
+    pub tf: u64,
+    pub pos_start: usize,
+    pub pos_len: usize,
 }
 
 /// A batch of postings for one token (or one prefix expansion) sharing a
@@ -61,5 +70,5 @@ pub struct FtPosting {
 #[derive(Debug, Default, Clone)]
 pub struct FtPostingBatch {
     pub postings: Vec<FtPosting>,
-    pub positions_arena: Vec<u32>,
+    pub positions_arena: Vec<u8>,
 }

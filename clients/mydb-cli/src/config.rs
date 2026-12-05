@@ -35,6 +35,12 @@ pub struct Args {
     pub password: Option<Option<String>>,
     #[arg(short = 'e', long, action = ArgAction::Append)]
     pub execute: Vec<String>,
+    /// Bind the file contents to the single placeholder in --upload-sql.
+    #[arg(long, requires = "upload_sql", value_name = "PATH")]
+    pub upload_file: Option<PathBuf>,
+    /// Execute this prepared INSERT or UPDATE after the -e statements.
+    #[arg(long, requires = "upload_file", value_name = "SQL")]
+    pub upload_sql: Option<String>,
     #[arg(short = 'B', long, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_value = "false", default_missing_value = "true")]
     pub batch: bool,
     #[arg(short = 'N', long, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_value = "false", default_missing_value = "true")]
