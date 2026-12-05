@@ -1,19 +1,20 @@
 # Current Source Changes
 
-This checkout builds MyDB `1.0.6`, a public preview for controlled evaluation.
+This checkout builds MyDB `1.0.7`, a public preview for controlled evaluation.
 A product version string alone does not identify compatible physical formats.
-See the [1.0.6 release notes](release-notes-1.0.6.md) for downloads and changes
-since the 1.0.5 tag.
+See the [1.0.7 release notes](release-notes-1.0.7.md) for changes since 1.0.6
+and migration requirements.
 For a downloaded package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
 
-This checkout uses storage control format 2, semantic view format 3, and
-collation key semantics 4, compared with 1, 2, and 3 in MyDB 1.0.5. Catalog
-format 75, WAL format 43, and B-tree index file/page formats 26/18 are unchanged,
-but the directory admission fingerprint is incompatible. Native backup image 6
-and backup repository format 3 also replace the earlier formats; native
-replication protocol remains 4. To move from 1.0.5, start a fresh data directory and
+This checkout uses catalog format 76 and WAL format 44, compared with 75 and 43
+in MyDB 1.0.6. Storage control format 2, semantic view format 3, collation key
+semantics 4, and B-tree index file/page formats 26/18 are unchanged, but the
+directory admission fingerprint is incompatible. Native backup image 6, local
+backup repository format 3, and native replication protocol 4 remain unchanged.
+Object repositories use MYDB_OBJECT_BACKUP_REPOSITORY/1. To move from 1.0.6,
+start a fresh data directory and
 transfer reviewed logical schema and typed data. Recreate native replicas and
 backup repositories with the destination build. Both replica peers must match
 physical formats and protocol.
