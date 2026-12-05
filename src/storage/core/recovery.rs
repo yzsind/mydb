@@ -3141,9 +3141,10 @@ mod zone_map_physical_redo_tests {
     }
 
     fn check_zone_map_backup_leaf_capture(new_value: &[u8], root_dirty: bool) {
-        fs::create_dir_all("/tmp/mydb").unwrap();
-        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let db = Database::open_with_durability(dir.path(), DurabilityMode::Strict).unwrap();
+        // Only the root writeback and backup capture should flush this fixture.
+        db.stop_buffer_pool_io_for_test();
         let path = dir.path().join("objects/tables/17/23.zm");
         let file = zone_map_page::PageFile::new(
             path.clone(),
