@@ -105,14 +105,64 @@ def main():
             time.sleep(0.05)
         raise AssertionError(f"semi-sync client did not connect: {status()}")
 
+    def parse_gtid_set(text):
+        """Parse a MySQL GTID set into {uuid: [(start, end), ...]}."""
+        result = {}
+        for part in (text or "").replace("\n", "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            uuid, sep, ranges = part.partition(":")
+            if not sep:
+                continue
+            intervals = result.setdefault(uuid.strip(), [])
+            for item in ranges.split(":"):
+                item = item.strip()
+                if not item:
+                    continue
+                if "-" in item:
+                    first, last = item.split("-", 1)
+                    intervals.append((int(first), int(last)))
+                else:
+                    value = int(item)
+                    intervals.append((value, value))
+        return result
+
+    def gtid_covers(executed, wanted):
+        """True if every transaction in wanted is present in executed."""
+        for uuid, intervals in wanted.items():
+            raw = sorted(executed.get(uuid, []))
+            have = []
+            for start, end in raw:
+                if have and start <= have[-1][1] + 1:
+                    have[-1] = (have[-1][0], max(have[-1][1], end))
+                else:
+                    have.append((start, end))
+            for start, end in intervals:
+                covered = False
+                for have_start, have_end in have:
+                    if have_start <= start and end <= have_end:
+                        covered = True
+                        break
+                if not covered:
+                    return False
+        return True
+
     def caught_up(timeout=30):
         want = m("SELECT @@GLOBAL.gtid_executed")[0][0]
+        wanted_gtids = parse_gtid_set(want)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             st = status()
             assert st and not st["Last_SQL_Errno"] and not st["Last_IO_Errno"], st
-            # The fixture starts at today's file position. Its GTID set need
-            # only cover source transactions created after that position.
+            # GTID is authoritative across rotation. The old file/position
+            # check can sit on a rotate event while all transactions are
+            # already applied, so keep it only as a fallback for non-GTID
+            # sources.
+            if wanted_gtids and gtid_covers(
+                parse_gtid_set(st.get("Executed_Gtid_Set", "")), wanted_gtids
+            ):
+                return
             file_pos = file_position()
             if st["Relay_Source_Log_File"] == file_pos[0] and st["Exec_Source_Log_Pos"] >= file_pos[1]:
                 return
