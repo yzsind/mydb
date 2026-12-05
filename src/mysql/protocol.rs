@@ -2368,6 +2368,12 @@ pub fn parse_stmt_execute_params(
             .as_deref()
             .expect("parameter types were just decoded")
     } else {
+        if with_query_attributes && effective_param_count > param_count {
+            return Err(
+                "COM_STMT_EXECUTE query attributes require new parameter types and names"
+                    .to_string(),
+            );
+        }
         cached_types.ok_or_else(|| "COM_STMT_EXECUTE without cached parameter types".to_string())?
     };
     // Only the leading `param_count` of `effective_param_count` get
@@ -2393,12 +2399,7 @@ pub fn parse_stmt_execute_params(
             }
             continue;
         }
-        if is_null
-            && long_data
-                .and_then(|items| items.get(idx))
-                .and_then(Option::as_ref)
-                .is_none()
-        {
+        if is_null {
             let value = StmtParamValue::Null;
             if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
                 query_attributes.push((name.clone(), value.clone()));
@@ -4272,10 +4273,7 @@ mod tests {
         assert!(parsed.param_types.is_some());
         payload[9] = 1;
         let parsed = parse_stmt_execute_params(&payload, 1, None, Some(&long_data), false).unwrap();
-        assert_eq!(
-            parsed.params.as_slice(),
-            &[StmtParamValue::Binary(b"hello world".to_vec())]
-        );
+        assert_eq!(parsed.params.as_slice(), &[StmtParamValue::Null]);
         let parsed = parse_stmt_execute_params(&payload, 1, None, None, false).unwrap();
         assert_eq!(parsed.params.as_slice(), &[StmtParamValue::Null]);
     }
@@ -4594,7 +4592,7 @@ mod tests {
         match parse_stmt_execute_params(payload, 1, Some(&cached), None, true) {
             Ok(_) => panic!("expected a protocol error, got Ok"),
             Err(err) => assert!(
-                err.contains("more parameters than bound types"),
+                err.contains("query attributes require new parameter types and names"),
                 "unexpected error text: {err}"
             ),
         }
@@ -5417,5 +5415,32 @@ mod release_report_tests {
         let mut p = attributes(1, b"trace", b"ok");
         p.extend(b"SELECT 1");
         assert_eq!(parse_query_attributes(&p).unwrap().sql, b"SELECT 1");
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    use super::*;
+    #[test]
+    fn report1204_null_bitmap_overrides_long_data() {
+        for ty in [MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_BLOB] {
+            let execute = vec![7, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, ty, 0];
+            let long_data = vec![Some(b"long data".to_vec())];
+            let result =
+                parse_stmt_execute_params(&execute, 1, None, Some(&long_data), false).unwrap();
+            assert_eq!(result.params.as_slice(), &[StmtParamValue::Null]);
+        }
+    }
+    #[test]
+    fn report1204_cached_types_reject_extra_query_attributes() {
+        let execute = vec![7, 0, 0, 0, 8, 1, 0, 0, 0, 2, 0, 0, 7, 9];
+        let cached = vec![
+            StmtParamType {
+                ty: MYSQL_TYPE_TINY,
+                unsigned: false
+            };
+            2
+        ];
+        assert!(parse_stmt_execute_params(&execute, 1, Some(&cached), None, true).is_err());
     }
 }

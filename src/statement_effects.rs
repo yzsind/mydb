@@ -231,6 +231,8 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
                 MAINTENANCE_NONDISPATCH
             } else if locks.writes_data {
                 DATA_WRITE
+            } else if locks.any {
+                LOCKING_READ
             } else {
                 READ_ONLY
             }
@@ -243,6 +245,8 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
             }
             if locks.writes_data {
                 DATA_WRITE
+            } else if locks.any {
+                LOCKING_READ
             } else {
                 READ_ONLY
             }
@@ -425,7 +429,9 @@ fn query_effects(query: QueryRef<'_>) -> StatementEffects {
         QueryRef::WithCte(with) => {
             let mut effects = query_effects(with.body.as_ref());
             for cte in with.ctes {
-                effects.replica_forbidden |= query_effects((&cte.query).into()).replica_forbidden;
+                let cte = query_effects((&cte.query).into());
+                effects.replica_forbidden |= cte.replica_forbidden;
+                effects.writes_data |= cte.writes_data;
             }
             effects
         }
@@ -479,6 +485,27 @@ pub(crate) fn is_read_only_transaction_forbidden(statement: &Statement) -> bool 
         | Statement::XaCommit { .. }
         | Statement::XaRollback { .. } => false,
         Statement::SetDefaultRole(_) => false,
+        Statement::Set(assignments) => {
+            let mut locks = QueryLocks::default();
+            for assignment in assignments {
+                visit::visit_expr(&mut locks, &assignment.value);
+            }
+            locks.exclusive
+                || locks.writes_data
+                || assignments.iter().any(|assignment| {
+                    matches!(
+                        assignment.scope,
+                        Some(SetScope::Persist | SetScope::PersistOnly)
+                    )
+                })
+        }
+        Statement::Do(expressions) => {
+            let mut locks = QueryLocks::default();
+            for expression in expressions {
+                visit::visit_expr(&mut locks, expression);
+            }
+            locks.exclusive || locks.writes_data
+        }
         Statement::Select(_) | Statement::SetOperation(_) | Statement::WithCte(_) => {
             query_read_only_transaction_forbidden(statement.into())
         }
@@ -628,5 +655,17 @@ fn audit93_replica_table_lock_modes() {
             forbidden,
             "{sql}"
         );
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    use super::*;
+    #[test]
+    fn report1204_cte_keeps_write_effects() {
+        let stmt =
+            crate::parser::parse_statement("WITH c AS (SELECT nextval('s')) SELECT * FROM c")
+                .unwrap();
+        assert!(statement_effects(&stmt).writes_data);
     }
 }

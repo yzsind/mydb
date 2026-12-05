@@ -215,7 +215,10 @@ impl BoundAccessRecipe {
                 assignments = i.on_duplicate_key_update.clone().unwrap_or_default();
                 if let Some(alias) = &i.insert_alias {
                     let columns = if alias.column_aliases.is_empty() {
-                        bindings[0].columns.clone()
+                        i.columns
+                            .as_ref()
+                            .map(|columns| columns.iter().map(|c| c.to_ascii_lowercase()).collect())
+                            .unwrap_or_else(|| bindings[0].columns.clone())
                     } else {
                         alias
                             .column_aliases

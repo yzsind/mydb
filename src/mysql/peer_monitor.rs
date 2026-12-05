@@ -33,8 +33,9 @@ impl PeerDisconnectWatch {
         let _entered = runtime.enter();
         let peer = PeerCloseMonitor::new(stream)?;
         Ok(Self(runtime.spawn(async move {
-            peer.closed().await;
-            session.peer_disconnected();
+            if peer.closed().await {
+                session.peer_disconnected();
+            }
         })))
     }
 }
@@ -147,11 +148,11 @@ impl PeerCloseMonitor {
         Ok(Self { closed })
     }
 
-    pub(crate) async fn closed(&self) {
+    pub(crate) async fn closed(&self) -> bool {
         use std::os::fd::AsRawFd;
         loop {
             let Ok(mut ready) = self.closed.readable().await else {
-                return;
+                return true;
             };
             match ready.try_io(|inner| {
                 let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
@@ -179,12 +180,15 @@ impl PeerCloseMonitor {
                 }
                 // SAFETY: a positive count initialized the sole output slot.
                 let event = unsafe { event.assume_init() };
-                Ok(event.flags & (libc::EV_EOF | libc::EV_ERROR) != 0)
+                Ok((
+                    event.flags & (libc::EV_EOF | libc::EV_ERROR) != 0,
+                    event.flags & libc::EV_ERROR != 0 || event.fflags != 0,
+                ))
             }) {
-                Ok(Ok(true)) => return,
-                Ok(Ok(false)) | Err(_) => {}
+                Ok(Ok((true, failed))) => return failed,
+                Ok(Ok((false, _))) | Err(_) => {}
                 Ok(Err(err)) if err.kind() == io::ErrorKind::Interrupted => {}
-                Ok(Err(_)) => return,
+                Ok(Err(_)) => return true,
             }
         }
     }
@@ -192,10 +196,18 @@ impl PeerCloseMonitor {
 
 #[cfg(target_os = "linux")]
 impl PeerCloseMonitor {
-    pub(crate) async fn closed(&self) {
+    pub(crate) async fn closed(&self) -> bool {
         // The private event queue becomes readable only on closure/error.
         // No drain/rearm is needed because the first event ends the wait.
-        let _ = self.closed.readable().await;
+        use std::os::fd::AsRawFd;
+        let Ok(_ready) = self.closed.readable().await else {
+            return true;
+        };
+        let mut event = libc::epoll_event { events: 0, u64: 0 };
+        // SAFETY: the queue owns its fd and event has space for one result.
+        let count =
+            unsafe { libc::epoll_wait(self.closed.get_ref().as_raw_fd(), &mut event, 1, 0) };
+        count < 0 || (count > 0 && event.events & (libc::EPOLLHUP | libc::EPOLLERR) as u32 != 0)
     }
 }
 
@@ -222,16 +234,18 @@ impl PeerCloseMonitor {
         })
     }
 
-    pub(crate) async fn closed(&self) {
+    pub(crate) async fn closed(&self) -> bool {
         let mut byte = [0u8; 1];
         loop {
             match self.stream.ready(tokio::io::Interest::READABLE).await {
-                Ok(ready) if ready.is_read_closed() || ready.is_error() => return,
-                Err(_) => return,
+                Ok(ready) if ready.is_error() => return true,
+                Ok(ready) if ready.is_read_closed() => return false,
+                Err(_) => return true,
                 _ => {}
             }
             match self.stream.peek(&mut byte).await {
-                Ok(0) | Err(_) => return,
+                Ok(0) => return false,
+                Err(_) => return true,
                 Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(25)).await,
             }
         }
@@ -254,17 +268,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disconnect_watch_cancels_without_consuming_pipeline_bytes() {
+    async fn report1204_half_close_preserves_pipeline_bytes_without_killing() {
         let (mut client, mut server) = pair().await;
         let registry = crate::engine::session_registry::SessionRegistry::new();
         let session = registry.register(1, "root".into(), "localhost".into(), "test".into());
         let _watch = PeerDisconnectWatch::new(&server, Arc::clone(&session)).unwrap();
         client.write_all(b"queued command").await.unwrap();
         client.shutdown().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), session.notified())
-            .await
-            .unwrap();
-        assert!(session
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!session
             .kill_flag()
             .load(std::sync::atomic::Ordering::Acquire));
         let mut bytes = Vec::new();

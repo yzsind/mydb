@@ -1074,6 +1074,7 @@ impl Coordinator {
                 } else {
                     let operation = repo.root.join("staging").join(&base_id);
                     fs::create_dir(&operation).map_err(|e| io_err("create base operation", e))?;
+                    super::gc::own_staged_base(&repo, &base_id)?;
                     operation
                 };
                 let mut stream_id = None;

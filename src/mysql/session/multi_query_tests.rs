@@ -487,7 +487,7 @@ async fn cached_binary_select_waits_for_partition_ddl_without_blocking_runtime()
 }
 
 #[tokio::test]
-async fn audit1022_self_kill_query_does_not_cancel_the_next_batch_statement() {
+async fn report1204_self_kill_query_reports_error_and_preserves_next_command() {
     let mut h = Harness::new(0).await;
     h.session.connection_id = 100_001;
     h.session.context.connection_id = 100_001;
@@ -505,8 +505,11 @@ async fn audit1022_self_kill_query_does_not_cancel_the_next_batch_statement() {
     h.session.kill_flag = Arc::clone(handle.kill_flag());
     h.session.handle = Some(handle);
     h.query("KILL QUERY 100001; SELECT 7").await;
-    h.ok(1, 0, 0, true).await;
-    h.scalar(2, "7", false).await;
+    h.error(1, 1317).await;
+    // Harness::query bypasses the command loop's completed-command boundary.
+    h.session.context.refresh_cancel_generations();
+    h.query("SELECT 7").await;
+    h.scalar(1, "7", false).await;
 }
 
 #[tokio::test]

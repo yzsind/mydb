@@ -3746,9 +3746,9 @@ fn auth_query_required_privileges<'q>(
         .collect()
 }
 
-/// `KEYRING_*` functions operate on one process-wide key store with no
-/// per-account ownership, so any statement invoking them needs the global
-/// EXECUTE privilege (the MySQL keyring UDF requirement).
+/// `KEYRING_*` functions operate on one process-wide store with
+/// account-scoped keys, and every invocation also needs global EXECUTE
+/// (the MySQL keyring UDF requirement).
 pub(in crate::engine::executor) fn statement_calls_keyring_function(statement: &Statement) -> bool {
     struct Find(bool);
     impl crate::parser::visit::AstVisitor for Find {
@@ -10817,8 +10817,13 @@ pub(super) fn execute_qualified_statement(
                 id,
                 matches!(target, KillTarget::Query),
             )?;
-            if id == session.connection_id && matches!(target, KillTarget::Connection) {
-                session.close_after_response = true;
+            if id == session.connection_id {
+                if matches!(target, KillTarget::Connection) {
+                    session.close_after_response = true;
+                } else {
+                    return Err(crate::error::catalog::ER_QUERY_INTERRUPTED
+                        .error("Query execution was interrupted"));
+                }
             }
             Ok(QueryResponse::Ok)
         }

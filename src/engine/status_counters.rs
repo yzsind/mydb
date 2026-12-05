@@ -398,6 +398,7 @@ pub(crate) enum ComKind {
     ShowFields,
     ShowKeys,
     Explain,
+    ExplainOther,
     Analyze,
     Check,
     Optimize,
@@ -449,6 +450,7 @@ const COM_NAMES: &[&str] = &[
     "Com_show_databases",
     "Com_show_fields",
     "Com_show_keys",
+    "Com_explain",
     "Com_explain_other",
     "Com_analyze",
     "Com_check",
@@ -842,7 +844,12 @@ pub(crate) fn classify_query_com(sql: &str) -> Option<ComKind> {
     } else if ci("truncate") {
         ComKind::Truncate
     } else if ci("explain") || ci("describe") || ci("desc") {
-        ComKind::Explain
+        let tail = strip_leading_noise(&rest[word.len()..]);
+        if leading_word(tail).eq_ignore_ascii_case("for") {
+            ComKind::ExplainOther
+        } else {
+            ComKind::Explain
+        }
     } else if ci("analyze") {
         ComKind::Analyze
     } else if ci("check") {
@@ -965,7 +972,8 @@ pub(crate) fn classify_statement_com(statement: &crate::parser::Statement) -> Op
         S::ShowDatabases { .. } => ComKind::ShowDatabases,
         S::ShowColumns { .. } | S::Describe { .. } => ComKind::ShowFields,
         S::ShowIndex { .. } => ComKind::ShowKeys,
-        S::Explain { .. } | S::ExplainForConnection { .. } => ComKind::Explain,
+        S::Explain { .. } => ComKind::Explain,
+        S::ExplainForConnection { .. } => ComKind::ExplainOther,
         S::AnalyzeTable { .. } => ComKind::Analyze,
         S::CheckTable { .. } => ComKind::Check,
         S::OptimizeTable { .. } => ComKind::Optimize,
@@ -1332,4 +1340,22 @@ mod tests {
         assert!(!pfs_global.iter().any(|value| value == "Com_select"));
         assert!(pfs_global.iter().any(|value| value == "Com_stmt_reprepare"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn report1204_explain_counters_are_distinct() {
+    assert_eq!(
+        classify_query_com("EXPLAIN SELECT 1"),
+        Some(ComKind::Explain)
+    );
+    assert_eq!(
+        classify_query_com("EXPLAIN /* a */ FOR CONNECTION 7"),
+        Some(ComKind::ExplainOther)
+    );
+    assert_eq!(COM_NAMES[ComKind::Explain as usize], "Com_explain");
+    assert_eq!(
+        COM_NAMES[ComKind::ExplainOther as usize],
+        "Com_explain_other"
+    );
 }

@@ -16716,6 +16716,7 @@ mod tests {
             let mut decoder = PacketCodec::plain();
             if compressed {
                 decoder.enable_zlib_compression();
+                decoder.expect_compressed_sequence(254);
             }
             for (sequence, payload) in [
                 (254, b"one".as_slice()),
@@ -16746,6 +16747,7 @@ mod tests {
                     let mut codec = PacketCodec::plain();
                     if compressed {
                         codec.enable_zlib_compression();
+                        codec.expect_compressed_sequence(4);
                     }
                     let mut batch = codec.batch_writer(&mut writer);
                     let next = write_cancellable_stream_packet(
@@ -16787,6 +16789,7 @@ mod tests {
                     let mut codec = PacketCodec::plain();
                     if compressed {
                         codec.enable_zlib_compression();
+                        codec.expect_compressed_sequence(4);
                     }
                     let mut input = bytes.as_slice();
                     let row = codec.read_packet(&mut input).await.unwrap().unwrap();
