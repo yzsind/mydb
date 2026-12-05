@@ -321,7 +321,11 @@ impl Database {
         // This is only a routing hint, before the statement owns a table
         // lock. A peer may be replacing index files in this physical
         // generation; never open or fault an index during that window.
-        Ok(self.heap_page_count(table.id) <= 1)
+        Ok(!self.shadow_generation_requires_redo() && self.heap_page_count(table.id) <= 1)
+    }
+
+    fn shadow_generation_requires_redo(&self) -> bool {
+        self.capture.redo_required() || crate::repl::physical_replication_active()
     }
 
     fn table_is_physically_empty_for_shadow_load(
@@ -346,6 +350,13 @@ impl Database {
         index_estimates: Option<&[usize]>,
     ) -> Result<Option<ShadowGenerationBuilder>, QueryError> {
         self.acquire_table_exclusive(txn_id, table.id)?;
+        // Private file swaps have no row images in WAL. A replica or protected
+        // backup must use the ordinary, fully logged loader even on an empty
+        // table. Recheck here: the executor's earlier routing hint is stale
+        // if WAL protection was enabled while it waited for the table lock.
+        if self.shadow_generation_requires_redo() {
+            return Ok(None);
+        }
         if !self.table_is_physically_empty_for_shadow_load(&table)? {
             // No private id, file, row or WAL mutation has happened. The
             // caller can append normally under the retained X lock instead
@@ -597,6 +608,16 @@ impl ShadowGenerationBuilder {
                     sync_private_index_file(&path)?;
                 }
             }
+        }
+        // Reuse the reduced-redo transaction's commit fence as well: enabling
+        // WAL consumers after this check must reject COMMIT and restore the
+        // previous generation, rather than publish an unstreamable load.
+        register_reduced_redo_txn(&self.db.log, self.txn_id);
+        if self.db.shadow_generation_requires_redo() {
+            return Err(error(
+                crate::error::catalog::ER_INNODB_REDO_DISABLED,
+                "private bulk generation cannot publish after WAL protection is enabled; retry the load with full redo",
+            ));
         }
         let (old_to_backup, shadow_to_live) = self.db.shadow_generation_swap_paths(
             &self.live_table,
@@ -871,6 +892,49 @@ impl Drop for PublishedShadowGeneration {
 #[cfg(test)]
 mod shadow_generation_tests {
     use super::*;
+
+    #[test]
+    fn audit_native_shadow_load_rechecks_wal_consumers_before_publication_and_commit() {
+        use crate::engine::{QueryResponse, StorageQueryEngine};
+        for boundary in ["begin", "publish", "commit"] {
+            let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+            let engine = StorageQueryEngine::open(dir.path()).unwrap();
+            engine.execute("CREATE TABLE shadow_fence(id INT)").unwrap();
+            let db = engine.database_for_replication();
+            let table = db.table("test.shadow_fence").unwrap();
+            let txn = db.begin_dml_txn().unwrap();
+            if boundary == "begin" {
+                // Models a consumer enabled after the routing hint was read.
+                assert!(db.table_may_be_empty_for_shadow_load(&table).unwrap());
+                db.capture.active.store(true, Ordering::Release);
+                assert!(db.try_begin_shadow_generation(txn.txn_id, table, None).unwrap().is_none());
+            } else {
+                let mut builder = db.try_begin_shadow_generation(txn.txn_id, table.clone(), None).unwrap().unwrap();
+                let payload = crate::storage::encode_visible_row_payload(&[Value::Int(7)], &table.row_codec, txn.txn_id).unwrap();
+                let rows = builder.heap_appender().append_batch(0, vec![payload]).unwrap();
+                builder.feed_prepared_batch(Vec::new(), &rows).unwrap();
+                if boundary == "publish" {
+                    db.capture.active.store(true, Ordering::Release);
+                    assert!(builder.finish_and_publish().err().unwrap().is(crate::error::catalog::ER_INNODB_REDO_DISABLED));
+                } else {
+                    let published = builder.finish_and_publish().unwrap();
+                    db.capture.active.store(true, Ordering::Release);
+                    assert!(db.commit_txn(txn.txn_id).unwrap_err().is(crate::error::catalog::ER_INNODB_REDO_DISABLED));
+                    published.rollback_uncommitted();
+                }
+            }
+            db.capture.active.store(false, Ordering::Release);
+            db.rollback_txn(txn.txn_id).unwrap();
+            let QueryResponse::ResultSet(rows) = engine.execute("SELECT COUNT(*) FROM shadow_fence").unwrap() else { panic!() };
+            assert_eq!(rows.rows, vec![vec![Value::Int(0)]], "{boundary}");
+            engine.execute("INSERT INTO shadow_fence VALUES(9)").unwrap();
+            db.checkpoint().unwrap();
+            drop(engine);
+            let reopened = StorageQueryEngine::open(dir.path()).unwrap();
+            let QueryResponse::ResultSet(rows) = reopened.execute("SELECT id FROM shadow_fence").unwrap() else { panic!() };
+            assert_eq!(rows.rows, vec![vec![Value::Int(9)]], "{boundary}");
+        }
+    }
 
     fn relative(path: &str) -> String {
         path.to_string()

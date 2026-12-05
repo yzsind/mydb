@@ -288,14 +288,17 @@ fn reduced_redo_files(log: &Arc<crate::wal::LogMutex>, txn_id: u64) -> Vec<Arc<B
 
 fn begin_txn_redo_policy(log: &Arc<crate::wal::LogMutex>, txn_id: u64) {
     if !current_redo_enabled() {
-        let key = txn_wal_buffer_key(log, txn_id);
-        if reduced_redo_txn_shard(key)
-            .lock()
-            .insert(key, HashSet::new())
-            .is_none()
-        {
-            REDUCED_REDO_TRANSACTIONS.fetch_add(1, Ordering::Relaxed);
-        }
+        register_reduced_redo_txn(log, txn_id);
+    }
+}
+
+fn register_reduced_redo_txn(log: &Arc<crate::wal::LogMutex>, txn_id: u64) {
+    let key = txn_wal_buffer_key(log, txn_id);
+    if let std::collections::hash_map::Entry::Vacant(entry) =
+        reduced_redo_txn_shard(key).lock().entry(key)
+    {
+        entry.insert(HashSet::new());
+        REDUCED_REDO_TRANSACTIONS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
