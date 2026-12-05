@@ -11,7 +11,7 @@ use output::{Format, Options, Renderer};
 use rustyline::{error::ReadlineError, Editor};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write},
+    io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -55,6 +55,20 @@ impl From<mysql::Error> for CliError {
             },
             e => Self::input(format!("connection error: {e}")),
         }
+    }
+}
+
+struct UploadReader<'a> {
+    file: File,
+    cancel: &'a cancel::Cancellation,
+}
+
+impl Read for UploadReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.interrupted() {
+            return Err(io::Error::other("upload interrupted"));
+        }
+        self.file.read(buffer)
     }
 }
 
@@ -127,6 +141,30 @@ impl App {
             control_opts,
             options,
         })
+    }
+
+    fn upload_file(&mut self, sql: &str, path: &Path) -> Result<()> {
+        let file = File::open(path)
+            .map_err(|error| CliError::input(format!("{}: {error}", path.display())))?;
+        self.cancel.begin(self.conn.connection_id());
+        let result = self.conn.prep(sql).and_then(|statement| {
+            self.conn.exec_single_reader(
+                statement,
+                UploadReader {
+                    file,
+                    cancel: &self.cancel,
+                },
+            )
+        });
+        if self.cancel.finish() {
+            return Err(CliError {
+                message: "Upload interrupted".into(),
+                code: 130,
+                fatal: true,
+                reported: false,
+            });
+        }
+        result.map_err(Into::into)
     }
 
     fn run_sql(&mut self, statement: Statement, out: &mut impl Write) -> Result<()> {
@@ -577,6 +615,7 @@ fn run() -> Result<i32> {
     let interactive = io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && args.execute.is_empty()
+        && args.upload_file.is_none()
         && !args.batch;
     let mut app = App::connect(args, interactive)?;
     let stdout = io::stdout();
@@ -586,7 +625,7 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let mut scanner = Scanner::new(app.args.delimiter.clone());
-    if app.args.execute.is_empty() {
+    if app.args.execute.is_empty() && app.args.upload_file.is_none() {
         app.read_input(io::stdin().lock(), &mut scanner, "<stdin>", &mut out)?;
     } else {
         for (i, text) in std::mem::take(&mut app.args.execute)
@@ -603,6 +642,11 @@ fn run() -> Result<i32> {
             if app.quit {
                 break;
             }
+        }
+    }
+    if !app.quit {
+        if let (Some(sql), Some(path)) = (app.args.upload_sql.take(), app.args.upload_file.take()) {
+            app.upload_file(&sql, &path)?;
         }
     }
     out.flush()?;

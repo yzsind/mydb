@@ -25049,16 +25049,15 @@ fn m5_compress_off_matches_known_values_oracle() {
 
 #[test]
 fn m5_compressed_multipage_chain_and_substring() {
-    // Multipage compressed chains round-trip; read_chain_range falls back to full decode
-    // then slicing, preserving partial materialization semantics.
+    // Both the compressed input and the decoder's history cross page or
+    // window boundaries. A range read retains just the requested bytes.
     std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
     std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
     std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
-    // Compressible data spans multiple pages after decompression, with raw size 500KB.
-    let payload: Vec<u8> = (0..500_000u32).map(|i| (i % 64) as u8).collect();
+    let payload: Vec<u8> = (0..5_000_000u32).map(|i| (i % 64) as u8).collect();
     let txn = db.begin_txn().unwrap();
     db.insert_rows(
         txn,
@@ -25087,14 +25086,41 @@ fn m5_compressed_multipage_chain_and_substring() {
         db.lob_column_byte_length(table_id, row_id, 1).unwrap(),
         Some(payload.len() as u64)
     );
-    // Partial compressed reads decode the chain then slice [123456,123456+1000).
-    let sub = db
-        .lob_column_substring(table_id, row_id, 1, &ColumnKind::VarBytes, 123_456, 1_000)
-        .unwrap()
-        .unwrap();
-    assert_eq!(sub, Value::Bytes(payload[123_456..124_456].to_vec()));
+    for start in [0, 65_500, 4_999_000] {
+        let sub = db
+            .lob_column_substring(table_id, row_id, 1, &ColumnKind::VarBytes, start, 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sub,
+            Value::Bytes(payload[start as usize..start as usize + 1_000].to_vec())
+        );
+    }
     db.buffer_pool.shutdown_flusher();
     std::mem::forget(db);
+}
+
+#[test]
+fn lob_multi_page_reservation_preserves_bytes_and_reuses_pages() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = m5_open_db(dir.path(), DurabilityMode::Memory);
+    let table_id = m3_lob_table(&db);
+    let batch = LOB_STREAM_BATCH_PAGES * OVFL_PAGE_PAYLOAD;
+    db.with_overflow_mut(table_id, |overflow| {
+        let data = vec![19; batch + 1];
+        let lob = overflow.allocate_chain_compressible(&data, false)?;
+        assert_eq!(
+            overflow.read_chain_range(lob, batch as u64 - 2, 3)?,
+            vec![19; 3]
+        );
+        overflow.free_chain(lob)?;
+        let reused = overflow.allocate_chain_compressible(&data, false)?;
+        assert_eq!(reused.first_page_id, lob.first_page_id);
+        assert_ne!(reused.generation, lob.generation);
+        overflow.free_chain(reused)
+    })
+    .unwrap();
+    db.buffer_pool.shutdown_flusher();
 }
 
 #[test]

@@ -344,6 +344,43 @@ const INDEX_META_MAGIC: u32 = 0x4d_49_4d_34;
 // Single slot entry: u16 little-endian byte offset of an entry,
 // relative to the start of the page payload.
 const SLOT_OFFSET_BYTES: usize = 4;
+// A generic internal node must be able to hold two separators, including
+// their RowIds, child pointers and slots. A key which fits a leaf alone
+// can otherwise fail when promoted, after a split has written both leaves.
+pub(crate) const BTREE_MAX_PAGE_KEY_BYTES: usize =
+    (PAGE_SIZE - INTERNAL_HEADER_BYTES) / 2 - ROW_ID_V7_ENCODED_LEN - 8 - SLOT_OFFSET_BYTES;
+
+#[inline]
+fn validate_btree_page_key_bytes(bytes: usize) -> Result<(), QueryError> {
+    if bytes > BTREE_MAX_PAGE_KEY_BYTES {
+        return Err(error(
+            crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+            "encoded B-tree key is too large for a page separator",
+        ));
+    }
+    Ok(())
+}
+
+#[inline]
+fn validate_btree_insert_key(key: &IndexKey) -> Result<(), QueryError> {
+    if key.0.len() > u8::MAX as usize {
+        return Err(error(
+            crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+            "index key has too many parts",
+        ));
+    }
+    validate_btree_page_key_bytes(encoded_btree_page_key_len(key))
+}
+
+#[inline]
+fn validate_btree_batch_inserts(entries: &[IndexBatchEntry]) -> Result<(), QueryError> {
+    for entry in entries {
+        if entry.kind == WalIndexOpKind::Insert {
+            validate_btree_insert_key(&entry.key)?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct IndexRawSlot {
@@ -3842,13 +3879,8 @@ impl IndexFile {
                     Ok(())
                 };
             produce(&mut |key, row_id| {
+                validate_btree_page_key_bytes(key.len())?;
                 let entry_bytes = key.len() + row_id_v7_encoded_len(row_id) + SLOT_OFFSET_BYTES;
-                if LEAF_HEADER_BYTES.saturating_add(entry_bytes) > PAGE_SIZE {
-                    return Err(error(
-                        crate::error::catalog::ER_TOO_BIG_ROWSIZE,
-                        "index entry exceeds page size",
-                    ));
-                }
                 if !leaf.slots.is_empty()
                     && leaf.offset + leaf.slots.len() * SLOT_OFFSET_BYTES + entry_bytes > PAGE_SIZE
                 {
@@ -4127,6 +4159,7 @@ impl IndexFile {
                 }],
             );
         }
+        validate_btree_insert_key(&key)?;
         let entry = IndexEntry { key, row_id };
         match self.try_insert_entries_buffered(txn_id, std::slice::from_ref(&entry), wal_owner)? {
             Some(BufferedIndexInsert::Complete) => Ok(()),
@@ -4233,6 +4266,7 @@ impl IndexFile {
             let _mutation = self.begin_mutation();
             return spatial.apply(txn_id, entries);
         }
+        validate_btree_batch_inserts(&entries)?;
         if let Some(log) = &self.online_build_log {
             log.record(entries);
             return Ok(());
@@ -4260,6 +4294,7 @@ impl IndexFile {
             let _mutation = self.begin_mutation();
             return spatial.apply(txn_id, entries);
         }
+        validate_btree_batch_inserts(&entries)?;
         if let Some(log) = &self.online_build_log {
             log.record(entries);
             return Ok(());
@@ -4388,6 +4423,7 @@ impl IndexFile {
         entries: Vec<IndexBatchEntry>,
         lsn: u64,
     ) -> Result<(), QueryError> {
+        validate_btree_batch_inserts(&entries)?;
         if let Some(log) = &self.online_build_log {
             log.record(entries);
             return Ok(());
@@ -5041,6 +5077,9 @@ impl IndexFile {
         exclusive_handle: bool,
         wal_owner: Option<&Database>,
     ) -> Result<(), QueryError> {
+        for entry in &entries {
+            validate_btree_insert_key(&entry.key)?;
+        }
         if let Some(log) = &self.online_build_log {
             log.record(entries.into_iter().map(|entry| IndexBatchEntry {
                 kind: WalIndexOpKind::Insert,
@@ -6015,12 +6054,7 @@ impl IndexFile {
                     )
                 })?;
                 let len = encoded_materialized_leaf_key_len(payload)?;
-                if LEAF_HEADER_BYTES + len + ROW_ID_V7_ENCODED_LEN + SLOT_OFFSET_BYTES > PAGE_SIZE {
-                    return Err(error(
-                        crate::error::catalog::ER_TOO_BIG_ROWSIZE,
-                        "index entry exceeds page size",
-                    ));
-                }
+                validate_btree_page_key_bytes(len)?;
                 Ok(len)
             })
             .collect::<Result<Vec<_>, QueryError>>()?;
@@ -6201,7 +6235,9 @@ impl IndexFile {
                     "interned index key has no materialized payload",
                 )
             })?;
-            let entry_bytes = encoded_materialized_leaf_key_len(payload)?
+            let key_bytes = encoded_materialized_leaf_key_len(payload)?;
+            validate_btree_page_key_bytes(key_bytes)?;
+            let entry_bytes = key_bytes
                 .saturating_add(row_id_v7_encoded_len(interned_record_row_id(record)))
                 .saturating_add(SLOT_OFFSET_BYTES);
             if !current.is_empty() && current_bytes.saturating_add(entry_bytes) > PAGE_SIZE {
@@ -6254,6 +6290,7 @@ impl IndexFile {
         let mut chunk = CompactChunkAccum::new();
         for entry in entries {
             let entry = entry?;
+            validate_btree_insert_key(&entry.key)?;
             let proposed = chunk.size_with(&entry);
             if !current.is_empty() && proposed > PAGE_SIZE {
                 let next_page_id = self.reserve_page_id()?;
@@ -6318,6 +6355,7 @@ impl IndexFile {
         let mut current = Vec::new();
         let mut chunk = CompactChunkAccum::new();
         for entry in entries {
+            validate_btree_insert_key(&entry.key)?;
             let proposed = chunk.size_with(&entry);
             if !current.is_empty() && proposed > PAGE_SIZE {
                 let next_page_id = self.reserve_page_id()?;
@@ -6393,6 +6431,7 @@ impl IndexFile {
         let mut chunk = CompactChunkAccum::new();
         for entry in entries {
             let entry = entry?;
+            validate_btree_insert_key(&entry.key)?;
             let proposed = chunk.size_with(&entry);
             if !current.is_empty() && proposed > PAGE_SIZE {
                 let next_page_id = self.reserve_page_id()?;
@@ -6706,7 +6745,7 @@ impl IndexFile {
             } else {
                 encoded_index_entry_len(&child.1)
             };
-            let child_len = 8 + separator_len;
+            let child_len = 8 + separator_len + SLOT_OFFSET_BYTES;
             if !current.is_empty() && current_bytes + child_len > PAGE_SIZE {
                 let (first, page) = build_bulk_internal_page(&current)?;
                 write(page_id, page)?;
@@ -6715,7 +6754,9 @@ impl IndexFile {
                 current = Vec::new();
                 current_bytes = INTERNAL_HEADER_BYTES;
             }
-            current_bytes += child_len + SLOT_OFFSET_BYTES;
+            if !current.is_empty() {
+                current_bytes += child_len;
+            }
             current.push(child);
         }
         if !current.is_empty() {
@@ -9844,6 +9885,11 @@ impl IndexFile {
         kind: WalIndexOpKind,
         entries: &[IndexEntry],
     ) -> Result<Option<u64>, QueryError> {
+        if kind == WalIndexOpKind::Insert {
+            for entry in entries {
+                validate_btree_insert_key(&entry.key)?;
+            }
+        }
         if self.durability == DurabilityMode::Memory {
             return Ok(None);
         }
@@ -10586,13 +10632,14 @@ impl IndexFile {
         leaf: IndexLeafPage,
         path: Vec<(u64, usize)>,
     ) -> Result<(), QueryError> {
-        if leaf.entries.len() < 2 {
-            return Err(error(
+        let split = leaf_split_position(&leaf.entries, index_fillfactor_pct()).ok_or_else(|| {
+            error(
                 crate::error::catalog::ER_TOO_BIG_ROWSIZE,
-                "index entry is too large for a leaf page",
-            ));
-        }
-        self.with_structural_recovery(|| self.split_leaf_guarded(txn_id, page_id, leaf, path))
+                "index leaf cannot be split into two fitting pages",
+            )
+        })?;
+        validate_btree_insert_key(&leaf.entries[split].key)?;
+        self.with_structural_recovery(|| self.split_leaf_guarded(txn_id, page_id, leaf, path, split))
     }
 
     fn split_leaf_guarded(
@@ -10601,15 +10648,8 @@ impl IndexFile {
         page_id: u64,
         mut leaf: IndexLeafPage,
         path: Vec<(u64, usize)>,
+        split: usize,
     ) -> Result<(), QueryError> {
-        // Keep the split balanced unless the operator explicitly selected a
-        // different global fill factor. Treating every current rightmost leaf
-        // as an append-only leaf is unsafe under concurrent disjoint key
-        // ranges: the identity of the right edge moves between writers and a
-        // biased split leaves the page that the other writers soon revisit
-        // unnecessarily sparse. That increases buffer churn precisely when
-        // the pool is small.
-        let split = split_entries_at_pct(&leaf.entries, index_fillfactor_pct());
         let right_entries = leaf.entries.split_off(split);
         let separator = right_entries.first().cloned().ok_or_else(|| {
             error(
@@ -10708,45 +10748,21 @@ impl IndexFile {
         mut internal: IndexInternalPage,
         path: Vec<(u64, usize)>,
     ) -> Result<(), QueryError> {
-        let split = (internal.children.len() / 2).clamp(1, internal.children.len() - 1);
+        if internal.keys.len() + 1 != internal.children.len() {
+            self.recompute_internal_keys(&mut internal)?;
+        }
+        let preferred = (internal.children.len() / 2).clamp(1, internal.children.len() - 1) - 1;
+        let split = internal_separator_position(&internal.keys, preferred).ok_or_else(|| {
+            error(
+                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+                "index internal page cannot be split into two fitting pages",
+            )
+        })? + 1;
         let right_children = internal.children.split_off(split);
-        let (right, separator) =
-            if internal.keys.len() + 1 == internal.children.len() + right_children.len() {
-                // `keys[i]` already separates `children[i]` from `children[i + 1]`.
-                // Splitting between children `split - 1` and `split` therefore
-                // only partitions the existing separators; re-reading every
-                // child's first entry would turn a single split into
-                // O(fan-out) page pins (cold disk reads under a write guard).
-                let right_keys = internal.keys.split_off(split);
-                let separator = internal.keys.pop().ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_GET_ERRNO,
-                        "index internal split has no separator",
-                    )
-                })?;
-                (
-                    IndexInternalPage::new_generic(right_keys, right_children),
-                    separator,
-                )
-            } else {
-                self.recompute_internal_keys(&mut internal)?;
-                let mut right = IndexInternalPage::new_generic(Vec::new(), right_children);
-                self.recompute_internal_keys(&mut right)?;
-                let separator = self
-                    .first_entry_of_page(*right.children.first().ok_or_else(|| {
-                        error(
-                            crate::error::catalog::ER_GET_ERRNO,
-                            "index internal split has no child",
-                        )
-                    })?)?
-                    .ok_or_else(|| {
-                        error(
-                            crate::error::catalog::ER_GET_ERRNO,
-                            "index internal split has empty child",
-                        )
-                    })?;
-                (right, separator)
-            };
+        let right_keys = internal.keys.split_off(split);
+        let separator = internal.keys.pop().expect("selected separator exists");
+        let right = IndexInternalPage::new_generic(right_keys, right_children);
+        let internal = IndexInternalPage::new_generic(internal.keys, internal.children);
         let right_id = self.alloc_page(txn_id)?;
         self.write_page(txn_id, page_id, IndexPage::Internal(internal))?;
         self.write_page(txn_id, right_id, IndexPage::Internal(right))?;
@@ -12851,8 +12867,14 @@ fn encoded_index_entry_len(entry: &IndexEntry) -> usize {
     // v10: 1B u8 part_count + key parts + RowId (varint page_id + u16
     // slot + u16 gen). `page_table_id` lives once in the page header,
     // not per entry.
-    1 + entry.key.0.iter().map(encoded_key_part_len).sum::<usize>()
-        + row_id_v7_encoded_len(entry.row_id)
+    encoded_btree_page_key_len(&entry.key) + row_id_v7_encoded_len(entry.row_id)
+}
+
+#[inline]
+fn encoded_btree_page_key_len(key: &IndexKey) -> usize {
+    key.0.iter().fold(1usize, |total, part| {
+        total.saturating_add(encoded_key_part_len(part))
+    })
 }
 
 fn date_index_entry(days: i32, row_id: RowId) -> IndexEntry {
@@ -13062,66 +13084,17 @@ fn encoded_internal_page_len(page: &IndexInternalPage) -> usize {
             let (l, _b, a) = resolve_entry_layout_full(KEY_LAYOUT_GENERIC, 0, None, &page.keys);
             (l, a)
         };
-    let mut prefix_bytes = 0usize;
-    let per_entry_bytes: usize = match effective_layout {
-        KEY_LAYOUT_COMPACT_TIME_U32 => page
-            .keys
-            .iter()
-            .map(|e| compact_time_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_DATE_U16 => page
-            .keys
-            .iter()
-            .map(|e| compact_date_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_DECIMAL_I32 => page
-            .keys
-            .iter()
-            .map(|e| compact_decimal_i32_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_DECIMAL_I64 => page
-            .keys
-            .iter()
-            .map(|e| compact_decimal_i64_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_INT_U16 => page
-            .keys
-            .iter()
-            .map(|e| compact_int_u16_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_INT_U32 => page
-            .keys
-            .iter()
-            .map(|e| compact_int_u32_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_UINT_U16 => page
-            .keys
-            .iter()
-            .map(|e| compact_uint_u16_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_UINT_U32 => page
-            .keys
-            .iter()
-            .map(|e| compact_uint_u32_entry_bytes(e.row_id))
-            .sum(),
-        KEY_LAYOUT_COMPACT_INT2 => {
-            prefix_bytes = COMPACT_INT2_PREFIX_BYTES;
-            let (w1, w2) = match effective_aux {
-                Some(a) => (a.width1, a.width2),
-                None => (4, 4),
-            };
-            page.keys
-                .iter()
-                .map(|e| compact_int2_entry_bytes(w1, w2, e.row_id))
-                .sum()
-        }
-        _ => page.keys.iter().map(encoded_index_entry_len).sum(),
-    };
-    INTERNAL_HEADER_BYTES
-        + prefix_bytes
-        + per_entry_bytes
-        + page.keys.len() * 8
-        + page.keys.len() * SLOT_OFFSET_BYTES
+    encoded_internal_keys_len(&page.keys, effective_layout, effective_aux)
+}
+
+fn encoded_internal_keys_len(
+    keys: &[IndexEntry],
+    layout: u8,
+    aux: Option<LayoutAux>,
+) -> usize {
+    IndexLeafPage::compute_encoded_size(keys, layout, aux) - LEAF_HEADER_BYTES
+        + INTERNAL_HEADER_BYTES
+        + keys.len() * 8
 }
 
 fn build_bulk_internal_page(
@@ -13183,6 +13156,97 @@ fn split_entries_at_pct(entries: &[IndexEntry], pct: u8) -> usize {
         }
     }
     entries.len() / 2
+}
+
+fn leaf_split_position(entries: &[IndexEntry], fillfactor: u8) -> Option<usize> {
+    if entries.len() < 2 {
+        return None;
+    }
+    let fits = |keys: &[IndexEntry]| {
+        let (layout, _, aux) = resolve_entry_layout_full(KEY_LAYOUT_GENERIC, 0, None, keys);
+        IndexLeafPage::compute_encoded_size(keys, layout, aux) <= PAGE_SIZE
+    };
+    let preferred = split_entries_at_pct(entries, fillfactor);
+    fitting_split(entries, preferred, 1, entries.len() - 1, 0, fits)
+}
+
+fn internal_separator_position(keys: &[IndexEntry], preferred: usize) -> Option<usize> {
+    let last = keys.len().checked_sub(1)?;
+    let fits = |keys: &[IndexEntry]| {
+        let (layout, _, aux) = resolve_entry_layout_full(KEY_LAYOUT_GENERIC, 0, None, keys);
+        encoded_internal_keys_len(keys, layout, aux) <= PAGE_SIZE
+    };
+    fitting_split(keys, preferred, 0, last, 1, fits)
+}
+
+/// Pick the requested boundary if both resulting pages fit. When record
+/// sizes vary, a count or fill-factor midpoint can overflow only one side.
+fn fitting_split(
+    entries: &[IndexEntry],
+    preferred: usize,
+    min: usize,
+    max: usize,
+    promoted: usize,
+    fits: impl Fn(&[IndexEntry]) -> bool,
+) -> Option<usize> {
+    let mut low = min;
+    let mut high = max;
+    let mut split = preferred.clamp(low, high);
+    loop {
+        if !fits(&entries[..split]) {
+            high = split.checked_sub(1)?;
+        } else if !fits(&entries[split + promoted..]) {
+            low = split + 1;
+        } else {
+            return Some(split);
+        }
+        if low > high {
+            return None;
+        }
+        split = low + (high - low) / 2;
+    }
+}
+
+#[cfg(test)]
+mod index_page_admission_tests {
+    use super::*;
+
+    fn entry(id: u32, size: usize) -> IndexEntry {
+        IndexEntry {
+            key: IndexKey::from(vec![KeyPart::Bytes(vec![id as u8; size])]),
+            row_id: RowId {
+                page_id: id,
+                slot_id: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn btree_page_admission_uses_separator_budget_and_replans_biased_splits() {
+        let max_payload = BTREE_MAX_PAGE_KEY_BYTES - 6;
+        assert!(validate_btree_insert_key(&entry(1, max_payload).key).is_ok());
+        assert!(validate_btree_insert_key(&entry(1, max_payload + 1).key).is_err());
+
+        let entries = vec![entry(1, max_payload), entry(2, 7000), entry(3, 4000), entry(4, 1000)];
+        assert_eq!(split_entries_at_pct(&entries, 90), 3);
+        let split = leaf_split_position(&entries, 90).unwrap();
+        assert_ne!(split, 3);
+        assert!(IndexLeafPage::compute_encoded_size(&entries[..split], KEY_LAYOUT_GENERIC, None) <= PAGE_SIZE);
+        assert!(IndexLeafPage::compute_encoded_size(&entries[split..], KEY_LAYOUT_GENERIC, None) <= PAGE_SIZE);
+
+        let entries = vec![
+            entry(1, 32),
+            entry(2, 32),
+            entry(3, 32),
+            entry(4, max_payload),
+            entry(5, max_payload),
+            entry(6, max_payload / 2),
+        ];
+        let separator = internal_separator_position(&entries, 2).unwrap();
+        assert_ne!(separator, 2);
+        assert!(encoded_internal_keys_len(&entries[..separator], KEY_LAYOUT_GENERIC, None) <= PAGE_SIZE);
+        assert!(encoded_internal_keys_len(&entries[separator + 1..], KEY_LAYOUT_GENERIC, None) <= PAGE_SIZE);
+    }
 }
 
 /// Process-wide leaf split fill-factor (percent of bytes that stay on

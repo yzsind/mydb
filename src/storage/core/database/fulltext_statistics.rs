@@ -45,7 +45,6 @@ fn fulltext_document_statistics(
     index: &IndexSchema,
     values: &[Value],
 ) -> Result<(i64, std::collections::BTreeSet<String>), QueryError> {
-    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
     let meta = index
         .fulltext
         .as_ref()
@@ -56,27 +55,25 @@ fn fulltext_document_statistics(
     let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
     for name in &index.columns {
         let position = table.column_index(name)?;
-        let text: std::borrow::Cow<'_, str> = match values.get(position) {
-            None | Some(Value::Null) => continue,
-            Some(Value::String(s)) => std::borrow::Cow::Borrowed(s),
-            Some(Value::SmallString(s)) => std::borrow::Cow::Borrowed(
-                std::str::from_utf8(s).map_err(fulltext_statistics_error)?,
-            ),
-            Some(v) => std::borrow::Cow::Owned(v.to_display_string()),
+        let Some(text) = values
+            .get(position)
+            .and_then(crate::storage::fulltext::posting_text)
+        else {
+            continue;
         };
-        let _scratch = ControlledMemoryCharge::try_new(
-            ControlledMemoryCategory::StorageScratch,
-            text.len().saturating_mul(32).saturating_add(256),
-        )?;
-        for token in tokenizer.tokenize(&text) {
+        tokenizer.visit_positioned_tokens(&text, &mut |token, _| {
             length = length
                 .checked_add(1)
                 .ok_or_else(|| fulltext_statistics_error("document length overflow"))?;
-            if !terms.contains(&token) {
-                charge.add_non_spillable(96usize.saturating_add(token.len()))?;
-                terms.insert(token);
+            if length & 4095 == 0 {
+                crate::engine::cancel::check_cancelled()?;
             }
-        }
+            if !terms.contains(token.as_ref()) {
+                charge.add_non_spillable(96usize.saturating_add(token.len()))?;
+                terms.insert(token.into_owned());
+            }
+            Ok(())
+        })?;
     }
     Ok((length, terms))
 }
@@ -733,18 +730,27 @@ impl Database {
                 let pages = self.with_heap_read(storage_id, |heap| heap.page_count())?;
                 for lo in (0..pages).step_by(16) {
                     crate::engine::cancel::check_cancelled()?;
-                    let rows = self.scan_rows_storage_range(
-                        prepared,
-                        storage_id,
-                        snapshot,
-                        lo,
-                        (lo + 16).min(pages),
-                    )?;
+                    let hi = (lo + 16).min(pages);
+                    let mut rows = None;
                     for index in &indexes {
                         let prefix = self.fulltext_counter_prefix(prepared, index, storage_id)?;
+                        if self.stream_fulltext_statistics_range(
+                            prepared, index, storage_id, snapshot, txn.txn_id,
+                            FULLTEXT_COUNTER_SHARDS, &prefix, lo, hi,
+                        )? {
+                            #[cfg(test)]
+                            if let Some(hook) = self.fulltext_copy_statistics_test_hook.lock().unwrap().take() {
+                                hook.pause();
+                            }
+                            continue;
+                        }
+                        if rows.is_none() {
+                            rows = Some(self.scan_rows_storage_range(prepared, storage_id, snapshot, lo, hi)?);
+                        }
+                        let rows = rows.as_ref().expect("fallback rows loaded");
                         let mut deltas = std::collections::BTreeMap::<String, (i64, i64)>::new();
                         let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
-                        for row in &rows {
+                        for row in rows {
                             let (length, terms) =
                                 fulltext_document_statistics(prepared, index, &row.values)?;
                             let header = deltas.entry(String::new()).or_default();
@@ -857,12 +863,19 @@ impl Database {
                 corpus_table.indexes = vec![index.clone()];
                 let pages = self.with_heap_read(storage_id, |heap| heap.page_count())?;
                 for lo in (0..pages).step_by(16) {
+                    let hi = (lo + 16).min(pages);
+                    if self.stream_fulltext_statistics_range(
+                        table, index, storage_id, build_view, txn.txn_id,
+                        txn.txn_id % FULLTEXT_COUNTER_SHARDS, &prefix, lo, hi,
+                    )? {
+                        continue;
+                    }
                     let rows = self.scan_rows_storage_range(
                         table,
                         storage_id,
                         build_view,
                         lo,
-                        (lo + 16).min(pages),
+                        hi,
                     )?;
                     self.maintain_fulltext_statistics(
                         txn.txn_id,
@@ -883,5 +896,103 @@ impl Database {
             let _ = self.rollback_txn(txn.txn_id);
         }
         result
+    }
+
+    /// The offline writer barrier usually lets us consume the current row
+    /// directly. If a row needs undo or lacks a projected column, discard
+    /// the private range counters and use the regular snapshot path.
+    fn stream_fulltext_statistics_range(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        storage_id: u64,
+        txn: TxnView,
+        writer: u64,
+        shard: u64,
+        prefix: &[Value],
+        lo: u64,
+        hi: u64,
+    ) -> Result<bool, QueryError> {
+        let columns = index
+            .columns
+            .iter()
+            .map(|name| table.column_index(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let meta = index
+            .fulltext
+            .as_ref()
+            .ok_or_else(|| fulltext_statistics_error("missing tokenizer"))?;
+        let tokenizer = crate::storage::fulltext::build_tokenizer_from_meta(meta);
+        let mut cfg = crate::storage::fulltext::payload::config_from_meta(meta);
+        cfg.positions = false;
+        let overflow = self.overflow_handle(storage_id)?;
+        let collector = Arc::new(LobRefCollector::new());
+        let materializer: Arc<dyn LobMaterializer> = collector.clone();
+        use crate::storage::fulltext::payload::{FtPayload, PostingBuilder};
+        let mut frequencies = PostingBuilder::with_spill(&cfg, self.data_dir());
+        let mut totals = (0i64, 0i64);
+        let mut fallback = false;
+        self.with_heap_read(storage_id, |heap| {
+            with_lob_materializer(Some(materializer), || {
+                heap.scan_mvcc_columns_direct_range_impl(&columns, lo, hi, |row| {
+                    let refs = collector.take();
+                    if !self.row_version_visible(row.header, txn)?
+                        || columns.iter().any(|&column| column >= row.stored_count)
+                    {
+                        fallback = true;
+                        return Ok(true);
+                    }
+                    if row.header.is_deleted() {
+                        return Ok(false);
+                    }
+                    let texts = row
+                        .values
+                        .iter()
+                        .map(crate::storage::fulltext::posting_text)
+                        .collect::<smallvec::SmallVec<[_; 4]>>();
+                    let mut builder = PostingBuilder::with_spill(&cfg, self.data_dir());
+                    for (ordinal, (&column, text)) in columns.iter().zip(&texts).enumerate() {
+                        if let Some((_, lob)) = refs.iter().find(|(pos, _)| *pos == column) {
+                            builder.add_stream(tokenizer.as_ref(), ordinal, &mut |visit| {
+                                overflow.read().visit_chain(*lob, visit)
+                            })?;
+                        } else if let Some(text) = text {
+                            builder.add_inline(tokenizer.as_ref(), ordinal, text)?;
+                        }
+                    }
+                    let length = i64::try_from(builder.document_length())
+                        .map_err(|_| fulltext_statistics_error("document length overflow"))?;
+                    totals.0 += 1;
+                    totals.1 = totals
+                        .1
+                        .checked_add(length)
+                        .ok_or_else(|| fulltext_statistics_error("length delta overflow"))?;
+                    builder
+                        .finish(|token, _| frequencies.count_document_term(token.into_owned()))?;
+                    Ok(false)
+                })
+            })
+        })?;
+        if fallback {
+            return Ok(false);
+        }
+        let mut deltas = std::collections::BTreeMap::from([(String::new(), totals)]);
+        frequencies.finish(|term, bytes| {
+            let (_, frequency) = FtPayload::decode_scoring_only(bytes, false)?;
+            let frequency = i64::try_from(frequency)
+                .map_err(|_| fulltext_statistics_error("baseline frequency overflow"))?;
+            deltas.insert(term.into_owned(), (frequency, 0));
+            if deltas.len() >= 256 {
+                self.apply_fulltext_counter_deltas(
+                    writer,
+                    prefix,
+                    std::mem::take(&mut deltas),
+                    shard,
+                )?;
+            }
+            Ok(())
+        })?;
+        self.apply_fulltext_counter_deltas(writer, prefix, deltas, shard)?;
+        Ok(true)
     }
 }

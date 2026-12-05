@@ -5438,61 +5438,29 @@ impl TableSchema {
         index: &IndexSchema,
         values: &[Value],
     ) -> Result<Vec<IndexKey>, QueryError> {
-        use crate::storage::fulltext::payload::{config_from_meta, FtPayload};
-        // Build tokenizer from the index's persisted meta so DML maintenance
-        // and query search always agree on the tokenization rules — even
-        // across restarts that change MYDB_FT_* env. Falls back to a default
-        // meta (all None → global env) for legacy indexes without a meta.
-        let default_meta = crate::storage::schema::FulltextMeta::default();
+        use crate::storage::fulltext::payload::{build_postings, config_from_meta};
+        let default_meta = FulltextMeta::default();
         let meta = index.fulltext.as_ref().unwrap_or(&default_meta);
         let tokenizer = crate::storage::fulltext::build_tokenizer_from_meta(meta);
         let cfg = config_from_meta(meta);
-        // token -> its position list in this row (ascending, with inter-column gaps). doc_len is the total token count.
-        let mut positions_by_token: std::collections::HashMap<String, Vec<u32>> =
-            std::collections::HashMap::new();
-        let mut doc_len: u64 = 0;
-        let mut next_pos: u64 = 0;
-        for (col_ord, col_name) in index.columns.iter().enumerate() {
-            let idx = self.column_index(col_name)?;
-            let text: std::borrow::Cow<'_, str> = match values.get(idx) {
-                Some(Value::String(s)) => std::borrow::Cow::Borrowed(s),
-                Some(Value::SmallString(b)) => {
-                    std::borrow::Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(b) })
-                }
-                Some(Value::Null) | None => continue,
-                Some(other) => std::borrow::Cow::Owned(other.to_display_string()),
-            };
-            if col_ord > 0 {
-                // Leave a gap between columns: tokens in different columns are not adjacent, so phrases never match across columns.
-                next_pos = next_pos.saturating_add(u64::from(cfg.position_gap));
-            }
-            let (tokens, extent) = tokenizer.positioned_tokens(&text);
-            doc_len = doc_len.saturating_add(tokens.len() as u64);
-            let last_position = (cfg.positions && !tokens.is_empty())
-                .then(|| next_pos.saturating_add(tokens.last().unwrap().1));
-            crate::storage::fulltext::payload::validate_document_extent(doc_len, last_position)?;
-            for (token, offset) in tokens {
-                positions_by_token
-                    .entry(token)
-                    .or_default()
-                    .push(next_pos.saturating_add(offset) as u32);
-            }
-            next_pos = next_pos.saturating_add(extent);
+        let mut texts = smallvec::SmallVec::<[_; 4]>::with_capacity(index.columns.len());
+        for name in &index.columns {
+            let column = self.column_index(name)?;
+            texts.push(
+                values
+                    .get(column)
+                    .and_then(crate::storage::fulltext::posting_text),
+            );
         }
-        Ok(positions_by_token
-            .into_iter()
-            .map(|(token, positions)| {
-                let payload = FtPayload {
-                    doc_len: doc_len as u32,
-                    tf: positions.len() as u32,
-                    positions,
-                };
-                IndexKey::from(vec![
-                    KeyPart::String(token),
-                    KeyPart::Bytes(payload.encode(cfg.positions)),
-                ])
-            })
-            .collect())
+        let mut keys = Vec::new();
+        build_postings(tokenizer.as_ref(), &cfg, &texts, |token, payload| {
+            keys.push(IndexKey::from(vec![
+                KeyPart::String(token.into_owned()),
+                KeyPart::Bytes(payload.to_vec()),
+            ]));
+            Ok(())
+        })?;
+        Ok(keys)
     }
 
     /// Encode the geometry MBR for shared DML, undo and visibility-repair

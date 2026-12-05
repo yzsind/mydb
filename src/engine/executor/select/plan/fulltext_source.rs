@@ -133,7 +133,7 @@ impl<'a> FtSearchSource<'a> {
                     256 + token.len().saturating_mul(2) + payload.len().saturating_mul(16),
                 )?;
                 let batch = source.postings.entry(token).or_default();
-                let (doc_len, tf, pos_start, pos_len) = FtPayload::decode_into_arena(
+                let (doc_len, tf, pos_start, pos_len) = FtPayload::copy_position_stream(
                     &payload,
                     &mut batch.positions_arena,
                     crate::storage::fulltext::payload::stored_positions(index),

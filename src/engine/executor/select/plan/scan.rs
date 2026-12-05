@@ -5228,7 +5228,7 @@ pub(in crate::engine::executor::select) fn cached_column_metas(table: &PlanTable
 pub(super) struct FtScoringTerm {
     pub(super) token: String,
     pub(super) df: usize,
-    pub(super) by_row: AhHashMap<RowId, (u32, u32)>,
+    pub(super) by_row: AhHashMap<RowId, (u64, u64)>,
 }
 
 /// Fetch (and memoise) a token's postings via the fast payload-decoding
@@ -5268,24 +5268,31 @@ pub(super) fn fulltext_cached_postings<'c>(
     Ok(cache.get(token).expect("just inserted"))
 }
 
-/// True when the phrase tokens occur at consecutive positions in some
-/// document — `positions[0]` holds the first token's positions, etc. Each
-/// list is ascending (emitted in token order), so membership is a binary
-/// search. Replaces the heap re-tokenise + `windows()` adjacency check.
-pub(super) fn positions_phrase_match(per_token: &[&[u32]]) -> bool {
-    let Some(first) = per_token.first() else {
+/// Find consecutive positions with one forward cursor per term.
+fn positions_phrase_match(
+    per_token: &mut [crate::storage::fulltext::payload::PositionCursor<'_>],
+    anchor: usize,
+) -> bool {
+    if per_token.is_empty() {
         return true;
-    };
-    'start: for &p0 in first.iter() {
-        for (i, positions) in per_token.iter().enumerate().skip(1) {
-            let Some(want) = u32::try_from(i)
-                .ok()
-                .and_then(|offset| p0.checked_add(offset))
-            else {
-                continue 'start;
+    }
+    let anchor_offset = anchor as u64;
+    'candidate: while let Some(position) = per_token[anchor].advance() {
+        let Some(start) = position.checked_sub(anchor_offset) else {
+            continue;
+        };
+        for (offset, cursor) in per_token.iter_mut().enumerate() {
+            if offset == anchor {
+                continue;
+            }
+            let Some(target) = start.checked_add(offset as u64) else {
+                return false;
             };
-            if positions.binary_search(&want).is_err() {
-                continue 'start;
+            let Some(actual) = cursor.seek_at_least(target) else {
+                return false;
+            };
+            if actual != target {
+                continue 'candidate;
             }
         }
         return true;
@@ -5327,17 +5334,57 @@ pub(super) fn fulltext_row_contains_phrase(
     values: &[Value],
     needle: &[String],
 ) -> Result<bool, QueryError> {
+    use std::ops::ControlFlow;
+
     if needle.is_empty() {
         return Ok(true);
     }
+    // KMP retains only the pattern and handles overlapping prefixes without
+    // accumulating a token vector for the document under verification.
+    let mut retry = vec![0; needle.len()];
+    let mut prefix = 0;
+    for i in 1..needle.len() {
+        while prefix > 0 && needle[prefix] != needle[i] {
+            prefix = retry[prefix - 1];
+        }
+        if needle[prefix] == needle[i] {
+            prefix += 1;
+        }
+        retry[i] = prefix;
+    }
     for column in columns {
         let idx = table.column_index(column)?;
-        let text = match values.get(idx) {
-            Some(Value::Null) | None => continue,
-            Some(value) => value.to_display_string(),
+        let Some(text) = values
+            .get(idx)
+            .and_then(crate::storage::fulltext::posting_text)
+        else {
+            continue;
         };
-        let tokens = tokenizer.raw_tokens(&text);
-        if tokens.windows(needle.len()).any(|window| window == needle) {
+        let mut matched = 0;
+        let mut seen = 0usize;
+        let mut cancellation = Ok(());
+        let result = tokenizer.visit_raw_tokens(&text, &mut |token| {
+            seen += 1;
+            if seen & 4095 == 0 {
+                cancellation = crate::engine::cancel::check_cancelled();
+                if cancellation.is_err() {
+                    return ControlFlow::Break(());
+                }
+            }
+            while matched > 0 && needle[matched] != token {
+                matched = retry[matched - 1];
+            }
+            if needle[matched] == token {
+                matched += 1;
+            }
+            if matched == needle.len() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        cancellation?;
+        if result.is_break() {
             return Ok(true);
         }
     }
@@ -5525,14 +5572,17 @@ pub(super) fn fulltext_boolean_candidates(
                 let batches: Vec<_> = tokens.iter().map(|token| &cache[token]).collect();
                 let smallest = batches.iter().min_by_key(|batch| batch.postings.len());
                 let mut verified = ah_hash_set();
-                let mut positions_scratch: Vec<&[u32]> = Vec::with_capacity(tokens.len());
+                let mut positions_scratch = Vec::with_capacity(tokens.len());
                 let mut cursors = vec![0usize; batches.len()];
                 if let Some(smallest) = smallest {
                     'candidate: for posting in &smallest.postings {
                         let row_id = posting.row_id;
                         positions_scratch.clear();
                         let mut have_positions = true;
-                        for (batch, cursor) in batches.iter().zip(&mut cursors) {
+                        let mut anchor = 0;
+                        let mut min_tf = u64::MAX;
+                        for (term, (batch, cursor)) in batches.iter().zip(&mut cursors).enumerate()
+                        {
                             let Some(p) = seek_fulltext_posting(&batch.postings, cursor, row_id)
                             else {
                                 continue 'candidate;
@@ -5540,15 +5590,22 @@ pub(super) fn fulltext_boolean_candidates(
                             if p.pos_len == 0 {
                                 have_positions = false;
                             }
-                            let start = p.pos_start as usize;
-                            positions_scratch
-                                .push(&batch.positions_arena[start..start + p.pos_len as usize]);
+                            if p.tf < min_tf {
+                                anchor = term;
+                                min_tf = p.tf;
+                            }
+                            let start = p.pos_start;
+                            positions_scratch.push(
+                                crate::storage::fulltext::payload::PositionCursor::new(
+                                    &batch.positions_arena[start..start + p.pos_len],
+                                ),
+                            );
                         }
                         let matched = if let Matcher::FilteredPhrase { words, .. } = &clause.matcher
                         {
                             source.contains_phrase(row_id, tokenizer, columns, words)?
                         } else if have_positions {
-                            positions_phrase_match(&positions_scratch)
+                            positions_phrase_match(&mut positions_scratch, anchor)
                         } else {
                             source.contains_phrase(row_id, tokenizer, columns, tokens)?
                         };
@@ -5624,7 +5681,7 @@ pub(in crate::engine::executor) struct FtMatchRuntime {
     pub(super) candidates: Vec<RowId>,
     pub(super) scoring_terms: Vec<FtScoringTerm>,
     pub(super) idfs: Vec<f64>,
-    pub(super) doc_len_of: AhHashMap<RowId, u32>,
+    pub(super) doc_len_of: AhHashMap<RowId, u64>,
     pub(super) avgdl: f64,
     check_membership: bool,
     _source_charge: crate::engine::executor::mem_budget::ScopedCharge,

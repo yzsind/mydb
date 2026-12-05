@@ -45,6 +45,7 @@ const OVFL_MAGIC: u32 = 0x4d_4f_56_31; // "MOV1"
 use crate::storage::format_versions::OVERFLOW_VERSION as OVFL_VERSION;
 const OVFL_HEADER_SIZE: usize = 64;
 const OVFL_PAGE_PAYLOAD: usize = PAGE_SIZE - OVFL_HEADER_SIZE; // 16344
+const LOB_STREAM_BATCH_PAGES: usize = 64;
 const OVFL_FLAG_HEAD: u16 = 1 << 0;
 /// M5 (LOB compression) — head page flags bit1: the entire chain's payload is the lz4-compressed
 /// bytes. `flags` is an existing 16-bit field; when the chain head
@@ -711,8 +712,14 @@ impl OverflowFile {
         data: &[u8],
         compressible: bool,
     ) -> Result<LobRef, QueryError> {
-        self.ensure_initialized()?;
         let total_len = data.len() as u64; // original logical length (written into LobRef)
+        if total_len > u64::from(u32::MAX) {
+            return Err(error(
+                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+                "LOB length exceeds descriptor range",
+            ));
+        }
+        crate::engine::cancel::check_cancelled()?;
 
         // Compression decision: only attempted when enabled + column compressible + threshold met; if it does not shrink, store uncompressed.
         let mut compressed_buf: Option<Vec<u8>> = None;
@@ -726,7 +733,10 @@ impl OverflowFile {
             Some(c) => (c.as_slice(), OVFL_FLAG_COMPRESSED),
             None => (data, 0),
         };
-        // Note: the chain is split by `stored.len()` (possibly compressed); empty data still occupies 1 page.
+        crate::engine::cancel::check_cancelled()?;
+        self.ensure_initialized()?;
+        // Admit the entire chain before writing its first page. The bytes are
+        // already resident, so only the page IDs are needed during the write.
         let n_pages = stored.len().div_ceil(OVFL_PAGE_PAYLOAD).max(1);
         let (generation, allocated) = self.reserve_chain_pages(n_pages)?;
         // The meta page already records the reservation, so a failure while
@@ -747,12 +757,27 @@ impl OverflowFile {
             let after = encode_overflow_page(flags, next, generation, &stored[start..end]);
             self.write_page_logged(pid, after)?;
         }
-        Ok(LobRef {
+        let lob = LobRef {
             first_page_id: allocated[0],
             last_page_id: allocated[n_pages - 1],
             total_len, // original length, not the compressed one
             generation,
-        })
+        };
+        // Once reservation metadata is published, finish initializing every
+        // page so cancellation can reclaim the complete private chain.
+        if let Err(err) = crate::engine::cancel::check_cancelled() {
+            return Err(self.reclaim_unpublished_lob(lob, err));
+        }
+        Ok(lob)
+    }
+
+    fn reclaim_unpublished_lob(&mut self, lob: LobRef, error: QueryError) -> QueryError {
+        match self.free_chain(lob) {
+            Ok(()) => error,
+            Err(cleanup) => error.map_message(|message| {
+                format!("{message}; could not reclaim unpublished LOB: {}", cleanup.message())
+            }),
+        }
     }
 
     /// Take a generation and `n_pages` pages for a new chain and persist the
@@ -1346,6 +1371,26 @@ impl OverflowFile {
             })
     }
 
+    fn visit_chain(
+        &self,
+        lob: LobRef,
+        mut visit: impl FnMut(&[u8]) -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        let flags = self.chain_flags(lob)?;
+        let mut stream = OverflowStream::new(self, lob, flags)?;
+        if flags & OVFL_FLAG_COMPRESSED != 0 {
+            return visit_legacy_compressed_lob(&mut stream, |_, bytes| visit(bytes));
+        }
+        while stream.fill()? {
+            visit(&stream.page[stream.offset..stream.end])?;
+            stream.offset = stream.end;
+        }
+        if stream.stored != lob.total_len {
+            return Err(invalid_lob_stream());
+        }
+        Ok(())
+    }
+
     /// Read a full chain back into a contiguous byte buffer. Each page
     /// is borrowed from the buffer pool (`with_raw_page`) rather than
     /// cloned — copying a 1 MiB LOB used to cost 64 extra 16 KiB
@@ -1503,13 +1548,8 @@ impl OverflowFile {
     /// readable. Reuses `read_chain`'s zero-copy page borrowing (`with_raw_page`) and
     /// cycle detection. `SUBSTRING/LEFT/RIGHT` push down to this, avoiding pulling in the whole chain.
     //
-    // M5 limitation: **compressed chains cannot be partially read** — lz4 compresses the whole chain, so any range
-    // requires decompressing the entire chain first. Hence, when the head carries `OVFL_FLAG_COMPRESSED`, this
-    // degrades to "read_chain (full-chain read+decompress) + byte slicing"; only uncompressed chains take the page-level
-    // partial-read optimization below. Compression and partial materialization trade off: compression saves space/total IO, partial reads save
-    // the pages of a single substring fetch — pick one per column workload (compression off by default; the partial-read optimization is retained).
-    // Currently driven by `Database::lob_column_substring` and tests; SQL-layer pushdown
-    // (planner→scan) is the next wave of work, so lib (non-test) does not call it directly yet.
+    // Legacy compressed chains are decoded sequentially, retaining only a
+    // bounded history window and the requested slice in memory.
     #[allow(dead_code)]
     fn read_chain_range(&self, lob: LobRef, offset: u64, len: u64) -> Result<Vec<u8>, QueryError> {
         let total = lob.total_len;
@@ -1517,13 +1557,28 @@ impl OverflowFile {
         if offset >= total || len == 0 {
             return Ok(Vec::new());
         }
-        // M5: compressed chains cannot be partially read → full-chain read+decompress, then slice.
         let flags = self.chain_flags(lob)?;
         if flags & OVFL_FLAG_COMPRESSED != 0 {
-            let full = self.read_chain(lob)?;
-            let s = offset as usize;
-            let e = offset.saturating_add(len).min(total) as usize;
-            return Ok(full[s..e].to_vec());
+            let end = offset.saturating_add(len).min(total);
+            let needed = (end - offset) as usize;
+            let _charge = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
+                crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,
+                needed,
+            )?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(needed).map_err(|_| {
+                error(crate::error::catalog::ER_OUTOFMEMORY, "cannot reserve LOB slice")
+            })?;
+            let mut stream = OverflowStream::new(self, lob, flags)?;
+            visit_legacy_compressed_lob(&mut stream, |start, bytes| {
+                let lo = start.max(offset);
+                let hi = (start + bytes.len() as u64).min(end);
+                if lo < hi {
+                    out.extend_from_slice(&bytes[(lo - start) as usize..(hi - start) as usize]);
+                }
+                Ok(())
+            })?;
+            return Ok(out);
         }
         let start = offset as usize;
         // End upper bound (exclusive), clamped by total to guard against offset+len overflow.
@@ -1623,6 +1678,181 @@ impl OverflowFile {
         }
         Ok(out)
     }
+}
+
+/// A forward reader over stored LOB bytes. Only one physical page remains
+/// in scratch, and callers consume bytes after releasing the cache latch.
+struct OverflowStream<'a> {
+    file: &'a OverflowFile,
+    lob: LobRef,
+    next: u64,
+    prefetch_at: Option<u64>,
+    page: Vec<u8>,
+    offset: usize,
+    end: usize,
+    stored: u64,
+    _scratch: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+impl<'a> OverflowStream<'a> {
+    fn new(file: &'a OverflowFile, lob: LobRef, flags: u16) -> Result<Self, QueryError> {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        Ok(Self {
+            file,
+            lob,
+            next: lob.first_page_id,
+            prefetch_at: (flags & OVFL_FLAG_CONTIGUOUS != 0 && !lob_prefetch_disabled())
+                .then_some(lob.first_page_id),
+            page: Vec::with_capacity(PAGE_SIZE),
+            offset: 0,
+            end: 0,
+            stored: 0,
+            _scratch: ControlledMemoryCharge::try_new(
+                ControlledMemoryCategory::StorageScratch,
+                PAGE_SIZE,
+            )?,
+        })
+    }
+
+    fn fill(&mut self) -> Result<bool, QueryError> {
+        if self.offset < self.end {
+            return Ok(true);
+        }
+        if self.next == 0 {
+            return Ok(false);
+        }
+        crate::engine::cancel::check_cancelled()?;
+        let page_id = self.next;
+        if self.prefetch_at == Some(page_id) && page_id <= self.lob.last_page_id {
+            let end = page_id.saturating_add(LOB_STREAM_BATCH_PAGES as u64)
+                .min(self.lob.last_page_id.saturating_add(1))
+                .min(self.file.page_count);
+            self.file.buffer_pool.prefetch_range(&self.file.file_key, page_id, end, None);
+            self.prefetch_at = (end <= self.lob.last_page_id && end > page_id).then_some(end);
+        }
+        let (length, next) = self.file.buffer_pool.with_raw_page(self.file.page_key(page_id), |page| {
+            if page.len() != PAGE_SIZE
+                || read_u32(page, OVFL_OFF_MAGIC) != OVFL_MAGIC
+                || read_u16(page, OVFL_OFF_VERSION) != OVFL_VERSION
+                || read_u64(page, OVFL_OFF_GENERATION) != self.lob.generation
+                || read_u32(page, 16) != page_checksum(page, 16)
+            {
+                return Err(invalid_lob_stream());
+            }
+            let length = read_u16(page, OVFL_OFF_PAYLOAD_LEN) as usize;
+            let head = read_u16(page, OVFL_OFF_FLAGS) & OVFL_FLAG_HEAD != 0;
+            let next = read_u64(page, OVFL_OFF_NEXT);
+            if head != (self.stored == 0)
+                || length > OVFL_PAGE_PAYLOAD
+                || (next != 0 && length != OVFL_PAGE_PAYLOAD)
+                || (next == 0) != (page_id == self.lob.last_page_id)
+            {
+                return Err(invalid_lob_stream());
+            }
+            self.page.clear();
+            self.page.extend_from_slice(&page[OVFL_HEADER_SIZE..OVFL_HEADER_SIZE + length]);
+            Ok((length, next))
+        })?;
+        self.stored += length as u64;
+        if self.stored > self.lob.total_len {
+            return Err(invalid_lob_stream());
+        }
+        self.next = next;
+        self.offset = 0;
+        self.end = length;
+        Ok(length != 0)
+    }
+
+    fn next_byte(&mut self) -> Result<Option<u8>, QueryError> {
+        if !self.fill()? {
+            return Ok(None);
+        }
+        let byte = self.page[self.offset];
+        self.offset += 1;
+        Ok(Some(byte))
+    }
+
+    fn byte(&mut self) -> Result<u8, QueryError> {
+        self.next_byte()?.ok_or_else(invalid_lob_stream)
+    }
+}
+
+fn invalid_lob_stream() -> QueryError {
+    error(crate::error::catalog::ER_GET_ERRNO, "corrupt LOB byte stream")
+}
+
+/// Decode an existing raw LZ4 block with a bounded history window. The
+/// 16-bit back-reference distance fits in the ring even across LOB pages.
+fn visit_legacy_compressed_lob(
+    stream: &mut OverflowStream<'_>,
+    mut visit: impl FnMut(u64, &[u8]) -> Result<(), QueryError>,
+) -> Result<(), QueryError> {
+    use crate::engine::executor::mem_budget::{
+        ControlledMemoryCategory, ControlledMemoryCharge,
+    };
+
+    const WINDOW: usize = 1 << 16;
+
+    fn length(stream: &mut OverflowStream<'_>, nibble: u8) -> Result<u64, QueryError> {
+        let mut len = u64::from(nibble);
+        if nibble == 15 {
+            loop {
+                let byte = stream.byte()?;
+                len += u64::from(byte);
+                if len > stream.lob.total_len {
+                    return Err(invalid_lob_stream());
+                }
+                if byte != 255 {
+                    break;
+                }
+            }
+        }
+        Ok(len)
+    }
+
+    let _charge = ControlledMemoryCharge::try_new(ControlledMemoryCategory::StorageScratch, WINDOW)?;
+    let mut history = vec![0u8; WINDOW];
+    let mut written = 0u64;
+    let expected = stream.lob.total_len;
+    let mut emit = |written: &mut u64, byte: u8, history: &mut [u8]| {
+        history[*written as usize & (WINDOW - 1)] = byte;
+        *written += 1;
+        if *written % WINDOW as u64 == 0 {
+            crate::engine::cancel::check_cancelled()?;
+            visit(*written - WINDOW as u64, history)?;
+        }
+        Ok::<_, QueryError>(())
+    };
+    loop {
+        let token = stream.byte()?;
+        let literals = length(stream, token >> 4)?;
+        if literals > expected - written {
+            return Err(invalid_lob_stream());
+        }
+        for _ in 0..literals {
+            emit(&mut written, stream.byte()?, &mut history)?;
+        }
+        let Some(low) = stream.next_byte()? else { break };
+        let distance = u64::from(u16::from_le_bytes([low, stream.byte()?]));
+        let matches = length(stream, token & 15)? + 4;
+        if distance == 0 || distance > written || matches > expected - written {
+            return Err(invalid_lob_stream());
+        }
+        for _ in 0..matches {
+            let byte = history[(written - distance) as usize & (WINDOW - 1)];
+            emit(&mut written, byte, &mut history)?;
+        }
+    }
+    if written != expected {
+        return Err(invalid_lob_stream());
+    }
+    let tail = written as usize & (WINDOW - 1);
+    if tail != 0 {
+        visit(written - tail as u64, &history[..tail])?;
+    }
+    Ok(())
 }
 
 /// `LobMaterializer` that reads externalized columns back from a table's

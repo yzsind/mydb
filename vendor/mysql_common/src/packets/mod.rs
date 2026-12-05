@@ -2665,6 +2665,19 @@ impl ComStmtExecuteRequestBuilder {
 
 impl ComStmtExecuteRequestBuilder {
     pub fn build(self, params: &[Value]) -> (ComStmtExecuteRequest<'_>, bool) {
+        self.build_with_long_data(params, false)
+    }
+
+    /// The bytes parameters have already been transferred with COM_STMT_SEND_LONG_DATA.
+    pub fn build_as_long_data(self, params: &[Value]) -> ComStmtExecuteRequest<'_> {
+        self.build_with_long_data(params, true).0
+    }
+
+    fn build_with_long_data(
+        self,
+        params: &[Value],
+        force_long_data: bool,
+    ) -> (ComStmtExecuteRequest<'_>, bool) {
         let bitmap_len = NullBitmap::<ClientSide>::bitmap_len(params.len());
 
         let mut bitmap_bytes = vec![0; bitmap_len];
@@ -2683,7 +2696,7 @@ impl ComStmtExecuteRequestBuilder {
 
         let total_len = 10 + bitmap_len + 1 + meta_len + data_len;
 
-        let as_long_data = total_len > MAX_PAYLOAD_LEN;
+        let as_long_data = force_long_data || total_len > MAX_PAYLOAD_LEN;
 
         (
             ComStmtExecuteRequest {

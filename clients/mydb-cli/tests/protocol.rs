@@ -100,6 +100,50 @@ fn column() -> Vec<u8> {
     c.extend([12, 63, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
     c
 }
+
+#[test]
+fn file_parameter_is_sent_as_bounded_long_data() {
+    const CHUNK: usize = 256 * 1024;
+    for (size, deprecated) in [(0, false), (CHUNK * 2 + 27, true)] {
+        let (mut conn, handle) = server(
+            move |socket, deprecated| {
+                assert_eq!(
+                    read_packet(socket).unwrap(),
+                    b"\x16INSERT INTO docs VALUES (?)"
+                );
+                write_packet(socket, 1, &[0, 41, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+                write_packet(socket, 2, &column());
+                if !deprecated {
+                    write_packet(socket, 3, &[0xfe, 0, 0, 2, 0]);
+                }
+                let mut remaining = size;
+                loop {
+                    let packet = read_packet(socket).unwrap();
+                    let len = remaining.min(CHUNK);
+                    assert_eq!(&packet[..7], &[0x18, 41, 0, 0, 0, 0, 0]);
+                    assert_eq!(packet.len() - 7, len);
+                    assert!(packet[7..].iter().all(|&byte| byte == b'x'));
+                    remaining -= len;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    read_packet(socket).unwrap(),
+                    [0x17, 41, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0xfd, 0]
+                );
+                write_packet(socket, 1, &[0, 1, 0, 2, 0, 0, 0]);
+                assert_eq!(read_packet(socket).unwrap(), [0x19, 41, 0, 0, 0]);
+            },
+            deprecated,
+        );
+        let stmt = conn.prep("INSERT INTO docs VALUES (?)").unwrap();
+        conn.exec_single_reader(stmt, std::io::repeat(b'x').take(size as u64))
+            .unwrap();
+        handle.join().unwrap();
+    }
+}
+
 fn result(s: &mut TcpStream, seq: &mut u8, deprecated: bool, warnings: u16, more: bool) {
     let status: u16 = 2 | if more { 8 } else { 0 };
     for p in [vec![1], column()] {
