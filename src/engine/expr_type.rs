@@ -156,6 +156,9 @@ pub(crate) struct BuiltinSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinId {
+    IsPrime,
+    Prime,
+    PrimeFactors,
     XmlExtract,
     XmlUpdate,
     HttpRead,
@@ -3509,6 +3512,11 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     .unwrap_or_else(|| ExprType::new(Unknown, true)),
                 _ => {
                     if let Some(mut spec) = builtin_spec(name) {
+                        if spec.id == BuiltinId::Prime {
+                            // Preserve the character domain through CTAS's octet conversion.
+                            spec.result.max_octets =
+                                Some(1234 * u32::from(context.connection_mbmaxlen));
+                        }
                         let arity = if crate::engine::ai::is_function(name)
                             && matches!(
                                 args.as_slice(),

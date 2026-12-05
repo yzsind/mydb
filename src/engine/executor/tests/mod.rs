@@ -21,6 +21,7 @@ mod metadata_naming;
 mod p1_issues_20261203;
 mod pagination;
 mod parser_release_1121;
+mod prime_functions;
 mod recyclebin;
 mod release_audit_1013;
 mod release_audit_1014;

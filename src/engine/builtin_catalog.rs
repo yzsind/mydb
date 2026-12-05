@@ -217,6 +217,15 @@ macro_rules! scalar_catalog {
 
 scalar_catalog! {
     native {
+        IsPrime => (false, |_arity| true) {
+            [("IS_PRIME", "is_prime")] => (RegexOrComplex, LongLong, (IsPrime, 1, 3, Volatile, fixed_integer_result(Big, false, true)), false);
+        }
+        Prime => (false, |_arity| true) {
+            [("PRIME", "prime")] => (RegexOrComplex, VarString, (Prime, 1, 4, Volatile, fixed_string_result(Some(1234), true)), false);
+        }
+        PrimeFactors => (false, |_arity| true) {
+            [("PRIME_FACTORS", "prime_factors")] => (RegexOrComplex, Json, (PrimeFactors, 1, 2, Volatile, ExprType::new(ExprTypeKind::Json, true)), false);
+        }
         XmlExtract => (false, |_arity| true) {
             [("EXTRACTVALUE", "extractvalue")] => (RegexOrComplex, Blob, (XmlExtract, 2, 2, Stable, fixed_xml_result()), false);
         }

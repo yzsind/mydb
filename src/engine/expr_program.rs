@@ -8614,6 +8614,19 @@ impl FunctionKernel {
         scratch: &mut EvalScratch,
     ) -> Result<Value, QueryError> {
         match self {
+            FunctionKernel::IsPrime | FunctionKernel::Prime | FunctionKernel::PrimeFactors => {
+                let name = match self {
+                    FunctionKernel::IsPrime => "IS_PRIME",
+                    FunctionKernel::Prime => "PRIME",
+                    _ => "PRIME_FACTORS",
+                };
+                crate::engine::expr::prime::check_arity(name, args)?;
+                let mut values = smallvec::SmallVec::<[Value; 4]>::new();
+                for arg in args {
+                    values.push(arg.eval(row, scratch)?);
+                }
+                crate::engine::expr::prime::call(name, &values)
+            }
             FunctionKernel::IntegerCast { unsigned, direct } => {
                 let value = args[0].eval(row, scratch)?;
                 crate::engine::expr::cast_to_integer_source(&value, unsigned, direct)
@@ -12950,6 +12963,53 @@ mod legacy_escape_tests {
             );
             assert_parity(&expr, &[("doc", ColumnType::Json)], vec![Value::Null]);
         }
+    }
+
+    #[test]
+    fn prime_kernels_match_interpreter_without_constant_folding() {
+        for name in ["IS_PRIME", "PRIME", "PRIME_FACTORS"] {
+            let mut constant = func(name, vec![Expr::Literal(Literal::Int(23))]);
+            assert!(!crate::planner::expr_is_deterministic(&constant));
+            assert!(!crate::engine::expr::expr_is_constant(&constant));
+            let original = constant.clone();
+            crate::engine::expr::fold_constant_subexprs(&mut constant);
+            assert_eq!(constant, original);
+
+            for value in [
+                Value::Null,
+                Value::String("23".into()),
+                Value::String("12".into()),
+                Value::String("bad".into()),
+            ] {
+                let program = assert_parity(
+                    &func(name, vec![Expr::Identifier("n".into())]),
+                    &[("n", ColumnType::VarString)],
+                    vec![value],
+                );
+                assert!(!program.capability.deterministic);
+                assert!(program.capability.may_error);
+            }
+            let program = ExprCompiler::compile(
+                &func(name, vec![Expr::Literal(Literal::Int(23))]),
+                &InputSchema::new(Vec::new()),
+            )
+            .unwrap();
+            assert!(!program.capability.deterministic);
+            assert!(!matches!(program.root, ExprNode::Const(_)));
+        }
+        assert_parity(
+            &func(
+                "IS_PRIME",
+                vec![
+                    Expr::Identifier("n".into()),
+                    Expr::Literal(Literal::String("bpsw".into())),
+                ],
+            ),
+            &[("n", ColumnType::VarString)],
+            vec![Value::String(
+                "170141183460469231731687303715884105727".into(),
+            )],
+        );
     }
 
     #[test]

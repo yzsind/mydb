@@ -50,6 +50,7 @@ retain their original scope and measurements.
 | [Time Travel Queries](time-travel.md) | Historical query examples, retention, diagnostics, and schema boundaries |
 | [Partial Indexes](partial-indexes.md) | Predicate membership, unique enforcement, planning, and special indexes |
 | [XML Functions](xml-functions.md) | XPath support, ExtractValue, UpdateXML, and diagnostics |
+| [Prime Functions](prime-functions.md) | Arbitrary-precision primality tests, prime generation, and bounded factorization |
 
 ## Search, AI, and APIs
 
