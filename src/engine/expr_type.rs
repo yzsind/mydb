@@ -385,6 +385,14 @@ pub(crate) fn fixed_string_result(max_octets: Option<u32>, nullable: bool) -> Ex
     result
 }
 
+fn fixed_ascii_string_result(max_octets: Option<u32>, nullable: bool) -> ExprType {
+    let mut result = fixed_string_result(max_octets, nullable);
+    // ASCII numerical text has one byte per character. An explicit charset
+    // keeps CTAS from dividing its character bound by the connection's mbmaxlen.
+    result.collation_id = Some(11); // ascii_general_ci
+    result
+}
+
 fn fixed_ai_text_result() -> ExprType {
     let mut result = fixed_string_result(Some(8 * 1024 * 1024), true);
     result.kind = ExprTypeKind::String {

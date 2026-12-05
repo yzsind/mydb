@@ -91,7 +91,7 @@ memchr = "2"
 simdutf8 = "0.1"
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
-num-prime = "=0.7.0"
+mydb-prime = { path = "crates/mydb-prime" }
 num-integer = "0.1"
 hashbrown = "0.14"
 crossbeam-deque = "0.8"
@@ -290,3 +290,9 @@ incremental = true
 [profile.profiling]
 inherits = "release"
 debug = true
+
+[workspace]
+members = ["crates/mydb-prime"]
+default-members = [".", "crates/mydb-prime"]
+exclude = ["tests/fuzz", "vendor/mysql", "vendor/mysql_common"]
+resolver = "2"

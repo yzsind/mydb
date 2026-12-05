@@ -1,8 +1,12 @@
 # Prime functions
 
-MyDB provides three scalar number-theory functions. Primality, prime buffers
-and Pollard rho use the `num-prime` Cargo dependency. Small native routines
-provide Fermat, p−1, p+1 and ECM with the same SQL resource controls.
+MyDB provides three scalar number-theory functions backed by the independent
+`mydb-prime` crate. Prime sieving, deterministic native primality, Baillie–PSW,
+random Miller–Rabin, Pollard–Brent rho, Fermat, p−1, p+1, ECM, SIQS and native
+GNFS are implemented
+in Rust within that crate. `num-bigint` supplies basic arbitrary-precision
+arithmetic; `crypto-bigint` supplies fixed-width arithmetic for native sieve
+norms. The SQL adapter supplies query cancellation and memory admission.
 These are MyDB extensions, not MySQL built-ins.
 
 ```sql
@@ -12,7 +16,7 @@ SELECT PRIME(13);                            -- '17'
 SELECT PRIME(13, 'prev');                    -- '11'
 SELECT PRIME(100, 'nth');                    -- '541'
 SELECT PRIME(128, 'random');                 -- a 128-bit probable prime string
-SELECT PRIME_FACTORS(12);                    -- [{"exponent":2,"prime":"2"},{"exponent":1,"prime":"3"}]
+SELECT PRIME_FACTORS(12);                    -- '2,2,3'
 ```
 
 ## Input and result types
@@ -26,8 +30,9 @@ never rounded, truncated, or passed through floating point.
 
 Integer magnitude is limited to 4096 binary bits. Use decimal strings for
 integers beyond SQL's native numeric range. `PRIME` always returns a character
-string of at most 1234 decimal digits. JSON factors are also strings, preserving
-their exact value in clients that cannot represent large JSON numbers.
+string of at most 1234 decimal digits. `PRIME_FACTORS` returns an ASCII character
+string of at most 8189 bytes. Factors retain their full decimal precision
+without client-side integer conversion.
 
 All three functions propagate SQL NULL, including explicit NULL options.
 Argument count is checked first. Option names are case-insensitive. Invalid
@@ -73,7 +78,7 @@ PRIME(n [, mode [, algorithm [, rounds]]])
 |---|---|
 | `next` (default) | First accepted prime strictly greater than nonnegative `n` |
 | `prev` | First accepted prime strictly less than nonnegative `n`; NULL for `n <= 2` |
-| `nth` | The Nth prime, indexed from 1; `1 <= n <= 1000000` |
+| `nth` | The Nth prime, indexed from 1; `n >= 1`, within the platform index range |
 | `random` | Random accepted prime with exactly `n` binary bits; `2 <= n <= 4096` |
 
 Navigation and random generation use the same `algorithm` and `rounds` options
@@ -87,29 +92,99 @@ is an error. A generated result exceeding 4096 bits is an error.
 PRIME_FACTORS(n [, algorithm])
 ```
 
-`n` must be positive. The JSON result is an array of objects with a decimal
-string `prime` and positive integer `exponent`, sorted by the numeric factor.
-`PRIME_FACTORS(1)` returns `[]`.
+`n` must be positive. The result is a comma-separated character string sorted
+by numeric factor, with each factor repeated according to its multiplicity.
+There are no spaces, brackets or exponent objects. `PRIME_FACTORS(1)` returns
+the empty string; SQL NULL still returns SQL NULL.
+
+```sql
+SELECT PRIME_FACTORS(2571276); -- '2,2,3,47,47,97'
+SELECT PRIME_FACTORS(22);      -- '2,11'
+SELECT PRIME_FACTORS(1);       -- ''
+```
 
 | Algorithm | Factor search |
 |---|---|
 | `auto` (default) | Small-prime trial division, short Fermat, bounded rho, p−1, p+1, then ECM |
 | `trial` | Trial division |
-| `rho` | Bounded Pollard–Brent rho provided by `num-prime` |
-| `fermat` | Difference of squares, at most 25000 candidates |
-| `pm1` | Two-stage Pollard p−1, B1=2000, B2=25000, bases 2/3/5 |
-| `pp1` | Two-stage Williams p+1, B1=2000, B2=25000, four random starts |
-| `ecm` | Two-stage Lenstra ECM, B1=2000, B2=100000, eight curves |
+| `rho` | Native interruptible Pollard–Brent rho with batched GCDs and collision recovery |
+| `fermat` | Interruptible difference-of-squares search |
+| `pm1` | Adaptive two-stage Pollard p−1 with magnitude-dependent bounds and starts |
+| `pp1` | Adaptive two-stage Williams p+1 with magnitude-dependent bounds and random starts |
+| `ecm` | Adaptive two-stage Lenstra ECM with magnitude-dependent bounds and curve count |
+| `siqs` | Native self-initializing quadratic sieve, double-large-prime relations and GF(2) solving |
+| `gnfs` | Native cubic/quartic polynomial selection, special-q lattice sieving and verified algebraic square roots |
+
+Initial parameters are recomputed from the binary bit length of each current
+cofactor, including after square preprocessing, factor removal and splitting.
+Leading zeroes and SQL text representation do not affect parameter selection.
+Input length cannot reveal the unknown factor size, so these are conservative
+starting heuristics, not a guarantee of optimal parameters for every integer.
+
+| Algorithm | Magnitude-dependent initial choices |
+|---|---|
+| Trial division | Trial bound and sieve growth chunk; small cofactors also stop at their exact square root |
+| Fermat | Automatic probe length, reduced for more expensive wide arithmetic; explicit search remains continuous |
+| Rho | Batch length from current magnitude and native-word width; number of automatic probes |
+| p−1 / p+1 | B1/B2 and number of starts; automatic probes use fewer starts as arithmetic gets wider |
+| ECM | B1/B2 and curve count from an initial target factor size and arithmetic width |
+
+ECM starts with a target of one third of the cofactor's bits, constrained to
+30–65 bits to avoid assuming that a very wide integer has only large factors.
+Its B1 and expected-curve scales use the published
+[GMP-ECM parameter fits](https://members.loria.fr/pzimmermann/records/ecm/params.html).
+This implementation's stage 2 advances linearly, so its B2 ratio and initial
+curve count also account for arithmetic cost rather than copying GMP-ECM's
+stage-2 defaults. Some initial choices are:
+
+| Cofactor bits | Trial bound | Fermat auto candidates | Rho batch / probes | Smooth B1 / B2 | ECM B1 / B2 / curves |
+|---:|---:|---:|---:|---:|---:|
+| 32 | 1024 | 512 | 1024 / 4 | 256 / 3072 | 1963 / 23556 / 2 |
+| 64 | 4096 | 1024 | 131072 / 8 | 1024 / 16384 | 1963 / 31408 / 2 |
+| 128 | 16384 | 512 | 65536 / 16 | 4096 / 81920 | 5204 / 104080 / 3 |
+| 163 | 26569 | 289 | 43690 / 16 | 6642 / 132840 | 12798 / 255960 / 8 |
+| 512 | 65536 | 128 | 16384 / 16 | 16384 / 458752 | 27093 / 758604 / 9 |
+| 4096 | 65536 | 16 | 2048 / 16 | 16384 / 524288 | 27093 / 866976 / 5 |
+
+After an unsuccessful ECM round, B1, B2 and the number of curves each grow by
+five. Explicit p−1/p+1 likewise grow B1, B2 and the number of starts by five.
+p−1 uses successive small-prime bases and then random bases if needed; p+1
+uses fresh random starts. Automatic p−1/p+1 probe only their selected initial
+profile before the scheduler moves on. Finding a divisor restarts selection
+for the resulting smaller cofactors.
+
+There is no cumulative work budget. Search continues until a divisor is found,
+the statement times out, the query is cancelled, memory admission fails, or a
+search parameter exceeds its integer representation. Errors raised inside an
+ECM round include its configured parameters. Expansion does not guarantee
+successful factorization.
 
 All modes share exact square preprocessing, multiplicity tracking and removal
 of factors of two. Changed cofactors are classified again before further
-search. Square roots and split cofactors retain the same call-wide quotas.
+search. Square roots and split cofactors retain the statement deadline, cancellation
+context and query/process memory admission.
 Every returned divisor and the final factor product are checked. Incomplete
-factorization raises an error and never produces partial JSON.
+factorization raises an error and never produces a partial factor string.
 
-SIQS and GNFS are not included. Selecting them raises an explicit argument
-error, even for trivial input. No external program, private numerical crate,
-polynomial/NTT engine or independent numerical worker pool is used.
+SIQS and native GNFS are available as explicit modes. SIQS starts with 4096
+polynomials and selects its factor base and sieve interval from the cofactor's
+bit length. GNFS starts with 4096 special-q lattices and magnitude-dependent
+factor bases and sieve geometry. An unsuccessful round doubles the work
+parameter; GNFS also expands its factor bases and adjusts its sieve geometry.
+These round parameters are scheduling choices, not a cumulative work ceiling.
+Growth uses checked arithmetic and remains subject to query memory admission.
+
+The native sieve implementations include polynomial construction, relation
+collection, double-large-prime combination, sparse filtering and GF(2) solving.
+Large matrices use Block Wiedemann with verified null-space candidates. GNFS
+verifies its recovered algebraic square roots and the resulting congruence
+before returning a divisor. Searches run on the current SQL worker; they do not
+create an independent worker pool. `auto` retains its existing sequence through
+ECM; it does not implicitly start SIQS or GNFS.
+
+No external executable or factorization backend is used. Names such as `nfs`,
+`gmp-ecm` and `gmp-pm1` raise explicit argument errors, including on trivial
+inputs. Native GNFS does not invoke CADO-NFS.
 
 All modes use the default `auto` primality test to recognize prime factors.
 Consequently, factors above `u64` are probable primes. A successful result has
@@ -119,33 +194,41 @@ error and never returns a partial factor list.
 
 ## Resource and execution boundaries
 
-- Each navigation or random call checks at most 65,536 candidates.
-- Each factorization shares 67,108,864 work units across preprocessing,
-  primality checks, every search algorithm, and all split cofactors. Bounded
-  loop steps and declared batches are charged in proportion to
-  `ceil(original_input_bits / 64)`. This is an admission policy, not a runtime
-  estimate or a promise that every input will be factored.
-- Automatic Fermat probes check at most 512 candidates and use at most 1/32
-  of the remaining work allowance. Automatic rho uses at most 1/4 of the
-  remaining work allowance, preserving quota for subsequent methods; the
-  shared rho counter still applies. Automatic p+1 uses two starts.
-- Additional shared caps are 1,048,576 trial-division steps, 1,048,576 rho
-  iterations and 256 rho attempts. Individual library calls are bounded to
-  at most `max(256, 131072 / ceil(original_input_bits / 64))` iterations,
-  further reduced by the remaining work and rho allowances. Native u64/u128
-  operands use the corresponding library integer path; larger inputs use
-  BigUint. Cancellation is checked before and after each library call.
-  The library does not expose resumable state across those calls.
-- Work-limit exhaustion is an explicit error. There is no additional per-call
-  wall-clock timeout. Existing `max_execution_time`, KILL and cancellation
-  apply, with checkpoints between witnesses, candidates, bounded prime-table
-  construction, modular powers, curve steps and rho attempts. A bounded individual library operation completes
-  before its next cancellation checkpoint.
+- There are no candidate-count, trial-step, rho-attempt, rho-total-iteration,
+  or cumulative factorization-work limits. Explicit search modes continue
+  until they finish or are interrupted by timeout, cancellation or memory
+  admission. The Nth-prime index has no fixed one-million ceiling. The 4096-bit
+  integer domain, primality-test option validation and checked parameter
+  arithmetic still apply.
+- `auto` schedules magnitude-dependent probes before trying later methods.
+  Probe completion selects the next method; it does not raise a work-limit
+  error. Explicit modes continue without an automatic-probe cutoff.
+- Individual rho attempts have a magnitude-dependent main-loop quantum bounded
+  by `max(256, 131072 / ceil(current_cofactor_bits / 64))` polynomial steps,
+  plus at most one batch of collision recovery. Cancellation is checked inside
+  the polynomial loops and collision recovery, rather than only between
+  attempts. Native Montgomery arithmetic is used for `u64` and `u128` cofactors;
+  wider cofactors use arbitrary-precision arithmetic. The route is selected from
+  the current cofactor. There is no limit on total explicit rho attempts.
+- There is no function-private wall-clock timeout. Existing
+  `max_execution_time`, KILL and cancellation apply, with checkpoints between
+  witnesses, candidates, sieve marking batches, modular powers, curve steps and
+  rho polynomial batches. A bounded basic arithmetic operation completes before
+  its next cancellation checkpoint. With no statement timeout, a difficult search
+  can continue until it succeeds, is cancelled or reaches a memory limit.
 - Scratch memory and prime tables use the existing query/process memory
   admission. Insufficient admission raises an error; these functions do not
   spill. The p−1/p+1/ECM workspace is conservatively admitted as 256 KiB plus
-  256 times the input byte width. Reservations are released on completion,
-  error and cancellation.
+  256 times the input byte width and four bytes per unit of the current B2
+  for prime tables and their growth. The prime table is extended in bounded
+  sieve chunks with cancellation checkpoints.
+  SIQS and GNFS additionally admit setup and candidate buffers, retained
+  relations, filtering matrices, Block Wiedemann caches and algebraic-product
+  workspaces. Their reservations grow with the current phase and relation
+  counts. Sieve marking, polynomial families, lattice rows, filtering, Krylov
+  iteration, generator construction, product trees and square-root lifting have
+  cancellation checkpoints. Reservations are released on completion, error and
+  cancellation.
 - The integration does not spawn independent numerical workers or keep its
   own algorithm cache. The SQL engine's normal worker and cancellation
   mechanisms apply to each scalar call.
@@ -154,5 +237,5 @@ error and never returns a partial factor list.
   are not reused across executions. They are unsuitable for contexts that
   require immutable expressions, including functional index expressions.
 - Text queries, prepared statements and batch execution retain the same
-  integer, character-string and JSON result metadata, including empty or
+  integer, character-string result metadata, including empty or
   entirely NULL result sets.

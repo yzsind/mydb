@@ -13013,6 +13013,19 @@ mod legacy_escape_tests {
     }
 
     #[test]
+    fn prime_regression_qualified_calls_are_not_constant_folded() {
+        for name in ["sys.IS_PRIME", "SyS.prime", "SYS.PRIME_FACTORS"] {
+            let mut expr = func(name, vec![Expr::Literal(Literal::Int(23))]);
+            assert!(!crate::engine::expr::expr_is_constant(&expr), "{name}");
+            let original = expr.clone();
+            crate::engine::expr::fold_constant_subexprs(&mut expr);
+            assert_eq!(expr, original, "{name}");
+            let program = ExprCompiler::compile(&expr, &InputSchema::new(Vec::new())).unwrap();
+            assert!(!matches!(program.root, ExprNode::Const(_)), "{name}");
+        }
+    }
+
+    #[test]
     fn registered_deterministic_kernels_match_legacy() {
         let id = |n: &str| Expr::Identifier(n.into());
         let lit = |i: i64| Expr::Literal(Literal::Int(i));

@@ -23467,6 +23467,8 @@ pub(crate) fn expr_is_constant(expr: &Expr) -> bool {
 }
 
 fn function_is_runtime_dependent(upper: &str) -> bool {
+    // Match the sys. alias accepted by scalar dispatch; callers already uppercase names.
+    let upper = upper.strip_prefix("SYS.").unwrap_or(upper);
     if prime::is_function(upper) {
         return true;
     }

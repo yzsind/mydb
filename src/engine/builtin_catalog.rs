@@ -221,10 +221,10 @@ scalar_catalog! {
             [("IS_PRIME", "is_prime")] => (RegexOrComplex, LongLong, (IsPrime, 1, 3, Volatile, fixed_integer_result(Big, false, true)), false);
         }
         Prime => (false, |_arity| true) {
-            [("PRIME", "prime")] => (RegexOrComplex, VarString, (Prime, 1, 4, Volatile, fixed_string_result(Some(1234), true)), false);
+            [("PRIME", "prime")] => (RegexOrComplex, VarString, (Prime, 1, 4, Volatile, fixed_ascii_string_result(Some(1234), true)), false);
         }
         PrimeFactors => (false, |_arity| true) {
-            [("PRIME_FACTORS", "prime_factors")] => (RegexOrComplex, Json, (PrimeFactors, 1, 2, Volatile, ExprType::new(ExprTypeKind::Json, true)), false);
+            [("PRIME_FACTORS", "prime_factors")] => (RegexOrComplex, VarString, (PrimeFactors, 1, 2, Volatile, fixed_ascii_string_result(Some(crate::engine::expr::prime::MAX_FACTOR_TEXT_BYTES as u32), true)), false);
         }
         XmlExtract => (false, |_arity| true) {
             [("EXTRACTVALUE", "extractvalue")] => (RegexOrComplex, Blob, (XmlExtract, 2, 2, Stable, fixed_xml_result()), false);

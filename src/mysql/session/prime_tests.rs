@@ -45,17 +45,18 @@ async fn prime_wire_metadata_rebinding_errors_and_cancellation() {
                 .iter()
                 .map(|c| c.column_type())
                 .collect::<Vec<_>>(),
-            [MYSQL_TYPE_LONGLONG, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_JSON]
+            [
+                MYSQL_TYPE_LONGLONG,
+                MYSQL_TYPE_VAR_STRING,
+                MYSQL_TYPE_VAR_STRING
+            ]
         );
         let row: (i64, String, String) = client
             .exec_first(&statement, (23, 13, 12))
             .unwrap()
             .unwrap();
         assert_eq!((&row.0, row.1.as_str()), (&2, "17"));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&row.2).unwrap(),
-            serde_json::json!([{"prime":"2","exponent":2},{"prime":"3","exponent":1}])
-        );
+        assert_eq!(row.2, "2,2,3");
         let large = "170141183460469231731687303715884105727";
         let row: (i64, String, String) = client
             .exec_first(&statement, (large, large, large))
@@ -79,7 +80,11 @@ async fn prime_wire_metadata_rebinding_errors_and_cancellation() {
                 .iter()
                 .map(|c| c.column_type())
                 .collect::<Vec<_>>(),
-            [MYSQL_TYPE_LONGLONG, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_JSON]
+            [
+                MYSQL_TYPE_LONGLONG,
+                MYSQL_TYPE_VAR_STRING,
+                MYSQL_TYPE_VAR_STRING
+            ]
         );
         assert!(client
             .exec::<mysql::Row, _, _>(&empty, ())
@@ -96,16 +101,16 @@ async fn prime_wire_metadata_rebinding_errors_and_cancellation() {
         assert!(matches!(error, mysql::Error::MySqlError(ref e) if e.code == 1210));
         assert_eq!(client.query_first::<i64, _>("SELECT 7").unwrap(), Some(7));
         let factor_statement = client.prep("SELECT PRIME_FACTORS(?,?)").unwrap();
-        assert_eq!(factor_statement.columns()[0].column_type(), MYSQL_TYPE_JSON);
-        for method in ["auto", "trial", "rho"] {
-            let json: String = client
+        assert_eq!(
+            factor_statement.columns()[0].column_type(),
+            MYSQL_TYPE_VAR_STRING
+        );
+        for method in ["auto", "trial", "rho", "siqs", "gnfs"] {
+            let factors: String = client
                 .exec_first(&factor_statement, ("8051", method))
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&json).unwrap(),
-                serde_json::json!([{"prime":"83","exponent":1},{"prime":"97","exponent":1}])
-            );
+            assert_eq!(factors, "83,97");
         }
         for (method, p, q) in [
             ("fermat", "1000000007", "1000000103"),
@@ -115,16 +120,20 @@ async fn prime_wire_metadata_rebinding_errors_and_cancellation() {
         ] {
             let n = p.parse::<num_bigint::BigUint>().unwrap()
                 * q.parse::<num_bigint::BigUint>().unwrap();
-            let json: String = client
+            let factors: String = client
                 .exec_first(&factor_statement, (n.to_str_radix(10), method))
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&json).unwrap(),
-                serde_json::json!([{"prime":p,"exponent":1},{"prime":q,"exponent":1}])
-            );
+            assert_eq!(factors, format!("{p},{q}"));
         }
-        for method in ["siqs", "gnfs"] {
+        let bound = num_bigint::BigUint::from(1u8) << 4095usize;
+        let text: String = client
+            .exec_first(&factor_statement, (bound.to_string(), "auto"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, vec!["2"; 4095].join(","));
+        assert!(factor_statement.columns()[0].column_length() >= text.len() as u32);
+        for method in ["gmp-ecm", "nfs"] {
             let error = client
                 .exec_drop(&factor_statement, ("12", method))
                 .unwrap_err();
