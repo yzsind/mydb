@@ -32,6 +32,7 @@ mod gc;
 mod management;
 pub mod native;
 mod plan;
+mod remote;
 mod repository;
 mod resources;
 mod restore;
@@ -54,6 +55,8 @@ mod continuation_tests;
 pub(crate) mod faults;
 #[cfg(test)]
 mod followup_tests;
+#[cfg(test)]
+mod object_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
@@ -1817,6 +1820,11 @@ fn repository_from_uri(value: &str) -> Result<PathBuf, QueryError> {
     Ok(path)
 }
 
+/// Load and validate any object store configuration before the server starts.
+pub fn validate_object_store_config() -> Result<(), QueryError> {
+    crate::object_store::validate_config().map_err(remote::remote_error)
+}
+
 pub fn cli_main(args: Vec<String>) -> Result<(), QueryError> {
     cli::run(args)
 }
@@ -1928,36 +1936,52 @@ fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> std::io::Resu
     Ok(())
 }
 
-/// A direct reader holds the repository GC lease for the entire server lifetime.
+/// A direct reader keeps its immutable base available for the server lifetime.
 pub struct BaseReader {
     pub data_dir: PathBuf,
-    _lease: repository::Lease,
+    _lease: Option<repository::Lease>,
+    _object_image: Option<Arc<crate::storage::image_io::RemoteImage>>,
 }
 pub fn open_base(
     repository: &Path,
     base_id: &str,
     runtime: &Path,
 ) -> Result<BaseReader, QueryError> {
-    let repo = repository::Repository::open(repository, None)?;
-    let lease = repository::Lease::acquire(&repo.root, false)?;
-    reject_overlap(&repo.root, runtime)?;
+    validate_id(base_id)?;
+    let address = match repository.to_str() {
+        Some(value) if value.starts_with("s3://") || value.starts_with("oss://") => {
+            remote::Address::parse(value, false)?
+        }
+        _ => remote::Address::Local(repository.to_path_buf()),
+    };
+    let mut repo = repository::Repository::open_at(&address, None)?;
+    let lease = repo.lease(false)?;
+    address.check_destination_overlap(runtime)?;
     let position = repo.position()?;
-    let mut found = false;
+    let mut published = None;
     repo.visit_live(&position, |_, event| {
         if let repository::Publication::Base { base } = event {
             if base.id == base_id {
-                found = true;
+                published = Some(base);
             }
         }
         Ok(())
     })?;
-    if !found {
-        return Err(backup_err("base is not published in the pinned catalog"));
+    let base =
+        published.ok_or_else(|| backup_err("base is not published in the pinned catalog"))?;
+    if let Some(remote) = repo.remote.take() {
+        let (data_dir, binding) = remote.open_query_base(&base, runtime)?;
+        return Ok(BaseReader {
+            data_dir,
+            _lease: lease,
+            _object_image: Some(binding),
+        });
     }
     repo.base_for_open(base_id)?;
     Ok(BaseReader {
         data_dir: repo.root.join("bases").join(base_id).join("data"),
         _lease: lease,
+        _object_image: None,
     })
 }
 

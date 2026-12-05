@@ -3637,6 +3637,7 @@ struct BufferPoolShard {
 #[derive(Debug)]
 struct CachedFile {
     file: File,
+    remote: Option<crate::storage::image_io::RemoteImageFile>,
     #[cfg(target_os = "linux")]
     direct_read: Option<File>,
     #[cfg(target_os = "linux")]
@@ -3676,6 +3677,7 @@ impl CachedFile {
     fn new(file: File, len: u64) -> Self {
         Self {
             file,
+            remote: None,
             #[cfg(target_os = "linux")]
             direct_read: None,
             #[cfg(target_os = "linux")]
@@ -3695,6 +3697,9 @@ impl CachedFile {
     }
 
     fn refresh_len(&self) -> Result<u64, QueryError> {
+        if let Some(remote) = &self.remote {
+            return Ok(remote.len());
+        }
         let len = self.file.metadata().map_err(io_err)?.len();
         self.len.store(len, Ordering::Release);
         Ok(len)
@@ -5019,6 +5024,7 @@ pub(crate) struct HeapFile {
     #[allow(dead_code)]
     path: PathBuf,
     file: File,
+    remote: Option<crate::storage::image_io::RemoteImageFile>,
     #[cfg(target_os = "linux")]
     shadow_direct_file: std::sync::OnceLock<Option<File>>,
     #[cfg(target_os = "linux")]

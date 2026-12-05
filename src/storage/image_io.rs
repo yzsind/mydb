@@ -13,6 +13,11 @@ use std::{
         Mutex, OnceLock,
     },
 };
+mod remote;
+pub(crate) use remote::{
+    remote_file, remote_image, ImageChunkSource, RemoteImage, RemoteImageFile, REMOTE_MARKER,
+};
+
 pub(crate) const MODE_FILE: &str = "mydb-image-mode.json";
 pub(crate) const MODE_PENDING: &str = "mydb-image-mode.pending";
 #[derive(Debug, Serialize, Deserialize)]
@@ -128,6 +133,7 @@ static ACTIVE_RUNTIMES: AtomicUsize = AtomicUsize::new(0);
 #[derive(Debug)]
 pub(crate) struct SnapshotRuntime {
     root: PathBuf,
+    _remote: Option<std::sync::Arc<RemoteImage>>,
 }
 
 impl SnapshotRuntime {
@@ -166,7 +172,11 @@ impl SnapshotRuntime {
             entries.insert(root.clone(), RuntimeEntry { scratch, refs: 1 });
             ACTIVE_RUNTIMES.fetch_add(1, Ordering::Release);
         }
-        Ok(Self { root })
+        let remote = remote_image(&root);
+        Ok(Self {
+            root,
+            _remote: remote,
+        })
     }
 }
 

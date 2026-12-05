@@ -799,7 +799,8 @@ impl BufferPool {
                                 // after page/flush latches have been released.
                                 crate::engine::memory_reclaimer::reclaim_current_thread_allocator();
                                 allocator_epoch = epoch;
-                                pool.allocator_reclaim_completed.fetch_add(1, Ordering::Release);
+                                pool.allocator_reclaim_completed
+                                    .fetch_add(1, Ordering::Release);
                             }
                         }
                         if bulk_work {
@@ -1489,8 +1490,7 @@ impl BufferPool {
     /// Whether `key` owes a full-page image that no unlogged change blocks.
     fn page_image_ready(&self, key: &PageKey) -> Result<bool, QueryError> {
         Ok(self.lookup_frame(key)?.is_some_and(|frame| {
-            frame.fpi_owed.load(Ordering::SeqCst)
-                && frame.deferred_pins.load(Ordering::SeqCst) == 1
+            frame.fpi_owed.load(Ordering::SeqCst) && frame.deferred_pins.load(Ordering::SeqCst) == 1
         }))
     }
 
@@ -2297,9 +2297,7 @@ impl BufferPool {
             self.promote_scan_origin(&frame);
         }
         record_query_buffer_hit();
-        self.shards[self.shard_index(key)]
-            .hits
-            .add(1);
+        self.shards[self.shard_index(key)].hits.add(1);
         if prefetch_hit {
             self.prefetch_hits.fetch_add(1, Ordering::Relaxed);
             self.record_prefetch_lead(&frame);
@@ -2928,7 +2926,7 @@ impl BufferPool {
             }
             let target = &mut bytes[start * PAGE_SIZE..position * PAGE_SIZE];
             let offset = (first + start as u64) * PAGE_SIZE as u64;
-            let calls = if sparse {
+            let calls = if sparse || file.remote.is_some() {
                 read_cached_page_at(&file, target, offset)
             } else {
                 read_exact_at_counted(&file.file, target, offset)
@@ -4751,15 +4749,12 @@ impl BufferPool {
             // Requeued pinned/dirty candidates must not be inspected again
             // in this pass. Otherwise one unavailable frame can consume the
             // entire budget and hide eligible victims in every later shard.
-            let mut candidates = self.shards[shard_idx]
-                .cold_candidates
-                .lock()
-                .map_err(|_| {
-                    error(
-                        crate::error::catalog::ER_GET_ERRNO,
-                        "buffer pool cold queue lock poisoned",
-                    )
-                })?;
+            let mut candidates = self.shards[shard_idx].cold_candidates.lock().map_err(|_| {
+                error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "buffer pool cold queue lock poisoned",
+                )
+            })?;
             let available = candidates.len().min(STALE_BUDGET - inspected);
             for _ in 0..available {
                 let Some(candidate) = candidates.pop_front() else {
@@ -4772,7 +4767,8 @@ impl BufferPool {
                 if !frame.scan_origin.load(Ordering::Acquire) {
                     continue;
                 }
-                if (over_quota_mask != 0 && over_quota_mask & (1 << frame.key.file.kind.slot()) == 0)
+                if (over_quota_mask != 0
+                    && over_quota_mask & (1 << frame.key.file.kind.slot()) == 0)
                     || !frame.is_clean_eviction_candidate()
                 {
                     candidates.push_back(candidate);
@@ -4832,8 +4828,10 @@ impl BufferPool {
                 }
                 // Retain the weak entry until eviction wins the pin race.
                 candidates.push_front(candidate);
-                if file.is_some_and(|file| *file != frame.key.file || frame.prefetch.load(Ordering::Acquire))
-                    || (over_quota_mask != 0 && over_quota_mask & (1 << frame.key.file.kind.slot()) == 0)
+                if file.is_some_and(|file| {
+                    *file != frame.key.file || frame.prefetch.load(Ordering::Acquire)
+                }) || (over_quota_mask != 0
+                    && over_quota_mask & (1 << frame.key.file.kind.slot()) == 0)
                     || !frame.is_clean_eviction_candidate()
                 {
                     continue;
@@ -5147,7 +5145,8 @@ impl BufferPool {
                     *budget -= consumed;
                     (consumed, victim)
                 };
-                self.eviction_scans.fetch_add(consumed as u64, Ordering::Relaxed);
+                self.eviction_scans
+                    .fetch_add(consumed as u64, Ordering::Relaxed);
                 if let Some(frame) = victim {
                     return Ok(Some((shard_idx, frame.key.clone(), frame)));
                 }
@@ -5166,7 +5165,11 @@ impl BufferPool {
 
     fn retain_live_clock_keys(&self, shard_idx: usize, entries: &mut VecDeque<ClockEntry>) {
         if let Ok(frames) = self.shards[shard_idx].frames.read() {
-            entries.retain(|entry| frames.get(&entry.key).is_some_and(|frame| entry.belongs_to(frame)));
+            entries.retain(|entry| {
+                frames
+                    .get(&entry.key)
+                    .is_some_and(|frame| entry.belongs_to(frame))
+            });
         }
     }
 
@@ -5415,7 +5418,11 @@ impl BufferPool {
         };
         Ok(keys
             .iter()
-            .filter_map(|entry| frames.get(&entry.key).filter(|frame| entry.belongs_to(frame)))
+            .filter_map(|entry| {
+                frames
+                    .get(&entry.key)
+                    .filter(|frame| entry.belongs_to(frame))
+            })
             .filter(|frame| {
                 frame.dirty.load(Ordering::Acquire)
                     && frame.pin_count.load(Ordering::Acquire) == 0
@@ -5755,7 +5762,10 @@ impl BufferPool {
             target = Some(lsn);
             // Keep the newest sample at or before the horizon: the next
             // observation may still need it.
-            if samples.get(1).is_some_and(|&(next_at, _)| next_at <= horizon) {
+            if samples
+                .get(1)
+                .is_some_and(|&(next_at, _)| next_at <= horizon)
+            {
                 samples.pop_front();
             } else {
                 break;
@@ -5972,10 +5982,7 @@ impl BufferPool {
             if cleared {
                 cleared_count += 1;
                 let shard_idx = self.shard_index(&frame.key);
-                self.prune_clean_dirty_keys(
-                    shard_idx,
-                    std::slice::from_ref(&frame.key),
-                )?;
+                self.prune_clean_dirty_keys(shard_idx, std::slice::from_ref(&frame.key))?;
                 self.offer_clean_writeback_candidate(shard_idx, frame);
             }
         }
@@ -6137,10 +6144,7 @@ impl BufferPool {
         if cleared {
             self.dirty_pages.fetch_sub(1, Ordering::Relaxed);
             let shard_idx = self.shard_index(&frame.key);
-            self.prune_clean_dirty_keys(
-                shard_idx,
-                std::slice::from_ref(&frame.key),
-            )?;
+            self.prune_clean_dirty_keys(shard_idx, std::slice::from_ref(&frame.key))?;
             self.offer_clean_writeback_candidate(shard_idx, frame);
         }
         self.flushes.fetch_add(1, Ordering::Relaxed);
@@ -6605,8 +6609,16 @@ impl BufferPool {
         // these pages itself). See `apply_data_file_nocache`.
         apply_data_file_nocache(&file);
         apply_buffer_file_read_advice(&file);
-        let len = file.metadata().map_err(io_err)?.len();
-        let opened = CachedFile::new(file, len);
+        let remote = crate::storage::image_io::remote_file(&file_key.path);
+        let len = match &remote {
+            Some(remote) => remote.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
+        let mut opened = CachedFile::new(file, len);
+        if remote.is_some() {
+            opened.needs_sync.store(false, Ordering::Relaxed);
+        }
+        opened.remote = remote;
         #[cfg(target_os = "linux")]
         let opened = {
             use std::os::fd::AsRawFd;
@@ -6614,7 +6626,7 @@ impl BufferPool {
             let mut opened = opened;
             // Reopen the same inode, even if a concurrent DDL has renamed
             // its pathname since the buffered handle was opened.
-            if data_file_direct_io_enabled() {
+            if opened.remote.is_none() && data_file_direct_io_enabled() {
                 opened.direct_read = OpenOptions::new()
                     .read(true)
                     .write(!crate::storage::image_io::immutable_path(&file_key.path))
@@ -7050,9 +7062,10 @@ impl BufferPool {
 
     fn buffer_stats(&self) -> BufferStats {
         BufferStats {
-            hits: self.shards.iter().fold(0u64, |total, shard| {
-                total.wrapping_add(shard.hits.sum())
-            }),
+            hits: self
+                .shards
+                .iter()
+                .fold(0u64, |total, shard| total.wrapping_add(shard.hits.sum())),
             misses: self.misses.load(Ordering::Relaxed),
         }
     }
@@ -7644,7 +7657,8 @@ impl BufferPool {
             return Ok(());
         }
         pending.sort_unstable_by(|left, right| {
-            left.key.file
+            left.key
+                .file
                 .hash
                 .cmp(&right.key.file.hash)
                 .then_with(|| left.key.file.path.cmp(&right.key.file.path))
@@ -7756,7 +7770,10 @@ impl BufferPool {
             let mut end = key.page_id + 1;
             while end < limit {
                 if self
-                    .lookup_frame_ref(PageKeyRef { page_id: end, ..key })?
+                    .lookup_frame_ref(PageKeyRef {
+                        page_id: end,
+                        ..key
+                    })?
                     .is_some()
                 {
                     break;
@@ -7775,12 +7792,7 @@ impl BufferPool {
                     )
                 });
                 if self
-                    .load_page_run_with_timeout(
-                        pages,
-                        intent,
-                        Duration::ZERO,
-                        Some(loaded),
-                    )
+                    .load_page_run_with_timeout(pages, intent, Duration::ZERO, Some(loaded))
                     .is_ok()
                 {
                     loaded.reverse();
@@ -8004,7 +8016,9 @@ impl BufferPool {
             }
             if let Some(pins) = scan_pins.as_deref_mut() {
                 self.misses.fetch_add(1, Ordering::Relaxed);
-                self.shards[shard_idx].misses.fetch_add(1, Ordering::Relaxed);
+                self.shards[shard_idx]
+                    .misses
+                    .fetch_add(1, Ordering::Relaxed);
                 record_query_buffer_miss();
                 pins.push(PinnedFrame {
                     pool: self.as_ref(),
@@ -8105,7 +8119,10 @@ impl BufferPool {
                     if gap != 0 && gap <= spare && gap <= 8 {
                         let mut missing = true;
                         for page_id in start..key.page_id {
-                            if self.lookup_frame_ref(PageKeyRef { file, page_id })?.is_some() {
+                            if self
+                                .lookup_frame_ref(PageKeyRef { file, page_id })?
+                                .is_some()
+                            {
                                 missing = false;
                                 break;
                             }
@@ -8434,6 +8451,9 @@ fn read_cached_page_at(file: &CachedFile, buf: &mut [u8], offset: u64) -> std::i
     let _wait = crate::engine::cancel::enter_wait(
         crate::engine::process_diagnostics::WaitEvent::BufferRead,
     );
+    if let Some(remote) = &file.remote {
+        return remote.read_at(buf, offset).map(|_| 0);
+    }
     #[cfg(target_os = "linux")]
     if let Some(direct) = file
         .direct_read
@@ -8501,6 +8521,12 @@ fn read_cached_pages_at(
     let _wait = crate::engine::cancel::enter_wait(
         crate::engine::process_diagnostics::WaitEvent::BufferRead,
     );
+    if let Some(remote) = &file.remote {
+        for (index, page) in pages.iter_mut().enumerate() {
+            remote.read_at(page, offset + index as u64 * PAGE_SIZE as u64)?;
+        }
+        return Ok(0);
+    }
     #[cfg(target_os = "linux")]
     if let Some(direct) = file
         .direct_read
@@ -9391,8 +9417,9 @@ mod oldest_dirty_tests {
             }],
             None,
         );
-        *frame.write_bytes().unwrap() =
-            encode_index_tree_page(&IndexPage::Leaf(replacement)).unwrap().into();
+        *frame.write_bytes().unwrap() = encode_index_tree_page(&IndexPage::Leaf(replacement))
+            .unwrap()
+            .into();
         frame.mark_dirty(1);
         let third = pool.index_page_for_read(&frame).unwrap();
         let IndexPage::Leaf(old) = first.as_ref() else {
@@ -10450,7 +10477,9 @@ mod oldest_dirty_tests {
         // Releasing the slot before admission models another loader having
         // made room. The replacement still inherits the raw allocation hint.
         assert!(pool.evict_one_with_policy(true, Some(&file)).unwrap());
-        let consumed = pool.pin_page_with_intent(key(1), AccessIntent::Scan).unwrap();
+        let consumed = pool
+            .pin_page_with_intent(key(1), AccessIntent::Scan)
+            .unwrap();
         assert!(consumed.frame.scan_recycle.load(Ordering::Relaxed));
 
         // With that frame pinned, the next admission opens another slot.
@@ -10462,9 +10491,15 @@ mod oldest_dirty_tests {
 
         let first = pool.shard_index(&key(2 * stride));
         assert_ne!(first, pool.shard_index(&key(1)));
-        let (_, victim, _) = pool.find_cold_candidate(first, Some(&file)).unwrap().unwrap();
+        let (_, victim, _) = pool
+            .find_cold_candidate(first, Some(&file))
+            .unwrap()
+            .unwrap();
         assert_eq!(victim, key(1));
-        drop(pool.pin_page_with_intent(key(3), AccessIntent::Scan).unwrap());
+        drop(
+            pool.pin_page_with_intent(key(3), AccessIntent::Scan)
+                .unwrap(),
+        );
         assert!(pool.lookup_frame(&key(2 * stride)).unwrap().is_some());
         assert!(pool.lookup_frame(&key(1)).unwrap().is_none());
         assert!(pool.lookup_frame(&key(2)).unwrap().is_some());
@@ -11239,19 +11274,25 @@ mod oldest_dirty_tests {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let path = dir.path().join("clock-reload.heap");
         File::create(&path).unwrap();
-        let log = Arc::new(parking_lot::Mutex::new(LogManager::open(dir.path()).unwrap()));
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
         let pool =
             BufferPool::new_with_options(8, log, DurabilityMode::Memory, Duration::ZERO, 1, 0);
         let key = PageKey {
             file: Arc::new(BufferPool::heap_file_key(path, 1)),
             page_id: 0,
         };
-        let old = pool.pin_page_with_intent(key.clone(), AccessIntent::Normal).unwrap();
+        let old = pool
+            .pin_page_with_intent(key.clone(), AccessIntent::Normal)
+            .unwrap();
         let old_frame = old.frame.clone();
         drop(old);
         pool.remove_frame_if_same(&old_frame).unwrap();
 
-        let reloaded = pool.pin_page_with_intent(key.clone(), AccessIntent::Normal).unwrap();
+        let reloaded = pool
+            .pin_page_with_intent(key.clone(), AccessIntent::Normal)
+            .unwrap();
         let frame = reloaded.frame.clone();
         drop(reloaded);
         let shard = pool.shard_index(&key);
@@ -11260,7 +11301,10 @@ mod oldest_dirty_tests {
 
         // Probe only the obsolete entry. A new admission gets its own
         // second chance, regardless of how often the key was evicted.
-        assert!(pool.find_clock_victim_with_mask_budget(true, 0, shard, 1).unwrap().is_none());
+        assert!(pool
+            .find_clock_victim_with_mask_budget(true, 0, shard, 1)
+            .unwrap()
+            .is_none());
         assert!(frame.ref_bit.load(Ordering::Relaxed));
         let mut clock = pool.shards[shard].clock.lock().unwrap();
         pool.retain_live_clock_keys(shard, &mut clock.entries);
@@ -11448,7 +11492,9 @@ mod oldest_dirty_tests {
         };
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let path = dir.path().join("bounded-batch.heap");
-        let bytes = (0..130).flat_map(|n| vec![n as u8; PAGE_SIZE]).collect::<Vec<_>>();
+        let bytes = (0..130)
+            .flat_map(|n| vec![n as u8; PAGE_SIZE])
+            .collect::<Vec<_>>();
         std::fs::write(&path, &bytes).unwrap();
         let mut file = File::open(path).unwrap();
         file.seek(SeekFrom::Start(17)).unwrap();

@@ -275,6 +275,9 @@ impl Repository {
         Ok(true)
     }
     pub(super) fn checked_event(&self, position: &Position) -> Result<Event, QueryError> {
+        if let Some(remote) = &self.remote {
+            return remote.event(position);
+        }
         let bytes = self.event_bytes(position)?;
         let memory = ControlledMemoryCharge::try_new(
             ControlledMemoryCategory::SystemMetadata,

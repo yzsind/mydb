@@ -1,5 +1,6 @@
 //! A source owns policy, durable receipts and all worker lifetimes.
-use super::repository::{Base, Lease, Position, Publication, Range, Repository};
+use super::remote::Address;
+use super::repository::{Base, Position, Publication, Range, Repository};
 use super::*;
 use crate::storage::capture::WalLease;
 
@@ -25,7 +26,7 @@ pub(crate) struct Pending {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Control {
     pub version: u32,
-    pub repository: PathBuf,
+    pub repository: Address,
     pub repository_id: String,
     pub source_id: String,
     pub identity_id: String,
@@ -159,7 +160,6 @@ pub(crate) fn read_control(root: &Path) -> Result<Option<Control>, QueryError> {
         "BROKEN",
     ]
     .contains(&state.lifecycle.as_str())
-        || !state.repository.is_absolute()
     {
         return Err(backup_err(
             "unknown or invalid source backup lifecycle/path",
@@ -176,7 +176,7 @@ pub(crate) fn read_control(root: &Path) -> Result<Option<Control>, QueryError> {
     if let Some(id) = &state.stream_id {
         validate_id(id)?;
     }
-    if state.version != 1 || state.max_pending_wal_bytes == 0 {
+    if state.version != state.repository.version() || state.max_pending_wal_bytes == 0 {
         return Err(backup_err("invalid backup policy state"));
     }
     let id = String::from_utf8(read_bounded(
@@ -210,6 +210,9 @@ fn verify_receipt(repo: &Repository, state: &Control) -> Result<(), QueryError> 
     if repo.header.id != state.repository_id {
         return Err(backup_err("acknowledged repository identity changed"));
     }
+    if repo.remote.is_some() {
+        repo.confirm_position(&state.position)?;
+    }
     let stream = state
         .stream_id
         .as_ref()
@@ -238,15 +241,7 @@ fn verify_receipt(repo: &Repository, state: &Control) -> Result<(), QueryError> 
         .as_ref()
         .ok_or_else(|| backup_err("acknowledged WAL has no stream"))?;
     validate_id(id)?;
-    let path = repo
-        .root
-        .join("streams")
-        .join(stream)
-        .join("ranges")
-        .join(id)
-        .join("manifest");
-    reject_symlink_path(&repo.root, path.strip_prefix(&repo.root).unwrap())?;
-    let bytes = read_bounded(&path, MAX_METADATA_BYTES)?;
+    let bytes = repo.range_metadata(stream, id)?;
     if sha256_hex(&bytes) != *digest {
         return Err(backup_err("acknowledged range identity changed"));
     }
@@ -530,6 +525,7 @@ impl Coordinator {
             let _ = self.save(state);
         }
     }
+    #[cfg(test)]
     pub(crate) fn configure(
         self: &Arc<Self>,
         repository: &Path,
@@ -537,11 +533,31 @@ impl Coordinator {
         discard: bool,
         budget: Option<u64>,
     ) -> Result<Option<Job>, QueryError> {
-        self.configure_patch(repository, Some(policy), discard, budget)
+        self.configure_at(
+            &Address::Local(repository.to_path_buf()),
+            Some(policy),
+            discard,
+            budget,
+        )
     }
+    #[cfg(test)]
     pub(crate) fn configure_patch(
         self: &Arc<Self>,
         repository: &Path,
+        policy: Option<Policy>,
+        discard: bool,
+        budget: Option<u64>,
+    ) -> Result<Option<Job>, QueryError> {
+        self.configure_at(
+            &Address::Local(repository.to_path_buf()),
+            policy,
+            discard,
+            budget,
+        )
+    }
+    pub(super) fn configure_at(
+        self: &Arc<Self>,
+        repository: &Address,
         policy: Option<Policy>,
         discard: bool,
         budget: Option<u64>,
@@ -558,7 +574,7 @@ impl Coordinator {
                 return Err(backup_err("MAX_PENDING_WAL_BYTES must be positive"));
             }
             if !discard {
-                let selected = resolved_destination(repository)?;
+                let selected = repository.resolve()?;
                 let mut guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(current) = guard.as_ref().filter(|state| {
                     state.repository == selected
@@ -612,8 +628,10 @@ impl Coordinator {
                 "WAL protection requires a persistent standalone/master source",
             ));
         }
-        let repository = resolved_destination(repository)?;
-        reject_overlap(db.data_dir(), &repository)?;
+        let repository = repository.resolve()?;
+        if let Some(local) = repository.local() {
+            reject_overlap(db.data_dir(), local)?;
+        }
         let mut guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = guard.as_ref().cloned() {
             if state.lifecycle == "DRAINING" && !(discard && policy == Policy::Disabled) {
@@ -705,11 +723,9 @@ impl Coordinator {
             drop(guard);
             return self.spawn_drain(target).map(Some);
         }
-        let mut repo = if repository.join("repository.json").exists() {
-            Repository::open(&repository, None)?
-        } else {
-            Repository::init(&repository, None, None)?
-        };
+        drop(guard);
+        let mut repo = Repository::for_source(&repository, &self.root, true)?;
+        let mut guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
         if policy != Policy::Disabled {
             repo.require_key(None)?;
         }
@@ -721,8 +737,8 @@ impl Coordinator {
         let mut state = match guard.as_ref() {
             Some(old) if old.repository_id == repo.header.id => old.clone(),
             _ => Control {
-                version: 1,
-                repository: repo.root.clone(),
+                version: repository.version(),
+                repository: repo.address(),
                 repository_id: repo.header.id.clone(),
                 source_id: load_or_create_source_id(db.data_dir())?,
                 identity_id: if self.root.join("system/backup-control/identity").exists() {
@@ -777,7 +793,7 @@ impl Coordinator {
                     .ok_or_else(|| backup_err("source control disappeared"))?
                     .clone();
             }
-            rearm_lease = Some(Lease::acquire(&repo.root, true)?);
+            rearm_lease = repo.lease(true)?;
             let current_source = load_or_create_source_id(db.data_dir())?;
             if state.source_id != current_source || state.timeline_id != current_source {
                 return Err(backup_err("rearming cannot change source lineage"));
@@ -822,8 +838,12 @@ impl Coordinator {
                 ));
             }
             verify_receipt(&repo, &state)?;
-            sync_tree(&repo.root)?;
-            sync_dir(repo.root.parent().unwrap())?;
+            if repo.remote.is_some() {
+                repo.confirm_position(&position)?;
+            } else {
+                sync_tree(&repo.root)?;
+                sync_dir(repo.root.parent().unwrap())?;
+            }
             guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
             let latest = guard
                 .as_ref()
@@ -913,8 +933,8 @@ impl Coordinator {
                 if state.lifecycle != "DRAINING" {
                     return Err(backup_err("stop intent was superseded"));
                 }
-                let repo = Repository::open(&state.repository, None)?;
-                let _lease = Lease::acquire(&repo.root, false)?;
+                let repo = Repository::for_source(&state.repository, &this.root, false)?;
+                let _lease = repo.lease(false)?;
                 state.close_publication_pending = true;
                 this.save(&state)?;
                 *guard = Some(state.clone());
@@ -966,20 +986,25 @@ impl Coordinator {
             result
         })
     }
+    #[cfg(test)]
     pub(crate) fn backup(self: &Arc<Self>, repository: &Path) -> Result<Job, QueryError> {
+        self.backup_at(&Address::Local(repository.to_path_buf()))
+    }
+
+    pub(super) fn backup_at(self: &Arc<Self>, repository: &Address) -> Result<Job, QueryError> {
         if self
             .control
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_none()
         {
-            self.configure(repository, Policy::Disabled, false, None)?;
+            self.configure_at(repository, Some(Policy::Disabled), false, None)?;
         }
         let _serial = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         if self.closing.load(Ordering::Acquire) {
             return Err(backup_err("database is shutting down"));
         }
-        let path = resolved_destination(repository)?;
+        let path = repository.resolve()?;
         if self.capturing.swap(true, Ordering::AcqRel) {
             return Err(backup_err("another full backup is active"));
         }
@@ -996,17 +1021,15 @@ impl Coordinator {
                 }
                 let _capture = CaptureDone(&this.capturing);
                 let db = this.db()?;
-                reject_overlap(db.data_dir(), &path)?;
+                if let Some(local) = path.local() {
+                    reject_overlap(db.data_dir(), local)?;
+                }
                 if db.physical_replica_mode() || db.durability_mode() == DurabilityMode::Memory {
                     return Err(backup_err(
                         "full backup requires persistent standalone/master source",
                     ));
                 }
-                let repo = if path.join("repository.json").exists() {
-                    Repository::open(&path, None)?
-                } else {
-                    Repository::init(&path, None, None)?
-                };
+                let repo = Repository::for_source(&path, &this.root, true)?;
                 if let Some(entry) = this
                     .jobs
                     .lock()
@@ -1015,7 +1038,7 @@ impl Coordinator {
                 {
                     entry.job.repository_id = Some(repo.header.id.clone());
                 }
-                let _lease = Lease::acquire(&repo.root, false)?;
+                let _lease = repo.lease(false)?;
                 let base_id = this
                     .jobs
                     .lock()
@@ -1026,10 +1049,34 @@ impl Coordinator {
                     .base_id
                     .clone()
                     .unwrap();
-                let operation = repo.root.join("staging").join(&base_id);
-                fs::create_dir(&operation).map_err(|e| io_err("create base operation", e))?;
-                super::gc::own_staged_base(&repo, &base_id)?;
                 let source_id = load_or_create_source_id(db.data_dir())?;
+                let scratch = if repo.remote.is_some() {
+                    let spool = crate::startup_config::var_os("MYDB_BACKUP_REMOTE_SPOOL_DIR")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                        .ok_or_else(|| {
+                            backup_err(
+                                "remote full backup requires absolute MYDB_BACKUP_REMOTE_SPOOL_DIR",
+                            )
+                        })?;
+                    let spool = resolved_destination(&spool)?;
+                    reject_overlap(db.data_dir(), &spool)?;
+                    create_directory_durable(&spool)?;
+                    Some(DirectoryOperation::new(
+                        &spool.join(&source_id),
+                        "object-base",
+                    )?)
+                } else {
+                    None
+                };
+                let operation = if let Some(scratch) = &scratch {
+                    scratch.data.clone()
+                } else {
+                    let operation = repo.root.join("staging").join(&base_id);
+                    fs::create_dir(&operation).map_err(|e| io_err("create base operation", e))?;
+                    super::gc::own_staged_base(&repo, &base_id)?;
+                    operation
+                };
                 let mut stream_id = None;
                 {
                     let state = this.control.lock().unwrap_or_else(|e| e.into_inner());
@@ -1081,7 +1128,7 @@ impl Coordinator {
                                             history_retention_ms: this.db()?.undo_retention_ms(),
                                             floor: end + 1,
                                             proof: serde_json::to_string(&(
-                                                repo.root.clone(),
+                                                repo.address(),
                                                 base_id.clone(),
                                                 stream.clone(),
                                                 end,
@@ -1129,13 +1176,7 @@ impl Coordinator {
                     this.phase(id, "PUBLISHING");
                     check_cancelled(cancel)?;
                     if let Some(stream) = &stream_id {
-                        if !repo
-                            .root
-                            .join("streams")
-                            .join(stream)
-                            .join("descriptor")
-                            .exists()
-                        {
+                        if !repo.stream_exists(stream)? {
                             repo.register_stream(&super::repository::StreamDescriptor {
                                 version: 1,
                                 repository_id: repo.header.id.clone(),
@@ -1207,9 +1248,13 @@ impl Coordinator {
                     Ok(())
                 })();
                 if result.is_err() {
-                    if Repository::open(&repo.root, None).is_ok()
-                        && !repo.root.join("bases").join(&base_id).exists()
-                    {
+                    let can_abandon = if repo.remote.is_some() {
+                        matches!(repo.base_exists(&base_id), Ok(false))
+                    } else {
+                        Repository::open(&repo.root, None).is_ok()
+                            && !repo.root.join("bases").join(&base_id).exists()
+                    };
+                    if can_abandon {
                         let mut guard = this.control.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(state) = guard.as_mut() {
                             if state.pending.as_ref().is_some_and(|p| p.base_id == base_id) {
@@ -1230,17 +1275,22 @@ impl Coordinator {
         }
         result
     }
+    #[cfg(test)]
     pub(crate) fn backup_wal(self: &Arc<Self>, repository: &Path) -> Result<Job, QueryError> {
+        self.backup_wal_at(&Address::Local(repository.to_path_buf()))
+    }
+
+    pub(super) fn backup_wal_at(self: &Arc<Self>, repository: &Address) -> Result<Job, QueryError> {
         self.enqueue_wal(repository, false)?
             .ok_or_else(|| backup_err("WAL request was not admitted"))
     }
     fn enqueue_wal(
         self: &Arc<Self>,
-        repository: &Path,
+        repository: &Address,
         automatic: bool,
     ) -> Result<Option<Job>, QueryError> {
         let _serial = self.serial.lock().unwrap_or_else(|e| e.into_inner());
-        let path = resolved_destination(repository)?;
+        let path = repository.resolve()?;
         {
             let guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
             let state = guard
@@ -1259,6 +1309,15 @@ impl Coordinator {
             }
         }
         let target = self.capture_target()?;
+        if automatic && path.local().is_none() {
+            let guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref().is_some_and(|state| {
+                target.lsn == state.cursor
+                    && target.time.saturating_sub(state.covered_time) < 60_000_000
+            }) {
+                return Ok(None);
+            }
+        }
         let requested = Some((target.lsn, target.time));
         self.spawn("WAL", None, requested, move |this, id, cancel| {
             #[cfg(test)]
@@ -1336,12 +1395,12 @@ impl Coordinator {
             ));
         }
         let db = self.db()?;
-        let mut repo = Repository::open(&state.repository, None)?;
+        let mut repo = Repository::for_source(&state.repository, &self.root, false)?;
         repo.require_key(None)?;
         if repo.header.id != state.repository_id {
             return Err(backup_err("repository UUID changed"));
         }
-        let _lease = Lease::acquire(&repo.root, false)?;
+        let _lease = repo.lease(false)?;
         if target.lsn < state.cursor
             || (target.lsn == state.cursor && target.time <= state.covered_time)
         {
@@ -1603,7 +1662,7 @@ impl Coordinator {
             let guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
             let state = guard.as_ref().filter(|state| state.stream_id.is_none())?;
             let lease = _database.capture.leases().get("archive")?.clone();
-            let proof: (PathBuf, String, String, u64, u64) =
+            let proof: (Address, String, String, u64, u64) =
                 serde_json::from_str(&lease.proof).ok()?;
             Some((
                 state.repository.clone(),
@@ -1612,12 +1671,16 @@ impl Coordinator {
             ))
         });
         let verified_pending = if let Some((path, identity, base_id)) = pending {
-            if path.join("bases").join(&base_id).exists() {
-                let repo = Repository::open(&path, None)?;
-                let lease = Lease::acquire(&repo.root, false)?;
-                if repo.header.id != identity {
-                    None
-                } else {
+            let repo = if path.local().is_none()
+                || path.local().unwrap().join("bases").join(&base_id).exists()
+            {
+                Some(Repository::for_source(&path, &self.root, false)?)
+            } else {
+                None
+            };
+            if let Some(repo) = repo.filter(|repo| repo.header.id == identity) {
+                let lease = repo.lease(false)?;
+                if repo.base_exists(&base_id)? {
                     let (base, _) = repo.base(&base_id)?;
                     let mut published = false;
                     repo.visit_live(&repo.position()?, |_, event| {
@@ -1625,11 +1688,13 @@ impl Coordinator {
                             matches!(event, Publication::Base { base: b } if b.id == base_id);
                         Ok(())
                     })?;
-                    if !published {
+                    if let Some(path) = path.local().filter(|_| !published) {
                         sync_tree(&path.join("bases").join(&base_id))?;
                         sync_dir(&path.join("bases"))?;
                     }
                     Some((identity, base, lease))
+                } else {
+                    None
                 }
             } else {
                 None
@@ -1646,11 +1711,11 @@ impl Coordinator {
                 _database.capture.set_lease("archive", None)?;
             }
             if state.close_publication_pending {
-                let repo = Repository::open(&state.repository, None)?;
+                let repo = Repository::for_source(&state.repository, &self.root, false)?;
                 if repo.header.id != state.repository_id {
                     return Err(backup_err("discarded-close repository identity changed"));
                 }
-                let _lease = Lease::acquire(&repo.root, false)?;
+                let _lease = repo.lease(false)?;
                 let mut position = repo.position()?;
                 let mut closed = false;
                 repo.visit_live(&position, |_, event| {
@@ -1691,8 +1756,34 @@ impl Coordinator {
             }
             return Ok(());
         }
-        let mut repo = match Repository::open(&state.repository, None) {
-            Ok(repo) => repo,
+        let address = state.repository.clone();
+        let expected_id = state.repository_id.clone();
+        let outside_lock =
+            address.local().is_none() && state.pending.is_none() && state.stream_id.is_some();
+        let held = if outside_lock {
+            drop(guard);
+            None
+        } else {
+            Some(guard)
+        };
+        let opened = Repository::for_source(&address, &self.root, false).and_then(|repo| {
+            let pinned = if outside_lock {
+                Some(repo.position()?)
+            } else {
+                None
+            };
+            Ok((repo, pinned))
+        });
+        // The archive mutex serializes policy changes. Budget-only patches may
+        // update control while the repository is unavailable.
+        let mut guard =
+            held.unwrap_or_else(|| self.control.lock().unwrap_or_else(|e| e.into_inner()));
+        let state = guard
+            .as_mut()
+            .filter(|state| state.repository == address && state.repository_id == expected_id)
+            .ok_or_else(|| backup_err("archive binding changed during reconciliation; retry"))?;
+        let (mut repo, pinned) = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 state.error = error_detail(&error);
                 if state.close_publication_pending {
@@ -1706,13 +1797,12 @@ impl Coordinator {
             self.save(state)?;
             return Err(backup_err("repository identity changed"));
         }
-        let _lease = Lease::acquire(&repo.root, false)?;
+        let _lease = repo.lease(false)?;
         repo.require_key(None)?;
         // A completed immutable base may survive a failed CURRENT update.
         // Verify and republish that same operation before canceling any pin.
         if let Some(pending) = state.pending.clone() {
-            let path = repo.root.join("bases").join(&pending.base_id);
-            if path.exists() {
+            if repo.base_exists(&pending.base_id)? {
                 let base = verified_pending
                     .as_ref()
                     .filter(|(identity, base, _)| {
@@ -1741,12 +1831,12 @@ impl Coordinator {
             }
         } else if state.stream_id.is_none() {
             if let Some(lease) = self.db()?.capture.leases().get("archive") {
-                let proof: (PathBuf, String, String, u64, u64) = serde_json::from_str(&lease.proof)
+                let proof: (Address, String, String, u64, u64) = serde_json::from_str(&lease.proof)
                     .map_err(|_| backup_err("unknown archive lease proof; protection retained"))?;
                 if proof.0 != state.repository || lease.floor != proof.3 + 1 {
                     return Err(backup_err("candidate archive lease identity mismatch"));
                 }
-                if repo.root.join("bases").join(&proof.1).exists() {
+                if repo.base_exists(&proof.1)? {
                     let base = verified_pending
                         .as_ref()
                         .filter(|(identity, base, _)| {
@@ -1775,7 +1865,10 @@ impl Coordinator {
                 }
             }
         }
-        let position = repo.position()?;
+        let position = match pinned {
+            Some(position) => position,
+            None => repo.position()?,
+        };
         if position != state.position {
             repo.confirm_position(&position)?;
         }
@@ -1901,6 +1994,9 @@ impl Coordinator {
                         ),
                     ));
                     state.cursor = range.last_lsn;
+                    if repo.remote.is_some() {
+                        state.fence_time = None;
+                    }
                     state.covered_time = state.covered_time.max(range.covered_time);
                     state.hint = None;
                 }
@@ -1926,6 +2022,9 @@ impl Coordinator {
                     time,
                 } if Some(&stream_id) == state.stream_id.as_ref() && lsn == state.cursor => {
                     state.covered_time = state.covered_time.max(time);
+                    if repo.remote.is_some() {
+                        state.fence_time = Some(time);
+                    }
                 }
                 _ => {}
             }
@@ -1933,7 +2032,7 @@ impl Coordinator {
         if let Some(stream) = state
             .stream_id
             .as_ref()
-            .filter(|_| state.fence_time.is_some())
+            .filter(|_| state.fence_time.is_some() && repo.remote.is_none())
         {
             let fence = repo.fence_at(stream, &position)?;
             if state
@@ -1976,14 +2075,14 @@ impl Coordinator {
             self.confirmed_head_verified.store(true, Ordering::Release);
             return Ok(());
         }
-        let mut repo = match Repository::open(&state.repository, None) {
+        let mut repo = match Repository::for_source(&state.repository, &self.root, false) {
             Ok(repo) => repo,
             Err(error) => {
                 self.record_error(&error);
                 return Ok(());
             }
         };
-        let _lease = Lease::acquire(&repo.root, false)?;
+        let _lease = repo.lease(false)?;
         repo.require_key(None)?;
         // Hash immutable payloads outside the status/budget mutex. Archive
         // callers serialize policy changes; a budget patch remains admissible.
@@ -2004,6 +2103,7 @@ impl Coordinator {
             if let Err(error) = &verify {
                 if !["RESOURCE_LIMIT", "CANCELLED", "KEY_UNAVAILABLE"]
                     .contains(&failure_class(&error_detail(error)))
+                    && !(repo.remote.is_some() && super::remote::recoverable_read_failure(error))
                 {
                     current.lifecycle = "BROKEN".into();
                 }

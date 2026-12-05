@@ -43,6 +43,12 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 tokio-stream = "0.1"
 subtle = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
+reqsign = { version = "=0.20.7", default-features = false, features = ["aws", "aliyun"] }
+reqsign-command-execute-tokio = "3"
+reqsign-file-read-tokio = "3"
+bytes = "1"
+http = "1"
+quick-xml = { version = "0.42", features = ["serialize"] }
 ipnet = { version = "2", features = ["serde"] }
 zeroize = "1"
 httpdate = "1"

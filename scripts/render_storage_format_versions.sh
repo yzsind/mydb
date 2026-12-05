@@ -67,7 +67,8 @@ The current development format is incompatible with earlier versions. If version
 | native replication metadata / protocol | $(version NATIVE_REPLICATION_METADATA_VERSION) / $(version NATIVE_REPLICATION_PROTOCOL_VERSION) |
 | commit clock watermark | $(version COMMIT_CLOCK_VERSION) |
 | native backup image / mode pointer | $(version NATIVE_IMAGE_VERSION) / $(version IMAGE_MODE_VERSION) |
-| backup repository | $(text_format BACKUP_REPOSITORY_FORMAT) |
+| local backup repository | $(text_format BACKUP_REPOSITORY_FORMAT) |
+| object backup repository | $(text_format REMOTE_BACKUP_REPOSITORY_FORMAT) |
 | backup bundle | $(version BACKUP_BUNDLE_VERSION) |
 | backup catalog checkpoint / packed lineage | $(version BACKUP_CHECKPOINT_VERSION) / $(version BACKUP_LINEAGE_VERSION) |
 

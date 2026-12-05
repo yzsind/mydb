@@ -745,7 +745,12 @@ impl HeapFile {
         } else {
             crate::storage::image_io::open_data_file(&path).map_err(io_err)?
         };
-        if file.metadata().map_err(io_err)?.len() == 0 {
+        let remote = crate::storage::image_io::remote_file(&path);
+        let len = match &remote {
+            Some(file) => file.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
+        if len == 0 {
             let relative = crate::storage::naming::wal_relative_object_path(&path);
             let standalone =
                 crate::storage::naming::parse_relative_object_path(&relative).is_none();
@@ -798,7 +803,10 @@ impl HeapFile {
                 libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_NOREUSE);
             }
         }
-        let len = file.metadata().map_err(io_err)?.len();
+        let len = match &remote {
+            Some(file) => file.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
         if len % PAGE_SIZE as u64 != 0 {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -821,7 +829,11 @@ impl HeapFile {
             page_id: 0,
         })?;
         let meta_count = decode_heap_meta(&meta_bytes, &file_key.owner)?;
-        if file.metadata().map_err(io_err)?.len() / (PAGE_SIZE as u64) < meta_count {
+        let current_len = match &remote {
+            Some(file) => file.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
+        if current_len / (PAGE_SIZE as u64) < meta_count {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "heap file is shorter than its allocated extent",
@@ -834,6 +846,7 @@ impl HeapFile {
         Ok(Self {
             path,
             file,
+            remote,
             #[cfg(target_os = "linux")]
             shadow_direct_file: std::sync::OnceLock::new(),
             #[cfg(target_os = "linux")]
@@ -877,8 +890,12 @@ impl HeapFile {
             ));
         }
         let owner = page_owner(&path);
-        let mut file = OpenOptions::new().read(true).open(path).map_err(io_err)?;
-        let len = file.metadata().map_err(io_err)?.len();
+        let remote = crate::storage::image_io::remote_file(&path);
+        let mut file = OpenOptions::new().read(true).open(&path).map_err(io_err)?;
+        let len = match &remote {
+            Some(file) => file.len(),
+            None => file.metadata().map_err(io_err)?.len(),
+        };
         if len % PAGE_SIZE as u64 != 0 {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
@@ -886,7 +903,11 @@ impl HeapFile {
             ));
         }
         let mut meta = vec![0; PAGE_SIZE];
-        file.read_exact(&mut meta).map_err(io_err)?;
+        match &remote {
+            Some(file) => file.read_at(&mut meta, 0),
+            None => file.read_exact(&mut meta),
+        }
+        .map_err(io_err)?;
         let page_count = decode_heap_meta(&meta, &owner)?;
         if len / (PAGE_SIZE as u64) < page_count {
             return Err(error(
@@ -918,8 +939,12 @@ impl HeapFile {
         let mut checked = 0usize;
         while (checked as u64) < page_count {
             let pages = (page_count - checked as u64).min(pages_per_read as u64) as usize;
-            file.read_exact(&mut buffer[..pages * PAGE_SIZE])
-                .map_err(io_err)?;
+            let target = &mut buffer[..pages * PAGE_SIZE];
+            match &remote {
+                Some(file) => file.read_at(target, checked as u64 * PAGE_SIZE as u64),
+                None => file.read_exact(target),
+            }
+            .map_err(io_err)?;
             for buf in buffer[..pages * PAGE_SIZE].chunks_exact(PAGE_SIZE) {
                 validate_page_owner(buf, &owner, checked as u64)?;
                 if checked > 0 && buf.iter().all(|b| *b == 0) {
@@ -1085,7 +1110,11 @@ impl HeapFile {
                 slot_id: plan.slot_id,
             };
             self.write_heap_insert_raw_logged(
-                txn_id, row_id, std::mem::take(payload), plan, header.undo_ptr,
+                txn_id,
+                row_id,
+                std::mem::take(payload),
+                plan,
+                header.undo_ptr,
             )?;
             // More reclaimed slots may remain; a later probe that finds the
             // page full drops it.
@@ -1166,7 +1195,11 @@ impl HeapFile {
                 if let Some(plan) = plan {
                     let row_id = RowId::new(old.page_id, plan.slot_id);
                     self.write_heap_insert_raw_logged(
-                        txn_id, row_id, payload, plan, headers[0].undo_ptr,
+                        txn_id,
+                        row_id,
+                        payload,
+                        plan,
+                        headers[0].undo_ptr,
                     )?;
                     return Ok(vec![row_id]);
                 }
@@ -2267,9 +2300,9 @@ impl HeapFile {
             return Ok(None);
         }
         let payload = {
-            let pinned = self.buffer_pool.pin_page_borrowed_ref(
-                self.page_key_ref(u64::from(row_id.page_id)),
-            )?;
+            let pinned = self
+                .buffer_pool
+                .pin_page_borrowed_ref(self.page_key_ref(u64::from(row_id.page_id)))?;
             pinned.with_heap_raw_bytes_cached(self.verified_direct_checksums.as_ref(), |page| {
                 let Some(page) = page else {
                     return Ok(None);
@@ -4236,11 +4269,12 @@ impl HeapFile {
                 }
                 let byte_start = run_start * PAGE_SIZE;
                 let byte_end = position * PAGE_SIZE;
-                read_exact_at_counted(
-                    &self.file,
-                    &mut batch[byte_start..byte_end],
-                    (batch_start + run_start as u64) * PAGE_SIZE as u64,
-                )
+                let target = &mut batch[byte_start..byte_end];
+                let offset = (batch_start + run_start as u64) * PAGE_SIZE as u64;
+                match &self.remote {
+                    Some(file) => file.read_at(target, offset),
+                    None => read_exact_at_counted(&self.file, target, offset).map(|_| ()),
+                }
                 .map_err(io_err)?;
             }
 
@@ -4861,11 +4895,12 @@ impl HeapFile {
                 while position < count && !cached[position] {
                     position += 1;
                 }
-                read_exact_at_uninit(
-                    &self.file,
-                    &mut batch[run_start * PAGE_SIZE..position * PAGE_SIZE],
-                    (batch_start + run_start as u64) * PAGE_SIZE as u64,
-                )
+                let target = &mut batch[run_start * PAGE_SIZE..position * PAGE_SIZE];
+                let offset = (batch_start + run_start as u64) * PAGE_SIZE as u64;
+                match &self.remote {
+                    Some(file) => file.read_at_uninit(target, offset),
+                    None => read_exact_at_uninit(&self.file, target, offset),
+                }
                 .map_err(io_err)?;
             }
             // SAFETY: cached pages were copied in full and every remaining

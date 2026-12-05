@@ -161,7 +161,7 @@ mydb provides native WAL physical replication independent of MySQL binlog, manag
 
 ### 7.4 Online Backup and PITR
 
-mydb provides online physical backup independent of the replication topology: full physical baselines with incremental recovery through archived WAL, complete index files, optional AES-256-GCM, asynchronous SQL jobs, continuous durable WAL archiving, plus `mydb-backup` verification, single-file import/export, fast restore, and point-in-time recovery by LSN/HLC. See [`backup-and-recovery.md`](backup-and-recovery.md) for operations and limitations.
+mydb provides online physical backup independent of the replication topology: full physical baselines with incremental recovery through archived WAL, complete index files, optional AES-256-GCM, asynchronous SQL jobs, continuous durable WAL archiving, plus `mydb-backup` verification, single-file import/export, fast restore, and point-in-time recovery by LSN/HLC. S3-compatible and Alibaba Cloud OSS repositories support full backup, continuous or manual WAL archive, verification, restore, and direct read-only queries of a sealed full backup with on-demand data reads. See [`backup-and-recovery.md`](backup-and-recovery.md) for operations and limitations.
 
 ## 8. Build, Runtime, and Maturity
 

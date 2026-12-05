@@ -164,10 +164,13 @@ impl Database {
         // intent across an interrupted rebuild.
         recovery.repaired_indexes += self.rebuild_failed_dictionary_indexes()?;
         recovery.startup_validation_mode = Some(self.config.startup_validation);
+        let object_image = crate::storage::image_io::remote_image(&self.data_dir).is_some();
         let path = match self.config.startup_validation {
             StartupValidationMode::Off => StartupValidationPath::Off,
             StartupValidationMode::Full => StartupValidationPath::Full,
-            StartupValidationMode::Auto if clean_checkpoint_startup => {
+            // The sealed image and WAL were validated above. Leave user heap
+            // payload checks to the verified reads unless Full is requested.
+            StartupValidationMode::Auto if clean_checkpoint_startup || object_image => {
                 StartupValidationPath::CleanFast
             }
             StartupValidationMode::Auto => StartupValidationPath::Full,
@@ -274,7 +277,11 @@ impl Database {
             if markers.is_empty() {
                 continue;
             }
-            self.ensure_writable().map_err(|err| err.map_message(|message| format!("{message}; dictionary index repair required: {markers:?}")))?;
+            self.ensure_writable().map_err(|err| {
+                err.map_message(|message| {
+                    format!("{message}; dictionary index repair required: {markers:?}")
+                })
+            })?;
             self.rebuild_indexes(table)?;
             // Keep the fences until every replacement tree is published.
             // A crash before removal simply repeats the idempotent rebuild.
@@ -381,8 +388,13 @@ impl Database {
                         index_id,
                         "rtree",
                     );
-                    if let Err(err) = spatial_index::SpatialIndexFile::quick_validate(path.clone()) {
-                        crate::util::logging::log_message(format_args!("spatial index startup rebuild required at {}: {}", path.display(), err.message()));
+                    if let Err(err) = spatial_index::SpatialIndexFile::quick_validate(path.clone())
+                    {
+                        crate::util::logging::log_message(format_args!(
+                            "spatial index startup rebuild required at {}: {}",
+                            path.display(),
+                            err.message()
+                        ));
                         spatial_repairs.push((position, storage_id, index_id));
                     }
                     continue;
@@ -406,10 +418,24 @@ impl Database {
         }
         for (position, storage_id, index_id) in spatial_repairs {
             self.ensure_writable().map_err(|err| err.map_message(|message| format!("{message}; spatial startup repair required for storage {storage_id}, index {index_id}")))?;
-            let table = self.load_table_descriptor_from_dd(tables[position].id)?
-                .ok_or_else(|| error(crate::error::catalog::ER_GET_ERRNO, "spatial repair table missing"))?;
-            let index = table.indexes.iter().find(|index| index.index_id == index_id)
-                .ok_or_else(|| error(crate::error::catalog::ER_GET_ERRNO, "spatial repair index missing"))?;
+            let table = self
+                .load_table_descriptor_from_dd(tables[position].id)?
+                .ok_or_else(|| {
+                    error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        "spatial repair table missing",
+                    )
+                })?;
+            let index = table
+                .indexes
+                .iter()
+                .find(|index| index.index_id == index_id)
+                .ok_or_else(|| {
+                    error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        "spatial repair index missing",
+                    )
+                })?;
             let mut physical = (*table).clone();
             physical.id = storage_id;
             physical.active_generation = self.storage_generation(storage_id);
@@ -420,9 +446,18 @@ impl Database {
             summary.checked_index_files += 1;
         }
         for (_, _, path) in &tasks {
-            if path.with_extension("idx.corrupt").try_exists().map_err(io_err)? {
-                return Err(error(crate::error::catalog::ER_INDEX_CORRUPT,
-                    format!("persistent index corruption requires explicit repair: {}", path.display())));
+            if path
+                .with_extension("idx.corrupt")
+                .try_exists()
+                .map_err(io_err)?
+            {
+                return Err(error(
+                    crate::error::catalog::ER_INDEX_CORRUPT,
+                    format!(
+                        "persistent index corruption requires explicit repair: {}",
+                        path.display()
+                    ),
+                ));
             }
         }
         for path in important_paths {
@@ -431,8 +466,14 @@ impl Database {
             // heap rebuild as a planned logical redo. Persistent posting
             // corruption is still rejected by the idx.corrupt fence above.
             if !marker.try_exists().map_err(io_err)? && path.try_exists().map_err(io_err)? {
-                validation.validate(path.clone()).map_err(|err| err.map_message(|message|
-                    format!("important FULLTEXT index validation failed ({}): {message}", path.display())))?;
+                validation.validate(path.clone()).map_err(|err| {
+                    err.map_message(|message| {
+                        format!(
+                            "important FULLTEXT index validation failed ({}): {message}",
+                            path.display()
+                        )
+                    })
+                })?;
             }
         }
         let failed_markers = tasks
@@ -453,7 +494,17 @@ impl Database {
                 if needs_rebuild[table_idx].contains(&storage_id) {
                     continue;
                 }
-                if validation.validate(path.clone()).inspect_err(|err| crate::util::logging::log_message(format_args!("index startup rebuild required at {}: {}", path.display(), err.message()))).is_err() {
+                if validation
+                    .validate(path.clone())
+                    .inspect_err(|err| {
+                        crate::util::logging::log_message(format_args!(
+                            "index startup rebuild required at {}: {}",
+                            path.display(),
+                            err.message()
+                        ))
+                    })
+                    .is_err()
+                {
                     needs_rebuild[table_idx].insert(storage_id);
                 }
             }
@@ -473,7 +524,16 @@ impl Database {
                                 break;
                             }
                             let (table_idx, storage_id, path) = &tasks_ref[i];
-                            let bad = validation_copy.validate(path.clone()).inspect_err(|err| crate::util::logging::log_message(format_args!("index startup rebuild required at {}: {}", path.display(), err.message()))).is_err();
+                            let bad = validation_copy
+                                .validate(path.clone())
+                                .inspect_err(|err| {
+                                    crate::util::logging::log_message(format_args!(
+                                        "index startup rebuild required at {}: {}",
+                                        path.display(),
+                                        err.message()
+                                    ))
+                                })
+                                .is_err();
                             if bad {
                                 local.push((*table_idx, *storage_id));
                             }
@@ -496,7 +556,14 @@ impl Database {
         for (idx, table) in tables.iter().enumerate() {
             let physical_index_count = index_counts[idx];
             if !needs_rebuild[idx].is_empty() {
-                self.ensure_writable().map_err(|err| err.map_message(|message| format!("{message}; B-tree startup repair required for {}", table.qualified_name())))?;
+                self.ensure_writable().map_err(|err| {
+                    err.map_message(|message| {
+                        format!(
+                            "{message}; B-tree startup repair required for {}",
+                            table.qualified_name()
+                        )
+                    })
+                })?;
                 let storage_ids = needs_rebuild[idx].iter().copied().collect::<Vec<_>>();
                 let table = self
                     .load_table_descriptor_from_dd(table.id)?

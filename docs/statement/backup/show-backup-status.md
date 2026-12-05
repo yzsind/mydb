@@ -26,7 +26,22 @@ See [Backup and Recovery](../../backup-and-recovery.md).
 
 ## Fields and Units
 
-All rows use string columns `Name` and `Value`, including numeric/boolean content. Configured bindings expose the following rows. An unconfigured source returns source counters and DISABLED/UNCONFIGURED policy values; a read-only image returns only Lifecycle=READ_ONLY_IMAGE. Requires global BACKUP_ADMIN.
+All rows use string columns `Name` and `Value`, including numeric and Boolean
+content. Configured source bindings expose the fields below. An unconfigured
+source returns source counters and DISABLED/UNCONFIGURED policy values.
+Requires global `BACKUP_ADMIN`.
+
+A read-only instance reports `Lifecycle=READ_ONLY_IMAGE`. An instance opened
+from an object repository also reports these counters for its sealed base:
+
+| Name | Value meaning |
+| --- | --- |
+| `Object_Bootstrap_Bytes` | Logical bytes of files staged locally when opening the base. |
+| `Object_Deferred_Bytes` | Logical bytes of files served from verified chunks on demand. |
+| `Object_Query_Read_Bytes` | Payload bytes fetched on demand since opening the base, including startup reads and repeat downloads after cache eviction. |
+| `Object_Query_Read_Chunks` | Verified on-demand chunk downloads since opening the base. |
+
+### Source fields
 
 | Name | Value meaning |
 | --- | --- |

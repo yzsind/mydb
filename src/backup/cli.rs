@@ -1,5 +1,6 @@
 //! Offline backup front end. All publication and recovery lives in typed APIs.
-use super::repository::{Lease, Publication, Repository};
+use super::remote::Address;
+use super::repository::{Publication, Repository};
 use super::restore::Target;
 use super::*;
 pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
@@ -8,7 +9,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
         if args.len() > 1 {
             return Err(backup_err("help accepts no options"));
         }
-        println!("mydb-backup init --repository PATH [--wal-encoding NONE|ADAPTIVE_LZ4] [--wal-key-id ID --key-file PATH]\n  WAL encryption does not encrypt the directly queryable native baseline.\nmydb-backup checkpoint --repository PATH [--gc]\nmydb-backup recoverability --repository PATH [--verify] [--key-file PATH]\nmydb-backup keys --repository PATH [--key-file PATH]\nmydb-backup inspect-operation --path PATH --kind KIND [--apply]\nmydb-backup gc --repository PATH [--apply] [--key-file PATH]\nmydb-backup list --repository PATH\nmydb-backup diagnostics --repository PATH\nmydb-backup verify --repository PATH [--base ID] [--recover-check --work-dir PATH [--stream ID]] [--key-file PATH] [--record]\nmydb-backup restore --repository PATH --data-dir PATH [--base ID] [--stream ID] [--target latest | --target-lsn N | --target-time RFC3339] [--key-file PATH] [--writable] [--dry-run] [--resume]\nmydb-backup promote --data-dir PATH\nmydb-backup confirm (--data-dir PATH | --repository PATH [--key-file PATH])\nmydb-backup prune --repository PATH [--stream ID --retain-pitr 7d] [--apply] [--key-file PATH]\nmydb-backup export --repository PATH --output PATH [--retain-pitr 7d] [--base ID] [--stream ID] [--target latest | --target-lsn N | --target-time RFC3339] [--key-file PATH]\nmydb-backup import --repository PATH --input PATH [--key-file PATH] [--resume]");
+        println!("mydb-backup init --repository PATH|URI [--wal-encoding NONE|ADAPTIVE_LZ4] [--wal-key-id ID --key-file PATH]\n  WAL encryption does not encrypt the directly queryable native baseline.\nmydb-backup checkpoint --repository PATH [--gc]\nmydb-backup recoverability --repository PATH [--verify] [--key-file PATH]\nmydb-backup keys --repository PATH [--key-file PATH]\nmydb-backup inspect-operation --path PATH --kind KIND [--apply]\nmydb-backup gc --repository PATH [--apply] [--key-file PATH]\nmydb-backup list --repository PATH|URI\nmydb-backup diagnostics --repository PATH\nmydb-backup verify --repository PATH|URI [--base ID] [--recover-check --work-dir PATH [--stream ID]] [--key-file PATH] [--record]\nmydb-backup restore --repository PATH|URI --data-dir PATH [--base ID] [--stream ID] [--target latest | --target-lsn N | --target-time RFC3339] [--key-file PATH] [--writable] [--dry-run] [--resume]\nmydb-backup promote --data-dir PATH\nmydb-backup confirm (--data-dir PATH | --repository PATH [--key-file PATH])\nmydb-backup prune --repository PATH [--stream ID --retain-pitr 7d] [--apply] [--key-file PATH]\nmydb-backup export --repository PATH --output PATH [--retain-pitr 7d] [--base ID] [--stream ID] [--target latest | --target-lsn N | --target-time RFC3339] [--key-file PATH]\nmydb-backup import --repository PATH --input PATH [--key-file PATH] [--resume]");
         return Ok(());
     }
     let allowed: &[&str] = match command {
@@ -114,6 +115,16 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
         }
         Ok(path)
     };
+    let address = || Address::parse(required("--repository")?, false);
+    if options.contains_key("--repository")
+        && address()?.local().is_none()
+        && (!matches!(command, "init" | "list" | "verify" | "restore")
+            || options.contains_key("--record"))
+    {
+        return Err(backup_err(
+            "this backup operation requires a local repository",
+        ));
+    }
     let key_file = options.get("--key-file").map(PathBuf::from);
     let target_count = ["--target", "--target-lsn", "--target-time"]
         .iter()
@@ -186,6 +197,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
                 "generation-pins",
                 "wal-pins",
                 "catalog-checkpoint",
+                "object-base",
             ]
             .contains(&kind)
             {
@@ -221,8 +233,8 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
             );
         }
         "init" => {
-            let repo = Repository::init_with_encoding(
-                &path("--repository")?,
+            let repo = Repository::init_at(
+                &address()?,
                 options.get("--wal-key-id").map(String::as_str),
                 key_file.as_deref(),
                 options
@@ -232,8 +244,8 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
             println!("{} {}", repo.header.format, repo.header.id);
         }
         "list" => {
-            let repo = Repository::open(&path("--repository")?, None)?;
-            let _lease = Lease::acquire(&repo.root, false)?;
+            let repo = Repository::open_at(&address()?, None)?;
+            let _lease = repo.lease(false)?;
             let mut deleted = BTreeSet::new();
             repo.visit_live(&repo.position()?, |_, event| {
                 match event {
@@ -249,8 +261,8 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
         }
         "restore" => {
             if options.contains_key("--dry-run") {
-                let report = super::plan::preflight(
-                    &path("--repository")?,
+                let report = super::plan::preflight_at(
+                    &address()?,
                     base,
                     stream,
                     target,
@@ -263,8 +275,8 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
                 );
                 return Ok(());
             }
-            let report = super::restore::restore_with_resume(
-                &path("--repository")?,
+            let report = super::restore::restore_at(
+                &address()?,
                 base,
                 stream,
                 target,
@@ -312,8 +324,9 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
             if stream.is_some() && !options.contains_key("--recover-check") {
                 return Err(backup_err("verify --stream requires --recover-check"));
             }
-            let mut repo = Repository::open(&path("--repository")?, key_file.as_deref())?;
-            let _lease = Lease::acquire(&repo.root, false)?;
+            let repository = address()?;
+            let mut repo = Repository::open_at(&repository, key_file.as_deref())?;
+            let _lease = repo.lease(false)?;
             let position = repo.position()?;
             let outcome = (|| -> Result<(), QueryError> {
                 let mut count = 0;
@@ -349,16 +362,17 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), QueryError> {
                 }
                 if options.contains_key("--recover-check") {
                     let work = path("--work-dir")?;
-                    reject_overlap(&repo.root, &work)?;
+                    repository.check_destination_overlap(&work)?;
                     create_directory_durable(&work)?;
                     let scratch = ScratchDirectory::new(&work, "recover-check")?;
-                    let report = super::restore::restore(
-                        &repo.root,
+                    let report = super::restore::restore_at(
+                        &repository,
                         base,
                         stream,
                         Target::Latest,
                         &scratch.0.join("image"),
                         key_file.as_deref(),
+                        false,
                         false,
                     )?;
                     let db = Database::open(scratch.0.join("image"))?;

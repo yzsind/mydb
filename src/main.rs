@@ -92,6 +92,7 @@ fn main() -> std::io::Result<()> {
         print_help();
         return Ok(());
     }
+    mydb::backup::validate_object_store_config().map_err(startup_error)?;
     for warning in &startup.warnings {
         eprintln!("mydb: warning: {warning}");
     }
@@ -499,7 +500,7 @@ fn print_help() {
          \x20 --http-max-queue N             Maximum queued requests (default 128)\n\
          \x20 --http-memory-limit-mb N       HTTP memory ceiling (default 128 MiB)\n\
          \nImmutable backup query:\n\
-         \x20 --backup-repository PATH       Unified local repository (requires --base)\n\
+         \x20 --backup-repository PATH|URI   Backup repository (requires --base)\n\
          \x20 --base ID --runtime-dir PATH   Query a sealed baseline; runtime stays external\n\
          \nLogging and binlog:\n\
          \x20 --general-log --slow-query-log Enable query logs\n\

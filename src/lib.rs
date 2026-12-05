@@ -31,6 +31,7 @@ pub mod graph;
 mod gtid;
 pub mod mcp;
 pub mod mysql;
+mod object_store;
 pub mod parser;
 pub mod parser_partition;
 pub mod planner;

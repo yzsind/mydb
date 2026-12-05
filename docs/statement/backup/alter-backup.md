@@ -41,7 +41,7 @@ See [Backup and Recovery](../../backup-and-recovery.md).
 
 ## Repository and Results
 
-Repository is an absolute server-side path, optionally prefixed with `file://`; a relative path is rejected. It is not a client upload or remote object-store URI. Requires global `BACKUP_ADMIN`. An ALTER that schedules a drain returns the [job row schema](show-backup-jobs.md#result-columns); a synchronous configuration change returns OK.
+Repository is an absolute server-side path, optionally prefixed with `file://`, or an `s3://bucket/prefix` or `oss://bucket/prefix` URI configured on the server. See [object storage setup](../../backup-and-recovery.md#24-amazon-s3-and-alibaba-cloud-oss). Requires global `BACKUP_ADMIN`. An ALTER that schedules a drain returns the [job row schema](show-backup-jobs.md#result-columns); a synchronous configuration change returns OK.
 
 ## Option and Policy Transitions
 
