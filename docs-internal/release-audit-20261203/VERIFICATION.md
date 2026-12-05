@@ -123,3 +123,16 @@ python3 docs-internal/release-audit-20261203/repro/verify_replication.py --port 
 强制终止进程不等价于真实掉电。binlog 持久顺序同时由源码审查和缺失目标文件的确定性故障注入验证；没有把人为截断已 fsync 的文件当作“可恢复未落盘尾部”，损坏后的 fail-stop 继续保留。#36/#41 是防御性加固及回归验证，没有虚构 SQL 可触发的 panic 或已命中的丢唤醒时序。#16/#24/C5 等未证实项没有被写成已修复。
 
 本次启动的 4937、4938、4941、4942、4947 临时实例已正常 SHUTDOWN，并确认端口不再监听；其他现有实例未操作。证据与数据保留在 `/tmp/mydb/release-audit-20261204/`，清理结果见 `cleanup.json`。
+
+## PR CI 后续修正
+
+PR #237 的提交 `e0f8f0ab` 中，三个 Linux 全量分片有两个通过；第 2 分片仅 MCP 隔离测试 `audit_other_key_cannot_inspect_cancel_or_close_live_work` 失败：请求状态实际为 `accepted`，测试却期待 `running`。本机单独运行同样复现，见 `ci-mcp-repro.log`。
+
+源码中 processlist 在分类与准入前就公布 SQL，不能用 SQL 已出现在 processlist 作为“已开始执行”的同步条件。测试改用已有 `wait_running` 等待请求本身进入运行态，保留跨密钥 get/cancel/close 必须 NOT_FOUND、原会话不能关闭、原请求仍在运行等所有安全断言；不改产品请求生命周期。
+
+修正后 MCP 模块 27 项全部通过（`ci-mcp-fixed.log`），该失败用例连续 30/30 轮通过（`ci-mcp-stress.log`）。实际命令：
+
+```bash
+cargo nextest run --override-version-check --no-fail-fast 'mcp::'
+cargo nextest run --override-version-check --no-fail-fast --stress-count 30 audit_other_key_cannot_inspect_cancel_or_close_live_work
+```
