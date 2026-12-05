@@ -1283,6 +1283,13 @@ impl PacketCodec {
     }
 
     #[cfg(test)]
+    pub(crate) fn expect_compressed_sequence(&mut self, sequence: u8) {
+        if let Some(state) = self.compression.as_mut() {
+            state.next_out_compressed_seq = Some(sequence);
+        }
+    }
+
+    #[cfg(test)]
     pub fn compression_algorithm(&self) -> Option<CompressionAlgorithm> {
         self.compression.as_ref().map(CompressionState::algorithm)
     }
@@ -1607,6 +1614,13 @@ where
     read_exact_with_timeout(reader, &mut hdr[1..], net_read_timeout()).await?;
     let comp_len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
     let comp_seq = hdr[3];
+    let expected = state.next_out_compressed_seq.unwrap_or(0);
+    if comp_seq != expected && (in_command || comp_seq != 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("compressed sequence id {comp_seq} out of order; expected {expected}"),
+        ));
+    }
     state.next_out_compressed_seq = Some(comp_seq.wrapping_add(1));
     let uncomp_len = (hdr[4] as usize) | ((hdr[5] as usize) << 8) | ((hdr[6] as usize) << 16);
     // Request and response share the outer counter; inner frame sequence
@@ -2069,6 +2083,7 @@ mod tests {
             let mut codec = PacketCodec::plain();
             if compressed {
                 codec.enable_zlib_compression();
+                codec.compression.as_mut().unwrap().next_out_compressed_seq = Some(1);
             }
             let first = codec.read_packet(&mut reader).await.unwrap().unwrap();
             let second = codec.read_packet(&mut reader).await.unwrap().unwrap();
@@ -2338,6 +2353,11 @@ mod tests {
         assert!(payload.len() > encoded.len() * 64 + 4096);
         let mut decoder = PacketCodec::plain();
         decoder.enable_zlib_compression();
+        decoder
+            .compression
+            .as_mut()
+            .unwrap()
+            .next_out_compressed_seq = Some(2);
         let packet = decoder
             .read_packet_with_timeout(&mut encoded.as_slice(), Some(Duration::from_secs(1)))
             .await
@@ -2376,6 +2396,7 @@ mod tests {
         // Round-trip back through the codec.
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zlib_compression();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
         assert_eq!(pkt.sequence_id, 7);
@@ -2409,6 +2430,7 @@ mod tests {
         // Decode round-trip.
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zlib_compression();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
         assert_eq!(pkt.sequence_id, 3);
@@ -2437,6 +2459,7 @@ mod tests {
         // compressed wire packet.
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zlib_compression();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         for expected_seq in 0..3 {
             let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
@@ -2446,24 +2469,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compressed_read_accepts_arbitrary_compressed_seq() {
-        // The compressed-protocol seq is informational and resets per
-        // command on the client side (Connector/J behaviour). The codec
-        // takes the inner MySQL frame's seq as authoritative and must
-        // not reject a compressed packet whose outer seq differs from
-        // an internal expected counter.
-        let mut sink: Vec<u8> = Vec::new();
+    async fn report1204_compressed_read_rejects_arbitrary_compressed_seq() {
+        let mut sink = Vec::new();
         let mut codec = PacketCodec::plain();
         codec.enable_zlib_compression();
         codec.write_packet(&mut sink, 0, b"abcd").await.unwrap();
-        sink[3] = 42; // mangle the outer compressed seq
-
-        let mut codec2 = PacketCodec::plain();
-        codec2.enable_zlib_compression();
-        let mut reader: &[u8] = &sink;
-        let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
-        assert_eq!(pkt.sequence_id, 0, "inner MySQL seq is preserved");
-        assert_eq!(pkt.payload, b"abcd");
+        sink[3] = 42;
+        let mut reader = PacketCodec::plain();
+        reader.enable_zlib_compression();
+        assert_eq!(
+            reader
+                .read_packet(&mut sink.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[tokio::test]
@@ -2478,7 +2499,7 @@ mod tests {
                 .unwrap();
             let mut wire = vec![0; 7];
             wire[..3].copy_from_slice(&(compressed.len() as u32).to_le_bytes()[..3]);
-            wire[3] = 42;
+            wire[3] = 0;
             wire[4..7].copy_from_slice(&(inner.len() as u32).to_le_bytes()[..3]);
             wire.extend_from_slice(&compressed);
             let mut state = CompressionState::new_zlib();
@@ -2623,6 +2644,7 @@ mod tests {
 
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zlib_compression();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         let p1 = codec2.read_packet(&mut reader).await.unwrap().unwrap();
         let p2 = codec2.read_packet(&mut reader).await.unwrap().unwrap();
@@ -2692,6 +2714,7 @@ mod tests {
 
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zstd_compression(3).unwrap();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
         assert_eq!(pkt.sequence_id, 7);
@@ -2727,6 +2750,7 @@ mod tests {
 
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zstd_compression(3).unwrap();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
         assert_eq!(pkt.sequence_id, 3);
@@ -2755,6 +2779,7 @@ mod tests {
 
         let mut codec2 = PacketCodec::plain();
         codec2.enable_zstd_compression(3).unwrap();
+        codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
         let mut reader: &[u8] = &sink;
         for expected_seq in 0..3 {
             let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
@@ -2783,6 +2808,7 @@ mod tests {
                 .unwrap();
             let mut codec2 = PacketCodec::plain();
             codec2.enable_zstd_compression(3).unwrap();
+            codec2.compression.as_mut().unwrap().next_out_compressed_seq = Some(sink[3]);
             let mut reader: &[u8] = &sink;
             let pkt = codec2.read_packet(&mut reader).await.unwrap().unwrap();
             assert_eq!(pkt.payload, vec![b'X'; 1024]);
@@ -2810,6 +2836,7 @@ mod tests {
             )
             .await
             .unwrap();
+            state.next_out_compressed_seq = Some(last_request_seq.wrapping_sub(1));
             let packet = read_packet_compressed(&mut request.as_slice(), &mut state, 1024)
                 .await
                 .unwrap()
@@ -3004,4 +3031,30 @@ mod audit1123 {
             .unwrap();
         assert_eq!(writer.memory_charge.bytes(), writer.buffer.capacity());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn report1204_compression_rejects_outer_sequence_jumps() {
+    let mut state = CompressionState::new_zlib();
+    let mut bad = [5, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 3].as_slice();
+    assert_eq!(
+        read_one_compressed_packet(&mut bad, &mut state, false)
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(state.next_out_compressed_seq, None);
+    let bytes = [5, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3];
+    assert!(
+        read_one_compressed_packet(&mut bytes.as_slice(), &mut state, false)
+            .await
+            .unwrap()
+    );
+    let mut bad = [5, 0, 0, 3, 0, 0, 0, 1, 0, 0, 1, 3].as_slice();
+    assert!(read_one_compressed_packet(&mut bad, &mut state, true)
+        .await
+        .is_err());
+    assert_eq!(state.next_out_compressed_seq, Some(1));
 }

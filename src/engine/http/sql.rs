@@ -41,7 +41,9 @@ pub(crate) struct SensitivityMemo {
 impl SensitivityMemo {
     pub(crate) fn new(sql: &str) -> Self {
         Self {
-            text_sensitive: crate::engine::ai::sql::sql_may_have_ai(sql) || super::mentions(sql),
+            text_sensitive: crate::engine::logging::is_credential_statement(sql)
+                || crate::engine::ai::sql::sql_may_have_ai(sql)
+                || super::mentions(sql),
             dependency_verdict: AtomicU64::new(u64::MAX),
         }
     }

@@ -151,6 +151,13 @@ pub(crate) fn authorize(
 }
 
 pub(crate) fn redaction_marker(sql: &str, is_error: bool) -> &'static str {
+    if crate::engine::logging::is_credential_statement(sql) {
+        return if is_error {
+            "[redacted credential statement error]"
+        } else {
+            "[redacted credential statement]"
+        };
+    }
     match (crate::engine::ai::sql::sql_may_have_ai(sql), is_error) {
         (true, true) => "[redacted AI statement error]",
         (true, false) => "[redacted AI statement]",

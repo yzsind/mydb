@@ -1058,8 +1058,8 @@ pub struct Database {
     /// (partial rollback or a published commit whose durability barrier
     /// failed). The first error wins and every subsequent SQL statement is
     /// rejected until restart recovery reconstructs a coherent state.
-    mvcc_quarantined: AtomicBool,
-    mvcc_quarantine_reason: RwLock<Option<String>>,
+    mvcc_quarantined: Arc<AtomicBool>,
+    mvcc_quarantine_reason: Arc<RwLock<Option<String>>>,
     /// HLC wall-clock component and durable txn/SCN/time correctness source.
     commit_hlc_unix_us: Arc<AtomicU64>,
     temporal_history: TemporalHistory,

@@ -280,7 +280,9 @@ async fn audit_other_key_cannot_inspect_cancel_or_close_live_work() {
         "session_id":session.id,"sql":"SELECT SLEEP(10)","request_id":"audit_isolated_live_001"}}),
     );
     let running = tokio::spawn(h.app.clone().oneshot(request));
-    wait_query(&h, "SELECT SLEEP(10)").await;
+    // Processlist includes classification and admission before execution starts.
+    // Exercise key isolation only after the request itself is running.
+    wait_running(&h, "audit_isolated_live_001").await;
     let other = Harness::key(&h.engine, "other-audit-key");
     for (name, args) in [
         (

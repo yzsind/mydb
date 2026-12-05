@@ -1441,3 +1441,26 @@ fn release_report_backup_collects_durable_lob_reclaim_intents() {
         .any(|file| file.relative == "system/lob-reclaim/1-2-3.json"));
     crate::storage::image::validate_restore_path("system/lob-reclaim/1-2-3.json").unwrap();
 }
+
+#[test]
+fn report1204_gc_recovers_owned_abandoned_staging_and_preserves_unknown_data() {
+    let f = Fixture::new(Policy::Disabled);
+    let repo = f.open();
+    let id = random_uuid();
+    let staged = repo.root.join("staging").join(&id);
+    fs::create_dir(&staged).unwrap();
+    super::gc::own_staged_base(&repo, &id).unwrap();
+    fs::write(staged.join("large-image"), vec![7; 1024 * 1024]).unwrap();
+    let unknown = repo.root.join("staging").join(random_uuid());
+    fs::create_dir(&unknown).unwrap();
+    fs::write(unknown.join("user-data"), b"keep").unwrap();
+    super::management::gc(&f.repo, false, None).unwrap();
+    assert!(staged.exists());
+    faults::fail("gc_after_delete", &staged);
+    assert!(super::management::gc(&f.repo, true, None).is_err());
+    assert!(!staged.exists());
+    super::management::gc(&f.repo, true, None).unwrap();
+    assert!(!staged.exists());
+    assert!(unknown.join("user-data").exists());
+    repo.verify_base(&repo.base(&f.base).unwrap().0).unwrap();
+}

@@ -623,6 +623,7 @@ pub(crate) struct ProcessStageGuard {
 
 pub(crate) struct BackgroundProcessGuard {
     sessions: Arc<RwLock<SessionMap>>,
+    reserved_thread_ids: Arc<Mutex<hashbrown::HashSet<u32, ahash::RandomState>>>,
     id: u32,
     handle: Arc<SessionHandle>,
 }
@@ -822,6 +823,7 @@ impl SessionRegistry {
         );
         Some(BackgroundProcessGuard {
             sessions: Arc::clone(&self.sessions),
+            reserved_thread_ids: Arc::clone(&self.reserved_thread_ids),
             id,
             handle,
         })
@@ -1435,15 +1437,15 @@ impl SessionHandle {
         );
         entry.command = command;
         entry.info = info.map(|sql| {
-            ProcessSqlText::Owned(
-                if crate::engine::ai::sql::sql_may_have_ai(&sql)
-                    || crate::engine::http::sensitive(&sql)
-                {
-                    crate::engine::http::redaction_marker(&sql, false).to_owned()
-                } else {
-                    sql
-                },
-            )
+            ProcessSqlText::Owned(if crate::engine::logging::is_credential_statement(&sql) {
+                "[redacted credential statement]".to_owned()
+            } else if crate::engine::ai::sql::sql_may_have_ai(&sql)
+                || crate::engine::http::sensitive(&sql)
+            {
+                crate::engine::http::redaction_marker(&sql, false).to_owned()
+            } else {
+                sql
+            })
         });
         entry.killed = false;
         entry.active_stages.fill(0);
@@ -1629,15 +1631,15 @@ impl SessionHandle {
 
     pub(crate) fn set_process_info(&self, info: Option<String>) {
         self.entry.lock().info = info.map(|sql| {
-            ProcessSqlText::Owned(
-                if crate::engine::ai::sql::sql_may_have_ai(&sql)
-                    || crate::engine::http::sensitive(&sql)
-                {
-                    crate::engine::http::redaction_marker(&sql, false).to_owned()
-                } else {
-                    sql
-                },
-            )
+            ProcessSqlText::Owned(if crate::engine::logging::is_credential_statement(&sql) {
+                "[redacted credential statement]".to_owned()
+            } else if crate::engine::ai::sql::sql_may_have_ai(&sql)
+                || crate::engine::http::sensitive(&sql)
+            {
+                crate::engine::http::redaction_marker(&sql, false).to_owned()
+            } else {
+                sql
+            })
         });
     }
 
@@ -1648,7 +1650,9 @@ impl SessionHandle {
     ///
     /// [`SensitivityMemo`]: crate::engine::http::SensitivityMemo
     pub(crate) fn set_prepared_execution(&self, info: Arc<str>, sensitive: bool) {
-        let info = if sensitive {
+        let info = if crate::engine::logging::is_credential_statement(&info) {
+            Arc::from("[redacted credential statement]")
+        } else if sensitive {
             Arc::from(crate::engine::http::redaction_marker(&info, false))
         } else {
             info
@@ -1962,7 +1966,9 @@ impl BackgroundProcessGuard {
 
 impl Drop for BackgroundProcessGuard {
     fn drop(&mut self) {
-        self.sessions.write().remove(&self.id);
+        let mut sessions = self.sessions.write();
+        self.reserved_thread_ids.lock().remove(&self.id);
+        sessions.remove(&self.id);
     }
 }
 
@@ -2349,9 +2355,66 @@ mod tests {
 mod status_tests;
 
 fn redact_ai_prepared(row: &mut PreparedStatementSnapshot) {
-    if crate::engine::ai::sql::sql_may_have_ai(&row.sql_text)
+    if crate::engine::logging::is_credential_statement(&row.sql_text)
+        || crate::engine::ai::sql::sql_may_have_ai(&row.sql_text)
         || crate::engine::http::sensitive(&row.sql_text)
     {
         row.sql_text = Arc::from(crate::engine::http::redaction_marker(&row.sql_text, false));
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    use super::*;
+    #[test]
+    fn report1204_process_info_hides_credentials() {
+        let registry = SessionRegistry::new();
+        let handle = registry.register(7, "root".into(), "localhost".into(), "test".into());
+        let sql = "CREATE USER 'u' IDENTIFIED BY 'report1204_secret'";
+        handle.mark_busy("Query", Some(sql.into()), "test");
+        assert!(!handle
+            .entry
+            .lock()
+            .info
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .contains("report1204_secret"));
+        handle.set_process_info(Some(sql.into()));
+        assert!(!handle
+            .entry
+            .lock()
+            .info
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .contains("report1204_secret"));
+        handle.set_prepared_execution(Arc::from(sql), false);
+        assert!(!handle
+            .entry
+            .lock()
+            .info
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .contains("report1204_secret"));
+    }
+    #[test]
+    fn report1204_background_ids_are_released() {
+        let registry = SessionRegistry::new();
+        let guard = registry
+            .register_background(
+                "system user".into(),
+                "localhost".into(),
+                None,
+                "Connect",
+                ProcessState::Executing,
+                None,
+            )
+            .unwrap();
+        let id = guard.id();
+        assert!(registry.reserved_thread_ids.lock().contains(&id));
+        drop(guard);
+        assert!(!registry.reserved_thread_ids.lock().contains(&id));
     }
 }

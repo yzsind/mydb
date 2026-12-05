@@ -64,6 +64,20 @@ intentional differences, and migration boundaries.
 The following behaviors are intentional and should be considered when comparing
 results or affected-row counts with MySQL:
 
+- `INSERT(str, pos, len, replacement)` counts Unicode characters consistently,
+  including supplementary characters. It does not reproduce MySQL's observed
+  byte-position boundary behavior for multibyte strings.
+- Generated columns may depend on `AUTO_INCREMENT` columns. Assigning
+  `DEFAULT(generated_column)` recomputes the generated value, and successive
+  BEFORE triggers observe generated values recomputed from the latest NEW row.
+  Column-referencing default expressions are evaluated even when BEFORE
+  triggers exist.
+- FULLTEXT stopword comparison respects the index collation, including
+  case-sensitive and binary collations.
+- Computed numeric result types and display lengths follow mydb's resolved
+  expression domains; they need not match MySQL's internal display-width
+  estimates byte for byte.
+
 - Mixed integer/DECIMAL `CASE` and `IF` results retain the common DECIMAL scale,
   consistent with their result metadata; a selected integer branch can display
   as `128.0`.
@@ -896,6 +910,10 @@ share one state implementation.
 
 **Encryption / hashing / encoding / masking / keyring**
 `MD5` `SHA`/`SHA1` `SHA2` `AES_ENCRYPT` `AES_DECRYPT` `RANDOM_BYTES` `COMPRESS` `UNCOMPRESS` `UNCOMPRESSED_LENGTH` `VALIDATE_PASSWORD_STRENGTH` `STATEMENT_DIGEST` `STATEMENT_DIGEST_TEXT`; masking `MASK_INNER` `MASK_OUTER` `MASK_PAN` `MASK_PAN_RELAXED` `MASK_SSN`; keyring `KEYRING_KEY_{FETCH,GENERATE,LENGTH,REMOVE,STORE,TYPE}`
+
+Keyring SQL functions require global `EXECUTE`. Key identifiers are scoped to
+`CURRENT_USER()`, including the effective definer inside stored programs; one
+account cannot fetch or remove another account's key by guessing its name.
 
 `STATEMENT_DIGEST`/`STATEMENT_DIGEST_TEXT` first validate that the input is a
 single parseable SQL statement; illegal SQL and unsupported character sets

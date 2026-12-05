@@ -2,7 +2,7 @@ impl Database {
     pub fn catalog(&self) -> Catalog {
         self.catalog
             .read()
-            .expect("catalog read lock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 

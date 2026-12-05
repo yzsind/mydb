@@ -46,10 +46,32 @@ impl Garbage {
         Ok(())
     }
 }
+pub(super) fn own_staged_base(repo: &Repository, id: &str) -> Result<(), QueryError> {
+    validate_id(id)?;
+    let operation = repo.root.join("staging").join(id);
+    let owner = bytes(&(1u32, &repo.header.id, id))?;
+    atomic_replace(&operation.join("OWNER"), &owner)?;
+    sync_dir(&repo.root.join("staging"))
+}
+
+fn validate_staged_base(repo: &Repository, id: &str) -> Result<(), QueryError> {
+    validate_id(id)?;
+    let path = repo.root.join("staging").join(id).join("OWNER");
+    reject_symlink_path(&repo.root, path.strip_prefix(&repo.root).unwrap())?;
+    let owner = read_bounded(&path, MAX_METADATA_BYTES)?;
+    if owner != bytes(&(1u32, &repo.header.id, id))? {
+        return Err(backup_err("staged base ownership mismatch"));
+    }
+    Ok(())
+}
+
 fn validate_path(repo: &Repository, path: &str) -> Result<(), QueryError> {
     let parts = path.split('/').collect::<Vec<_>>();
     match parts.as_slice() {
         ["bases", id] => validate_id(id)?,
+        // New staging candidates prove ownership before entering Garbage;
+        // a persisted GC plan retains that proof across partial deletions.
+        ["staging", id] => validate_id(id)?,
         ["streams", stream, "ranges", id] => {
             validate_id(stream)?;
             validate_id(id)?;
@@ -189,6 +211,25 @@ pub(super) fn candidates(
                 }
                 garbage.insert(path)?;
             }
+        }
+    }
+    // An exclusive sweep lease excludes all capture/publish workers. Reclaim
+    // only operation directories with our durable repository ownership proof.
+    for entry in
+        fs::read_dir(repo.root.join("staging")).map_err(|e| io_err("find staged bases", e))?
+    {
+        let entry = entry.map_err(|e| io_err("read staged base", e))?;
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if validate_id(&id).is_err() {
+            continue;
+        }
+        let relative = format!("staging/{id}");
+        reject_symlink_path(&repo.root, Path::new(&relative))?;
+        if entry.path().join("OWNER").exists() {
+            validate_staged_base(repo, &id)?;
+            garbage.insert(relative)?;
         }
     }
     Ok(garbage)

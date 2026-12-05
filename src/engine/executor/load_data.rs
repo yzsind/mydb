@@ -5604,7 +5604,11 @@ fn read_load_record(
                 field_start = false;
                 continue;
             }
-            if !parser.line_terminator.is_empty() && out.ends_with(&parser.line_terminator) {
+            if !parser.line_terminator.is_empty()
+                && out.ends_with(&parser.line_terminator)
+                && !parser
+                    .record_ending_is_escaped(&out[..out.len() - parser.line_terminator.len()])
+            {
                 // MySQL consumes an identical delimiter as a field separator
                 // until every input target has been read, then ends the row.
                 // Do not recognize overlapping occurrences of a multi-byte token.
@@ -6998,6 +7002,25 @@ mod tests {
             enclosed_by: Some(b'"'),
             escaped_by: Some(b'\\'),
             line_starting_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn report1204_crlf_escape_matches_bulk_and_enclosed_scanners() {
+        for enclosed in [None, Some(b'"')] {
+            let mut parser = audit_parser();
+            parser.enclosed_by = enclosed;
+            parser.line_terminator = b"\r\n".to_vec();
+            for capacity in 1..12 {
+                let mut reader = BufReader::with_capacity(capacity, b"a\\\r\nb\r\n".as_slice());
+                let mut record = Vec::new();
+                assert!(read_load_record(&mut reader, &parser, &mut record, 1).unwrap());
+                assert_eq!(
+                    parser.parse_row_raw(&record),
+                    vec![Some(b"a\r\nb".to_vec())]
+                );
+                assert!(!read_load_record(&mut reader, &parser, &mut record, 1).unwrap());
+            }
         }
     }
 

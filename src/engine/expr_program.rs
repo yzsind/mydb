@@ -670,6 +670,24 @@ pub(crate) struct EvalScratch {
     pair_substring_bounds: Option<Box<borrowed_compare::PairSubstringBounds>>,
 }
 
+struct CompileFlagGuard {
+    flag: &'static std::thread::LocalKey<Cell<bool>>,
+    previous: bool,
+}
+impl CompileFlagGuard {
+    fn enter(flag: &'static std::thread::LocalKey<Cell<bool>>) -> Self {
+        Self {
+            flag,
+            previous: flag.with(|cell| cell.replace(true)),
+        }
+    }
+}
+impl Drop for CompileFlagGuard {
+    fn drop(&mut self) {
+        self.flag.with(|cell| cell.set(self.previous));
+    }
+}
+
 thread_local! {
     /// When set, `compile_node` refuses sub-expression `LegacyEscape` and
     /// propagates `Unsupported` instead — restoring pre-escape compile
@@ -2425,9 +2443,8 @@ impl ExprCompiler {
         expr: &Expr,
         schema: &InputSchema,
     ) -> Result<ExprProgram, CompileError> {
-        let prev = COMPILE_NO_ESCAPE.with(|c| c.replace(true));
+        let _flag = CompileFlagGuard::enter(&COMPILE_NO_ESCAPE);
         let result = Self::compile(expr, schema);
-        COMPILE_NO_ESCAPE.with(|c| c.set(prev));
         result
     }
 
@@ -2435,9 +2452,8 @@ impl ExprCompiler {
         expr: &Expr,
         schema: &InputSchema,
     ) -> Result<ExprProgram, CompileError> {
-        let previous = COMPILE_CHECK_COMPARISONS.with(|cell| cell.replace(true));
+        let _flag = CompileFlagGuard::enter(&COMPILE_CHECK_COMPARISONS);
         let result = Self::compile_strict(expr, schema);
-        COMPILE_CHECK_COMPARISONS.with(|cell| cell.set(previous));
         result
     }
 
@@ -2445,9 +2461,8 @@ impl ExprCompiler {
         expr: &Expr,
         schema: &InputSchema,
     ) -> Result<ExprProgram, CompileError> {
-        let prev = COMPILE_DYNAMIC_CONDITIONAL.with(|cell| cell.replace(true));
+        let _flag = CompileFlagGuard::enter(&COMPILE_DYNAMIC_CONDITIONAL);
         let result = Self::compile(expr, schema);
-        COMPILE_DYNAMIC_CONDITIONAL.with(|cell| cell.set(prev));
         result
     }
 
@@ -13145,4 +13160,25 @@ pub(crate) fn catalog_kernel_names() -> Vec<&'static str> {
         .chain(delegated_kernels())
         .map(|(name, _)| name)
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn report1204_compile_flags_restore_after_panic_and_nesting() {
+    for flag in [
+        &COMPILE_NO_ESCAPE,
+        &COMPILE_CHECK_COMPARISONS,
+        &COMPILE_DYNAMIC_CONDITIONAL,
+    ] {
+        assert!(!flag.with(Cell::get));
+        let _ = std::panic::catch_unwind(|| {
+            let _outer = CompileFlagGuard::enter(flag);
+            {
+                let _nested = CompileFlagGuard::enter(flag);
+            }
+            assert!(flag.with(Cell::get));
+            panic!("injected compiler panic");
+        });
+        assert!(!flag.with(Cell::get));
+    }
 }

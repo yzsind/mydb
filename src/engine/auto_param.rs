@@ -608,18 +608,8 @@ pub(crate) fn structural_fingerprint<'q>(
     struct HashWriter<'a, H: Hasher + ?Sized>(&'a mut H);
     impl<H: Hasher + ?Sized> std::fmt::Write for HashWriter<'_, H> {
         fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            // P2-C1: fold ASCII case while hashing. The parser now preserves
-            // the query's original casing (so unaliased expression columns can
-            // be named the MySQL way, `COUNT(*)` not `count(*)`), which would
-            // otherwise fragment the plan cache — `A.name` vs `a.name`, `Select`
-            // vs `SELECT`. Identifiers/keywords are case-insensitive and string
-            // literals have already been extracted into params, so folding case
-            // here restores the case-insensitive plan sharing `normalize_sql`
-            // used to provide. Most Debug fragments (field names,
-            // punctuation and normalized identifiers) are already lowercase;
-            // feed those to ahash as one slice instead of one virtual hasher
-            // call per byte. Mixed-case enum/type names use a bounded stack
-            // buffer and remain byte-for-byte identical to the old stream.
+            // Identifier case remains shareable; exact literal payloads are
+            // mixed in separately after the structural stream.
             let bytes = s.as_bytes();
             if !bytes.iter().any(u8::is_ascii_uppercase) {
                 self.0.write(bytes);
@@ -653,6 +643,7 @@ pub(crate) fn structural_fingerprint<'q>(
         HashWriter(&mut DualHasher(&mut h_lo, &mut h_hi)),
         "{statement:?}"
     );
+    hash_case_sensitive_constants(statement, &mut DualHasher(&mut h_lo, &mut h_hi));
     let lo = h_lo.finish();
     let hi = h_hi.finish();
     // Pre-size to "ap:" + 32 hex chars. `write!` against a sized
@@ -661,6 +652,72 @@ pub(crate) fn structural_fingerprint<'q>(
     let _ = write!(out, "ap:{hi:016x}{lo:016x}");
     debug_assert_eq!(out.len(), 35);
     out
+}
+
+// A structural Debug stream also contains case-insensitive identifiers. Mix
+// the byte-exact constants independently, without cloning/canonicalizing an
+// AST or fragmenting plans merely because an identifier's spelling changed.
+fn hash_case_sensitive_constants<'q>(
+    query: crate::parser::QueryRef<'q>,
+    hash: &mut impl std::hash::Hasher,
+) {
+    use crate::parser::visit::AstVisitor;
+    use std::fmt::Write as _;
+    struct ExactWriter<'a, H: std::hash::Hasher>(&'a mut H);
+    impl<H: std::hash::Hasher> std::fmt::Write for ExactWriter<'_, H> {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    struct Constants<'a, H: std::hash::Hasher>(&'a mut H);
+    impl<H: std::hash::Hasher> AstVisitor for Constants<'_, H> {
+        fn enter_expr(&mut self, expr: &Expr) {
+            match expr {
+                Expr::Literal(Literal::String(text)) => {
+                    self.0.write(&[0]);
+                    self.0.write(&text.len().to_le_bytes());
+                    self.0.write(text.as_bytes());
+                }
+                Expr::BoundValue(value) => {
+                    self.0.write(&[1]);
+                    let _ = write!(ExactWriter(self.0), "{value:?}");
+                }
+                Expr::Like {
+                    escape_char: Some(character),
+                    ..
+                } => {
+                    self.0.write(&[2]);
+                    self.0.write(&(*character as u32).to_le_bytes());
+                }
+                _ => {}
+            }
+        }
+    }
+    fn inspect(visitor: &mut impl AstVisitor, query: crate::parser::QueryRef<'_>) {
+        use crate::parser::{visit, QueryRef as Q};
+        match query {
+            Q::Select(select) => visit::visit_select(visitor, select),
+            Q::SetOperation(set) => visit::visit_set_operation(visitor, set),
+            Q::Other(statement) => visit::visit_statement(visitor, statement),
+            Q::Rrf(rrf) => {
+                for branch in &rrf.branches {
+                    visit::visit_query(visitor, &branch.query);
+                }
+                visit::visit_expr(visitor, &rrf.rank_constant);
+                for weight in &rrf.weights {
+                    visit::visit_expr(visitor, weight);
+                }
+            }
+            Q::WithCte(with) => {
+                for cte in with.ctes {
+                    visit::visit_query(visitor, &cte.query);
+                }
+                inspect(visitor, with.body.as_ref());
+            }
+        }
+    }
+    inspect(&mut Constants(hash), query);
 }
 
 /// One complete scan reserves every existing parameter index before any
@@ -1271,8 +1328,8 @@ mod tests {
     use super::*;
     use crate::parser::parse_statement;
 
-    // Independent two-pass oracle preserves the previous cache-key stream.
-    fn legacy_structural_fingerprint<'q>(
+    // Independent two-pass oracle checks the folded structure and exact constants.
+    fn two_pass_structural_fingerprint<'q>(
         statement: impl Into<crate::parser::QueryRef<'q>>,
     ) -> String {
         let statement = statement.into();
@@ -1300,18 +1357,6 @@ mod tests {
         struct HashWriter<'a, H: Hasher + ?Sized>(&'a mut H);
         impl<H: Hasher + ?Sized> std::fmt::Write for HashWriter<'_, H> {
             fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                // P2-C1: fold ASCII case while hashing. The parser now preserves
-                // the query's original casing (so unaliased expression columns can
-                // be named the MySQL way, `COUNT(*)` not `count(*)`), which would
-                // otherwise fragment the plan cache — `A.name` vs `a.name`, `Select`
-                // vs `SELECT`. Identifiers/keywords are case-insensitive and string
-                // literals have already been extracted into params, so folding case
-                // here restores the case-insensitive plan sharing `normalize_sql`
-                // used to provide. Most Debug fragments (field names,
-                // punctuation and normalized identifiers) are already lowercase;
-                // feed those to ahash as one slice instead of one virtual hasher
-                // call per byte. Mixed-case enum/type names use a bounded stack
-                // buffer and remain byte-for-byte identical to the old stream.
                 let bytes = s.as_bytes();
                 if !bytes.iter().any(u8::is_ascii_uppercase) {
                     self.0.write(bytes);
@@ -1331,6 +1376,8 @@ mod tests {
         let mut h_hi = rs_hi.build_hasher();
         let _ = write!(HashWriter(&mut h_lo), "{statement:?}");
         let _ = write!(HashWriter(&mut h_hi), "{statement:?}");
+        hash_case_sensitive_constants(statement, &mut h_lo);
+        hash_case_sensitive_constants(statement, &mut h_hi);
         let lo = h_lo.finish();
         let hi = h_hi.finish();
         // Pre-size to "ap:" + 32 hex chars. `write!` against a sized
@@ -1342,7 +1389,7 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_single_format_matches_legacy_sql_and_native_value_streams() {
+    fn fingerprint_single_format_matches_two_pass_sql_and_native_value_streams() {
         for sql in [
             "SELECT * FROM t WHERE id=42",
             "SELECT COUNT(*), SUM(A.V) FROM T A GROUP BY A.K HAVING COUNT(*)>3",
@@ -1360,7 +1407,7 @@ mod tests {
             let statement = parse_statement(sql).unwrap();
             assert_eq!(
                 structural_fingerprint(&statement),
-                legacy_structural_fingerprint(&statement),
+                two_pass_structural_fingerprint(&statement),
                 "{sql}"
             );
         }
@@ -1379,7 +1426,7 @@ mod tests {
             };
             assert_eq!(
                 structural_fingerprint(&statement),
-                legacy_structural_fingerprint(&statement),
+                two_pass_structural_fingerprint(&statement),
                 "native dimension={dimension}"
             );
         }
@@ -1955,5 +2002,24 @@ mod signature_stream_tests {
             ));
             assert!(!parameter_plan_signature_matches(&select, &params, "x", ""));
         }
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    #[test]
+    fn report1204_fingerprint_keeps_case_sensitive_literals() {
+        let a = crate::parser::parse_statement(
+            "UPDATE t SET state=11 WHERE id=1 AND JSON_EXTRACT(doc,'$.Type')='A'",
+        )
+        .unwrap();
+        let b = crate::parser::parse_statement(
+            "UPDATE t SET state=11 WHERE id=1 AND JSON_EXTRACT(doc,'$.type')='A'",
+        )
+        .unwrap();
+        assert_ne!(
+            super::structural_fingerprint(&a),
+            super::structural_fingerprint(&b)
+        );
     }
 }

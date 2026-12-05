@@ -111,7 +111,9 @@ impl DataDirLock {
         let deadline = Instant::now() + wait;
         loop {
             {
-                let mut map = registry().lock().unwrap();
+                let mut map = registry()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(entry) = map.get_mut(&canonical) {
                     // Held by this process already — same-process reopen.
                     entry.refs += 1;
@@ -158,7 +160,9 @@ impl DataDirLock {
 
 impl Drop for DataDirLock {
     fn drop(&mut self) {
-        let mut map = registry().lock().unwrap();
+        let mut map = registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(entry) = map.get_mut(&self.canonical) {
             entry.refs -= 1;
             if entry.refs == 0 {
@@ -345,6 +349,19 @@ mod tests {
 
     fn make_system_dir(dir: &Path) {
         std::fs::create_dir_all(crate::storage::naming::system_dir(dir)).unwrap();
+    }
+
+    #[test]
+    fn report1204_directory_registry_recovers_from_poison() {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+            panic!("injected directory registry panic");
+        });
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        make_system_dir(dir.path());
+        let lock = DataDirLock::acquire(dir.path()).unwrap();
+        drop(lock);
+        drop(DataDirLock::acquire(dir.path()).unwrap());
     }
 
     #[test]

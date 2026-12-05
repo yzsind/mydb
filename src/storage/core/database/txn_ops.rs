@@ -58,6 +58,8 @@ thread_local! {
 /// finishes a one-element batch.
 #[must_use = "a published commit must be passed to Database::finish_deferred_commits"]
 pub(crate) struct DeferredCommit {
+    quarantine: Arc<AtomicBool>,
+    quarantine_reason: Arc<RwLock<Option<String>>>,
     pub(crate) logical_apply_lease:
         Option<parking_lot::ArcRwLockReadGuard<parking_lot::RawRwLock, ()>>,
     _backup_feedback: Option<crate::storage::capture::CommitSample>,
@@ -79,14 +81,11 @@ pub(crate) struct DeferredCommit {
 impl Drop for DeferredCommit {
     fn drop(&mut self) {
         if !self.finished {
-            // This type is crate-private and has only the ordinary commit and
-            // relay group-commit callers. Keep a production diagnostic in
-            // addition to `must_use`: silently dropping the token would omit
-            // post-durable accounting and replication hooks.
-            eprintln!(
-                "mydb invariant violation: deferred commit for transaction {} was dropped unfinished",
-                self.txn_id
-            );
+            self.quarantine.store(true, Ordering::Release);
+            let message = format!("deferred commit for transaction {} was dropped before its durability barrier completed", self.txn_id);
+            let mut reason = self.quarantine_reason.write().unwrap_or_else(|p| p.into_inner());
+            if reason.is_none() { *reason = Some(message.clone()); }
+            crate::util::logging::log_message(format_args!("mydb MVCC fail-stop: {message}"));
         }
     }
 }
@@ -3258,6 +3257,8 @@ impl Database {
             end_txn_redo_policy(&self.log, txn_id);
             self.table_locks_sharded.release_txn(txn_id);
             return Ok(DeferredCommit {
+                quarantine: Arc::clone(&self.mvcc_quarantined),
+                quarantine_reason: Arc::clone(&self.mvcc_quarantine_reason),
                 logical_apply_lease: None,
                 _backup_feedback: None,
                 txn_id,
@@ -3518,6 +3519,8 @@ impl Database {
         };
         self.notify_lock_waiters_for_rows(released);
         Ok(DeferredCommit {
+                quarantine: Arc::clone(&self.mvcc_quarantined),
+                quarantine_reason: Arc::clone(&self.mvcc_quarantine_reason),
             logical_apply_lease: None,
             _backup_feedback: backup_feedback,
             txn_id,

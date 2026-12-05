@@ -1139,7 +1139,7 @@ impl Dialect for MydbDialect {
         self.inner.is_identifier_start(ch)
     }
     fn is_identifier_part(&self, ch: char) -> bool {
-        self.inner.is_identifier_part(ch)
+        ch != '@' && self.inner.is_identifier_part(ch)
     }
     fn is_delimited_identifier_start(&self, ch: char) -> bool {
         // ANSI_QUOTES turns `"..."` into an identifier delimiter (as in

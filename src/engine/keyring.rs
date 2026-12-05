@@ -4,7 +4,8 @@
 //! that build on the MySQL Enterprise keyring component
 //! (KEYRING_KEY_GENERATE / FETCH / STORE / REMOVE …) need somewhere to
 //! park keys. This phase exposes the same SQL surface backed by a
-//! process-global in-memory map. Real keys are not yet wired to the
+//! process-global in-memory map scoped by the effective SQL account. Real
+//! keys are not yet wired to the
 //! storage encryption path — that is phase 2 (page-level AES-CBC +
 //! key rotation + on-disk encrypted keyring file).
 //!
@@ -55,8 +56,7 @@ impl KeyringStore {
             .len()
             .saturating_add(key_type.len())
             .saturating_add(key_bytes.len());
-        if key_id.len() > 255
-            || key_type.len() > 64
+        if key_type.len() > 64
             || key_bytes.len() > 64 * 1024
             || self.entries.len() >= MAX_KEYRING_ENTRIES
             || self.bytes.saturating_add(bytes) > MAX_KEYRING_BYTES
@@ -96,12 +96,23 @@ fn store() -> &'static RwLock<KeyringStore> {
 fn final_1107_generated_key_cannot_be_replayed_from_public_id() {
     let id = "final_1107_entropy";
     generate(id, "AES", 256).unwrap();
-    let first = store().read().unwrap().entries[id].key_bytes.clone();
-    store().write().unwrap().remove(id);
+    let first = store().read().unwrap().entries[&qualified_key_id(id)]
+        .key_bytes
+        .clone();
+    store().write().unwrap().remove(&qualified_key_id(id));
     generate(id, "AES", 256).unwrap();
-    let second = store().read().unwrap().entries[id].key_bytes.clone();
-    store().write().unwrap().remove(id);
+    let second = store().read().unwrap().entries[&qualified_key_id(id)]
+        .key_bytes
+        .clone();
+    store().write().unwrap().remove(&qualified_key_id(id));
     assert_ne!(first, second);
+}
+
+// Length-prefix the effective SQL account so arbitrary account/key text
+// cannot collide. Direct internal callers use the ordinary default account.
+fn qualified_key_id(key_id: &str) -> String {
+    let owner = crate::engine::expr::eval_current_user_func().to_display_string();
+    format!("{}:{owner}{key_id}", owner.len())
 }
 
 pub fn generate(key_id: &str, key_type: &str, length_bits: u32) -> Result<bool, QueryError> {
@@ -126,13 +137,14 @@ pub fn generate(key_id: &str, key_type: &str, length_bits: u32) -> Result<bool, 
             "Function 'keyring_key_generate' failed because key is invalid.",
         ));
     }
+    let key_id = qualified_key_id(key_id);
     let mut guard = store().write().map_err(|_| {
         error(
             crate::error::catalog::ER_UNKNOWN_ERROR,
             "keyring lock poisoned",
         )
     })?;
-    if guard.entries.contains_key(key_id) {
+    if guard.entries.contains_key(&key_id) {
         return Err(error(
             crate::error::catalog::ER_KEYRING_UDF_KEYRING_SERVICE_ERROR,
             "Function 'keyring_key_generate' failed because underlying keyring service returned an error. Please check if a keyring is installed and that provided arguments are valid for the keyring you are using.",
@@ -146,7 +158,7 @@ pub fn generate(key_id: &str, key_type: &str, length_bits: u32) -> Result<bool, 
             "keyring random key generation failed",
         )
     })?;
-    guard.insert(key_id, key_type, bytes)?;
+    guard.insert(&key_id, key_type, bytes)?;
     Ok(true)
 }
 
@@ -166,25 +178,26 @@ pub fn store_key(key_id: &str, key_type: &str, key: &[u8]) -> Result<bool, Query
     if key_id.len() > 255 || key_type.len() > 64 || key.len() > 64 * 1024 {
         return Err(quota_error());
     }
+    let key_id = qualified_key_id(key_id);
     let mut guard = store().write().map_err(|_| {
         error(
             crate::error::catalog::ER_UNKNOWN_ERROR,
             "keyring lock poisoned",
         )
     })?;
-    if guard.entries.contains_key(key_id) {
+    if guard.entries.contains_key(&key_id) {
         return Err(error(
             crate::error::catalog::ER_KEYRING_UDF_KEYRING_SERVICE_ERROR,
             "Function 'keyring_key_store' failed because underlying keyring service returned an error. Please check if a keyring is installed and that provided arguments are valid for the keyring you are using.",
         ));
     }
-    guard.insert(key_id, key_type, key.to_vec())?;
+    guard.insert(&key_id, key_type, key.to_vec())?;
     Ok(true)
 }
 
 pub fn fetch(key_id: &str) -> Option<KeyringEntry> {
     let guard = store().read().ok()?;
-    guard.entries.get(key_id).cloned()
+    guard.entries.get(&qualified_key_id(key_id)).cloned()
 }
 
 pub fn remove(key_id: &str) -> Result<bool, QueryError> {
@@ -194,7 +207,7 @@ pub fn remove(key_id: &str) -> Result<bool, QueryError> {
             "keyring lock poisoned",
         )
     })?;
-    Ok(guard.remove(key_id))
+    Ok(guard.remove(&qualified_key_id(key_id)))
 }
 
 pub fn length(key_id: &str) -> Option<u32> {
@@ -209,7 +222,14 @@ pub(crate) fn snapshot_ids() -> Vec<String> {
     let Ok(guard) = store().read() else {
         return Vec::new();
     };
-    let mut ids = guard.entries.keys().cloned().collect::<Vec<_>>();
+    let mut ids = guard
+        .entries
+        .keys()
+        .filter_map(|key| {
+            let (len, rest) = key.split_once(':')?;
+            rest.get(len.parse::<usize>().ok()?..).map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
     ids.sort_unstable();
     ids
 }
@@ -223,7 +243,7 @@ mod tests {
             let keys: Vec<_> = g
                 .entries
                 .keys()
-                .filter(|k| k.starts_with(prefix))
+                .filter(|k| k.starts_with(&qualified_key_id(prefix)))
                 .cloned()
                 .collect();
             for key in keys {

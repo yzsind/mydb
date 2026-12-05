@@ -1252,9 +1252,6 @@ impl ReplicationManager {
                 "replication source is not configured; use CHANGE REPLICATION SOURCE TO first",
             ));
         }
-        // Any START clears the master stop; individual threads are then gated
-        // by their own io_stop/sql_stop flags.
-        runtime.stop.store(false, Ordering::Release);
         if let Ok(mut status) = runtime.status.lock() {
             // Clear both the legacy string error and the structured per-phase
             // errors so `SHOW REPLICA STATUS` doesn't keep reporting the
@@ -1290,7 +1287,40 @@ impl ReplicationManager {
             .lock()
             .map(|slot| slot.as_ref().is_some_and(|h| !h.is_finished()))
             .unwrap_or(false);
+        if relay_reclaim_path(&self.data_dir, channel).exists() && (io_running || sql_running) {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "interrupted relay reclaim; STOP REPLICA and retry START after both threads exit",
+            ));
+        }
         if !io_running && !sql_running {
+            if relay_reclaim_path(&self.data_dir, channel).exists() {
+                // Recover under the same cold-thread condition as tail repair.
+                // The durable intent owns both the replacement and its offsets.
+                let mut persisted = self.load_channel(channel)?;
+                persisted.status.running = false;
+                persisted.status.sql_running = false;
+                persisted.status.io_state = "Not started".into();
+                persisted.status.sql_state = "Not started".into();
+                persisted.status.last_error = None;
+                persisted.status.last_io_error = None;
+                persisted.status.last_sql_error = None;
+                *runtime.status.lock().map_err(|_| relay_lock_error())? = persisted.status;
+                *runtime
+                    .relay_writer
+                    .lock()
+                    .map_err(|_| relay_lock_error())? = None;
+                *runtime.relay_sync.lock().map_err(|_| relay_lock_error())? =
+                    RelaySyncState::default();
+                let status = runtime.status.lock().map_err(|_| relay_lock_error())?;
+                *runtime
+                    .durable_io_progress
+                    .lock()
+                    .map_err(|_| relay_lock_error())? = DurableIoProgress::from_status(&status);
+                drop(status);
+                let mut gate = runtime.relay_gate.lock().map_err(|_| relay_lock_error())?;
+                gate.io_generation = gate.io_generation.wrapping_add(1);
+            }
             let relay_path = relay_log_path(&self.data_dir, channel);
             match recover_relay_boundary(&relay_path) {
                 Ok((committed, boundary)) => {
@@ -1325,6 +1355,9 @@ impl ReplicationManager {
                 }
             }
         }
+        // Clear the master stop only after cold recovery is safe. Individual
+        // threads remain gated by their own io_stop/sql_stop flags.
+        runtime.stop.store(false, Ordering::Release);
         if env_bool_default("MYDB_REPLICA_READ_ONLY", true) {
             set_replica_read_only(true);
         }
@@ -2266,10 +2299,10 @@ impl ChannelRunner {
             .wait_timeout(gate, Duration::from_millis(200));
     }
 
-    /// If a `START REPLICA UNTIL` condition fired mid-apply, the applier set
-    /// the master `stop`; surface it as a clean SQL-thread stop.
+    /// Surface an UNTIL condition or an explicit stop as a clean SQL-thread
+    /// stop without requiring the receiver to stop as well.
     fn sql_caught_up_should_stop(&self) -> bool {
-        if self.runtime.stop.load(Ordering::Acquire) {
+        if self.sql_should_stop() {
             self.mark_sql_stopped("stopped");
             true
         } else {
@@ -2917,16 +2950,13 @@ impl ChannelRunner {
         Ok(())
     }
 
-    /// Common `START REPLICA UNTIL` self-stop: set the master stop so both
-    /// threads wind down after the matching transaction.
+    /// UNTIL bounds application; the receiver keeps ingesting and ACKing.
     fn stop_on_until(&self) {
         self.runtime.until_completed.store(true, Ordering::Release);
         self.update_status(|status| {
-            status.running = false;
-            status.io_state = "stopped on UNTIL condition".to_string();
             status.sql_state = "stopped on UNTIL condition".to_string();
         });
-        self.runtime.stop.store(true, Ordering::Release);
+        self.runtime.sql_stop.store(true, Ordering::Release);
     }
 
     fn run_once(&self, cfg: &ReplicationChannelConfig) -> Result<(), QueryError> {
@@ -4282,7 +4312,7 @@ impl ChannelRunner {
                 };
                 // User-management DDL targets the global auth catalog,
                 // which mydb owns per-instance; never replicate it.
-                if is_user_management_ddl(sql) {
+                if is_user_management_ddl(sql) || is_local_flush_query(sql) {
                     self.update_status(|status| {
                         status.filtered_events = status.filtered_events.saturating_add(1);
                     });
@@ -7154,10 +7184,26 @@ fn is_session_query(sql: &str) -> bool {
         || upper.starts_with("ROLLBACK TO ")
 }
 
+// A ROW source logs these administrative events without replicated data
+// effects. Keep their relay/GTID boundary but do not reset the replica's own
+// counters, caches, locks or log files.
+fn is_local_flush_query(sql: &str) -> bool {
+    matches!(
+        crate::parser::parse_statement(&strip_leading_sql_comments(sql)),
+        Ok(Statement::FlushStatus
+            | Statement::FlushTables { .. }
+            | Statement::FlushLogs { .. }
+            | Statement::FlushHosts
+            | Statement::FlushUserResources
+            | Statement::FlushQueryCache
+            | Statement::FlushPrivileges)
+    )
+}
+
 fn validate_row_query_event(sql: &str, sql_mode: u64) -> Result<(), QueryError> {
     // Auth DDL is deliberately filtered by the applier. It still needs a
     // committed relay boundary, rather than being mistaken for a SET no-op.
-    if is_user_management_ddl(sql) {
+    if is_user_management_ddl(sql) || is_local_flush_query(sql) {
         return Ok(());
     }
     let modes = crate::binlog::sql_mode_bits_to_str(sql_mode);
@@ -8465,7 +8511,7 @@ mod tests {
             let durable = runtime.relay_gate.lock().unwrap().durable_offset;
             runner.sql_apply_available(durable).unwrap();
             assert!(
-                runtime.stop.load(Ordering::Acquire),
+                runtime.sql_stop.load(Ordering::Acquire),
                 "tail batch with {transactions} transactions"
             );
             let status = runner.status_snapshot();
@@ -10879,6 +10925,63 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn report1204_start_replica_recovers_interrupted_reclaim() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let manager = ReplicationManager {
+            data_dir: dir.path().to_path_buf(),
+            engine,
+            channels: Mutex::new(HashMap::new()),
+            retired_gtids: Mutex::new(None),
+        };
+        manager.change_source(parse_change_source("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1',SOURCE_PORT=1,SOURCE_USER='repl'").unwrap()).unwrap();
+        let runtime = manager.ensure_channel(DEFAULT_CHANNEL).unwrap();
+        runtime.status.lock().unwrap().relay_log_pos = 99;
+        let mut persisted = manager.load_channel(DEFAULT_CHANNEL).unwrap();
+        persisted.status.relay_log_pos = 0;
+        let marker = relay_reclaim_path(dir.path(), DEFAULT_CHANNEL);
+        fs::write(
+            &marker,
+            crate::storage::metadata::encode(
+                crate::storage::metadata::CHANNEL,
+                crate::storage::format_versions::MYSQL_CHANNEL_VERSION,
+                &persisted,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(marker.with_extension("retained"), b"").unwrap();
+        manager
+            .start_channel_threads(DEFAULT_CHANNEL, None, ReplThreadSel::Sql)
+            .unwrap();
+        manager.stop_channel(DEFAULT_CHANNEL).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(runtime.status.lock().unwrap().relay_log_pos, 0);
+        assert_eq!(runtime.relay_gate.lock().unwrap().durable_offset, 0);
+        fs::write(&marker, b"pending recovery").unwrap();
+        runtime.stop.store(true, Ordering::Release);
+        let (release, waiting) = std::sync::mpsc::channel();
+        *runtime.io_join.lock().unwrap() = Some(crate::util::thread_spawn::spawn(move || {
+            waiting.recv().unwrap();
+        }));
+        let error = manager
+            .start_channel_threads(DEFAULT_CHANNEL, None, ReplThreadSel::Sql)
+            .unwrap_err();
+        assert!(error.message().contains("STOP REPLICA"));
+        assert!(runtime.stop.load(Ordering::Acquire));
+        release.send(()).unwrap();
+        runtime
+            .io_join
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .join()
+            .unwrap();
+        fs::remove_file(marker).unwrap();
+    }
+
     fn make_split_runner(
         dir: &Path,
         engine: Arc<StorageQueryEngine>,
@@ -11122,7 +11225,8 @@ mod tests {
             status.exec_source_log_pos = 4;
         }
         runner.sql_apply_available(0).unwrap();
-        assert!(runtime.stop.load(Ordering::Acquire));
+        assert!(runtime.sql_stop.load(Ordering::Acquire));
+        assert!(!runtime.stop.load(Ordering::Acquire));
     }
 
     #[test]
@@ -12173,5 +12277,24 @@ mod release1202_tests {
             extract_ddl_target_tables("ALTER TABLE app.t RENAME TO ignored", "test"),
             vec![("app".into(), "t".into()), ("app".into(), "ignored".into())]
         );
+    }
+}
+
+#[cfg(test)]
+mod report1204_tests {
+    #[test]
+    fn report1204_row_query_accepts_local_flush_only() {
+        for sql in [
+            "FLUSH STATUS",
+            "FLUSH TABLES",
+            "FLUSH TABLES t",
+            "FLUSH LOGS",
+            "/* a */ FLUSH STATUS",
+        ] {
+            super::validate_row_query_event(sql, 0).unwrap();
+        }
+        for sql in ["INSERT INTO t VALUES(1)", "UPDATE t SET a=1", "SET @x=1"] {
+            assert!(super::validate_row_query_event(sql, 0).is_err(), "{sql}");
+        }
     }
 }

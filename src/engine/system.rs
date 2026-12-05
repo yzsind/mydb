@@ -327,16 +327,46 @@ fn is_show_diagnostic_count(upper: &str, kind: &str) -> bool {
     })
 }
 
-pub(crate) fn references_diagnostics_count(upper: &str) -> bool {
-    upper.starts_with("SELECT ")
-        && [
-            "@@WARNING_COUNT",
-            "@@SESSION.WARNING_COUNT",
-            "@@ERROR_COUNT",
-            "@@SESSION.ERROR_COUNT",
-        ]
-        .iter()
-        .any(|name| upper.contains(name))
+pub(crate) fn references_diagnostics_count(sql: &str) -> bool {
+    use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    let mode = SqlLexMode::from_parser_bits(crate::parser::current_parser_sql_mode_bits());
+    let mut tokens = SqlTokenCursor::new(sql, mode, crate::parser::MYSQL_VERSION_ID);
+    if !tokens.eat_keyword(b"SELECT").unwrap_or(false) {
+        return false;
+    }
+    while let Ok(Some(token)) = tokens.next() {
+        if token.kind != SqlTokenKind::Symbol(b'@') {
+            continue;
+        }
+        if !matches!(tokens.next(), Ok(Some(token)) if token.kind == SqlTokenKind::Symbol(b'@')) {
+            continue;
+        }
+        let Ok(Some(mut name)) = tokens.next() else {
+            return false;
+        };
+        if tokens.token_text(&name).eq_ignore_ascii_case("SESSION") {
+            if !matches!(tokens.next(), Ok(Some(token)) if token.kind == SqlTokenKind::Symbol(b'.'))
+            {
+                continue;
+            }
+            let Ok(Some(column)) = tokens.next() else {
+                return false;
+            };
+            name = column;
+        }
+        if matches!(
+            name.kind,
+            SqlTokenKind::Word | SqlTokenKind::QuotedIdentifier
+        ) {
+            let name = tokens.token_text(&name).trim_matches(['`', '"']);
+            if name.eq_ignore_ascii_case("WARNING_COUNT")
+                || name.eq_ignore_ascii_case("ERROR_COUNT")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn show_count_result(name: &str, count: u16) -> QueryResponse {
