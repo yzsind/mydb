@@ -21729,7 +21729,8 @@ fn expr_collation_checked(
                 .ok()
                 .flatten();
         }
-        if result_type == ColumnType::Blob {
+        // CHAR returns binary bytes regardless of its arguments' collations.
+        if result_type == ColumnType::Blob || name.eq_ignore_ascii_case("CHAR") {
             let info = crate::charset::resolve_collation("binary").ok()?;
             return Some(ExprCollation {
                 charset: info.charset,
