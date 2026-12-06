@@ -571,23 +571,18 @@ fn truncate_returns_before_retired_file_cleanup() {
     engine
         .execute("INSERT INTO t VALUES(1,'retired value')")
         .unwrap();
+    // Observe any inline cleanup without blocking it. Background workers are
+    // disabled, so only TRUNCATE could reach this hook before it returns.
+    let inline_cleanup = engine.database().install_retirement_cleanup_test_hook();
+    inline_cleanup.release();
+    engine.execute("TRUNCATE TABLE t").unwrap();
+    assert!(
+        !inline_cleanup.wait_until_reached(Duration::ZERO),
+        "TRUNCATE attempted retired file cleanup before returning"
+    );
+    assert_eq!(engine.database().catalog_retirement_count_for_test(), 1);
+
     let hook = engine.database().install_retirement_cleanup_test_hook();
-    let worker = engine.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let ddl = std::thread::spawn(move || {
-        let mut session = SessionContext::default();
-        session.connection_id = 28201;
-        tx.send(worker.execute_with_session(&mut session, "TRUNCATE TABLE t"))
-            .unwrap();
-    });
-    let completed = rx.recv_timeout(Duration::from_secs(1));
-    if completed.is_err() {
-        hook.release();
-        ddl.join().unwrap();
-        panic!("TRUNCATE waited for retired file cleanup while holding statement MDL");
-    }
-    completed.unwrap().unwrap();
-    ddl.join().unwrap();
     let worker = engine.clone();
     let cleanup = std::thread::spawn(move || {
         worker
@@ -603,9 +598,10 @@ fn truncate_returns_before_retired_file_cleanup() {
     let write =
         engine.execute_with_session(&mut writer, "INSERT INTO t VALUES(2,'replacement value')");
     hook.release();
-    cleanup.join().unwrap().unwrap();
+    let cleaned = cleanup.join().unwrap().unwrap();
     assert!(reached, "background retirement cleanup was not reached");
     write.expect("replacement writes must proceed during retired file cleanup");
+    assert_eq!(cleaned, 1);
 }
 
 #[test]

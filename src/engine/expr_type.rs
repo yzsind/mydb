@@ -2602,6 +2602,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     );
                     result.max_octets = Some((args.len() as u32).saturating_mul(4));
                     result.collation_id = Some(crate::charset::BINARY_COLLATION_ID);
+                    result.coercibility = 4;
                     result
                 }
                 "ST_ASTEXT" | "ST_ASWKT" | "ST_GEOHASH" | "ST_GEOMETRYTYPE" => {

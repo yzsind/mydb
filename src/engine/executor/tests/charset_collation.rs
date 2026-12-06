@@ -1001,6 +1001,113 @@ fn char_using_decodes_bytes_and_reports_invalid_sequences_as_null() {
 }
 
 #[test]
+fn char_comparison_uses_binary_collation_for_string_literals() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci")
+        .unwrap();
+
+    let row = one_row(
+        &engine,
+        &mut session,
+        "SELECT CHAR(65) = 'A', CHAR(65) = 'a', 'a' = CHAR(65), CHAR(65) = 'A ', \
+                CHAR(65) LIKE 'a', CHAR(65) IN ('a'), HEX(NULLIF(CHAR(65), 'a')), \
+                CHAR(255) = X'FF', CHAR(65 USING utf8mb4) = 'a', \
+                CHAR('65' COLLATE utf8mb4_0900_ai_ci) = 'a'",
+    );
+    assert_eq!(
+        row,
+        vec![
+            Value::Int(1),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::String("41".into()),
+            Value::Int(1),
+            Value::Int(1),
+            Value::Int(0),
+        ]
+    );
+
+    let row = one_row(
+        &engine,
+        &mut session,
+        "SELECT CHAR(65) = 'a' COLLATE utf8mb4_0900_ai_ci, \
+                CHAR(65) = 'a' COLLATE utf8mb4_0900_bin, \
+                CHAR(65) COLLATE `binary` = 'a', \
+                'a' COLLATE utf8mb4_0900_ai_ci = CHAR(65)",
+    );
+    assert_eq!(row, [1, 0, 0, 1].map(Value::Int));
+
+    let err = engine
+        .execute_with_session(&mut session, "SELECT CHAR(65) COLLATE utf8mb4_0900_ai_ci")
+        .unwrap_err();
+    assert!(err.is(crate::error::catalog::ER_COLLATION_CHARSET_MISMATCH));
+}
+
+#[test]
+fn char_comparison_uses_mysql_collation_precedence_in_filters_and_prepared_statements() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    for sql in [
+        "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+        "CREATE TABLE codes (n INT PRIMARY KEY, s VARCHAR(8) COLLATE utf8mb4_0900_ai_ci)",
+        "INSERT INTO codes VALUES (65,'a'), (66,'a'), (97,'a')",
+        "PREPARE filtered FROM 'SELECT n FROM codes WHERE CHAR(n) = ? ORDER BY n'",
+        "PREPARE compared FROM 'SELECT CHAR(?) = ?, CHAR(?) = ? COLLATE utf8mb4_0900_ai_ci'",
+        "SET @upper_code=65, @lower_code=97, @letter='a'",
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+    }
+
+    for (sql, expected) in [
+        (
+            "SELECT n FROM codes WHERE CHAR(n) = 'a' ORDER BY n",
+            &[97][..],
+        ),
+        (
+            "SELECT n FROM codes WHERE CHAR(n) = 'a' COLLATE utf8mb4_0900_ai_ci ORDER BY n",
+            &[65, 97][..],
+        ),
+        (
+            "SELECT n FROM codes WHERE CHAR(n) = s ORDER BY n",
+            &[65, 97][..],
+        ),
+        ("EXECUTE filtered USING @letter", &[97][..]),
+    ] {
+        let QueryResponse::ResultSet(result) =
+            engine.execute_with_session(&mut session, sql).unwrap()
+        else {
+            panic!("expected result set for: {sql}");
+        };
+        let expected: Vec<_> = expected.iter().map(|&n| vec![Value::Int(n)]).collect();
+        assert_eq!(result.rows, expected, "{sql}");
+    }
+
+    for (sql, expected) in [
+        (
+            "EXECUTE compared USING @upper_code, @letter, @upper_code, @letter",
+            [0, 1],
+        ),
+        (
+            "EXECUTE compared USING @lower_code, @letter, @lower_code, @letter",
+            [1, 1],
+        ),
+    ] {
+        assert_eq!(
+            one_row(&engine, &mut session, sql),
+            expected.map(Value::Int),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn string_functions_reject_unconvertible_constant_bytes_at_bind_time() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
