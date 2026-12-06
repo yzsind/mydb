@@ -37,6 +37,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Keep internal docs out of Git
+        run: |
+          tracked_files=$(git ls-files -- docs-internal)
+          if [[ -n "$tracked_files" ]]; then
+            echo "::error::Remove docs-internal files from Git with git rm -r --cached -- docs-internal."
+            printf '%s\n' "$tracked_files"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
