@@ -1,3 +1,10 @@
+#[derive(Default)]
+struct DetachedCopyHandles {
+    heaps: Vec<HeapHandle>,
+    indexes: Vec<IndexHandle>,
+    overflows: Vec<OverflowHandle>,
+}
+
 thread_local! {
     /// Per-thread defer counter for `Database::commit_catalog_txn`. When >0,
     /// any call to `commit_catalog_txn` records a pending flush and returns
@@ -1047,6 +1054,33 @@ impl Database {
         Ok(())
     }
 
+    fn detach_copy_generation_handles(
+        &self,
+        table: &TableSchema,
+        handles: &mut DetachedCopyHandles,
+    ) {
+        let heap = {
+            let mut cache = self.heap_cache.write();
+            self.invalidate_storage_handle_open_epoch(table.id);
+            cache.remove(&table.id)
+        };
+        if let Some(heap) = heap {
+            heap.write().retain_buffered_pages_on_drop();
+            handles.heaps.push(heap);
+        }
+        let overflow = {
+            let mut cache = self.overflow_cache.write();
+            self.invalidate_storage_handle_open_epoch(table.id);
+            cache.remove(&table.id)
+        };
+        handles.overflows.extend(overflow);
+        for index in &table.indexes {
+            handles
+                .indexes
+                .extend(self.detach_retired_index(table.id, &index.name));
+        }
+    }
+
     /// Close the transition window for cold background opens. Call while the
     /// physical publication barrier still excludes authoritative writers.
     fn invalidate_generation_handles(&self, table: &TableSchema) -> Result<(), QueryError> {
@@ -1130,6 +1164,19 @@ impl Database {
             })
             .collect::<Vec<_>>();
         rebind!(self.vector_indexes, graph_keys);
+    }
+
+    fn detach_retired_index(&self, table_id: u64, index_name: &str) -> Option<IndexHandle> {
+        let key = (table_id, normalize_name(index_name));
+        let handle = {
+            let mut cache = self.index_cache.write();
+            self.invalidate_storage_handle_open_epoch(table_id);
+            cache.remove(&key)
+        };
+        if let Some(index) = &handle {
+            index.write().retain_buffered_pages_on_drop();
+        }
+        handle
     }
 
     fn remove_index_cache_entry(&self, table_id: u64, index_name: &str) -> Result<(), QueryError> {

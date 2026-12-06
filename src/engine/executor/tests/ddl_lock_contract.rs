@@ -984,3 +984,357 @@ fn equivalent_layout_reuse_preserves_rows_undo_and_fresh_layout_identity() {
     assert_eq!(rows.rows[0][1].to_display_string(), "231");
     engine.shutdown().unwrap();
 }
+
+#[test]
+fn repair_table_allows_dml_on_healthy_global_indexes_and_other_targets() {
+    let dir = fixture();
+    let engine = Arc::new(open_strict_test_engine(dir.path()));
+    engine.execute("CREATE TABLE t(id INT, p INT, v INT, PRIMARY KEY(id) GLOBAL, KEY iv(v) GLOBAL) PARTITION BY HASH(p) PARTITIONS 2").unwrap();
+    engine
+        .execute("CREATE TABLE companion(id INT PRIMARY KEY)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO t VALUES(1,0,10),(2,1,20)")
+        .unwrap();
+    let hook = engine.database().install_ddl_backfill_test_hook();
+    let worker = engine.clone();
+    let repair = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 19190;
+        worker.execute_with_session(&mut session, "REPAIR TABLE t, companion")
+    });
+    let reached = hook.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(10),
+    ));
+    let mut peer = SessionContext::default();
+    peer.connection_id = 19191;
+    peer.sysvars.lock_wait_timeout = Some(0);
+    let reads = engine
+        .execute_with_session(
+            &mut peer,
+            "SELECT id FROM t FORCE INDEX(PRIMARY) WHERE id=1",
+        )
+        .and_then(QueryResponse::materialize);
+    let writes = engine.execute_with_session(&mut peer, "UPDATE t SET p=1,v=11 WHERE id=1");
+    let companion = engine.execute_with_session(&mut peer, "INSERT INTO companion VALUES(1)");
+    hook.release();
+    let response = repair.join().unwrap().unwrap().materialize().unwrap();
+    assert!(reached);
+    reads.unwrap();
+    writes.unwrap();
+    companion.unwrap();
+    let QueryResponse::ResultSet(response) = response else {
+        panic!("expected maintenance status");
+    };
+    assert_eq!(response.rows[0][3], Value::String("OK".into()));
+    let QueryResponse::ResultSet(rows) = engine
+        .execute("SELECT id,p FROM t FORCE INDEX(iv) WHERE v=11")
+        .unwrap()
+        .materialize()
+        .unwrap()
+    else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows.rows, vec![vec![Value::Int(1), Value::Int(1)]]);
+}
+
+#[test]
+fn online_partition_wait_withdraws_exclusive_requests_while_reader_is_open() {
+    for (sql, cutover) in [
+        ("ALTER TABLE t REBUILD PARTITION p0, LOCK=NONE", false),
+        ("ALTER TABLE t REBUILD PARTITION p0, LOCK=NONE", true),
+        (
+            "ALTER TABLE t ADD PARTITION (PARTITION p1 VALUES LESS THAN (20)), LOCK=NONE",
+            false,
+        ),
+        (
+            "ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE incoming, LOCK=NONE",
+            true,
+        ),
+    ] {
+        let dir = fixture();
+        let engine = Arc::new(open_strict_test_engine(dir.path()));
+        engine
+            .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (10))")
+            .unwrap();
+        engine
+            .execute("CREATE TABLE incoming(id INT PRIMARY KEY,v INT)")
+            .unwrap();
+        engine.execute("INSERT INTO t VALUES(1,10)").unwrap();
+        engine.execute("INSERT INTO incoming VALUES(2,20)").unwrap();
+        let barrier_wait = engine
+            .database()
+            .install_online_index_long_lived_wait_test_hook();
+        let publish = cutover.then(|| engine.database().install_online_copy_publish_test_hook());
+        let mut reader = SessionContext::default();
+        reader.connection_id = 19201;
+        let open_reader = |reader: &mut SessionContext| {
+            engine.execute_with_session(reader, "BEGIN").unwrap();
+            engine
+                .execute_with_session(reader, "SELECT * FROM t")
+                .unwrap()
+                .materialize()
+                .unwrap();
+        };
+        if publish.is_none() {
+            open_reader(&mut reader);
+        }
+        let worker = engine.clone();
+        let ddl = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19202;
+            session.sysvars.lock_wait_timeout = Some(15);
+            worker.execute_with_session(&mut session, sql)
+        });
+        let timeout = crate::util::file::test_wait_timeout(Duration::from_secs(5));
+        if let Some(publish) = publish {
+            let reached = publish.wait_until_reached(timeout);
+            if reached {
+                open_reader(&mut reader);
+            }
+            publish.release();
+            assert!(reached, "{sql}");
+        }
+        let reached = barrier_wait.wait_until_reached(timeout);
+        let mut peer = SessionContext::default();
+        peer.connection_id = 19203;
+        peer.sysvars.lock_wait_timeout = Some(0);
+        let read = engine
+            .execute_with_session(&mut peer, "SELECT * FROM t")
+            .and_then(QueryResponse::materialize);
+        let write = engine.execute_with_session(&mut peer, "UPDATE t SET v=11 WHERE id=1");
+        barrier_wait.release();
+        engine.execute_with_session(&mut reader, "COMMIT").unwrap();
+        ddl.join().unwrap().unwrap();
+        assert!(reached, "{sql}");
+        read.unwrap();
+        write.unwrap();
+    }
+}
+
+#[test]
+fn online_unique_index_reports_duplicate_outside_writer_barrier() {
+    let dir = fixture();
+    let engine = Arc::new(open_strict_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO t VALUES(1,1),(2,999),(3,999)")
+        .unwrap();
+    let hook = engine
+        .database()
+        .install_online_index_validation_test_hook();
+    let worker = engine.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 19210;
+        worker.execute_with_session(&mut session, "CREATE UNIQUE INDEX uv ON t(v) LOCK=NONE")
+    });
+    let timeout = crate::util::file::test_wait_timeout(Duration::from_secs(5));
+    assert!(hook.wait_until_reached(timeout));
+    let diagnostic = engine
+        .database()
+        .install_online_index_validation_test_hook();
+    hook.release();
+    let reached = diagnostic.wait_until_reached(timeout);
+    let mut peer = SessionContext::default();
+    peer.connection_id = 19211;
+    peer.sysvars.lock_wait_timeout = Some(0);
+    let write = engine.execute_with_session(&mut peer, "INSERT INTO t VALUES(4,1000)");
+    diagnostic.release();
+    let err = ddl.join().unwrap().unwrap_err();
+    assert!(reached);
+    write.unwrap();
+    assert_eq!(err.code(), 1062);
+    assert!(err.message().contains("999"));
+    engine.execute("DELETE FROM t WHERE id=3").unwrap();
+    engine
+        .execute("CREATE UNIQUE INDEX uv ON t(v) LOCK=NONE")
+        .unwrap();
+}
+
+#[test]
+fn online_constraint_alter_admits_writes_during_extended_validation() {
+    for (sql, column) in [
+        ("ALTER TABLE t MODIFY v INT CHECK(v >= 0), LOCK=NONE", "v"),
+        (
+            "ALTER TABLE t CHANGE v renamed INT NOT NULL, LOCK=NONE",
+            "renamed",
+        ),
+        (
+            "ALTER TABLE t ALTER COLUMN v SET DEFAULT 7, ADD CHECK(v >= 0), LOCK=NONE",
+            "v",
+        ),
+        (
+            "ALTER TABLE t ADD COLUMN added INT NOT NULL DEFAULT 7, ADD CHECK(added=7), LOCK=NONE",
+            "v",
+        ),
+        (
+            "ALTER TABLE t RENAME COLUMN v TO renamed, ADD CHECK(renamed >= 0), LOCK=NONE",
+            "renamed",
+        ),
+        (
+            "ALTER TABLE t RENAME INDEX iv TO renamed_idx, ADD CHECK(v >= 0), LOCK=NONE",
+            "v",
+        ),
+        (
+            "ALTER TABLE t ADD FOREIGN KEY(v) REFERENCES parent(id), ALGORITHM=COPY",
+            "v",
+        ),
+    ] {
+        let dir = fixture();
+        let engine = Arc::new(open_strict_test_engine(dir.path()));
+        engine
+            .execute("CREATE TABLE parent(id INT PRIMARY KEY)")
+            .unwrap();
+        engine.execute("INSERT INTO parent VALUES(1),(2)").unwrap();
+        engine
+            .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT,KEY iv(v))")
+            .unwrap();
+        engine.execute("INSERT INTO t VALUES(1,1)").unwrap();
+        let hook = engine.database().install_ddl_backfill_test_hook();
+        let worker = engine.clone();
+        let ddl = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19230;
+            worker.execute_with_session(&mut session, sql)
+        });
+        let reached =
+            hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(5)));
+        let mut peer = SessionContext::default();
+        peer.connection_id = 19231;
+        peer.sysvars.lock_wait_timeout = Some(0);
+        let read = engine
+            .execute_with_session(&mut peer, "SELECT v FROM t WHERE id=1")
+            .and_then(QueryResponse::materialize);
+        let write = engine.execute_with_session(&mut peer, "INSERT INTO t(id,v) VALUES(2,2)");
+        hook.release();
+        ddl.join().unwrap().unwrap();
+        assert!(reached, "{sql}");
+        read.unwrap();
+        write.unwrap();
+        let QueryResponse::ResultSet(rows) = engine
+            .execute(&format!("SELECT {column} FROM t ORDER BY id"))
+            .unwrap()
+            .materialize()
+            .unwrap()
+        else {
+            panic!("expected rows");
+        };
+        assert_eq!(
+            rows.rows,
+            vec![vec![Value::Int(1)], vec![Value::Int(2)]],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn check_partition_with_ann_indexes_allows_concurrent_writes() {
+    let dir = fixture();
+    let engine = Arc::new(open_strict_test_engine(dir.path()));
+    engine.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT, emb VECTOR(3) NOT NULL) PARTITION BY HASH(id) PARTITIONS 2").unwrap();
+    engine
+        .execute("INSERT INTO t VALUES(1,10,'[1,2,3]'),(2,20,'[2,3,4]')")
+        .unwrap();
+    engine
+        .execute("CREATE INDEX vh ON t(emb) USING HNSW")
+        .unwrap();
+    engine
+        .execute("CREATE INDEX vi ON t(emb) USING IVF")
+        .unwrap();
+    let hook = engine.database().install_ddl_backfill_test_hook();
+    let worker = engine.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 19240;
+        worker.execute_with_session(&mut session, "ALTER TABLE t CHECK PARTITION ALL, LOCK=NONE")
+    });
+    let reached =
+        hook.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(5)));
+    let mut peer = SessionContext::default();
+    peer.connection_id = 19241;
+    peer.sysvars.lock_wait_timeout = Some(0);
+    let write = engine.execute_with_session(&mut peer, "UPDATE t SET emb='[3,4,5]' WHERE id=1");
+    hook.release();
+    ddl.join().unwrap().unwrap();
+    assert!(reached);
+    write.unwrap();
+}
+
+#[test]
+fn index_retirement_releases_dml_before_discarding_old_cache_pages() {
+    for sql in [
+        "DROP INDEX iv ON t",
+        "ALTER TABLE t DROP PRIMARY KEY, LOCK=NONE",
+    ] {
+        let dir = fixture();
+        let engine = Arc::new(open_strict_test_engine(dir.path()));
+        engine
+            .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT, KEY iv(v))")
+            .unwrap();
+        engine.execute("INSERT INTO t VALUES(1,10)").unwrap();
+        let cleanup = engine.database().install_copy_file_stage_test_hook(8);
+        let worker = engine.clone();
+        let ddl = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19250;
+            worker.execute_with_session(&mut session, sql)
+        });
+        let reached = cleanup
+            .wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(5)));
+        let mut peer = SessionContext::default();
+        peer.connection_id = 19251;
+        peer.sysvars.lock_wait_timeout = Some(0);
+        let write = engine.execute_with_session(&mut peer, "INSERT INTO t VALUES(2,20)");
+        let read = engine
+            .execute_with_session(&mut peer, "SELECT v FROM t WHERE id=2")
+            .and_then(QueryResponse::materialize);
+        cleanup.release();
+        ddl.join().unwrap().unwrap();
+        assert!(reached, "{sql}");
+        write.unwrap();
+        read.unwrap();
+    }
+}
+
+#[test]
+fn mixed_online_check_replays_violation_and_keeps_catalog_unchanged() {
+    let dir = fixture();
+    let engine = Arc::new(open_strict_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine.execute("INSERT INTO t VALUES(1,10)").unwrap();
+    let scan = engine.database().install_ddl_backfill_test_hook();
+    let worker = engine.clone();
+    let ddl =
+        std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19260;
+            worker.execute_with_session(&mut session,
+            "ALTER TABLE t ADD COLUMN flag INT DEFAULT 7, ADD CHECK(flag=7 AND v>=0), LOCK=NONE")
+        });
+    let reached =
+        scan.wait_until_reached(crate::util::file::test_wait_timeout(Duration::from_secs(5)));
+    let mut peer = SessionContext::default();
+    peer.connection_id = 19261;
+    peer.sysvars.lock_wait_timeout = Some(0);
+    let write = engine.execute_with_session(&mut peer, "INSERT INTO t VALUES(2,-1)");
+    scan.release();
+    let result = ddl.join().unwrap();
+    assert!(reached, "{result:?}");
+    write.unwrap();
+    assert_eq!(result.unwrap_err().code(), 3819);
+    let schema = engine.database().table("test.t").unwrap();
+    assert!(schema.column_index("flag").is_err());
+    assert!(schema.check_constraints.is_empty());
+    engine.execute("UPDATE t SET v=20 WHERE id=2").unwrap();
+    engine
+        .execute(
+            "ALTER TABLE t ADD COLUMN flag INT DEFAULT 7, ADD CHECK(flag=7 AND v>=0), LOCK=NONE",
+        )
+        .unwrap();
+    assert!(engine.execute("UPDATE t SET flag=9 WHERE id=1").is_err());
+}

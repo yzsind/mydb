@@ -1102,14 +1102,9 @@ impl Database {
                     )
                 })?;
                 let started = Instant::now();
-                self.acquire_alter_execution_mdl_checked(
-                    owner,
-                    &source.qualified_name(),
-                    MdlLockType::Exclusive,
-                    layout.timeout,
-                    MdlDuration::Transaction,
-                    || Self::check_alter_copy_cancelled(&job),
-                )?;
+                self.online_table_exclusive_barrier(&source, owner, layout.timeout, || {
+                    Self::check_alter_copy_cancelled(&job)
+                })?;
                 DDL_COPY_BARRIER_WAIT_US
                     .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                 prepare_hold = Some(OnlineCopyHoldTimer(Instant::now()));
@@ -1306,12 +1301,10 @@ impl Database {
                     }
                     let started = Instant::now();
                     if let Some(layout) = &rewrite {
-                        self.acquire_alter_execution_mdl_checked(
+                        self.online_table_exclusive_barrier(
+                            &source,
                             owner,
-                            &source.qualified_name(),
-                            MdlLockType::Exclusive,
                             layout.timeout,
-                            MdlDuration::Transaction,
                             || Self::check_alter_copy_cancelled(&job),
                         )?;
                     } else {
@@ -1492,12 +1485,23 @@ impl Database {
                         .map(|(_, graph)| graph.clone()),
                 );
         }
-        if !committed && !self.mvcc_quarantined.load(Ordering::Acquire) {
-            let _ = self.rollback_txn(txn.txn_id);
-        }
-        // Release the barriers before reclaiming obsolete private/source files.
+        let rollback = !committed && !self.mvcc_quarantined.load(Ordering::Acquire);
         if let Some(owner) = owner {
+            if rollback {
+                for id in &lock_ids {
+                    if self.table_locks_sharded.holds_exclusive(txn.txn_id, *id) {
+                        self.table_locks_sharded
+                            .downgrade_exclusive_to_intent_shared(txn.txn_id, *id)?;
+                    }
+                }
+            }
             self.release_mdl_duration(owner, MdlDuration::Transaction);
+            self.notify_non_row_lock_waiters();
+        }
+        if rollback {
+            #[cfg(test)]
+            self.copy_file_test_point(7)?;
+            let _ = self.rollback_txn(txn.txn_id);
         }
         #[cfg(test)]
         self.copy_file_test_point(5)?;

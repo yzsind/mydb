@@ -1,3 +1,21 @@
+fn push_alter_action_warning(warning: &Option<(String, u16, String)>) {
+    if let Some((level, code, message)) = warning {
+        let level = if level.eq_ignore_ascii_case("Note") {
+            crate::error::ConditionLevel::Note
+        } else if level.eq_ignore_ascii_case("Error") {
+            crate::error::ConditionLevel::Error
+        } else {
+            crate::error::ConditionLevel::Warning
+        };
+        crate::engine::api::push_statement_warning(
+            level,
+            *crate::error::catalog::lookup_by_code(*code)
+                .expect("ALTER NOOP warning must use the catalog"),
+            message.clone(),
+        );
+    }
+}
+
 pub(crate) use setop::{
     SETOP_SPILL_BYTES_READ, SETOP_SPILL_BYTES_WRITTEN, SETOP_SPILL_COUNT, SETOP_SPILL_FILE_OPENS,
     SETOP_SPILL_MAX_DEPTH, SETOP_SPILL_MERGE_PASSES, SETOP_SPILL_PARTITIONS,
@@ -9265,6 +9283,11 @@ pub(super) fn execute_qualified_statement(
                     session.connection_id as u64,
                     stmt.lock,
                 )?;
+                for action in &stmt.actions {
+                    if let AlterAction::Noop { warning } = action {
+                        push_alter_action_warning(warning);
+                    }
+                }
             } else if fused_physical_copy {
                 // One candidate schema, one source scan, one index fan-out and
                 // one generation publish already completed above.
@@ -9443,23 +9466,7 @@ pub(super) fn execute_qualified_statement(
                             AlterAction::Rebuild => {
                                 unreachable!("rebuild uses the physical COPY plan")
                             }
-                            AlterAction::Noop { warning } => {
-                                if let Some((level, code, message)) = warning {
-                                    let level = if level.eq_ignore_ascii_case("Note") {
-                                        crate::error::ConditionLevel::Note
-                                    } else if level.eq_ignore_ascii_case("Error") {
-                                        crate::error::ConditionLevel::Error
-                                    } else {
-                                        crate::error::ConditionLevel::Warning
-                                    };
-                                    crate::engine::api::push_statement_warning(
-                                        level,
-                                        *crate::error::catalog::lookup_by_code(code)
-                                            .expect("ALTER NOOP warning must use the catalog"),
-                                        message,
-                                    );
-                                }
-                            }
+                            AlterAction::Noop { warning } => push_alter_action_warning(&warning),
                             AlterAction::SetColumnVisibility { column, invisible } => {
                                 db.set_column_visibility(&table_name, &column, invisible)?;
                             }
@@ -9546,9 +9553,27 @@ pub(super) fn execute_qualified_statement(
                                     index_build_options,
                                 )?;
                             }
-                            AlterAction::DropIndex(index) => db.drop_index(&table_name, &index)?,
+                            AlterAction::DropIndex(index) => {
+                                if alter_plan.index_retirement {
+                                    db.drop_sql_index(
+                                        &table_name,
+                                        Some(&index),
+                                        session.connection_id as u64,
+                                    )?;
+                                } else {
+                                    db.drop_index(&table_name, &index)?;
+                                }
+                            }
                             AlterAction::DropPrimaryKey => {
-                                db.drop_primary_key(&table_name)?;
+                                if alter_plan.index_retirement {
+                                    db.drop_sql_index(
+                                        &table_name,
+                                        None,
+                                        session.connection_id as u64,
+                                    )?;
+                                } else {
+                                    db.drop_primary_key(&table_name)?;
+                                }
                             }
                             AlterAction::RenameIndex { old_name, new_name } => {
                                 db.rename_index(&table_name, &old_name, &new_name)?;
@@ -10088,7 +10113,11 @@ pub(super) fn execute_qualified_statement(
             }
             implicit_commit_for_ddl(db, session)?;
             ensure_base_table(db, &qualify_persistent_table_name(session, &table))?;
-            db.drop_index(&qualify_persistent_table_name(session, &table), &name)?;
+            db.drop_sql_index(
+                &qualify_persistent_table_name(session, &table),
+                Some(&name),
+                session.connection_id as u64,
+            )?;
             Ok(QueryResponse::Ok)
         }
         Statement::AnalyzeTable {

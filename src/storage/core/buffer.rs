@@ -4002,7 +4002,35 @@ impl BufferPool {
         if self.durability == DurabilityMode::Memory {
             return Ok(());
         }
-        let mut frames = self.frames_for_file(file)?;
+        if self.dirty_pages.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        let mut frames = Vec::new();
+        for shard in &self.shards {
+            let keys = shard
+                .dirty_set
+                .lock()
+                .map_err(|_| {
+                    error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        "buffer pool dirty set lock poisoned",
+                    )
+                })?
+                .iter()
+                .filter(|key| &*key.file == file)
+                .cloned()
+                .collect::<Vec<_>>();
+            if keys.is_empty() {
+                continue;
+            }
+            let resident = shard.frames.read().map_err(|_| {
+                error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "buffer pool shard lock poisoned",
+                )
+            })?;
+            frames.extend(keys.iter().filter_map(|key| resident.get(key).cloned()));
+        }
         // File flushes must use physical order too: the shard maps otherwise
         // turn a bulk-built index into random, one-page writes. Bounded runs
         // reuse the cleaner's WAL, generation and dirty-epoch safeguards.
@@ -6842,26 +6870,6 @@ impl BufferPool {
             }
         }
         Ok((resident, dirty))
-    }
-
-    fn frames_for_file(&self, file: &BufferPageFileKey) -> Result<Vec<Arc<Frame>>, QueryError> {
-        let mut frames = Vec::new();
-        for shard in &self.shards {
-            frames.extend(
-                shard
-                    .frames
-                    .read()
-                    .map_err(|_| {
-                        error(
-                            crate::error::catalog::ER_GET_ERRNO,
-                            "buffer pool shard lock poisoned",
-                        )
-                    })?
-                    .iter()
-                    .filter_map(|(key, frame)| (&*key.file == file).then(|| frame.clone())),
-            );
-        }
-        Ok(frames)
     }
 
     fn try_pin_existing(&self, frame: &Arc<Frame>, _intent: AccessIntent) -> bool {

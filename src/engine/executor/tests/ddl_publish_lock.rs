@@ -479,6 +479,7 @@ fn fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters
     );
     let original = engine.database().table("test.t").unwrap().active_generation;
     let hook = engine.database().install_online_copy_publish_test_hook();
+    let rollback = engine.database().install_copy_file_stage_test_hook(7);
     let worker = engine.clone();
     let ddl = std::thread::spawn(move || {
         let mut session = SessionContext::default();
@@ -492,7 +493,18 @@ fn fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters
     writer.connection_id = 28602;
     let deletion = engine.execute_with_session(&mut writer, "DELETE FROM t");
     hook.release();
+    let rollback_reached = rollback.wait_until_reached(crate::util::file::test_wait_timeout(
+        Duration::from_secs(15),
+    ));
+    writer.sysvars.lock_wait_timeout = Some(0);
+    let concurrent = engine.execute_with_session(
+        &mut writer,
+        "INSERT INTO t VALUES(1000,'replacement cobalt')",
+    );
+    rollback.release();
     let response = ddl.join().unwrap();
+    assert!(rollback_reached);
+    concurrent.unwrap();
     assert!(
         reached,
         "copy did not reach the publication boundary: {response:?}"
@@ -515,12 +527,8 @@ fn fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters
     assert_corpora(&engine);
     assert_eq!(
         result_rows(&engine, "SELECT COUNT(*) FROM t"),
-        vec![vec![Value::Int(0)]]
+        vec![vec![Value::Int(1)]]
     );
-    engine
-        .execute("INSERT INTO t VALUES(1000,'replacement cobalt')")
-        .unwrap();
-    assert_corpora(&engine);
 }
 
 #[test]

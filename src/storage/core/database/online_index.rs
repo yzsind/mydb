@@ -524,6 +524,8 @@ impl Database {
         let mut vector_wal = None;
         let key = table_key(&source.database, &source.name);
         let mut publication_started = false;
+        let mut duplicate_target = None;
+        let mut retired_indexes = Vec::new();
         let subjects = indexes
             .iter()
             .map(|index| index.name.as_str())
@@ -534,9 +536,13 @@ impl Database {
         Self::set_alter_copy_job_total(&job, self.index_build_row_count_hint(&source) as u64);
         let _job_cancel_scope = crate::engine::cancel::enter(job.cancel_token.clone());
         Self::set_alter_copy_job_state(&job, "INDEX_BUILD");
-        let result: Result<(), QueryError> = (|| {
+        let mut result: Result<(), QueryError> = (|| {
             let prepared = (|| {
-                self.try_online_index_data_barrier_mode(ddl_txn.txn_id, &lock_ids, read_compatible)?;
+                self.try_online_index_data_barrier_mode(
+                    ddl_txn.txn_id,
+                    &lock_ids,
+                    read_compatible,
+                )?;
                 self.pin_online_index_descriptor(&source)?;
                 for index in indexes {
                     let (_, table, name) =
@@ -683,13 +689,15 @@ impl Database {
                 Self::initialize_online_index_validation(target)?;
             }
             #[cfg(test)]
-            if let Some(hook) = self
-                .online_index_validation_test_hook
-                .lock()
-                .unwrap()
-                .clone()
             {
-                hook.pause();
+                let hook = self
+                    .online_index_validation_test_hook
+                    .lock()
+                    .unwrap()
+                    .take();
+                if let Some(hook) = hook {
+                    hook.pause();
+                }
             }
             // Continue replay outside the barrier. Only a bounded final batch
             // is admitted to the publication window.
@@ -788,8 +796,15 @@ impl Database {
                         "invalid use of NULL value for primary key",
                     ));
                 }
-                for target in &targets {
-                    Self::finish_online_index_validation(target)?;
+                if let Some(position) = targets
+                    .iter()
+                    .position(|target| target.duplicate_key_groups != 0)
+                {
+                    duplicate_target = Some(position);
+                    return Err(error(
+                        crate::error::catalog::ER_DUP_ENTRY,
+                        "duplicate index key",
+                    ));
                 }
                 Self::enter_alter_copy_finalizing(&job)?;
                 {
@@ -817,7 +832,7 @@ impl Database {
                     let storage_ids = if old.is_global() { vec![source.id] } else { source.storage_ids() };
                     retirement = Some(self.index_retirement_intent(&source, old, &storage_ids)?);
                     for storage_id in storage_ids {
-                        self.remove_index_cache_entry(storage_id, &old.name)?;
+                        retired_indexes.extend(self.detach_retired_index(storage_id, &old.name));
                     }
                 }
                 for target in &mut targets {
@@ -968,6 +983,35 @@ impl Database {
             published?;
             Ok(())
         })();
+        if result.is_ok() && !retired_indexes.is_empty() {
+            self.table_locks_sharded.release_txn(ddl_txn.txn_id);
+            self.release_mdl_duration(owner, MdlDuration::Transaction);
+            self.notify_non_row_lock_waiters();
+            for handle in retired_indexes {
+                handle.write().discard_without_flush();
+            }
+        }
+        if let Some(position) = duplicate_target {
+            // The candidate file is private and replay has stopped. Looking
+            // up the diagnostic key may visit the entire candidate tree.
+            self.table_locks_sharded.release_txn(ddl_txn.txn_id);
+            self.release_mdl_duration(owner, MdlDuration::Transaction);
+            self.notify_non_row_lock_waiters();
+            #[cfg(test)]
+            {
+                let hook = self
+                    .online_index_validation_test_hook
+                    .lock()
+                    .unwrap()
+                    .take();
+                if let Some(hook) = hook {
+                    hook.pause();
+                }
+            }
+            if let Err(err) = Self::finish_online_index_validation(&targets[position]) {
+                result = Err(err);
+            }
+        }
         if result.is_err() && !publication_started {
             if let Ok(current) = self.table(table_name) {
                 for index in &current.indexes {
@@ -986,7 +1030,15 @@ impl Database {
         if result.is_err() && !publication_started && !names.is_empty() {
             // Cleanup is a separate correctness operation, not another part
             // of the cancelled/OOM statement. It still uses governed memory.
-            let _cancel = crate::engine::cancel::enter(crate::engine::cancel::QueryCancelToken::noop());
+            self.table_locks_sharded.release_txn(ddl_txn.txn_id);
+            self.release_mdl_duration(owner, MdlDuration::Transaction);
+            self.notify_non_row_lock_waiters();
+            for target in &mut targets {
+                target.file.take();
+            }
+            vector_builds.clear();
+            let _cancel =
+                crate::engine::cancel::enter(crate::engine::cancel::QueryCancelToken::noop());
             let _deadline = crate::engine::cancel::install_statement_deadline(Duration::ZERO);
             let cleanup = crate::engine::executor::mem_budget::with_query_budget(
                 Arc::new(crate::engine::executor::mem_budget::MemBudget::new(
@@ -1008,10 +1060,6 @@ impl Database {
                                 Err(err) => return Err(err),
                             }
                         }
-                        for target in &mut targets {
-                            target.file.take();
-                        }
-                        vector_builds.clear();
                         self.discard_online_index_candidates(table_name, &names)
                     })
                 },
@@ -1326,110 +1374,156 @@ impl Database {
         check: impl Fn() -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
         let _timer = OnlineIndexTimer(&ONLINE_INDEX_BARRIER_WAIT_US, Instant::now());
+        self.wait_for_online_ddl_mdl(
+            owner,
+            &[MdlRequest {
+                key: MdlObjectKey::table(&table.database, &table.name),
+                lock_type: mode,
+            }],
+            (!cleanup).then(crate::storage::txn::metadata_wait_timeout),
+            "ddl/online-index/barrier",
+            check,
+        )
+    }
+
+    fn wait_for_online_ddl_mdl(
+        &self,
+        owner: u64,
+        requests: &[MdlRequest],
+        timeout: Option<Duration>,
+        context: &str,
+        check: impl Fn() -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
         let started = Instant::now();
-        let key = MdlObjectKey::table(&table.database, &table.name);
-        let mut attempted = false;
-        loop {
-            if !cleanup {
+        let timed_out = || timeout.is_some_and(|limit| started.elapsed() >= limit);
+        let timeout_error = || {
+            error(
+                crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+                "online DDL timed out waiting for metadata locks",
+            )
+        };
+        let check_cancelled = || {
+            if timeout.is_some() {
                 self.ensure_operational()?;
                 crate::engine::cancel::check_cancelled()?;
                 check()?;
             }
-            if attempted
-                && !cleanup
-                && started.elapsed() >= crate::storage::txn::metadata_wait_timeout()
-            {
-                return Err(error(
-                    crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                    "online index build timed out waiting for metadata lock",
-                ));
-            }
-            // A zero timeout forbids waiting, but still permits an
-            // uncontended first acquisition.
-            attempted = true;
-            match self.acquire_mdl(
-                owner,
-                Some(owner),
-                MdlDuration::Transaction,
-                vec![MdlRequest {
-                    key: key.clone(),
-                    lock_type: mode,
-                }],
-                "ddl/online-index/barrier",
-            ) {
-                Ok(()) => return Ok(()),
-                Err(err) if is_lock_wait_pending_error(&err) => {
-                    if !cleanup && started.elapsed() >= crate::storage::txn::metadata_wait_timeout()
-                    {
-                        return Err(error(
-                            crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                            "online index build timed out waiting for metadata lock",
-                        ));
-                    }
-                    if self.mdl.has_long_lived_blocker(&key, owner, mode) {
-                        // Publish the initial wait, then withdraw the ticket
-                        // for the holder's entire remaining lifetime. Repeated
-                        // short fence/yield cycles would starve unrelated DML.
-                        self.wait_for_ddl_signal(Duration::from_millis(10))?;
-                        self.mdl.clear_pending_for_owner(owner);
-                        self.notify_non_row_lock_waiters();
-                        #[cfg(test)]
-                        {
-                            let hook = self
-                                .online_index_long_lived_wait_test_hook
-                                .lock()
-                                .unwrap()
-                                .take();
-                            if let Some(hook) = hook {
-                                hook.pause();
-                            }
-                        }
-                        while self.mdl.has_long_lived_blocker(&key, owner, mode) {
-                            if !cleanup {
-                                self.ensure_operational()?;
-                                crate::engine::cancel::check_cancelled()?;
-                                check()?;
-                                if started.elapsed() >= crate::storage::txn::metadata_wait_timeout()
-                                {
-                                    return Err(error(
-                                        crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                                        "online index build timed out waiting for metadata lock",
-                                    ));
-                                }
-                            }
-                            self.wait_for_ddl_signal(Duration::from_millis(10))?;
-                        }
-                        continue;
-                    }
-
-                    // Exclusive COPY barriers must fence new fast readers so
-                    // an uninterrupted read stream cannot starve publication.
-                    // A non-exclusive barrier first tries without queueing
-                    // ahead of new DML, but a continuous stream of short
-                    // writers always holds SW, so after a short grace it is
-                    // queued too and only in-flight statements drain.
-                    // A long-lived holder cannot finish merely by fencing new
-                    // work; periodically admit DML while waiting for it. Slow
-                    // statement readers still drain with the ticket queued.
-                    let fence = mode == MdlLockType::Exclusive
-                        || started.elapsed() >= ONLINE_INDEX_BARRIER_UNFENCED_GRACE;
-                    if !fence {
-                        self.mdl.clear_pending_for_owner(owner);
-                        self.notify_non_row_lock_waiters();
-                    }
-                    // The caller's MDL guard clears pending tickets on exit.
-                    if !cleanup && started.elapsed() >= crate::storage::txn::metadata_wait_timeout()
-                    {
-                        return Err(error(
-                            crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                            "online index build timed out waiting for metadata lock",
-                        ));
-                    }
-                    self.wait_for_ddl_signal(Duration::from_millis(10))?;
+            Ok(())
+        };
+        let long_lived_blocker = || {
+            requests.iter().any(|request| {
+                self.mdl
+                    .has_long_lived_blocker(&request.key, owner, request.lock_type)
+            })
+        };
+        let poll = || {
+            let interval = Duration::from_millis(10);
+            self.wait_for_ddl_signal(timeout.map_or(interval, |limit| {
+                interval.min(limit.saturating_sub(started.elapsed()))
+            }))
+        };
+        let result = (|| {
+            let mut attempted = false;
+            let mut wait_stage = None;
+            loop {
+                check_cancelled()?;
+                if attempted && timed_out() {
+                    return Err(timeout_error());
                 }
-                Err(err) => return Err(err),
+                attempted = true;
+                match self.acquire_mdl(
+                    owner,
+                    Some(owner),
+                    MdlDuration::Transaction,
+                    requests.to_vec(),
+                    context,
+                ) {
+                    Ok(()) => return Ok(()),
+                    Err(err) if is_lock_wait_pending_error(&err) => {}
+                    Err(err) => return Err(err),
+                }
+                if timed_out() {
+                    return Err(timeout_error());
+                }
+                wait_stage.get_or_insert_with(|| {
+                    use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
+                    let stage = crate::engine::cancel::enter_process_stage(
+                        crate::engine::session_registry::ProcessState::WaitingTableMetadataLock,
+                    );
+                    let retry = crate::storage::mdl::MdlRetryWait {
+                        owner,
+                        requests: requests.to_vec(),
+                    };
+                    let wait = crate::engine::cancel::enter_wait_since(
+                        WaitEvent::MetadataLock,
+                        WaitTarget::MetadataRetry(Arc::new(retry)),
+                        Some(started),
+                    );
+                    (stage, wait)
+                });
+                if long_lived_blocker() {
+                    // Give diagnostics and deadlock detection one turn to see the
+                    // request, then admit new statements until all durable holders
+                    // have left. Acquire the full request set atomically on retry.
+                    poll()?;
+                    self.mdl.clear_pending_for_owner(owner);
+                    self.notify_non_row_lock_waiters();
+                    #[cfg(test)]
+                    {
+                        let hook = self
+                            .online_index_long_lived_wait_test_hook
+                            .lock()
+                            .unwrap()
+                            .take();
+                        if let Some(hook) = hook {
+                            hook.pause();
+                        }
+                    }
+                    while long_lived_blocker() {
+                        check_cancelled()?;
+                        if timed_out() {
+                            return Err(timeout_error());
+                        }
+                        poll()?;
+                    }
+                    continue;
+                }
+                // Fence new short statements once the initial grace expires.
+                // Exclusive publication needs this immediately to drain readers.
+                if !requests
+                    .iter()
+                    .any(|request| request.lock_type == MdlLockType::Exclusive)
+                    && started.elapsed() < ONLINE_INDEX_BARRIER_UNFENCED_GRACE
+                {
+                    self.mdl.clear_pending_for_owner(owner);
+                    self.notify_non_row_lock_waiters();
+                }
+                poll()?;
             }
+        })();
+        if result.is_err() && self.mdl.clear_pending_for_owner(owner) {
+            self.notify_non_row_lock_waiters();
         }
+        result
+    }
+
+    fn online_table_exclusive_barrier(
+        &self,
+        table: &TableSchema,
+        owner: u64,
+        timeout: Duration,
+        check: impl Fn() -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        self.wait_for_online_ddl_mdl(
+            owner,
+            &[MdlRequest {
+                key: MdlObjectKey::table(&table.database, &table.name),
+                lock_type: MdlLockType::Exclusive,
+            }],
+            Some(timeout),
+            "ddl/partition/publication",
+            check,
+        )
     }
 
     fn report_index_build_progress(&self, storage_id: u64, rows: u64) {

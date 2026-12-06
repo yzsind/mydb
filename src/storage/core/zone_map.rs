@@ -8386,6 +8386,40 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn detach_replaced_zone_map(
+        &self,
+        storage_id: u64,
+        generation: u64,
+    ) -> Result<Option<Arc<ZoneMap>>, QueryError> {
+        self.zone_map_retirement_epoch
+            .fetch_add(1, Ordering::AcqRel);
+        let mut maps = self.zone_maps.write().map_err(|_| {
+            error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "zone map cache poisoned",
+            )
+        })?;
+        if let Some(map) = maps.get(&storage_id) {
+            if map.file_generation.load(Ordering::Acquire) == generation.max(1) {
+                map.retired.store(true, Ordering::Release);
+                return Ok(maps.remove(&storage_id));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn discard_replaced_zone_map(&self, map: &ZoneMap) -> Result<(), QueryError> {
+        // A widening that began before detachment can still be finishing
+        // against the old file. Drain it without holding the SQL DDL barrier.
+        let _data = map.data_gate.write().map_err(|_| {
+            error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "zone map gate poisoned",
+            )
+        })?;
+        map.store.discard()
+    }
+
     fn open_paged_zone_map(
         &self,
         storage_id: u64,

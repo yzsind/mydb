@@ -51,13 +51,13 @@ Column add/modify/change accepts FIRST or AFTER column where valid. Index action
 | Action family | Nonblocking write capability |
 | --- | --- |
 | Add ordinary/unique BTREE indexes, including supported ADD PRIMARY KEY batches | Online INPLACE; LOCK=NONE allowed during build, brief writer barriers at prepare/publication |
-| Supported constraint-only CHECK/FK validation | Online validated path, subject to its action compatibility checks |
+| Supported CHECK/FK validation and eligible metadata changes in the same ALTER | Online validation under a pinned snapshot with concurrent write replay |
 | Supported encoding-compatible column domain checks | Validation without heap rebuild; restrictions in the behavior section apply |
 | Supported AUTO_INCREMENT additions, primary-key replacements and column COPY rewrites | Online COPY accepts LOCK=NONE within its documented scope; unsupported combinations fail explicitly |
 | Index-only FULLTEXT, SPATIAL, HNSW and IVF additions, including supported mixed-index batches | Online INPLACE; LOCK=NONE allows writes during private construction; brief writer barriers at prepare/publication |
 | Supported partition REBUILD, OPTIMIZE, REPAIR, TRUNCATE and row-moving reorganizations with BTREE, FULLTEXT, vector or SPATIAL indexes | DEFAULT / LOCK=NONE admits writes during private preparation; prepare/publication uses exclusive barriers. TRUNCATE removes all rows in the selected leaves at publication, including concurrent commits; writes to retained leaves survive |
 | EXCHANGE with supported BTREE/FULLTEXT/SPATIAL indexes | DEFAULT / LOCK=NONE permits both participants to write during snapshot preparation; changed inputs retry before atomic dual-table publication. Unsupported physical ownership transfers fail explicitly |
-| CHECK PARTITION with supported BTREE/FULLTEXT/SPATIAL indexes | DEFAULT / LOCK=NONE compares snapshot-visible heap rows and physical entries outside writer exclusion, retries changed inputs, and publishes check status behind a short barrier. Sustained changes return a clear retry error |
+| CHECK PARTITION with supported BTREE, FULLTEXT, SPATIAL indexes and ANN row registries | DEFAULT / LOCK=NONE compares snapshot-visible heap rows and physical entries outside writer exclusion, retries changed inputs, and publishes check status behind a short barrier. Sustained changes return a clear retry error |
 | ANALYZE PARTITION | DEFAULT / LOCK=NONE permits concurrent writes under a pinned statistics snapshot; aligned global deltas refresh the population baseline without combining leaf counts from different snapshots; busy scans retain their baseline and live deltas |
 | Column COPY combined with FULLTEXT/SPATIAL/HNSW/IVF additions | Supported private-generation COPY plans accept LOCK=NONE, including partitioned FULLTEXT; the complete action list is validated before mutation |
 | Other mixed physical actions | Capability depends on the complete atomic plan; unsupported combinations return 1846 or an explicit unsupported error |
@@ -69,7 +69,7 @@ INSTANT is only available for implemented metadata actions; it is not a synonym 
 
 Requires ALTER on the table. Foreign-key addition also requires REFERENCES; RENAME uses DROP on source and CREATE+INSERT on destination in addition to ALTER. The ordinary persistent ALTER is an implicit-commit boundary. All actions are checked before choosing an atomic publication path; an error does not establish that earlier user DML remains pending.
 
-DDL can wait for long transactions at preparation/publication even with LOCK=NONE. Track supported jobs through information_schema.MYDB_DDL_JOBS and CANCEL DDL JOB. A cancellation accepted before finalization prevents publication; poll the job for its terminal result. Snapshot readers can receive 1412 after physical generation replacement and must reopen their transaction. See [limits](../../limits.md) for naming/enforcement boundaries.
+DDL can wait for long transactions at preparation or publication even with LOCK=NONE. Online partition operations admit new reads and writes while waiting for a long-lived metadata lock holder to finish. Track supported jobs through information_schema.MYDB_DDL_JOBS and CANCEL DDL JOB. A cancellation accepted before finalization prevents publication; poll the job for its terminal result. Snapshot readers can receive 1412 after physical generation replacement and must reopen their transaction. See [limits](../../limits.md) for naming/enforcement boundaries.
 
 ## Examples
 

@@ -4343,7 +4343,7 @@ fn online_fk_compound_replacement_keeps_old_constraint_until_publish() {
 }
 
 #[test]
-fn online_constraint_metadata_only_and_unsupported_mix() {
+fn online_constraint_metadata_only_and_mixed_validation() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_relaxed_test_engine(dir.path());
     engine.execute("CREATE TABLE t(v INT)").unwrap();
@@ -4362,9 +4362,21 @@ fn online_constraint_metadata_only_and_unsupported_mix() {
             .execute("ALTER TABLE t ADD COLUMN c INT, ADD CHECK(v>0), LOCK=NONE")
             .unwrap_err()
             .code(),
-        1846
+        3819
     );
     assert_eq!(engine.database().table("test.t").unwrap().columns.len(), 1);
+    engine.execute("UPDATE t SET v=1").unwrap();
+    engine
+        .execute("ALTER TABLE t ADD COLUMN c INT, ADD CHECK(v>0), LOCK=NONE")
+        .unwrap();
+    assert_eq!(engine.database().table("test.t").unwrap().columns.len(), 2);
+    assert_eq!(
+        engine
+            .execute("INSERT INTO t VALUES(-1,2)")
+            .unwrap_err()
+            .code(),
+        3819
+    );
 }
 
 #[test]
