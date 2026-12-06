@@ -188,6 +188,22 @@ class Acceptance(unittest.TestCase):
         parent.write_text("source 'child script.sql';\nSELECT 33;\n")
         self.assertEqual(invoke(flags=['-N'], input=f'source {parent}\n'.encode()).stdout, b'11\n22\n33\n')
 
+    def test_crlf_in_source_and_batch_input(self):
+        script = b"SELECT HEX('a\r\nb\rc\nd\r\r\ne'), HEX('f\\rg');\r\nSELECT 42"
+        expected = b'610A620D630A640D0A65\t660D67\n42\n'
+        path = WORK / 'crlf.sql'
+        path.write_bytes(script)
+
+        with self.subTest(entry='source'):
+            self.assertEqual(invoke(f"source '{path}'", ['-N']).stdout, expected)
+        with self.subTest(entry='stdin'):
+            self.assertEqual(invoke(flags=['-N'], input=script).stdout, expected)
+        with self.subTest(entry='-e'):
+            self.assertEqual(
+                invoke(script.decode(), ['-N']).stdout,
+                b'610D0A620D630A640D0D0A65\t660D67\n42\n',
+            )
+
     def test_commands_inside_multiline_sql_are_data(self):
         self.assertEqual(invoke(input=b"SELECT 'a\nclear\nb' AS s;\n", flags=['-N']).stdout, b'a\\nclear\\nb\n')
         invoke('DROP TABLE IF EXISTS cli_command_names; CREATE TABLE cli_command_names(clear INT, print INT); INSERT INTO cli_command_names VALUES(11,22)')

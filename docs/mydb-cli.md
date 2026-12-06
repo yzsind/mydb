@@ -110,6 +110,9 @@ mydb-cli -uroot -p test -BN -e 'SELECT id, name FROM customers' > customers.tsv
 mydb-cli -uroot -p test --table -e 'SELECT 1 AS answer'
 ```
 
+Input from `source` and standard input converts CRLF to LF, including in SQL
+string literals. Direct `-e` arguments preserve their line endings.
+
 Repeated `-e` options execute in order in one connection. A complete final SQL
 statement does not require a delimiter in batch mode. Unclosed quotes/comments
 and invalid UTF-8 input fail with a source location. Output formats are:

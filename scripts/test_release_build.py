@@ -64,8 +64,38 @@ class SourceFingerprintTests(unittest.TestCase):
         self.write('clients/mydb-cli/src/main.rs', 'fn main() {}')
         self.assertNotEqual(source_hash(self.root), changed)
 
+    def test_workspace_crate_sources_change_identity(self):
+        original = source_hash(self.root)
+        self.write('crates/owned/src/lib.rs', 'first implementation')
+        changed = source_hash(self.root)
+        self.assertNotEqual(changed, original)
+        self.write('crates/owned/src/lib.rs', 'second implementation')
+        self.assertNotEqual(source_hash(self.root), changed)
+        changed = source_hash(self.root)
+        self.write('crates/owned/target/generated', 'build output')
+        self.assertEqual(source_hash(self.root), changed)
+
 
 class LicenseCliTests(unittest.TestCase):
+    def test_owned_workspace_crate_is_not_an_untracked_third_party_dependency(self):
+        import release_licenses
+        with tempfile.TemporaryDirectory(dir='/tmp/mydb') as temporary:
+            root = Path(temporary)
+            (root / 'Cargo.lock').write_text('version = 4\n[[package]]\nname = "owned"\nversion = "1.0.0"\n')
+            notices = root / 'assets/third-party-licenses'
+            notices.mkdir(parents=True)
+            (notices / 'manifest.json').write_text('[]')
+            package = {'id': 'owned', 'name': 'owned', 'version': '1.0.0',
+                       'source': None, 'manifest_path': str(root / 'crates/owned/Cargo.toml')}
+            metadata = {'workspace_members': ['owned'], 'packages': [package],
+                        'resolve': {'nodes': [{'id': 'owned'}]}}
+            output = root / 'payload'
+            release_licenses.collect_third_party(root, output, metadata)
+            self.assertEqual(json.loads((output / 'third-party/packages.json').read_text()), [])
+            metadata['workspace_members'] = []
+            with self.assertRaisesRegex(SystemExit, 'untracked local dependency'):
+                release_licenses.collect_third_party(root, output, metadata)
+
     def test_additional_client_graph_and_lockfile_are_accepted(self):
         import sys
         import release_licenses

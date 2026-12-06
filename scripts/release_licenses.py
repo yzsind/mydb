@@ -16,6 +16,7 @@ def sha256(path):
 def collect_third_party(root, payload, metadata, *, extra_metadata=(), extra_lockfiles=()):
     root = root.resolve()
     graphs = [metadata, *extra_metadata]
+    workspace_members = {member for graph in graphs for member in graph.get('workspace_members', [])}
     resolved = {node['id'] for graph in graphs for node in graph['resolve']['nodes']}
     checksums = {}
     for lockfile in [root / 'Cargo.lock', *extra_lockfiles]:
@@ -28,8 +29,11 @@ def collect_third_party(root, payload, metadata, *, extra_metadata=(), extra_loc
     for package in all_packages.values():
         if package["id"] not in resolved:
             continue
-        source = Path(package["manifest_path"]).parent
+        source = Path(package["manifest_path"]).parent.resolve()
         if source in (root, root / 'clients/mydb-cli'):
+            continue
+        if (package['id'] in workspace_members and source.is_relative_to(root)
+                and not source.is_relative_to(root / 'vendor')):
             continue
         origin = None
         if package["source"] is None:

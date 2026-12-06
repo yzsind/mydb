@@ -42,7 +42,7 @@ def file_sha256(path):
 def source_hash(root):
     digest = hashlib.sha256()
     files = [root / name for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build.rs')]
-    for directory in ('src', 'assets/mysql80', 'tests', '.config', 'vendor', 'clients'):
+    for directory in ('src', 'assets/mysql80', 'tests', '.config', 'vendor', 'clients', 'crates'):
         for parent, directories, names in os.walk(root / directory):
             relative = Path(parent).relative_to(root)
             directories[:] = [name for name in directories if name not in ('target', '__pycache__')

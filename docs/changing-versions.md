@@ -7,7 +7,13 @@ describes that source revision. Use the docs from the matching Git tag when
 operating a release; the [format registry](storage-format-versions.md) on main
 must not be assumed to describe an older downloaded binary.
 
-Use the logical-transfer path below when moving from 1.0.5 to 1.0.6 because
+Use the logical-transfer path below when moving from 1.0.6 to 1.0.7 because
+catalog and WAL formats advance from 75/43 to 76/44. Unchanged backup container
+and native replication protocol versions do not make the physical contents
+compatible. See the
+[1.0.7 release notes](release-notes-1.0.7.md#moving-from-106-to-107).
+
+Moving from 1.0.5 to 1.0.6 also requires logical transfer because
 storage control, semantic views, collation keys, and physical
 transfer formats changed. See the
 [1.0.6 release notes](release-notes-1.0.6.md#moving-from-105-to-106) for versions
