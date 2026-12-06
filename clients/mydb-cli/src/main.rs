@@ -385,7 +385,13 @@ impl App {
                 let file = File::open(&path)?;
                 self.sources.push(path.clone());
                 let mut nested = Scanner::new(scanner.delimiter.clone());
-                let result = self.read_input(BufReader::new(file), &mut nested, &path.display().to_string(), out);
+                let result = self.read_input(
+                    BufReader::new(file),
+                    &mut nested,
+                    &path.display().to_string(),
+                    true,
+                    out,
+                );
                 scanner.delimiter = nested.delimiter;
                 self.sources.pop();
                 result?;
@@ -468,6 +474,7 @@ impl App {
         mut reader: impl BufRead,
         scanner: &mut Scanner,
         source: &str,
+        normalize_crlf: bool,
         out: &mut impl Write,
     ) -> Result<()> {
         let mut line = String::new();
@@ -475,7 +482,12 @@ impl App {
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) => break,
-                Ok(_) => self.line(&line, scanner, source, out)?,
+                Ok(_) => {
+                    if normalize_crlf && line.ends_with("\r\n") {
+                        line.remove(line.len() - 2);
+                    }
+                    self.line(&line, scanner, source, out)?;
+                }
                 Err(e) => {
                     return self.report(CliError::input(e.to_string()), source, scanner.line())
                 }
@@ -626,17 +638,19 @@ fn run() -> Result<i32> {
     }
     let mut scanner = Scanner::new(app.args.delimiter.clone());
     if app.args.execute.is_empty() && app.args.upload_file.is_none() {
-        app.read_input(io::stdin().lock(), &mut scanner, "<stdin>", &mut out)?;
+        app.read_input(io::stdin().lock(), &mut scanner, "<stdin>", true, &mut out)?;
     } else {
         for (i, text) in std::mem::take(&mut app.args.execute)
             .into_iter()
             .enumerate()
         {
             scanner = Scanner::new(scanner.delimiter.clone());
+            // Like mysql, preserve line endings passed directly in an execute argument.
             app.read_input(
                 io::Cursor::new(text),
                 &mut scanner,
                 &format!("<execute:{}>", i + 1),
+                false,
                 &mut out,
             )?;
             if app.quit {
