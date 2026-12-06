@@ -81,19 +81,20 @@ The benefit depends on data layout and selectivity. See the
 [feature overview](docs/feature-overview.md) for the mechanism and fallbacks.
 
 
-**MyDB 1.0.5 vs. MySQL 8.0.46 · December 1, 2026**
+**MyDB 1.0.7 vs. MySQL 8.0.46 · December 6, 2026**
 
 | Workload | MyDB | MySQL | Throughput ratio or speedup |
 | --- | --- | --- | --- |
-| Point queries · 100M rows, 20 clients | 362,229 queries/s | 209,711 queries/s | **1.73x throughput** |
-| Read-only transactions · 100M rows, 20 clients | 15,422 transactions/s | 7,951 transactions/s | **1.94x throughput** |
-| TPC-C-derived New-Order · 10 warehouses, 20 terminals | 136,094.80 commits/min | 117,943.00 commits/min | **1.15x throughput** |
-| TPC-H-derived analytics · SF=10, 22/22 matching queries | 51.334 s | 1,216.016 s | **23.69x speedup** |
-| TPC-DS-derived analytics · SF=10, 87/99 matching query files | 98.098 s | 4,614.178 s | **47.04x speedup on that subset** |
-| Bulk import · TPC-H SF=10, `LOAD DATA LOCAL INFILE` | 35.617 s | 370.317 s | **10.40x speedup** |
+| Point queries · 100M rows, 20 clients | 326,607 queries/s | 309,260 queries/s | **1.06x throughput** |
+| Read-only transactions · 100M rows, 20 clients | 14,189 transactions/s | 10,238 transactions/s | **1.39x throughput** |
+| TPC-C-derived New-Order · 10 warehouses, 20 terminals | 126,448.10 commits/min | 116,264.20 commits/min | **1.09x throughput** |
+| TPC-H-derived analytics · SF=10, 22/22 matching queries | 51.270 s | 994.471 s | **19.40x speedup** |
+| TPC-DS-derived analytics · SF=10, 87/99 matching query files | 98.255 s | 4,794.212 s | **48.79x speedup on that subset** |
+| Bulk import · TPC-H SF=10, `LOAD DATA LOCAL INFILE` | 27.121 s | 375.888 s | **13.86x speedup** |
 
 Both engines used the same 16-vCPU host, 10 GiB database memory limits, and
-durable commits. Analytical totals cover matching results. TPC-derived
+durable commits. Transaction benchmarks used TLS-disabled clients and
+test instances. Analytical totals cover matching results. TPC-derived
 measurements are unaudited. For both scale factors, read-write and TPC-C
 results, per-query timings, and test conditions, see the
 [detailed comparison](docs/performance-comparison.md).
