@@ -5,7 +5,7 @@ use crate::sieve::PrimeTable;
 use crate::{Context, Error, MemoryReservation};
 use num_bigint::{BigUint, RandBigInt};
 use num_integer::Integer;
-use num_traits::One;
+use num_traits::{One, ToPrimitive, Zero};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 pub(super) fn find<C: Context, R: Rng>(
@@ -20,6 +20,17 @@ pub(super) fn find<C: Context, R: Rng>(
     }
     let mut rng = StdRng::seed_from_u64(rand::RngCore::next_u64(&mut control.rng));
     if method == FactorMethod::Ecm {
+        if short {
+            let mut memory = control.context.reserve(0).map_err(Error::Control)?;
+            return ecm_round(
+                n,
+                profile.ecm,
+                &mut rng,
+                control,
+                &mut PrimeTable::new(),
+                &mut memory,
+            );
+        }
         return ecm(n, profile.ecm, &mut rng, control).map(Some);
     }
     let mut memory = control
@@ -28,7 +39,9 @@ pub(super) fn find<C: Context, R: Rng>(
         .map_err(Error::Control)?;
     let mut primes = PrimeTable::new();
     let (mut b1, mut b2) = (profile.smooth_b1, profile.smooth_b2);
-    let mut starts = if short {
+    let mut starts = if method == FactorMethod::Pm1 {
+        3
+    } else if short {
         profile.smooth_auto_starts
     } else {
         profile.smooth_starts
@@ -43,21 +56,21 @@ pub(super) fn find<C: Context, R: Rng>(
         if found.is_some() || short {
             return Ok(found);
         }
-        b1 = grow_bound(b1)?;
-        b2 = grow_bound(b2)?;
+        b1 = grow_bound(b1, if method == FactorMethod::Pp1 { 5 } else { 2 })?;
+        b2 = grow_bound(b2, if method == FactorMethod::Pp1 { 5 } else { 4 })?;
         // Changing the Lucas discriminant selects a group of order p-1 or
         // p+1; it does not provide ECM's independent curve orders. Spend
         // additional p+1 effort on wider bounds instead of ever more starts.
         if method != FactorMethod::Pp1 {
-            starts = starts.checked_mul(5).ok_or_else(|| {
+            starts = starts.checked_add(1).ok_or_else(|| {
                 super::range("factor search start count exceeds supported integer range")
             })?;
         }
     }
 }
 
-fn grow_bound<E>(bound: u32) -> Result<u32, Error<E>> {
-    bound.checked_mul(5).ok_or_else(|| super::range("factor search parameter exceeds supported integer range; no complete result is available"
+fn grow_bound<E>(bound: u32, multiplier: u32) -> Result<u32, Error<E>> {
+    bound.checked_mul(multiplier).ok_or_else(|| super::range("factor search parameter exceeds supported integer range; no complete result is available"
     ))
 }
 
@@ -106,7 +119,7 @@ fn proper(d: &BigUint, n: &BigUint) -> bool {
 fn distance(a: &BigUint, b: &BigUint) -> BigUint {
     if a >= b { a - b } else { b - a }
 }
-fn power(p: u32, bound: u32) -> u32 {
+pub(crate) fn power(p: u32, bound: u32) -> u32 {
     let mut v = p;
     while v <= bound / p {
         v *= p;
@@ -115,39 +128,80 @@ fn power(p: u32, bound: u32) -> u32 {
 }
 fn fermat<C: Context, R: Rng>(
     n: &BigUint,
-    mut steps: Option<usize>,
+    steps: Option<usize>,
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<Option<BigUint>, Error<C::Error>> {
-    let mut a = n.sqrt() + 1u32;
-    let mut delta = &a * &a - n;
-    let mut increment = (&a << 1usize) + 1u32;
+    let mut start = n.sqrt() + 1u32;
+    let mut delta = &start * &start - n;
+    let mut increment = (&start << 1usize) + 1u32;
+    let candidates = steps.unwrap_or(usize::MAX);
     loop {
-        if let Some(remaining) = &mut steps {
-            if *remaining == 0 {
-                return Ok(None);
-            }
-            *remaining -= 1;
-        }
-        control.checkpoint(n.bits() as usize)?;
-        if matches!(
-            delta.iter_u32_digits().next().unwrap_or(0) & 15,
-            0 | 1 | 4 | 9
-        ) {
-            let b = delta.sqrt();
-            if &b * &b == delta {
-                let d = &a - b;
-                if proper(&d, n) {
-                    return Ok(Some(d));
+        for block in (0..candidates).step_by(64) {
+            control.checkpoint((n.bits() as usize).saturating_mul(64))?;
+            let end = block.saturating_add(64).min(candidates);
+            let mut offset = block;
+            if let (Some(mut value), Some(mut step)) = (delta.to_u128(), increment.to_u128()) {
+                while offset < end {
+                    if matches!(value & 15, 0 | 1 | 4 | 9) {
+                        let b = if let Ok(small) = u64::try_from(value) {
+                            u128::from(small.isqrt())
+                        } else {
+                            value.isqrt()
+                        };
+                        if b * b == value {
+                            let d = &start + offset - BigUint::from(b);
+                            if proper(&d, n) {
+                                return Ok(Some(d));
+                            }
+                        }
+                    }
+                    offset += 1;
+                    if let (Some(next), Some(next_step)) =
+                        (value.checked_add(step), step.checked_add(2))
+                    {
+                        value = next;
+                        step = next_step;
+                    } else {
+                        // Preserve the exact next candidate when native arithmetic
+                        // fills up; the rest of the search uses BigUint again.
+                        delta = BigUint::from(value) + step;
+                        increment = BigUint::from(step) + 2u32;
+                        break;
+                    }
+                    if offset == end {
+                        delta = BigUint::from(value);
+                        increment = BigUint::from(step);
+                    }
                 }
             }
+            for offset in offset..end {
+                if matches!(
+                    delta.iter_u32_digits().next().unwrap_or(0) & 15,
+                    0 | 1 | 4 | 9
+                ) {
+                    let b = delta.sqrt();
+                    if &b * &b == delta {
+                        let d = &start + offset - b;
+                        if proper(&d, n) {
+                            return Ok(Some(d));
+                        }
+                    }
+                }
+                delta += &increment;
+                increment += 2u32;
+            }
         }
-        a += 1u32;
-        delta += &increment;
-        increment += 2u32;
+        if steps.is_some() {
+            return Ok(None);
+        }
+        // Carry the offset only between full machine-word ranges. An explicit
+        // Fermat search remains unbounded without overflowing its loop index.
+        start += candidates;
     }
 }
 
 // Binary Lucas V composition for p+1; no exponent-sized integer is built.
+#[cfg(test)]
 fn lucas<C: Context, R: Rng>(
     x: &BigUint,
     index: u32,
@@ -177,16 +231,11 @@ fn lucas<C: Context, R: Rng>(
 fn apply<C: Context, R: Rng>(
     x: &BigUint,
     exponent: u32,
-    plus: bool,
     n: &BigUint,
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<BigUint, Error<C::Error>> {
-    if plus {
-        lucas(x, exponent, n, control)
-    } else {
-        control.checkpoint(2 * (exponent.ilog2() as usize + 1))?;
-        Ok(x.modpow(&exponent.into(), n))
-    }
+    control.checkpoint(2 * (exponent.ilog2() as usize + 1))?;
+    Ok(x.modpow(&exponent.into(), n))
 }
 fn batch(n: &BigUint, product: &BigUint, terms: &[BigUint]) -> Option<BigUint> {
     let d = product.gcd(n);
@@ -207,25 +256,20 @@ fn smooth<C: Context, R: Rng>(
     rng: &mut StdRng,
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<Option<BigUint>, Error<C::Error>> {
-    let target = BigUint::from(if plus { 2u32 } else { 1u32 });
+    if plus {
+        return crate::pp1::find(n, primes, b1, starts, rng, control);
+    }
+    let target = BigUint::one();
     let end = primes.partition_point(|&p| p <= b1);
     let mut small_bases = primes.iter().copied();
     'starts: for _ in 0..starts {
         control.checkpoint(1)?;
-        let mut x = if plus {
-            rng.gen_biguint_range(&3u32.into(), n)
-        } else {
-            small_bases
-                .next()
-                .map(BigUint::from)
-                .unwrap_or_else(|| rng.gen_biguint_range(&2u32.into(), n))
-                % n
-        };
-        let d = if plus {
-            distance(&(&x * &x), &4u32.into()).gcd(n)
-        } else {
-            x.gcd(n)
-        };
+        let mut x = small_bases
+            .next()
+            .map(BigUint::from)
+            .unwrap_or_else(|| rng.gen_biguint_range(&2u32.into(), n))
+            % n;
+        let d = x.gcd(n);
         if proper(&d, n) {
             return Ok(Some(d));
         }
@@ -234,12 +278,12 @@ fn smooth<C: Context, R: Rng>(
         }
         for &p in &primes[..end] {
             let mut exponent = power(p, b1);
-            let next = apply(&x, exponent, plus, n, control)?;
+            let next = apply(&x, exponent, n, control)?;
             let d = distance(&next, &target).gcd(n);
             if &d == n {
                 // Recover a split which occurred inside the prime power.
                 while exponent > p {
-                    x = apply(&x, p, plus, n, control)?;
+                    x = apply(&x, p, n, control)?;
                     let d = distance(&x, &target).gcd(n);
                     if proper(&d, n) {
                         return Ok(Some(d));
@@ -256,175 +300,77 @@ fn smooth<C: Context, R: Rng>(
             }
             x = next;
         }
-        if plus {
-            if let Some(d) = pp1_stage_two(n, &x, &primes[end..], control)? {
-                return Ok(Some(d));
-            }
-            continue;
-        }
-        let mut previous = 0;
-        let mut value = BigUint::one();
-        for chunk in primes[end..].chunks(64) {
-            let mut product = BigUint::one();
-            let mut terms = Vec::with_capacity(chunk.len());
-            for &p in chunk {
-                value = (&value * apply(&x, p - previous, false, n, control)?) % n;
-                previous = p;
-                let term = distance(&value, &target);
-                product = product * &term % n;
-                terms.push(term);
-            }
-            control.checkpoint(64)?;
-            if let Some(d) = batch(n, &product, &terms) {
-                return Ok(Some(d));
-            }
+        if let Some(d) = pm1_stage_two(n, &x, &primes[end..], control)? {
+            return Ok(Some(d));
         }
     }
     Ok(None)
 }
 
-fn pp1_stage_two<C: Context, R: Rng>(
+fn pm1_stage_two<C: Context, R: Rng>(
     n: &BigUint,
     x: &BigUint,
     primes: &[u32],
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<Option<BigUint>, Error<C::Error>> {
-    let Some(&last) = primes.last() else {
+    use std::collections::{HashMap, hash_map::Entry};
+    if primes.is_empty() {
         return Ok(None);
-    };
-    // Larger wheels amortize more giant steps, but need more baby values.
-    let stride = [2310u32, 210, 30].into_iter().find(|&d| d * d <= last);
-    let direct_end = stride.map_or(primes.len(), |d| primes.partition_point(|&p| p <= d / 2));
-    let two = BigUint::from(2u32);
-    for &p in &primes[..direct_end] {
-        let d = distance(&lucas(x, p, n, control)?, &two).gcd(n);
-        if proper(&d, n) {
-            return Ok(Some(d));
-        }
     }
-    let primes = &primes[direct_end..];
-    let Some(&first) = primes.first() else {
-        return Ok(None);
-    };
-    let stride = stride.expect("nonempty giant-step range");
-    let baby_count = (stride / 2 + 1) as usize;
-    // Account for the optional BigUint slots and every cached limb buffer.
-    // The caller already reserves the bounded arithmetic and GCD workspace.
-    let _memory = control
-        .context
-        .reserve(
-            baby_count
-                * (std::mem::size_of::<Option<BigUint>>() + n.bits().div_ceil(64) as usize * 32),
-        )
-        .map_err(Error::Control)?;
-    let mut babies = vec![None; baby_count];
-    // Widen before rounding: a prime near u32::MAX can round above it.
-    let center_for = |p: u32| (u64::from(p) + u64::from(stride / 2)) / u64::from(stride);
-    let mut center = center_for(first);
-    let step = lucas(x, stride, n, control)?;
-    let mut giant = lucas(&step, center as u32, n, control)?;
-    let mut next = lucas(&step, center as u32 + 1, n, control)?;
+    let mut memory = control.context.reserve(0).map_err(Error::Control)?;
+    let mut gaps = HashMap::new();
+    let mut previous = 0;
+    let mut value = BigUint::one();
     let mut terms = Vec::with_capacity(64);
     for chunk in primes.chunks(64) {
+        control.checkpoint(64)?;
         let mut product = BigUint::one();
         for &p in chunk {
-            let target = center_for(p);
-            while center < target {
-                control.checkpoint(2)?;
-                let following = (&step * &next + n - &giant) % n;
-                giant = next;
-                next = following;
-                center += 1;
+            let gap = p - previous;
+            // Cover both hash tables during growth and owned limb buffers.
+            // Sparse or very large gaps never allocate a gap-sized array.
+            if gaps.len() == gaps.capacity() {
+                let buckets = (gaps.len() + 1).next_power_of_two().saturating_mul(4);
+                memory
+                    .grow_to(buckets.saturating_mul(
+                        std::mem::size_of::<(u32, BigUint)>()
+                            + 2 * n.bits().div_ceil(8) as usize
+                            + 8,
+                    ))
+                    .map_err(Error::Control)?;
             }
-            // For p=mD +/- j, V_p(x)=2 implies V_mD(x)=V_j(x).
-            // Cache V_j and advance V_mD with V_(k+1)D=V_D*V_kD-V_(k-1)D.
-            let j = u64::from(p).abs_diff(center * u64::from(stride)) as usize;
-            if babies[j].is_none() {
-                babies[j] = Some(lucas(x, j as u32, n, control)?);
-            }
-            let term = distance(&giant, babies[j].as_ref().unwrap());
-            control.checkpoint(1)?;
+            let power = match gaps.entry(gap) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(apply(x, gap, n, control)?),
+            };
+            value = value * &*power % n;
+            previous = p;
+            let term = if value.is_zero() {
+                BigUint::one()
+            } else {
+                &value - 1u32
+            };
             product = product * &term % n;
             terms.push(term);
         }
         if let Some(d) = batch(n, &product, &terms) {
             return Ok(Some(d));
         }
-        if product == BigUint::from(0u32) {
-            // One difference also tests the reflected index mD+j. If these
-            // two indices hit different factors, its GCD is n; replay the
-            // actual prime indices to recover the split without ambiguity.
-            for &p in chunk {
-                let d = distance(&lucas(x, p, n, control)?, &two).gcd(n);
-                if proper(&d, n) {
-                    return Ok(Some(d));
-                }
-            }
-        }
         terms.clear();
     }
     Ok(None)
 }
 
-#[derive(Clone)]
-struct Point {
-    x: BigUint,
-    z: BigUint,
+#[cfg(test)]
+fn pp1_stage_two<C: Context, R: Rng>(
+    n: &BigUint,
+    x: &BigUint,
+    primes: &[u32],
+    control: &mut FactorControl<'_, C, R>,
+) -> Result<Option<BigUint>, Error<C::Error>> {
+    crate::pp1::test_stage_two(n, x, primes, control)
 }
-struct Curve<'a> {
-    n: &'a BigUint,
-    a24: BigUint,
-}
-impl Curve<'_> {
-    fn sub(&self, a: &BigUint, b: &BigUint) -> BigUint {
-        if a >= b { a - b } else { self.n - (b - a) }
-    }
-    fn double(&self, p: &Point) -> Point {
-        let a = (&p.x + &p.z) % self.n;
-        let b = self.sub(&p.x, &p.z);
-        let aa = &a * &a % self.n;
-        let bb = &b * &b % self.n;
-        let d = self.sub(&aa, &bb);
-        Point {
-            x: &aa * &bb % self.n,
-            z: &d * (&bb + &self.a24 * &d) % self.n,
-        }
-    }
-    fn add(&self, p: &Point, q: &Point, diff: &Point) -> Point {
-        let a = (&p.x + &p.z) * self.sub(&q.x, &q.z) % self.n;
-        let b = self.sub(&p.x, &p.z) * (&q.x + &q.z) % self.n;
-        let sum = (&a + &b) % self.n;
-        let delta = self.sub(&a, &b);
-        Point {
-            x: &diff.z * &sum * &sum % self.n,
-            z: &diff.x * &delta * &delta % self.n,
-        }
-    }
-    fn multiply<C: Context, R: Rng>(
-        &self,
-        p: &Point,
-        k: u32,
-        control: &mut FactorControl<'_, C, R>,
-    ) -> Result<Point, Error<C::Error>> {
-        let mut a = p.clone();
-        if k == 1 {
-            return Ok(a);
-        }
-        let mut b = self.double(p);
-        for bit in (0..k.ilog2()).rev() {
-            control.checkpoint(16)?;
-            let sum = self.add(&a, &b, p);
-            if k & (1 << bit) == 0 {
-                a = self.double(&a);
-                b = sum;
-            } else {
-                a = sum;
-                b = self.double(&b);
-            }
-        }
-        Ok(a)
-    }
-}
+
 fn ecm<C: Context, R: Rng>(
     n: &BigUint,
     mut params: EcmParams,
@@ -472,89 +418,36 @@ fn ecm_curves<C: Context, R: Rng>(
     b1: u32,
     control: &mut FactorControl<'_, C, R>,
 ) -> Result<Option<BigUint>, Error<C::Error>> {
-    let end = primes.partition_point(|&p| p <= b1);
-    'curves: for sigma in sigmas {
-        control.checkpoint(32)?;
-        let u = (&sigma * &sigma + n - 5u32) % n;
-        let v = (&sigma << 2usize) % n;
-        let x = u.modpow(&3u32.into(), n);
-        let z = v.modpow(&3u32.into(), n);
-        // Suyama's (A+2)/4 coefficient has denominator 16*u^3*v.
-        let denominator = ((&x * &v) << 4usize) % n;
-        let d = denominator.gcd(n);
-        if proper(&d, n) {
-            return Ok(Some(d));
-        }
-        if &d == n {
-            continue;
-        }
-        let Some(inverse) = denominator.modinv(n) else {
-            continue;
-        };
-        let difference = if v >= u { &v - &u } else { n - (&u - &v) };
-        let a24 = difference.modpow(&3u32.into(), n) * (3u32 * &u + &v) * inverse % n;
-        let d = (&a24 * (&a24 + n - 1u32)).gcd(n);
-        if proper(&d, n) {
-            return Ok(Some(d));
-        }
-        if &d == n {
-            continue;
-        }
-        let curve = Curve { n, a24 };
-        let mut point = Point { x, z };
-        for &p in &primes[..end] {
-            let before = point.clone();
-            let mut exponent = power(p, b1);
-            point = curve.multiply(&point, exponent, control)?;
-            let d = point.z.gcd(n);
-            if proper(&d, n) {
-                return Ok(Some(d));
-            }
-            if &d == n {
-                point = before;
-                while exponent > p {
-                    point = curve.multiply(&point, p, control)?;
-                    let d = point.z.gcd(n);
-                    if proper(&d, n) {
-                        return Ok(Some(d));
-                    }
-                    if &d == n {
-                        break;
-                    }
-                    exponent /= p;
-                }
-                continue 'curves;
-            }
-        }
-        // Advance consecutive multiples once; each prime in (B1,B2]
-        // tests [p]Q, where Q is the stage-1 point. No polynomial/NTT tree.
-        let base = point.clone();
-        let mut next = curve.double(&base);
-        let mut scalar = 1;
-        for chunk in primes[end..].chunks(64) {
-            let mut product = BigUint::one();
-            let mut terms = Vec::with_capacity(chunk.len());
-            for &p in chunk {
-                while scalar < p {
-                    control.checkpoint(6)?;
-                    let following = curve.add(&next, &base, &point);
-                    point = next;
-                    next = following;
-                    scalar += 1;
-                }
-                product = product * &point.z % n;
-                terms.push(point.z.clone());
-            }
-            control.checkpoint(64)?;
-            if let Some(d) = batch(n, &product, &terms) {
-                return Ok(Some(d));
-            }
-            if product == BigUint::from(0u32) {
-                continue 'curves;
-            }
-        }
-    }
-    Ok(None)
+    ecm_curves_with_stage_two(n, primes, sigmas, b1, control.ecm_stage_two, control)
+}
+fn ecm_curves_with_stage_two<C: Context, R: Rng>(
+    n: &BigUint,
+    primes: &[u32],
+    sigmas: impl Iterator<Item = BigUint>,
+    b1: u32,
+    stage: crate::ecm::EcmStageTwo,
+    control: &mut FactorControl<'_, C, R>,
+) -> Result<Option<BigUint>, Error<C::Error>> {
+    let initial = crate::ecm::workspace(
+        n,
+        &primes[..primes.partition_point(|&p| p <= b1)],
+        b1,
+        stage,
+    )?;
+    let governed = crate::sieve_factor::Governed::new(control.context, initial)?;
+    let result = {
+        let polling = crate::ecm::Polling::new(&governed, n.bits());
+        crate::ecm::find_factor_on_curves(
+            n,
+            primes,
+            b1,
+            primes.last().copied().unwrap_or(b1),
+            sigmas,
+            stage,
+            &polling,
+        )
+    };
+    governed.finish(result)
 }
 
 #[cfg(test)]
@@ -570,6 +463,7 @@ mod tests {
             rng: StdRng::seed_from_u64(42),
             weight: 1,
             pending: 0,
+            ecm_stage_two: crate::EcmStageTwo::Pairing,
         }
     }
     fn primes(bound: u32) -> Vec<u32> {
@@ -629,7 +523,14 @@ mod tests {
             curves: 1,
         };
         let mut ctx = TestContext {
-            limit: prime_workspace_bytes(&n, params.b2),
+            limit: prime_workspace_bytes(&n, params.b2)
+                + crate::ecm::workspace::<()>(
+                    &n,
+                    &primes(params.b2),
+                    params.b1,
+                    crate::ecm::EcmStageTwo::Pairing,
+                )
+                .unwrap(),
             ..Default::default()
         };
         let mut search = control(&mut ctx);
@@ -947,5 +848,72 @@ mod tests {
             .unwrap(),
             Some(59u32.into())
         );
+    }
+
+    #[test]
+    fn fermat_native_carry_and_block_boundaries_match_exact_reference() {
+        fn reference(n: &BigUint, steps: usize) -> Option<BigUint> {
+            let start = n.sqrt() + 1u32;
+            for offset in 0..steps {
+                let a = &start + offset;
+                let delta = &a * &a - n;
+                let b = delta.sqrt();
+                if &b * &b == delta {
+                    let d = &a - b;
+                    if proper(&d, n) {
+                        return Some(d);
+                    }
+                }
+            }
+            None
+        }
+        let a = (BigUint::one() << 127usize) - 1u32;
+        for n in [
+            BigUint::from(101u32 * 173),
+            &a * &a - 2u32,
+            ((BigUint::one() << 521usize) - 1u32) * 59u32,
+        ] {
+            for steps in [0, 1, 2, 4, 5, 63, 64, 65, 127] {
+                let mut ctx = TestContext::default();
+                assert_eq!(
+                    fermat(&n, Some(steps), &mut control(&mut ctx)).unwrap(),
+                    reference(&n, steps),
+                    "steps={steps}"
+                );
+                assert_eq!(ctx.used.get(), 0);
+            }
+        }
+    }
+    #[test]
+    fn auto_ecm_probe_returns_after_one_round() {
+        let n = (BigUint::one() << 127usize) - 1u32;
+        let mut ctx = TestContext {
+            cancel_after: 100_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            find(&n, FactorMethod::Ecm, true, &mut control(&mut ctx)).unwrap(),
+            None
+        );
+        assert_eq!(ctx.used.get(), 0);
+    }
+    #[test]
+    fn pm1_gap_cache_preserves_admission_and_cancellation() {
+        let n = (BigUint::one() << 127usize) - 1u32;
+        for (limit, cancel_after, expected) in [
+            (0, usize::MAX, Failure::Memory),
+            (usize::MAX, 1, Failure::Cancelled),
+        ] {
+            let mut ctx = TestContext {
+                limit,
+                cancel_after,
+                ..Default::default()
+            };
+            let mut search = control(&mut ctx);
+            search.pending = 255;
+            let result = pm1_stage_two(&n, &2u32.into(), &[17, 19, 23], &mut search);
+            assert!(matches!(result,Err(Error::Control(failure)) if failure==expected));
+            assert_eq!(ctx.used.get(), 0);
+        }
     }
 }

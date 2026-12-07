@@ -85,8 +85,8 @@ impl Montgomery128 {
 trait Ring {
     type Element: Clone;
     fn one(&self) -> Self::Element;
-    fn step(&self, a: &Self::Element) -> Self::Element;
-    fn product(&self, a: &Self::Element, b: &Self::Element) -> Self::Element;
+    fn step(&self, a: Self::Element) -> Self::Element;
+    fn product(&self, a: Self::Element, b: &Self::Element) -> Self::Element;
     fn distance(&self, a: &Self::Element, b: &Self::Element) -> Self::Element;
     fn gcd(&self, a: &Self::Element) -> BigUint;
 }
@@ -100,11 +100,11 @@ impl Ring for Native64 {
     fn one(&self) -> u64 {
         self.math.one
     }
-    fn step(&self, a: &u64) -> u64 {
-        self.math.add(self.math.mul(*a, *a), self.offset)
+    fn step(&self, a: u64) -> u64 {
+        self.math.add(self.math.mul(a, a), self.offset)
     }
-    fn product(&self, a: &u64, b: &u64) -> u64 {
-        self.math.mul(*a, *b)
+    fn product(&self, a: u64, b: &u64) -> u64 {
+        self.math.mul(a, *b)
     }
     fn distance(&self, a: &u64, b: &u64) -> u64 {
         a.abs_diff(*b)
@@ -122,11 +122,11 @@ impl Ring for Native128 {
     fn one(&self) -> u128 {
         self.math.one
     }
-    fn step(&self, a: &u128) -> u128 {
-        Montgomery128::add_mod(self.math.mul(*a, *a), self.offset, self.math.n)
+    fn step(&self, a: u128) -> u128 {
+        Montgomery128::add_mod(self.math.mul(a, a), self.offset, self.math.n)
     }
-    fn product(&self, a: &u128, b: &u128) -> u128 {
-        self.math.mul(*a, *b)
+    fn product(&self, a: u128, b: &u128) -> u128 {
+        self.math.mul(a, *b)
     }
     fn distance(&self, a: &u128, b: &u128) -> u128 {
         a.abs_diff(*b)
@@ -144,10 +144,10 @@ impl Ring for Wide<'_> {
     fn one(&self) -> BigUint {
         BigUint::one()
     }
-    fn step(&self, a: &BigUint) -> BigUint {
-        (a * a + &self.offset) % self.n
+    fn step(&self, a: BigUint) -> BigUint {
+        (&a * &a + &self.offset) % self.n
     }
-    fn product(&self, a: &BigUint, b: &BigUint) -> BigUint {
+    fn product(&self, a: BigUint, b: &BigUint) -> BigUint {
         a * b % self.n
     }
     fn distance(&self, a: &BigUint, b: &BigUint) -> BigUint {
@@ -156,6 +156,42 @@ impl Ring for Wide<'_> {
     fn gcd(&self, a: &BigUint) -> BigUint {
         a.gcd(self.n)
     }
+}
+
+struct Fixed<'a, M: crate::modular::Residues> {
+    n: &'a BigUint,
+    math: M,
+    offset: M::Value,
+}
+impl<M: crate::modular::Residues> Ring for Fixed<'_, M> {
+    type Element = M::Value;
+    fn one(&self) -> M::Value {
+        self.math.one()
+    }
+    fn step(&self, a: M::Value) -> M::Value {
+        self.math.add(&self.math.square(&a), &self.offset)
+    }
+    fn product(&self, a: M::Value, b: &M::Value) -> M::Value {
+        self.math.mul(&a, b)
+    }
+    fn distance(&self, a: &M::Value, b: &M::Value) -> M::Value {
+        self.math.sub(a, b)
+    }
+    fn gcd(&self, a: &M::Value) -> BigUint {
+        self.math.gcd_operand(a).gcd(self.n)
+    }
+}
+fn fixed_attempt<C: Context, M: crate::modular::Residues>(
+    n: &BigUint,
+    math: M,
+    start: BigUint,
+    offset: BigUint,
+    budget: usize,
+    context: &mut C,
+) -> Result<Option<BigUint>, Error<C::Error>> {
+    let start = math.encode(start);
+    let offset = math.encode(offset);
+    brent(&Fixed { n, math, offset }, n, start, budget, context)
 }
 
 pub(crate) fn attempt<C: Context>(
@@ -185,6 +221,24 @@ pub(crate) fn attempt<C: Context>(
         let start = math.encode(start.to_u128().unwrap());
         let offset = math.encode(offset.to_u128().unwrap());
         brent(&Native128 { math, offset }, n, start, budget, context)
+    } else if n.bits() <= 192 {
+        fixed_attempt(
+            n,
+            crate::modular::Montgomery::<{ crypto_bigint::nlimbs(192) }>::new(n),
+            start,
+            offset,
+            budget,
+            context,
+        )
+    } else if n.bits() <= 256 {
+        fixed_attempt(
+            n,
+            crate::modular::Montgomery::<{ crypto_bigint::nlimbs(256) }>::new(n),
+            start,
+            offset,
+            budget,
+            context,
+        )
     } else {
         brent(&Wide { n, offset }, n, start, budget, context)
     }
@@ -199,7 +253,9 @@ fn brent<C: Context, M: Ring>(
 ) -> Result<Option<BigUint>, Error<C::Error>> {
     let mut used = 0usize;
     let mut cycle = 1usize;
-    let batch = (64 / n.bits().div_ceil(64).max(1) as usize).max(1);
+    // Big-integer GCDs become more expensive as the modulus widens.
+    // Keep a full batch instead of increasing their frequency with width.
+    let batch = 64;
     while used < budget {
         let x = y.clone();
         for i in 0..cycle {
@@ -209,7 +265,7 @@ fn brent<C: Context, M: Ring>(
             if i % batch == 0 {
                 context.checkpoint().map_err(Error::Control)?;
             }
-            y = math.step(&y);
+            y = math.step(y);
             used += 1;
         }
         let mut done = 0;
@@ -219,8 +275,8 @@ fn brent<C: Context, M: Ring>(
             let steps = batch.min(cycle - done).min(budget - used);
             let mut product = math.one();
             for _ in 0..steps {
-                y = math.step(&y);
-                product = math.product(&product, &math.distance(&x, &y));
+                y = math.step(y);
+                product = math.product(product, &math.distance(&x, &y));
             }
             used += steps;
             done += steps;
@@ -234,7 +290,7 @@ fn brent<C: Context, M: Ring>(
                 let mut replay = saved;
                 for _ in 0..steps {
                     context.checkpoint().map_err(Error::Control)?;
-                    replay = math.step(&replay);
+                    replay = math.step(replay);
                     let divisor = math.gcd(&math.distance(&x, &replay));
                     if !divisor.is_one() && &divisor < n {
                         return Ok(Some(divisor));
@@ -287,5 +343,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fixed_and_arbitrary_width_rho_return_proper_divisors_and_preserve_cancellation() {
+        for bits in [129usize, 192, 193, 256, 257, 521, 4096] {
+            let n = ((BigUint::one() << (bits - 6)) - 1u32) * 59u32;
+            let mut hits = 0;
+            for seed in 0..8u32 {
+                if let Some(d) = attempt(
+                    &n,
+                    (seed + 2).into(),
+                    (seed + 1).into(),
+                    4096,
+                    &mut crate::Unrestricted,
+                )
+                .unwrap()
+                {
+                    assert!(d > BigUint::one() && d < n && (&n % &d) == BigUint::from(0u32));
+                    hits += 1;
+                }
+            }
+            assert!(hits > 0, "bits={bits}");
+        }
+        let n = (BigUint::one() << 191usize) - 1u32;
+        let mut ctx = crate::tests::TestContext {
+            cancel_after: 3,
+            ..Default::default()
+        };
+        assert!(matches!(
+            attempt(&n, 2u32.into(), 1u32.into(), 4096, &mut ctx),
+            Err(Error::Control(crate::tests::Failure::Cancelled))
+        ));
+        assert_eq!(ctx.used.get(), 0);
     }
 }

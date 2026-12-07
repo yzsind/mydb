@@ -6,8 +6,11 @@
 #![forbid(unsafe_code)]
 
 mod control;
+mod ecm;
 mod factor;
 mod factor_methods;
+mod modular;
+mod pp1;
 mod primality;
 mod profile;
 mod rho;
@@ -16,7 +19,8 @@ mod sieve_factor;
 mod witnesses32;
 
 pub use control::{Context, Error, MemoryReservation, Unrestricted};
-pub use factor::{FactorMethod, factor};
+pub use ecm::EcmStageTwo;
+pub use factor::{FactorMethod, FactorOptions, factor, factor_with_options};
 pub use num_bigint::BigUint;
 pub use primality::{Algorithm, Primality, PrimalityTest, is_prime64};
 

@@ -24,6 +24,23 @@ pub(super) struct Governed<'a, C: Context> {
     regions: RefCell<[usize; 8]>,
     failure: RefCell<Option<Error<C::Error>>>,
 }
+impl<'a, C: Context> Governed<'a, C> {
+    pub(crate) fn new(context: &'a mut C, bytes: usize) -> Result<Self, Error<C::Error>> {
+        let memory = context.reserve(bytes).map_err(Error::Control)?;
+        Ok(Self {
+            context: RefCell::new(context),
+            memory: RefCell::new(memory),
+            regions: RefCell::new([bytes, 0, 0, 0, 0, 0, 0, 0]),
+            failure: RefCell::new(None),
+        })
+    }
+    pub(crate) fn finish<T>(self, value: T) -> Result<T, Error<C::Error>> {
+        match self.failure.into_inner() {
+            Some(e) => Err(e),
+            None => Ok(value),
+        }
+    }
+}
 impl<C: Context> SieveControl for Governed<'_, C> {
     fn checkpoint(&self) -> Option<()> {
         if self.failure.borrow().is_some() {

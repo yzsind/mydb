@@ -2,7 +2,7 @@ name: Safety tests
 
 on:
   pull_request:
-    paths: ['src/**', 'vendor/**', 'tests/fuzz/**', 'tests/jepsen/**', 'tests/fixtures/**', 'scripts/**', 'Cargo.*', '.github/workflows/**', '.github/actions/**', '.gitignore']
+    paths: ['src/**', 'crates/**', 'vendor/**', 'tests/fuzz/**', 'tests/jepsen/**', 'tests/fixtures/**', 'scripts/**', 'Cargo.*', '.github/workflows/**', '.github/actions/**', '.gitignore']
   push:
     branches: [main]
   schedule:
