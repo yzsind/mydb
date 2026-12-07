@@ -48,22 +48,18 @@ impl FactorProfile {
         let rho_batch = (1usize << (bits.div_ceil(4) + 2).min(17))
             .max(64)
             .min(rho_quantum);
-        let rho_probes = bits.div_ceil(8).clamp(2, 16) as usize;
-        let smooth_b1 = (bits.saturating_mul(bits) / 4).clamp(128, 16_384) as u32;
-        let stage2_ratio = (8 + 4 * bits.ilog2().saturating_sub(4)).clamp(8, 32);
-        let arithmetic_tier = words.ilog2() + 1;
-        let smooth_auto_starts = 3usize.div_ceil(arithmetic_tier as usize);
-
-        // Published GMP-ECM fits depend on the unknown factor size, not N.
-        // Start below a balanced factor and cap the initial target so a wide
-        // cofactor with a small factor does not force a huge initial table.
-        // https://members.loria.fr/pzimmermann/records/ecm/params.html
-        let target_bits = bits.div_ceil(3).clamp(30, 65) as f64;
-        let log_b1 = 0.075 * target_bits + 5.332;
-        let b1 = log_b1.exp().ceil() as u32;
-        let log_effort = -0.000203 * target_bits * target_bits + 0.177 * target_bits + 3.097;
-        let expected_curves = (log_effort - log_b1).exp().ceil() as u32;
-        let curves = expected_curves.div_ceil(arithmetic_tier).max(1);
+        let rho_probes = if words <= 2 {
+            bits.div_ceil(8).clamp(2, 16) as usize
+        } else {
+            4
+        };
+        // The unknown factor may be small even when its cofactor is huge.
+        // Start with inexpensive standard smoothness bounds, then expand after
+        // a miss rather than charging for a presumed balanced factor up front.
+        let smooth_b1 = (bits.saturating_mul(bits) / 4).clamp(128, 2_000) as u32;
+        let smooth_auto_starts = if words == 1 { 3 } else { 2 };
+        let b1 = (bits.saturating_mul(bits) / 2).clamp(128, 2_000) as u32;
+        let curves = bits.div_ceil(8).clamp(2, 8) as u32;
         Self {
             trial_bound,
             trial_chunk: trial_bound
@@ -73,14 +69,12 @@ impl FactorProfile {
             rho_batch,
             rho_probes,
             smooth_b1,
-            smooth_b2: smooth_b1 * stage2_ratio,
+            smooth_b2: smooth_b1 * 12 + smooth_b1 / 2,
             smooth_auto_starts,
-            smooth_starts: smooth_auto_starts + arithmetic_tier as usize,
-            // This implementation advances stage 2 linearly; GMP-ECM's B2
-            // defaults for its faster stage 2 are not directly transferable.
+            smooth_starts: 4,
             ecm: EcmParams {
                 b1,
-                b2: b1 * stage2_ratio,
+                b2: b1 * 50,
                 curves,
             },
         }
@@ -103,9 +97,9 @@ mod tests {
         assert!(native.fermat_steps > wide.fermat_steps);
         assert!(small.smooth_b1 < medium.smooth_b1);
         assert!(small.smooth_auto_starts > wide.smooth_auto_starts);
-        assert!(small.smooth_starts < wide.smooth_starts);
+        assert_eq!(small.smooth_starts, wide.smooth_starts);
         assert!(small.ecm.b1 < medium.ecm.b1);
-        assert_ne!(medium.ecm.curves, wide.ecm.curves);
+        assert_eq!(medium.ecm.curves, wide.ecm.curves);
     }
 
     #[test]

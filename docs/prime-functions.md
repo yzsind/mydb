@@ -105,13 +105,13 @@ SELECT PRIME_FACTORS(1);       -- ''
 
 | Algorithm | Factor search |
 |---|---|
-| `auto` (default) | Small-prime trial division, short Fermat, bounded rho, p−1, p+1, then ECM |
+| `auto` (default) | Small-factor and Fermat probes, bounded p−1/p+1/ECM/rho searches, then a size-appropriate sieve or continued ECM |
 | `trial` | Trial division |
 | `rho` | Native interruptible Pollard–Brent rho with batched GCDs and collision recovery |
 | `fermat` | Interruptible difference-of-squares search |
-| `pm1` | Adaptive two-stage Pollard p−1 with magnitude-dependent bounds and starts |
-| `pp1` | Adaptive two-stage Williams p+1 with magnitude-dependent bounds and random starts |
-| `ecm` | Adaptive two-stage Lenstra ECM with magnitude-dependent bounds and curve count |
+| `pm1` | Adaptive two-stage Pollard p−1 with an admitted prime-gap power cache |
+| `pp1` | Adaptive Williams p+1 with random starts, batched stage-1 GCDs and paired stage 2 |
+| `ecm` | Adaptive Lenstra ECM with fixed-width Montgomery arithmetic, batched GCDs and paired stage 2 |
 | `siqs` | Native self-initializing quadratic sieve, double-large-prime relations and GF(2) solving |
 | `gnfs` | Native cubic/quartic polynomial selection, special-q lattice sieving and verified algebraic square roots |
 
@@ -121,41 +121,47 @@ Leading zeroes and SQL text representation do not affect parameter selection.
 Input length cannot reveal the unknown factor size, so these are conservative
 starting heuristics, not a guarantee of optimal parameters for every integer.
 
-| Algorithm | Magnitude-dependent initial choices |
+| Algorithm | Initial choices |
 |---|---|
-| Trial division | Trial bound and sieve growth chunk; small cofactors also stop at their exact square root |
-| Fermat | Automatic probe length, reduced for more expensive wide arithmetic; explicit search remains continuous |
-| Rho | Batch length from current magnitude and native-word width; number of automatic probes |
-| p−1 / p+1 | B1/B2 and number of starts; automatic probes use fewer starts as arithmetic gets wider |
-| ECM | B1/B2 and curve count from an initial target factor size and arithmetic width |
+| Trial division | Magnitude-dependent bound and sieve chunk; auto limits its initial trial pass to 1000 |
+| Fermat | Magnitude-dependent automatic probe length; native 128-bit candidate arithmetic when it fits, with exact BigUint continuation on overflow |
+| Rho | Work per probe scales with arithmetic width; native Montgomery paths through 256 bits and a full 64-element GCD batch |
+| p−1 / p+1 | Cheap initial B1/B2 bounds; three p−1 starts, four explicit p+1 starts, fewer p+1 starts for automatic probes |
+| ECM | Cheap initial bounds and up to eight curves; unknown factors are not assumed to be large solely because N is wide |
 
-ECM starts with a target of one third of the cofactor's bits, constrained to
-30–65 bits to avoid assuming that a very wide integer has only large factors.
-Its B1 and expected-curve scales use the published
-[GMP-ECM parameter fits](https://members.loria.fr/pzimmermann/records/ecm/params.html).
-This implementation's stage 2 advances linearly, so its B2 ratio and initial
-curve count also account for arithmetic cost rather than copying GMP-ECM's
-stage-2 defaults. Some initial choices are:
+These are initial schedules, not total search limits. Explicit rho doubles its
+work per attempt after four failed starts instead of repeating a permanently
+short cycle search. Representative values are:
 
-| Cofactor bits | Trial bound | Fermat auto candidates | Rho batch / probes | Smooth B1 / B2 | ECM B1 / B2 / curves |
+| Cofactor bits | Explicit trial bound | Fermat auto candidates | Rho work per probe / auto probes | Smooth B1 / B2 | ECM B1 / B2 / curves |
 |---:|---:|---:|---:|---:|---:|
-| 32 | 1024 | 512 | 1024 / 4 | 256 / 3072 | 1963 / 23556 / 2 |
-| 64 | 4096 | 1024 | 131072 / 8 | 1024 / 16384 | 1963 / 31408 / 2 |
-| 128 | 16384 | 512 | 65536 / 16 | 4096 / 81920 | 5204 / 104080 / 3 |
-| 163 | 26569 | 289 | 43690 / 16 | 6642 / 132840 | 12798 / 255960 / 8 |
-| 512 | 65536 | 128 | 16384 / 16 | 16384 / 458752 | 27093 / 758604 / 9 |
-| 4096 | 65536 | 16 | 2048 / 16 | 16384 / 524288 | 27093 / 866976 / 5 |
+| 32 | 1024 | 512 | 1024 / 4 | 256 / 3200 | 512 / 25600 / 4 |
+| 64 | 4096 | 1024 | 131072 / 8 | 1024 / 12800 | 2000 / 100000 / 8 |
+| 128 | 16384 | 512 | 65536 / 16 | 2000 / 25000 | 2000 / 100000 / 8 |
+| 163 | 26569 | 289 | 43690 / 4 | 2000 / 25000 | 2000 / 100000 / 8 |
+| 512 | 65536 | 128 | 16384 / 4 | 2000 / 25000 | 2000 / 100000 / 8 |
+| 4096 | 65536 | 16 | 2048 / 4 | 2000 / 25000 | 2000 / 100000 / 8 |
 
-After an unsuccessful ECM round, B1, B2 and the number of curves each grow by
-five. Explicit p−1 likewise grows B1, B2 and the number of starts by five.
-Explicit p+1 grows B1 and B2 by five while keeping the selected number of
-starts per round constant. Changing a Lucas seed changes its discriminant
-and element order, but does not sample independent curve orders as ECM does;
-after a few seeds, wider bounds usually offer more useful coverage than
-exponentially more seeds at the same bounds.
+After an unsuccessful explicit ECM round, B1, B2 and the number of curves each
+increase by five. Explicit p−1 doubles B1, quadruples B2 and adds one start per
+round. Explicit p+1 multiplies B1/B2 by five while keeping four starts per round.
+Changing a Lucas seed changes its discriminant and element order, but does not
+sample independent curve orders as ECM does. All growth uses checked arithmetic.
 
-p−1 uses successive small-prime bases and then random bases if needed; p+1
-uses fresh random starts. Its second stage caches Lucas baby steps and advances
+ECM uses scalar u64 Montgomery residues, fixed-width residues through 256
+bits and BigUint arithmetic above that width. The scalar representation shares
+the native arithmetic used by u64 primality and rho; curve coordinates do not
+carry their own copy of the modulus. Stage 1 batches GCDs and replays a collapsed batch, including
+individual prime-power steps. Pairing stage 2 uses baby/giant steps, batch affine
+normalization and direct-prime replay for reflected-index collisions. The native
+polynomial alternative includes product/remainder trees, packed convolution and
+NTT/CRT, with a packed fallback beyond the NTT capacity. Both paths preserve
+cancellation, memory admission and inclusive stage-2 bounds.
+
+p−1 uses successive small-prime bases and then random bases if needed; its
+second stage reuses powers for repeated prime gaps. p+1 uses fresh random starts
+and batches stage-1 GCDs with prime-power recovery. Its second stage caches
+Lucas baby steps and advances
 giant steps by recurrence, with direct replay when a reflected-index collision
 produces a GCD equal to the entire cofactor. The cache is separately admitted
 against the caller's memory budget. Automatic p−1/p+1 probe only their selected
@@ -188,8 +194,11 @@ collection, double-large-prime combination, sparse filtering and GF(2) solving.
 Large matrices use Block Wiedemann with verified null-space candidates. GNFS
 verifies its recovered algebraic square roots and the resulting congruence
 before returning a divisor. Searches run on the current SQL worker; they do not
-create an independent worker pool. `auto` retains its existing sequence through
-ECM; it does not implicitly start SIQS or GNFS.
+create an independent worker pool. Automatic ECM probes are bounded, allowing
+later methods to run. After its initial probes, `auto` uses SIQS through 192 bits,
+native GNFS from 193 through 384 bits, and continued ECM for wider cofactors.
+Above 64 bits, a short Fermat probe precedes a short rho probe; expensive rho probes
+follow the smooth methods and ECM instead of delaying them.
 
 No external executable or factorization backend is used. Names such as `nfs`,
 `gmp-ecm` and `gmp-pm1` raise explicit argument errors, including on trivial
@@ -212,11 +221,13 @@ error and never returns a partial factor list.
 - `auto` schedules magnitude-dependent probes before trying later methods.
   Probe completion selects the next method; it does not raise a work-limit
   error. Explicit modes continue without an automatic-probe cutoff.
-- Individual rho attempts have a magnitude-dependent main-loop quantum bounded
+- Rho attempts start with a magnitude-dependent main-loop quantum bounded
   by `max(256, 131072 / ceil(current_cofactor_bits / 64))` polynomial steps,
-  plus at most one batch of collision recovery. Cancellation is checked inside
+  plus at most one batch of collision recovery. Explicit searches double this
+  quantum after each four unsuccessful starts; automatic probes retain their
+  bounded initial schedule. Cancellation is checked inside
   the polynomial loops and collision recovery, rather than only between
-  attempts. Native Montgomery arithmetic is used for `u64` and `u128` cofactors;
+  attempts. Native Montgomery arithmetic is used through 256-bit cofactors;
   wider cofactors use arbitrary-precision arithmetic. The route is selected from
   the current cofactor. There is no limit on total explicit rho attempts.
 - There is no function-private wall-clock timeout. Existing
@@ -227,9 +238,11 @@ error and never returns a partial factor list.
   can continue until it succeeds, is cancelled or reaches a memory limit.
 - Scratch memory and prime tables use the existing query/process memory
   admission. Insufficient admission raises an error; these functions do not
-  spill. The p−1/p+1/ECM workspace is conservatively admitted as 256 KiB plus
-  256 times the input byte width and four bytes per unit of the current B2
-  for prime tables and their growth. The prime table is extended in bounded
+  spill. The p−1/p+1/ECM prime-table reservation includes a fixed allowance,
+  input-width scratch space and four bytes per unit of the current B2.
+  Additional caches and ECM stage workspaces are admitted before allocation;
+  ECM accounts for the selected residue width, stage-1 powers, baby/giant
+  buffers and polynomial/NTT trees. The prime table is extended in bounded
   sieve chunks with cancellation checkpoints.
   SIQS and GNFS additionally admit setup and candidate buffers, retained
   relations, filtering matrices, Block Wiedemann caches and algebraic-product
@@ -238,8 +251,8 @@ error and never returns a partial factor list.
   iteration, generator construction, product trees and square-root lifting have
   cancellation checkpoints. Reservations are released on completion, error and
   cancellation.
-- The integration does not spawn independent numerical workers or keep its
-  own algorithm cache. The SQL engine's normal worker and cancellation
+- The integration does not spawn independent numerical workers or retain
+  algorithm caches across calls. The SQL engine's normal worker and cancellation
   mechanisms apply to each scalar call.
 - All three entry points are conservatively classified as volatile. Their
   computations are not constant-folded during planning, and random results
@@ -248,3 +261,32 @@ error and never returns a partial factor list.
 - Text queries, prepared statements and batch execution retain the same
   integer, character-string result metadata, including empty or
   entirely NULL result sets.
+
+## Rust crate controls
+
+The `mydb-prime` crate keeps its execution policy in the caller-provided
+`Context` and `MemoryReservation`. The existing `factor` function uses paired
+ECM. Callers can explicitly select polynomial stage 2 without invoking an
+external factorization backend:
+
+```rust
+use mydb_prime::{BigUint, EcmStageTwo, FactorMethod, FactorOptions, Unrestricted,
+                 factor_with_options};
+use rand::{SeedableRng, rngs::StdRng};
+
+let options = FactorOptions {
+    method: FactorMethod::Ecm,
+    ecm_stage_two: EcmStageTwo::Polynomial,
+};
+let factors = factor_with_options(
+    BigUint::from(53u32 * 59), options,
+    &mut Unrestricted, &mut StdRng::seed_from_u64(42),
+).unwrap();
+```
+
+An explicit nondefault ECM strategy requires the `Ecm` or `Auto` method; other
+methods return an argument error. SQL keeps the algorithm names listed above
+and uses paired ECM. Primality, factor searches, polynomial scheduling,
+NTT/CRT and reconstruction are implemented in this crate. The native NTT uses
+controlled in-place radix-2 transforms, cached Shoup twiddles and exact CRT
+reconstruction. No `num-prime` dependency or external transform backend is used.
