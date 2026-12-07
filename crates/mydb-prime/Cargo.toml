@@ -12,3 +12,6 @@ num-integer = "0.1"
 num-traits = "0.2"
 rand = "0.8"
 crypto-bigint = { version = "=0.7.11", default-features = false }
+
+# Generic number-theoretic transforms; factorization remains native Rust.
+tfhe-ntt = "=0.7.1"

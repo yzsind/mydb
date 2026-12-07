@@ -24,11 +24,27 @@ pub enum FactorMethod {
     Gnfs,
 }
 
+/// Explicit numerical policy; execution limits still belong to the caller.
+#[derive(Clone, Copy, Debug)]
+pub struct FactorOptions {
+    pub method: FactorMethod,
+    pub ecm_stage_two: crate::EcmStageTwo,
+}
+impl Default for FactorOptions {
+    fn default() -> Self {
+        Self {
+            method: FactorMethod::Auto,
+            ecm_stage_two: crate::EcmStageTwo::Pairing,
+        }
+    }
+}
+
 pub(crate) struct FactorControl<'a, C: Context, R: Rng> {
     pub context: &'a mut C,
     pub rng: R,
     pub(crate) weight: usize,
     pub(crate) pending: usize,
+    pub(crate) ecm_stage_two: crate::EcmStageTwo,
 }
 impl<C: Context, R: Rng> FactorControl<'_, C, R> {
     pub(crate) fn checkpoint(&mut self, units: usize) -> Result<(), Error<C::Error>> {
@@ -59,6 +75,7 @@ impl<C: Context, R: Rng> FactorControl<'_, C, R> {
     fn rho(&mut self, n: &BigUint, short: bool) -> Result<Option<BigUint>, Error<C::Error>> {
         let profile = FactorProfile::for_bits(n.bits());
         let mut probes = 0usize;
+        let mut budget = profile.rho_batch;
         loop {
             self.checkpoint(0)?;
             if short && probes == profile.rho_probes {
@@ -67,9 +84,13 @@ impl<C: Context, R: Rng> FactorControl<'_, C, R> {
             probes = probes.saturating_add(1);
             let start = self.rng.gen_biguint_range(&BigUint::one(), n);
             let offset = self.rng.gen_biguint_range(&BigUint::one(), n);
-            if let Some(d) = crate::rho::attempt(n, start, offset, profile.rho_batch, self.context)?
-            {
+            if let Some(d) = crate::rho::attempt(n, start, offset, budget, self.context)? {
                 return Ok(Some(d));
+            }
+            if !short && probes.is_multiple_of(4) {
+                // Fixed short restarts lose the square-root scaling on larger
+                // factors. Extend explicit searches as well as changing y/c.
+                budget=budget.checked_mul(2).ok_or_else(||range("rho work parameter exceeds supported integer range; no complete result is available"))?;
             }
         }
     }
@@ -123,6 +144,32 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
     context: &mut C,
     rng: &mut R,
 ) -> Result<BTreeMap<BigUint, u32>, Error<C::Error>> {
+    factor_with_options(
+        n,
+        FactorOptions {
+            method,
+            ..Default::default()
+        },
+        context,
+        rng,
+    )
+}
+
+/// Factor with an explicit ECM strategy, preserving complete-result semantics.
+pub fn factor_with_options<C: Context, R: Rng + ?Sized>(
+    n: BigUint,
+    options: FactorOptions,
+    context: &mut C,
+    rng: &mut R,
+) -> Result<BTreeMap<BigUint, u32>, Error<C::Error>> {
+    let method = options.method;
+    if options.ecm_stage_two != crate::EcmStageTwo::Pairing
+        && !matches!(method, FactorMethod::Auto | FactorMethod::Ecm)
+    {
+        return Err(invalid(
+            "ECM stage-two selection requires auto or ecm factorization",
+        ));
+    }
     check_width(&n)?;
     if n.is_zero() {
         return Err(invalid("input must be positive"));
@@ -135,6 +182,7 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
         rng,
         weight: n.bits().div_ceil(64).max(1) as usize,
         pending: 0,
+        ecm_stage_two: options.ecm_stage_two,
     };
     let mut factors = BTreeMap::new();
     let mut todo = vec![(n.clone(), 1u32)];
@@ -162,7 +210,12 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
         if matches!(method, FactorMethod::Auto | FactorMethod::Trial) {
             let profile = FactorProfile::for_bits(remaining.bits());
             let mut buffer = PrimeTable::new();
-            let mut limit = profile.trial_bound.min(root.to_u64().unwrap_or(u64::MAX));
+            let trial_bound = if method == FactorMethod::Auto {
+                profile.trial_bound.min(1_000)
+            } else {
+                profile.trial_bound
+            };
+            let mut limit = trial_bound.min(root.to_u64().unwrap_or(u64::MAX));
             let trial_root = root.to_u64();
             let mut last = 2;
             let mut changed = false;
@@ -210,7 +263,24 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
             }
         }
         let mut divisor = None;
-        let methods: &[FactorMethod] = if method == FactorMethod::Auto {
+        if method == FactorMethod::Auto && remaining.bits() > 64 {
+            // Nearby factors can be recovered without randomness. Only an
+            // unsuccessful short Fermat pass should pay for a rho probe.
+            divisor = factor_methods::find(&remaining, FactorMethod::Fermat, true, &mut control)?;
+            if divisor.is_none() {
+                let start = control.rng.gen_biguint_range(&BigUint::one(), &remaining);
+                let offset = control.rng.gen_biguint_range(&BigUint::one(), &remaining);
+                divisor = crate::rho::attempt(&remaining, start, offset, 2048, control.context)?;
+            }
+        }
+        let methods: &[FactorMethod] = if method == FactorMethod::Auto && remaining.bits() > 64 {
+            &[
+                FactorMethod::Pm1,
+                FactorMethod::Pp1,
+                FactorMethod::Ecm,
+                FactorMethod::Rho,
+            ]
+        } else if method == FactorMethod::Auto {
             &[
                 FactorMethod::Fermat,
                 FactorMethod::Rho,
@@ -222,6 +292,9 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
             std::slice::from_ref(&method)
         };
         for &candidate in methods {
+            if divisor.is_some() {
+                break;
+            }
             let found = if matches!(candidate, FactorMethod::Siqs | FactorMethod::Gnfs) {
                 Some(crate::sieve_factor::find(
                     &remaining,
@@ -247,7 +320,29 @@ pub fn factor<C: Context, R: Rng + ?Sized>(
                 break;
             }
         }
+        if method == FactorMethod::Auto && divisor.is_none() {
+            // Bounded probes must not strand a hard cofactor or monopolize the
+            // search with unbounded ECM before a suitable sieve can run.
+            let fallback = match remaining.bits() {
+                ..=192 => FactorMethod::Siqs,
+                193..=384 => FactorMethod::Gnfs,
+                _ => FactorMethod::Ecm,
+            };
+            divisor = if fallback == FactorMethod::Ecm {
+                factor_methods::find(&remaining, fallback, false, &mut control)?
+            } else {
+                Some(crate::sieve_factor::find(
+                    &remaining,
+                    fallback,
+                    control.context,
+                    &mut control.rng,
+                )?)
+            };
+        }
         let divisor = divisor.ok_or_else(|| invalid("factor search found no divisor"))?;
+        if divisor <= BigUint::one() || divisor >= remaining || !(&remaining % &divisor).is_zero() {
+            return Err(invalid("factor search returned an invalid divisor"));
+        }
         todo.push((&remaining / &divisor, multiplicity));
         todo.push((divisor, multiplicity));
     }
