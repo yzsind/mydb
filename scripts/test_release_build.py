@@ -148,6 +148,14 @@ class RuntimeSetupTests(unittest.TestCase):
                 builder.runtime_nextest_config(invalid, Path('/tmp/mydb/seed'))
 
     def test_current_setup_can_be_archived_without_cargo_at_runtime(self):
+        self.check_native_archive('x86_64')
+
+    def test_arm64_archive_binds_native_target_and_abi(self):
+        self.check_native_archive('aarch64')
+
+    def check_native_archive(self, arch):
+        contract = builder.ARCHITECTURES[arch]
+        prefix = builder.package_prefix('1.0.0', contract['target'])
         with tempfile.TemporaryDirectory(dir='/tmp/mydb') as temporary:
             root = Path(temporary)
             source, output = root / 'source', root / 'output'
@@ -175,27 +183,27 @@ class RuntimeSetupTests(unittest.TestCase):
             runner = root / 'cargo-nextest'
             runner.write_bytes(b'fixture runner')
             args = SimpleNamespace(source=source, output=output, offline=True,
-                                   test_archive=True, test_no_incremental=True, image=builder.IMAGE)
+                                   test_archive=True, test_no_incremental=True, image=contract['image'], arch=arch)
             def check_output(command, **kwargs):
                 return {('getconf', 'GNU_LIBC_VERSION'): 'glibc 2.17\n',
-                        ('rustc', '-vV'): f'release: {builder.RUST}\nhost: x86_64-unknown-linux-gnu\n',
+                        ('rustc', '-vV'): f"release: {builder.RUST}\nhost: {contract['target']}\n",
                         ('gcc', '--version'): 'fixture compiler\n'}[tuple(command)]
             with patch.dict(os.environ, {'CARGO_HOME': str(root / 'cargo')}, clear=True), \
                  patch.object(builder.subprocess, 'check_output', side_effect=check_output), \
                  patch.object(builder.shutil, 'which', return_value=str(runner)), \
                  patch.object(builder, 'call') as call, \
                  patch.object(builder, 'ensure_openssl_build_tools', return_value='fixture Perl IPC::Cmd'), \
-                 patch.object(builder, 'build_release_notices'), \
+                 patch.object(builder, 'build_release_notices') as notices, \
                  patch.object(builder, 'source_hash', return_value='fixture-fingerprint'):
                 builder.inside(args)
-            with tarfile.open(output / 'mydb-1.0.0-linux-x86_64.tar.gz') as package:
-                self.assertIn('mydb-1.0.0-linux-x86_64/mydb-cli', package.getnames())
-                files = {m.name.removeprefix('mydb-1.0.0-linux-x86_64/') for m in package.getmembers()}
+            with tarfile.open(output / f'{prefix}.tar.gz') as package:
+                self.assertIn(f'{prefix}/mydb-cli', package.getnames())
+                files = {m.name.removeprefix(f'{prefix}/') for m in package.getmembers()}
                 self.assertEqual(files, {'mydb', 'mydb-backup', 'mydb-cli', 'README.md', 'LICENSE',
                                          'third-party/packages.json'})
-                manifest = json.loads((output / 'mydb-1.0.0-linux-x86_64.build-manifest.json').read_text())
+                manifest = json.loads((output / f'{prefix}.build-manifest.json').read_text())
                 self.assertEqual(set(manifest['files']), files)
-            for name in ['mydb-1.0.0-linux-x86_64.abi.json', 'mydb-1.0.0.Cargo.lock',
+            for name in [f'{prefix}.abi.json', 'mydb-1.0.0.Cargo.lock',
                          'mydb-1.0.0-cli.Cargo.lock']:
                 self.assertTrue((output / name).is_file(), name)
             release = next(c for c in call.call_args_list if c.args[0][:2] == ['cargo', 'build'])
@@ -209,6 +217,10 @@ class RuntimeSetupTests(unittest.TestCase):
             original['scripts']['setup']['mydb-test-seed']['command'] = expected
             self.assertEqual(runtime, original)
             manifest = json.loads((output / 'build-manifest.json').read_text())
+            self.assertEqual(manifest['host'], contract['target'])
+            notices.assert_called_once_with(source, artifacts, contract['target'])
+            abi_call = next(c.args[0] for c in call.call_args_list if 'check_elf_abi.py' in str(c.args[0]))
+            self.assertEqual(abi_call[abi_call.index('--arch') + 1], arch)
             self.assertEqual(manifest['test_build'], {'profile': 'test', 'incremental_override': '0'})
             self.assertIn('test_artifacts', manifest,
                           'archive and runtime setup must be bound to the successful build')
@@ -311,6 +323,7 @@ class PackageLayoutTests(unittest.TestCase):
             for target, platform, suffix in [
                 ('aarch64-apple-darwin', 'macos-arm64', '.tar.gz'),
                 ('x86_64-unknown-linux-gnu', 'linux-x86_64', '.tar.gz'),
+                ('aarch64-unknown-linux-gnu', 'linux-arm64', '.tar.gz'),
                 ('x86_64-pc-windows-msvc', 'windows-x86_64', '.zip'),
             ]:
                 with self.subTest(target=target):

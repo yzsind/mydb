@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build reproducible x86-64 GNU/Linux artifacts without changing Cargo profiles.
+"""Build native x86-64 or ARM64 GNU/Linux artifacts without changing Cargo profiles.
 
 Requires Python 3.11+ and Docker. A matching Linux Rust sysroot may be supplied to avoid toolchain
 downloads. Otherwise rustup installs the pinned toolchain in the output cache.
@@ -18,8 +18,9 @@ import tomllib
 import urllib.request
 from urllib.parse import urlsplit
 from release_archive import backup_executable_sizes, package_prefix, runtime_files, write_archive, write_runtime_readme
+from linux_release_arch import ARCHITECTURES
 
-IMAGE = 'quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5'
+IMAGE = ARCHITECTURES['x86_64']['image']
 RUST = '1.95.0'
 NEXT_RELEASE = dict(line.split('=', 1) for line in
     Path(__file__).with_name('nextest-release.env').read_text(encoding='utf-8').splitlines()
@@ -57,15 +58,16 @@ def source_hash(root):
     return digest.hexdigest()
 
 
-def download_nextest(output):
+def download_nextest(output, arch='x86_64'):
+    expected_sha256 = NEXT_RELEASE[ARCHITECTURES[arch]['nextest_checksum']]
     tools = output / 'tools'
     tools.mkdir(exist_ok=True)
     archive = tools / 'nextest.tar.gz'
-    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != NEXT_SHA256:
-        url = f'https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{NEXT}/cargo-nextest-{NEXT}-x86_64-unknown-linux-musl.tar.gz'
+    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != expected_sha256:
+        url = f'https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{NEXT}/cargo-nextest-{NEXT}-{arch}-unknown-linux-musl.tar.gz'
         with urllib.request.urlopen(url, timeout=300) as response, archive.open('wb') as destination:
             shutil.copyfileobj(response, destination)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != NEXT_SHA256:
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected_sha256:
         raise SystemExit('cargo-nextest archive checksum mismatch')
     binary = tools / 'cargo-nextest'
     with tarfile.open(archive) as bundle:
@@ -168,21 +170,23 @@ def ensure_openssl_build_tools(mirror=None, cache=None):
     return result.stdout.strip()
 
 
-def build_release_notices(source, artifacts):
+def build_release_notices(source, artifacts, target='x86_64-unknown-linux-gnu'):
     from release_licenses import collect_third_party
     metadata = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--locked', '--features', 'tools',
-        '--filter-platform', 'x86_64-unknown-linux-gnu', '--format-version', '1',
+        '--filter-platform', target, '--format-version', '1',
     ], cwd=source, text=True))
     client_metadata = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--manifest-path', 'clients/mydb-cli/Cargo.toml', '--locked',
-        '--filter-platform', 'x86_64-unknown-linux-gnu', '--format-version', '1',
+        '--filter-platform', target, '--format-version', '1',
     ], cwd=source, text=True))
     collect_third_party(source, artifacts, metadata, extra_metadata=[client_metadata],
                         extra_lockfiles=[source / 'clients/mydb-cli/Cargo.lock'])
 
 
 def inside(args):
+    arch = getattr(args, 'arch', 'x86_64')
+    target = ARCHITECTURES[arch]['target']
     (args.output / 'build-manifest.json').unlink(missing_ok=True)
     if subprocess.check_output(['getconf', 'GNU_LIBC_VERSION'], text=True).strip() != 'glibc 2.17':
         raise SystemExit('builder must provide glibc 2.17')
@@ -199,8 +203,8 @@ def inside(args):
         call(['sh', installer, '-y', '--no-modify-path', '--profile', 'minimal', '--default-toolchain', RUST])
         os.environ['PATH'] = str(Path(os.environ['CARGO_HOME']) / 'bin') + ':' + os.environ['PATH']
     rust = subprocess.check_output(['rustc', '-vV'], text=True)
-    if f'release: {RUST}\n' not in rust or 'host: x86_64-unknown-linux-gnu\n' not in rust:
-        raise SystemExit('expected official Rust ' + RUST + ' for x86_64-unknown-linux-gnu')
+    if f'release: {RUST}\n' not in rust or f'host: {target}\n' not in rust:
+        raise SystemExit('expected official Rust ' + RUST + ' for ' + target)
     # Configuration supplied for registry mirrors must not override the ABI.
     for config in (args.source / '.cargo/config', args.source / '.cargo/config.toml',
                    Path(os.environ['CARGO_HOME']) / 'config', Path(os.environ['CARGO_HOME']) / 'config.toml'):
@@ -220,14 +224,15 @@ def inside(args):
     artifacts.mkdir(exist_ok=True)
     for binary in binaries:
         shutil.copy2(args.output / 'target/release' / binary, artifacts / binary)
-    build_release_notices(args.source, artifacts)
+    build_release_notices(args.source, artifacts, target)
     version = tomllib.loads((args.source / 'Cargo.toml').read_text())['package']['version']
     shutil.copy2(args.source / 'LICENSE', artifacts / 'LICENSE')
     write_runtime_readme(artifacts, version)
     contents = runtime_files(artifacts)
     executable_sizes = backup_executable_sizes(artifacts)
-    call(['python3', args.source / 'scripts/check_elf_abi.py',
-          *[artifacts / binary for binary in binaries], '--output', args.output / 'abi.json'])
+    call(['python3', Path(__file__).with_name('check_elf_abi.py'),
+          *[artifacts / binary for binary in binaries], '--arch', arch,
+          '--output', args.output / 'abi.json'])
     test_artifacts = {}
     test_build = {}
     if args.test_archive:
@@ -248,7 +253,7 @@ def inside(args):
         test_artifacts['nextest_sha256'] = file_sha256(runner)
     if fingerprint != source_hash(args.source):
         raise SystemExit('source changed during the build; discard this artifact')
-    manifest = {'schema_version': 2, 'version': version, 'host': 'x86_64-unknown-linux-gnu',
+    manifest = {'schema_version': 2, 'version': version, 'host': target,
                 'image': args.image, 'rust': rust, 'perl': perl, 'gcc': subprocess.check_output(['gcc', '--version'], text=True),
                 'source_sha256': fingerprint, 'cargo_lock_sha256': hashlib.sha256((args.source / 'Cargo.lock').read_bytes()).hexdigest(),
                 'client_cargo_lock_sha256': file_sha256(args.source / 'clients/mydb-cli/Cargo.lock'),
@@ -265,7 +270,7 @@ def inside(args):
                 'artifacts': {str(path.relative_to(artifacts)): file_sha256(path)
                               for path in sorted(artifacts.rglob('*')) if path.is_file()}}
     (args.output / 'build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    prefix = package_prefix(version, 'x86_64-unknown-linux-gnu')
+    prefix = package_prefix(version, target)
     package = args.output / f'{prefix}.tar.gz'
     write_archive(package, prefix, contents)
     evidence = [(args.output / f'{prefix}.build-manifest.json', args.output / 'build-manifest.json'),
@@ -282,7 +287,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('/tmp/mydb/linux-glibc217'))
     parser.add_argument('--source', type=Path, default=ROOT)
-    parser.add_argument('--image', default=IMAGE)
+    parser.add_argument('--arch', choices=ARCHITECTURES, default='x86_64')
+    parser.add_argument('--image', help='architecture-specific image pinned by digest')
     parser.add_argument('--centos-vault-mirror', type=centos_vault_mirror,
                         help='optional HTTPS CentOS 7 archive mirror for builder prerequisites; RPM signatures remain required')
     parser.add_argument('--toolchain', type=Path, help='existing Linux Rust 1.95.0 sysroot')
@@ -295,6 +301,7 @@ def main():
                         help='disable incremental caching only for test-archive compilation; release flags are unchanged')
     parser.add_argument('--inside', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    args.image = args.image or ARCHITECTURES[args.arch]['image']
     if args.test_no_incremental and not args.test_archive:
         parser.error('--test-no-incremental requires --test-archive')
     args.output = args.output.resolve()
@@ -313,23 +320,25 @@ def main():
     source_hash(args.source)
     cargo_home = (args.cargo_home or args.output / 'cargo-home').resolve()
     cargo_home.mkdir(parents=True, exist_ok=True)
-    command = ['docker', 'run', '--rm', '--platform', 'linux/amd64',
+    command = ['docker', 'run', '--rm', '--platform', ARCHITECTURES[args.arch]['platform'],
                '-v', f'{args.source}:{args.source}:ro', '-v', f'{args.output}:{args.output}',
                '-v', f'{cargo_home}:{cargo_home}', '-w', str(args.source),
                '-e', f'CARGO_HOME={cargo_home}', '-e', f'RUSTUP_HOME={args.output}/rustup',
                '-e', f'CARGO_TARGET_DIR={args.output}/target', '-e', f'CARGO_BUILD_JOBS={args.jobs}',
                '-e', f'TMPDIR={args.output}', '-e', 'TZ=UTC']
+    if args.source != ROOT:
+        command.extend(['-v', f'{ROOT}:{ROOT}:ro'])
     path = '/opt/rh/devtoolset-10/root/usr/bin:/opt/python/cp312-cp312/bin:/usr/local/bin:/usr/bin:/bin'
     if args.toolchain:
         command.extend(['-v', f'{args.toolchain.resolve()}:/opt/rust:ro'])
         path = '/opt/rust/bin:' + path
     if args.test_archive:
         if not args.nextest:
-            args.nextest = download_nextest(args.output)
+            args.nextest = download_nextest(args.output, args.arch)
         command.extend(['-v', f'{args.nextest.resolve()}:/opt/bin/cargo-nextest:ro'])
         path = '/opt/bin:' + path
     command.extend(['-e', f'PATH={path}', args.image, 'python3',
-                    args.source / 'scripts/build_linux_glibc217.py', '--inside',
+                    Path(__file__).resolve(), '--inside', '--arch', args.arch,
                     '--source', args.source, '--output', args.output, '--image', args.image])
     if args.centos_vault_mirror:
         command.extend(['--centos-vault-mirror', args.centos_vault_mirror])
