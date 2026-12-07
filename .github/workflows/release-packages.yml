@@ -220,7 +220,8 @@ jobs:
     if: inputs.build_linux_arm64 || inputs.validate_linux_arm64
     name: Linux ARM64 native library tests
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    # A cold optimized test harness can take over an hour on hosted ARM64.
+    timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: /tmp/mydb/arm64-tests
       # Match the standard CI policy for independent large rustc jobs.
