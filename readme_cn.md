@@ -10,7 +10,11 @@
 
 [English](README.md) · [简体中文](readme_cn.md)
 
-**沟通交流：** [Discord](https://discord.gg/9GQBxkDRr) · [微信群（查看二维码，扫码入群）](https://docs.qq.com/doc/DZEtOQVdIVXJsVU10)
+<p>
+  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="加入 MyDB Discord 社区" width="224" height="40"></a>
+  &nbsp;
+  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat-zh.svg" alt="查看二维码，扫码加入 MyDB 微信群" width="224" height="40"></a>
+</p>
 
 [下载](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [中国加速下载](#快速开始) · [为什么选择 MyDB](docs/why-mydb.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
 
