@@ -143,9 +143,9 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download a prebuilt package from the [MyDB 1.0.7 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.7) or the Hangzhou OSS mirror. Verify its SHA-256 checksum before extracting it.
+Download a prebuilt package from the [MyDB 1.0.7 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.7) . 
 
-| Platform or file | GitHub | Fast download in China (Hangzhou OSS) |
+| Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
 | macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
 | Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |

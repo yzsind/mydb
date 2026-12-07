@@ -129,9 +129,9 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 ## 快速开始
 
-从 [MyDB 1.0.7 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.7) 或杭州 OSS 下载对应平台的预编译包。解压前请核对 SHA-256。
+从 [MyDB 1.0.7 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.7) 。
 
-| 平台或文件 | GitHub | 中国加速下载（杭州 OSS） |
+| 平台或文件 | GitHub | 中国加速下载|
 | --- | --- | --- |
 | macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
 | Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |
