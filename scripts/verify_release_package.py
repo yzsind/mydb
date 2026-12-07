@@ -101,6 +101,15 @@ def verify_deep_expressions(sql):
                 f'deep expression mismatch: {expression[:80]}')
     require(sql(f"SELECT COUNT(*) FROM release_deep WHERE {nested('ABS', 'LENGTH(c)')} > 0") == '1',
             'deep predicate mismatch')
+    require(sql('SELECT ' + '(SELECT ' * 62 + '1' + ')' * 62) == '1',
+            'nested scalar subqueries failed')
+    try:
+        sql('SELECT ' + 'ABS(' * (depth + 30) + '1' + ')' * (depth + 30))
+    except subprocess.CalledProcessError as error:
+        require('1436' in error.output and 'HY000' in error.output,
+                f'unexpected deep-expression error: {error.output}')
+    else:
+        raise ValueError('excessive expression nesting was accepted')
     require(sql('SELECT 7') == '7', 'server did not remain available after deep expressions')
 
 
@@ -164,6 +173,9 @@ def main():
     env.update(MYDB_DATA_DIR=str(root / 'data'), MYDB_MEMORY_TARGET='512M',
                MYDB_ROOT_PASSWORD='root', MYDB_DURABILITY='strict',
                MYDB_SHUTDOWN_TIMEOUT_MS='1000')
+    if args.deep_expressions:
+        env['MYDB_BLOCKING_STACK_MB'] = '2'
+        result['worker_stack_mb'] = 2
 
     def run(command):
         return subprocess.check_output(command, env=env, cwd=root, text=True,

@@ -43,8 +43,8 @@ tools, run native release-profile library tests, and verify the archive on Ubunt
 the glibc 2.17 builder. Packaging an existing release does not move its tag.
 For an existing workflow artifact, `verify_linux_arm64_run=RUN_ID` runs extended
 native package checks without rebuilding it. The verifier option
-`--deep-expressions` exercises nested expression shapes through the packaged
-server and client.
+`--deep-expressions` exercises nested expression shapes and scalar subqueries
+through the packaged server and client, with the minimum 2 MiB worker stack.
 
 ## Common entry points
 
