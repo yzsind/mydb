@@ -10,7 +10,11 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 
 [English](README.md) · [简体中文](readme_cn.md)
 
-**Community:** [Discord](https://discord.gg/9GQBxkDRr) · [WeChat group — get the QR code to join](https://docs.qq.com/doc/DZEtOQVdIVXJsVU10)
+<p>
+  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="Join MyDB on Discord" width="224" height="40"></a>
+  &nbsp;
+  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat.svg" alt="Join the MyDB WeChat group via QR code" width="224" height="40"></a>
+</p>
 
 [Download](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
@@ -139,9 +143,9 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download a prebuilt package from the [MyDB 1.0.7 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.7) or the Hangzhou OSS mirror. Verify its SHA-256 checksum before extracting it.
+Download a prebuilt package from the [MyDB 1.0.7 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.7) . 
 
-| Platform or file | GitHub | Fast download in China (Hangzhou OSS) |
+| Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
 | macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
 | Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |
