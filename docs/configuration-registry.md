@@ -211,6 +211,7 @@ See [interface stability](configuration.md#interface-stability).
 | `ssl_cert` | `MYDB_SSL_CERT` | `Nonempty string` | ssl_certificate | Yes |
 | `ssl_key` | `MYDB_SSL_KEY` | `Nonempty string` | — | Yes |
 | `ssl_mode` | `MYDB_SSL_MODE` | `One of: auto, on, enabled, enable, disabled, disable, off, 0, false` | — | Yes |
+| `startup_log_detail` | `MYDB_STARTUP_LOG_DETAIL` | `One of: summary, debug` | — | No |
 | `sync_binlog` | `MYDB_SYNC_BINLOG` | `Unsigned 64-bit integer` | — | Yes |
 | `temp_disk_limit_bytes` | `MYDB_TEMP_DISK_LIMIT` | `Unsigned 64-bit integer` | — | No |
 | `temp_disk_reserve_pct` | `MYDB_TEMP_DISK_RESERVE_PCT` | `Integer 0..90` | — | No |

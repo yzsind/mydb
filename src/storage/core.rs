@@ -29,7 +29,7 @@ use crate::parser::DataType;
 use crate::parser::{ColumnDef, Expr, Literal, QuantifiedComparisonRight, UnaryOp};
 use crate::types::{QueryError, SmallStringBuf, Value};
 use crate::util::cache_pad::CachePadded;
-use crate::util::logging::log_message;
+use crate::util::logging::{log_message, log_startup_debug};
 use crate::wal::{
     page_lsn, set_page_lsn, LogManager, WalColumnPatch, WalHeapInsert, WalIndexOp, WalIndexOpKind,
     WalPayload, WalRecord, WalRowId,

@@ -52,6 +52,23 @@ pub fn set_global_redo_enabled(enabled: bool) {
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.register(SysVar::settable(
+        SysVarDef::new("mydb_skip_corrupt_pages", Scope::Session, DataType::Bool)
+            .without_persistence()
+            .with_access(Access::SuperReadWrite)
+            .with_doc("Lossy read-only heap export: skip corrupt data pages with warnings. Only simple single-table column scans are supported."),
+        |ctx| SysVarValue::Bool(ctx.session.is_some_and(|s| s.sysvars.mydb_skip_corrupt_pages)),
+        |ctx: &mut WriteCtx<'_>, value: SysVarValue| {
+            let enabled = value.as_bool().unwrap_or(false);
+            if enabled && (ctx.session.in_transaction() || !ctx.session.autocommit || ctx.session.has_explicit_table_locks()) {
+                return Err(crate::error::catalog::ER_CANT_CHANGE_TX_CHARACTERISTICS.error(
+                    "mydb_skip_corrupt_pages requires autocommit with no active transaction or table locks",
+                ));
+            }
+            ctx.session.sysvars.mydb_skip_corrupt_pages = enabled;
+            Ok(())
+        },
+    ));
+    reg.register(SysVar::settable(
         SysVarDef::new("mydb_recyclebin", Scope::Both, DataType::Bool)
             .with_doc("Retain dropped and truncated persistent tables in the recycle bin."),
         |ctx| {

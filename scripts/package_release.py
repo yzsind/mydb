@@ -69,8 +69,9 @@ def main():
             executable = name + (".exe" if os.name == "nt" else "")
             shutil.copy2(target / executable, payload / executable)
         shutil.copy2(ROOT / "LICENSE", payload / "LICENSE")
-        write_runtime_readme(payload, version, windows=os.name == "nt")
-        contents = runtime_files(payload, windows=os.name == "nt")
+        linux = 'linux' in host
+        write_runtime_readme(payload, version, windows=os.name == "nt", linux=linux)
+        contents = runtime_files(payload, windows=os.name == "nt", linux=linux)
         executable_sizes = backup_executable_sizes(payload, windows=os.name == "nt")
         if source_hash(ROOT) != before:
             raise SystemExit("source changed during build; candidate was not published")

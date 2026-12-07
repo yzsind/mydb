@@ -108,11 +108,7 @@ impl DiskPressure {
         // Only startup, under the directory lock, may spend the recovery
         // reserve. A second crash simply leaves the physical reserve absent.
         if !armed || sampled_free.is_some_and(|free| free < reserve || free < low) {
-            if remove_reserve(&reserve_file)? {
-                crate::util::logging::log_message(
-                    "disk protection: released dedicated startup recovery reserve",
-                );
-            }
+            remove_reserve(&reserve_file)?;
             armed = false;
         }
         Ok(Some(Self {
@@ -134,7 +130,9 @@ impl DiskPressure {
 
     pub(crate) fn start(&self) {
         self.started.store(true, Ordering::Release);
-        self.refresh(0, false);
+        if self.refresh(0, false) {
+            self.log_write_pause();
+        }
     }
 
     pub(crate) fn available(&self) -> u64 {
@@ -278,15 +276,19 @@ impl DiskPressure {
         };
         let limited = !self.is_armed() || free < threshold;
         let prior = self.limited.swap(limited, Ordering::Release);
-        if prior != limited {
-            crate::util::logging::log_message(format_args!(
-                "disk protection: ordinary writes {}; {free} bytes available",
-                if limited { "paused" } else { "resumed" },
-            ));
+        if prior != limited && limited {
+            self.log_write_pause();
         }
         self.sampled_until
             .store(now.saturating_add(SAMPLE_MS), Ordering::Release);
         limited
+    }
+
+    fn log_write_pause(&self) {
+        crate::util::logging::log_message(format_args!(
+            "disk protection: ordinary writes paused; {} bytes available",
+            self.available(),
+        ));
     }
 
     fn rearm(&self) {
@@ -295,10 +297,6 @@ impl DiskPressure {
         match result {
             Ok(()) => {
                 self.armed.store(true, Ordering::Release);
-                crate::util::logging::log_message(format_args!(
-                    "disk protection: armed {} byte recovery reserve",
-                    self.reserve
-                ));
             }
             Err(err) => {
                 crate::util::logging::log_message(format_args!("disk recovery reserve: {err}"));

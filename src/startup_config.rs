@@ -122,6 +122,11 @@ macro_rules! spec {
 // it a supported option-file setting.  Registered GLOBAL sysvars are handled
 // separately below, using their registry metadata as the whitelist.
 static OPTION_SPECS: &[OptionSpec] = &[
+    spec!(
+        "startup_log_detail",
+        "MYDB_STARTUP_LOG_DETAIL",
+        OptionKind::Enum(&["summary", "debug"])
+    ),
     spec!(cli, "mcp_enabled", "MYDB_MCP_ENABLED", OptionKind::Bool),
     spec!(
         cli,

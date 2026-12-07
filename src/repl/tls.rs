@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::crypto::ring::default_provider;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
@@ -157,10 +158,15 @@ pub async fn accept(
         });
     }
     let roots = load_roots(config.tls_ca.as_deref().expect("validated"))?;
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+    // Both AWS-LC (SQL server TLS) and ring are compiled into MyDB. Native
+    // replication retains its existing provider without a process-wide default.
+    let provider = Arc::new(default_provider());
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
         .map_err(|err| Error::new(ErrorKind::InvalidInput, format!("client CA: {err}")))?;
-    let server = ServerConfig::builder()
+    let server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(Error::other)?
         .with_client_cert_verifier(verifier)
         .with_single_cert(
             load_certs(config.tls_cert.as_deref().expect("validated"))?,
@@ -193,7 +199,9 @@ pub async fn connect(stream: TcpStream, config: &ReplConfig, host: &str) -> IoRe
         });
     }
     let roots = load_roots(config.tls_ca.as_deref().expect("validated"))?;
-    let client = ClientConfig::builder()
+    let client = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(Error::other)?
         .with_root_certificates(roots)
         .with_client_auth_cert(
             load_certs(config.tls_cert.as_deref().expect("validated"))?,
@@ -264,6 +272,60 @@ fn load_roots(path: &Path) -> IoResult<RootCertStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_mtls_connects_with_both_crypto_backends_compiled() {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let mut config = ReplConfig::test_defaults();
+        config.tls_mode = ReplTlsMode::VerifyIdentity;
+        config.tls_ca = Some(dir.path().join("ca.pem"));
+        config.tls_cert = Some(dir.path().join("cert.pem"));
+        config.tls_key = Some(dir.path().join("key.pem"));
+        config.tls_server_name = Some("localhost".into());
+        std::fs::write(config.tls_ca.as_ref().unwrap(), ca.pem()).unwrap();
+        std::fs::write(config.tls_cert.as_ref().unwrap(), cert.pem()).unwrap();
+        std::fs::write(config.tls_key.as_ref().unwrap(), key.serialize_pem()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = accept(socket, &config, "127.0.0.1").await.unwrap();
+            assert!(stream.transport_label().contains("TLSv1_3"));
+            let mut request = [0; 4];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(&request, b"ping");
+            stream.write_all(b"pong").await.unwrap();
+            stream.flush().await.unwrap();
+        };
+        let client = async {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let mut stream = connect(socket, &config, "127.0.0.1").await.unwrap();
+            assert!(stream.transport_label().contains("TLSv1_3"));
+            stream.write_all(b"ping").await.unwrap();
+            stream.flush().await.unwrap();
+            let mut response = [0; 4];
+            stream.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response, b"pong");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .expect("native mTLS handshake timed out");
+    }
 
     #[test]
     fn loopback_detection_is_strict() {

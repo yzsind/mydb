@@ -1,6 +1,6 @@
 """Shared public package names and single-directory archive layout."""
 import gzip
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import shutil
 import tarfile
 import zipfile
@@ -23,13 +23,50 @@ def backup_executable_sizes(payload, *, windows=False):
             launcher: check_backup_launcher_size(payload / launcher)}
 
 
-def write_runtime_readme(payload, version, *, windows=False):
+def write_runtime_readme(payload, version, *, windows=False, linux=False):
     command = '.\\' if windows else './'
     suffix = '.exe' if windows else ''
     server = f'{command}mydb{suffix}'
     client = f'{command}mydb-cli{suffix}'
     backup = f'{command}mydb-backup{suffix}'
     shell = 'powershell' if windows else 'sh'
+    systemd = ''
+    if linux:
+        shutil.copy2(Path(__file__).with_name('install-systemd.sh'), payload / 'install-systemd.sh')
+        systemd = '''
+## Linux systemd service
+
+From the extracted directory, install the server and service unit:
+
+```sh
+sudo bash ./install-systemd.sh
+```
+
+The installer does not start or enable the service. After reviewing the config,
+run `sudo systemctl start mydb.service`. To enable startup at boot, explicitly
+run `sudo systemctl enable mydb.service`.
+
+The installer uses a dedicated `mydb` account, `/usr/local/bin/mydb`,
+`/etc/mydb/mydb.cnf`, and `/var/lib/mydb`. New instances listen on
+`0.0.0.0:8738` (all IPv4 interfaces); a random initial root password is stored in
+the private config file (read it with `sudo cat /etc/mydb/mydb.cnf`). Existing accounts keep their
+passwords. Existing config and data are preserved. The installer does not migrate
+the `./data` directory used by the quick start; review the config and select
+existing data before manually starting. Check data ownership manually.
+Different installed binaries or service units are rejected; upgrade manually.
+
+Use `sudo systemctl status mydb` and `sudo journalctl -u mydb -f` to inspect the
+service. Verify readiness with a SQL connection; systemd activation alone does
+not guarantee recovery is finished. Stop or restart with `sudo systemctl stop mydb`
+or `sudo systemctl restart mydb`. Configuration changes require a restart.
+Stopping waits for graceful shutdown without a systemd timeout, so a stuck
+shutdown requires administrator intervention.
+
+Uninstall with `sudo bash ./install-systemd.sh --uninstall`. This stops and
+disables the service and removes its unit and installed server executable.
+Configuration, all database files, and the `mydb` account/group are preserved
+for a later reinstall. Modified service units require manual handling.
+'''
     (payload / 'README.md').write_text(f'''# MyDB {version}
 
 A MySQL-protocol-compatible database. This preview is intended for evaluation;
@@ -53,6 +90,7 @@ Connect from another terminal in the same directory:
 A fresh data directory creates the loopback-only `root@localhost` account with
 password `root`. Set the `MYDB_ROOT_PASSWORD` environment variable before the
 first startup to choose a different password. TLS is advertised by default.
+{systemd}
 
 ## Included tools
 
@@ -73,10 +111,12 @@ and the validation record are separate release attachments.
 ''', encoding='utf-8')
 
 
-def runtime_files(payload, *, windows=False):
+def runtime_files(payload, *, windows=False, linux=False):
     suffix = '.exe' if windows else ''
     names = [name + suffix for name in ('mydb', 'mydb-backup', 'mydb-cli')]
     names += ['README.md', 'LICENSE']
+    if linux:
+        names.append('install-systemd.sh')
     contents = {name: payload / name for name in names}
     for name, path in contents.items():
         if not path.is_file():

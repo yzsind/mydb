@@ -60,8 +60,9 @@ sqlparser = "0.61.0"
 stacker = "0.1.24"
 tokio = { version = "1.53.3", features = ["macros", "net", "fs", "rt-multi-thread", "io-util", "signal", "sync", "time"] }
 chrono = "0.4"
-# tokio-rustls = "0.26.4"
-tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "logging", "tls12"] }
+# Server TLS uses AWS-LC for hybrid post-quantum key exchange. Outbound clients
+# retain their ring provider; select providers explicitly when building configs.
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 rcgen = "0.14.7"
 x509-parser = "0.16"
 libc = "0.2"
