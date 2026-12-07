@@ -988,8 +988,23 @@ impl Database {
                 self.buffer_pool
                     .discard_pages_for_path(&self.data_dir.join(rel))?;
             }
+            if intent.retired_index.is_some() {
+                for rel in intent
+                    .files
+                    .iter()
+                    .filter(|path| path.ends_with(".idx") || path.ends_with(".rtree"))
+                {
+                    self.buffer_pool
+                        .discard_pages_for_path(&self.data_dir.join(rel))?;
+                }
+            }
             for rel in intent.files.iter().chain(&intent.vector_files) {
-                if should_stop() { return Err(error(crate::error::catalog::ER_QUERY_INTERRUPTED, "retired-file cleanup interrupted; retry pending")); }
+                if should_stop() {
+                    return Err(error(
+                        crate::error::catalog::ER_QUERY_INTERRUPTED,
+                        "retired-file cleanup interrupted; retry pending",
+                    ));
+                }
                 max_lsn = max_lsn.max(self.append_wal(
                     txn_id_for_ddl(),
                     WalPayload::FileDelete {

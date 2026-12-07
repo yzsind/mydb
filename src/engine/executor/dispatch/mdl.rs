@@ -936,9 +936,8 @@ fn add_ddl_table_mdl_targets(
                 add(new, MdlLockType::Exclusive);
             }
         }
-        Statement::TruncateTable { name } | Statement::DropIndex { table: name, .. } => {
-            add(name, MdlLockType::Exclusive)
-        }
+        Statement::TruncateTable { name } => add(name, MdlLockType::Exclusive),
+        Statement::DropIndex { table, .. } => add(table, MdlLockType::SharedUpgradable),
         Statement::AnalyzeTable { tables, .. } => {
             // Allow ordinary readers/writers; serialize maintenance and block DDL.
             for name in tables {
@@ -962,7 +961,7 @@ fn add_ddl_table_mdl_targets(
         }
         Statement::RepairTable { tables } => {
             for tbl in tables {
-                add(tbl, MdlLockType::Exclusive);
+                add(tbl, MdlLockType::SharedUpgradable);
             }
         }
         Statement::CreateIndex(stmt) => add(

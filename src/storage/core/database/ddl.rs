@@ -1,3 +1,243 @@
+fn rename_index_in_candidate(
+    table: &mut TableSchema,
+    old_name: &str,
+    new_name: &str,
+) -> Result<bool, QueryError> {
+    if new_name.eq_ignore_ascii_case("PRIMARY") {
+        return Err(error(
+            crate::error::catalog::ER_WRONG_NAME_FOR_INDEX,
+            "Incorrect index name 'PRIMARY'",
+        ));
+    }
+    validate_mysql_identifier(new_name)?;
+    if table.indexes.iter().any(|index| {
+        index.name.eq_ignore_ascii_case(new_name) && !index.name.eq_ignore_ascii_case(old_name)
+    }) {
+        return Err(error(
+            crate::error::catalog::ER_DUP_KEYNAME,
+            format!("duplicate index '{new_name}'"),
+        ));
+    }
+    let index = table
+        .indexes
+        .iter_mut()
+        .find(|index| index.name.eq_ignore_ascii_case(old_name))
+        .ok_or_else(|| {
+            error(
+                crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
+                format!("index '{old_name}' does not exist"),
+            )
+        })?;
+    if index.state != IndexState::Public {
+        return Err(error(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET,
+            "cannot rename an index while it is being built",
+        ));
+    }
+    if index.primary {
+        return Err(error(
+            crate::error::catalog::ER_WRONG_NAME_FOR_INDEX,
+            "cannot rename PRIMARY KEY index",
+        ));
+    }
+    index.name = new_name.to_string();
+    let mut renamed_backing = false;
+    for fk in &mut table.foreign_keys {
+        if fk.backing_index.eq_ignore_ascii_case(old_name) {
+            fk.backing_index = new_name.to_string();
+            renamed_backing = true;
+        }
+    }
+    if let Some(stats) = table.stats.indexes.remove(&normalize_name(old_name)) {
+        table.stats.indexes.insert(normalize_name(new_name), stats);
+    }
+    Ok(renamed_backing)
+}
+
+fn set_table_options_in_candidate(
+    table: &mut TableSchema,
+    engine: Option<String>,
+    default_charset: Option<String>,
+    default_collation: Option<String>,
+    comment: Option<String>,
+    generic: Vec<(String, String)>,
+) -> Result<(), QueryError> {
+    // mydb is single-engine: the declared ENGINE is metadata only,
+    // recorded so SHOW CREATE TABLE / SHOW TABLE STATUS echo the
+    // requested engine while the table physically uses mydb's MVCC
+    // engine. Empty string keeps the field's default sentinel.
+    if let Some(engine) = engine {
+        if !engine.is_empty() {
+            table.engine = engine;
+        }
+    }
+    if default_charset.is_some() || default_collation.is_some() {
+        let (charset, collation) = resolve_table_charset_collation(
+            default_charset.as_deref(),
+            default_collation.as_deref(),
+            &table.charset,
+            &table.collation,
+        )?;
+        table.charset = charset;
+        table.collation = collation;
+    }
+    if let Some(comment) = comment {
+        crate::storage::schema::check_comment_len(
+            crate::storage::schema::CommentTarget::Table,
+            &table.name,
+            &comment,
+        )?;
+        table.comment = comment;
+    }
+    crate::storage::schema::apply_generic_table_options(&mut table.mysql_table_options, generic);
+    Ok(())
+}
+
+fn prepare_added_column(
+    table: &TableSchema,
+    column: ColumnDef,
+) -> Result<ColumnSchema, QueryError> {
+    let mut new_column_def = column_def_to_schema_in_table(column, table, None)?;
+    apply_column_charset_defaults(&mut new_column_def, &table.charset, &table.collation)?;
+    if table
+        .iter_visible_columns()
+        .any(|(_, c)| c.name.eq_ignore_ascii_case(&new_column_def.name))
+    {
+        // Tombstone (Dropped) columns are deliberately ignored:
+        // ADD COLUMN x after DROP COLUMN x should succeed and
+        // allocate a fresh column_id at a new physical_pos.
+        return Err(error(
+            crate::error::catalog::ER_DUP_FIELDNAME,
+            format!("duplicate column '{}'", new_column_def.name),
+        ));
+    }
+    if new_column_def.auto_increment
+        && !matches!(
+            new_column_def.data_type,
+            crate::storage::schema::DataTypeKind::TinyInt
+                | crate::storage::schema::DataTypeKind::SmallInt
+                | crate::storage::schema::DataTypeKind::MediumInt
+                | crate::storage::schema::DataTypeKind::Int
+                | crate::storage::schema::DataTypeKind::BigInt
+                | crate::storage::schema::DataTypeKind::Bool
+        )
+    {
+        // MySQL diagnoses an invalid AUTO_INCREMENT data type before it
+        // checks whether the column is a key. Keeping that precedence is
+        // important for compound ALTER statements as well as CREATE.
+        return Err(error(
+            crate::error::catalog::ER_WRONG_FIELD_SPEC,
+            "Incorrect column specifier for AUTO_INCREMENT column",
+        ));
+    }
+    if new_column_def.auto_increment {
+        return Err(error(crate::error::catalog::ER_WRONG_AUTO_KEY,
+            "Incorrect table definition; there can be only one auto column and it must be defined as a key",
+        ));
+    }
+    if !new_column_def.nullable
+        && new_column_def.default.is_none()
+        && new_column_def.default_expr.is_none()
+        && !new_column_def.auto_increment
+        && new_column_def.generated_expr.is_none()
+    {
+        // MySQL: ADD COLUMN NOT NULL without DEFAULT backfills existing
+        // rows with the type's implicit default (INT→0, VARCHAR→'', …) —
+        // an established ALTER relaxation distinct from INSERT's 1364, and
+        // it applies even to an empty table. The value is supplied by the
+        // read path (`column_read_backfill_default`), so INSERT-omit still
+        // errors 1364. Only types with no implicit default (JSON /
+        // GEOMETRY / VECTOR) genuinely can't be filled → keep 1364.
+        if crate::engine::executor::insert::implicit_default_for_type(&new_column_def.data_type)
+            .is_none()
+        {
+            return Err(error(
+                crate::error::catalog::ER_NO_DEFAULT_FOR_FIELD,
+                format!(
+                    "column '{}' added without DEFAULT requires NULL allowed",
+                    new_column_def.name
+                ),
+            ));
+        }
+    }
+    Ok(new_column_def)
+}
+
+fn append_instant_column(
+    table: &mut TableSchema,
+    mut new_column_def: ColumnSchema,
+) -> Result<(), QueryError> {
+    // INSTANT ADD of a `DEFAULT (<expr>)` / `DEFAULT CURRENT_TIMESTAMP`
+    // column: pre-existing short rows are served by
+    // `column_read_backfill_default`, which only consults `default` and
+    // returns NULL for an expr-only default — so old rows would read NULL
+    // (violating NOT NULL for `NOT NULL DEFAULT CURRENT_TIMESTAMP`, and
+    // diverging from MySQL, which backfills the ALTER-time value). Freeze
+    // the ALTER-time evaluation into `default`. New INSERTs are unaffected:
+    // both `resolve_column_default_value` (write path) and SHOW CREATE /
+    // IS.COLUMNS prefer `default_expr`, so per-row semantics (a fresh
+    // CURRENT_TIMESTAMP per insert) are preserved.
+    if new_column_def.default.is_none() && new_column_def.default_expr.is_some() {
+        let frozen = crate::engine::expr::resolve_column_default_value(&new_column_def);
+        if matches!(frozen, Value::Null) && !new_column_def.nullable {
+            return Err(crate::error::catalog::ER_INVALID_DEFAULT.error(format!(
+                "Invalid default value for '{}'",
+                new_column_def.name
+            )));
+        }
+        new_column_def.default = Some(frozen);
+    }
+    // Allocate stable identity now so the new column slot is never
+    // reused by future ADD/DROP cycles. `physical_pos` is the next
+    // free heap-slot index — it determines which slot in the
+    // encoded row this column will occupy when a write actually
+    // emits it. `logical_pos` controls SHOW COLUMNS / SELECT *
+    // ordering and matches MySQL's "append at end" semantics.
+    let column_id = table.allocate_column_id()?;
+    let physical_pos = table.next_physical_pos()?;
+    let logical_pos = table.columns.len() as u32;
+    let mut new_column = new_column_def;
+    new_column.read_backfill_default =
+        Some(crate::engine::executor::insert::column_read_backfill_default(&new_column));
+    new_column.column_id = column_id;
+    new_column.state = ColumnState::Public;
+    new_column.physical_pos = physical_pos;
+    new_column.logical_pos = logical_pos;
+    table.columns.push(new_column);
+    validate_table_column_identifiers(table)?;
+    validate_and_prepare_generated_columns(table)?;
+    Ok(())
+}
+
+fn set_index_visibility_in_candidate(
+    table: &mut TableSchema,
+    index_name: &str,
+    visible: bool,
+) -> Result<bool, QueryError> {
+    let index = table
+        .indexes
+        .iter_mut()
+        .find(|index| index.name.eq_ignore_ascii_case(index_name))
+        .ok_or_else(|| {
+            error(
+                crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
+                format!("index '{index_name}' does not exist"),
+            )
+        })?;
+    if index.primary && !visible {
+        // S22 — MySQL 8.0 reports ER_PK_INDEX_CANT_BE_INVISIBLE
+        // (3522) here, matching the inline `PRIMARY KEY ... INVISIBLE`
+        // path; this ALTER branch used to return a generic 1235.
+        return Err(error(
+            crate::error::catalog::ER_PK_INDEX_CANT_BE_INVISIBLE,
+            "A primary key index cannot be invisible.",
+        ));
+    }
+    let changed = index.visible != visible;
+    index.visible = visible;
+    Ok(changed)
+}
+
 fn set_column_default_in_candidate(
     table: &mut TableSchema,
     idx: usize,
@@ -5424,7 +5664,6 @@ impl Database {
         check_table_ddl_writable(&database)?;
         let key = table_key(&database, &table_only);
         let check_defs = column.checks.clone();
-        let mut new_column_def;
         let mut catalog = self.catalog_write()?;
         let schema_check_names =
             check_constraint_names_in_schema(self, &catalog, &database, Some(&key))?;
@@ -5437,69 +5676,7 @@ impl Database {
         // column between this helper returning and the executor's rollback.
         let mut candidate = table_arc.as_ref().clone();
         let table = &mut candidate;
-        new_column_def = column_def_to_schema_in_table(column, table, None)?;
-        apply_column_charset_defaults(&mut new_column_def, &table.charset, &table.collation)?;
-        if table
-            .iter_visible_columns()
-            .any(|(_, c)| c.name.eq_ignore_ascii_case(&new_column_def.name))
-        {
-            // Tombstone (Dropped) columns are deliberately ignored:
-            // ADD COLUMN x after DROP COLUMN x should succeed and
-            // allocate a fresh column_id at a new physical_pos.
-            return Err(error(
-                crate::error::catalog::ER_DUP_FIELDNAME,
-                format!("duplicate column '{}'", new_column_def.name),
-            ));
-        }
-        if new_column_def.auto_increment
-            && !matches!(
-                new_column_def.data_type,
-                crate::storage::schema::DataTypeKind::TinyInt
-                    | crate::storage::schema::DataTypeKind::SmallInt
-                    | crate::storage::schema::DataTypeKind::MediumInt
-                    | crate::storage::schema::DataTypeKind::Int
-                    | crate::storage::schema::DataTypeKind::BigInt
-                    | crate::storage::schema::DataTypeKind::Bool
-            )
-        {
-            // MySQL diagnoses an invalid AUTO_INCREMENT data type before it
-            // checks whether the column is a key. Keeping that precedence is
-            // important for compound ALTER statements as well as CREATE.
-            return Err(error(
-                crate::error::catalog::ER_WRONG_FIELD_SPEC,
-                "Incorrect column specifier for AUTO_INCREMENT column",
-            ));
-        }
-        if new_column_def.auto_increment {
-            return Err(error(crate::error::catalog::ER_WRONG_AUTO_KEY,
-                "Incorrect table definition; there can be only one auto column and it must be defined as a key",
-            ));
-        }
-        if !new_column_def.nullable
-            && new_column_def.default.is_none()
-            && new_column_def.default_expr.is_none()
-            && !new_column_def.auto_increment
-            && new_column_def.generated_expr.is_none()
-        {
-            // MySQL: ADD COLUMN NOT NULL without DEFAULT backfills existing
-            // rows with the type's implicit default (INT→0, VARCHAR→'', …) —
-            // an established ALTER relaxation distinct from INSERT's 1364, and
-            // it applies even to an empty table. The value is supplied by the
-            // read path (`column_read_backfill_default`), so INSERT-omit still
-            // errors 1364. Only types with no implicit default (JSON /
-            // GEOMETRY / VECTOR) genuinely can't be filled → keep 1364.
-            if crate::engine::executor::insert::implicit_default_for_type(&new_column_def.data_type)
-                .is_none()
-            {
-                return Err(error(
-                    crate::error::catalog::ER_NO_DEFAULT_FOR_FIELD,
-                    format!(
-                        "column '{}' added without DEFAULT requires NULL allowed",
-                        new_column_def.name
-                    ),
-                ));
-            }
-        }
+        let new_column_def = prepare_added_column(table, column)?;
         let row_default = new_column_def
             .default_expr
             .as_deref()
@@ -5535,46 +5712,8 @@ impl Database {
                 schema_check_names,
             );
         }
-        // INSTANT ADD of a `DEFAULT (<expr>)` / `DEFAULT CURRENT_TIMESTAMP`
-        // column: pre-existing short rows are served by
-        // `column_read_backfill_default`, which only consults `default` and
-        // returns NULL for an expr-only default — so old rows would read NULL
-        // (violating NOT NULL for `NOT NULL DEFAULT CURRENT_TIMESTAMP`, and
-        // diverging from MySQL, which backfills the ALTER-time value). Freeze
-        // the ALTER-time evaluation into `default`. New INSERTs are unaffected:
-        // both `resolve_column_default_value` (write path) and SHOW CREATE /
-        // IS.COLUMNS prefer `default_expr`, so per-row semantics (a fresh
-        // CURRENT_TIMESTAMP per insert) are preserved.
-        if new_column_def.default.is_none() && new_column_def.default_expr.is_some() {
-            let frozen = crate::engine::expr::resolve_column_default_value(&new_column_def);
-            if matches!(frozen, Value::Null) && !new_column_def.nullable {
-                return Err(crate::error::catalog::ER_INVALID_DEFAULT.error(format!(
-                    "Invalid default value for '{}'",
-                    new_column_def.name
-                )));
-            }
-            new_column_def.default = Some(frozen);
-        }
-        // Allocate stable identity now so the new column slot is never
-        // reused by future ADD/DROP cycles. `physical_pos` is the next
-        // free heap-slot index — it determines which slot in the
-        // encoded row this column will occupy when a write actually
-        // emits it. `logical_pos` controls SHOW COLUMNS / SELECT *
-        // ordering and matches MySQL's "append at end" semantics.
-        let column_id = table.allocate_column_id()?;
-        let physical_pos = table.next_physical_pos()?;
-        let logical_pos = table.columns.len() as u32;
-        let mut new_column = new_column_def;
-        new_column.read_backfill_default =
-            Some(crate::engine::executor::insert::column_read_backfill_default(&new_column));
-        new_column.column_id = column_id;
-        new_column.state = ColumnState::Public;
-        new_column.physical_pos = physical_pos;
-        new_column.logical_pos = logical_pos;
+        append_instant_column(table, new_column_def)?;
         let table_id = table.id;
-        table.columns.push(new_column);
-        validate_table_column_identifiers(table)?;
-        validate_and_prepare_generated_columns(table)?;
         if !check_defs.is_empty() {
             let mut new_checks = build_check_constraints_for_table(
                 table,
@@ -5981,14 +6120,38 @@ impl Database {
     }
 
     pub fn drop_index(&self, table_name: &str, index_name: &str) -> Result<(), QueryError> {
+        self.retire_index(table_name, Some(index_name), None)
+    }
+
+    pub(crate) fn drop_sql_index(
+        &self,
+        table_name: &str,
+        index_name: Option<&str>,
+        owner: u64,
+    ) -> Result<(), QueryError> {
+        self.retire_index(table_name, index_name, Some(owner))
+    }
+
+    fn retire_index(
+        &self,
+        table_name: &str,
+        secondary_name: Option<&str>,
+        owner: Option<u64>,
+    ) -> Result<(), QueryError> {
+        let index_name = secondary_name.unwrap_or("PRIMARY");
+        let primary = secondary_name.is_none();
         #[cfg(test)]
         let _hold = FulltextDropHoldTimer(Instant::now());
         let _definition = self.pin_ddl_table(table_name)?;
         let _role = self.zone_map_gate.read_recursive();
         self.ensure_writable()?;
         let source = self.table(table_name)?;
+        let mdl = owner.map(|owner| OnlineIndexMdlGuard { db: self, owner });
+        if let Some(owner) = owner {
+            self.online_index_barrier(&source, owner, false)?;
+        }
         let lock_txn = self.begin_read_only_txn()?;
-        let _data_barrier = OnlineIndexTxnGuard {
+        let data_barrier = OnlineIndexTxnGuard {
             db: self,
             txn_id: lock_txn.txn_id,
         };
@@ -6013,7 +6176,7 @@ impl Database {
             if let Some(auto_idx) = table.auto_increment_column_index() {
                 let auto_col = normalize_name(&table.columns[auto_idx].name);
                 let dropping_auto_key = table.indexes.iter().any(|index| {
-                    !index.primary
+                    index.primary == primary
                         && index.name.eq_ignore_ascii_case(index_name)
                         && index.state == IndexState::Public
                         && index
@@ -6038,7 +6201,9 @@ impl Database {
             let dropped_index = table
                 .indexes
                 .iter()
-                .find(|index| index.name.eq_ignore_ascii_case(index_name) && !index.primary)
+                .find(|index| {
+                    index.name.eq_ignore_ascii_case(index_name) && index.primary == primary
+                })
                 .cloned()
                 .ok_or_else(|| {
                     error(
@@ -6047,15 +6212,11 @@ impl Database {
                     )
                 })?;
             let table_snapshot = table.clone();
-            let before = table.indexes.len();
             table
                 .indexes
-                .retain(|index| !index.name.eq_ignore_ascii_case(index_name) || index.primary);
-            if table.indexes.len() == before {
-                return Err(error(
-                    crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
-                    format!("index '{index_name}' does not exist"),
-                ));
+                .retain(|index| index.index_id != dropped_index.index_id);
+            if primary {
+                table.primary_key.clear();
             }
             table.stats.indexes.remove(&normalize_name(index_name));
             table.build_column_index();
@@ -6080,20 +6241,18 @@ impl Database {
                 return Err(err);
             }
         };
-        // Retire cache handles before the committed manifest becomes visible
-        // to maintenance, preventing later writeback from resurrecting files.
-        for storage_id in storage_ids {
-            if let Err(err) = self.remove_index_cache_entry(storage_id, index_name) {
-                self.quarantine_mvcc(format!(
-                    "index retirement cache flush failed: {}",
-                    err.message()
-                ));
-                return Err(err);
-            }
-        }
-        // Drop the in-memory HNSW graph if this was a vector index (no-op
-        // otherwise); the registry B-tree file is removed above.
-        self.drop_vector_graph(table_snapshot.id, index_name);
+        // Close name-based cache bindings while the old definition is
+        // fenced. The stable retired paths cannot address a new same-name key.
+        let retired_handles = storage_ids
+            .iter()
+            .copied()
+            .filter_map(|id| self.detach_retired_index(id, index_name))
+            .collect::<Vec<_>>();
+        let retired_graphs = if dropped_index.is_vector() {
+            self.detach_retired_index_graphs(table_snapshot.id, index_name)
+        } else {
+            Vec::new()
+        };
         if let Err(err) = catalog_txn.commit_ddl() {
             self.quarantine_mvcc(format!(
                 "index retirement catalog commit failed: {}",
@@ -6104,6 +6263,27 @@ impl Database {
         for id in lock_ids {
             self.table_locks_sharded
                 .set_schema_floor(id, table_snapshot.schema_version.saturating_add(1));
+        }
+        drop(data_barrier);
+        drop(mdl);
+        #[cfg(test)]
+        {
+            drop(_hold);
+            self.copy_file_test_point(8)?;
+        }
+        for handle in retired_handles {
+            handle.write().discard_without_flush();
+        }
+        for graph in retired_graphs {
+            graph.invalidate();
+        }
+        if primary {
+            // Keep DROP PRIMARY KEY's synchronous unlink contract. The
+            // committed retirement entry also covers a crash before unlink.
+            for id in storage_ids {
+                let path = self.index_path_for_table_schema(&table_snapshot, id, index_name);
+                self.delete_logged_file(txn_id_for_ddl(), path)?;
+            }
         }
         self.request_catalog_retirement_cleanup();
         Ok(())
@@ -6126,27 +6306,7 @@ impl Database {
                 .get_mut(&key)
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
             let table = Arc::make_mut(table_arc);
-            let index = table
-                .indexes
-                .iter_mut()
-                .find(|index| index.name.eq_ignore_ascii_case(index_name))
-                .ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
-                        format!("index '{index_name}' does not exist"),
-                    )
-                })?;
-            if index.primary && !visible {
-                // S22 — MySQL 8.0 reports ER_PK_INDEX_CANT_BE_INVISIBLE
-                // (3522) here, matching the inline `PRIMARY KEY ... INVISIBLE`
-                // path; this ALTER branch used to return a generic 1235.
-                return Err(error(
-                    crate::error::catalog::ER_PK_INDEX_CANT_BE_INVISIBLE,
-                    "A primary key index cannot be invisible.",
-                ));
-            }
-            if index.visible != visible {
-                index.visible = visible;
+            if set_index_visibility_in_candidate(table, index_name, visible)? {
                 table.bump_schema_version();
                 changed = true;
             }
@@ -6164,175 +6324,34 @@ impl Database {
         old_name: &str,
         new_name: &str,
     ) -> Result<(), QueryError> {
-        if new_name.eq_ignore_ascii_case("PRIMARY") {
-            return Err(error(
-                crate::error::catalog::ER_WRONG_NAME_FOR_INDEX,
-                "Incorrect index name 'PRIMARY'",
-            ));
-        }
-        validate_mysql_identifier(new_name)?;
         let _descriptor = self.pin_ddl_table(table_name)?;
         let (database, table_only) = split_table_name(DEFAULT_DATABASE, table_name);
         check_table_ddl_writable(&database)?;
         let key = table_key(&database, &table_only);
-        // Validate against the complete descriptor before touching runtime handles.
-        let table_snapshot = {
-            let catalog = self.catalog_read()?;
+        let snapshot = {
+            let mut catalog = self.catalog_write()?;
             let table = catalog
                 .tables
-                .get(&key)
+                .get_mut(&key)
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
-            if table.indexes.iter().any(|index| {
-                index.name.eq_ignore_ascii_case(new_name)
-                    && !index.name.eq_ignore_ascii_case(old_name)
-            }) {
-                return Err(error(
-                    crate::error::catalog::ER_DUP_KEYNAME,
-                    format!("duplicate index '{new_name}'"),
-                ));
-            }
-            let index = table
-                .indexes
-                .iter()
-                .find(|index| index.name.eq_ignore_ascii_case(old_name))
-                .ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
-                        format!("index '{old_name}' does not exist"),
-                    )
-                })?;
-            if index.state != IndexState::Public {
-                return Err(error(
-                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    "cannot rename an index while it is being built",
-                ));
-            }
-            if index.primary {
-                return Err(error(
-                    crate::error::catalog::ER_WRONG_NAME_FOR_INDEX,
-                    "cannot rename PRIMARY KEY index",
-                ));
-            }
-            table.clone()
-        };
-        // The stable physical index identity is unchanged by publication.
-        {
-            let mut catalog = self.catalog_write()?;
-            let mut backing_index_renamed = false;
-            {
-                let table_arc = catalog
-                    .tables
-                    .get_mut(&key)
-                    .ok_or_else(|| ddl_table_not_found(&table_name))?;
-                let table = Arc::make_mut(table_arc);
-                let Some(index) = table
-                    .indexes
-                    .iter_mut()
-                    .find(|index| index.name.eq_ignore_ascii_case(old_name))
-                else {
-                    return Err(error(
-                        crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
-                        format!("index '{old_name}' does not exist"),
-                    ));
-                };
-                index.name = new_name.to_string();
-                // S4 — a foreign key on this table records the *name* of its
-                // child-side backing index, and parent-side DELETE/UPDATE
-                // enforcement (`fk_enforce_parent_*`) looks the child index up
-                // by that name. If we rename the index without updating the
-                // FK, that lookup fails and CASCADE/SET NULL/RESTRICT are
-                // silently skipped, producing orphan rows. Keep it in sync.
-                for fk in &mut table.foreign_keys {
-                    if fk.backing_index.eq_ignore_ascii_case(old_name) {
-                        fk.backing_index = new_name.to_string();
-                        backing_index_renamed = true;
-                    }
-                }
-                if let Some(stats) = table.stats.indexes.remove(&normalize_name(old_name)) {
-                    table.stats.indexes.insert(normalize_name(new_name), stats);
-                }
-                table.bump_schema_version();
-            }
-            // Propagate the renamed backing index into every parent table's
-            // inbound-FK cache (`fk_referenced_by.child_backing_index`),
-            // which is derived from the child's `foreign_keys[].backing_index`.
-            if backing_index_renamed {
+            let snapshot = table.clone();
+            let table = Arc::make_mut(table);
+            let renamed_backing = rename_index_in_candidate(table, old_name, new_name)?;
+            table.bump_schema_version();
+            if renamed_backing {
                 build_fk_runtime(&mut catalog);
             }
-        }
+            snapshot
+        };
         let renamed = self.catalog_read()?.tables[&key].clone();
-        self.rebind_index_runtime_names(&table_snapshot, &renamed);
+        self.rebind_index_runtime_names(&snapshot, &renamed);
         self.note_catalog_table_key(&key)?;
         self.commit_ddl_catalog_txn()?;
         Ok(())
     }
 
     pub fn drop_primary_key(&self, table_name: &str) -> Result<(), QueryError> {
-        let (database, table_only) = split_table_name(DEFAULT_DATABASE, table_name);
-        check_table_ddl_writable(&database)?;
-        let key = table_key(&database, &table_only);
-        let source = self.table(table_name)?;
-        self.check_ddl_table_lock(source.id)?;
-        let storage_ids = if source
-            .indexes
-            .iter()
-            .any(|index| index.primary && index.is_global())
-        {
-            vec![source.id]
-        } else {
-            source.storage_ids()
-        };
-        let files = storage_ids
-            .into_iter()
-            .map(|id| (id, self.index_path_for_table_schema(&source, id, "PRIMARY")))
-            .collect::<Vec<_>>();
-        {
-            let mut catalog = self.catalog_write()?;
-            let table_arc = catalog
-                .tables
-                .get_mut(&key)
-                .ok_or_else(|| ddl_table_not_found(&table_name))?;
-            let table = Arc::make_mut(table_arc);
-            self.fk_reject_index_drop(table, "PRIMARY")?;
-            if !table.indexes.iter().any(|index| index.primary) {
-                return Err(error(
-                    crate::error::catalog::ER_CANT_DROP_FIELD_OR_KEY,
-                    "PRIMARY KEY does not exist",
-                ));
-            }
-            if let Some(auto_idx) = table.auto_increment_column_index() {
-                let auto_col = normalize_name(&table.columns[auto_idx].name);
-                let primary_owns_auto = table
-                    .primary_key
-                    .first()
-                    .is_some_and(|column| normalize_name(column) == auto_col);
-                let replacement_auto_key = table.indexes.iter().any(|index| {
-                    !index.primary
-                        && index.state == IndexState::Public
-                        && index
-                            .columns
-                            .first()
-                            .is_some_and(|column| normalize_name(column) == auto_col)
-                });
-                if primary_owns_auto && !replacement_auto_key {
-                    return Err(error(crate::error::catalog::ER_WRONG_AUTO_KEY,
-                        "Incorrect table definition; AUTO_INCREMENT column must be defined as a key",
-                    ));
-                }
-            }
-            table.indexes.retain(|index| !index.primary);
-            table.primary_key.clear();
-            table.stats.indexes.remove("primary");
-            table.bump_schema_version();
-            build_fk_runtime(&mut catalog);
-        }
-        self.note_catalog_table_key(&key)?;
-        self.commit_ddl_catalog_txn()?;
-        for (sid, path) in files {
-            self.remove_index_cache_entry(sid, "PRIMARY")?;
-            self.delete_logged_file(txn_id_for_ddl(), path)?;
-        }
-        Ok(())
+        self.retire_index(table_name, None, None)
     }
 
     /// `ALTER TABLE … PCTFREE=N PCTUSED=N`: persist Oracle-style
@@ -6402,37 +6421,14 @@ impl Database {
             if zone_options_changed {
                 zone_storage_ids = table.storage_ids();
             }
-            // mydb is single-engine: the declared ENGINE is metadata only,
-            // recorded so SHOW CREATE TABLE / SHOW TABLE STATUS echo the
-            // requested engine while the table physically uses mydb's MVCC
-            // engine. Empty string keeps the field's default sentinel.
-            if let Some(engine) = engine {
-                if !engine.is_empty() {
-                    table.engine = engine;
-                }
-            }
-            if default_charset.is_some() || default_collation.is_some() {
-                let (charset, collation) = resolve_table_charset_collation(
-                    default_charset.as_deref(),
-                    default_collation.as_deref(),
-                    &table.charset,
-                    &table.collation,
-                )?;
-                table.charset = charset;
-                table.collation = collation;
-            }
-            if let Some(comment) = comment {
-                crate::storage::schema::check_comment_len(
-                    crate::storage::schema::CommentTarget::Table,
-                    &table_only,
-                    &comment,
-                )?;
-                table.comment = comment;
-            }
-            crate::storage::schema::apply_generic_table_options(
-                &mut table.mysql_table_options,
+            set_table_options_in_candidate(
+                table,
+                engine,
+                default_charset,
+                default_collation,
+                comment,
                 generic,
-            );
+            )?;
             table.bump_schema_version();
         }
         if zone_options_changed {
@@ -7708,9 +7704,18 @@ impl Database {
         column: ColumnDef,
     ) -> Result<(Arc<TableSchema>, TableSchema, bool), QueryError> {
         let table = self.table_for_column_change(table_name)?;
-        self.reject_policy_dependency_column_ddl(&table)?;
+        let (candidate, copy_required) = self.modify_column_candidate(&table, column)?;
+        Ok((table, candidate, copy_required))
+    }
+
+    fn modify_column_candidate(
+        &self,
+        table: &TableSchema,
+        column: ColumnDef,
+    ) -> Result<(TableSchema, bool), QueryError> {
+        self.reject_policy_dependency_column_ddl(table)?;
         let old_name = column.name.clone();
-        let mut new_schema = column_def_to_schema_in_table(column, &table, Some(&old_name))?;
+        let mut new_schema = column_def_to_schema_in_table(column, table, Some(&old_name))?;
         let pos = table
             .columns
             .iter()
@@ -7729,16 +7734,16 @@ impl Database {
             &table.charset,
             &table.collation,
         )?;
-        preserve_primary_key_not_null(&table, pos, &mut new_schema);
-        self.reject_generated_storedness_change(&table, pos, &new_schema)?;
-        self.reject_functional_index_type_change(&table, pos, &new_schema)?;
-        self.reject_foreign_key_column_change(&table, pos, &new_schema)?;
-        self.reject_vector_index_column_change(&table, pos, &new_schema)?;
+        preserve_primary_key_not_null(table, pos, &mut new_schema);
+        self.reject_generated_storedness_change(table, pos, &new_schema)?;
+        self.reject_functional_index_type_change(table, pos, &new_schema)?;
+        self.reject_foreign_key_column_change(table, pos, &new_schema)?;
+        self.reject_vector_index_column_change(table, pos, &new_schema)?;
         let copy_required = column_change_requires_copy(&table.columns[pos], &new_schema);
-        let mut candidate = table.as_ref().clone();
+        let mut candidate = table.clone();
         apply_column_def_preserving_identity(&mut candidate.columns[pos], new_schema.clone());
         finish_column_change_candidate(&mut candidate, copy_required, new_schema.auto_increment)?;
-        Ok((table, candidate, copy_required))
+        Ok((candidate, copy_required))
     }
 
     fn prepare_change_column_candidate(
@@ -7748,8 +7753,18 @@ impl Database {
         column: ColumnDef,
     ) -> Result<(Arc<TableSchema>, TableSchema, bool), QueryError> {
         let table = self.table_for_column_change(table_name)?;
-        self.reject_policy_dependency_column_ddl(&table)?;
-        let mut new_schema = column_def_to_schema_in_table(column, &table, Some(old_name))?;
+        let (candidate, copy_required) = self.change_column_candidate(&table, old_name, column)?;
+        Ok((table, candidate, copy_required))
+    }
+
+    fn change_column_candidate(
+        &self,
+        table: &TableSchema,
+        old_name: &str,
+        column: ColumnDef,
+    ) -> Result<(TableSchema, bool), QueryError> {
+        self.reject_policy_dependency_column_ddl(table)?;
+        let mut new_schema = column_def_to_schema_in_table(column, table, Some(old_name))?;
         let pos = table
             .columns
             .iter()
@@ -7766,10 +7781,10 @@ impl Database {
             &table.charset,
             &table.collation,
         )?;
-        preserve_primary_key_not_null(&table, pos, &mut new_schema);
-        self.reject_generated_storedness_change(&table, pos, &new_schema)?;
-        self.reject_foreign_key_column_change(&table, pos, &new_schema)?;
-        self.reject_vector_index_column_change(&table, pos, &new_schema)?;
+        preserve_primary_key_not_null(table, pos, &mut new_schema);
+        self.reject_generated_storedness_change(table, pos, &new_schema)?;
+        self.reject_foreign_key_column_change(table, pos, &new_schema)?;
+        self.reject_vector_index_column_change(table, pos, &new_schema)?;
         let old_col_name = table.columns[pos].name.clone();
         if !old_col_name.eq_ignore_ascii_case(&new_schema.name)
             && table.columns.iter().any(|c| {
@@ -7782,12 +7797,12 @@ impl Database {
             ));
         }
         if !new_schema.name.eq_ignore_ascii_case(&old_col_name) {
-            self.reject_functional_index_rename(&table, &old_col_name)?;
+            self.reject_functional_index_rename(table, &old_col_name)?;
         } else {
-            self.reject_functional_index_type_change(&table, pos, &new_schema)?;
+            self.reject_functional_index_type_change(table, pos, &new_schema)?;
         }
         let copy_required = column_change_requires_copy(&table.columns[pos], &new_schema);
-        let mut candidate = table.as_ref().clone();
+        let mut candidate = table.clone();
         apply_column_def_preserving_identity(&mut candidate.columns[pos], new_schema.clone());
         let new_col_name = candidate.columns[pos].name.clone();
         if !old_col_name.eq_ignore_ascii_case(&new_col_name) {
@@ -7831,7 +7846,7 @@ impl Database {
             rename_partition_column_references(&mut candidate, &old_col_name, &new_col_name)?;
         }
         finish_column_change_candidate(&mut candidate, copy_required, new_schema.auto_increment)?;
-        Ok((table, candidate, copy_required))
+        Ok((candidate, copy_required))
     }
 
     /// MySQL forbids flipping a generated column's storedness in place
@@ -8707,7 +8722,9 @@ impl Database {
         let _job_cancel_scope = crate::engine::cancel::enter(job.cancel_token.clone());
         let online_rows =
             parking_lot::Mutex::new(OnlineCopyRows::new(self.data_dir(), job.job_id)?);
-        let mut _final_hold = None;
+        let mut final_hold = None;
+        let mut copy_handles = DetachedCopyHandles::default();
+        let mut retired_zone = None;
         // RC writer transactions do not retain undo for the source scan.
         // Register before choosing the writer view, atomically with purge.
         let _source_snapshot = StorageReadSnapshot::new(self);
@@ -9258,10 +9275,9 @@ impl Database {
                                 // outside flush, including when COPY drops it.
                                 guard.retain_file(&self.overflow_path(old_table.id))?;
                                 guard.pending = true;
-                                self.flush_copy_pages_without_sync(&old_table)?;
                                 self.flush_copy_pages_without_sync(&shadow_table)?;
                             }
-                            _final_hold = Some(held);
+                            final_hold = Some(held);
                             break;
                         }
                         // A new optional file needs a durable binding. Prepare
@@ -9324,9 +9340,17 @@ impl Database {
             // Publish their private handles instead of evicting and reopening
             // them as empty trees. All fallible build work has finished.
             if self.config.durability == DurabilityMode::Memory {
-                self.publish_memory_copy(&old_table, &candidate, shadow_id, ddl_txn)?;
+                self.publish_memory_copy(
+                    &old_table,
+                    &candidate,
+                    shadow_id,
+                    ddl_txn,
+                    &mut copy_handles,
+                )?;
+                retired_zone =
+                    self.detach_replaced_zone_map(old_table.id, old_table.active_generation)?;
                 published = true;
-                self.evict_table_vector_graphs(old_table.id);
+                self.evict_table_vector_graph_handles(old_table.id, online_barrier.is_some());
                 for (name, graph) in memory_graphs {
                     self.note_vector_snapshot_change(&graph);
                     self.vector_indexes.write().insert(
@@ -9342,13 +9366,13 @@ impl Database {
                 self.finish_shadow_generation_intent(&intent)?;
                 return Ok(warnings);
             }
-            self.evict_table_vector_graphs(old_table.id);
-            self.evict_table_vector_graphs(shadow_id);
+            self.evict_table_vector_graph_handles(old_table.id, online_barrier.is_some());
+            self.evict_table_vector_graph_handles(shadow_id, online_barrier.is_some());
             // The links and directory durability were prepared outside X.
             // Final-tail pages are already written, with redo pinned until the
             // deferred data fsync completes after releasing source exclusion.
-            self.invalidate_generation_handles(&old_table)?;
-            self.invalidate_generation_handles(&shadow_table)?;
+            self.detach_copy_generation_handles(&old_table, &mut copy_handles);
+            self.detach_copy_generation_handles(&shadow_table, &mut copy_handles);
             let file_swap = prepared_files
                 .as_ref()
                 .expect("durable COPY binding")
@@ -9440,7 +9464,7 @@ impl Database {
                 ));
                 return Err(err);
             }
-            self.invalidate_generation_handles(&shadow_table)?;
+            self.detach_copy_generation_handles(&shadow_table, &mut copy_handles);
             #[cfg(test)]
             self.copy_file_test_point(4)?;
             #[cfg(test)]
@@ -9451,7 +9475,7 @@ impl Database {
             // A background opener can have cached the source path between
             // the first eviction and catalog publication. Drain it before
             // releasing MDL; in-flight cold opens are fenced by the epoch.
-            self.invalidate_generation_handles(&old_table)?;
+            self.detach_copy_generation_handles(&old_table, &mut copy_handles);
             for (name, graph) in memory_graphs {
                 self.note_vector_snapshot_change(&graph);
                 self.vector_indexes.write().insert(
@@ -9471,7 +9495,8 @@ impl Database {
             self.primary_definition_highwater
                 .fetch_max(self.visible_scn(), Ordering::Release);
             if online_barrier.is_some() {
-                self.forget_zone_map(old_table.id)?;
+                retired_zone =
+                    self.detach_replaced_zone_map(old_table.id, old_table.active_generation)?;
                 let mut retired = job.retired_files.lock().unwrap_or_else(|p| p.into_inner());
                 retired.extend(
                     file_swap
@@ -9498,7 +9523,26 @@ impl Database {
             Ok(warnings)
         })();
 
+        if let Some((owner, lock)) = online_barrier {
+            // Only the hidden heap and future FULLTEXT counter namespaces
+            // need undo. The source must be writable while that undo runs.
+            if result.is_err()
+                && !deciding
+                && lock != crate::parser::AlterLock::Shared
+                && self
+                    .table_locks_sharded
+                    .holds_exclusive(ddl_txn_id, old_table.id)
+            {
+                self.table_locks_sharded
+                    .downgrade_exclusive_to_intent_shared(ddl_txn_id, old_table.id)?;
+            }
+            self.release_mdl_duration(owner, MdlDuration::Transaction);
+            self.notify_non_row_lock_waiters();
+        }
+        drop(final_hold);
         if result.is_err() && !deciding {
+            #[cfg(test)]
+            self.copy_file_test_point(7)?;
             let active = self
                 .txns
                 .read()
@@ -9508,11 +9552,21 @@ impl Database {
                 let _ = self.rollback_txn(ddl_txn_id);
             }
         }
-        if let Some((owner, _)) = online_barrier {
-            self.release_mdl_duration(owner, MdlDuration::Transaction);
-            self.notify_non_row_lock_waiters();
+        if let Some(map) = retired_zone {
+            self.discard_replaced_zone_map(&map)?;
         }
-        drop(_final_hold);
+        if published && self.config.durability == DurabilityMode::Memory {
+            for heap in &copy_handles.heaps {
+                heap.write().discard_without_flush();
+            }
+            for index in &copy_handles.indexes {
+                index.write().discard_without_flush();
+            }
+            for overflow in &copy_handles.overflows {
+                overflow.write().discard_without_flush();
+            }
+        }
+        drop(copy_handles);
         if deciding && result.is_err() {
             // Preserve all files and redo once a catalog decision was attempted.
             // A committed writeback error also requires restart, not cleanup.
@@ -9545,6 +9599,16 @@ impl Database {
             let _ = self.remove_index_cache_entry(shadow_id, &index.name);
         }
         if published {
+            if let Some(files) = &prepared_files {
+                for (path, _) in files
+                    .swap
+                    .old_to_backup
+                    .iter()
+                    .chain(&files.swap.shadow_to_live)
+                {
+                    self.buffer_pool.discard_pages_for_path(path)?;
+                }
+            }
             self.evict_table_vector_graphs(shadow_id);
             for index in shadow_table
                 .indexes
@@ -9604,6 +9668,7 @@ impl Database {
         target: &TableSchema,
         shadow_id: u64,
         txn: TxnView,
+        retired: &mut DetachedCopyHandles,
     ) -> Result<(), QueryError> {
         let heap = self.heap_handle(shadow_id)?;
         let indexes = target
@@ -9635,14 +9700,16 @@ impl Database {
             self.invalidate_storage_handle_open_epoch(source.id);
             self.invalidate_storage_handle_open_epoch(shadow_id);
             cache.remove(&shadow_id);
-            cache.insert(source.id, heap);
+            if let Some(old) = cache.insert(source.id, heap) {
+                retired.heaps.push(old);
+            }
         }
         {
             let mut cache = self.overflow_cache.write();
             self.invalidate_storage_handle_open_epoch(source.id);
             self.invalidate_storage_handle_open_epoch(shadow_id);
             let overflow = cache.remove(&shadow_id);
-            cache.remove(&source.id);
+            retired.overflows.extend(cache.remove(&source.id));
             if let Some(overflow) = overflow {
                 overflow.write().table_id = source.id;
                 cache.insert(source.id, overflow);
@@ -9652,12 +9719,18 @@ impl Database {
             let mut cache = self.index_cache.write();
             self.invalidate_storage_handle_open_epoch(source.id);
             self.invalidate_storage_handle_open_epoch(shadow_id);
-            cache.retain(|(id, _), _| *id != source.id && *id != shadow_id);
+            for index in &source.indexes {
+                retired
+                    .indexes
+                    .extend(cache.remove(&(source.id, normalize_name(&index.name))));
+            }
+            for (name, _) in &indexes {
+                cache.remove(&(shadow_id, name.clone()));
+            }
             for (name, handle) in indexes {
                 cache.insert((source.id, name), handle);
             }
         }
-        self.forget_zone_map(source.id)?;
         self.table_locks_sharded
             .set_schema_floor(source.id, target.schema_version);
         Ok(())
@@ -10871,6 +10944,119 @@ impl Database {
         Ok(())
     }
 
+    fn rename_column_in_candidate(
+        &self,
+        table: &mut TableSchema,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<String, QueryError> {
+        validate_mysql_identifier(new_name)?;
+        let pos = table
+            .columns
+            .iter()
+            .position(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(old_name))
+            .ok_or_else(|| {
+                error(
+                    crate::error::catalog::ER_BAD_FIELD_ERROR,
+                    format!("unknown column '{old_name}'"),
+                )
+            })?;
+        let old_col_name = table.columns[pos].name.clone();
+        // S7 — reject renaming to a name another column already uses
+        // (1060). A single-action `RENAME COLUMN` skips the multi-action
+        // pre-flight in `validate_alter_table_actions`, so without this
+        // check it silently produced two columns with the same name.
+        if !old_col_name.eq_ignore_ascii_case(new_name)
+            && table
+                .columns
+                .iter()
+                .any(|c| c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(new_name))
+        {
+            return Err(error(
+                crate::error::catalog::ER_DUP_FIELDNAME,
+                format!("duplicate column name '{new_name}'"),
+            ));
+        }
+        // Block rename when a functional index references the
+        // column — the persisted expression SQL still names the
+        // old column, and silently rewriting expressions is
+        // fragile. MySQL surfaces error 3855 here; we mirror that.
+        let old_lower = old_col_name.to_ascii_lowercase();
+        if table.indexes.iter().any(|idx| {
+            idx.key_expressions
+                .iter()
+                .flatten()
+                .any(|expr| expr.referenced_columns.iter().any(|c| c == &old_lower))
+        }) {
+            return Err(error(crate::error::catalog::ER_DEPENDENT_BY_PARTITION_FUNC,
+                format!(
+                    "column '{old_col_name}' has a functional index dependency and cannot be renamed",
+                ),
+            ));
+        }
+        table.columns[pos].name = new_name.to_string();
+        for pk in &mut table.primary_key {
+            if pk.eq_ignore_ascii_case(&old_col_name) {
+                *pk = new_name.to_string();
+            }
+        }
+        for index in &mut table.indexes {
+            for (col_pos, col) in index.columns.iter_mut().enumerate() {
+                // Only rewrite plain column parts; expression parts
+                // hold expression SQL in `columns[col_pos]`.
+                if index
+                    .key_expressions
+                    .get(col_pos)
+                    .and_then(Option::as_ref)
+                    .is_none()
+                    && col.eq_ignore_ascii_case(&old_col_name)
+                {
+                    *col = new_name.to_string();
+                }
+            }
+        }
+        for index in &mut table.indexes {
+            for column in &mut index.included_columns {
+                if column.eq_ignore_ascii_case(&old_col_name) {
+                    *column = new_name.to_string();
+                }
+            }
+        }
+        // Propagate the rename into this table's own outbound foreign
+        // keys (child-side columns). MySQL 8.0 updates FK definitions
+        // when a participating column is renamed; without this the FK's
+        // `columns` string dangles, `build_fk_runtime`'s `column_index`
+        // lookup silently fails, and enforcement breaks (plus the
+        // persisted DD keeps the stale name across restart).
+        for fk in &mut table.foreign_keys {
+            if fk.referenced_database.eq_ignore_ascii_case(&table.database)
+                && fk.referenced_table.eq_ignore_ascii_case(&table.name)
+            {
+                for column in &mut fk.referenced_columns {
+                    if column.eq_ignore_ascii_case(&old_col_name) {
+                        *column = new_name.to_string();
+                    }
+                }
+            }
+            for col in &mut fk.columns {
+                if col.eq_ignore_ascii_case(&old_col_name) {
+                    *col = new_name.to_string();
+                }
+            }
+        }
+        rename_check_constraint_column_references(table, &old_col_name, new_name)?;
+        rename_column_expression_references(table, &old_col_name, new_name)?;
+        // P1-11: propagate the rename into PARTITION BY / SUBPARTITION BY.
+        // Previously `partitioning.columns` and `expr_sql` kept the old
+        // name, so SHOW CREATE TABLE printed a stale definition, the
+        // runtime router failed to resolve the column, and the persisted
+        // expression could not reparse against the renamed columns.
+        rename_partition_column_references(table, &old_col_name, new_name)?;
+        validate_and_prepare_generated_columns(table)?;
+        table.build_column_index();
+        Ok(old_col_name)
+    }
+
     pub fn rename_column(
         &self,
         table_name: &str,
@@ -10900,101 +11086,7 @@ impl Database {
                 .get_mut(&key)
                 .ok_or_else(|| ddl_table_not_found(&table_name))?;
             let table = Arc::make_mut(table_arc);
-            let pos = table
-                .columns
-                .iter()
-                .position(|c| {
-                    c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(old_name)
-                })
-                .ok_or_else(|| {
-                    error(
-                        crate::error::catalog::ER_BAD_FIELD_ERROR,
-                        format!("unknown column '{old_name}'"),
-                    )
-                })?;
-            let old_col_name = table.columns[pos].name.clone();
-            // S7 — reject renaming to a name another column already uses
-            // (1060). A single-action `RENAME COLUMN` skips the multi-action
-            // pre-flight in `validate_alter_table_actions`, so without this
-            // check it silently produced two columns with the same name.
-            if !old_col_name.eq_ignore_ascii_case(new_name)
-                && table.columns.iter().any(|c| {
-                    c.state != ColumnState::Dropped && c.name.eq_ignore_ascii_case(new_name)
-                })
-            {
-                return Err(error(
-                    crate::error::catalog::ER_DUP_FIELDNAME,
-                    format!("duplicate column name '{new_name}'"),
-                ));
-            }
-            // Block rename when a functional index references the
-            // column — the persisted expression SQL still names the
-            // old column, and silently rewriting expressions is
-            // fragile. MySQL surfaces error 3855 here; we mirror that.
-            let old_lower = old_col_name.to_ascii_lowercase();
-            if table.indexes.iter().any(|idx| {
-                idx.key_expressions
-                    .iter()
-                    .flatten()
-                    .any(|expr| expr.referenced_columns.iter().any(|c| c == &old_lower))
-            }) {
-                return Err(error(crate::error::catalog::ER_DEPENDENT_BY_PARTITION_FUNC,
-                    format!(
-                        "column '{old_col_name}' has a functional index dependency and cannot be renamed",
-                    ),
-                ));
-            }
-            table.columns[pos].name = new_name.to_string();
-            for pk in &mut table.primary_key {
-                if pk.eq_ignore_ascii_case(&old_col_name) {
-                    *pk = new_name.to_string();
-                }
-            }
-            for index in &mut table.indexes {
-                for (col_pos, col) in index.columns.iter_mut().enumerate() {
-                    // Only rewrite plain column parts; expression parts
-                    // hold expression SQL in `columns[col_pos]`.
-                    if index
-                        .key_expressions
-                        .get(col_pos)
-                        .and_then(Option::as_ref)
-                        .is_none()
-                        && col.eq_ignore_ascii_case(&old_col_name)
-                    {
-                        *col = new_name.to_string();
-                    }
-                }
-            }
-            for index in &mut table.indexes {
-                for column in &mut index.included_columns {
-                    if column.eq_ignore_ascii_case(&old_col_name) {
-                        *column = new_name.to_string();
-                    }
-                }
-            }
-            // Propagate the rename into this table's own outbound foreign
-            // keys (child-side columns). MySQL 8.0 updates FK definitions
-            // when a participating column is renamed; without this the FK's
-            // `columns` string dangles, `build_fk_runtime`'s `column_index`
-            // lookup silently fails, and enforcement breaks (plus the
-            // persisted DD keeps the stale name across restart).
-            for fk in &mut table.foreign_keys {
-                for col in &mut fk.columns {
-                    if col.eq_ignore_ascii_case(&old_col_name) {
-                        *col = new_name.to_string();
-                    }
-                }
-            }
-            rename_check_constraint_column_references(table, &old_col_name, new_name)?;
-            rename_column_expression_references(table, &old_col_name, new_name)?;
-            // P1-11: propagate the rename into PARTITION BY / SUBPARTITION BY.
-            // Previously `partitioning.columns` and `expr_sql` kept the old
-            // name, so SHOW CREATE TABLE printed a stale definition, the
-            // runtime router failed to resolve the column, and the persisted
-            // expression could not reparse against the renamed columns.
-            rename_partition_column_references(table, &old_col_name, new_name)?;
-            validate_and_prepare_generated_columns(table)?;
-            table.build_column_index();
+            let old_col_name = self.rename_column_in_candidate(table, old_name, new_name)?;
             table.bump_schema_version();
             changed_table_ids.push(table.id);
             // If this table is referenced as a parent, other tables' FK

@@ -12,6 +12,7 @@ pub(super) struct AlterExecutionPlan {
     pub(super) metadata_atomic: bool,
     pub(super) read_compatible_metadata: bool,
     pub(super) online_drop_column: bool,
+    pub(super) index_retirement: bool,
 }
 
 /// One immutable catalog replacement, with no row-layout or resource-lifetime
@@ -62,9 +63,8 @@ pub(super) fn plan_persistent_alter(
     stmt: &AlterTable,
 ) -> Result<AlterExecutionPlan, QueryError> {
     let table = qualify_persistent_table_name(session, &stmt.table);
-    let mut constraints = stmt.partition_actions.is_empty()
-        && Database::constraint_alter_supported(&stmt.actions)
-        && stmt.algorithm != AlterAlgorithm::Copy;
+    let mut constraints =
+        stmt.partition_actions.is_empty() && Database::constraint_alter_supported(&stmt.actions);
     let indexes = !stmt.actions.is_empty()
         && stmt
             .actions
@@ -144,17 +144,36 @@ pub(super) fn plan_persistent_alter(
             db.alter_action_is_metadata_reversible(&table, a)
                 .unwrap_or(false)
         });
-    let column_validation = validation_scan
+    if stmt.actions.iter().any(|action| {
+        matches!(
+            action,
+            AlterAction::AddColumn(_) | AlterAction::DropColumn(_)
+        )
+    }) {
+        constraints &= metadata_atomic;
+    }
+    let inline_checks = stmt.actions.iter().any(|action| match action {
+        AlterAction::ModifyColumn(column)
+        | AlterAction::ChangeColumn {
+            new_def: column, ..
+        } => column.checks.iter().any(|check| check.enforced),
+        _ => false,
+    });
+    let column_validation = (validation_scan || inline_checks)
         && metadata_atomic
         && stmt.algorithm != AlterAlgorithm::Copy
         && stmt.partition_actions.is_empty()
-        && stmt.actions.iter().all(|action| match action {
-            AlterAction::ModifyColumn(column) => column.checks.is_empty(),
-            AlterAction::ChangeColumn { old_name, new_def } => {
-                old_name.eq_ignore_ascii_case(&new_def.name) && new_def.checks.is_empty()
-            }
-            AlterAction::MoveColumn { .. } => true,
-            _ => false,
+        && stmt.actions.iter().all(|action| {
+            matches!(
+                action,
+                AlterAction::ModifyColumn(_) | AlterAction::ChangeColumn { .. }
+            ) || Database::constraint_alter_metadata_supported(action)
+                || matches!(
+                    action,
+                    AlterAction::AddCheck(_)
+                        | AlterAction::AlterCheck { .. }
+                        | AlterAction::DropCheck { .. }
+                )
         });
     constraints |= column_validation;
     let fused_shape = stmt.actions.iter().all(|a| {
@@ -195,7 +214,8 @@ pub(super) fn plan_persistent_alter(
     if compound_copy {
         required = AlterAlgorithm::Copy;
     }
-    let physical_copy = required == AlterAlgorithm::Copy || stmt.algorithm == AlterAlgorithm::Copy;
+    let physical_copy = required == AlterAlgorithm::Copy
+        || (stmt.algorithm == AlterAlgorithm::Copy && !constraints);
     let online_drop_column = !physical_copy
         && stmt.partition_actions.is_empty()
         && stmt.lock != AlterLock::Exclusive
@@ -252,11 +272,22 @@ pub(super) fn plan_persistent_alter(
         && stmt.partition_actions.is_empty()
         && read_compatible_column_action(stmt).is_some();
     let read_compatible_metadata = !physical_copy
+        && !constraints
         && (read_compatible_metadata(stmt) || read_compatible_column)
         && stmt.lock != AlterLock::Exclusive;
+    let index_retirement = !physical_copy
+        && stmt.partition_actions.is_empty()
+        && matches!(stmt.lock, AlterLock::None | AlterLock::Default)
+        && matches!(
+            stmt.actions.as_slice(),
+            [AlterAction::DropIndex(_) | AlterAction::DropPrimaryKey]
+        );
     let mdl = if read_compatible_metadata {
         MdlLockType::SharedNoWrite
-    } else if online_drop_column || (partition_shared_build && stmt.lock != AlterLock::Exclusive) {
+    } else if index_retirement
+        || online_drop_column
+        || (partition_shared_build && stmt.lock != AlterLock::Exclusive)
+    {
         // A separate transaction-duration SNW ticket is acquired by the
         // executor; retain SU to serialize competing DDL.
         MdlLockType::SharedUpgradable
@@ -286,6 +317,7 @@ pub(super) fn plan_persistent_alter(
         metadata_atomic,
         read_compatible_metadata,
         online_drop_column,
+        index_retirement,
     })
 }
 

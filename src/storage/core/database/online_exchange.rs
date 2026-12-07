@@ -442,35 +442,13 @@ impl Database {
                 lock_type: mode,
             })
             .collect::<Vec<_>>();
-        let started = Instant::now();
-        let result = (|| loop {
-            Self::check_alter_copy_cancelled(job)?;
-            crate::engine::cancel::check_cancelled()?;
-            self.ensure_operational()?;
-            match self.acquire_mdl(
-                owner,
-                Some(owner),
-                MdlDuration::Transaction,
-                requests.clone(),
-                "ddl/exchange/publication",
-            ) {
-                Ok(()) => return Ok(()),
-                Err(err) if is_lock_wait_pending_error(&err) => {
-                    if started.elapsed() >= timeout {
-                        return Err(error(
-                            crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                            "EXCHANGE timed out waiting for metadata locks",
-                        ));
-                    }
-                    self.wait_for_ddl_signal(timeout.saturating_sub(started.elapsed()))?;
-                }
-                Err(err) => return Err(err),
-            }
-        })();
-        if result.is_err() {
-            self.mdl.clear_pending_for_owner(owner);
-        }
-        result
+        self.wait_for_online_ddl_mdl(
+            owner,
+            &requests,
+            Some(timeout),
+            "ddl/exchange/publication",
+            || Self::check_alter_copy_cancelled(job),
+        )
     }
 
     fn exchange_read_barrier(

@@ -346,6 +346,20 @@ impl OnlineConstraintValidation {
         values: Option<&[Value]>,
         initial: bool,
     ) -> Result<(), QueryError> {
+        let padded_values;
+        let values = match values {
+            Some(values)
+                if table_id == self.child.id && values.len() < self.child.columns.len() =>
+            {
+                padded_values = {
+                    let mut row = values.to_vec();
+                    Database::pad_full_row_to_schema(&mut row, &self.child);
+                    row
+                };
+                Some(padded_values.as_slice())
+            }
+            _ => values,
+        };
         if table_id == self.child.id {
             self.replace_column_values(location, values, false)?;
             for state in &mut self.checks {
@@ -456,6 +470,24 @@ impl OnlineConstraintValidation {
     }
 }
 
+fn add_checks_to_constraint_candidate(
+    candidate: &mut TableSchema,
+    definitions: Vec<crate::parser::CheckConstraintDef>,
+    validate: &mut BTreeSet<String>,
+) -> Result<(), QueryError> {
+    if !definitions.is_empty() {
+        let checks = build_check_constraints_for_table(
+            candidate,
+            definitions,
+            Some(&candidate.check_constraints),
+            None,
+        )?;
+        validate.extend(checks.iter().map(|check| check.name.clone()));
+        candidate.check_constraints.extend(checks);
+    }
+    Ok(())
+}
+
 impl Database {
     #[cfg(test)]
     pub(crate) fn with_constraint_validation_limit_for_test<T>(
@@ -491,20 +523,40 @@ impl Database {
         ]
     }
 
-    /// Shared by statement MDL, capability checks and dispatch. Constraint-only
-    /// compound ALTERs publish one candidate; unrelated action mixes stay offline.
+    pub(crate) fn constraint_alter_metadata_supported(action: &crate::parser::AlterAction) -> bool {
+        use crate::parser::AlterAction as A;
+        matches!(
+            action,
+            A::MoveColumn { .. }
+                | A::SetColumnDefault { .. }
+                | A::SetColumnComment { .. }
+                | A::SetColumnVisibility { .. }
+                | A::AlterIndexVisibility { .. }
+                | A::SetStorageProperties { .. }
+                | A::AddColumn(_)
+                | A::DropColumn(_)
+                | A::RenameColumn { .. }
+                | A::RenameIndex { .. }
+                | A::SetTableOptions { .. }
+                | A::Noop { .. }
+        )
+    }
+
     pub(crate) fn constraint_alter_supported(actions: &[crate::parser::AlterAction]) -> bool {
         use crate::parser::AlterAction as A;
-        !actions.is_empty()
-            && actions.iter().all(|a| {
-                matches!(
-                    a,
-                    A::AddCheck(_)
-                        | A::AlterCheck { .. }
-                        | A::DropCheck { .. }
-                        | A::AddForeignKey(_)
-                        | A::DropForeignKey { .. }
-                )
+        let constraint = |action: &A| {
+            matches!(
+                action,
+                A::AddCheck(_)
+                    | A::AlterCheck { .. }
+                    | A::DropCheck { .. }
+                    | A::AddForeignKey(_)
+                    | A::DropForeignKey { .. }
+            )
+        };
+        actions.iter().any(constraint)
+            && actions.iter().all(|action| {
+                constraint(action) || Self::constraint_alter_metadata_supported(action)
             })
     }
 
@@ -521,6 +573,7 @@ impl Database {
                     action,
                     crate::parser::AlterAction::ModifyColumn(_)
                         | crate::parser::AlterAction::ChangeColumn { .. }
+                        | crate::parser::AlterAction::RenameColumn { .. }
                 )
             });
             if column_change {
@@ -540,6 +593,9 @@ impl Database {
                             include_foreign_keys: true,
                             ..
                         } => fk.name.eq_ignore_ascii_case(name),
+                        crate::parser::AlterAction::RenameIndex { old_name, .. } => {
+                            fk.backing_index.eq_ignore_ascii_case(old_name)
+                        }
                         _ => false,
                     })
                 {
@@ -579,7 +635,6 @@ impl Database {
                 self.fk_table_descriptor(&table_key(&database, &table))?;
             }
         }
-        let catalog = self.catalog_read()?;
         let mut candidate = source.clone();
         let mut indexes = Vec::new();
         let mut checks_to_validate = BTreeSet::new();
@@ -587,46 +642,125 @@ impl Database {
         for action in actions {
             match action {
                 A::ModifyColumn(def) | A::ChangeColumn { new_def: def, .. } => {
-                    let name = match action {
-                        A::ChangeColumn { old_name, .. } => old_name,
-                        _ => &def.name,
+                    let mut def = def.clone();
+                    let checks = std::mem::take(&mut def.checks);
+                    let position = match action {
+                        A::ChangeColumn { old_name, .. } => candidate.column_index(old_name)?,
+                        _ => candidate.column_index(&def.name)?,
                     };
-                    let position = candidate.column_index(name)?;
-                    let mut column = column_def_to_schema_in_table(def.clone(), &candidate, Some(name))?;
-                    preserve_primary_key_not_null(&candidate, position, &mut column);
-                    apply_column_charset_for_alter(
-                        &mut column,
+                    let (mut next, _) = match action {
+                        A::ChangeColumn { old_name, .. } => {
+                            self.change_column_candidate(&candidate, old_name, def)?
+                        }
+                        _ => self.modify_column_candidate(&candidate, def)?,
+                    };
+                    if column_change_requires_physical_copy(
                         &candidate.columns[position],
-                        &candidate.charset,
-                        &candidate.collation,
-                    )?;
-                    if !column.name.eq_ignore_ascii_case(name)
-                        || !def.checks.is_empty()
-                        || column_change_requires_physical_copy(
-                            &candidate.columns[position],
-                            &column,
-                        )
-                    {
-                        return Err(error(crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON, "online column validation requires unchanged physical encoding and column identity"));
+                        &next.columns[position],
+                    ) {
+                        return Err(error(
+                            crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON,
+                            "online column validation requires unchanged physical encoding",
+                        ));
                     }
-                    self.reject_generated_storedness_change(&candidate, position, &column)?;
-                    self.reject_functional_index_type_change(&candidate, position, &column)?;
-                    self.reject_foreign_key_column_change(&candidate, position, &column)?;
-                    self.reject_vector_index_column_change(&candidate, position, &column)?;
-                    apply_column_def_preserving_identity(&mut candidate.columns[position], column);
+                    add_checks_to_constraint_candidate(&mut next, checks, &mut checks_to_validate)?;
+                    candidate = next;
+                }
+                A::AddColumn(def) => {
+                    let column = prepare_added_column(&candidate, def.clone())?;
+                    append_instant_column(&mut candidate, column)?;
+                    candidate.publish_new_row_layout()?;
+                    candidate.build_column_index();
+                    add_checks_to_constraint_candidate(
+                        &mut candidate,
+                        def.checks.clone(),
+                        &mut checks_to_validate,
+                    )?;
+                }
+                A::DropColumn(name) => {
+                    let (drops, rebuilds) = plan_index_cascade_for_drop_column(&candidate, name)?;
+                    if !drops.is_empty() || !rebuilds.is_empty() {
+                        return Err(error(
+                            crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON,
+                            "constraint validation cannot retire indexes in the same plan",
+                        ));
+                    }
+                    candidate = self.drop_column_candidate(&candidate, name)?;
+                }
+                A::RenameColumn { old_name, new_name } => {
+                    self.reject_policy_dependency_column_ddl(&candidate)?;
+                    self.rename_column_in_candidate(&mut candidate, old_name, new_name)?;
+                }
+                A::RenameIndex { old_name, new_name } => {
+                    rename_index_in_candidate(&mut candidate, old_name, new_name)?;
+                }
+                A::Noop { .. } => {}
+                A::SetTableOptions {
+                    default_charset,
+                    default_collation,
+                    comment,
+                    generic,
+                } => {
+                    let mut generic = generic.clone();
+                    let engine = generic
+                        .iter()
+                        .position(|(name, _)| name.eq_ignore_ascii_case("ENGINE"))
+                        .map(|position| generic.remove(position).1);
+                    set_table_options_in_candidate(
+                        &mut candidate,
+                        engine,
+                        default_charset.clone(),
+                        default_collation.clone(),
+                        comment.clone(),
+                        generic,
+                    )?;
                 }
                 A::MoveColumn { column, position } => {
-                    move_column_in_candidate(&mut candidate, column, position)?
+                    move_column_in_candidate(&mut candidate, column, position)?;
+                    candidate.build_column_index();
+                }
+                A::SetColumnDefault { column, default } => {
+                    let position = candidate.column_index(column)?;
+                    set_column_default_in_candidate(
+                        &mut candidate,
+                        position,
+                        column,
+                        default.clone(),
+                        true,
+                    )?;
+                    validate_and_prepare_generated_columns(&mut candidate)?;
+                }
+                A::SetColumnComment { column, comment } => {
+                    let position = candidate.column_index(column)?;
+                    crate::storage::schema::check_comment_len(
+                        crate::storage::schema::CommentTarget::Field,
+                        column,
+                        comment,
+                    )?;
+                    candidate.columns[position].comment.clone_from(comment);
+                }
+                A::SetColumnVisibility { column, invisible } => {
+                    let position = candidate.column_index(column)?;
+                    candidate.columns[position].invisible = *invisible;
+                    ensure_table_keeps_visible_column(&candidate)?;
+                }
+                A::AlterIndexVisibility { name, visible } => {
+                    set_index_visibility_in_candidate(&mut candidate, name, *visible)?;
+                }
+                A::SetStorageProperties { pctfree, pctused } => {
+                    if let Some(value) = pctfree {
+                        candidate.pctfree = (*value).min(50);
+                    }
+                    if let Some(value) = pctused {
+                        candidate.pctused = (*value).min(50);
+                    }
                 }
                 A::AddCheck(def) => {
-                    let checks = build_check_constraints_for_table(
-                        &candidate,
+                    add_checks_to_constraint_candidate(
+                        &mut candidate,
                         vec![def.clone()],
-                        Some(&candidate.check_constraints),
-                        None,
+                        &mut checks_to_validate,
                     )?;
-                    checks_to_validate.extend(checks.iter().map(|check| check.name.clone()));
-                    candidate.check_constraints.extend(checks);
                 }
                 A::AlterCheck { name, enforced } => {
                     let check = candidate
@@ -706,7 +840,7 @@ impl Database {
                         .map(|i| normalize_name(&i.name))
                         .collect();
                     let (fk, index) = fk_build_one(
-                        &catalog,
+                        &*self.catalog_read()?,
                         &candidate,
                         &indexes,
                         def.clone(),
@@ -725,22 +859,13 @@ impl Database {
         }
         let names = check_constraint_names_in_schema(
             self,
-            &catalog,
+            &*self.catalog_read()?,
             &source.database,
             Some(&source.qualified_name()),
         )?;
         ensure_check_constraint_names_available(&names, &candidate.check_constraints)?;
-        if actions
-            .iter()
-            .any(|action| matches!(action, A::ModifyColumn(_) | A::ChangeColumn { .. }))
-        {
-            candidate.publish_new_row_layout()?;
-            validate_table_column_identifiers(&candidate)?;
-            validate_bit_widths(&candidate)?;
-            validate_row_fits_page(&candidate)?;
-            validate_and_prepare_generated_columns(&mut candidate)?;
-            ensure_table_keeps_visible_column(&candidate)?;
-        }
+        ensure_table_keeps_visible_column(&candidate)?;
+        validate_row_fits_page(&candidate)?;
         candidate.build_column_index();
         indexes.retain(|index| {
             candidate
@@ -755,25 +880,25 @@ impl Database {
         &self,
         names: &[String],
         owner: u64,
+        mode: MdlLockType,
         cleanup: bool,
     ) -> Result<(), QueryError> {
-        let started = Instant::now();
-        let timeout = crate::storage::txn::metadata_wait_timeout();
         let requests: Vec<_> = names
             .iter()
             .map(|name| {
                 let (db, table) = split_table_name(DEFAULT_DATABASE, name);
                 MdlRequest {
                     key: MdlObjectKey::table(&db, &table),
-                    lock_type: MdlLockType::SharedNoWrite,
+                    lock_type: mode,
                 }
             })
             .collect();
-        let mut process_wait = None;
-        loop {
-            if !cleanup {
-                self.ensure_operational()?;
-                crate::engine::cancel::check_cancelled()?;
+        self.wait_for_online_ddl_mdl(
+            owner,
+            &requests,
+            (!cleanup).then(crate::storage::txn::metadata_wait_timeout),
+            "ddl/online-constraint/barrier",
+            || {
                 for name in names {
                     if let Ok(table) = self.table(name) {
                         if let Some(job) = self.active_alter_copy_job(table.id) {
@@ -781,41 +906,9 @@ impl Database {
                         }
                     }
                 }
-            }
-            match self.acquire_mdl(
-                owner,
-                Some(owner),
-                MdlDuration::Transaction,
-                requests.clone(),
-                "ddl/online-constraint/barrier",
-            ) {
-                Ok(()) => return Ok(()),
-                Err(err) if is_lock_wait_pending_error(&err) => {
-                    process_wait.get_or_insert_with(|| {
-                        use crate::engine::process_diagnostics::{WaitEvent, WaitTarget};
-                        let details = crate::storage::mdl::MdlRetryWait {
-                            owner,
-                            requests: requests.clone(),
-                        };
-                        crate::engine::cancel::enter_wait_since(
-                            WaitEvent::MetadataLock,
-                            WaitTarget::MetadataRetry(std::sync::Arc::new(details)),
-                            None,
-                        )
-                    });
-                    self.mdl.clear_pending_for_owner(owner);
-                    self.notify_non_row_lock_waiters();
-                    if !cleanup && started.elapsed() >= timeout {
-                        return Err(error(
-                            crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                            "online constraint timed out waiting for metadata locks",
-                        ));
-                    }
-                    self.wait_for_ddl_signal(Duration::from_millis(10))?;
-                }
-                Err(err) => return Err(err),
-            }
-        }
+                Ok(())
+            },
+        )
     }
 
     fn release_constraint_barrier(
@@ -925,13 +1018,26 @@ impl Database {
         #[cfg(test)]
         CONSTRAINT_LAST_MERGE_WORKERS.with(|n| n.set(0));
         let source = self.table(table_name)?;
-        let publishes_columns = actions.iter().any(|action| {
-            matches!(
-                action,
-                crate::parser::AlterAction::ModifyColumn(_)
-                    | crate::parser::AlterAction::ChangeColumn { .. }
-            )
+        let publishes_metadata = actions.iter().any(|action| {
+            Self::constraint_alter_metadata_supported(action)
+                || matches!(
+                    action,
+                    crate::parser::AlterAction::ModifyColumn(_)
+                        | crate::parser::AlterAction::ChangeColumn { .. }
+                )
         });
+        let rename_indexes = actions
+            .iter()
+            .any(|action| matches!(action, crate::parser::AlterAction::RenameIndex { .. }));
+        let zone_options_changed = actions.iter().any(|action| {
+            matches!(action, crate::parser::AlterAction::SetTableOptions { generic, .. }
+                if generic.iter().any(|(name, _)| name.eq_ignore_ascii_case("ZONE_MAP") || name.eq_ignore_ascii_case("ZONE_SIZE")))
+        });
+        let mode = if rename_indexes || zone_options_changed {
+            MdlLockType::Exclusive
+        } else {
+            MdlLockType::SharedNoWrite
+        };
         if table_ddl_schema_is_read_only(&source.database) {
             return Err(error(
                 crate::error::catalog::ER_DBACCESS_DENIED_ERROR,
@@ -940,9 +1046,16 @@ impl Database {
         }
         let (mut candidate, indexes, checks_to_validate, fks_to_validate) =
             self.constraint_candidate(&source, actions)?;
+        let renames: Vec<_> = source
+            .columns
+            .iter()
+            .zip(&candidate.columns)
+            .filter(|(old, new)| old.name != new.name)
+            .map(|(old, new)| (old.name.clone(), new.name.clone()))
+            .collect();
         let names = self.constraint_alter_dependencies(table_name, actions);
         let _mdl = OnlineIndexMdlGuard { db: self, owner };
-        self.constraint_barrier(&names, owner, false)?;
+        self.constraint_barrier(&names, owner, mode, false)?;
         let mut hold = Some(ConstraintHoldTimer(Instant::now()));
         let mut tables = names
             .iter()
@@ -1077,7 +1190,13 @@ impl Database {
                     let parent_columns = fk
                         .referenced_columns
                         .iter()
-                        .map(|c| parent.column_index(c))
+                        .map(|c| {
+                            if parent.id == candidate.id {
+                                candidate.column_index(c)
+                            } else {
+                                parent.column_index(c)
+                            }
+                        })
                         .collect::<Result<_, _>>()?;
                     // All constraints need progress scratch before any map can
                     // consume the shared budget during the initial scan.
@@ -1190,7 +1309,7 @@ impl Database {
                 }
                 let mut merge_certified = false;
                 if let Some(orphan_fk) = merge_result {
-                    self.constraint_barrier(&names, owner, false)?;
+                    self.constraint_barrier(&names, owner, mode, false)?;
                     hold = Some(ConstraintHoldTimer(Instant::now()));
                     self.try_online_index_data_barrier_mode(lock_txn.txn_id, &ids, true)?;
                     if constraint_capture_is_empty(&jobs)?
@@ -1308,7 +1427,7 @@ impl Database {
                         for target in &targets {
                             target.file.as_ref().unwrap().flush()?;
                         }
-                        self.constraint_barrier(&names, owner, false)?;
+                        self.constraint_barrier(&names, owner, mode, false)?;
                         hold = Some(ConstraintHoldTimer(Instant::now()));
                         self.try_online_index_data_barrier_mode(lock_txn.txn_id, &ids, true)?;
                         let tail: usize = jobs.iter().map(|j| j.changes.len()).sum();
@@ -1400,7 +1519,13 @@ impl Database {
                         referenced_col_idx: fk
                             .referenced_columns
                             .iter()
-                            .map(|name| parent.column_index(name))
+                            .map(|name| {
+                                if parent.id == candidate.id {
+                                    candidate.column_index(name)
+                                } else {
+                                    parent.column_index(name)
+                                }
+                            })
                             .collect::<Result<_, _>>()?,
                         child_col_idx: fk.child_col_idx.clone(),
                         child_backing_index: fk.backing_index.clone(),
@@ -1436,7 +1561,7 @@ impl Database {
                 }
                 let table =
                     Arc::make_mut(catalog.tables.get_mut(&source.qualified_name()).unwrap());
-                if publishes_columns {
+                if publishes_metadata {
                     let boundary = self.next_scn_atomic.load(Ordering::Acquire);
                     for (old, new) in source.columns.iter().zip(&mut candidate.columns) {
                         if old.nullable && !new.nullable {
@@ -1448,6 +1573,38 @@ impl Database {
                     table.columns = candidate.columns;
                     table.row_layouts = candidate.row_layouts;
                     table.active_layout_id = candidate.active_layout_id;
+                    table.next_column_id = candidate.next_column_id;
+                    table.charset = candidate.charset;
+                    table.collation = candidate.collation;
+                    table.engine = candidate.engine;
+                    table.comment = candidate.comment;
+                    table.mysql_table_options = candidate.mysql_table_options;
+                    table.primary_key = candidate.primary_key;
+                    table.partitioning = candidate.partitioning;
+                    table.pctfree = candidate.pctfree;
+                    table.pctused = candidate.pctused;
+                    for index in &mut table.indexes {
+                        if let Some(updated) = candidate
+                            .indexes
+                            .iter()
+                            .find(|updated| updated.index_id == index.index_id)
+                        {
+                            index.columns.clone_from(&updated.columns);
+                            index.included_columns.clone_from(&updated.included_columns);
+                            index.visible = updated.visible;
+                            if index.name != updated.name {
+                                if let Some(stats) =
+                                    table.stats.indexes.remove(&normalize_name(&index.name))
+                                {
+                                    table
+                                        .stats
+                                        .indexes
+                                        .insert(normalize_name(&updated.name), stats);
+                                }
+                                index.name.clone_from(&updated.name);
+                            }
+                        }
+                    }
                 }
                 table.check_constraints = candidate.check_constraints;
                 table.foreign_keys = candidate.foreign_keys;
@@ -1462,9 +1619,6 @@ impl Database {
                 table.build_column_index();
                 table.bump_schema_version();
                 for dependency in &tables {
-                    if publishes_columns && dependency.id != source.id {
-                        continue;
-                    }
                     let table = Arc::make_mut(
                         catalog
                             .tables
@@ -1481,6 +1635,24 @@ impl Database {
                         .fk_referenced_by
                         .extend(inbound_updates.remove(&table.id).unwrap_or_default());
                     if table.id != source.id {
+                        for fk in &mut table.foreign_keys {
+                            if fk
+                                .referenced_database
+                                .eq_ignore_ascii_case(&source.database)
+                                && fk.referenced_table.eq_ignore_ascii_case(&source.name)
+                            {
+                                for name in &mut fk.referenced_columns {
+                                    if let Some((_, new)) = renames
+                                        .iter()
+                                        .find(|(old, _)| old.eq_ignore_ascii_case(name))
+                                    {
+                                        name.clone_from(new);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if table.id != source.id {
                         table.bump_schema_version();
                     }
                     for id in table.storage_ids().into_iter().chain([table.id]) {
@@ -1493,9 +1665,22 @@ impl Database {
             for table in &tables {
                 self.sync_online_index_descriptor(table.id)?;
             }
-            if publishes_columns {
+            if publishes_metadata {
                 for id in source.storage_ids().into_iter().chain([source.id]) {
                     self.refresh_heap_codec(id)?;
+                }
+            }
+            if rename_indexes || zone_options_changed {
+                let current = self.table(table_name)?;
+                if rename_indexes {
+                    self.rebind_index_runtime_names(&source, &current);
+                }
+                if zone_options_changed {
+                    for id in source.storage_ids() {
+                        self.forget_zone_map(id)?;
+                        let _ = fs::remove_file(self.zone_map_file_path(id));
+                    }
+                    self.invalidate_zone_maps_for_table(&current)?;
                 }
             }
             self.commit_ddl_catalog_txn()?;
@@ -1525,7 +1710,7 @@ impl Database {
                 let _deadline = crate::engine::cancel::install_statement_deadline(Duration::ZERO);
                 let cleanup =
                     crate::engine::executor::mem_budget::with_critical_memory_reservations(|| {
-                        self.constraint_barrier(&names, owner, true)?;
+                        self.constraint_barrier(&names, owner, mode, true)?;
                         self.try_online_index_data_barrier_mode(lock_txn.txn_id, &ids, true)?;
                         for target in &mut targets {
                             target.file.take();

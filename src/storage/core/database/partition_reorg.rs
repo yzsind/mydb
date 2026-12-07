@@ -602,23 +602,16 @@ impl Database {
                 return Ok(());
             }
             if let Some((owner, timeout, _)) = cutover {
-                self.acquire_alter_execution_mdl_checked(
-                    owner,
-                    table_name,
-                    MdlLockType::Exclusive,
-                    timeout,
-                    MdlDuration::Transaction,
-                    || {
-                        if self.partition_reorg_cancel_requested(&path, journal.job_id) {
-                            Err(error(
-                                crate::error::catalog::ER_QUERY_INTERRUPTED,
-                                "ADD PARTITION cancelled",
-                            ))
-                        } else {
-                            Ok(())
-                        }
-                    },
-                )?;
+                self.online_table_exclusive_barrier(source, owner, timeout, || {
+                    if self.partition_reorg_cancel_requested(&path, journal.job_id) {
+                        Err(error(
+                            crate::error::catalog::ER_QUERY_INTERRUPTED,
+                            "ADD PARTITION cancelled",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })?;
             }
             {
                 let _guard = self
@@ -720,9 +713,13 @@ impl Database {
             return Ok(self.exchange_online_supported(&source, &other));
         }
         if matches!(action, A::CheckPartitions(_)) {
-            return Ok(self.table(table_name)?.indexes.iter().all(|index|
-                index.state == IndexState::Public && (index.index_type.eq_ignore_ascii_case("BTREE")
-                    || index.is_fulltext() || index.is_spatial())));
+            return Ok(self.table(table_name)?.indexes.iter().all(|index| {
+                index.state == IndexState::Public
+                    && (index.index_type.eq_ignore_ascii_case("BTREE")
+                        || index.is_fulltext()
+                        || index.is_spatial()
+                        || index.is_vector())
+            }));
         }
         if matches!(action, A::AddPartitions(_) | A::AnalyzePartitions(_)) {
             return Ok(true);

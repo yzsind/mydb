@@ -4948,6 +4948,27 @@ impl Database {
         Ok(())
     }
 
+    fn detach_retired_index_graphs(
+        &self,
+        table_id: u64,
+        index_name: &str,
+    ) -> Vec<Arc<VectorGraph>> {
+        let name = normalize_name(index_name);
+        self.vector_build_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut retired = Vec::new();
+        self.vector_indexes
+            .write()
+            .retain(|(owner, _, _, current), graph| {
+                if *owner != table_id || *current != name {
+                    return true;
+                }
+                graph.revoke();
+                retired.push(graph.clone());
+                false
+            });
+        retired
+    }
+
     /// Invalidate cached handles after DROP or a failed private build.
     /// Persistent file retirement is performed separately by recoverable DDL.
     pub(crate) fn drop_vector_graph(&self, table_id: u64, index_name: &str) {
@@ -4975,6 +4996,10 @@ impl Database {
     /// Evict graph handles when replacing physical table storage.
     /// Callers must establish the appropriate write barrier before eviction.
     pub(crate) fn evict_table_vector_graphs(&self, table_id: u64) {
+        self.evict_table_vector_graph_handles(table_id, false);
+    }
+
+    fn evict_table_vector_graph_handles(&self, table_id: u64, defer_mappings: bool) {
         self.vector_build_epoch
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.vector_indexes.write().retain(|(tid, _, _, _), graph| {
@@ -4991,7 +5016,11 @@ impl Database {
                         .lock()
                         .insert(file.persistent_path().to_path_buf(), Arc::downgrade(graph));
                 }
-                graph.invalidate();
+                if defer_mappings {
+                    graph.revoke();
+                } else {
+                    graph.invalidate();
+                }
             }
             keep
         });
