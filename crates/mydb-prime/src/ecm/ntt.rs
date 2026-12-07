@@ -3,7 +3,8 @@ use crate::sieve_factor::SieveControl;
 use num_bigint::BigUint;
 use num_traits::{One, ToPrimitive};
 use std::{collections::HashMap, ops::Range};
-use tfhe_ntt::prime64::Plan;
+mod transform;
+use transform::Plan;
 
 const RADIX: u64 = 1 << 62;
 const MAX_SIZE: usize = 1 << 15;
@@ -25,8 +26,9 @@ impl Prime {
     }
 
     fn rem(self, x: u128) -> u64 {
-        // 2^62 = offset modulo p. Two folds reduce the 126-bit values
-        // from either a pair of residues or one step of base-2^64 decoding.
+        // 2^62 = offset modulo p. For any u128 input, the first fold is
+        // below 2^92 and the second below 2^62+2^55 < 2p. One
+        // subtraction then suffices, including lazy transform products.
         let fold =
             |value| (value & u128::from(RADIX - 1)) + (value >> 62) * u128::from(self.offset);
         let reduced = fold(fold(x)) as u64;
@@ -43,8 +45,11 @@ impl Prime {
         })
     }
 
-    fn invert(self, mut base: u64) -> u64 {
-        let mut exponent = self.modulus() - 2;
+    fn invert(self, base: u64) -> u64 {
+        self.pow(base, self.modulus() - 2)
+    }
+
+    fn pow(self, mut base: u64, mut exponent: u64) -> u64 {
         let mut product = 1;
         while exponent != 0 {
             if exponent & 1 == 1 {
@@ -155,7 +160,7 @@ impl Convolution {
     ) -> Option<Vec<R::Value>> {
         control.checkpoint()?;
         let full_len = a.len() + b.len() - 1;
-        // Negacyclic wraparound can affect lower coefficients only. Choose
+        // Cyclic wraparound can affect lower coefficients only. Choose
         // the shortest transform that keeps the requested middle terms exact.
         let size = a
             .len()
@@ -199,9 +204,10 @@ impl Convolution {
         for (i, term) in crt.terms.iter().enumerate() {
             control.checkpoint()?;
             let prime = term.prime;
-            let plan = self.plans.entry((size, i)).or_insert_with(|| {
-                Plan::try_new(size, prime.modulus()).expect("prime supports the transform size")
-            });
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.plans.entry((size, i)) {
+                entry.insert(Plan::try_new(size, prime, control)?);
+            }
+            let plan = &self.plans[&(size, i)];
             lhs[a.len()..].fill(0);
             rhs[b.len()..].fill(0);
             for (value, words) in lhs.iter_mut().zip(left.chunks_exact(words_per_coefficient)) {
@@ -213,12 +219,12 @@ impl Convolution {
             {
                 *value = prime.read(words);
             }
-            plan.fwd(&mut lhs);
+            plan.fwd(&mut lhs, control)?;
             control.checkpoint()?;
-            plan.fwd(&mut rhs);
-            plan.mul_assign_normalize(&mut lhs, &rhs);
+            plan.fwd(&mut rhs, control)?;
+            plan.mul_assign(&mut lhs, &rhs, control)?;
             control.checkpoint()?;
-            plan.inv(&mut lhs);
+            plan.inv(&mut lhs, control)?;
             for (row, &value) in output.chunks_exact_mut(count).zip(&lhs[range.clone()]) {
                 row[i] = value;
             }
@@ -290,8 +296,15 @@ mod tests {
             let prime = Prime { offset };
             let expected = u128::from(prime.modulus());
             assert_eq!(prime.modulus() % (2 * MAX_SIZE as u64), 1);
-            assert!(Plan::try_new(16, prime.modulus()).is_some());
-            for x in [0, u128::from(RADIX), (1u128 << 124) - 1, (1u128 << 126) - 1] {
+            assert!(crate::is_prime64(prime.modulus()));
+            assert!(Plan::try_new(16, prime, &crate::sieve_factor::NoControl).is_some());
+            for x in [
+                0,
+                u128::from(RADIX),
+                (1u128 << 124) - 1,
+                (1u128 << 126) - 1,
+                u128::MAX,
+            ] {
                 assert_eq!(u128::from(prime.rem(x)), x % expected);
             }
         }

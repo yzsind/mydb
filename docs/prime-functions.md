@@ -286,6 +286,7 @@ let factors = factor_with_options(
 
 An explicit nondefault ECM strategy requires the `Ecm` or `Auto` method; other
 methods return an argument error. SQL keeps the algorithm names listed above
-and uses paired ECM. `tfhe-ntt` supplies generic numeric transforms only;
-primality, factor searches, polynomial scheduling and reconstruction remain
-implemented in this crate. No `num-prime` dependency is used.
+and uses paired ECM. Primality, factor searches, polynomial scheduling,
+NTT/CRT and reconstruction are implemented in this crate. The native NTT uses
+controlled in-place radix-2 transforms, cached Shoup twiddles and exact CRT
+reconstruction. No `num-prime` dependency or external transform backend is used.
