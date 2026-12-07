@@ -19,6 +19,74 @@ pub(crate) struct FullHeapScan {
 }
 
 impl Database {
+    /// Explicit lossy export only. Validate the entire physical page before
+    /// exposing any rows; never convert visitor, MVCC, LOB or I/O errors into
+    /// skipped pages. No shared frame is repaired, zeroed or marked clean.
+    pub(crate) fn salvage_scan_heap_page<F>(
+        &self,
+        table: &TableSchema,
+        storage_id: u64,
+        page_id: u64,
+        txn: TxnView,
+        mut visit: F,
+    ) -> Result<Option<String>, QueryError>
+    where
+        F: FnMut(StoredRow) -> Result<(), QueryError>,
+    {
+        self.check_primary_read_view(table, txn)?;
+        let (rows, corrupt) = self.with_heap_read(storage_id, |heap| {
+            let validation = (|| {
+                let pinned = heap.buffer_pool.pin_page_with_intent_ref(
+                    heap.page_key_ref(page_id),
+                    AccessIntent::Scan,
+                )?;
+                pinned.with_heap_raw_bytes_cached(None, |page| {
+                    let page = page.ok_or_else(|| {
+                        error(crate::error::catalog::ER_GET_ERRNO, "allocated heap page is zero")
+                    })?;
+                    // Check every slot before decoding or publishing a row.
+                    for slot in 0..page.slot_count {
+                        page.payload(slot)?;
+                    }
+                    Ok(())
+                })
+            })();
+            if let Err(err) = validation {
+                if err.code() == 1030
+                    && matches!(err.message(),
+                        "corrupt heap page checksum" | "corrupt heap page: invalid magic"
+                        | "corrupt heap page header" | "corrupt heap slot directory"
+                        | "corrupt heap slot bounds" | "allocated heap page is zero")
+                {
+                    return Ok((Vec::new(), Some(err.message().to_owned())));
+                }
+                return Err(err);
+            }
+            let mut rows = Vec::new();
+            heap.scan_mvcc_pages_until(Some(&[page_id]), |row| {
+                rows.push(row);
+                Ok(false)
+            })?;
+            Ok((rows, None))
+        })?;
+        // Visibility, admission and caller work must not run under heap/page
+        // latches: undo reads and budget reclamation may revisit those pages.
+        let mut charge = crate::engine::executor::mem_budget::ScopedCharge::new(0);
+        for row in &rows {
+            charge.add(
+                crate::engine::executor::mem_budget::estimate_row_bytes(&row.values)
+                    .saturating_add(std::mem::size_of::<MvccStoredRow>() * 2),
+            )?;
+        }
+        for row in rows {
+            if let Some(mut row) = self.visible_row(row, txn)? {
+                Self::pad_full_row_to_schema(&mut row.values, table);
+                visit(row)?;
+            }
+        }
+        Ok(corrupt)
+    }
+
     pub(crate) fn eligible_for_full_heap_scan_reuse(&self, pages: u64, multiple_heaps: bool) -> bool {
         let pool = &self.buffer_pool;
         let other_pages = pool

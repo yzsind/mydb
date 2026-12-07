@@ -109,6 +109,7 @@ pub(in crate::engine::executor) fn enforce_session_write_access(
     session: &mut SessionContext,
     statement: &Statement,
 ) -> Result<(), QueryError> {
+    crate::engine::executor::salvage::enforce_statement(session, statement)?;
     ensure_xa_statement_allowed(session, statement)?;
     if db.disk_space_limited() {
         enforce_disk_space_access(db, session, statement)?;

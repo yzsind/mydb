@@ -192,7 +192,7 @@ class RuntimeSetupTests(unittest.TestCase):
                 self.assertIn('mydb-1.0.0-linux-x86_64/mydb-cli', package.getnames())
                 files = {m.name.removeprefix('mydb-1.0.0-linux-x86_64/') for m in package.getmembers()}
                 self.assertEqual(files, {'mydb', 'mydb-backup', 'mydb-cli', 'README.md', 'LICENSE',
-                                         'third-party/packages.json'})
+                                         'third-party/packages.json', 'install-systemd.sh'})
                 manifest = json.loads((output / 'mydb-1.0.0-linux-x86_64.build-manifest.json').read_text())
                 self.assertEqual(set(manifest['files']), files)
             for name in ['mydb-1.0.0-linux-x86_64.abi.json', 'mydb-1.0.0.Cargo.lock',
@@ -239,6 +239,7 @@ class PackageLayoutTests(unittest.TestCase):
                     payload = root / prefix
                     payload.mkdir()
                     windows = 'windows' in target
+                    linux = 'linux' in target
                     binary_suffix = '.exe' if windows else ''
                     for name in ['mydb', 'mydb-backup', 'mydb-cli']:
                         (payload / (name + binary_suffix)).write_bytes(b'fixture binary')
@@ -249,9 +250,14 @@ class PackageLayoutTests(unittest.TestCase):
                         (payload / name).write_text('developer-only file')
                     (payload / 'docs').mkdir()
                     (payload / 'docs/configuration.md').write_text('full documentation')
-                    write_runtime_readme(payload, '1.0.0', windows=windows)
-                    contents = runtime_files(payload, windows=windows)
-                    self.assertEqual(len(contents), 6)
+                    write_runtime_readme(payload, '1.0.0', windows=windows, linux=linux)
+                    contents = runtime_files(payload, windows=windows, linux=linux)
+                    self.assertEqual(len(contents), 7 if linux else 6)
+                    self.assertEqual('install-systemd.sh' in contents, linux)
+                    if linux:
+                        self.assertEqual(contents['install-systemd.sh'].read_bytes(),
+                                         Path(__file__).with_name('install-systemd.sh').read_bytes())
+                        self.assertIn('sudo bash ./install-systemd.sh', (payload / 'README.md').read_text())
                     self.assertIn('https://github.com/yzsind/mydb/blob/v1.0.0/docs/',
                                   (payload / 'README.md').read_text())
                     lock_hashes = {}

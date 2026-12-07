@@ -99,6 +99,15 @@ The combined budget leaves capacity for a lock-releasing worker. An explicit
 
 ## TLS
 
+MyDB supports TLS 1.2 and TLS 1.3. The SQL server uses rustls with the AWS-LC
+crypto provider, enabling the standardized TLS 1.3 hybrid key exchange group
+`X25519MLKEM768` (X25519 combined with ML-KEM-768). Classical X25519, P-256,
+and P-384 key exchange remain available for existing TLS 1.2/1.3 clients. No
+new server option or special certificate is needed. Hybrid key exchange does
+not imply post-quantum certificate signatures, and TLS 1.3 alone does not
+prove that hybrid key exchange was negotiated. REST/MCP HTTPS shares the
+server TLS configuration; native replication retains its existing TLS provider.
+
 The server defaults to `ssl_mode=auto`: it advertises TLS and generates an
 ephemeral self-signed certificate when no certificate or key is configured.
 Advertising TLS still allows plaintext connections unless
@@ -153,6 +162,21 @@ For Connector/J, use
 `jdbc:mysql://db.example.com:8738/test?sslMode=VERIFY_IDENTITY` and configure the
 issuing CA in the JVM trust store or with `trustCertificateKeyStoreUrl`,
 `trustCertificateKeyStoreType`, and `trustCertificateKeyStorePassword`.
+
+Connector/J delegates TLS to the JVM's JSSE provider. A provider supporting
+`X25519MLKEM768`, such as SunJSSE in JDK 27, can negotiate hybrid key exchange
+without changes to JDBC calls. Older JVMs continue to negotiate classical TLS.
+JDK vendor backports vary; support for the standalone ML-KEM API does not by
+itself imply TLS support. See the [JDK 27 release notes](https://www.oracle.com/java/technologies/javase/27all-relnotes.html).
+
+To require hybrid key exchange with a supporting SunJSSE runtime, set
+`-Djdk.tls.namedGroups=X25519MLKEM768` and use the JDBC URL
+`jdbc:mysql://db.example.com:8738/test?sslMode=VERIFY_IDENTITY&tlsVersions=TLSv1.3`.
+This JVM-wide restriction makes a connection fail if the peer cannot negotiate
+that group. Leave the named-group restriction unset to retain classical fallback.
+For verification, enable `-Djavax.net.debug=ssl:handshake` and check that the
+**ServerHello** `key_share.server_share` selects `X25519MLKEM768`. An advertised
+ClientHello group, `Ssl_version`, or `Ssl_cipher` alone is insufficient evidence.
 
 If TLS is deliberately disabled, SHA-2 full authentication needs RSA encryption.
 Connector/J then requires a preconfigured trusted `serverRSAPublicKeyFile` or an

@@ -10,6 +10,8 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 
 [English](README.md) · [简体中文](readme_cn.md)
 
+**Community:** [WeChat group — get the QR code to join](https://docs.qq.com/doc/DZEtOQVdIVXJsVU10)
+
 [Download](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
 </div>
@@ -178,6 +180,25 @@ A fresh data directory includes the `test` database and the local `root` account
 with password `root`. Run `SELECT 1;` to check the connection. Enter `quit` to
 exit the client, then press **Ctrl+C** in the server terminal to stop it. Restart
 with the same data directory to reopen your data.
+
+### Linux systemd service
+
+Linux release packages include a Bash installer for running the downloaded binary
+as a service, without a Rust toolchain:
+
+```bash
+sudo bash ./install-systemd.sh
+```
+
+It creates a dedicated service account, a private configuration with a random
+initial root password, and the service unit. Start the service manually with
+`sudo systemctl start mydb`; optionally enable startup at boot with
+`sudo systemctl enable mydb`. See the
+[systemd installation guide](docs/systemd.md) for earlier packages without the
+script, existing data, installation paths, and service management.
+
+Uninstall with `sudo bash ./install-systemd.sh --uninstall`; configuration,
+database files, and the service account are preserved for a later reinstall.
 
 ### Native Rust client
 

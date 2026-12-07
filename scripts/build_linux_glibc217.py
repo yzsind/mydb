@@ -223,8 +223,8 @@ def inside(args):
     build_release_notices(args.source, artifacts)
     version = tomllib.loads((args.source / 'Cargo.toml').read_text())['package']['version']
     shutil.copy2(args.source / 'LICENSE', artifacts / 'LICENSE')
-    write_runtime_readme(artifacts, version)
-    contents = runtime_files(artifacts)
+    write_runtime_readme(artifacts, version, linux=True)
+    contents = runtime_files(artifacts, linux=True)
     executable_sizes = backup_executable_sizes(artifacts)
     call(['python3', args.source / 'scripts/check_elf_abi.py',
           *[artifacts / binary for binary in binaries], '--output', args.output / 'abi.json'])

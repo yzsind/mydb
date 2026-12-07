@@ -105,10 +105,11 @@ def main():
     version = manifest['version']
     require(package_prefix(version, manifest['host']) == prefix, 'archive name does not match manifest version and target')
     windows = 'windows' in manifest['host']
+    linux = 'linux' in manifest['host']
     files = manifest['files']
     require(files, 'manifest has no runtime files')
     actual = {p.relative_to(payload).as_posix() for p in payload.rglob('*') if p.is_file()}
-    require(actual == set(files) == set(runtime_files(payload, windows=windows)), 'unexpected or missing runtime files')
+    require(actual == set(files) == set(runtime_files(payload, windows=windows, linux=linux)), 'unexpected or missing runtime files')
     executable_sizes = backup_executable_sizes(payload, windows=windows)
     require(manifest.get('executable_sizes_bytes', executable_sizes) == executable_sizes, 'executable size mismatch')
     for name, expected in files.items():

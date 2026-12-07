@@ -64,6 +64,44 @@ not control this buffer.
 
 ## Supported Options
 
+### Lossy heap export
+
+`mydb_skip_corrupt_pages` is a session-only, nonpersistent Boolean, default
+`OFF`. Changing it requires `SYSTEM_VARIABLES_ADMIN` (or equivalent),
+autocommit, no active transaction, and no explicit table locks.
+
+```sql
+SET SESSION mydb_skip_corrupt_pages = ON;
+SELECT * FROM damaged_table;
+SHOW WARNINGS;
+SET SESSION mydb_skip_corrupt_pages = OFF;
+```
+
+This is an explicitly lossy export mode for an isolated copy of damaged data.
+It streams one physical heap page at a time and omits an entire page when its
+checksum or slot/page structure is corrupt. Warnings identify the table,
+physical storage ID and page ID; a completion warning reports `skipped_pages`.
+Diagnostic retention obeys `max_error_count`. With `LIMIT`, only visited pages
+are checked. Results are incomplete and must not be treated as a verified backup.
+The mode never repairs or zeroes pages and never changes WAL recovery rules.
+
+The initial supported query is a single physical user table with `*` or column
+names (including aliases), plus optional `LIMIT`/`OFFSET`. Partitioned tables
+are scanned across their physical heaps. Indexes, Zone Maps, cached query
+results and vectorized/parallel query shortcuts are not used. Writes, locking
+reads, explicit transactions, filters, expressions, ordering, aggregates,
+joins, CTEs, views, temporary/system tables, RLS-enabled tables, temporal reads,
+sampling and hints are rejected. While enabled, only these exports, literal or
+system-variable SELECTs, `USE`, `SHOW VARIABLES`, `SHOW STATUS`, diagnostics,
+and literal assignments to this session variable are accepted.
+
+I/O failures, unsupported storage versions, page identity mismatches, row
+decoding errors, undo/LOB corruption and failures while following forwarded
+rows remain errors. The mode cannot make an otherwise unrecoverable instance
+start; `MYDB_STARTUP_VALIDATION=off` only disables the optional startup scan,
+not recovery, catalog or demand-read checks. If no complete source exists,
+records on skipped pages can be permanently lost.
+
 The config file supports the following stable surface:
 
 - All server, TLS, log, and binlog options listed in `mydb --help`;

@@ -137,6 +137,7 @@ Memory diagnostics entry points are `SHOW MYDB MEMORY`, `SHOW MYDB MEMORY SESSIO
 ## 6. Protocol, Security, and Administration
 
 - `caching_sha2_password`, `mysql_native_password`, and `sha256_password` are supported. TLS is advertised by default; temporary self-signed certificates, explicit certificates, or mTLS account constraints can be used.
+- TLS 1.3 supports hybrid post-quantum `X25519MLKEM768` key exchange with capable clients, including Connector/J on a supporting JSSE runtime. Classical TLS 1.2/1.3 clients remain compatible; certificate signatures remain a separate capability. See [TLS configuration](configuration.md#tls).
 - Prepared statements support parameter metadata, binary values, read-only server-side cursors, and optional result-set metadata; SQL-level PREPARE/EXECUTE is also available.
 - `init_connect` runs after successful authentication on every new connection: multiple statements execute in order, session side effects are preserved, and result sets are discarded; `CONNECTION_ADMIN`, `SUPER`, and password-expired accounts skip it. See [startup configuration](configuration.md).
 - Account management covers CREATE/ALTER/DROP/RENAME USER, password rotation and history, failed-login policies, `max_user_connections`, and the validate_password component.

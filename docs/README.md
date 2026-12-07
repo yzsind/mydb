@@ -29,6 +29,7 @@ retain their original scope and measurements.
 | [MySQL 8.0 Compatibility](mysql80-compatibility.md) | Supported behavior, intentional differences, and migration boundaries |
 | [MyDB CLI](mydb-cli.md) | Interactive SQL, scripts, output, TLS, and client settings |
 | [Startup Configuration](configuration.md) | Configuration files, CLI, environment variables, system variables, and precedence |
+| [Linux systemd Installation](systemd.md) | Install a downloaded binary as a service and manage startup, shutdown, and logs |
 | [Hardware and OS Requirements](hardware-and-os-requirements.md) | Platforms, toolchains, memory, storage, and sizing |
 | [Docker](docker.md) | Image build, deployment, and container management |
 | [Reporting Issues](reporting-issues.md) | Environment details, logs, and reproducible issue reports |
