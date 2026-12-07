@@ -33,32 +33,34 @@ Higher throughput is better. Throughput ratios divide MyDB by MySQL. sysbench
 used 100 million rows and 20 clients. BenchmarkSQL used 10 warehouses and
 20 terminals.
 
+Read-write throughput, P95 latency, and sysbench prepare timings were updated
+on December 7, 2026. Other measurements below are from the original runs.
+
 | Workload | MyDB | MySQL | Throughput ratio |
 | --- | ---: | ---: | ---: |
 | Point select | 362,228.65 queries/s | 209,711.14 queries/s | **1.73x** |
 | Read only | 15,422.48 transactions/s | 7,950.51 transactions/s | **1.94x** |
-| Read write | 5,229.64 transactions/s | 4,886.11 transactions/s | **1.07x** |
+| Read write | 6,644.94 transactions/s | 4,779.68 transactions/s | **1.39x** |
 | TPC-C-derived New-Order | 136,094.80 committed/min | 117,943.00 committed/min | **1.15x** |
 
 | P95 latency | MyDB | MySQL |
 | --- | ---: | ---: |
 | Point select | 0.12 ms | 0.17 ms |
 | Read only | 2.18 ms | 4.25 ms |
-| Read write | 5.99 ms | 6.21 ms |
+| Read write | 4.65 ms | 6.19 ms |
 | New-Order | 9 ms | 11 ms |
 
-sysbench reported zero errors and zero reconnects for both engines. Both
-BenchmarkSQL runs recorded zero transaction errors and passed all eight
-business consistency checks.
+The original sysbench runs reported zero errors and zero reconnects for both
+engines. Both BenchmarkSQL runs recorded zero transaction errors and passed
+all eight business consistency checks.
 
-Read-write throughput varied over the measured window. The first and last
-minute interval averages were 7,131 / 3,953 TPS for MyDB and 4,876 / 4,933 TPS
-for MySQL. The throughput table uses the full 600 seconds.
+Read-write per-minute throughput is omitted because it was not supplied with
+the updated measurement.
 
 | Loading workload | MyDB | MySQL | Speedup |
 | --- | ---: | ---: | ---: |
 | TPC-H SF=10 import | 35.617 s | 370.317 s | **10.40x** |
-| sysbench prepare, 100M rows | 104.994 s | 143.669 s | **1.37x** |
+| sysbench prepare, 100M rows | 96.327 s | 145.381 s | **1.51x** |
 
 TPC-H import timed the eight `LOAD DATA LOCAL INFILE` uploads and their durable
 commits. Secondary-index creation and ANALYZE ran afterward. sysbench prepare
