@@ -39,8 +39,12 @@ gh workflow run release-packages.yml --ref PACKAGING_BRANCH \
 ```
 
 The ARM64 jobs check out the requested source independently of the packaging
-tools, run native library tests, and verify the archive on Ubuntu ARM64 and in
+tools, run native release-profile library tests, and verify the archive on Ubuntu ARM64 and in
 the glibc 2.17 builder. Packaging an existing release does not move its tag.
+For an existing workflow artifact, `verify_linux_arm64_run=RUN_ID` runs extended
+native package checks without rebuilding it. The verifier option
+`--deep-expressions` exercises nested expression shapes through the packaged
+server and client.
 
 ## Common entry points
 
