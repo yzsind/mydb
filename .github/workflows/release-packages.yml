@@ -237,12 +237,34 @@ jobs:
         with:
           workspaces: . -> /tmp/mydb/arm64-tests
           key: release-arm64-tests
+          cache-on-failure: true
       - uses: ./.github/actions/install-nextest
-      - name: Run all native library regressions
+      - name: Prepare release-profile validation
         shell: bash
-        run: cargo nextest run --locked --lib --profile ci --no-fail-fast 2>&1 | tee /tmp/mydb/arm64-tests.log
+        run: |
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          config = Path('.config/nextest.toml').read_text()
+          before = 'command = "cargo test --quiet --lib -- --ignored'
+          after = 'command = "cargo test --quiet --release --features tools --lib -- --ignored'
+          assert config.count(before) == 1
+          Path('/tmp/mydb/arm64-nextest.toml').write_text(config.replace(before, after))
+          PYCONFIG
+      - name: Verify stack and publication regressions in the release profile
+        shell: bash
+        run: |
+          cargo nextest run --config-file /tmp/mydb/arm64-nextest.toml \
+            --locked --release --features tools --lib --profile ci --test-threads 1 \
+            -E 'test(deep_nested_shapes_bind_in_linear_time_on_small_stacks) | test(fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters)' \
+            2>&1 | tee /tmp/mydb/arm64-targeted-tests.log
+      - name: Run all native release-profile library regressions
+        shell: bash
+        run: |
+          cargo nextest run --config-file /tmp/mydb/arm64-nextest.toml \
+            --locked --release --features tools --lib --profile ci --no-fail-fast --test-threads 8 \
+            2>&1 | tee /tmp/mydb/arm64-tests.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: release-linux-arm64-tests
-          path: /tmp/mydb/arm64-tests.log
+          path: /tmp/mydb/arm64-*tests.log
