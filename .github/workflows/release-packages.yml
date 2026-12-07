@@ -221,6 +221,8 @@ jobs:
       # Match the standard CI policy for independent large rustc jobs.
       CARGO_BUILD_JOBS: '1'
       CARGO_INCREMENTAL: '0'
+      # Keep the large ARM64 test harness on the same fast linker as ASan CI.
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
       TMPDIR: /tmp/mydb
     steps:
       - uses: actions/checkout@v4
@@ -230,6 +232,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends lld
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> /tmp/mydb/arm64-tests
