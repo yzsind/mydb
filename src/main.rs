@@ -403,12 +403,13 @@ async fn async_main(startup: StartupConfig, startup_started: Instant) -> std::io
         "mydb listening on {addr}; startup={}ms",
         startup_started.elapsed().as_millis(),
     ));
-    log_message(format_args!("  TLS: {ssl_status}"));
+    log_message(format_args!("TLS: {ssl_status}"));
     log_message(format_args!(
-        "  Binlog: {} | Slow SQL threshold: {}ms",
+        "Binlog: {} | Slow SQL threshold: {}ms",
         if config.binlog.enabled { "ON" } else { "OFF" },
         config.slow_sql_ms,
     ));
+    log_message("mydb startup complete; ready for connections");
     let result = server.run_with_listener(listener).await;
     if let Some(task) = rest_task {
         task.await

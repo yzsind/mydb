@@ -22,7 +22,8 @@ also available with `mydb --version` or `mydb -V` without starting the server.
 
 By default, startup reports one recovery summary followed by the MySQL listening
 address, total server startup time, TLS mode, binary logging state, and slow SQL
-threshold. The total server startup time includes configuration, authentication
+threshold. The final startup line is `mydb startup complete; ready for connections`.
+The total server startup time includes configuration, authentication
 initialization, storage recovery, replication initialization, and TLS setup up to
 the point where the MySQL accept loop is about to start.
 
