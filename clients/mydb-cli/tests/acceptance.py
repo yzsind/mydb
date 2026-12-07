@@ -83,23 +83,32 @@ class Terminal:
         result, self.buffer = self.buffer[:end], self.buffer[end:]
         return result
 
-    def close(self):
+    def close(self, timeout=5):
         try:
             if not self.batch:
                 try: self.send(b'quit\r')
                 except OSError: pass
-            for _ in range(100):
+            deadline = time.monotonic() + timeout
+            output_open = True
+            while time.monotonic() < deadline:
                 pid, status = os.waitpid(self.pid, os.WNOHANG)
                 if pid:
                     self.status = os.waitstatus_to_exitcode(status)
                     return
-                if select.select([self.fd], [], [], .02)[0]:
+                if not output_open:
+                    time.sleep(.02)
+                elif select.select([self.fd], [], [], .02)[0]:
                     try:
-                        self.transcript += os.read(self.fd, 65536)
+                        data = os.read(self.fd, 65536)
                     except OSError:
-                        pass
+                        data = b''
+                    self.transcript += data
+                    # EOF remains readable; wait for process exit without
+                    # burning through the grace period in a busy loop.
+                    output_open = bool(data)
             os.kill(self.pid, signal.SIGKILL)
-            os.waitpid(self.pid, 0)
+            _, status = os.waitpid(self.pid, 0)
+            self.status = os.waitstatus_to_exitcode(status)
         finally:
             os.close(self.fd)
             (WORK / f'pty-{self.pid}.txt').write_bytes(self.transcript)
