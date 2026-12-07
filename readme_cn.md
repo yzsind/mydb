@@ -129,6 +129,7 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 | --- | --- | --- |
 | macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
 | Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-arm64.tar.gz) |
 | Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-windows-x86_64.zip) |
 | SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.7/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/SHA256SUMS) |
 

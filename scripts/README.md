@@ -16,7 +16,7 @@ runtime and offline test dependencies are pinned in `scripts/requirements.txt`.
 Use Python 3.12 or later.
 
 Release archives use `mydb-VERSION-macos-arm64.tar.gz`,
-`mydb-VERSION-linux-x86_64.tar.gz`, and `mydb-VERSION-windows-x86_64.zip`.
+`mydb-VERSION-linux-x86_64.tar.gz`, `mydb-VERSION-linux-arm64.tar.gz`, and `mydb-VERSION-windows-x86_64.zip`.
 Each archive contains a single directory matching its filename without the archive
 extension. `release_archive.py` shares naming and layout between native and portable
 Linux builds; `verify_release_package.py` checks this layout before extraction.
@@ -26,6 +26,21 @@ and `third-party/`. Platform `*.build-manifest.json`, Linux `*.abi.json`, and
 `SHA256SUMS` covers the archives and build evidence. The verifier reads the matching
 manifest and lockfiles beside the archive. Use `--files-only` for another platform's
 archive; native execution checks remain enabled by default.
+
+Portable Linux builds select `--arch x86_64` (default) or `--arch aarch64`.
+Each uses a pinned architecture-specific manylinux2014 image, a matching native
+Rust host, and an architecture-specific ELF loader and glibc 2.17 ABI check.
+The release workflow can build and test ARM64 separately from existing packages:
+
+```bash
+gh workflow run release-packages.yml --ref PACKAGING_BRANCH \
+  -f build_windows=false -f build_linux=false -f build_linux_arm64=true \
+  -f source_ref=v1.0.7
+```
+
+The ARM64 jobs check out the requested source independently of the packaging
+tools, run native library tests, and verify the archive on Ubuntu ARM64 and in
+the glibc 2.17 builder. Packaging an existing release does not move its tag.
 
 ## Common entry points
 

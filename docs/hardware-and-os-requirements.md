@@ -14,8 +14,8 @@ the Visual C++ runtime and Universal CRT.
 ## Operating systems
 
 The table below describes source-build support and platform verification.
-The 1.0.2 release provides portable archives for macOS arm64, Linux x86_64
-with glibc 2.17 or newer, and Windows x64. Docker images can be built locally;
+The 1.0.7 release provides portable archives for macOS arm64, Linux x86_64
+and aarch64 with glibc 2.17 or newer, and Windows x64. Docker images can be built locally;
 they are not included in the GitHub release. Other source-build targets do
 not imply prebuilt packages are available. See
 [platforms and distribution](../README.md#platforms-and-distribution).
@@ -23,7 +23,7 @@ not imply prebuilt packages are available. See
 | Platform | Status | Notes |
 | --- | --- | --- |
 | Linux x86_64 | Supported | The release archive targets glibc 2.17 or newer; see below for kernel and filesystem notes |
-| Linux aarch64 | Supported | Source builds and Dockerfile support (`linux/arm64`); source builds only |
+| Linux aarch64 | Supported | The release archive targets ARMv8-A, Linux 4.1+, and glibc 2.17+; native package and library regressions run on ARM64 |
 | macOS (Apple Silicon and Intel) | Supported | Development and regression platform; CI runs a compile and release smoke pass on macOS |
 | Windows 11 x64 | Native foreground operation verified | Local NTFS, ordinary account; startup, TLS, SQL, process crash recovery, replication tests, and backup/restore verified |
 | Windows 10 x64 / Windows Server 2016 and later x64 | Expected compatible; not individually verified | Within the toolchain baseline; require compatible runtimes and local NTFS; this is a static compatibility assessment, not native acceptance |
@@ -31,15 +31,15 @@ not imply prebuilt packages are available. See
 
 ### Linux
 
-The x86_64 release archive targets glibc 2.17, providing a libc baseline for
+The x86_64 and aarch64 release archives target glibc 2.17, providing a libc baseline for
 distributions from RHEL/CentOS 7 era onward, as well as current Ubuntu, Debian,
 and SUSE releases. Building from source works on any distribution with a
 supported Rust toolchain.
 
 Kernel requirements depend on the feature used:
 
-- **Normal server operation** has no special kernel version requirement beyond
-  what the C library needs.
+- **Normal server operation** must meet the Rust target and C library baselines.
+  The ARM64 release requires Linux 4.1 or newer.
 - **Native backup publication** uses `renameat2` with `RENAME_NOREPLACE` for
   atomic, non-overwriting publication. This needs Linux 3.15 or a distribution
   backport, and a filesystem that implements the flag. Systems without the
