@@ -11,6 +11,10 @@ on:
         description: Build and validate the native Linux ARM64 package
         type: boolean
         default: false
+      validate_linux_arm64:
+        description: Run native ARM64 library validation without rebuilding packages
+        type: boolean
+        default: false
       source_ref:
         description: Source tag or commit for Linux ARM64 (empty uses the workflow commit)
         type: string
@@ -208,13 +212,15 @@ jobs:
             /tmp/mydb/release-linux-arm64/glibc217-smoke/*.log
 
   linux-arm64-tests:
-    if: inputs.build_linux_arm64
+    if: inputs.build_linux_arm64 || inputs.validate_linux_arm64
     name: Linux ARM64 native library tests
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
       CARGO_TARGET_DIR: /tmp/mydb/arm64-tests
-      CARGO_BUILD_JOBS: '2'
+      # Match the standard CI policy for independent large rustc jobs.
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
       TMPDIR: /tmp/mydb
     steps:
       - uses: actions/checkout@v4
@@ -231,7 +237,7 @@ jobs:
       - uses: ./.github/actions/install-nextest
       - name: Run all native library regressions
         shell: bash
-        run: cargo nextest run --locked --lib --no-fail-fast 2>&1 | tee /tmp/mydb/arm64-tests.log
+        run: cargo nextest run --locked --lib --profile ci --no-fail-fast 2>&1 | tee /tmp/mydb/arm64-tests.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
