@@ -12,6 +12,15 @@ pub fn log_message(message: impl fmt::Display) {
     enqueue_or_write(line);
 }
 
+/// Detailed startup diagnostics are opt-in and never suppress warnings or errors.
+pub fn log_startup_debug(message: impl fmt::Display) {
+    if crate::util::env::var("MYDB_STARTUP_LOG_DETAIL")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("debug"))
+    {
+        log_message(format_args!("[debug] {message}"));
+    }
+}
+
 const LOG_QUEUE_CAPACITY: usize = 16_384;
 const STDERR_QUEUE_CAPACITY: usize = 1_024;
 

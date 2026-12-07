@@ -1211,7 +1211,7 @@ impl Database {
             db.replay_zone_map_wal(&zone_replay)?;
         }
         if startup_progress_logging_enabled() {
-            log_message(format_args!(
+            log_startup_debug(format_args!(
                 "mydb recovery: zone summaries {} records in {}ms",
                 zone_replay.len(),
                 zone_replay_started.elapsed().as_millis()
@@ -1266,25 +1266,6 @@ impl Database {
         db.cleanup_unpublished_index_generations()?;
         db.restore_fulltext_live_row_counts()?;
         recovery.wal_recovery_us = wal_recovery_us;
-        recovery.total_startup_us = startup_started
-            .elapsed()
-            .as_micros()
-            .min(u128::from(u64::MAX)) as u64;
-        if startup_progress_logging_enabled() {
-            log_message(format_args!(
-                "mydb startup: total={}ms, wal_recovery={}ms, catalog={}ms, validation={}ms, runtime_init={}ms (undo_open={}ms), wal_records={}, redo={}, undo={}, prepared_xa={}",
-                recovery.total_startup_us / 1000,
-                recovery.wal_recovery_us / 1000,
-                catalog_load_us / 1000,
-                recovery.startup_validation_us / 1000,
-                runtime_init_us / 1000,
-                undo_open_us / 1000,
-                recovery.scanned_records,
-                recovery.redone_records,
-                recovery.undone_transactions,
-                recovery.prepared_recovered,
-            ));
-        }
         db.last_recovery = recovery;
         // Arm the time-based checkpoint trigger. The atomic starts at 0
         // ("never checkpointed") and `should_checkpoint` requires it to
@@ -1387,6 +1368,29 @@ impl Database {
         if !snapshot_read_only {
             db.lob_reclaim_spool.lock().pending =
                 db.lob_reclaim_dir().try_exists().map_err(io_err)?;
+        }
+        db.last_recovery.total_startup_us = startup_started
+            .elapsed()
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        if startup_progress_logging_enabled() {
+            let recovery = &db.last_recovery;
+            log_message(format_args!(
+                "mydb recovery completed: wal_records={}, redo={}, undo={}, prepared_xa={}",
+                recovery.scanned_records,
+                recovery.redone_records,
+                recovery.undone_transactions,
+                recovery.prepared_recovered,
+            ));
+            log_startup_debug(format_args!(
+                "mydb startup: engine_init={}ms, wal_recovery={}ms, catalog={}ms, validation={}ms, runtime_init={}ms (undo_open={}ms)",
+                recovery.total_startup_us / 1000,
+                recovery.wal_recovery_us / 1000,
+                catalog_load_us / 1000,
+                recovery.startup_validation_us / 1000,
+                runtime_init_us / 1000,
+                undo_open_us / 1000,
+            ));
         }
         Ok(db)
     }

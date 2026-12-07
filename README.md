@@ -10,7 +10,7 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 
 [English](README.md) · [简体中文](readme_cn.md)
 
-**Community:** [WeChat group — get the QR code to join](https://docs.qq.com/doc/DZEtOQVdIVXJsVU10)
+**Community:** [Discord](https://discord.gg/9GQBxkDRr) · [WeChat group — get the QR code to join](https://docs.qq.com/doc/DZEtOQVdIVXJsVU10)
 
 [Download](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 

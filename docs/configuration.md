@@ -14,6 +14,30 @@ or `print-defaults`.
 The default MySQL protocol port is `8738`. Override it with `--port`,
 `MYDB_PORT`, or the `port` config option.
 
+## Startup Log
+
+Startup output begins with the MyDB product version, MySQL compatibility
+version, build date, and ASCII banner. The complete server version string is
+also available with `mydb --version` or `mydb -V` without starting the server.
+
+By default, startup reports one recovery summary followed by the MySQL listening
+address, total server startup time, TLS mode, binary logging state, and slow SQL
+threshold. The total server startup time includes configuration, authentication
+initialization, storage recovery, replication initialization, and TLS setup up to
+the point where the MySQL accept loop is about to start.
+
+Set `startup_log_detail=debug` in `[mydb]`, or
+`MYDB_STARTUP_LOG_DETAIL=debug`, to include WAL scan, REDO/UNDO phase, zone summary,
+engine initialization, and binary log initialization diagnostics. The default is
+`summary`; other values are rejected. Detailed lines carry a `[debug]` prefix.
+The `engine_init` timing covers database initialization and is distinct from
+the total server startup time. This option does not control runtime query logs.
+
+Normal disk protection messages (reserve allocation/release and write resumption)
+are omitted. Low disk space that pauses ordinary writes and reserve allocation
+failures still produce diagnostics. Startup warnings and errors remain visible
+in both modes.
+
 ## Format
 
 The file must be UTF-8 and use MySQL-style INI syntax. The server reads the

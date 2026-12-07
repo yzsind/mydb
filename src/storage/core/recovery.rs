@@ -147,16 +147,16 @@ fn recover_from_wal_with_options(
         });
     }
     let _recovery_io = RecoveryIoScope::enter()?;
-    // M4.4 - Recovery progress reporting (Oracle-style).
+    // Detailed phase progress is available when startup diagnostics are enabled.
     let recovery_started = Instant::now();
     if startup_progress_logging_enabled() {
-        log_message("mydb recovery: scanning WAL...");
+        log_startup_debug("mydb recovery: scanning WAL...");
     }
     let mut scan = LogManager::scan_replay_with_mode(data_dir, context.wal_read_mode())?;
     context.validate_source_range(&scan.records)?;
     summary.scanned_records = scan.records.len();
     if startup_progress_logging_enabled() {
-        log_message(format_args!(
+        log_startup_debug(format_args!(
             "mydb recovery: WAL scan complete, {} records in {}ms",
             scan.records.len(),
             recovery_started.elapsed().as_millis()
@@ -287,7 +287,7 @@ fn recover_from_wal_with_options(
         1
     };
     if startup_progress_logging_enabled() {
-        log_message(format_args!(
+        log_startup_debug(format_args!(
             "mydb recovery: starting REDO phase ({} records, {} data files, parallelism={}, index_redo={})",
             total_records, partition_count, parallelism, has_index_redo
         ));
@@ -531,7 +531,7 @@ fn recover_from_wal_with_options(
     if !losers.is_empty() {
         // M4.4 - UNDO phase progress
         if startup_progress_logging_enabled() {
-            log_message(format_args!(
+            log_startup_debug(format_args!(
                 "mydb recovery: starting UNDO phase ({} loser transactions)",
                 losers.len()
             ));
