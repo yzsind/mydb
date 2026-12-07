@@ -15,6 +15,10 @@ on:
         description: Run native ARM64 library validation without rebuilding packages
         type: boolean
         default: false
+      verify_linux_arm64_run:
+        description: Existing workflow run whose ARM64 package should receive extended native checks
+        type: string
+        default: ''
       source_ref:
         description: Source tag or commit for Linux ARM64 (empty uses the workflow commit)
         type: string
@@ -26,6 +30,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -268,3 +273,37 @@ jobs:
         with:
           name: release-linux-arm64-tests
           path: /tmp/mydb/arm64-*tests.log
+
+  verify-linux-arm64:
+    if: inputs.verify_linux_arm64_run != ''
+    name: Verify existing ARM64 package regressions
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-arm64
+          path: /tmp/mydb/existing-arm64-package
+          run-id: ${{ inputs.verify_linux_arm64_run }}
+          github-token: ${{ github.token }}
+      - name: Verify deep expressions and recovery through the packaged binaries
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          python3 scripts/verify_release_package.py \
+            --package /tmp/mydb/existing-arm64-package/mydb-*-linux-arm64.tar.gz \
+            --output /tmp/mydb/extended-arm64-smoke --deep-expressions
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-linux-arm64-extended-smoke
+          path: /tmp/mydb/extended-arm64-smoke/*.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: release-linux-arm64-extended-diagnostics
+          path: /tmp/mydb/extended-arm64-smoke/*.log

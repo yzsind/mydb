@@ -77,12 +77,40 @@ def wait_backup_job(sql, statement):
     raise TimeoutError(f'backup job {job_id}: {statement}')
 
 
+def verify_deep_expressions(sql):
+    """Exercise deep expression shapes through the packaged server and client."""
+    sql("CREATE TABLE release_deep(c VARCHAR(20)); INSERT INTO release_deep VALUES('2020-01-01')")
+    depth = 1000
+
+    def nested(function, leaf, tail=''):
+        return f'{function}(' * depth + leaf + f'{tail})' * depth
+
+    replace = nested('REPLACE', 'c', ",'a','b'")
+    concat = nested('CONCAT', 'c', ",'a'")
+    shapes = [
+        (f'LENGTH({replace})', '10'),
+        (f'LENGTH({concat})', str(10 + depth)),
+        (nested('ABS', 'LENGTH(c)'), '10'),
+        (f"LENGTH({nested('UPPER', 'c')})", '10'),
+        (nested('IFNULL', 'LENGTH(c)', ',0'), '10'),
+        ('CASE WHEN LENGTH(c)=0 THEN 0 ELSE ' * depth + '1' + ' END' * depth, '1'),
+        ('+'.join(['LENGTH(c)'] * depth), str(10 * depth)),
+    ]
+    for expression, expected in shapes:
+        require(sql(f'SELECT {expression} FROM release_deep') == expected,
+                f'deep expression mismatch: {expression[:80]}')
+    require(sql(f"SELECT COUNT(*) FROM release_deep WHERE {nested('ABS', 'LENGTH(c)')} > 0") == '1',
+            'deep predicate mismatch')
+    require(sql('SELECT 7') == '7', 'server did not remain available after deep expressions')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--package', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--manifest', type=Path, help='external platform build manifest')
     parser.add_argument('--files-only', action='store_true', help='verify files without executing platform binaries')
+    parser.add_argument('--deep-expressions', action='store_true', help='also verify deep expressions through the packaged server')
     args = parser.parse_args()
     args.package = args.package.resolve()
     root = args.output.resolve()
@@ -183,6 +211,9 @@ def main():
         expected = '1\t12.3456\trelease\ttrue'
         query = "SELECT id,amount,label,JSON_EXTRACT(doc,'$.ok') FROM release_smoke ORDER BY id"
         require(sql(query) == expected, 'typed SQL or transaction rollback result mismatch')
+        if args.deep_expressions:
+            verify_deep_expressions(sql)
+            result['checks'].append('deep-expression-shapes')
         process.kill()
         process.wait(timeout=30)
         start(2)
