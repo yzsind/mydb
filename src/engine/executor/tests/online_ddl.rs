@@ -1,35 +1,61 @@
-use crate::storage::online_index_cutover_test_hook;
 use super::support::query_rows;
 use super::*;
+use crate::storage::online_index_cutover_test_hook;
 
 #[test]
 fn online_index_cutover_time_budget_aborts_private_tail_and_reopens_writers() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = std::sync::Arc::new(open_strict_test_engine(dir.path()));
-    engine.execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)").unwrap();
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
+        .unwrap();
     let writer = engine.clone();
     online_index_cutover_test_hook::BEFORE_BARRIER.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             std::thread::spawn(move || {
-                let values = (1..=256).map(|id| format!("({id},{id})")).collect::<Vec<_>>().join(",");
-                writer.execute(&format!("INSERT INTO t VALUES {values}")).unwrap();
-            }).join().unwrap();
+                let values = (1..=256)
+                    .map(|id| format!("({id},{id})"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                writer
+                    .execute(&format!("INSERT INTO t VALUES {values}"))
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
         }));
     });
     online_index_cutover_test_hook::AFTER_REPLAY_CHUNK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(|| std::thread::sleep(Duration::from_millis(120))));
     });
-    let error = engine.execute("ALTER TABLE t ADD INDEX vi(v),LOCK=NONE").unwrap_err();
-    assert!(error.is(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT), "{error:?}");
-    assert!(error.message().contains("write-pause time budget"), "{error:?}");
+    let error = engine
+        .execute("ALTER TABLE t ADD INDEX vi(v),LOCK=NONE")
+        .unwrap_err();
+    assert!(
+        error.is(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT),
+        "{error:?}"
+    );
+    assert!(
+        error.message().contains("write-pause time budget"),
+        "{error:?}"
+    );
     let table = engine.database().table("test.t").unwrap();
     assert!(!table.indexes.iter().any(|index| index.name == "vi"));
     engine.execute("INSERT INTO t VALUES(257,257)").unwrap();
     engine.execute("CHECK TABLE t").unwrap();
     drop(engine);
     let recovered = open_strict_test_engine(dir.path());
-    assert_eq!(query_rows(&recovered, "SELECT COUNT(*) FROM t"), vec![vec![Value::Int(257)]]);
-    assert!(!recovered.database().table("test.t").unwrap().indexes.iter().any(|index| index.name == "vi"));
+    assert_eq!(
+        query_rows(&recovered, "SELECT COUNT(*) FROM t"),
+        vec![vec![Value::Int(257)]]
+    );
+    assert!(!recovered
+        .database()
+        .table("test.t")
+        .unwrap()
+        .indexes
+        .iter()
+        .any(|index| index.name == "vi"));
 }
 
 #[test]

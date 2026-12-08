@@ -655,7 +655,10 @@ pub(crate) fn limit_statement_deadline(deadline: Instant) -> StatementDeadlineGu
         previous
     });
     let prev_installed = STATEMENT_DEADLINE_INSTALLED.with(|cell| cell.replace(true));
-    StatementDeadlineGuard { prev, prev_installed }
+    StatementDeadlineGuard {
+        prev,
+        prev_installed,
+    }
 }
 
 /// Only the outer query chooses a deadline. Nested SELECT/CTE dispatch must
@@ -825,8 +828,12 @@ mod tests {
             let snapshot = CancellationSnapshot::capture();
             crate::util::thread_spawn::spawn(move || {
                 let _scope = snapshot.enter();
-                assert!(check_cancelled().unwrap_err().is(crate::error::catalog::ER_QUERY_TIMEOUT));
-            }).join().unwrap();
+                assert!(check_cancelled()
+                    .unwrap_err()
+                    .is(crate::error::catalog::ER_QUERY_TIMEOUT));
+            })
+            .join()
+            .unwrap();
         }
         assert_eq!(STATEMENT_DEADLINE.with(Cell::get), Some(outer));
         check_cancelled().unwrap();

@@ -685,8 +685,10 @@ pub(crate) mod index_repair_cleanup_test_hook {
 }
 
 mod index_repair_bucket;
+use crate::engine::executor::mem_budget::{
+    ControlledMemoryCategory, ControlledMemoryCharge, StorageLatchAdmissionScope,
+};
 use index_repair_bucket::IndexRepairBucket;
-use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge, StorageLatchAdmissionScope};
 
 type IndexRepairEntryMap = BTreeMap<IndexRepairKey, IndexRepairBucket>;
 /// Registered retirements of one row in one index, `(seq, writer)` in
@@ -710,7 +712,11 @@ impl Default for IndexRepairRows {
     fn default() -> Self {
         Self {
             map: IndexRepairRowMap::default(),
-            charge: ControlledMemoryCharge::try_new_recoverable(ControlledMemoryCategory::SystemMetadata, 0).unwrap(),
+            charge: ControlledMemoryCharge::try_new_recoverable(
+                ControlledMemoryCategory::SystemMetadata,
+                0,
+            )
+            .unwrap(),
         }
     }
 }
@@ -809,35 +815,55 @@ impl IndexRepairState {
         let mut rows = self.row_shard(row_id).lock();
         let row_key = (key.table_id, key.index_name.as_str(), row_id);
         let hash = rows.map.hasher().hash_one(row_key);
-        let exists = rows.map.raw_entry().from_hash(hash, |(table, name, row)| {
-            (*table, name.as_str(), *row) == row_key
-        }).is_some();
+        let exists = rows
+            .map
+            .raw_entry()
+            .from_hash(hash, |(table, name, row)| {
+                (*table, name.as_str(), *row) == row_key
+            })
+            .is_some();
         if !exists {
             let charge = ControlledMemoryCharge::try_new_recoverable(
-                ControlledMemoryCategory::SystemMetadata, key.index_name.len(),
+                ControlledMemoryCategory::SystemMetadata,
+                key.index_name.len(),
             )?;
             if rows.map.len() == rows.map.capacity() {
                 let additional = rows.map.capacity().max(4);
-                let bytes = (additional * 2 + 8) * (std::mem::size_of::<((u64, String, RowId), IndexRepairRowChain)>() + 1);
+                let bytes = (additional * 2 + 8)
+                    * (std::mem::size_of::<((u64, String, RowId), IndexRepairRowChain)>() + 1);
                 rows.charge.try_grow_recoverable(bytes)?;
                 if rows.map.try_reserve(additional).is_err() {
                     rows.charge.shrink(bytes);
                     return Err(index_repair_bucket::memory_error());
                 }
             }
-            rows.map.insert((key.table_id, key.index_name.clone(), row_id), IndexRepairRowChain {
-                entries: SmallVec::new(), charge,
-            });
+            rows.map.insert(
+                (key.table_id, key.index_name.clone(), row_id),
+                IndexRepairRowChain {
+                    entries: SmallVec::new(),
+                    charge,
+                },
+            );
         }
-        let chain = rows.map.raw_entry_mut().from_hash(hash, |(table, name, row)| {
-            (*table, name.as_str(), *row) == row_key
-        });
-        let hashbrown::hash_map::RawEntryMut::Occupied(mut chain) = chain else { unreachable!() };
+        let chain = rows
+            .map
+            .raw_entry_mut()
+            .from_hash(hash, |(table, name, row)| {
+                (*table, name.as_str(), *row) == row_key
+            });
+        let hashbrown::hash_map::RawEntryMut::Occupied(mut chain) = chain else {
+            unreachable!()
+        };
         let chain = chain.get_mut();
         if chain.entries.len() == chain.entries.capacity() {
             let additional = chain.entries.capacity();
-            let old_heap = if chain.entries.spilled() { chain.entries.capacity() } else { 0 };
-            let bytes = (chain.entries.capacity() + additional - old_heap) * std::mem::size_of::<(u64, u64)>();
+            let old_heap = if chain.entries.spilled() {
+                chain.entries.capacity()
+            } else {
+                0
+            };
+            let bytes = (chain.entries.capacity() + additional - old_heap)
+                * std::mem::size_of::<(u64, u64)>();
             chain.charge.try_grow_recoverable(bytes)?;
             if chain.entries.try_reserve(additional).is_err() {
                 chain.charge.shrink(bytes);
@@ -854,8 +880,10 @@ impl IndexRepairState {
         // The borrowed name hashes the same way as the stored String.
         let row_key = (key.table_id, key.index_name.as_str(), row_id);
         let hash = rows.map.hasher().hash_one(row_key);
-        if let hashbrown::hash_map::RawEntryMut::Occupied(mut entry) =
-            rows.map.raw_entry_mut().from_hash(hash, |(table, name, row)| {
+        if let hashbrown::hash_map::RawEntryMut::Occupied(mut entry) = rows
+            .map
+            .raw_entry_mut()
+            .from_hash(hash, |(table, name, row)| {
                 (*table, name.as_str(), *row) == row_key
             })
         {
@@ -869,7 +897,9 @@ impl IndexRepairState {
                 entry.remove();
             }
         }
-        if rows.map.is_empty() { *rows = IndexRepairRows::default(); }
+        if rows.map.is_empty() {
+            *rows = IndexRepairRows::default();
+        }
     }
 
     fn log_shard(
@@ -928,27 +958,39 @@ impl IndexRepairState {
         // Never reclaim synchronously under directory/log/entry latches.
         let _admission = StorageLatchAdmissionScope::enter();
         let mut logs = self.log_shard(txn_id).lock();
-        logs.try_reserve(1).map_err(|_| index_repair_bucket::memory_error())?;
+        logs.try_reserve(1)
+            .map_err(|_| index_repair_bucket::memory_error())?;
         let log = logs.entry(txn_id).or_default();
         let was_empty = log.is_empty();
         let result = (|| {
             for (key, row_id, single_key) in repairs {
                 let mut shard = self.entry_shard(&key).write();
-                if shard.get(&key).is_some_and(|entries| entries.contains(txn_id, row_id)) {
+                if shard
+                    .get(&key)
+                    .is_some_and(|entries| entries.contains(txn_id, row_id))
+                {
                     continue;
                 }
                 // Cover the ordered key node, duplicated key payload and log
                 // capacity slack in addition to each bucket's own allocation.
                 let charge = ControlledMemoryCharge::try_new_recoverable(
                     ControlledMemoryCategory::SystemMetadata,
-                    512usize.saturating_add(key.index_name.len().saturating_add(key.key.heap_capacity_bytes()).saturating_mul(2)),
+                    512usize.saturating_add(
+                        key.index_name
+                            .len()
+                            .saturating_add(key.key.heap_capacity_bytes())
+                            .saturating_mul(2),
+                    ),
                 )?;
-                log.try_reserve(1).map_err(|_| index_repair_bucket::memory_error())?;
+                log.try_reserve(1)
+                    .map_err(|_| index_repair_bucket::memory_error())?;
                 let entries = shard.entry(key.clone()).or_default();
                 let new_key = entries.is_empty();
                 let reserved = entries.reserve_one();
                 if let Err(err) = reserved {
-                    if new_key { shard.remove(&key); }
+                    if new_key {
+                        shard.remove(&key);
+                    }
                     return Err(err);
                 }
                 let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
@@ -956,25 +998,44 @@ impl IndexRepairState {
                     match self.push_row_retirement(&key, row_id, seq, txn_id) {
                         Ok(creator) => creator,
                         Err(err) => {
-                            if new_key { shard.remove(&key); }
+                            if new_key {
+                                shard.remove(&key);
+                            }
                             return Err(err);
                         }
                     }
-                } else { 0 };
-                entries.push_reserved(IndexRepairEntry { txn_id, row_id, seq, creator });
-                if new_key { self.keys.fetch_add(1, Ordering::AcqRel); }
+                } else {
+                    0
+                };
+                entries.push_reserved(IndexRepairEntry {
+                    txn_id,
+                    row_id,
+                    seq,
+                    creator,
+                });
+                if new_key {
+                    self.keys.fetch_add(1, Ordering::AcqRel);
+                }
                 epochs.publish_registration(&key, new_key);
                 advance_repair_version(version, &self.keys);
                 drop(shard);
-                log.push(IndexRepairLogEntry { key, seq, _charge: charge });
+                log.push(IndexRepairLogEntry {
+                    key,
+                    seq,
+                    _charge: charge,
+                });
             }
             Ok(())
         })();
         // A later allocation may fail after earlier repairs were published.
         // Preserve their log length so statement rollback can remove them.
-        if was_empty && !log.is_empty() { self.writers.fetch_add(1, Ordering::AcqRel); }
+        if was_empty && !log.is_empty() {
+            self.writers.fetch_add(1, Ordering::AcqRel);
+        }
         head.set_index_repair_log_len(log.len());
-        if log.is_empty() { logs.remove(&txn_id); }
+        if log.is_empty() {
+            logs.remove(&txn_id);
+        }
         result
     }
 
@@ -6467,10 +6528,20 @@ mod group_commit_tests {
             index_name: "shared_key".into(),
             key: IndexKey::from(vec![crate::storage::KeyPart::Int(7)]),
         };
-        let result = crate::engine::executor::mem_budget::with_test_effective_memory_limit(1, || {
-            repairs.register(1, [(key.clone(), RowId::new(1, 0), true)], &head, &epochs, &version)
-        });
-        assert!(result.is_err(), "repair directory bypassed memory admission");
+        let result =
+            crate::engine::executor::mem_budget::with_test_effective_memory_limit(1, || {
+                repairs.register(
+                    1,
+                    [(key.clone(), RowId::new(1, 0), true)],
+                    &head,
+                    &epochs,
+                    &version,
+                )
+            });
+        assert!(
+            result.is_err(),
+            "repair directory bypassed memory admission"
+        );
         assert_eq!(repairs.entry_count(&key), 0);
         assert_eq!(head.index_repair_log_len(), 0);
         assert!(!repairs.has_writers());
@@ -6490,8 +6561,13 @@ mod group_commit_tests {
         });
         index_repair_bucket::FAIL_RESERVATION_AFTER.with(|remaining| remaining.set(Some(1)));
         let result = repairs.register(
-            1, keys.iter().cloned().map(|key| (key, RowId::new(1, 0), true)),
-            &head, &epochs, &version,
+            1,
+            keys.iter()
+                .cloned()
+                .map(|key| (key, RowId::new(1, 0), true)),
+            &head,
+            &epochs,
+            &version,
         );
         assert!(result.is_err());
         assert_eq!(head.index_repair_log_len(), 1);
@@ -6503,7 +6579,10 @@ mod group_commit_tests {
         assert!(!repairs.has_writers());
         assert!(!repairs.has_entries_for(71, "shared_key"));
         assert_eq!(version.load(Ordering::Acquire) & 1, 0);
-        assert!(repairs.row_shards.iter().all(|rows| rows.lock().map.is_empty()));
+        assert!(repairs
+            .row_shards
+            .iter()
+            .all(|rows| rows.lock().map.is_empty()));
     }
 
     #[test]
