@@ -35,9 +35,9 @@ WORKDIR /usr/src/wodenbase
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 COPY src ./src
+COPY crates ./crates
 COPY vendor ./vendor
 COPY clients/wodenbase-cli ./clients/wodenbase-cli
-COPY assets/mysql80 ./assets/mysql80
 COPY assets/third-party-licenses ./assets/third-party-licenses
 COPY scripts/release_licenses.py ./scripts/release_licenses.py
 COPY scripts/release_archive.py ./scripts/release_archive.py

@@ -12,7 +12,10 @@ fn every_registered_charset_decodes_its_ascii_encoding() {
         );
     }
     for byte in 128..=255 {
-        assert_eq!(decode_bytes("ascii", &[byte]).unwrap_err().code(), 1366);
+        assert_eq!(
+            decode_bytes("ascii", &[byte]).unwrap_err().kind(),
+            ErrorKind::InvalidStringValue
+        );
     }
 }
 
@@ -53,7 +56,7 @@ fn strict_lossy_and_replacement_encoding_share_supported_bytes() {
                     );
                 }
                 Err(error) => {
-                    assert_eq!(error.code(), 1366);
+                    assert_eq!(error.kind(), ErrorKind::InvalidStringValue);
                     let replacement = encode_string(charset.name, "?").unwrap();
                     let mut expected = Vec::new();
                     for ch in text.chars() {
@@ -94,7 +97,7 @@ fn replacement_keeps_unicode_character_boundaries_and_target_byte_order() {
             encode_string_with_replacement(name, "😀").unwrap_err(),
             validate_text_for_charset(name, "text").unwrap_err(),
         ] {
-            assert_eq!(error.code(), expected.code());
+            assert_eq!(error.kind(), expected.kind());
             assert_eq!(error.to_string(), expected.to_string());
         }
     }
@@ -130,7 +133,10 @@ fn name_indexes_resolve_all_canonical_quoted_and_uppercase_names() {
             if collation.is_compiled {
                 assert_eq!(resolve_collation(&name).unwrap(), collation);
             } else {
-                assert_eq!(resolve_collation(&name).unwrap_err().code(), 1235);
+                assert_eq!(
+                    resolve_collation(&name).unwrap_err().kind(),
+                    ErrorKind::Unsupported
+                );
             }
         }
     }

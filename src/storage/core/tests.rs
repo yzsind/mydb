@@ -7914,20 +7914,33 @@ fn prefetched_small_scan_page_stays_cold_until_next_scan() {
 #[test]
 #[ignore = "release-only A/B effect benchmark; run explicitly with nextest --run-ignored ignored-only"]
 fn small_scan_protection_ab_effect_benchmark() {
+    fn write_heap_fixture(path: &Path, pages: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = File::create(path).unwrap();
+        file.write_all(&encode_heap_meta(path, pages)).unwrap();
+        let owner = page_owner(path);
+        let mut page = Page::new().encode();
+        for page_id in 1..pages {
+            stamp_page_owner(&mut page, &owner, page_id);
+            refresh_page_checksum(&mut page);
+            file.write_all(&page).unwrap();
+        }
+        file.sync_all().unwrap();
+    }
+
     fn run_once(root: &Path, run: usize, pct: u64) -> (u64, u64, Duration, Duration) {
         let run_dir = root.join(format!("run-{run}-pct-{pct}"));
         fs::create_dir_all(&run_dir).unwrap();
+        // Establish the storage identity before creating synthetic heap files.
+        let log = test_log(&run_dir);
         let heap_path = t_path(&run_dir, "ab", 1, "heap");
-        if let Some(parent) = heap_path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        let heap_file = File::create(&heap_path).unwrap();
-        heap_file.set_len((3_000 * PAGE_SIZE) as u64).unwrap();
-        drop(heap_file);
+        let pressure_path = t_path(&run_dir, "pressure", 2, "heap");
+        write_heap_fixture(&heap_path, 8);
+        write_heap_fixture(&pressure_path, 3_000 - 8);
 
         let pool = BufferPool::new_with_options(
             64,
-            test_log(&run_dir),
+            log,
             DurabilityMode::Strict,
             Duration::from_millis(500),
             1,
@@ -7935,6 +7948,9 @@ fn small_scan_protection_ab_effect_benchmark() {
         );
         pool.set_small_scan_pct(pct);
         let file = Arc::new(BufferPool::heap_file_key(heap_path, 1));
+        // Same-file scan recycling can retain the baseline's cold hot-set.
+        // A separate scan file exercises cross-table cache contention.
+        let pressure_file = Arc::new(BufferPool::heap_file_key(pressure_path, 2));
         let key = |page_id| PageKey {
             file: Arc::clone(&file),
             page_id,
@@ -7955,12 +7971,18 @@ fn small_scan_protection_ab_effect_benchmark() {
         let mut bulk_scan_elapsed = Duration::ZERO;
         let mut small_rereads = 0u64;
         for cycle in 0..50u64 {
-            let pressure_start = 8 + cycle * 56;
+            let pressure_start = cycle * 56;
             let bulk_started = Instant::now();
             for page_id in pressure_start..pressure_start + 56 {
                 drop(
-                    pool.pin_page_with_intent(key(page_id), AccessIntent::Scan)
-                        .unwrap(),
+                    pool.pin_page_with_intent(
+                        PageKey {
+                            file: Arc::clone(&pressure_file),
+                            page_id,
+                        },
+                        AccessIntent::Scan,
+                    )
+                    .unwrap(),
                 );
             }
             bulk_scan_elapsed += bulk_started.elapsed();
@@ -22622,7 +22644,7 @@ fn bench_for_update_lock_release_million_rows() {
         .unwrap();
     let lock = t0.elapsed();
 
-    let held = db.lock_manager().locks.len();
+    let held = db.count_row_locks_held_by(txn.txn_id);
     let t1 = Instant::now();
     db.commit_txn(txn.txn_id).unwrap();
     let release = t1.elapsed();
@@ -22632,6 +22654,11 @@ fn bench_for_update_lock_release_million_rows() {
          locks_held={held}"
     );
     assert_eq!(held, N, "all rows should be locked");
+    assert_eq!(
+        db.count_row_locks_held_by(txn.txn_id),
+        0,
+        "commit should release all row locks"
+    );
 }
 
 // ===========================================================================

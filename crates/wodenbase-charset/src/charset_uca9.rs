@@ -617,7 +617,7 @@ mod compact_key_tests {
 
     #[test]
     fn primary_weight_expansion_bound_covers_the_complete_packed_table() {
-        let bound = crate::charset::UCA9_PRIMARY_MAX_EXPANSION;
+        let bound = crate::UCA9_PRIMARY_MAX_EXPANSION;
         for index in 0..COUNT {
             let position = index * 10;
             let ch = char::from_u32(u32_at(position)).unwrap();
@@ -626,10 +626,8 @@ mod compact_key_tests {
             let mut utf8 = [0; 4];
             assert!(
                 usize::from(weights) * 2
-                    <= crate::charset::uca9_primary_byte_bound(
-                        ch.encode_utf8(&mut utf8).as_bytes()
-                    )
-                    .unwrap(),
+                    <= crate::uca9_primary_byte_bound(ch.encode_utf8(&mut utf8).as_bytes())
+                        .unwrap(),
                 "{ch:?}"
             );
         }

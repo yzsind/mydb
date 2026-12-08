@@ -3,14 +3,14 @@
 
 use serde_json::{json, Value as J};
 
-use crate::types::QueryError;
+use crate::{Error, ErrorKind};
 
 use super::geo_err;
 use super::types::*;
 
-fn invalid_geojson(detail: &str) -> QueryError {
+fn invalid_geojson(detail: &str) -> Error {
     geo_err(
-        crate::error::catalog::ER_INVALID_GEOJSON_UNSPECIFIED,
+        ErrorKind::InvalidGeoJson,
         format!("Invalid GeoJSON data provided ({detail})."),
     )
 }
@@ -36,7 +36,7 @@ fn rings_json(rings: &[Vec<Coord>]) -> J {
     J::Array(rings.iter().map(|r| seq_json(r)).collect())
 }
 
-pub(super) fn geom_json(geom: &Geom) -> J {
+pub fn geom_json(geom: &Geom) -> J {
     match geom {
         Geom::Point(c) => json!({"type": "Point", "coordinates": coord_json(*c)}),
         Geom::LineString(cs) => json!({"type": "LineString", "coordinates": seq_json(cs)}),
@@ -56,13 +56,13 @@ pub(super) fn geom_json(geom: &Geom) -> J {
 
 /// `ST_AsGeoJSON` output (compact form).
 #[cfg(test)]
-pub(crate) fn to_geojson(geom: &Geom) -> String {
+pub fn to_geojson(geom: &Geom) -> String {
     geom_json(geom).to_string()
 }
 
 // --- input ---
 
-fn parse_coord(v: &J) -> Result<Coord, QueryError> {
+fn parse_coord(v: &J) -> Result<Coord, Error> {
     let arr = v
         .as_array()
         .ok_or_else(|| invalid_geojson("coordinate is not an array"))?;
@@ -78,7 +78,7 @@ fn parse_coord(v: &J) -> Result<Coord, QueryError> {
     Ok(Coord { x, y })
 }
 
-fn parse_seq(v: &J) -> Result<Vec<Coord>, QueryError> {
+fn parse_seq(v: &J) -> Result<Vec<Coord>, Error> {
     v.as_array()
         .ok_or_else(|| invalid_geojson("coordinate list is not an array"))?
         .iter()
@@ -86,7 +86,7 @@ fn parse_seq(v: &J) -> Result<Vec<Coord>, QueryError> {
         .collect()
 }
 
-fn parse_rings(v: &J) -> Result<Vec<Vec<Coord>>, QueryError> {
+fn parse_rings(v: &J) -> Result<Vec<Vec<Coord>>, Error> {
     v.as_array()
         .ok_or_else(|| invalid_geojson("ring list is not an array"))?
         .iter()
@@ -94,13 +94,15 @@ fn parse_rings(v: &J) -> Result<Vec<Vec<Coord>>, QueryError> {
         .collect()
 }
 
-fn parse_geom(v: &J, depth: u32, allow_feature: bool) -> Result<Option<Geom>, QueryError> {
+fn parse_geom(v: &J, depth: u32, allow_feature: bool) -> Result<Option<Geom>, Error> {
     if depth > 32 {
         return Err(invalid_geojson("nesting too deep"));
     }
     if depth > 0 && v.get("crs").is_some_and(|value| !value.is_null()) {
-        return Err(crate::error::catalog::ER_INVALID_GEOJSON_CRS_NOT_TOP_LEVEL
-            .error("Member 'crs' must be specified in the top level GeoJSON object."));
+        return Err(geo_err(
+            ErrorKind::GeoJsonCrsNotTopLevel,
+            "Member 'crs' must be specified in the top level GeoJSON object.",
+        ));
     }
     let ty = v
         .get("type")
@@ -116,8 +118,10 @@ fn parse_geom(v: &J, depth: u32, allow_feature: bool) -> Result<Option<Geom>, Qu
         }
         "Feature" => {
             let properties = v.get("properties").ok_or_else(|| {
-                crate::error::catalog::ER_INVALID_GEOJSON_MISSING_MEMBER
-                    .error("Invalid GeoJSON data: missing required member 'properties'.")
+                geo_err(
+                    ErrorKind::GeoJsonMissingMember,
+                    "Invalid GeoJSON data: missing required member 'properties'.",
+                )
             })?;
             if !properties.is_object() && !properties.is_null() {
                 return Err(invalid_geojson(
@@ -181,33 +185,31 @@ fn parse_geom(v: &J, depth: u32, allow_feature: bool) -> Result<Option<Geom>, Qu
 /// `ST_GeomFromGeoJSON` input. `srid` is applied to the result (MySQL defaults
 /// to 4326 for GeoJSON).
 #[cfg(test)]
-pub(crate) fn from_geojson(text: &str, srid: u32) -> Result<Geometry, QueryError> {
+pub fn from_geojson(text: &str, srid: u32) -> Result<Geometry, Error> {
     from_geojson_options(text, srid, true)
 }
 
 #[cfg(test)]
-pub(crate) fn from_geojson_options(
-    text: &str,
-    srid: u32,
-    strip_extra: bool,
-) -> Result<Geometry, QueryError> {
+pub fn from_geojson_options(text: &str, srid: u32, strip_extra: bool) -> Result<Geometry, Error> {
     from_geojson_sql(text, Some(srid), strip_extra)?
         .ok_or_else(|| invalid_geojson("null feature geometry"))
 }
 
-pub(crate) fn from_geojson_sql(
+pub fn from_geojson_sql(
     text: &str,
     explicit_srid: Option<u32>,
     strip_extra: bool,
-) -> Result<Option<Geometry>, QueryError> {
+) -> Result<Option<Geometry>, Error> {
     let value: J = serde_json::from_str(text).map_err(|_| invalid_geojson("invalid JSON"))?;
     if !strip_extra {
-        fn check(value: &J) -> Result<(), QueryError> {
+        fn check(value: &J) -> Result<(), Error> {
             match value {
                 J::Array(values) => {
                     if values.first().is_some_and(J::is_number) && values.len() > 2 {
-                        return Err(crate::error::catalog::ER_DIMENSION_UNSUPPORTED
-                            .error("GeoJSON coordinates have more than two dimensions."));
+                        return Err(geo_err(
+                            ErrorKind::DimensionUnsupported,
+                            "GeoJSON coordinates have more than two dimensions.",
+                        ));
                     }
                     for value in values {
                         check(value)?;

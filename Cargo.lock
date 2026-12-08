@@ -4017,15 +4017,11 @@ dependencies = [
  "openssl",
  "openssl-src",
  "parking_lot",
- "quick-xml",
  "rand 0.8.6",
  "rcgen",
  "regex",
  "regex-automata",
  "regex-syntax",
- "reqsign",
- "reqsign-command-execute-tokio",
- "reqsign-file-read-tokio",
  "reqwest",
  "rmcp",
  "rustix",
@@ -4047,10 +4043,58 @@ dependencies = [
  "tower",
  "unicode-normalization",
  "windows-sys 0.61.2",
+ "wodenbase-charset",
+ "wodenbase-geo",
+ "wodenbase-object-store",
  "wodenbase-prime",
  "x509-parser 0.16.0",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "wodenbase-charset"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "encoding_rs",
+ "memchr",
+ "smallvec",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "wodenbase-geo"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "geo",
+ "itoa",
+ "rand 0.8.6",
+ "serde_json",
+]
+
+[[package]]
+name = "wodenbase-object-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "libc",
+ "md-5",
+ "quick-xml",
+ "rcgen",
+ "reqsign",
+ "reqsign-command-execute-tokio",
+ "reqsign-file-read-tokio",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

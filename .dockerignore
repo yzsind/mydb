@@ -9,6 +9,9 @@
 !LICENSE
 !src/
 !src/**
+!crates/
+!crates/**
+crates/**/target/
 !vendor/
 !vendor/**
 !clients/
@@ -18,8 +21,6 @@ clients/wodenbase-cli/target/
 clients/wodenbase-cli/tests/
 !assets/
 assets/*
-!assets/mysql80/
-!assets/mysql80/**
 !assets/third-party-licenses/
 !assets/third-party-licenses/**
 !scripts/

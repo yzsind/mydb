@@ -43,12 +43,8 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 tokio-stream = "0.1"
 subtle = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
-reqsign = { version = "=0.20.7", default-features = false, features = ["aws", "aliyun"] }
-reqsign-command-execute-tokio = "3"
-reqsign-file-read-tokio = "3"
 bytes = "1"
 http = "1"
-quick-xml = { version = "0.42", features = ["serialize"] }
 ipnet = { version = "2", features = ["serde"] }
 zeroize = "1"
 httpdate = "1"
@@ -93,6 +89,9 @@ simdutf8 = "0.1"
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
 wodenbase-prime = { path = "crates/wodenbase-prime" }
+wodenbase-object-store = { path = "crates/wodenbase-object-store" }
+wodenbase-charset = { path = "crates/wodenbase-charset" }
+wodenbase-geo = { path = "crates/wodenbase-geo" }
 num-integer = "0.1"
 hashbrown = "0.14"
 crossbeam-deque = "0.8"
@@ -115,11 +114,16 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+wodenbase-object-store = { path = "crates/wodenbase-object-store", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 
 [patch.crates-io]
 openssl-src = { path = "vendor/openssl-src" }
+
+[[test]]
+name = "object_store_startup"
+path = "src/object_store/startup_tests.rs"
 
 [[bin]]
 name = "wodenbase"
@@ -293,7 +297,7 @@ inherits = "release"
 debug = true
 
 [workspace]
-members = ["crates/wodenbase-prime"]
-default-members = [".", "crates/wodenbase-prime"]
+members = ["crates/wodenbase-prime", "crates/wodenbase-object-store", "crates/wodenbase-charset", "crates/wodenbase-geo"]
+default-members = [".", "crates/wodenbase-prime", "crates/wodenbase-object-store", "crates/wodenbase-charset", "crates/wodenbase-geo"]
 exclude = ["tests/fuzz", "vendor/mysql", "vendor/mysql_common"]
 resolver = "2"

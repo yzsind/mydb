@@ -5,7 +5,7 @@ use super::repository::Repository;
 use super::restore::Target;
 use super::*;
 use crate::engine::StorageQueryEngine;
-use crate::object_store::tests::TestBucket;
+use wodenbase_object_store::test_support::TestBucket;
 
 fn wait(c: &Coordinator, id: &str) -> super::coordinator::Job {
     let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));

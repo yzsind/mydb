@@ -1,0 +1,16 @@
+[package]
+name = "wodenbase-geo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Geometry codecs, spatial algorithms and MySQL-compatible SRS metadata"
+license = "Apache-2.0"
+
+[dependencies]
+geo = { version = "0.31", default-features = false }
+serde_json = { version = "1", features = ["unbounded_depth", "raw_value"] }
+flate2 = "1"
+itoa = "1"
+
+[dev-dependencies]
+rand = "0.8"

@@ -47,7 +47,7 @@ def source_hash(root):
             relative = Path(parent).relative_to(root)
             directories[:] = [name for name in directories if name not in ('target', '__pycache__')
                               and not (relative == Path('tests/fuzz') and name in ('corpus', 'artifacts', 'coverage'))
-                              and not (relative in (Path('tests/wodenbase-test'), Path('tests/mydb-test')) and name == 'triage')]
+                              and not (relative == Path('tests/wodenbase-test') and name == 'triage')]
             files.extend(Path(parent) / name for name in names if name != '.DS_Store')
     for path in sorted(files, key=lambda path: tuple(path.relative_to(root).parts)):
         if path.name.startswith('._'):

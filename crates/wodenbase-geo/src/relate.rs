@@ -7,7 +7,7 @@ use super::algo::{point_in_polygon, segments_intersect, Containment};
 use super::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MbrOp {
+pub enum MbrOp {
     Contains,
     Within,
     Intersects,
@@ -20,7 +20,7 @@ pub(crate) enum MbrOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StOp {
+pub enum StOp {
     Intersects,
     Disjoint,
     Contains,
@@ -33,7 +33,7 @@ pub(crate) enum StOp {
 
 /// Evaluate an MBR predicate. `None` when either geometry is empty (no MBR),
 /// which MySQL surfaces as NULL.
-pub(crate) fn mbr_predicate(op: MbrOp, a: &Geom, b: &Geom) -> Option<bool> {
+pub fn mbr_predicate(op: MbrOp, a: &Geom, b: &Geom) -> Option<bool> {
     let ma = a.mbr()?;
     let mb = b.mbr()?;
     Some(match op {
@@ -84,7 +84,7 @@ fn interiors_overlap(a: &Mbr, b: &Mbr) -> bool {
 }
 
 /// Evaluate a topological predicate. `None` when either geometry is empty.
-pub(crate) fn st_predicate(op: StOp, a: &Geom, b: &Geom) -> Option<bool> {
+pub fn st_predicate(op: StOp, a: &Geom, b: &Geom) -> Option<bool> {
     if a.is_empty() || b.is_empty() {
         // ST_Equals is the documented exception to the empty-geometry NULL
         // rule: two empty geometries represent the same point set.
@@ -261,7 +261,7 @@ fn intersects(a: &Geom, b: &Geom) -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn intersects_reference(a: &Geom, b: &Geom) -> bool {
+pub fn intersects_reference(a: &Geom, b: &Geom) -> bool {
     !mbr_disjoint(a, b) && intersects_candidates(a, b)
 }
 
@@ -401,7 +401,7 @@ fn ring_point_position(ring: &[Coord], point: Coord) -> Cover {
     }
 }
 
-pub(super) fn contains_topology(a: &Geom, b: &Geom) -> bool {
+pub fn contains_topology(a: &Geom, b: &Geom) -> bool {
     use geo::Relate;
     if matches!(a, Geom::GeometryCollection(_)) || matches!(b, Geom::GeometryCollection(_)) {
         use geo::BooleanOps;
@@ -469,7 +469,7 @@ fn polygon(rings: &[Vec<Coord>]) -> geo::Polygon<f64> {
     )
 }
 
-pub(super) fn topology_geometry(geom: &Geom) -> geo::Geometry<f64> {
+pub fn topology_geometry(geom: &Geom) -> geo::Geometry<f64> {
     match geom {
         Geom::Point(c) => geo::Point(coord(c)).into(),
         Geom::LineString(cs) => line(cs).into(),

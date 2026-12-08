@@ -3,19 +3,19 @@
 //! etc. Keywords are case-insensitive; numbers may be signed integers,
 //! decimals, or scientific notation.
 
-use crate::types::QueryError;
+use crate::{Error, ErrorKind};
 
 use super::geo_err;
 use super::types::*;
 
-fn invalid_wkt(detail: &str) -> QueryError {
+fn invalid_wkt(detail: &str) -> Error {
     geo_err(
-        crate::error::catalog::ER_GIS_INVALID_DATA,
+        ErrorKind::InvalidGisData,
         format!("Invalid GIS data provided (WKT: {detail})."),
     )
 }
 
-pub fn parse_wkt(text: &str) -> Result<Geom, QueryError> {
+pub fn parse_wkt(text: &str) -> Result<Geom, Error> {
     let mut p = WktParser {
         s: text.as_bytes(),
         pos: 0,
@@ -48,7 +48,7 @@ impl<'a> WktParser<'a> {
         self.s.get(self.pos).copied()
     }
 
-    fn expect(&mut self, c: u8) -> Result<(), QueryError> {
+    fn expect(&mut self, c: u8) -> Result<(), Error> {
         self.skip_ws();
         if self.peek() == Some(c) {
             self.pos += 1;
@@ -59,7 +59,7 @@ impl<'a> WktParser<'a> {
     }
 
     /// Read an alphabetic keyword and upper-case it.
-    fn read_keyword(&mut self) -> Result<String, QueryError> {
+    fn read_keyword(&mut self) -> Result<String, Error> {
         self.skip_ws();
         let start = self.pos;
         while self.pos < self.s.len() && self.s[self.pos].is_ascii_alphabetic() {
@@ -87,7 +87,7 @@ impl<'a> WktParser<'a> {
         }
     }
 
-    fn parse_number(&mut self) -> Result<f64, QueryError> {
+    fn parse_number(&mut self) -> Result<f64, Error> {
         self.skip_ws();
         let start = self.pos;
         let negative = self.peek() == Some(b'-');
@@ -134,7 +134,7 @@ impl<'a> WktParser<'a> {
             .ok_or_else(|| invalid_wkt("malformed number"))
     }
 
-    fn parse_coord(&mut self) -> Result<Coord, QueryError> {
+    fn parse_coord(&mut self) -> Result<Coord, Error> {
         let x = self.parse_number()?;
         let y = self.parse_number()?;
         Ok(Coord { x, y })
@@ -142,7 +142,7 @@ impl<'a> WktParser<'a> {
 
     /// `x y, x y, ...` inside an already-consumed `(`; consumes the closing
     /// `)`.
-    fn parse_coord_list(&mut self) -> Result<Vec<Coord>, QueryError> {
+    fn parse_coord_list(&mut self) -> Result<Vec<Coord>, Error> {
         let mut out = vec![self.parse_coord()?];
         loop {
             self.skip_ws();
@@ -160,7 +160,7 @@ impl<'a> WktParser<'a> {
         }
     }
 
-    fn parse_ring_list(&mut self) -> Result<Vec<Vec<Coord>>, QueryError> {
+    fn parse_ring_list(&mut self) -> Result<Vec<Vec<Coord>>, Error> {
         // already past outer '('
         let mut rings = Vec::new();
         loop {
@@ -178,7 +178,7 @@ impl<'a> WktParser<'a> {
         }
     }
 
-    fn parse_geom(&mut self, depth: u32) -> Result<Geom, QueryError> {
+    fn parse_geom(&mut self, depth: u32) -> Result<Geom, Error> {
         if depth > MAX_DEPTH {
             return Err(invalid_wkt("nesting too deep"));
         }
@@ -288,7 +288,7 @@ impl<'a> WktParser<'a> {
     }
 
     /// MULTIPOINT accepts both `(1 2, 3 4)` and `((1 2),(3 4))`.
-    fn parse_multipoint_body(&mut self) -> Result<Vec<Coord>, QueryError> {
+    fn parse_multipoint_body(&mut self) -> Result<Vec<Coord>, Error> {
         let mut out = Vec::new();
         self.skip_ws();
         let member_parenthesized = self.peek() == Some(b'(');
@@ -495,7 +495,11 @@ mod formatting_tests {
             "POINT(1e999 0)",
             "POINT(+ 0)",
         ] {
-            assert_eq!(parse_wkt(text).unwrap_err().code(), 3037, "{text}");
+            assert_eq!(
+                parse_wkt(text).unwrap_err().kind(),
+                crate::ErrorKind::InvalidGisData,
+                "{text}"
+            );
         }
     }
 

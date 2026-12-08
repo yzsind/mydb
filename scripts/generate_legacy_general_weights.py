@@ -8,7 +8,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--host', default='127.0.0.1')
 p.add_argument('--port', type=int, default=3306)
 p.add_argument('--user', default='root')
-p.add_argument('--output', type=Path, default=Path('src/charset/legacy_general.rs'))
+p.add_argument('--output', type=Path, default=Path('crates/wodenbase-charset/src/charset/legacy_general.rs'))
 a = p.parse_args()
 c = pymysql.connect(host=a.host, port=a.port, user=a.user, charset='utf8mb4')
 changes = []

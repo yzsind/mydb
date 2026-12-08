@@ -270,7 +270,7 @@ impl Remote {
         encoding: Option<&str>,
         create_if_missing: bool,
     ) -> Result<Repository, QueryError> {
-        let store = Store::open(location).map_err(remote_error)?;
+        let store = crate::object_store::open(location).map_err(remote_error)?;
         let cancel = cancel();
         let get_header = || store.get(HEADER, MAX_METADATA_BYTES, cancel.as_deref());
         let header = match get_header() {
@@ -1294,7 +1294,7 @@ fn install_markers(root: &Path, base_id: &str, marker: &[u8]) -> Result<(), Quer
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object_store::tests::TestBucket;
+    use wodenbase_object_store::test_support::TestBucket;
 
     #[test]
     fn object_backup_checkpoint_keeps_the_latest_fence_and_old_receipts() {

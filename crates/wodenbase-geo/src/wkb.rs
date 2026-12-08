@@ -7,16 +7,19 @@
 //! what MySQL `ST_AsBinary` produces. Only 2-D geometries are supported; an
 //! ISO Z/M or EWKB SRID-flagged type code is rejected with a clear error.
 
-use crate::types::QueryError;
+use crate::{CodecError, Error, ErrorKind};
 
 use super::geo_err;
 use super::types::*;
 
 /// Read a value in the MySQL internal format: 4-byte little-endian SRID
 /// followed by standard WKB.
-pub fn read_geometry(buf: &[u8]) -> Result<Geometry, QueryError> {
+pub fn read_geometry<E>(
+    buf: &[u8],
+    axis_swap: impl FnOnce(u32) -> Result<bool, E>,
+) -> Result<Geometry, CodecError<E>> {
     if buf.len() < 4 {
-        return Err(invalid_gis("internal geometry shorter than SRID prefix"));
+        return Err(invalid_gis("internal geometry shorter than SRID prefix").into());
     }
     let srid = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
     let mut r = Reader {
@@ -26,36 +29,32 @@ pub fn read_geometry(buf: &[u8]) -> Result<Geometry, QueryError> {
     };
     let mut geom = r.read_geom()?;
     if r.pos != buf.len() {
-        return Err(invalid_gis("trailing bytes"));
+        return Err(invalid_gis("trailing bytes").into());
     }
     super::validate_shape(&geom)?;
-    if internal_axis_swap(srid)? {
+    if axis_swap(srid).map_err(CodecError::Context)? {
         geom.for_each_coord_mut(&mut |coord| std::mem::swap(&mut coord.x, &mut coord.y));
     }
     Ok(Geometry { srid, geom })
 }
 
 /// Serialize to the MySQL internal format (SRID prefix + NDR WKB).
-pub fn write_geometry(g: &Geometry) -> Result<Vec<u8>, QueryError> {
+pub fn write_geometry<E>(
+    g: &Geometry,
+    axis_swap: impl FnOnce(u32) -> Result<bool, E>,
+) -> Result<Vec<u8>, CodecError<E>> {
     let mut out = Vec::with_capacity(4 + 64);
     out.extend_from_slice(&g.srid.to_le_bytes());
-    write_geom_axes(&mut out, &g.geom, internal_axis_swap(g.srid)?);
+    write_geom_axes(
+        &mut out,
+        &g.geom,
+        axis_swap(g.srid).map_err(CodecError::Context)?,
+    );
     Ok(out)
 }
 
-// SQL algorithms use SRS-defined axes. MySQL's internal geographic bytes use longitude/latitude.
-fn internal_axis_swap(srid: u32) -> Result<bool, QueryError> {
-    if srid == 0 {
-        return Ok(false);
-    }
-    Ok(super::srs::find(srid)?.is_some_and(|srs| {
-        srs.kind == super::srs::SrsKind::Geographic
-            && srs.axis_order == super::srs::AxisOrder::LatLong
-    }))
-}
-
 /// Read bare WKB (no SRID prefix) — `ST_GeomFromWKB` input.
-pub fn read_wkb(buf: &[u8]) -> Result<Geom, QueryError> {
+pub fn read_wkb(buf: &[u8]) -> Result<Geom, Error> {
     let mut r = Reader {
         buf,
         pos: 0,
@@ -76,9 +75,9 @@ pub fn write_wkb(geom: &Geom) -> Vec<u8> {
     out
 }
 
-fn invalid_gis(detail: &str) -> QueryError {
+fn invalid_gis(detail: &str) -> Error {
     geo_err(
-        crate::error::catalog::ER_GIS_INVALID_DATA,
+        ErrorKind::InvalidGisData,
         format!("Invalid GIS data provided ({detail})."),
     )
 }
@@ -92,7 +91,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn u8(&mut self) -> Result<u8, QueryError> {
+    fn u8(&mut self) -> Result<u8, Error> {
         let b = *self
             .buf
             .get(self.pos)
@@ -101,7 +100,7 @@ impl<'a> Reader<'a> {
         Ok(b)
     }
 
-    fn u32(&mut self, le: bool) -> Result<u32, QueryError> {
+    fn u32(&mut self, le: bool) -> Result<u32, Error> {
         let end = self.pos + 4;
         let slice = self
             .buf
@@ -116,7 +115,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn f64(&mut self, le: bool) -> Result<f64, QueryError> {
+    fn f64(&mut self, le: bool) -> Result<f64, Error> {
         let end = self.pos + 8;
         let slice = self
             .buf
@@ -136,14 +135,14 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
-    fn coord(&mut self, le: bool) -> Result<Coord, QueryError> {
+    fn coord(&mut self, le: bool) -> Result<Coord, Error> {
         let x = self.f64(le)?;
         let y = self.f64(le)?;
         Ok(Coord { x, y })
     }
 
     /// Read a `count`-prefixed ring/point list.
-    fn coord_seq(&mut self, le: bool) -> Result<Vec<Coord>, QueryError> {
+    fn coord_seq(&mut self, le: bool) -> Result<Vec<Coord>, Error> {
         let n = self.u32(le)? as usize;
         // Guard against a corrupt length claiming more coords than the
         // buffer could possibly hold (16 bytes each).
@@ -157,7 +156,7 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    fn rings(&mut self, le: bool) -> Result<Vec<Vec<Coord>>, QueryError> {
+    fn rings(&mut self, le: bool) -> Result<Vec<Vec<Coord>>, Error> {
         let n = self.u32(le)? as usize;
         if n.saturating_mul(4) > self.buf.len() {
             return Err(invalid_gis("WKB ring count exceeds buffer"));
@@ -169,7 +168,7 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    fn read_geom(&mut self) -> Result<Geom, QueryError> {
+    fn read_geom(&mut self) -> Result<Geom, Error> {
         if self.depth > MAX_DEPTH {
             return Err(invalid_gis("WKB nesting too deep"));
         }
@@ -236,7 +235,7 @@ impl<'a> Reader<'a> {
 
     /// Read an element-count u32, bounded so a corrupt length can't trigger a
     /// huge allocation (each sub-geometry is at least 9 bytes).
-    fn count(&mut self, le: bool) -> Result<usize, QueryError> {
+    fn count(&mut self, le: bool) -> Result<usize, Error> {
         let n = self.u32(le)? as usize;
         if n.saturating_mul(9) > self.buf.len() {
             return Err(invalid_gis("WKB element count exceeds buffer"));
@@ -244,7 +243,7 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
 
-    fn read_sub(&mut self) -> Result<Geom, QueryError> {
+    fn read_sub(&mut self) -> Result<Geom, Error> {
         self.depth += 1;
         let g = self.read_geom();
         self.depth -= 1;
@@ -280,7 +279,7 @@ fn write_rings(out: &mut Vec<u8>, rings: &[Vec<Coord>], swap: bool) {
     }
 }
 
-pub(super) fn write_geom(out: &mut Vec<u8>, geom: &Geom) {
+pub fn write_geom(out: &mut Vec<u8>, geom: &Geom) {
     write_geom_axes(out, geom, false);
 }
 

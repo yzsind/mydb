@@ -1806,101 +1806,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wodenbase"
-version = "1.0.8"
-dependencies = [
- "aes",
- "aes-gcm",
- "ahash",
- "arc-swap",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "crc32fast",
- "crossbeam-deque",
- "encoding_rs",
- "flate2",
- "geo",
- "half",
- "hashbrown 0.14.5",
- "http",
- "httpdate",
- "hyper",
- "hyper-util",
- "iana-time-zone",
- "imbl",
- "ipnet",
- "itoa",
- "jiff-tzdb 0.1.9",
- "jsonschema",
- "libc",
- "lru",
- "lz4_flex",
- "md-5",
- "memchr",
- "wodenbase-prime",
- "mysql",
- "mysql_common",
- "num-bigint",
- "num-integer",
- "num-traits",
- "openssl",
- "openssl-src",
- "parking_lot",
- "quick-xml",
- "rand 0.8.7",
- "rcgen",
- "regex",
- "regex-automata",
- "regex-syntax",
- "reqsign",
- "reqsign-command-execute-tokio",
- "reqsign-file-read-tokio",
- "reqwest",
- "rmcp",
- "rustix",
- "ryu",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "simdutf8",
- "slab",
- "smallvec",
- "sqlparser",
- "stacker",
- "subtle",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "unicode-normalization",
- "windows-sys 0.61.2",
- "x509-parser 0.16.0",
- "zeroize",
- "zstd",
-]
-
-[[package]]
-name = "wodenbase-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "wodenbase",
-]
-
-[[package]]
-name = "wodenbase-prime"
-version = "0.1.0"
-dependencies = [
- "crypto-bigint",
- "num-bigint",
- "num-integer",
- "num-traits",
- "rand 0.8.7",
-]
-
-[[package]]
 name = "mysql"
 version = "28.0.4"
 dependencies = [
@@ -3861,6 +3766,142 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wodenbase"
+version = "1.0.8"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "ahash",
+ "arc-swap",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "crc32fast",
+ "crossbeam-deque",
+ "encoding_rs",
+ "flate2",
+ "geo",
+ "half",
+ "hashbrown 0.14.5",
+ "http",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "iana-time-zone",
+ "imbl",
+ "ipnet",
+ "itoa",
+ "jiff-tzdb 0.1.9",
+ "jsonschema",
+ "libc",
+ "lru",
+ "lz4_flex",
+ "md-5",
+ "memchr",
+ "mysql",
+ "mysql_common",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "openssl",
+ "openssl-src",
+ "parking_lot",
+ "rand 0.8.7",
+ "rcgen",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "rmcp",
+ "rustix",
+ "ryu",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "simdutf8",
+ "slab",
+ "smallvec",
+ "sqlparser",
+ "stacker",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "wodenbase-charset",
+ "wodenbase-geo",
+ "wodenbase-object-store",
+ "wodenbase-prime",
+ "x509-parser 0.16.0",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "wodenbase-charset"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "encoding_rs",
+ "memchr",
+ "smallvec",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "wodenbase-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "wodenbase",
+]
+
+[[package]]
+name = "wodenbase-geo"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "geo",
+ "itoa",
+ "serde_json",
+]
+
+[[package]]
+name = "wodenbase-object-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "libc",
+ "md-5",
+ "quick-xml",
+ "reqsign",
+ "reqsign-command-execute-tokio",
+ "reqsign-file-read-tokio",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "wodenbase-prime"
+version = "0.1.0"
+dependencies = [
+ "crypto-bigint",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "rand 0.8.7",
+]
 
 [[package]]
 name = "writeable"

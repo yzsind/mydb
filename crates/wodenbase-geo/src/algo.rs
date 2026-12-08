@@ -15,7 +15,7 @@ use geo::kernels::{Kernel, Orientation, RobustKernel};
 
 /// Where a point sits relative to a polygon-with-holes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Containment {
+pub enum Containment {
     Inside,
     Boundary,
     Outside,
@@ -36,7 +36,7 @@ fn orientation(a: Coord, b: Coord, c: Coord) -> Orientation {
 }
 
 /// True when `p` lies on the closed segment `a`–`b`.
-pub(super) fn on_segment(p: Coord, a: Coord, b: Coord) -> bool {
+pub fn on_segment(p: Coord, a: Coord, b: Coord) -> bool {
     p.x >= a.x.min(b.x)
         && p.x <= a.x.max(b.x)
         && p.y >= a.y.min(b.y)
@@ -45,7 +45,7 @@ pub(super) fn on_segment(p: Coord, a: Coord, b: Coord) -> bool {
 }
 
 /// Proper or improper intersection test for two closed segments.
-pub(super) fn segments_intersect(a: Coord, b: Coord, c: Coord, d: Coord) -> bool {
+pub fn segments_intersect(a: Coord, b: Coord, c: Coord, d: Coord) -> bool {
     let ab_c = orientation(a, b, c);
     let ab_d = orientation(a, b, d);
     let cd_a = orientation(c, d, a);
@@ -101,7 +101,7 @@ fn point_on_ring_boundary(pt: Coord, ring: &[Coord]) -> bool {
 }
 
 /// Locate `pt` against a polygon given as `[exterior, hole, hole, ...]`.
-pub(super) fn point_in_polygon(pt: Coord, rings: &[Vec<Coord>]) -> Containment {
+pub fn point_in_polygon(pt: Coord, rings: &[Vec<Coord>]) -> Containment {
     if rings.is_empty() {
         return Containment::Outside;
     }
@@ -156,7 +156,7 @@ fn polygon_area(rings: &[Vec<Coord>]) -> f64 {
 }
 
 /// MySQL `ST_Area`: total surface area (0 for non-areal geometry).
-pub(crate) fn area(geom: &Geom) -> f64 {
+pub fn area(geom: &Geom) -> f64 {
     match geom {
         Geom::Polygon(rings) => polygon_area(rings),
         Geom::MultiPolygon(ps) => ps.iter().map(|p| polygon_area(p)).fold(0.0, |a, b| a + b),
@@ -171,7 +171,7 @@ fn line_length(cs: &[Coord]) -> f64 {
 
 /// Total length of all linear components (used by `ST_Length`; the expr layer
 /// applies MySQL's NULL-for-non-line rule).
-pub(crate) fn length(geom: &Geom) -> f64 {
+pub fn length(geom: &Geom) -> f64 {
     match geom {
         Geom::LineString(cs) => line_length(cs),
         Geom::MultiLineString(ls) => ls.iter().map(|l| line_length(l)).fold(0.0, |a, b| a + b),
@@ -307,7 +307,7 @@ fn covers_component_start(area: &Geom, geometry: &Geom) -> bool {
 
 /// MySQL `ST_Distance`: minimum planar distance, `None` if either geometry is
 /// empty.
-pub(crate) fn distance(a: &Geom, b: &Geom) -> Option<f64> {
+pub fn distance(a: &Geom, b: &Geom) -> Option<f64> {
     let mut pa = Vec::new();
     let mut pb = Vec::new();
     collect_prims(a, &mut pa);
@@ -337,7 +337,7 @@ pub(crate) fn distance(a: &Geom, b: &Geom) -> Option<f64> {
 }
 
 /// Earth radius MySQL uses by default for `ST_Distance_Sphere` (metres).
-pub(crate) const DEFAULT_SPHERE_RADIUS: f64 = 6_370_986.0;
+pub const DEFAULT_SPHERE_RADIUS: f64 = 6_370_986.0;
 
 fn haversine(p: Coord, q: Coord, radius: f64) -> f64 {
     let phi1 = p.y.to_radians();
@@ -365,7 +365,7 @@ fn sphere_points(geom: &Geom, out: &mut Vec<Coord>) -> bool {
 
 /// MySQL `ST_Distance_Sphere`: great-circle distance between (multi)points in
 /// degrees lon/lat. `None` for unsupported geometry types or empty input.
-pub(crate) fn distance_sphere(a: &Geom, b: &Geom, radius: f64) -> Option<f64> {
+pub fn distance_sphere(a: &Geom, b: &Geom, radius: f64) -> Option<f64> {
     let mut pa = Vec::new();
     let mut pb = Vec::new();
     if !sphere_points(a, &mut pa) || !sphere_points(b, &mut pb) {
@@ -454,7 +454,7 @@ fn ring_centroid_raw(ring: &[Coord]) -> (f64, f64) {
 
 /// MySQL `ST_Centroid`: area-weighted for areal geometry, else length-weighted
 /// for linear, else the vertex average for point sets. `None` if empty.
-pub(crate) fn centroid(geom: &Geom) -> Option<Coord> {
+pub fn centroid(geom: &Geom) -> Option<Coord> {
     // Prefer the highest present dimension.
     let mut areal = Vec::new();
     collect_polygons(geom, &mut areal);
@@ -536,7 +536,7 @@ fn collect_lines(geom: &Geom, out: &mut Vec<Vec<Coord>>) {
 
 /// MySQL `ST_Envelope`: the MBR as a geometry. Point → POINT, axis-aligned
 /// degenerate line → LINESTRING, otherwise a closed rectangle POLYGON.
-pub(crate) fn envelope(geom: &Geom) -> Option<Geom> {
+pub fn envelope(geom: &Geom) -> Option<Geom> {
     let m = geom.mbr()?;
     let degenerate_x = m.maxx == m.minx;
     let degenerate_y = m.maxy == m.miny;
@@ -585,7 +585,7 @@ pub(crate) fn envelope(geom: &Geom) -> Option<Geom> {
 /// MySQL `ST_ConvexHull`: Andrew's monotone chain over all vertices. Returns a
 /// POLYGON, or a degenerate POINT / LINESTRING when all points are coincident
 /// or collinear. `None` if empty.
-pub(crate) fn convex_hull(geom: &Geom) -> Option<Geom> {
+pub fn convex_hull(geom: &Geom) -> Option<Geom> {
     let mut pts = geom.all_coords();
     if pts.is_empty() {
         return None;
