@@ -441,3 +441,29 @@ fn rename_table_onto_sequence_name_is_1050() {
         "renaming a table onto a sequence name must be 1050: {err:?}"
     );
 }
+
+#[test]
+fn renamed_table_keeps_generated_columns_executable() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for sql in [
+        "CREATE TABLE gc_before (a INT PRIMARY KEY, v INT AS (a * 2), s INT AS (v + a) STORED)",
+        "RENAME TABLE gc_before TO gc_middle",
+        "INSERT INTO gc_middle(a) VALUES (2)",
+        "ALTER TABLE gc_middle RENAME TO gc_after",
+        "INSERT INTO gc_after(a) VALUES (3)",
+    ] {
+        engine.execute(sql).unwrap();
+    }
+    assert_eq!(
+        rows(
+            engine
+                .execute("SELECT a,v,s FROM gc_after ORDER BY a")
+                .unwrap()
+        ),
+        vec![
+            vec![Value::Int(2), Value::Int(4), Value::Int(6)],
+            vec![Value::Int(3), Value::Int(6), Value::Int(9)]
+        ],
+    );
+}

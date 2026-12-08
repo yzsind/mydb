@@ -900,3 +900,229 @@ fn cache_audit_batch_literals_respect_sql_modes_and_comments() {
         }
     }
 }
+
+#[test]
+fn compiled_select_recosts_after_metadata_admission_without_reprepare_error() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE late_cost(id INT PRIMARY KEY,k INT,amount DECIMAL(12,2),payload BLOB,INDEX ki(k,amount))").unwrap();
+    let values = (1..=4096)
+        .map(|id| format!("({id},{},17.25,REPEAT('p',1024))", id % 101))
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!("INSERT INTO late_cost VALUES{values}"))
+        .unwrap();
+    engine.execute("ANALYZE TABLE late_cost").unwrap();
+    let sql = "SELECT k%? AS bucket,COUNT(*),SUM(amount) FROM test.late_cost GROUP BY bucket";
+    let parsed = Arc::new(crate::parser::parse_statement(sql).unwrap());
+    let params = [Value::Int(10)];
+    let mut session = SessionContext::default();
+    session.connection_id = 9202;
+    let db = engine.db_for_tests();
+    let compile = || {
+        super::super::compiled_select::compile_prepared_select(
+            &db,
+            &session,
+            &parsed,
+            &params,
+            engine.plan_cache(),
+        )
+        .unwrap()
+    };
+    let memo = crate::engine::params::with_params_slice(&params, compile);
+    assert!(memo.compiled.access_cost_current(&db));
+    let owner = crate::storage::mdl::allocate_internal_owner().unwrap();
+    db.acquire_mdl(
+        owner,
+        None,
+        crate::storage::mdl::MdlDuration::Transaction,
+        vec![crate::storage::mdl::MdlRequest {
+            key: crate::storage::mdl::MdlObjectKey::table("test", "late_cost"),
+            lock_type: crate::storage::mdl::MdlLockType::SharedWrite,
+        }],
+        "test/late_write_intent",
+    )
+    .unwrap();
+    assert!(!memo.compiled.access_cost_current(&db));
+    let run = |memo| {
+        let (txn, _snapshot) = db.read_only_statement_view_with_guard(
+            crate::storage::IsolationLevel::ReadCommitted,
+            None,
+        );
+        crate::engine::params::with_params_slice(&params, || {
+            super::super::compiled_select::run_compiled_select(
+                &db,
+                &session,
+                memo,
+                txn,
+                session.connection_id as u64,
+            )
+        })
+        .unwrap()
+        .materialize()
+        .unwrap()
+    };
+    let before = db.storage_status().select_operator_compiles;
+    let response = run(&memo);
+    let after = db.storage_status().select_operator_compiles;
+    let current = crate::engine::params::with_params_slice(&params, compile);
+    let stable = db.storage_status().select_operator_compiles;
+    let _ = run(&current);
+    assert_eq!(
+        db.storage_status().select_operator_compiles,
+        stable,
+        "stable access costs keep the compiled execution path"
+    );
+    db.release_mdl_owner(owner);
+    let QueryResponse::ResultSet(result) = response else {
+        panic!("rows")
+    };
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .map(|row| match row[1] {
+                Value::Int(value) => value,
+                _ => panic!("count"),
+            })
+            .sum::<i64>(),
+        4096
+    );
+    assert!(
+        after > before,
+        "MDL admission must re-cost a stale physical artifact before execution"
+    );
+}
+
+#[test]
+fn full_covering_scan_recosts_for_write_intent_before_any_key_retirement() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE intent_cost (id INT PRIMARY KEY,k INT,amount DECIMAL(12,2),payload BLOB,INDEX ki(k,amount))").unwrap();
+    let values = (1..=4096)
+        .map(|id| format!("({id},{},17.25,REPEAT('p',1024))", id % 101))
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!("INSERT INTO intent_cost VALUES {values}"))
+        .unwrap();
+    engine.execute("ANALYZE TABLE intent_cost").unwrap();
+    let sql = "SELECT k%10,COUNT(*),SUM(amount) FROM intent_cost GROUP BY k%10";
+    let mut expected = rows(&engine, sql);
+    expected.sort_by_key(|row| format!("{:?}", row[0]));
+    let before = engine.plan_cache().stats();
+    let db = engine.db_for_tests();
+    let owner = crate::storage::mdl::allocate_internal_owner().unwrap();
+    db.acquire_mdl(
+        owner,
+        None,
+        crate::storage::mdl::MdlDuration::Transaction,
+        vec![crate::storage::mdl::MdlRequest {
+            key: crate::storage::mdl::MdlObjectKey::table("test", "intent_cost"),
+            lock_type: crate::storage::mdl::MdlLockType::SharedWrite,
+        }],
+        "test/write_intent",
+    )
+    .unwrap();
+    let table = db.table("test.intent_cost").unwrap();
+    assert!(
+        !db.index_visibility_requires_heap_for_cost(table.id, "ki"),
+        "write intent precedes any target-index retirement"
+    );
+    let mut actual = rows(&engine, sql);
+    actual.sort_by_key(|row| format!("{:?}", row[0]));
+    assert_eq!(actual, expected);
+    let plan = rows(&engine, &format!("EXPLAIN {sql}"));
+    db.release_mdl_owner(owner);
+    assert_eq!(
+        plan[0][4],
+        Value::String("ALL".into()),
+        "write intent must anticipate MVCC heap checks and avoid a long topology lease: {plan:?}"
+    );
+    assert!(engine.plan_cache().stats().misses > before.misses);
+    let restored = rows(&engine, &format!("EXPLAIN {sql}"));
+    assert_eq!(
+        restored[0][6],
+        Value::String("ki".into()),
+        "idle covering scans retain index-only costing"
+    );
+}
+
+#[test]
+fn full_covering_scan_recosts_only_when_mvcc_validation_mode_changes() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE visibility_cost (id INT PRIMARY KEY,k INT,amount DECIMAL(12,2),payload BLOB,INDEX ki(k,amount))").unwrap();
+    let values = (1..=4096)
+        .map(|id| format!("({id},{},17.25,REPEAT('p',1024))", id % 101))
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!("INSERT INTO visibility_cost VALUES {values}"))
+        .unwrap();
+    engine.execute("ANALYZE TABLE visibility_cost").unwrap();
+    let sql = "SELECT k%10,COUNT(*),SUM(amount) FROM visibility_cost GROUP BY k%10";
+    let mut expected = rows(&engine, sql);
+    expected
+        .sort_by(|left, right| crate::engine::expr::compare_values(&left[0], &right[0]).unwrap());
+    let check = || {
+        let mut actual = rows(&engine, sql);
+        actual.sort_by(|left, right| {
+            crate::engine::expr::compare_values(&left[0], &right[0]).unwrap()
+        });
+        assert_eq!(actual, expected);
+    };
+    check();
+    let before = engine.plan_cache().stats();
+    let db = engine.db_for_tests();
+    let writer = db.begin_dml_txn().unwrap();
+    let change = |id| {
+        db.update_rows(
+            writer,
+            "test.visibility_cost",
+            None,
+            |row| Ok(row[0] == Value::Int(id)),
+            |row| {
+                let mut row = row.to_vec();
+                row[1] = Value::Int(500);
+                Ok(row)
+            },
+        )
+    };
+    change(1).unwrap();
+    check();
+    let active = engine.plan_cache().stats();
+    assert!(
+        active.misses > before.misses,
+        "the cached leaf-only cost must be invalidated"
+    );
+    let plan = rows(&engine, &format!("EXPLAIN {sql}"));
+    assert_eq!(
+        plan[0][4],
+        Value::String("ALL".into()),
+        "MVCC heap probes must be costed: {plan:?}"
+    );
+    let force = rows(&engine,"EXPLAIN SELECT k%10,COUNT(*),SUM(amount) FROM visibility_cost FORCE INDEX(ki) GROUP BY k%10");
+    assert_eq!(
+        force[0][6],
+        Value::String("ki".into()),
+        "an explicit FORCE INDEX remains authoritative"
+    );
+    check();
+    let stable = engine.plan_cache().stats();
+    change(2).unwrap();
+    check();
+    let same_mode = engine.plan_cache().stats();
+    assert_eq!(
+        same_mode.misses, stable.misses,
+        "new repair versions must preserve same-mode cache hits"
+    );
+    assert!(same_mode.hits > stable.hits);
+    db.rollback_txn(writer.txn_id).unwrap();
+    check();
+    assert!(
+        engine.plan_cache().stats().misses > same_mode.misses,
+        "the restored leaf-only mode is re-costed"
+    );
+}

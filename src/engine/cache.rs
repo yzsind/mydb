@@ -1245,6 +1245,8 @@ pub struct CompiledSelectPlan {
     /// Zone Map scans whose chosen cost relies on pruning, with the table's
     /// Zone Map mutation epoch at planning time.
     zone_pruning_deps: SmallVec<[(Arc<crate::storage::TableSchema>, u64); 1]>,
+    /// Full-scan alternatives whose costs depend on MVCC heap validation.
+    index_visibility_deps: SmallVec<[(Arc<TableSchema>, Arc<[bool]>); 1]>,
     pub execution_class: SelectExecutionClass,
     /// Metadata-only decision that this immutable physical/projection shape
     /// can use the common BatchOperator graph. Runtime streams and transaction
@@ -1328,7 +1330,48 @@ impl CompiledSelectPlan {
         shape.limits.sort_unstable();
         shape.limits.dedup();
         let mut zone_pruning_deps = SmallVec::new();
+        let mut index_visibility_deps: SmallVec<[(Arc<TableSchema>, Arc<[bool]>); 1]> =
+            SmallVec::new();
         crate::planner::walk_plan(&physical, &mut |node| {
+            let table = match node {
+                PhysicalPlan::SeqScan {
+                    table,
+                    filter: None,
+                    ..
+                }
+                | PhysicalPlan::ParallelSeqScan {
+                    table,
+                    filter: None,
+                    ..
+                }
+                | PhysicalPlan::IndexFastScan {
+                    table,
+                    low: None,
+                    high: None,
+                    filter: None,
+                    ..
+                }
+                | PhysicalPlan::ParallelIndexFastScan {
+                    table,
+                    low: None,
+                    high: None,
+                    filter: None,
+                    ..
+                } => Some(table),
+                _ => None,
+            };
+            if let Some(table) = table.filter(|table| !table.index_heap_visibility.is_empty()) {
+                if !index_visibility_deps
+                    .iter()
+                    .any(|dependency| dependency.0.id == table.table_id)
+                {
+                    index_visibility_deps.push((
+                        Arc::clone(&table.schema),
+                        Arc::clone(&table.index_heap_visibility),
+                    ));
+                }
+            }
+
             if let crate::planner::PhysicalPlan::ZoneMapScan {
                 table, zone_map, ..
             }
@@ -1357,6 +1400,7 @@ impl CompiledSelectPlan {
         Self {
             replan_partial_indexes,
             zone_pruning_deps,
+            index_visibility_deps,
             execution_class: SelectExecutionClass::from_select(&semantic_select),
             batch_route,
             native_output_supported:
@@ -1387,11 +1431,22 @@ impl CompiledSelectPlan {
         }
     }
 
-    /// False once a Zone Map this plan's pruning-based cost relied on has
-    /// absorbed enough DML (or became unavailable) that the plan must be
-    /// re-costed. Plans without such scans always pass.
-    pub(crate) fn zone_pruning_current(&self, db: &crate::storage::Database) -> bool {
-        self.zone_pruning_deps.iter().all(|(table, planned)| {
+    /// Revalidate access costs when pruning or the MVCC validation mode
+    /// changes. Registration versions do not invalidate a plan while its
+    /// validation mode stays the same.
+    pub(crate) fn access_cost_current(&self, db: &crate::storage::Database) -> bool {
+        self.index_visibility_deps.iter().all(|(table, planned)| {
+            let write_intent = db.table_has_write_intent_for_cost(table);
+            table
+                .indexes
+                .iter()
+                .zip(planned.iter())
+                .all(|(index, planned)| {
+                    *planned
+                        == (write_intent
+                            || db.index_visibility_requires_heap_for_cost(table.id, &index.name))
+                })
+        }) && self.zone_pruning_deps.iter().all(|(table, planned)| {
             db.zone_map_mutation_epoch(table).is_some_and(|current| {
                 current >= *planned
                     && current - *planned < crate::planner::ZONE_PRUNED_PLAN_REVALIDATE_MUTATIONS

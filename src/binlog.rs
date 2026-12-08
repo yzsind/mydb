@@ -7541,7 +7541,7 @@ fn finish_interrupted_cleanup_rotation(
 fn committed_binlog_refs_from_wal(
     data_dir: &Path,
 ) -> Result<Vec<crate::wal::WalBinlogRef>, QueryError> {
-    let scan = crate::wal::LogManager::scan(data_dir)?;
+    let scan = crate::wal::LogManager::scan_with_mode(data_dir, crate::wal::WalReadMode::Strict)?;
     let cutoff = read_reset_marker(&data_dir.join("binlog/reset-cutoff"))?.unwrap_or(0);
     Ok(scan
         .records

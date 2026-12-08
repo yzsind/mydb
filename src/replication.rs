@@ -11,7 +11,7 @@ pub use crate::replication_types::{
 };
 use crate::util::thread_spawn::{self as thread, JoinHandle};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -1351,6 +1351,10 @@ impl ReplicationManager {
                         "replication: relay recovery scan failed for channel '{channel}': {}",
                         err.message()
                     ));
+                    if let Ok(mut status) = runtime.status.lock() {
+                        status.last_error = Some(err.message().to_owned());
+                        status.last_sql_error = Some(ChannelRunner::thread_error(&err));
+                    }
                     return Err(err);
                 }
             }
@@ -3332,6 +3336,11 @@ impl ChannelRunner {
                 );
             }
             EventData::GtidEvent(ev) => {
+                if ev.tag().is_some() {
+                    mark_io_error_fatal();
+                    return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                        .error("tagged MySQL GTIDs are not supported by MySQL 8.0 replication"));
+                }
                 table_maps.clear();
                 table_maps.shrink_to(64);
                 let gtid = format_gtid(ev.sid(), ev.gno());
@@ -3714,15 +3723,61 @@ impl ChannelRunner {
         let mut charsets = meta.iter_charset();
         let mut enum_charsets = meta.iter_enum_and_set_charset();
         let mut signedness = meta.iter_signedness();
-        let source_columns = target
+        // With FULL metadata the wire positions describe source column names.
+        // With MINIMAL metadata the source and target must share column order.
+        let mut column_indices = target
             .iter_visible_columns()
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
-        for (index, target_index) in source_columns
-            .into_iter()
-            .take(table_map.columns_count() as usize)
-            .enumerate()
-        {
+        if table_map.columns_count() != column_indices.len() as u64 {
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                format!(
+                    "schema mismatch for replicated table {database}.{table}: source declares {} columns, target has {}",
+                    table_map.columns_count(), column_indices.len(),
+                ),
+            ));
+        }
+        let mut names = meta.iter_column_name().peekable();
+        if names.peek().is_some() {
+            let mut seen = HashSet::with_capacity(column_indices.len());
+            for target_index in &mut column_indices {
+                let name = names
+                    .next()
+                    .transpose()
+                    .map_err(|err| io_error("decode source column name", err))?
+                    .ok_or_else(|| {
+                        error(
+                            crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                            format!("incomplete source column names for {database}.{table}"),
+                        )
+                    })?;
+                let name = std::str::from_utf8(name.name_raw()).map_err(|err| {
+                    io_error(
+                        "decode source column name",
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+                    )
+                })?;
+                let index = target.find_column_index(name).ok_or_else(|| error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    format!("schema mismatch for replicated table {database}.{table}: source column '{name}' is absent on target"),
+                ))?;
+                if !seen.insert(index) {
+                    return Err(error(
+                        crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                        format!("duplicate source column '{name}' for {database}.{table}"),
+                    ));
+                }
+                *target_index = index;
+            }
+            if names.next().is_some() {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    format!("too many source column names for {database}.{table}"),
+                ));
+            }
+        }
+        for (index, &target_index) in column_indices.iter().enumerate() {
             let ty = table_map.get_column_type(index).map_err(|err| {
                 error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -3760,22 +3815,7 @@ impl ChannelRunner {
                 }
             }
         }
-        // TABLE_MAP includes all live columns (including virtual/invisible
-        // columns), ordered by their logical source position. Heap tombstones
-        // and physical target slots must never change the source wire layout.
-        let column_indices = target
-            .iter_visible_columns()
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
         let col_count = column_indices.len();
-        if table_map.columns_count() as usize != col_count {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!(
-                    "schema mismatch for replicated table {database}.{table}: source declares {} columns, target has {}",
-                    table_map.columns_count(), col_count,
-                ),
-            ));
-        }
         validate_enum_set_metadata(table_map, &target, &column_indices)?;
         if let Some(bitmap) = rows.columns_before_image() {
             if bitmap.count_ones() != col_count {
@@ -8142,10 +8182,6 @@ fn recover_relay_boundary(path: &Path) -> Result<(u64, Option<RelayRecord>), Que
             }
             &buf[..end]
         };
-        if trimmed.is_empty() {
-            offset = next_offset;
-            continue;
-        }
         match crate::storage::metadata::decode::<RelayRecord>(
             crate::storage::metadata::RELAY,
             crate::storage::format_versions::MYSQL_RELAY_VERSION,
@@ -8168,9 +8204,15 @@ fn recover_relay_boundary(path: &Path) -> Result<(u64, Option<RelayRecord>), Que
                 }
                 offset = next_offset;
             }
-            // A parse failure mid-file is a torn record: stop at the last
-            // known commit boundary.
-            Err(_) => break,
+            Err(err) => {
+                return Err(error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    format!(
+                        "corrupt relay log '{}' at byte {offset}: {err}",
+                        path.display()
+                    ),
+                ));
+            }
         }
     }
     let len = std::fs::metadata(path)
@@ -8524,6 +8566,33 @@ mod tests {
                 &format!("{sid}:2")
             ));
         }
+    }
+
+    #[test]
+    fn tagged_source_gtid_is_rejected_without_losing_its_tag() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine);
+        let tag = mysql_common::packets::Tag::new("domain_1").unwrap();
+        let tagged = mysql_common::binlog::events::GtidEvent::new_tagged([1; 16], tag, 5);
+        let mut body = Vec::new();
+        tagged.serialize(&mut body);
+        let bytes = test_event_bytes(EventType::GTID_TAGGED_LOG_EVENT, 180, body);
+        let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+        let event = reader.read(&bytes[..]).unwrap().unwrap();
+        let mut txn = TxnBuffer::default();
+        let err = runner
+            .handle_source_event(
+                &event,
+                &mut "bin.000001".to_owned(),
+                180,
+                &mut HashMap::new(),
+                &mut txn,
+            )
+            .unwrap_err();
+        assert!(err.message().contains("tagged MySQL GTIDs"), "{err:?}");
+        assert!(txn.gtid.is_none());
+        assert!(runtime.status.lock().unwrap().retrieved_gtid_set.is_empty());
     }
 
     #[test]
@@ -10529,6 +10598,33 @@ mod tests {
             (boundary.source_file.as_str(), boundary.source_pos),
             ("bin.000003", 800)
         );
+    }
+
+    #[test]
+    fn corrupt_complete_relay_record_preserves_file_on_restart() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let record = RelayRecord {
+            source_uuid: "test-source".to_owned(),
+            source_file: "bin.000001".to_owned(),
+            source_pos: 180,
+            gtid: None,
+            op: RelayOp::Rotate,
+        };
+        append_test_relay(dir.path(), &record);
+        append_test_relay(dir.path(), &record);
+        let path = relay_log_path(dir.path(), DEFAULT_CHANNEL);
+        let mut bytes = fs::read(&path).unwrap();
+        let second_line = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        let offset = bytes[second_line..]
+            .windows(3)
+            .position(|part| part == b"180")
+            .unwrap();
+        bytes[second_line + offset] = b'2';
+        fs::write(&path, &bytes).unwrap();
+
+        let err = recover_relay_boundary(&path).unwrap_err();
+        assert!(err.message().contains("checksum mismatch"), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

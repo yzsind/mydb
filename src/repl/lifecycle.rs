@@ -300,6 +300,7 @@ async fn run_reconnect_loop(
                         *status_cb.lock() = format!("resync required: {reason}");
                     }
                     ReceiverEvent::Progress(progress) => {
+                        initial_progress = progress.clone();
                         *live_progress.lock() = progress.clone();
                         if !progress.timeline_uuid.is_empty() {
                             if let Ok(mut role) = role_state.lock() {

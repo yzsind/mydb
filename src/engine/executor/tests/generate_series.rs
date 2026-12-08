@@ -16,6 +16,62 @@ fn ints(values: &[i64]) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn floating_cast_aggregates_and_projections_match_scalar_for_tables_and_series() {
+    use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute(
+            "CREATE TABLE cast_numbers (id BIGINT, n BIGINT, d DECIMAL(20,4), f FLOAT, v DOUBLE)",
+        )
+        .unwrap();
+    engine.execute("INSERT INTO cast_numbers SELECT n, IF(MOD(n,11)=0,NULL,n+16777214), (n-16000)*0.25, (n-16000)*0.25, (n-16000)*0.25 FROM generate_series(1,32775) s(n)").unwrap();
+    let run = |mode, sql: &str| {
+        with_vec_mode(mode, || {
+            let QueryResponse::ResultSet(result) =
+                engine.execute(sql).unwrap().materialize().unwrap()
+            else {
+                panic!("expected result set: {sql}");
+            };
+            result
+        })
+    };
+    for sql in [
+        "SELECT SUM(CAST(n AS FLOAT)), AVG(CAST(n AS FLOAT)), MIN(CAST(n AS FLOAT)), MAX(CAST(n AS FLOAT)), COUNT(CAST(n AS FLOAT)) FROM generate_series(16777210,16809984) s(n)",
+        "SELECT SUM(CAST(n AS FLOAT)), SUM(CAST(n AS DOUBLE)), AVG(CAST(n AS FLOAT)) FROM cast_numbers",
+        "SELECT SUM(CAST(d AS FLOAT)), SUM(CAST(d AS DOUBLE)), SUM(CAST(f AS DOUBLE)), SUM(CAST(v AS FLOAT)) FROM cast_numbers WHERE MOD(id,7)=0",
+        "SELECT MOD(id,3) k, SUM(CAST(n AS FLOAT)), SUM(CAST(d AS FLOAT)) FROM cast_numbers GROUP BY MOD(id,3) ORDER BY k",
+        "SELECT SUM(CAST(n AS FLOAT)), COUNT(CAST(n AS FLOAT)) FROM cast_numbers WHERE id<0",
+        "SELECT CAST(n AS FLOAT), CAST(d AS DOUBLE), CAST(CAST(n AS FLOAT) AS DOUBLE) FROM cast_numbers WHERE id IN (1,2,3,11,32775) ORDER BY id",
+    ] {
+        let scalar = run(VecMode::Off, sql);
+        let before = crate::engine::expr_program::expr_program_stats().column_eval_rows;
+        let vector = run(VecMode::On, sql);
+        assert_eq!(vector.columns, scalar.columns, "metadata: {sql}");
+        assert_eq!(vector.rows, scalar.rows, "values: {sql}");
+        if !sql.contains("id<0") {
+            assert!(crate::engine::expr_program::expr_program_stats().column_eval_rows > before, "cast must evaluate in columns: {sql}");
+        }
+    }
+    assert_eq!(
+        run(
+            VecMode::On,
+            "SELECT SUM(CAST(n AS FLOAT)) FROM generate_series(16777217,16777217) s(n)"
+        )
+        .rows[0][0]
+            .to_display_string(),
+        "16777216"
+    );
+    for mode in [VecMode::Off, VecMode::On] {
+        let error = with_vec_mode(mode, || {
+            engine.execute("SELECT SUM(CAST(v AS FLOAT)) FROM (SELECT 1.0e300 AS v) s")
+        })
+        .unwrap_err();
+        assert!(error.is(crate::error::catalog::ER_DATA_OUT_OF_RANGE));
+    }
+}
+
+#[test]
 fn series_exists_and_in_use_hash_keys() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());

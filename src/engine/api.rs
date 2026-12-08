@@ -1964,6 +1964,10 @@ pub trait QueryEngine: Send + Sync + 'static {
         true
     }
 
+    /// Finish an inline retry that no longer waits for this row. A changed
+    /// statement path can complete without ever visiting the old target.
+    fn row_lock_async_complete(&self, _signal: &AsyncRowLockSignal) {}
+
     /// Bind protocol-memory reclamation for the current synchronous poll.
     fn enter_memory_reclaim_scope(
         &self,

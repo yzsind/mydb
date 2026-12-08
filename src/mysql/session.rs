@@ -1794,8 +1794,13 @@ where
                             format!(
                                 "Aborted connection {} to db: '{}' user: '{}' host: '{}' (init_connect command failed)",
                                 self.connection_id,
-                                if self.context.current_database.is_empty() { "unconnected" } else { &self.context.current_database },
-                                self.context.user, self.context.host
+                                if self.context.current_database.is_empty() {
+                                    "unconnected"
+                                } else {
+                                    &self.context.current_database
+                                },
+                                self.context.user,
+                                self.context.host
                             ),
                         );
                         self.write_error_packet(packet.sequence_id.wrapping_add(1), &aborted)
@@ -3145,7 +3150,10 @@ where
             loop {
                 tokio::select! {
                     result = &mut read => return result,
-                    _ = cursor_sweep.tick(), if self.prepared.values().any(|p| p.cursor.is_some()) => {
+                    _ = cursor_sweep.tick(), if self.has_prepared_cursors || crate::engine::cursor_registry::named_may_need_sweep() => {
+                        if crate::engine::cursor_registry::named_may_need_sweep() {
+                            crate::engine::cursor_registry::named_evict_idle();
+                        }
                         let check = crate::engine::cursor_registry::CursorIdleCheck::now();
                         self.has_prepared_cursors = false;
                         for entry in self.prepared.values_mut() {
@@ -3169,8 +3177,10 @@ where
             }
         };
         if timed_out {
-            let err = error(crate::error::catalog::ER_CLIENT_INTERACTION_TIMEOUT,
-                "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout.");
+            let err = error(
+                crate::error::catalog::ER_CLIENT_INTERACTION_TIMEOUT,
+                "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout.",
+            );
             self.write_error_packet(0, &err).await?;
         }
         Ok(None)
@@ -4698,20 +4708,37 @@ where
                             }
                             match compiled {
                                 Some(result) => result,
-                                None => self.engine.execute_parsed_with_params(
-                                    &mut self.context,
-                                    sql.as_str(),
-                                    parsed,
-                                    params,
-                                    shape_sql,
-                                ),
+                                None => crate::storage::with_nonblocking_lock_waits(|| {
+                                    self.engine.execute_parsed_with_params(
+                                        &mut self.context,
+                                        sql.as_str(),
+                                        parsed,
+                                        params,
+                                        shape_sql,
+                                    )
+                                }),
                             }
                         }
-                        None => self
-                            .engine
-                            .execute_parsed(&mut self.context, sql.as_str(), parsed),
+                        None => crate::storage::with_nonblocking_lock_waits(|| {
+                            self.engine
+                                .execute_parsed(&mut self.context, sql.as_str(), parsed)
+                        }),
                     };
                     drop(catalog);
+                    let result = if result.as_ref().is_err_and(|err| {
+                        crate::storage::is_lock_would_block_error(err)
+                            || crate::storage::is_lock_wait_pending_error(err)
+                    }) {
+                        // Pure reads can still wait for MDL. Never carry
+                        // catalog read admission into that wait: publication
+                        // may need catalog write admission while holding MDL.
+                        // Reparse only this contended fallback, since the
+                        // inline dispatcher has consumed its parameter values.
+                        crate::storage::record_inline_lock_would_block_retry();
+                        self.execute_engine_blocking(sql).await
+                    } else {
+                        result
+                    };
                     return self.write_query_response(result).await;
                 }
                 // A parsed SELECT that cannot use the non-blocking route may
@@ -6409,15 +6436,13 @@ where
 
             // Legacy late-binding path: the cached AST is shared via
             // `Arc<Statement>` and is *not* mutated to substitute
-            // placeholders. We clone the inner `Statement` (cheap relative
-            // to a full re-parse + qualify) only because the engine trait
-            // currently takes an owned `Statement`; the `Expr::Placeholder`
-            // nodes survive into execution and are resolved against the
-            // thread-local param context installed below.
+            // placeholders. Retain it through an inline attempt so an MDL
+            // conflict can retry on a worker with the same PREPARE-time
+            // database binding and parameters, without reparsing the SQL.
             let statement = self
                 .prepared
                 .get(&statement_id)
-                .and_then(|p| p.parsed.as_ref().map(|arc| (**arc).clone()))
+                .and_then(|p| p.parsed.as_ref().map(Arc::clone))
                 .expect("prepared.parsed was Some moments ago");
             let cache_scope = statement_ddl_cache_scope(&statement);
             if let Some(result) = self
@@ -7177,7 +7202,7 @@ where
                                 &e,
                                 &mut self.text_batch,
                             )
-                            .await
+                            .await;
                         }
                     }
                 } else {
@@ -9074,13 +9099,13 @@ where
     async fn execute_prepared_statement_blocking(
         &mut self,
         sql: Arc<str>,
-        statement: Statement,
+        statement: Arc<Statement>,
         params: Vec<crate::types::Value>,
         hint_keys: Option<(Arc<str>, Arc<str>)>,
         perf_texts: crate::engine::perf_events::PreparedStatementTexts,
         cursor_requested: bool,
     ) -> Option<Result<QueryResponse, QueryError>> {
-        if cursor_requested && matches!(statement, Statement::Call(_)) {
+        if cursor_requested && matches!(statement.as_ref(), Statement::Call(_)) {
             return Some(Err(crate::mysql::errors::unsupported(
                 "server-side cursors for multi-result prepared statements",
             )));
@@ -9089,7 +9114,7 @@ where
         // locks or emit routine results. Keep the executor's authorization,
         // snapshot and MDL checks while using the read scheduling path.
         let graph_read = matches!(
-            &statement,
+            statement.as_ref(),
             Statement::Graph(command)
                 if matches!(command.as_ref(), crate::graph::Command::Program(program) if !program.writes())
         ) && self.context.autocommit
@@ -9114,7 +9139,7 @@ where
         // set in memory before the FETCH loop even starts.
         let http = if graph_read {
             false
-        } else if crate::engine::http::statement_has_http(&statement) {
+        } else if crate::engine::http::statement_has_http(statement.as_ref()) {
             true
         } else {
             match self.sql_may_call_http(&sql).await {
@@ -9125,31 +9150,37 @@ where
         // EXPLAIN can publish refreshed statistics while planning. Holding a
         // catalog read permit through it would deadlock its write admission;
         // planning and ANALYZE also belong on a blocking worker.
-        let ai = crate::engine::ai::sql::statement_has_ai(&statement);
+        let ai = crate::engine::ai::sql::statement_has_ai(statement.as_ref());
         if !http
             && !ai
-            && !matches!(statement, Statement::Explain { .. })
-            && statement_is_lock_safe_read(&statement)
-            && !statement_has_computed_ordering(&statement)
+            && !matches!(statement.as_ref(), Statement::Explain { .. })
+            && statement_is_lock_safe_read(statement.as_ref())
+            && !statement_has_computed_ordering(statement.as_ref())
             && context_allows_inline_lock_safe_read(&self.context)
         {
-            let _catalog = match self.catalog_read_permit().await {
+            let catalog = match self.catalog_read_permit().await {
                 Ok(permit) => permit,
                 Err(err) => return Some(Err(err)),
             };
             let engine = Arc::clone(&self.engine);
             let result =
                 crate::engine::perf_events::with_prepared_statement_texts(&perf_texts, || {
-                    crate::engine::params::with_params(params, || {
-                        let run = || {
-                            engine.execute_prepared_statement(&mut self.context, &sql, statement)
+                    crate::engine::params::with_params_slice_and_provenance(&params, false, || {
+                        let mut run = || {
+                            crate::storage::with_nonblocking_lock_waits(|| {
+                                engine.execute_prepared_statement(
+                                    &mut self.context,
+                                    &sql,
+                                    statement.as_ref().clone(),
+                                )
+                            })
                         };
-                        match hint_keys {
+                        match hint_keys.as_ref() {
                             Some((normalized_sql, database)) => {
                                 crate::engine::cache::with_prepared_hint(
                                     crate::engine::cache::PreparedHint {
-                                        normalized_sql,
-                                        database,
+                                        normalized_sql: Arc::clone(normalized_sql),
+                                        database: Arc::clone(database),
                                     },
                                     run,
                                 )
@@ -9158,7 +9189,12 @@ where
                         }
                     })
                 });
-            return result;
+            drop(catalog);
+            if !matches!(&result, Some(Err(err)) if crate::storage::is_lock_would_block_error(err) || crate::storage::is_lock_wait_pending_error(err))
+            {
+                return result;
+            }
+            crate::storage::record_inline_lock_would_block_retry();
         }
         // Transaction admission: a lock-taking statement is the point a
         // transaction starts holding hot-row locks, so gate concurrent open
@@ -9169,8 +9205,8 @@ where
         // queue its completion behind admission for new lock-taking statements.
         if !http
             && !graph_read
-            && !is_transaction_control(&statement)
-            && (!statement_is_lock_safe_read(&statement)
+            && !is_transaction_control(statement.as_ref())
+            && (!statement_is_lock_safe_read(statement.as_ref())
                 || !context_allows_inline_lock_safe_read(&self.context))
         {
             self.acquire_txn_admission().await;
@@ -9211,8 +9247,13 @@ where
             let result = routine_results::with_sink(sink, || {
                 crate::engine::perf_events::with_prepared_statement_texts(&perf_texts, || {
                     crate::engine::params::with_params(params, || {
-                        let run =
-                            || engine.execute_prepared_statement(&mut context, &sql, statement);
+                        let run = || {
+                            engine.execute_prepared_statement(
+                                &mut context,
+                                &sql,
+                                Arc::unwrap_or_clone(statement),
+                            )
+                        };
                         match hint_keys {
                             Some((normalized_sql, database)) => {
                                 crate::engine::cache::with_prepared_hint(
@@ -9315,6 +9356,7 @@ where
                 Some(Err(err)) if crate::storage::is_lock_would_block_error(err)
             );
             if !would_block {
+                self.engine.row_lock_async_complete(&signal);
                 return (state, result, true);
             }
         }
@@ -9735,8 +9777,13 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                     if string_literal
                         && !session.character_set_client.eq_ignore_ascii_case("binary")
                     {
-                        return Err(error(crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-                            format!("Invalid string literal for character set '{}'; use an explicit binary literal for raw bytes", session.character_set_client)));
+                        return Err(error(
+                            crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
+                            format!(
+                                "Invalid string literal for character set '{}'; use an explicit binary literal for raw bytes",
+                                session.character_set_client
+                            ),
+                        ));
                     }
                 }
                 match segment.kind {
@@ -9811,7 +9858,7 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                                 crate::error::catalog::ER_INVALID_CHARACTER_STRING,
                                 "Invalid SQL client encoding",
                             )
-                        }))
+                        }));
                     }
                 }
             }
@@ -11131,7 +11178,7 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::Float(value) => Literal::Float(*value as f64),
         StmtParamValue::Double(value) => Literal::Float(*value),
         StmtParamValue::Binary(value) => {
-            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())))
+            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())));
         }
         StmtParamValue::Bytes(value) => {
             Literal::String(String::from_utf8_lossy(value).into_owned())
@@ -11139,7 +11186,7 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::Temporal { .. } => {
             return stmt_param_to_value(value, crate::charset::DEFAULT_CHARSET)
                 .map(Expr::BoundValue)
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string());
         }
         StmtParamValue::String(value) => Literal::String(value.clone()),
         StmtParamValue::Decimal { magnitude, scale } => {
@@ -12114,17 +12161,22 @@ fn parse_semi_sync_ack_frames(buf: &mut Vec<u8>) -> (Vec<(u64, String)>, Option<
 #[test]
 fn audit1106_password_sandbox_parses_exact_self_change() {
     let mut session = SessionContext::default();
+    session.authenticated_as = crate::engine::auth::AccountKey::new("reader", "localhost");
     for sql in [
         "SELECT 1",
         "SHOW PROCESSLIST",
         "ALTER USER CURRENT_USER() ATTRIBUTE '{\"a\":\" identified \"}'",
         "SET PASSWORD='x'; SELECT 1",
         "ALTER USER other@'%' IDENTIFIED BY 'x'",
+        "ALTER USER Reader@'LOCALHOST' IDENTIFIED BY 'x'",
+        "ALTER USER reader@'%' IDENTIFIED BY 'x'",
     ] {
         assert!(!is_password_change_statement(sql, &session), "{sql}");
     }
     for sql in [
         "SET PASSWORD='x'",
+        "ALTER USER reader@'LOCALHOST' IDENTIFIED BY 'x'",
+        "SET PASSWORD FOR reader@'LOCALHOST'='x'",
         "/* comment */ ALTER USER CURRENT_USER() IDENTIFIED BY 'x'",
         "ALTER USER CURRENT_USER() IDENTIFIED BY '密码'",
         "ALTER USER CURRENT_USER() IDENTIFIED BY RANDOM PASSWORD",
@@ -12147,7 +12199,9 @@ fn is_password_change_statement(sql: &str, session: &SessionContext) -> bool {
     };
     let is_self = |account: &crate::parser::AccountIdent| {
         account.user == session.authenticated_as.user
-            && account.host == session.authenticated_as.host
+            && account
+                .host
+                .eq_ignore_ascii_case(&session.authenticated_as.host)
     };
     match statement {
         Statement::SetPassword { account, .. } => account.as_ref().is_none_or(is_self),
@@ -12511,6 +12565,10 @@ mod prepared_explain_tests;
 mod processlist_tests;
 
 #[cfg(test)]
+#[path = "session/online_ddl_tests.rs"]
+mod online_ddl_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -12857,7 +12915,9 @@ mod tests {
             "SELECT * FROM ((SELECT 1 AS id ORDER BY id LIMIT 1) RRF (SELECT 1 AS id ORDER BY id LIMIT 1)) h",
             "SELECT (SELECT COUNT(*) FROM ((SELECT 1 AS id ORDER BY id LIMIT 1) RRF (SELECT 1 AS id ORDER BY id LIMIT 1)) h)",
         ] {
-            assert!(statement_has_computed_ordering(&parse_statement(sql).unwrap()));
+            assert!(statement_has_computed_ordering(
+                &parse_statement(sql).unwrap()
+            ));
         }
         assert!(!statement_has_computed_ordering(
             &parse_statement("SELECT 1").unwrap()
@@ -15412,7 +15472,7 @@ mod tests {
         let _ = session
             .execute_prepared_statement_blocking(
                 Arc::from(sql),
-                parse_statement(sql).unwrap(),
+                Arc::new(parse_statement(sql).unwrap()),
                 Vec::new(),
                 None,
                 crate::engine::perf_events::prepared_statement_texts(sql),

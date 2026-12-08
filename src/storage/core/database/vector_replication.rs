@@ -321,8 +321,13 @@ impl Database {
                         self.replica_vector_state.lock().images.remove(path);
                     }
                 }
-                WalPayload::GlobalIndexImage { path, offset: 0, .. } => {
-                    self.replica_vector_state.lock().images.insert(path.clone(), record.lsn);
+                WalPayload::GlobalIndexImage {
+                    path, offset: 0, ..
+                } => {
+                    self.replica_vector_state
+                        .lock()
+                        .images
+                        .insert(path.clone(), record.lsn);
                 }
                 WalPayload::FileDelete { path, .. } => {
                     self.replica_vector_state.lock().images.remove(path);
@@ -345,7 +350,11 @@ impl Database {
                 _ => {}
             }
         }
-        let global_paths = self.replica_vector_state.lock().images.keys()
+        let global_paths = self
+            .replica_vector_state
+            .lock()
+            .images
+            .keys()
             .filter(|path| path.ends_with(".idx"))
             .cloned()
             .collect::<Vec<_>>();
@@ -462,7 +471,7 @@ impl Database {
 
 impl Database {
     fn finish_promoted_vector_journal(&self) -> Result<(), QueryError> {
-        let scan = crate::wal::LogManager::scan(&self.data_dir)?;
+        let scan = self.log.lock().scan_live(&self.data_dir)?;
         self.replay_persistent_vector_wal(&scan.records)?;
         self.restore_prepared_vector_mutations(&scan.records)?;
         let mut state = self.replica_vector_state.lock();

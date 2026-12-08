@@ -24,6 +24,110 @@ fn online_copy_indexes_supported(source: &TableSchema) -> bool {
     })
 }
 
+const ONLINE_COPY_MAP_BLOCK_BYTES: usize = 4096;
+const ONLINE_COPY_MAP_DIRECTORY_BYTES: usize = 8 * 1024 * 1024;
+// The bounded dense region cannot reach this offset, even if every admitted
+// source page contains all 65,536 possible slots.
+const ONLINE_COPY_MAP_SPARSE_BASE: u64 = 1 << 40;
+
+#[derive(Clone, Copy)]
+struct OnlineCopyMapPage {
+    offset: u64,
+    slots: u32,
+}
+
+struct OnlineCopyMapBlock {
+    bytes: Box<[u8; ONLINE_COPY_MAP_BLOCK_BYTES]>,
+    offset: Option<u64>,
+    dirty: bool,
+}
+
+struct OnlineCopyMapFile {
+    file: File,
+    block: Option<OnlineCopyMapBlock>,
+    #[cfg(test)]
+    writes: usize,
+}
+
+impl OnlineCopyMapFile {
+    fn write_at(&mut self, bytes: &[u8], offset: u64) -> Result<(), QueryError> {
+        #[cfg(unix)]
+        use std::os::unix::fs::FileExt;
+        self.file.write_all_at(bytes, offset).map_err(io_err)?;
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
+        Ok(())
+    }
+
+    fn load_block(&mut self, offset: u64) -> Result<(), QueryError> {
+        #[cfg(unix)]
+        use std::os::unix::fs::FileExt;
+        let block = self.block.as_mut().expect("buffered mapping");
+        if block.offset == Some(offset) {
+            return Ok(());
+        }
+        if block.dirty {
+            self.file
+                .write_all_at(&block.bytes[..], block.offset.expect("dirty mapping block"))
+                .map_err(io_err)?;
+            #[cfg(test)]
+            {
+                self.writes += 1;
+            }
+            block.dirty = false;
+        }
+        block.offset = None;
+        block.bytes.fill(0);
+        let mut read = 0;
+        while read < block.bytes.len() {
+            match self
+                .file
+                .read_at(&mut block.bytes[read..], offset + read as u64)
+            {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(io_err(err)),
+            }
+        }
+        block.offset = Some(offset);
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8; 16], offset: u64) -> Result<(), QueryError> {
+        if self.block.is_none() {
+            return self.write_at(bytes, offset);
+        }
+        let start = offset % ONLINE_COPY_MAP_BLOCK_BYTES as u64;
+        self.load_block(offset - start)?;
+        let block = self.block.as_mut().unwrap();
+        block.bytes[start as usize..start as usize + 16].copy_from_slice(bytes);
+        block.dirty = true;
+        Ok(())
+    }
+
+    fn read(&mut self, offset: u64) -> Result<[u8; 16], QueryError> {
+        #[cfg(unix)]
+        use std::os::unix::fs::FileExt;
+        let mut bytes = [0; 16];
+        if self.block.is_none() {
+            match self.file.read_exact_at(&mut bytes, offset) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok([0; 16]),
+                Err(err) => return Err(io_err(err)),
+            }
+            return Ok(bytes);
+        }
+        let start = offset % ONLINE_COPY_MAP_BLOCK_BYTES as u64;
+        self.load_block(offset - start)?;
+        let block = self.block.as_ref().unwrap();
+        bytes.copy_from_slice(&block.bytes[start as usize..start as usize + 16]);
+        Ok(bytes)
+    }
+}
+
 // Online physical ALTER uses immutable read views and a private generation.
 // The log records transaction-qualified dirty rows, not speculative row images:
 // once a transaction is visible at a gap-free read watermark we materialize its
@@ -31,9 +135,12 @@ fn online_copy_indexes_supported(source: &TableSchema) -> bool {
 // The initial snapshot pins undo and prevents source RowId reuse until publish.
 struct OnlineCopyRows {
     rows: BTreeMap<RowId, crate::storage::DmlRowRef>,
-    spill: Option<File>,
+    spill: Option<OnlineCopyMapFile>,
     spill_path: PathBuf,
     reserved_rows: usize,
+    dense_pages: Vec<OnlineCopyMapPage>,
+    dense_bytes: u64,
+    directory_frozen: bool,
     charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
 }
 
@@ -43,6 +150,9 @@ impl OnlineCopyRows {
             rows: BTreeMap::new(),
             spill: None,
             reserved_rows: 0,
+            dense_pages: Vec::new(),
+            dense_bytes: 0,
+            directory_frozen: false,
             spill_path: data_dir.join(format!(".alter-copy-map-{job_id}")),
             charge: crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
                 crate::engine::executor::mem_budget::ControlledMemoryCategory::DdlCopy,
@@ -64,12 +174,27 @@ impl OnlineCopyRows {
         crate::platform::file::make_sparse(&file).map_err(io_err)?;
         // Unlink immediately: cancellation/crash cannot leak a large mapping.
         fs::remove_file(&self.spill_path).map_err(io_err)?;
-        self.spill = Some(file);
+        // Sequential source rows share a mapping block. Batch their tiny writes
+        // while keeping the scratch cache bounded and charged to DDL memory.
+        // The current dirty block remains authoritative until eviction; scratch
+        // state is discarded with this object and never needs a durability flush.
+        let rows_charge = self.charge.bytes();
+        let buffered = self.charge.try_grow_optional(ONLINE_COPY_MAP_BLOCK_BYTES);
+        self.spill = Some(OnlineCopyMapFile {
+            file,
+            block: buffered.then(|| OnlineCopyMapBlock {
+                bytes: Box::new([0; ONLINE_COPY_MAP_BLOCK_BYTES]),
+                offset: None,
+                dirty: false,
+            }),
+            #[cfg(test)]
+            writes: 0,
+        });
         let rows = std::mem::take(&mut self.rows);
         for (source, shadow) in rows {
             self.write_disk(source, Some(shadow))?;
         }
-        self.charge.shrink(self.charge.bytes());
+        self.charge.shrink(rows_charge);
         self.reserved_rows = 0;
         Ok(())
     }
@@ -77,24 +202,78 @@ impl OnlineCopyRows {
         // Sparse fixed slots support every physical RowId without requiring a PK.
         ((u64::from(source.page_id) << 16) | u64::from(source.slot_id)) * 16
     }
+    fn disk_offset(&mut self, source: RowId, insert: bool) -> u64 {
+        let page = source.page_id as usize;
+        let page_bytes = std::mem::size_of::<OnlineCopyMapPage>();
+        if insert
+            && page >= self.dense_pages.len()
+            && !self.directory_frozen
+            && page < ONLINE_COPY_MAP_DIRECTORY_BYTES / page_bytes
+        {
+            let length = ((page + 256) & !255).min(ONLINE_COPY_MAP_DIRECTORY_BYTES / page_bytes);
+            let extra = (length - self.dense_pages.len()) * page_bytes;
+            if self.charge.try_grow_optional(extra) {
+                if self
+                    .dense_pages
+                    .try_reserve_exact(length - self.dense_pages.len())
+                    .is_ok()
+                {
+                    self.dense_pages.resize(
+                        length,
+                        OnlineCopyMapPage {
+                            offset: u64::MAX,
+                            slots: 0,
+                        },
+                    );
+                } else {
+                    self.charge.shrink(extra);
+                    self.directory_frozen = true;
+                }
+            } else {
+                // Never migrate a page after its first write used the sparse
+                // fallback: existing entries must keep the same address.
+                self.directory_frozen = true;
+            }
+        }
+        if let Some(entry) = self.dense_pages.get_mut(page) {
+            let slots = u32::from(source.slot_id) + 1;
+            if insert && entry.offset == u64::MAX {
+                entry.offset = self.dense_bytes;
+                entry.slots = slots;
+                self.dense_bytes += u64::from(slots) * 16;
+            } else if insert
+                && slots > entry.slots
+                && entry.offset != u64::MAX
+                && entry.offset + u64::from(entry.slots) * 16 == self.dense_bytes
+            {
+                // Only the last region can grow. Late inserts beyond a sealed
+                // page's capacity use the stable sparse fallback instead.
+                self.dense_bytes += u64::from(slots - entry.slots) * 16;
+                entry.slots = slots;
+            }
+            debug_assert!(self.dense_bytes < ONLINE_COPY_MAP_SPARSE_BASE);
+            if entry.offset != u64::MAX && slots <= entry.slots {
+                return entry.offset + u64::from(source.slot_id) * 16;
+            }
+        }
+        ONLINE_COPY_MAP_SPARSE_BASE + Self::offset(source)
+    }
     fn write_disk(
-        &self,
+        &mut self,
         source: RowId,
         shadow: Option<crate::storage::DmlRowRef>,
     ) -> Result<(), QueryError> {
-        #[cfg(unix)]
-        use std::os::unix::fs::FileExt;
         let mut bytes = [0; 16];
         if let Some(row) = shadow {
             bytes[..8].copy_from_slice(&row.storage_id.to_le_bytes());
             let value = ((u64::from(row.row_id.page_id) << 16) | u64::from(row.row_id.slot_id)) + 1;
             bytes[8..].copy_from_slice(&value.to_le_bytes());
         }
+        let offset = self.disk_offset(source, shadow.is_some());
         self.spill
-            .as_ref()
+            .as_mut()
             .expect("spilled mapping")
-            .write_all_at(&bytes, Self::offset(source))
-            .map_err(io_err)
+            .write(&bytes, offset)
     }
     fn insert(
         &mut self,
@@ -116,29 +295,29 @@ impl OnlineCopyRows {
         Ok(())
     }
     fn prepare_final_tail(&mut self) -> Result<(), QueryError> {
-        if self.spill.is_some() || self.reserved_rows >= 1024 {
+        if self.spill.is_some() {
+            self.directory_frozen = true;
+            return Ok(());
+        }
+        if self.reserved_rows >= 1024 {
             return Ok(());
         }
         let extra = 1024 - self.reserved_rows;
         if self.charge.bytes().saturating_add(extra * 80) > 8 * 1024 * 1024
             || !self.charge.try_grow_optional(extra * 80)
         {
-            return self.spill();
+            self.spill()?;
+            self.directory_frozen = true;
+            return Ok(());
         }
         self.reserved_rows += extra;
         Ok(())
     }
 
     fn remove(&mut self, source: &RowId) -> Result<Option<crate::storage::DmlRowRef>, QueryError> {
-        if let Some(file) = &self.spill {
-            #[cfg(unix)]
-            use std::os::unix::fs::FileExt;
-            let mut bytes = [0; 16];
-            match file.read_exact_at(&mut bytes, Self::offset(*source)) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-                Err(err) => return Err(io_err(err)),
-            }
+        if self.spill.is_some() {
+            let offset = self.disk_offset(*source, false);
+            let bytes = self.spill.as_mut().unwrap().read(offset)?;
             let storage_id = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             let value = u64::from_le_bytes(bytes[8..].try_into().unwrap());
             if value == 0 {
@@ -486,6 +665,144 @@ impl Database {
 #[cfg(test)]
 mod online_copy_mapping_tests {
     use super::*;
+
+    #[test]
+    fn spilled_online_copy_map_matches_oracle_across_dense_and_sparse_updates() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let mut map = OnlineCopyRows::new(dir.path(), 5).unwrap();
+        map.spill().unwrap();
+        let mut expected = BTreeMap::new();
+        let mut state = 17u64;
+        for _ in 0..3000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let page = [1, 2, 3, 9999, 524288][(state.rotate_right(17) % 5) as usize];
+            let slot = [0, 1, 3, 255, 256, u16::MAX][(state.rotate_right(31) % 6) as usize];
+            let row = RowId::new(page, slot);
+            if state & 3 == 0 {
+                assert_eq!(map.remove(&row).unwrap(), expected.remove(&row));
+            } else {
+                let shadow = crate::storage::DmlRowRef {
+                    storage_id: state,
+                    row_id: RowId::new((state >> 32) as u32, state as u16),
+                };
+                map.insert(row, shadow).unwrap();
+                expected.insert(row, shadow);
+            }
+        }
+        for (row, shadow) in expected {
+            assert_eq!(map.remove(&row).unwrap(), Some(shadow));
+            assert_eq!(map.remove(&row).unwrap(), None);
+        }
+        assert!(
+            map.dense_pages.len() * std::mem::size_of::<OnlineCopyMapPage>()
+                <= ONLINE_COPY_MAP_DIRECTORY_BYTES
+        );
+    }
+
+    #[test]
+    fn spilled_online_copy_map_packs_pages_and_keeps_sparse_routes_stable() {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let mut map = OnlineCopyRows::new(dir.path(), 4).unwrap();
+        let shadow = crate::storage::DmlRowRef {
+            storage_id: 7,
+            row_id: RowId::new(4, 2),
+        };
+        map.spill().unwrap();
+        for page in 0..1000 {
+            for slot in 0..4 {
+                map.insert(RowId::new(page, slot), shadow).unwrap();
+            }
+        }
+        assert_eq!(map.dense_bytes, 4000 * 16);
+        assert!(map.spill.as_ref().unwrap().writes <= 16);
+        let late = RowId::new(3, 7);
+        map.insert(late, shadow).unwrap();
+        let late_offset = map.disk_offset(late, false);
+        assert!(late_offset >= ONLINE_COPY_MAP_SPARSE_BASE);
+        map.insert(RowId::new(999, 8), shadow).unwrap();
+        assert_eq!(map.disk_offset(late, false), late_offset);
+        assert_eq!(map.remove(&late).unwrap(), Some(shadow));
+        map.insert(late, shadow).unwrap();
+        let bytes = map.charge.bytes();
+        let length = map.dense_pages.len();
+        map.prepare_final_tail().unwrap();
+        let outside = RowId::new(length as u32 + 100, 2);
+        map.insert(outside, shadow).unwrap();
+        assert_eq!(map.charge.bytes(), bytes);
+        assert_eq!(map.dense_pages.len(), length);
+        assert!(map.disk_offset(outside, false) >= ONLINE_COPY_MAP_SPARSE_BASE);
+        for page in (0..1000).rev() {
+            for slot in (0..4).rev() {
+                assert_eq!(map.remove(&RowId::new(page, slot)).unwrap(), Some(shadow));
+            }
+        }
+        for row in [late, outside, RowId::new(999, 8)] {
+            assert_eq!(map.remove(&row).unwrap(), Some(shadow));
+            assert_eq!(map.remove(&row).unwrap(), None);
+        }
+        let high = RowId::new(u32::MAX, u16::MAX);
+        assert_eq!(
+            map.disk_offset(high, false),
+            ONLINE_COPY_MAP_SPARSE_BASE + (1u64 << 52) - 16
+        );
+    }
+
+    #[test]
+    fn spilled_online_copy_map_batches_writes_and_preserves_evicted_updates() {
+        for buffered in [true, false] {
+            let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+            let mut map = OnlineCopyRows::new(dir.path(), 3).unwrap();
+            map.spill().unwrap();
+            if !buffered && map.spill.as_mut().unwrap().block.take().is_some() {
+                map.charge.shrink(ONLINE_COPY_MAP_BLOCK_BYTES);
+            }
+            assert_eq!(map.spill.as_ref().unwrap().block.is_some(), buffered);
+            let shadow = crate::storage::DmlRowRef {
+                storage_id: u64::MAX,
+                row_id: RowId::new(u32::MAX, u16::MAX),
+            };
+            for page in 1..=8 {
+                for slot in 0..512 {
+                    map.insert(RowId::new(page, slot), shadow).unwrap();
+                }
+            }
+            let writes = map.spill.as_ref().unwrap().writes;
+            assert_eq!(writes, if buffered { 15 } else { 4096 });
+            // Visit both ends of each block, including the current dirty block,
+            // then evict cleared slots and verify that they stay absent.
+            for page in (1..=8).rev() {
+                for slot in [511, 256, 255, 0] {
+                    let row = RowId::new(page, slot);
+                    assert_eq!(map.remove(&row).unwrap(), Some(shadow));
+                    assert_eq!(map.remove(&row).unwrap(), None);
+                }
+            }
+            for page in 1..=8 {
+                for slot in 0..512 {
+                    let expected = if [0, 255, 256, 511].contains(&slot) {
+                        None
+                    } else {
+                        Some(shadow)
+                    };
+                    assert_eq!(map.remove(&RowId::new(page, slot)).unwrap(), expected);
+                }
+            }
+            assert_eq!(map.remove(&RowId::new(9999, 500)).unwrap(), None);
+            let replaced = crate::storage::DmlRowRef {
+                storage_id: 0,
+                ..shadow
+            };
+            map.insert(RowId::new(9999, 500), shadow).unwrap();
+            map.insert(RowId::new(9999, 500), replaced).unwrap();
+            assert_eq!(map.remove(&RowId::new(9999, 500)).unwrap(), Some(replaced));
+            assert_eq!(map.remove(&RowId::new(1, 1)).unwrap(), None);
+            assert_eq!(map.remove(&RowId::new(9999, 500)).unwrap(), None);
+        }
+        assert_eq!(
+            OnlineCopyRows::offset(RowId::new(u32::MAX, u16::MAX)),
+            (1u64 << 52) - 16
+        );
+    }
 
     #[test]
     fn spilled_online_copy_map_preserves_absence_replacement_and_large_row_ids() {
@@ -1254,6 +1571,7 @@ impl Database {
             }
             Self::set_alter_copy_job_state(&job, "CATCH_UP");
             let mut _held = None;
+            let mut reader_drain = None;
             if let Some(owner) = owner {
                 for attempt in 0..32 {
                     self.replay_partitioned_type_copy(
@@ -1354,6 +1672,9 @@ impl Database {
                         }
                         _held = Some(held);
                         break;
+                    }
+                    if reader_drain.is_none() {
+                        reader_drain = Some(self.retain_online_reader_drain(&source, owner)?);
                     }
                     for id in &lock_ids {
                         self.table_locks_sharded

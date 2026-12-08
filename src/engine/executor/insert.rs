@@ -1656,6 +1656,11 @@ fn parallel_insert_worker_error(
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    static PANIC_AFTER_PARALLEL_INSERT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Parallel INSERT…SELECT chunk dispatcher. Consumes chunks from the streaming
 /// source on the coordinator thread and hands them to a pool of insert workers
 /// over an mpsc channel; each worker calls `Database::insert_rows` with the
@@ -1694,6 +1699,8 @@ fn execute_insert_from_select_parallel(
     // same session settings as the serial INSERT path.
     let warning_sink = crate::engine::api::current_statement_warning_sink();
     let session_info = crate::engine::expr::current_session_expr_info();
+    #[cfg(test)]
+    let panic_after_insert = PANIC_AFTER_PARALLEL_INSERT.with(|flag| flag.replace(false));
     let mut handles = Vec::with_capacity(degree);
     for _ in 0..degree {
         let db_w = db.clone();
@@ -1739,6 +1746,11 @@ fn execute_insert_from_select_parallel(
                 });
                 match inserted {
                     Ok(()) => {
+                        #[cfg(test)]
+                        assert!(
+                            !panic_after_insert,
+                            "injected parallel INSERT SELECT worker panic"
+                        );
                         if result_tx.send(Ok(count)).is_err() {
                             break;
                         }
@@ -1860,8 +1872,15 @@ fn execute_insert_from_select_parallel(
             }
         }
     }
-    for h in handles {
-        let _ = h.join();
+    for handle in handles {
+        if handle.join().is_err() {
+            coord_error.get_or_insert_with(|| {
+                error(
+                    crate::error::catalog::ER_INTERNAL_ERROR,
+                    "parallel INSERT SELECT worker panicked",
+                )
+            });
+        }
     }
     if let Some(e) = coord_error {
         return Err(e);
@@ -4070,4 +4089,29 @@ fn inserted_row_ref(
         table.id
     };
     Ok(crate::storage::DmlRowRef { storage_id, row_id })
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::*;
+
+    #[test]
+    fn parallel_insert_worker_panic_aborts_the_statement() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = StorageQueryEngine::open(dir.path()).unwrap();
+        engine.execute("CREATE TABLE panic_src (id INT)").unwrap();
+        engine.execute("INSERT INTO panic_src VALUES (42)").unwrap();
+        engine.execute("CREATE TABLE panic_dst (id INT)").unwrap();
+
+        PANIC_AFTER_PARALLEL_INSERT.with(|flag| flag.set(true));
+        let result = engine.execute("INSERT INTO panic_dst SELECT id FROM panic_src");
+        let pending = PANIC_AFTER_PARALLEL_INSERT.with(|flag| flag.replace(false));
+        assert!(!pending, "statement did not enter the parallel insert path");
+        assert!(result.unwrap_err().message().contains("worker panicked"));
+        let QueryResponse::ResultSet(result) = engine.execute("SELECT id FROM panic_dst").unwrap()
+        else {
+            panic!("expected result set");
+        };
+        assert!(result.rows.is_empty());
+    }
 }

@@ -1,9 +1,318 @@
 //! Behavioral contracts for DDL binding, cancellation, and definition validation.
+use super::support::query_rows;
 use super::*;
 
 fn fixture() -> tempfile::TempDir {
     std::fs::create_dir_all("/tmp/mydb").unwrap();
     tempfile::tempdir_in("/tmp/mydb").unwrap()
+}
+
+#[test]
+fn online_copy_fences_new_transactions_after_original_blockers_drain() {
+    let dir = fixture();
+    let engine = Arc::new(open_relaxed_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT,KEY vi(v))")
+        .unwrap();
+    engine.execute("INSERT INTO t VALUES(1,10),(2,20)").unwrap();
+    let publish = engine.database().install_online_copy_publish_test_hook();
+    let waiting = engine
+        .database()
+        .install_online_index_long_lived_wait_test_hook();
+    let worker = engine.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 19302;
+        worker.execute_with_session(&mut session, "ALTER TABLE t MODIFY v BIGINT,LOCK=NONE")
+    });
+    assert!(publish.wait_until_reached(Duration::from_secs(5)));
+    let mut first = SessionContext::default();
+    first.connection_id = 19301;
+    engine.execute_with_session(&mut first, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut first, "UPDATE t SET v=v+1 WHERE id=1")
+        .unwrap();
+    publish.release();
+    assert!(waiting.wait_until_reached(Duration::from_secs(5)));
+    let mut later = SessionContext::default();
+    later.connection_id = 19303;
+    engine.execute_with_session(&mut later, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut later, "UPDATE t SET v=v+1 WHERE id=2")
+        .unwrap();
+    engine.execute_with_session(&mut first, "COMMIT").unwrap();
+    engine.execute_with_session(&mut first, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut first, "UPDATE t SET v=v+1 WHERE id=1")
+        .unwrap();
+    waiting.release();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut fenced = false;
+    while Instant::now() < deadline {
+        fenced = engine
+            .database()
+            .metadata_lock_snapshot()
+            .iter()
+            .any(|row| {
+                row.owner_thread_id == Some(19302)
+                    && row.lock_type == "EXCLUSIVE"
+                    && row.lock_status == "PENDING"
+            });
+        if fenced {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // A holder can still execute and commit past the pending publication.
+    let holder_read = engine
+        .execute_with_session(&mut later, "SELECT id FROM t WHERE id=2")
+        .and_then(QueryResponse::materialize);
+    engine.execute_with_session(&mut first, "COMMIT").unwrap();
+    engine.execute_with_session(&mut later, "COMMIT").unwrap();
+    let result = ddl.join().unwrap();
+    assert!(
+        fenced,
+        "later transactions kept extending the original cohort: {result:?}"
+    );
+    holder_read.unwrap();
+    result.unwrap();
+    assert_eq!(
+        query_rows(&engine, "SELECT id,v FROM t FORCE INDEX(vi) ORDER BY id"),
+        vec![
+            vec![Value::Int(1), Value::Int(12)],
+            vec![Value::Int(2), Value::Int(21)]
+        ]
+    );
+}
+
+#[test]
+fn online_copy_drains_statement_readers_without_stopping_new_writers() {
+    for rows in [2, 1500] {
+        let dir = fixture();
+        let engine = Arc::new(open_relaxed_test_engine(dir.path()));
+        engine
+            .execute("CREATE TABLE reader_drain(id INT PRIMARY KEY,v INT)")
+            .unwrap();
+        engine
+            .execute("INSERT INTO reader_drain VALUES(1,10),(2,20)")
+            .unwrap();
+        if rows > 2 {
+            let values = (3..=rows)
+                .map(|id| format!("({id},10)"))
+                .collect::<Vec<_>>()
+                .join(",");
+            engine
+                .execute(&format!("INSERT INTO reader_drain VALUES{values}"))
+                .unwrap();
+        }
+        let publish = engine.database().install_online_copy_publish_test_hook();
+        let worker = engine.clone();
+        let ddl = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19402;
+            worker
+                .execute_with_session(&mut session, "SET SESSION lock_wait_timeout=60")
+                .unwrap();
+            worker.execute_with_session(
+                &mut session,
+                "ALTER TABLE reader_drain MODIFY v BIGINT,LOCK=NONE",
+            )
+        });
+        if !publish.wait_until_reached(Duration::from_secs(30)) {
+            // Release a late hook and join before the fixture can be removed.
+            publish.release();
+            let outcome = ddl.join().unwrap();
+            panic!("COPY did not reach its publication hook: {outcome:?}");
+        }
+        engine
+            .database()
+            .acquire_mdl(
+                19401,
+                Some(19401),
+                crate::storage::mdl::MdlDuration::Statement,
+                vec![crate::storage::mdl::MdlRequest {
+                    key: crate::storage::mdl::MdlObjectKey::table("test", "reader_drain"),
+                    lock_type: crate::storage::mdl::MdlLockType::SharedRead,
+                }],
+                "test/long-statement-reader",
+            )
+            .unwrap();
+        publish.release();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let pending = loop {
+            if engine
+                .database()
+                .metadata_lock_snapshot()
+                .iter()
+                .any(|row| {
+                    row.owner_thread_id == Some(19402)
+                        && row.lock_status == "PENDING"
+                        && matches!(row.lock_type, "EXCLUSIVE" | "READ_DRAIN")
+                })
+            {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer_engine = engine.clone();
+        let writer = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 19403;
+            let result = (|| {
+                writer_engine.execute_with_session(&mut session, "BEGIN")?;
+                writer_engine
+                    .execute_with_session(&mut session, "UPDATE reader_drain SET v=v+1")?;
+                writer_engine
+                    .execute_with_session(&mut session, "SELECT v FROM reader_drain WHERE id=1")?
+                    .materialize()?;
+                writer_engine.execute_with_session(&mut session, "COMMIT")
+            })();
+            tx.send(result).unwrap();
+        });
+        let during_reader = rx.recv_timeout(Duration::from_secs(30));
+        engine.database().release_mdl_owner(19401);
+        let completed_during_reader = during_reader.is_ok();
+        let result = during_reader.or_else(|_| rx.recv_timeout(Duration::from_secs(30)));
+        writer.join().unwrap();
+        ddl.join().unwrap().unwrap();
+        assert!(
+            pending,
+            "publication must wait for the held statement reader"
+        );
+        assert!(
+            completed_during_reader,
+            "a pending reader drain must leave new DML able to finish"
+        );
+        result.unwrap().unwrap();
+        assert_eq!(
+            query_rows(&engine, "SELECT v FROM reader_drain WHERE id=1"),
+            vec![vec![Value::Int(11)]]
+        );
+        assert_eq!(
+            query_rows(
+                &engine,
+                &format!(
+                    "SELECT COUNT(*),SUM(v)={} FROM reader_drain",
+                    rows * 11 + 10
+                )
+            ),
+            vec![vec![Value::Int(rows), Value::Int(1)]]
+        );
+    }
+}
+
+#[test]
+fn online_copy_cancellation_clears_reader_admission_fence() {
+    let dir = fixture();
+    let engine = Arc::new(open_relaxed_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE cancel_read_drain(id INT PRIMARY KEY,v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO cancel_read_drain VALUES(1,10)")
+        .unwrap();
+    let publish = engine.database().install_online_copy_publish_test_hook();
+    let worker = engine.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 19502;
+        worker
+            .execute_with_session(&mut session, "SET SESSION lock_wait_timeout=60")
+            .unwrap();
+        tx.send(worker.execute_with_session(
+            &mut session,
+            "ALTER TABLE cancel_read_drain MODIFY v BIGINT,LOCK=NONE",
+        ))
+        .unwrap();
+    });
+    if !publish.wait_until_reached(Duration::from_secs(30)) {
+        // Release a late hook and join before the fixture can be removed.
+        publish.release();
+        let outcome = ddl.join().unwrap();
+        panic!("COPY did not reach its publication hook: {outcome:?}");
+    }
+    let key = crate::storage::mdl::MdlObjectKey::table("test", "cancel_read_drain");
+    engine
+        .database()
+        .acquire_mdl(
+            19501,
+            Some(19501),
+            crate::storage::mdl::MdlDuration::Statement,
+            vec![crate::storage::mdl::MdlRequest {
+                key: key.clone(),
+                lock_type: crate::storage::mdl::MdlLockType::SharedRead,
+            }],
+            "test/statement-reader",
+        )
+        .unwrap();
+    let job = engine
+        .database()
+        .alter_copy_job_snapshots()
+        .into_iter()
+        .find(|job| job.table == "cancel_read_drain")
+        .unwrap();
+    publish.release();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let fenced = loop {
+        if engine
+            .database()
+            .metadata_lock_snapshot()
+            .iter()
+            .any(|row| {
+                row.owner_thread_id == Some(19502)
+                    && row.lock_type == "READ_DRAIN"
+                    && row.lock_status == "PENDING"
+            })
+        {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    engine.database().cancel_ddl_job(job.job_id).unwrap();
+    // Cancellation must complete while the old reader still owns its MDL.
+    let cancelled = rx.recv_timeout(Duration::from_secs(10));
+    let fresh_reader = engine.database().acquire_mdl(
+        19503,
+        Some(19503),
+        crate::storage::mdl::MdlDuration::Statement,
+        vec![crate::storage::mdl::MdlRequest {
+            key,
+            lock_type: crate::storage::mdl::MdlLockType::SharedRead,
+        }],
+        "test/fresh-reader",
+    );
+    engine.database().release_mdl_owner(19501);
+    engine.database().release_mdl_owner(19503);
+    ddl.join().unwrap();
+    assert!(fenced);
+    assert_eq!(cancelled.unwrap().unwrap_err().code(), 1317);
+    fresh_reader.unwrap();
+    assert!(!engine
+        .database()
+        .metadata_lock_snapshot()
+        .iter()
+        .any(|row| row.owner_thread_id == Some(19502)));
+    assert_eq!(
+        engine
+            .database()
+            .table("cancel_read_drain")
+            .unwrap()
+            .columns[1]
+            .data_type,
+        crate::storage::DataTypeKind::Int
+    );
+    assert_eq!(
+        query_rows(&engine, "SELECT v FROM cancel_read_drain"),
+        vec![vec![Value::Int(10)]]
+    );
 }
 
 #[test]
@@ -575,9 +884,16 @@ fn retained_partition_counts_follow_committed_replay_and_cross_leaf_moves() {
 fn rename_updates_only_related_fk_edges_with_cold_unrelated_children() {
     let dir = fixture();
     let engine = open_strict_test_engine(dir.path());
-    for sql in ["CREATE TABLE p(id INT PRIMARY KEY)","CREATE TABLE c(id INT PRIMARY KEY,pid INT,FOREIGN KEY(pid) REFERENCES p(id) ON DELETE CASCADE)",
-        "CREATE TABLE u(id INT PRIMARY KEY)","CREATE TABLE v(id INT PRIMARY KEY,uid INT,FOREIGN KEY(uid) REFERENCES u(id) ON DELETE CASCADE)",
-        "INSERT INTO p VALUES(1)","INSERT INTO c VALUES(1,1)","INSERT INTO u VALUES(1)","INSERT INTO v VALUES(1,1)"] {
+    for sql in [
+        "CREATE TABLE p(id INT PRIMARY KEY)",
+        "CREATE TABLE c(id INT PRIMARY KEY,pid INT,FOREIGN KEY(pid) REFERENCES p(id) ON DELETE CASCADE)",
+        "CREATE TABLE u(id INT PRIMARY KEY)",
+        "CREATE TABLE v(id INT PRIMARY KEY,uid INT,FOREIGN KEY(uid) REFERENCES u(id) ON DELETE CASCADE)",
+        "INSERT INTO p VALUES(1)",
+        "INSERT INTO c VALUES(1,1)",
+        "INSERT INTO u VALUES(1)",
+        "INSERT INTO v VALUES(1,1)",
+    ] {
         engine.execute(sql).unwrap();
     }
     engine

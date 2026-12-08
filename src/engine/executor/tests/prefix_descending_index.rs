@@ -810,3 +810,66 @@ fn write_index_ranges_match_scan_for_cross_type_bounds() {
         before
     );
 }
+
+#[test]
+fn lossy_range_keys_do_not_drop_rows() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for (column, column_type, index_part, values, predicates) in [
+        (
+            "s",
+            "VARCHAR(32)",
+            "s(4)",
+            "(1,'abcdzz'),(2,'abcdefgh'),(3,'abcd00'),(4,'zzzz')",
+            ["s > 'abcdefgh'", "s < 'abcdefgh'"],
+        ),
+        (
+            "f",
+            "FLOAT",
+            "f",
+            "(1,0.1),(2,0.2),(3,1.3),(4,NULL)",
+            ["f > 0.1", "f < 1.3"],
+        ),
+    ] {
+        engine.execute(&format!("CREATE TABLE lossy (id INT PRIMARY KEY,{column} {column_type},marked INT DEFAULT 0,KEY idx({index_part}))")).unwrap();
+        for predicate in predicates {
+            engine
+                .execute(&format!("INSERT INTO lossy(id,{column}) VALUES {values}"))
+                .unwrap();
+            let expected = one_int_col(
+                &engine,
+                &format!("SELECT id FROM lossy IGNORE INDEX(idx) WHERE {predicate} ORDER BY id"),
+            );
+            assert_eq!(
+                one_int_col(
+                    &engine,
+                    &format!("SELECT id FROM lossy FORCE INDEX(idx) WHERE {predicate} ORDER BY id")
+                ),
+                expected,
+                "{predicate}"
+            );
+            engine
+                .execute(&format!("UPDATE lossy SET marked=1 WHERE {predicate}"))
+                .unwrap();
+            assert_eq!(
+                one_int_col(&engine, "SELECT id FROM lossy WHERE marked=1 ORDER BY id"),
+                expected,
+                "{predicate}"
+            );
+            let remainder: Vec<_> = [1, 2, 3, 4]
+                .into_iter()
+                .filter(|id| !expected.contains(id))
+                .collect();
+            engine
+                .execute(&format!("DELETE FROM lossy WHERE {predicate}"))
+                .unwrap();
+            assert_eq!(
+                one_int_col(&engine, "SELECT id FROM lossy ORDER BY id"),
+                remainder,
+                "{predicate}"
+            );
+            engine.execute("TRUNCATE TABLE lossy").unwrap();
+        }
+        engine.execute("DROP TABLE lossy").unwrap();
+    }
+}

@@ -2646,7 +2646,10 @@ impl AuthCatalog {
     ) -> bool {
         let allows = |principal: &AccountKey| {
             self.metadata_grants_any(principal, schema, table, |grant| {
-                if matches!(grant.privilege, Privilege::Dynamic(_)) {
+                if matches!(
+                    grant.privilege,
+                    Privilege::GrantOption | Privilege::Dynamic(_)
+                ) {
                     return false;
                 }
                 // Administrative/routine privileges can expose the schema name,
@@ -2851,19 +2854,17 @@ pub(crate) fn require_database_access(
         return Ok(());
     }
     let context = session.authorization_context();
-    if crate::engine::ai::runtime::authorize(db, &context, "AI_USE").is_ok()
-        || crate::engine::ai::runtime::authorize(db, &context, "AI_ADMIN").is_ok()
-        || db.ai_catalog()?.models.iter().any(|(name, model)| {
-            name.rsplit_once('.')
-                .is_some_and(|(schema, _)| schema.eq_ignore_ascii_case(database))
-                && crate::engine::ai::runtime::authorize(
+    if db.ai_catalog()?.models.iter().any(|(name, model)| {
+        name.rsplit_once('.')
+            .is_some_and(|(schema, _)| schema.eq_ignore_ascii_case(database))
+            && (crate::engine::ai::runtime::authorize(db, &context, "AI_ADMIN").is_ok()
+                || crate::engine::ai::runtime::authorize(
                     db,
                     &context,
                     &format!("AI_MODEL_{}_USE", model.id),
                 )
-                .is_ok()
-        })
-    {
+                .is_ok())
+    }) {
         return Ok(());
     }
     Err(mysql_errors::error(
@@ -3875,7 +3876,7 @@ fn host_specificity(pattern: &str) -> (u8, u16) {
         let bits = parse_ipv4(suffix)
             .map(|mask| mask.into_iter().map(u8::count_ones).sum::<u32>())
             .unwrap_or(0);
-        return (3, bits as u16);
+        return (4, bits as u16);
     }
     (5, u16::MAX) // literal IP or host name
 }
@@ -4170,6 +4171,18 @@ mod tests {
         // IPv4 literals still compare correctly through the same path.
         assert!(host_matches("127.0.0.1", "127.0.0.1"));
         assert!(!host_matches("127.0.0.1", "127.0.0.2"));
+    }
+
+    #[test]
+    fn audit_20261207_host_subnets_rank_by_prefix_across_notations() {
+        assert!(host_matches("127.0.0.0/8", "127.0.0.1"));
+        assert!(host_matches("127.0.1.0/255.255.0.0", "127.0.0.1"));
+        assert!(host_specificity("127.0.1.0/255.255.0.0") > host_specificity("127.0.0.0/8"));
+        assert_eq!(
+            host_specificity("127.0.0.0/16"),
+            host_specificity("127.0.0.0/255.255.0.0")
+        );
+        assert!(host_specificity("127.0.0.1") > host_specificity("127.0.0.0/32"));
     }
 
     #[test]

@@ -1109,7 +1109,7 @@ impl Database {
                     .unwrap()
                     .clone();
                 let capture = self.index_handle(table.id, &name)?;
-                let log = Arc::new(OnlineIndexBuildLog::new());
+                let log = Arc::new(OnlineIndexBuildLog::new(self.data_dir()));
                 {
                     let mut handle = capture.write();
                     handle.flush()?;
@@ -1316,7 +1316,7 @@ impl Database {
                         && !self.constraint_merge_has_repairs(validation, &targets)
                         && targets.iter().all(|target| {
                             let log = target.log.state.lock();
-                            !log.failed && log.entries.is_empty()
+                            !log.failed && log.count == 0
                         })
                     {
                         // No dependency has changed since the initial barrier.
@@ -1433,11 +1433,11 @@ impl Database {
                         let tail: usize = jobs.iter().map(|j| j.changes.len()).sum();
                         let index_tail: usize = targets
                             .iter()
-                            .map(|t| t.log.state.lock().entries.len())
+                            .map(|t| t.log.state.lock().count)
                             .sum();
                         let index_bytes: usize = targets
                             .iter()
-                            .map(|t| t.log.state.lock().charge.bytes())
+                            .map(|t| t.log.state.lock().bytes)
                             .sum();
                         if tail <= 1024 && index_tail <= 4096 && index_bytes <= 1024 * 1024 {
                             CONSTRAINT_FINAL_TAIL_MAX.fetch_max(tail as u64, Ordering::Relaxed);

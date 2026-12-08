@@ -3555,7 +3555,8 @@ fn roles_and_show_grants_reflect_auth_catalog() {
     else {
         panic!("expected grants");
     };
-    assert!(matches!(&grants.rows[0][0], Value::String(s) if s.contains("reader")));
+    assert!(matches!(&grants.rows[0][0], Value::String(s) if s.starts_with("GRANT USAGE ON *.*")));
+    assert!(matches!(&grants.rows[1][0], Value::String(s) if s.contains("reader")));
 }
 
 #[test]

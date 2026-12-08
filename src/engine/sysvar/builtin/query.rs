@@ -732,7 +732,7 @@ pub(crate) fn register(reg: &mut Registry) {
         SysVarDef::new(
             "div_precision_increment",
             Scope::Both,
-            DataType::UInt { min: 0, max: 30 },
+            DataType::UIntClamped { min: 0, max: 30 },
         )
         .with_doc("Extra decimal scale for the `/` operator."),
         |ctx| match ctx.session {
@@ -740,7 +740,7 @@ pub(crate) fn register(reg: &mut Registry) {
             None => SysVarValue::UInt(4),
         },
         |ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
-            ctx.session.sysvars.div_precision_increment = v.as_u64().unwrap_or(4).min(30);
+            ctx.session.sysvars.div_precision_increment = v.as_u64().unwrap_or(4);
             Ok(())
         },
     ));
