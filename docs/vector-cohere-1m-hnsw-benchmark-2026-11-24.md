@@ -46,7 +46,7 @@ for pgvector. Each memory profile used its own independently constructed graph.
 | --- | --- |
 | CPU | Intel Xeon Platinum 8369B, 16 vCPUs, 8 cores / 16 threads |
 | Host | Ubuntu 24.04, Linux 6.8, x86_64; approximately 123 GiB RAM; NVMe storage |
-| MyDB | 1.0.3 development snapshot, commit [`63df0c7b`](https://github.com/yzsind/mydb/commit/63df0c7bef15da7f5984800c755750d8ac95895b) |
+| MyDB | 1.0.3 development snapshot, commit [`63df0c7b`](https://github.com/yzsind/wodenbase/commit/63df0c7bef15da7f5984800c755750d8ac95895b) |
 | PostgreSQL | 18.6 with pgvector 0.8.7 |
 | Memory enforcement | Separate cgroup v2 limits of 32 GiB or 2 GiB per database; swap disabled |
 | Client placement | Local loopback, outside the database cgroup; clients and database share the 16 vCPUs |

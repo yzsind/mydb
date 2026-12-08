@@ -97,6 +97,6 @@ archives. Container images are outside this Release's attachments.
 
 - [Documentation](README.md)
 - [Issue reporting guide](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues) with the exact version,
+- [Report an issue](https://github.com/yzsind/wodenbase/issues) with the exact version,
   OS, relevant logs, and reproducible SQL or scripts.
 - [Apache License 2.0](../LICENSE)

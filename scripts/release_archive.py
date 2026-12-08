@@ -107,9 +107,9 @@ behavior, use the source revision and worktree status recorded in its build
 manifest. Historical MyDB release tags and downloads do not describe this
 wodenbase build or establish physical-format compatibility.
 
-- [Configuration](https://github.com/yzsind/mydb/blob/main/docs/configuration.md)
-- [Documentation](https://github.com/yzsind/mydb/blob/main/docs/README.md)
-- [Namespace and storage boundary](https://github.com/yzsind/mydb/blob/main/docs/wodenbase-renaming.md)
+- [Configuration](https://github.com/yzsind/wodenbase/blob/main/docs/configuration.md)
+- [Documentation](https://github.com/yzsind/wodenbase/blob/main/docs/README.md)
+- [Namespace and storage boundary](https://github.com/yzsind/wodenbase/blob/main/docs/wodenbase-renaming.md)
 
 `SHA256SUMS`, platform build manifests and dependency lockfiles are generated
 beside the archive; Linux portable builds also generate ABI evidence. Keep the

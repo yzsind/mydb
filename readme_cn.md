@@ -113,14 +113,14 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 **超过 12,000 项自动化回归测试和 100 万次模糊测试输入执行。**
 以下主 CI 与 Safety CI 结果来自 2026 年 11 月 17 日的提交
-[`1316cbf4`](https://github.com/yzsind/mydb/commit/1316cbf40cad563a3c3da0c86cfa3233e820cebf)。
+[`1316cbf4`](https://github.com/yzsind/wodenbase/commit/1316cbf40cad563a3c3da0c86cfa3233e820cebf)。
 
 | 测试领域 | 已验证范围与结果 | 依据 |
 | --- | --- | --- |
-| 自动化回归 | 三个测试分区共 **12,077 项通过**。 | [CI](https://github.com/yzsind/mydb/actions/runs/44028187611) |
-| SQL 函数 | **450 个函数名**（含别名）有关联测试；其中 430 个名称有 **1,294 个 fixture 用例**，其余 20 个有专门的集成测试。 | [CI](https://github.com/yzsind/mydb/actions/runs/44028187611) |
-| 配合 AddressSanitizer 的模糊测试 | **1,065,432 次输入执行；选中的 14/14 个目标全部通过**，共声明 15 个目标。覆盖协议解码、存储、SQL 解析和表达式执行。 | [Safety CI 及产物](https://github.com/yzsind/mydb/actions/runs/44028187290) |
-| 并发与故障恢复 | **4 项 Jepsen 负载、8 项崩溃/COMMIT 断连恢复用例和 16 种 I/O 故障组合通过**，同时验证了原生复制和半同步复制。 | [Safety CI](https://github.com/yzsind/mydb/actions/runs/44028187290) |
+| 自动化回归 | 三个测试分区共 **12,077 项通过**。 | [CI](https://github.com/yzsind/wodenbase/actions/runs/44028187611) |
+| SQL 函数 | **450 个函数名**（含别名）有关联测试；其中 430 个名称有 **1,294 个 fixture 用例**，其余 20 个有专门的集成测试。 | [CI](https://github.com/yzsind/wodenbase/actions/runs/44028187611) |
+| 配合 AddressSanitizer 的模糊测试 | **1,065,432 次输入执行；选中的 14/14 个目标全部通过**，共声明 15 个目标。覆盖协议解码、存储、SQL 解析和表达式执行。 | [Safety CI 及产物](https://github.com/yzsind/wodenbase/actions/runs/44028187290) |
+| 并发与故障恢复 | **4 项 Jepsen 负载、8 项崩溃/COMMIT 断连恢复用例和 16 种 I/O 故障组合通过**，同时验证了原生复制和半同步复制。 | [Safety CI](https://github.com/yzsind/wodenbase/actions/runs/44028187290) |
 
 故障测试检查已确认的提交能否保留、未完成事务是否不会留下部分写入，以及恢复后数据是否一致。
 这些测试使用本地进程，并注入网络或 I/O 故障。测试范围和复现方法见
@@ -134,15 +134,15 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 下列链接保留历史 MyDB 1.0.8 发布包的实际名称和格式，不包含本次 wodenbase 更名。请从当前源码构建，或使用 `scripts/package_release.py` 生成本机发布包。
 
-[历史 MyDB 1.0.8 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.8)。
+[历史 MyDB 1.0.8 发布页](https://github.com/yzsind/wodenbase/releases/tag/v1.0.8)。
 
 | 平台或文件 | GitHub | 中国加速下载|
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
-| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
-| SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
+| SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
 ### 运行本机构建的 wodenbase
 
@@ -187,7 +187,7 @@ cargo build --release --locked --manifest-path clients/wodenbase-cli/Cargo.toml
 安装 Rust 1.95 或更新版本、原生 C 工具链、Perl 和 MySQL 8.0 客户端；以下 shell 命令适用于 macOS 和 Linux。
 
 ```bash
-git clone https://github.com/yzsind/mydb.git wodenbase
+git clone https://github.com/yzsind/wodenbase.git wodenbase
 cd wodenbase
 cargo build --release --locked --bin wodenbase
 
@@ -478,7 +478,7 @@ WAL 归档需要在全量备份之外单独启用。原生角色切换需要从�
 
 ## 问题反馈
 
-请通过 [GitHub Issues](https://github.com/yzsind/mydb/issues) 提交缺陷报告。
+请通过 [GitHub Issues](https://github.com/yzsind/wodenbase/issues) 提交缺陷报告。
 按照[问题反馈指南](docs/reporting-issues.md)，提供准确的 wodenbase 版本、操作系统、相关日志，以及可复现的步骤和脚本。
 
 wodenbase 采用 [Apache License 2.0](LICENSE) 许可证。

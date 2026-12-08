@@ -125,14 +125,14 @@ latency, settings, and all query rounds.
 
 **Over 12,000 automated regression tests and one million fuzz input executions.**
 The main and Safety CI runs below are from November 17, 2026, at commit
-[`1316cbf4`](https://github.com/yzsind/mydb/commit/1316cbf40cad563a3c3da0c86cfa3233e820cebf).
+[`1316cbf4`](https://github.com/yzsind/wodenbase/commit/1316cbf40cad563a3c3da0c86cfa3233e820cebf).
 
 | Test area | Verified scope and results | Evidence |
 | --- | --- | --- |
-| Automated regressions | **12,077 passed** across three test partitions. | [CI](https://github.com/yzsind/mydb/actions/runs/44028187611) |
-| SQL functions | **450 function names**, including aliases, have associated tests; 430 names have **1,294 fixture cases**, with dedicated integration tests for the other 20. | [CI](https://github.com/yzsind/mydb/actions/runs/44028187611) |
-| Fuzz testing with AddressSanitizer | **1,065,432 input executions; 14/14 selected targets passed**, out of 15 declared targets. Covers protocol decoding, storage, SQL parsing and expression execution. | [Safety CI and artifacts](https://github.com/yzsind/mydb/actions/runs/44028187290) |
-| Concurrency and fault recovery | **4 Jepsen workloads, 8 crash/COMMIT-disconnect recovery cases and 16 I/O fault combinations passed**, alongside native replication and semi-sync checks. | [Safety CI](https://github.com/yzsind/mydb/actions/runs/44028187290) |
+| Automated regressions | **12,077 passed** across three test partitions. | [CI](https://github.com/yzsind/wodenbase/actions/runs/44028187611) |
+| SQL functions | **450 function names**, including aliases, have associated tests; 430 names have **1,294 fixture cases**, with dedicated integration tests for the other 20. | [CI](https://github.com/yzsind/wodenbase/actions/runs/44028187611) |
+| Fuzz testing with AddressSanitizer | **1,065,432 input executions; 14/14 selected targets passed**, out of 15 declared targets. Covers protocol decoding, storage, SQL parsing and expression execution. | [Safety CI and artifacts](https://github.com/yzsind/wodenbase/actions/runs/44028187290) |
+| Concurrency and fault recovery | **4 Jepsen workloads, 8 crash/COMMIT-disconnect recovery cases and 16 I/O fault combinations passed**, alongside native replication and semi-sync checks. | [Safety CI](https://github.com/yzsind/wodenbase/actions/runs/44028187290) |
 
 Fault tests check that acknowledged commits survive, unfinished transactions
 leave no partial writes, and recovery preserves consistent data. They use local
@@ -148,15 +148,15 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 The links below point to historical MyDB 1.0.8 packages with their original binary names and formats. They do not contain this wodenbase checkout. Build wodenbase from source using [Build and connect](#build-and-connect), or package it locally with `scripts/package_release.py`.
 
-Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8).
+Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/wodenbase/releases/tag/v1.0.8).
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
-| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
-| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
+| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
 ### Run a locally built wodenbase binary
 
@@ -228,7 +228,7 @@ Install Rust 1.95 or newer, a native C toolchain, Perl, and a MySQL 8.0 client;
 the shell commands below target macOS and Linux.
 
 ```bash
-git clone https://github.com/yzsind/mydb.git wodenbase
+git clone https://github.com/yzsind/wodenbase.git wodenbase
 cd wodenbase
 cargo build --release --locked --bin wodenbase
 
@@ -562,7 +562,7 @@ compatibility matrices describe the documented scope.
 
 ## Reporting issues
 
-Submit bug reports through [GitHub Issues](https://github.com/yzsind/mydb/issues).
+Submit bug reports through [GitHub Issues](https://github.com/yzsind/wodenbase/issues).
 Follow the [issue reporting guide](docs/reporting-issues.md) and include the exact
 wodenbase version, operating system, relevant logs, and reproducible steps and scripts.
 

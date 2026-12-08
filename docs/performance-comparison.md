@@ -227,7 +227,7 @@ rounding. `Timeout` marks the 600-second TPC-H or 300-second TPC-DS limit.
 - Both engines ran sequentially on one 16-vCPU Intel Xeon Platinum 8369B host
   with Ubuntu 24.04 x86-64 and NVMe storage (ext4). Clients connected over
   loopback. MyDB used the Linux x86-64 binary from the
-  [v1.0.5 release](https://github.com/yzsind/mydb/releases/tag/v1.0.5).
+  [v1.0.5 release](https://github.com/yzsind/wodenbase/releases/tag/v1.0.5).
 - Each test instance had a 10 GiB cgroup memory limit and no swap. MyDB used
   an 8 GiB memory target and MySQL an 8 GiB InnoDB buffer pool. Both used
   READ COMMITTED, synchronous durable commits, and disabled MySQL-format
