@@ -13,6 +13,7 @@ use crate::storage::{Database, TxnView};
 #[derive(Clone)]
 pub(in crate::engine::executor) struct ExecutionContext {
     txn: TxnView,
+    workload: Option<Arc<crate::util::workload::Ticket>>,
     fulltext_scoring: Option<super::fulltext_context::Context>,
     #[cfg(test)]
     rrf_branch_hook: Option<super::hybrid::BranchHook>,
@@ -247,6 +248,7 @@ impl ExecutionContext {
     ) -> Self {
         Self {
             txn,
+            workload: crate::util::workload::current(),
             fulltext_scoring: super::fulltext_context::capture(),
             #[cfg(test)]
             rrf_branch_hook: super::hybrid::branch_hook(),
@@ -375,12 +377,38 @@ impl ExecutionContext {
         )
     }
 
+    /// Only fresh native helper threads may apply an irreversible OS hint.
+    pub(in crate::engine::executor) fn run_native<R>(
+        &self,
+        db: &Arc<Database>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        if let Some(ticket) = &self.workload {
+            crate::util::thread_priority::set_native_query_priority(ticket.priority);
+        }
+        self.run(db, f)
+    }
+
     pub(in crate::engine::executor) fn run<R>(
         &self,
         db: &Arc<Database>,
         f: impl FnOnce() -> R,
     ) -> R {
         let txn = self.txn;
+        let _workload = crate::util::workload::enter(self.workload.clone());
+        let permit = self.workload.as_ref().and_then(|ticket| {
+            match ticket.acquire_sync(|| self.cancellation.check()) {
+                Ok(permit) => permit,
+                Err(error) => {
+                    if error.is(crate::error::catalog::ER_OUTOFMEMORY) {
+                        self.budget.latch_terminal_oom(error);
+                    }
+                    self.cancellation.cancel_local();
+                    None
+                }
+            }
+        });
+        let _workload_activity = crate::util::workload::enter_activity(permit);
         let _security =
             crate::engine::rls::EvaluationScope::enter_snapshot(self.rls_evaluation.as_ref());
         let _statement_now =

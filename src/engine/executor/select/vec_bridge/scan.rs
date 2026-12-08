@@ -1272,7 +1272,7 @@ impl crate::engine::executor::vec::stream::ParallelBatchWorker for AggregateStor
     ) -> Result<(), QueryError> {
         let mut source = self.source.take().expect("untransferred scan worker");
         let db = source.db();
-        self.context.run(&db, || loop {
+        self.context.run_native(&db, || loop {
             if let Some(batch) = next_storage_worker_batch(
                 &mut source,
                 &self.context,
@@ -1554,7 +1554,7 @@ pub(super) fn split_parallel_scan_workers(
             crate::engine::executor::partition_router::with_partition_visit_collector(
                 visit_collector,
                 || {
-                    context.run(&db, || loop {
+                    context.run_native(&db, || loop {
                         if context.cancellation().check().is_err() {
                             break;
                         }
@@ -1607,12 +1607,16 @@ pub(super) fn send_parallel_scan_message(
         })
     });
     let mut queue_wait = None;
+    let mut suspended = false;
     loop {
         match sender.try_send(message) {
-            Ok(()) => return true,
+            Ok(()) => {
+                return !suspended || crate::util::workload::resume_activity().is_ok();
+            }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
             Err(std::sync::mpsc::TrySendError::Full(returned)) => {
                 message = returned;
+                suspended |= crate::util::workload::suspend_activity();
                 if context.cancellation().check().is_err() {
                     return false;
                 }
@@ -1910,7 +1914,7 @@ impl ParallelIndexBatchStream {
                         crate::engine::executor::partition_router::with_partition_visit_collector(
                             visit_collector,
                             || {
-                                context.run(&db, || loop {
+                                context.run_native(&db, || loop {
                                     if context.cancellation().check().is_err() {
                                         break;
                                     }

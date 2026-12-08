@@ -45,9 +45,14 @@ where
         .min(data.len().div_ceil(PARALLEL_SORT_THRESHOLD / 2))
         .max(2);
     let chunk_size = data.len().div_ceil(effective);
+    let workload = crate::util::workload::current();
     crate::util::thread_spawn::scope(|scope| {
         for chunk in data.chunks_mut(chunk_size) {
-            scope.spawn(|| chunk.sort_unstable());
+            let workload = workload.clone();
+            scope.spawn(move || {
+                let _workload = crate::util::workload::enter_native(workload);
+                chunk.sort_unstable();
+            });
         }
     });
     // Build (chunk_start, chunk_end) ranges to drive pairwise merge rounds.
@@ -77,10 +82,15 @@ where
         .min(data.len().div_ceil(PARALLEL_SORT_THRESHOLD / 2))
         .max(2);
     let chunk_size = data.len().div_ceil(effective);
+    let workload = crate::util::workload::current();
     crate::util::thread_spawn::scope(|scope| {
         for chunk in data.chunks_mut(chunk_size) {
             let compare = &compare;
-            scope.spawn(move || chunk.sort_unstable_by(compare));
+            let workload = workload.clone();
+            scope.spawn(move || {
+                let _workload = crate::util::workload::enter_native(workload);
+                chunk.sort_unstable_by(compare);
+            });
         }
     });
     let mut ranges = Vec::with_capacity(effective);

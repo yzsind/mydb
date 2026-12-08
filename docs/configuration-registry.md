@@ -233,4 +233,7 @@ See [interface stability](configuration.md#interface-stability).
 | `wal_sync_method` | `MYDB_WAL_SYNC_METHOD` | `One of: fdatasync, fsync, fullfsync, barrierfsync, nosync` | mydb_wal_sync_method | No |
 | `wal_write_buffer_bytes` | `MYDB_WAL_WRITE_BUFFER_BYTES` | `Bytes 0..crate::wal::MAXWALWRITEBUFFERBYTES` | mydb_wal_write_buffer_bytes | No |
 | `work_area_oversubscribe_pct` | `MYDB_WORK_AREA_OVERSUBSCRIBE_PCT` | `Integer 100..100000` | — | No |
+| `workload_high_cost_limit` | `MYDB_WORKLOAD_HIGH_COST_LIMIT` | `NonNegativeFloat` | — | No |
+| `workload_normal_cost_limit` | `MYDB_WORKLOAD_NORMAL_COST_LIMIT` | `NonNegativeFloat` | — | No |
+| `workload_priority_enabled` | `MYDB_WORKLOAD_PRIORITY_ENABLED` | `ON/OFF` | — | No |
 | `zone_map_enabled` | `MYDB_ZONE_MAP_ENABLED` | `ON/OFF` | mydb_zone_map_enabled | No |

@@ -84,7 +84,8 @@ use crate::parser::{
     Statement, Update,
 };
 use crate::storage::{
-    is_system_database, split_table_name, Database, IndexKey, KeyPart, MdlDuration, TxnView,
+    is_system_database, split_table_name, Database, IndexKey, IndexSchema, KeyPart, MdlDuration,
+    TableSchema, TxnView,
 };
 use crate::types::{QueryError, Value};
 
@@ -569,20 +570,7 @@ pub(super) fn execute_prepared_dml_plan(
     // guard restores the previous thread-local on return so a pooled worker
     // thread never leaks an OFF setting into later internal/background DML.
     let _fk_checks_guard = crate::storage::FkChecksGuard::new(session.foreign_key_checks);
-    let result = if let Some(plan) = dp.locking_point_read.as_ref().filter(|plan| {
-        let Statement::Select(statement) = dp.statement.as_ref() else {
-            return false;
-        };
-        statement.selection.as_ref().is_some_and(|selection| {
-            index_access_covers_all_conjuncts_memo(
-                &dp.locking_read_cover_memo,
-                &plan.table,
-                &plan.index,
-                selection,
-                &plan.key,
-            )
-        })
-    }) {
+    let result = if let Some(plan) = bound_locking_point_read(dp) {
         execute_retryable_locking_point_read_with_session(db, session, |db, session, txn| {
             execute_locking_point_read(db, session, txn, plan)
         })
@@ -673,6 +661,23 @@ pub(super) fn execute_prepared_dml_plan(
         PreparedMdlGuard::None => {}
     }
     result
+}
+
+/// Return the proven exact locking probe for the currently installed bindings.
+pub(super) fn bound_locking_point_read(dp: &PreparedDmlPlan) -> Option<&PreparedLockingPointRead> {
+    let plan = dp.locking_point_read.as_ref()?;
+    let Statement::Select(statement) = dp.statement.as_ref() else {
+        return None;
+    };
+    let selection = statement.selection.as_ref()?;
+    index_access_covers_all_conjuncts_memo(
+        &dp.locking_read_cover_memo,
+        &plan.table,
+        &plan.index,
+        selection,
+        &plan.key,
+    )
+    .then_some(plan)
 }
 
 #[derive(Clone, Copy)]
@@ -812,7 +817,13 @@ pub(super) fn execute_homogeneous_point_update_batch(
     if !param_sets.iter().all(|params| {
         crate::engine::params::with_params_slice(params, || {
             statement.selection.as_ref().is_some_and(|selection| {
-                index_access_covers_all_conjuncts(&point.table, &point.index, selection, &point.key)
+                index_access_covers_all_conjuncts_memo(
+                    &dp.point_write_cover_memo,
+                    &point.table,
+                    &point.index,
+                    selection,
+                    &point.key,
+                )
             })
         })
     }) {
@@ -899,6 +910,19 @@ pub(super) fn execute_homogeneous_point_update_batch(
             Err(err) => return Err(err),
         };
 
+    let mut bound_keys = Vec::with_capacity(param_sets.len());
+    for params in param_sets {
+        let bound = crate::engine::params::with_params_slice(params, || {
+            crate::storage::resolve_index_key(&point.index, point.key.clone())
+        });
+        let Ok((key, false)) = bound else {
+            // Let the scalar path preserve NULL and the exact error position.
+            // No child has opened a savepoint or made a change here.
+            return Ok(None);
+        };
+        bound_keys.push(key);
+    }
+
     let authorize = authorize_prepared_dml(db, session, dp);
     if let Err(err) = authorize {
         return Err(err);
@@ -914,35 +938,46 @@ pub(super) fn execute_homogeneous_point_update_batch(
         return Err(err);
     }
     let _fk_checks_guard = crate::storage::FkChecksGuard::new(session.foreign_key_checks);
-    for _ in param_sets {
-        db.record_prepared_dml_reuse();
-    }
+    db.record_prepared_dml_reuses(param_sets.len() as u64);
     let mut logical_results = statements
         .as_ref()
         .map(|_| vec![(0u64, 0u64, crate::engine::api::SqlWarnings::new()); param_sets.len()]);
     let result = execute_dml_in_transaction_with_session(db, session, |db, session, txn| {
-        let mut operations =
-            BTreeMap::<crate::storage::IndexKey, Vec<PointBatchOperation<'_>>>::new();
-        for (ordinal, params) in param_sets.iter().copied().enumerate() {
-            let key =
-                crate::engine::params::with_params_slice(params, || point.key.resolve_params())?;
-            operations
-                .entry(key)
-                .or_default()
-                .push(PointBatchOperation { ordinal, params });
-        }
-        if sparse_candidate && operations.len() == param_sets.len() {
+        let mut order = smallvec::SmallVec::<[usize; 16]>::new();
+        let distinct = sparse_candidate && {
+            order.extend(0..bound_keys.len());
+            order.sort_unstable_by(|&a, &b| bound_keys[a].cmp(&bound_keys[b]));
+            order
+                .windows(2)
+                .all(|pair| bound_keys[pair[0]] < bound_keys[pair[1]])
+        };
+        if distinct {
             // Distinct targets have nothing to coalesce. Avoid full-row
             // collection while sharing the transaction/savepoint/MDL envelope.
             // Repeated keys retain grouping and its single physical rewrite.
             let Statement::Update(statement) = &dp.statement.as_ref() else {
                 unreachable!()
             };
+            let locked = db.try_lock_present_unique_rows_for_write(
+                txn,
+                table,
+                &point.index,
+                &bound_keys,
+                &order,
+            )?;
             let mut last = QueryResponse::Ok;
             let mut changed = 0u64;
-            for (ordinal, params) in param_sets.iter().enumerate() {
+            for (ordinal, (params, key)) in param_sets.iter().zip(bound_keys).enumerate() {
                 last = crate::engine::params::with_params_slice(params, || {
-                    dml_exec::execute_prepared_point_update(db, session, txn, statement, point)
+                    dml_exec::execute_prepared_point_update_with_key(
+                        db,
+                        session,
+                        txn,
+                        statement,
+                        point,
+                        key,
+                        locked.as_ref().map(|rows| rows[ordinal]),
+                    )
                 })?;
                 if let QueryResponse::OkAffected { affected_rows } = &last {
                     changed = changed.saturating_add(*affected_rows);
@@ -964,6 +999,15 @@ pub(super) fn execute_homogeneous_point_update_batch(
             }
             SPARSE_POINT_BATCH_HITS.fetch_add(1, Ordering::Relaxed);
             return Ok(last);
+        }
+
+        let mut operations =
+            BTreeMap::<IndexKey, smallvec::SmallVec<[PointBatchOperation<'_>; 1]>>::new();
+        for (ordinal, (params, key)) in param_sets.iter().copied().zip(bound_keys).enumerate() {
+            operations
+                .entry(key)
+                .or_default()
+                .push(PointBatchOperation { ordinal, params });
         }
 
         let resolved_keys = operations.keys().cloned().collect::<Vec<_>>();
@@ -1349,20 +1393,20 @@ fn compile_point_write(
     })
 }
 
-fn compile_locking_point_read(
-    table: &Arc<crate::storage::TableSchema>,
+fn locking_point_shape<'a>(
+    table: &'a TableSchema,
     stmt: &Select,
-) -> Option<PreparedLockingPointRead> {
+) -> Option<(&'a IndexSchema, IndexKey, Vec<usize>)> {
     if !stmt.for_update
         || stmt.lock_clause.as_ref().is_some_and(|clause| {
             !clause.targets.is_empty()
                 || clause.mode != LockClauseMode::ForUpdate
                 || clause.wait != LockWaitMode::Default
         })
-        || !is_simple_single_table_select(stmt)
     {
         return None;
     }
+    eligible_locking_select(stmt)?;
     let selection = stmt.selection.as_ref()?;
     let Some((index, EngineIndexAccess::Lookup { key, exact })) =
         best_index_access(table, selection)
@@ -1390,6 +1434,28 @@ fn compile_locking_point_read(
     {
         return None;
     }
+    Some((index, key, projection_indexes))
+}
+
+/// Use the locking point executor's shape and late-binding proof for admission.
+/// Estimation does not build result metadata or take any storage locks.
+pub(super) fn is_bounded_locking_point_read(table: &TableSchema, stmt: &Select) -> bool {
+    if table.is_partitioned() || table.row_security.enabled {
+        return false;
+    }
+    let Some((index, key, _)) = locking_point_shape(table, stmt) else {
+        return false;
+    };
+    stmt.selection
+        .as_ref()
+        .is_some_and(|predicate| index_access_covers_all_conjuncts(table, index, predicate, &key))
+}
+
+fn compile_locking_point_read(
+    table: &Arc<TableSchema>,
+    stmt: &Select,
+) -> Option<PreparedLockingPointRead> {
+    let (index, key, projection_indexes) = locking_point_shape(table, stmt)?;
     let table_alias = stmt.from.first().and_then(|from| from.alias.as_deref());
     let result_columns = single_table_result_columns(stmt, table, table_alias)
         .ok()?

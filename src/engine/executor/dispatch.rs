@@ -1360,7 +1360,7 @@ pub(super) fn select_deadline_ms(select: &Select, session: &SessionContext) -> u
         .unwrap_or(session.sysvars.max_execution_time_ms)
 }
 
-fn query_deadline_ms<'q>(
+pub(super) fn query_deadline_ms<'q>(
     statement: impl Into<crate::parser::QueryRef<'q>>,
     session: &SessionContext,
 ) -> Option<u64> {

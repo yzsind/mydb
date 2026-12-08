@@ -168,8 +168,12 @@ pub(in crate::engine::executor) fn execute_explain(
     // Resolve before planning as well: a cached artifact may not bind again,
     // and concurrent policy publication must not expose an older expression.
     let protected = !details_allowed && explain_references_row_security(db, session, &target);
-    let response = execute_explain_inner(db, session, target, format, analyze, registry)?;
+    let workload_target = (format == ExplainFormat::Json).then(|| target.clone());
+    let mut response = execute_explain_inner(db, session, target, format, analyze, registry)?;
     if details_allowed || !(protected || crate::engine::rls::policy_access_observed()) {
+        if let Some(target) = workload_target {
+            annotate_workload(db, session, &target, &mut response)?;
+        }
         return Ok(response);
     }
     // Rewritten SQL is part of the detailed plan and follows its security
@@ -214,6 +218,105 @@ pub(in crate::engine::executor) fn execute_explain(
             .collect()];
     }
     Ok(QueryResponse::ResultSet(result))
+}
+
+fn annotate_workload(
+    db: &Arc<Database>,
+    session: &SessionContext,
+    target: &Statement,
+    response: &mut QueryResponse,
+) -> Result<(), QueryError> {
+    let QueryResponse::ResultSet(result) = response else {
+        return Ok(());
+    };
+    let Some(Value::String(text)) = result.rows.first_mut().and_then(|row| row.first_mut()) else {
+        return Ok(());
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Ok(());
+    };
+    let mut qualified = target.clone();
+    let qualified_ok = crate::engine::executor::qualification::qualify_statement_tables(
+        db,
+        session,
+        &mut qualified,
+    )
+    .is_ok();
+    let cost = if !qualified_ok {
+        None
+    } else {
+        match &qualified {
+            Statement::Select(select)
+                if select.from.is_empty()
+                    || (select.for_update
+                        && !crate::engine::executor::dispatch::statement_refs_temp_table(
+                            session, target,
+                        )) =>
+            {
+                crate::engine::executor::workload_execution::estimate_statement_cost(db, &qualified)
+                    .ok()
+                    .flatten()
+            }
+            Statement::Select(_)
+                if crate::engine::executor::compiled_select::eligible_select(&qualified)
+                    .is_some()
+                    && !crate::engine::executor::routines::statement_references_stored_function(
+                        db, session, &qualified,
+                    ) =>
+            {
+                let Statement::Select(select) = &qualified else {
+                    unreachable!()
+                };
+                let mut normalized = select.clone();
+                if super::prepare_select_for_planning(db, &mut normalized).is_err()
+                    || crate::engine::executor::workload_execution::select_has_residual_subqueries(
+                        &normalized,
+                    )
+                {
+                    None
+                } else {
+                    json["query_block"]["workload"]["estimated_cost"].as_f64()
+                }
+            }
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) => {
+                crate::engine::executor::workload_execution::estimate_statement_cost(db, &qualified)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        }
+    };
+    let metadata = serde_json::json!({"priority": crate::util::workload::config().classify(cost).name(), "estimated_cost": cost,
+        "fallback_reason": if cost.is_some() { None } else { Some("complete_cost_unavailable") }});
+    let root = if json.get("query_block").is_some() {
+        &json["query_block"]
+    } else {
+        &json
+    };
+    if root.get("workload") == Some(&metadata) {
+        return Ok(());
+    }
+    let serialized = serde_json::to_string(&metadata)
+        .map_err(|error| crate::error::catalog::ER_UNKNOWN_ERROR.error(error.to_string()))?;
+    if root.get("workload").is_some() {
+        if let Some(key) = text.find("\"workload\"") {
+            if let Some(start) = text[key..].find('{').map(|offset| key + offset) {
+                if let Some(end) = text[start..].find('}').map(|offset| start + offset + 1) {
+                    text.replace_range(start..end, &serialized);
+                }
+            }
+        }
+    } else {
+        let start = if json.get("query_block").is_some() {
+            text.find("\"query_block\"").unwrap_or(0)
+        } else {
+            0
+        };
+        if let Some(open) = text[start..].find('{').map(|offset| start + offset + 1) {
+            text.insert_str(open, &format!("\"workload\":{serialized},"));
+        }
+    }
+    Ok(())
 }
 
 fn explain_references_row_security(
@@ -5277,6 +5380,13 @@ fn format_plan_json_with_ctes(
         "    \"cost_info\": {{ \"query_cost\": \"{:.2}\" }},\n",
         planner::plan_cost(plan).total.max(0.0)
     ));
+    let workload_cost = planner::plan_cost(plan).total;
+    let workload = serde_json::json!({
+        "priority": crate::util::workload::config().classify(Some(workload_cost)).name(),
+        "estimated_cost": workload_cost,
+        "fallback_reason": serde_json::Value::Null,
+    });
+    out.push_str(&format!("    \"workload\": {workload},\n"));
     if let Some((stats, rows, ms, io)) = actual {
         let unassigned = stats.unassigned_io();
         out.push_str(&format!(

@@ -83,8 +83,13 @@ impl Drop for DeferredCommit {
         if !self.finished {
             self.quarantine.store(true, Ordering::Release);
             let message = format!("deferred commit for transaction {} was dropped before its durability barrier completed", self.txn_id);
-            let mut reason = self.quarantine_reason.write().unwrap_or_else(|p| p.into_inner());
-            if reason.is_none() { *reason = Some(message.clone()); }
+            let mut reason = self
+                .quarantine_reason
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if reason.is_none() {
+                *reason = Some(message.clone());
+            }
             crate::util::logging::log_message(format_args!("mydb MVCC fail-stop: {message}"));
         }
     }
@@ -1128,7 +1133,10 @@ impl Database {
     }
 
     fn disk_pending_page_bytes(&self) -> u64 {
-        self.buffer_pool.dirty_pages.load(Ordering::Relaxed).saturating_mul(PAGE_SIZE as u64)
+        self.buffer_pool
+            .dirty_pages
+            .load(Ordering::Relaxed)
+            .saturating_mul(PAGE_SIZE as u64)
     }
 
     pub(crate) fn disk_spill_floor(&self, path: &Path) -> u64 {
@@ -1177,9 +1185,16 @@ impl Database {
             ));
         }
         let (path_bytes, files) = intent.map_or((0, 0), |intent| {
-            let path_bytes = intent.files.iter().chain(&intent.vector_files)
-                .map(|path| path.len() as u64).sum::<u64>();
-            (path_bytes, intent.files.len().saturating_add(intent.vector_files.len()))
+            let path_bytes = intent
+                .files
+                .iter()
+                .chain(&intent.vector_files)
+                .map(|path| path.len() as u64)
+                .sum::<u64>();
+            (
+                path_bytes,
+                intent.files.len().saturating_add(intent.vector_files.len()),
+            )
         });
         if binlogged_ddl && self.active_write_txns_atomic.load(Ordering::Acquire) != 0 {
             return Err(crate::storage::disk_pressure::limited_error(
@@ -1308,10 +1323,18 @@ impl Database {
                 let mut txns = self.txns_write()?;
                 txns.mark_writer(txn_id)?;
                 txns.mark_wal_logged(txn_id)?;
-                self.active_write_txns_atomic.store(txns.active_write_count, Ordering::SeqCst);
+                self.active_write_txns_atomic
+                    .store(txns.active_write_count, Ordering::SeqCst);
                 txns.active_slot(txn_id)?.start_scn
             };
-            self.begin_txn_wal(TxnView { txn_id, snapshot_scn: view, ..TxnView::read_only(view, IsolationLevel::ReadCommitted) }, true)?;
+            self.begin_txn_wal(
+                TxnView {
+                    txn_id,
+                    snapshot_scn: view,
+                    ..TxnView::read_only(view, IsolationLevel::ReadCommitted)
+                },
+                true,
+            )?;
         }
         if self.config.durability == DurabilityMode::Memory || !txn_wal_buffer_feature_enabled() {
             return Ok(());
@@ -1335,7 +1358,10 @@ impl Database {
     /// A pinned read view can also belong to a read-write transaction. Only
     /// the registered slot proves a transaction cannot own private versions.
     pub(crate) fn transaction_is_read_only(&self, txn_id: u64) -> bool {
-        self.txns.read().slot(txn_id).is_some_and(|slot| slot.read_only)
+        self.txns
+            .read()
+            .slot(txn_id)
+            .is_some_and(|slot| slot.read_only)
     }
 
     /// M1.1 - Begin a read-only transaction (Oracle SET TRANSACTION READ ONLY).
@@ -3038,7 +3064,11 @@ impl Database {
     }
 
     pub fn record_prepared_dml_reuse(&self) {
-        self.prepared_dml_reuses.fetch_add(1, Ordering::Relaxed);
+        self.record_prepared_dml_reuses(1);
+    }
+
+    pub(crate) fn record_prepared_dml_reuses(&self, count: u64) {
+        self.prepared_dml_reuses.fetch_add(count, Ordering::Relaxed);
     }
 
     pub fn record_prepared_dml_compile(&self) {
@@ -3524,8 +3554,8 @@ impl Database {
         };
         self.notify_lock_waiters_for_rows(released);
         Ok(DeferredCommit {
-                quarantine: Arc::clone(&self.mvcc_quarantined),
-                quarantine_reason: Arc::clone(&self.mvcc_quarantine_reason),
+            quarantine: Arc::clone(&self.mvcc_quarantined),
+            quarantine_reason: Arc::clone(&self.mvcc_quarantine_reason),
             logical_apply_lease: None,
             _backup_feedback: backup_feedback,
             txn_id,
@@ -4501,8 +4531,15 @@ impl Database {
             let begin_lsn = self.temporal_history.checkpoint_barrier(|| {
                 self.append_wal(txn_id_for_ddl(), WalPayload::CheckpointBegin)
             })?;
-            let vector_redo_floor = self.vector_pending_wal.lock().values().copied().min()
-                .into_iter().chain(self.copy_publication_wal.lock().values().copied()).min();
+            let vector_redo_floor = self
+                .vector_pending_wal
+                .lock()
+                .values()
+                .copied()
+                .min()
+                .into_iter()
+                .chain(self.copy_publication_wal.lock().values().copied())
+                .min();
             let vector_publish_floor = self.vector_pending_publication_floor();
             let dirty = self
                 .auto_increment_dirty
@@ -7538,8 +7575,13 @@ impl Database {
         Ok(prepare_scn)
     }
 
-    fn prepared_binlog_is_imported(&self, branch: &crate::xa::PreparedXa) -> Result<bool, QueryError> {
-        if !branch.recovered { return Ok(false); }
+    fn prepared_binlog_is_imported(
+        &self,
+        branch: &crate::xa::PreparedXa,
+    ) -> Result<bool, QueryError> {
+        if !branch.recovered {
+            return Ok(false);
+        }
         if let Some(image) = crate::backup::native::inspect(&self.data_dir)? {
             if image.seal.as_ref().is_some_and(|seal| {
                 seal.visibility_state
@@ -7558,7 +7600,11 @@ impl Database {
         };
         let scan = LogManager::scan(&self.data_dir)?;
         let mut imported = false;
-        for record in scan.records.records().only(&[crate::wal::WalRecordType::PrepareTxn]) {
+        for record in scan
+            .records
+            .records()
+            .only(&[crate::wal::WalRecordType::PrepareTxn])
+        {
             let record = record?;
             if record.txn_id == branch.txn_id {
                 imported = record.lsn <= role.fork_lsn;
@@ -7587,8 +7633,12 @@ impl Database {
         let result: Result<u64, QueryError> = (|| {
             let intents = self.prepare_vector_completion(&prepared)?;
             if let Some(intent) = &prepared.binlog {
-                crate::binlog::prepared::restore(&self.data_dir, txn_id, intent,
-                    !crate::binlog::enabled() && self.prepared_binlog_is_imported(&prepared)?)?;
+                crate::binlog::prepared::restore(
+                    &self.data_dir,
+                    txn_id,
+                    intent,
+                    !crate::binlog::enabled() && self.prepared_binlog_is_imported(&prepared)?,
+                )?;
             }
             let scn = self.commit_txn(txn_id)?;
             self.finish_vector_completion(&intents)?;

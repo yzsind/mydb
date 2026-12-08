@@ -282,6 +282,7 @@ pub struct SessionHandle {
     _background_memory_charge: Option<crate::engine::executor::mem_budget::ControlledMemoryCharge>,
     statement_active: AtomicBool,
     process_statement: AtomicU64,
+    workload_priority: AtomicU32,
 }
 
 #[derive(Clone)]
@@ -767,6 +768,7 @@ impl SessionRegistry {
             entry: Mutex::new(entry),
             statement_active: AtomicBool::new(command != "Sleep"),
             process_statement: AtomicU64::new(0),
+            workload_priority: AtomicU32::new(0),
             _background_memory_charge: background_memory_charge,
         });
         self.sessions
@@ -1354,6 +1356,18 @@ impl Drop for EmbeddedStatementGuard<'_> {
 }
 
 impl SessionHandle {
+    pub(crate) fn set_workload_priority(&self, priority: crate::util::workload::Priority) {
+        self.workload_priority
+            .store(priority as u32, Ordering::Relaxed);
+    }
+    pub(crate) fn workload_priority(&self) -> crate::util::workload::Priority {
+        match self.workload_priority.load(Ordering::Relaxed) {
+            1 => crate::util::workload::Priority::Normal,
+            2 => crate::util::workload::Priority::Low,
+            _ => crate::util::workload::Priority::High,
+        }
+    }
+
     /// A lost transport must cancel owned work without counting a SQL KILL.
     pub(crate) fn peer_disconnected(&self) {
         self.kill_connection();
@@ -1660,20 +1674,11 @@ impl SessionHandle {
 
     /// The prepared handle owns and charges the immutable SQL text. This
     /// short-lived process-list reference disappears at the idle transition.
-    /// The caller passes the text's redaction verdict, which a prepared
-    /// handle memoizes in its [`SensitivityMemo`].
-    ///
-    /// [`SensitivityMemo`]: crate::engine::http::SensitivityMemo
-    pub(crate) fn set_prepared_execution(&self, info: Arc<str>, sensitive: bool) {
-        let info = if crate::engine::logging::is_credential_statement(&info) {
-            Arc::from("[redacted credential statement]")
-        } else if sensitive {
-            Arc::from(crate::engine::http::redaction_marker(&info, false))
-        } else {
-            info
-        };
+    /// The prepared handle applies its cached redaction verdict before
+    /// publishing the text here.
+    pub(crate) fn set_prepared_execution(&self, redacted_info: Arc<str>) {
         let mut entry = self.entry.lock();
-        entry.info = Some(ProcessSqlText::Shared(info));
+        entry.info = Some(ProcessSqlText::Shared(redacted_info));
         Self::update_base_state(&mut entry, ProcessState::Executing);
     }
 
@@ -2406,7 +2411,10 @@ mod report1204_tests {
             .unwrap()
             .as_str()
             .contains("report1204_secret"));
-        handle.set_prepared_execution(Arc::from(sql), false);
+        let prepared_text = crate::engine::http::SensitivityMemo::new(sql)
+            .process_redaction(sql)
+            .unwrap_or(sql);
+        handle.set_prepared_execution(Arc::from(prepared_text));
         assert!(!handle
             .entry
             .lock()

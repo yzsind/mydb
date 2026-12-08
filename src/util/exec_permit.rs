@@ -437,7 +437,7 @@ pub async fn acquire() -> Option<AdmissionPermit> {
         }
         Err(tokio::sync::TryAcquireError::Closed) => return None,
     };
-    if parallel_read_pressure_active() {
+    if !crate::util::workload::config().enabled && parallel_read_pressure_active() {
         let mixed_sem = mixed_workload_semaphore();
         let (permit, queued_at) = match mixed_sem.try_acquire() {
             Ok(permit) => (permit, None),
@@ -777,52 +777,81 @@ mod tests {
         assert!(parallel_read_pressure_eligible(true, true));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn analytical_pressure_shapes_starts_without_owning_transaction_lifetime() {
-        let before = super::status_snapshot();
-        let pressure = enter_pressure(true).expect("eligible pressure guard");
-        let limit = super::mixed_workload_limit();
-        let mut admitted = Vec::with_capacity(limit);
-        for _ in 0..limit {
-            admitted.push(super::acquire().await.expect("normal admission enabled"));
-        }
-        // Every returned permit still owns normal transaction admission, but
-        // its mixed start-shaping lease has already been released. A further
-        // writer therefore needs only its own bounded shaping delay; it must
-        // not wait for one of the earlier transactions to commit.
-        let second = tokio::time::timeout(std::time::Duration::from_secs(1), super::acquire())
-            .await
-            .expect("mixed start shaper must not retain a transaction lease")
-            .expect("normal admission enabled");
-        drop(second);
-        drop(admitted);
-        drop(pressure);
+    #[test]
+    fn analytical_pressure_shapes_starts_without_owning_transaction_lifetime() {
+        crate::util::env::with_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("0"))], || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let before = super::status_snapshot();
+                    let pressure = enter_pressure(true).expect("eligible pressure guard");
+                    let limit = super::mixed_workload_limit();
+                    let mut admitted = Vec::with_capacity(limit);
+                    for _ in 0..limit {
+                        admitted.push(super::acquire().await.expect("normal admission enabled"));
+                    }
+                    // Every returned permit still owns normal transaction admission, but
+                    // its mixed start-shaping lease has already been released. A further
+                    // writer therefore needs only its own bounded shaping delay; it must
+                    // not wait for one of the earlier transactions to commit.
+                    let second =
+                        tokio::time::timeout(std::time::Duration::from_secs(1), super::acquire())
+                            .await
+                            .expect("mixed start shaper must not retain a transaction lease")
+                            .expect("normal admission enabled");
+                    drop(second);
+                    drop(admitted);
+                    drop(pressure);
 
-        let after_analytics = super::status_snapshot();
-        assert!(
-            after_analytics.mixed_admission_waits >= before.mixed_admission_waits.saturating_add(2)
-        );
-        assert_eq!(after_analytics.parallel_read_pressure_active, 0);
+                    let after_analytics = super::status_snapshot();
+                    assert!(
+                        after_analytics.mixed_admission_waits
+                            >= before.mixed_admission_waits.saturating_add(2)
+                    );
+                    assert_eq!(after_analytics.parallel_read_pressure_active, 0);
 
-        // Let the deliberate post-AP grace expire, then prove a read-write
-        // transaction's parallel read neither creates a guard nor sends the
-        // next writer through mixed admission.
-        tokio::time::sleep(std::time::Duration::from_millis(
-            super::parallel_read_pressure_grace_ms_for_test() + 10,
-        ))
-        .await;
-        assert!(enter_pressure(false).is_none());
-        let before_rw = super::status_snapshot();
-        let permit = super::acquire().await.expect("normal admission enabled");
-        drop(permit);
-        let after_rw = super::status_snapshot();
-        assert_eq!(
-            after_rw.mixed_admission_waits, before_rw.mixed_admission_waits,
-            "suppressed read-write pressure must not shape a peer writer"
-        );
-        assert!(
-            after_rw.parallel_read_pressure_suppressed_rw_txn
-                > before.parallel_read_pressure_suppressed_rw_txn
-        );
+                    // Let the deliberate post-AP grace expire, then prove a read-write
+                    // transaction's parallel read neither creates a guard nor sends the
+                    // next writer through mixed admission.
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        super::parallel_read_pressure_grace_ms_for_test() + 10,
+                    ))
+                    .await;
+                    assert!(enter_pressure(false).is_none());
+                    let before_rw = super::status_snapshot();
+                    let permit = super::acquire().await.expect("normal admission enabled");
+                    drop(permit);
+                    let after_rw = super::status_snapshot();
+                    assert_eq!(
+                        after_rw.mixed_admission_waits, before_rw.mixed_admission_waits,
+                        "suppressed read-write pressure must not shape a peer writer"
+                    );
+                    assert!(
+                        after_rw.parallel_read_pressure_suppressed_rw_txn
+                            > before.parallel_read_pressure_suppressed_rw_txn
+                    );
+                });
+        });
+    }
+    #[test]
+    fn cost_priority_does_not_delay_new_writers_for_analytical_pressure() {
+        crate::util::env::with_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("1"))], || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let before = super::status_snapshot();
+                    let pressure = enter_pressure(true).unwrap();
+                    for _ in 0..2 {
+                        drop(super::acquire().await.unwrap());
+                    }
+                    let after = super::status_snapshot();
+                    assert_eq!(after.mixed_admission_waits, before.mixed_admission_waits);
+                    drop(pressure);
+                });
+        });
     }
 }

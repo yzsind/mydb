@@ -1046,22 +1046,7 @@ pub(crate) fn is_credential_statement(sql: &str) -> bool {
             continue;
         }
         let word = &sql[token.span];
-        let mut lookahead = tokens.clone();
-        let next = lookahead.next().ok().flatten();
-        let next_word = next.as_ref().map(|token| &sql[token.span.clone()]);
-        let identified = word.eq_ignore_ascii_case("IDENTIFIED")
-            && next_word.is_some_and(|next| {
-                next.eq_ignore_ascii_case("BY") || next.eq_ignore_ascii_case("WITH")
-            })
-            && lookahead.next().ok().flatten().is_some();
-        let password = word.eq_ignore_ascii_case("PASSWORD")
-            && (previous.eq_ignore_ascii_case("SET")
-                || next
-                    .as_ref()
-                    .is_some_and(|token| matches!(token.kind, SqlTokenKind::Symbol(b'(' | b'='))));
-        if identified
-            || password
-            || word.eq_ignore_ascii_case("SOURCE_PASSWORD")
+        if word.eq_ignore_ascii_case("SOURCE_PASSWORD")
             || word.eq_ignore_ascii_case("MASTER_PASSWORD")
             || word.eq_ignore_ascii_case("KEYRING_KEY_STORE")
             || (word.eq_ignore_ascii_case("USER")
@@ -1069,6 +1054,27 @@ pub(crate) fn is_credential_statement(sql: &str) -> bool {
                     || previous.eq_ignore_ascii_case("ALTER")))
         {
             return true;
+        }
+        if word.eq_ignore_ascii_case("PASSWORD") {
+            if previous.eq_ignore_ascii_case("SET")
+                || tokens
+                    .clone()
+                    .next()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|token| matches!(token.kind, SqlTokenKind::Symbol(b'(' | b'=')))
+            {
+                return true;
+            }
+        } else if word.eq_ignore_ascii_case("IDENTIFIED") {
+            let mut lookahead = tokens.clone();
+            if lookahead.next().ok().flatten().is_some_and(|token| {
+                let next = &sql[token.span];
+                next.eq_ignore_ascii_case("BY") || next.eq_ignore_ascii_case("WITH")
+            }) && lookahead.next().ok().flatten().is_some()
+            {
+                return true;
+            }
         }
         previous = word;
     }

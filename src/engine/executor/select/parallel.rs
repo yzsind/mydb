@@ -1110,7 +1110,7 @@ pub(super) fn execute_parallel_seq_scan(
 
             handles.push(s.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || {
-                    worker_context.run(db_ref, || {
+                    worker_context.run_native(db_ref, || {
                         run_one_worker(
                             db_ref,
                             txn,
@@ -1188,7 +1188,7 @@ fn execute_parallel_zone_map_scan(
             let tasks = Arc::clone(&tasks);
             handles.push(scope.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || {
-                    worker_context.run(db, || {
+                    worker_context.run_native(db, || {
                         let mut out = Vec::new();
                         loop {
                             let task_index = next_task.fetch_add(1, AtomicOrdering::Relaxed);
@@ -1288,7 +1288,7 @@ fn execute_parallel_partitioned_seq_scan(
 
             handles.push(s.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || {
-                    worker_context.run(db_ref, || {
+                    worker_context.run_native(db_ref, || {
                         scan_partition_group(
                             db_ref,
                             txn,
@@ -1413,7 +1413,7 @@ pub(super) fn execute_parallel_seq_scan_limited(
 
             handles.push(s.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || {
-                    worker_context.run(db_ref, || {
+                    worker_context.run_native(db_ref, || {
                         worker_full_row_limited(
                             db_ref,
                             txn,
@@ -1529,7 +1529,7 @@ pub(super) fn execute_parallel_index_fast_scan(
 
             handles.push(s.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || -> Result<Vec<PlanRow>, QueryError> {
-                    worker_context.run(db_ref, || {
+                    worker_context.run_native(db_ref, || {
                         let heap = super::plan::index_scan_heap(db_ref, table_ref)?;
                         let mut rows = Vec::new();
                         let mut eval_ctx = super::eval::EvalQueryContext::default();
@@ -1688,7 +1688,7 @@ pub(super) fn execute_parallel_index_range_scan(
                     super::analyze_stats::with_range_scan_plan_key_if_present(
                         range_plan_key,
                         || {
-                            worker_context.run(db_ref, || {
+                            worker_context.run_native(db_ref, || {
                                 let mut repairs = db_ref.snapshot_leaf_repairs(
                                     &table_ref.schema,
                                     index_ref,
@@ -1807,7 +1807,7 @@ fn execute_parallel_global_range(
             let (low, high) = (low.clone(), high.clone());
             handles.push(scope.spawn(move || {
                 super::analyze_stats::with_range_scan_plan_key_if_present(range_plan_key, || {
-                    worker_context.run(db, || {
+                    worker_context.run_native(db, || {
                         let mut repairs = db.snapshot_leaf_repairs(
                             &table.schema,
                             index,
@@ -2019,7 +2019,7 @@ pub(super) fn execute_parallel_index_multi_lookup(
 
             handles.push(s.spawn(move || -> Result<Vec<PlanRow>, QueryError> {
                 let worker = || -> Result<Vec<PlanRow>, QueryError> {
-                    worker_context.run(db_ref, || {
+                    worker_context.run_native(db_ref, || {
                         let ids = super::plan::execute_index_multi_lookup_ids(
                             db_ref,
                             txn,
@@ -2162,7 +2162,7 @@ pub(super) fn execute_parallel_index_aggregate(
                 handles.push(s.spawn(
                     move || -> Result<super::plan::CoveringIndexAggregatePartial, QueryError> {
                         let worker = || {
-                            worker_context.run(db_ref, || {
+                            worker_context.run_native(db_ref, || {
                                 super::plan::scan_covering_index_aggregate_page_range(
                                     db_ref, txn, table_ref, index_ref, page_lo, page_hi, None,
                                     None, spec_ref,
@@ -2227,7 +2227,7 @@ pub(super) fn execute_parallel_index_aggregate(
             handles.push(s.spawn(
                 move || -> Result<super::plan::CoveringIndexAggregatePartial, QueryError> {
                     let worker = || {
-                        worker_context.run(db_ref, || {
+                        worker_context.run_native(db_ref, || {
                             super::plan::scan_covering_index_aggregate_leaf_ids(
                                 db_ref,
                                 txn,
@@ -2593,7 +2593,7 @@ pub(super) fn execute_parallel_rollup_aggregate(
             handles.push(Some(s.spawn(
                 move || -> Result<Vec<PartialMap>, QueryError> {
                     let worker = || -> Result<Vec<PartialMap>, QueryError> {
-                        worker_context.run(db_ref, || {
+                        worker_context.run_native(db_ref, || {
                             // Per-worker two-phase rollup over this chunk: aggregate the
                             // finest set with ONE probe per row, then derive coarser
                             // prefix levels locally over the (far fewer) finest groups.
@@ -2813,7 +2813,7 @@ pub(super) fn execute_parallel_rollup_aggregate(
             handles.push(Some(s.spawn(
                 move || -> Result<Vec<PlanRow>, QueryError> {
                     let worker = || -> Result<Vec<PlanRow>, QueryError> {
-                        worker_context.run(db_ref, || {
+                        worker_context.run_native(db_ref, || {
                             let mut states = Vec::new();
                             for partition in my_parts.into_iter() {
                                 if partition.is_empty() {
@@ -2954,9 +2954,9 @@ pub(super) fn execute_parallel_sort(
         let mut handles = Vec::with_capacity(chunks.len());
         for chunk in chunks {
             let context = execution_context.clone();
-            handles.push(
-                s.spawn(move || context.run(db, || prepare_parallel_sort_chunk(chunk, order_by))),
-            );
+            handles.push(s.spawn(move || {
+                context.run_native(db, || prepare_parallel_sort_chunk(chunk, order_by))
+            }));
         }
         for (i, h) in handles.into_iter().enumerate() {
             sorted_chunks[i] = Some(join_worker(h, "parallel sort worker panicked"));
@@ -3257,7 +3257,7 @@ fn try_execute_parallel_distinct_topk_scan(
             let next_task = Arc::clone(&next_task);
             let worker_context = execution_context.clone();
             handles.push(scope.spawn(move || {
-                worker_context.run(db, || {
+                worker_context.run_native(db, || {
                     let mut collector = WorkerDistinctTopK::new(order_by, projection, k, fields)?;
                     loop {
                         let task_index = next_task.fetch_add(1, AtomicOrdering::Relaxed);
@@ -3609,7 +3609,7 @@ pub(super) fn execute_parallel_topk(
                 s.spawn(move || -> Result<crate::engine::executor::sort::TopKCandidates<PlanRow>, QueryError> {
 
                     let do_topk = || -> Result<crate::engine::executor::sort::TopKCandidates<PlanRow>, QueryError> {
-                        worker_context.run(db_ref, || worker_local_topk(chunk, order_by_ref, fields_ref, k))
+                        worker_context.run_native(db_ref, || worker_local_topk(chunk, order_by_ref, fields_ref, k))
                     };
                     do_topk()
                 }),

@@ -1016,6 +1016,23 @@ pub(crate) fn execute_compiled_select(
     stmt: &Select,
     compiled: &crate::engine::cache::CompiledSelectPlan,
 ) -> Result<QueryResponse, QueryError> {
+    if !compiled.planning_warnings.is_empty() {
+        let current = crate::engine::api::statement_warnings_snapshot();
+        for (index, warning) in compiled.planning_warnings.iter().enumerate() {
+            let same = |other: &&crate::engine::api::SqlWarning| {
+                other.code() == warning.code()
+                    && other.message() == warning.message()
+                    && other.sql_state() == warning.sql_state()
+            };
+            let needed = compiled.planning_warnings[..=index]
+                .iter()
+                .filter(same)
+                .count();
+            if current.iter().filter(same).count() < needed {
+                crate::engine::api::push_sql_warning(warning.clone());
+            }
+        }
+    }
     validate_join_size(&compiled.physical)?;
     compiled.validate_limit_parameters()?;
     let _caller_partition_scope =
@@ -1068,10 +1085,22 @@ pub(crate) fn execute_compiled_select(
         crate::engine::executor::vec::config::effective_mode(),
         crate::engine::executor::vec::config::VecMode::On
     );
+    // Admission may prepare this artifact before the execution work area is
+    // installed. Re-evaluate only lowering eligibility when its runtime
+    // budget or sort capability differs; the physical plan stays unchanged.
+    let same_route_context =
+        compiled.batch_route_context == super::vec_bridge::batch_route_context();
+    let batch_route = if same_route_context {
+        compiled.batch_route
+    } else {
+        super::vec_bridge::should_route_result_to_batch(&compiled.physical, &stmt.projection)
+    };
     let _batch_route_hint = super::vec_bridge::enter_batch_route_hint(
         &compiled.physical,
-        compiled.batch_route,
-        compiled.native_output_supported,
+        batch_route,
+        same_route_context
+            .then_some(compiled.native_output_supported)
+            .flatten(),
     );
 
     if !force_batch && matches!(operator, CompiledOperator::StreamingIndexPrefixSum) {
@@ -1190,7 +1219,7 @@ pub(crate) fn execute_compiled_select(
     // physical executor, so no input can be consumed by one route and replayed
     // by the other. Auto mode still follows the CBO threshold; explicit `off`
     // keeps the scalar row oracle.
-    if force_batch || compiled.batch_route {
+    if force_batch || batch_route {
         let layout = compiled
             .column_output_layout
             .get_or_init(|| super::vec_bridge::compile_column_output_layout(&compiled.physical));

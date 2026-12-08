@@ -1507,6 +1507,10 @@ pub(crate) fn global_status_pairs(
         "Mydb_status_aggregation_dropped",
         crate::engine::status_counters::status_aggregation_dropped(),
     );
+    for (name, value) in crate::util::workload::metrics() {
+        let name = format!("Mydb_{name}");
+        push(&name, value.parse().unwrap_or(0));
+    }
     let exec_permit = crate::util::exec_permit::status_snapshot();
     push("Mydb_txn_admission_waits", exec_permit.txn_admission_waits);
     push(
