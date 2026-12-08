@@ -1,4 +1,5 @@
 //! Shared API-key SQL sessions, execution, and bounded result delivery.
+mod async_execution;
 pub(crate) mod codec;
 pub(crate) mod failure;
 use self::{
@@ -926,6 +927,8 @@ impl<E: QueryEngine> Drop for ContextGuard<E> {
     }
 }
 pub struct Output<E: QueryEngine> {
+    capture: bool,
+    captured: Option<Chunk>,
     state: Arc<State<E>>,
     tx: mpsc::Sender<Chunk>,
     stream: bool,
@@ -1012,7 +1015,14 @@ impl<E: QueryEngine> Output<E> {
             permit,
         })
     }
-    fn deliver(&self, chunk: Chunk) -> Result<()> {
+    fn deliver(&mut self, chunk: Chunk) -> Result<()> {
+        if self.capture {
+            self.captured = Some(chunk);
+            return Ok(());
+        }
+        tokio::runtime::Handle::current().block_on(self.deliver_async(chunk))
+    }
+    async fn deliver_async(&mut self, chunk: Chunk) -> Result<()> {
         let terminal = chunk.terminal;
         if let Payload::Encoded(bytes) = &chunk.payload {
             self.state
@@ -1040,23 +1050,31 @@ impl<E: QueryEngine> Output<E> {
         });
         let tx = self.tx.clone();
         let cancel = self.cancel.clone();
-        tokio::runtime::Handle::current().block_on(async move {
-            let mut tick=tokio::time::interval(Duration::from_millis(50));
-            let send=tx.send(chunk); tokio::pin!(send);
-            let timeout=tokio::time::sleep(remaining); tokio::pin!(timeout);
-            loop { tokio::select! {
-                result=&mut send=>return result.map_err(|_|Failure::new(StatusCode::CONFLICT,"DISCONNECTED","Result consumer disconnected")),
-                _=&mut timeout=>return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT,"SLOW_CONSUMER","Result consumer exceeded deadline")),
-                _=tick.tick(), if !terminal=>{cancel.check()?;}
-            }}
-        })
-    }
-    fn event(&mut self, value: J) -> Result<()> {
-        if self.stream {
-            self.send(value, false)
-        } else {
-            Ok(())
+        {
+            let mut tick = tokio::time::interval(Duration::from_millis(50));
+            let send = tx.send(chunk);
+            tokio::pin!(send);
+            let timeout = tokio::time::sleep(remaining);
+            tokio::pin!(timeout);
+            loop {
+                tokio::select! {
+                    result=&mut send=>return result.map_err(|_|Failure::new(StatusCode::CONFLICT,"DISCONNECTED","Result consumer disconnected")),
+                    _=&mut timeout=>return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT,"SLOW_CONSUMER","Result consumer exceeded deadline")),
+                    _=tick.tick(), if !terminal=>{cancel.check()?;}
+                }
+            }
         }
+    }
+    async fn event_async(&mut self, value: J) -> Result<()> {
+        if !self.stream {
+            return Ok(());
+        }
+        self.capture = true;
+        let encoded = self.send(value, false);
+        self.capture = false;
+        encoded?;
+        let chunk = self.captured.take().expect("one encoded response frame");
+        self.deliver_async(chunk).await
     }
     fn omit_results(&mut self, error: Failure) {
         self.results_omitted = true;
@@ -1178,100 +1196,6 @@ fn diagnostics(ctx: &SessionContext) -> J {
     let warnings:Vec<_>=ctx.warnings.iter().take(64).map(|w|json!({"level":format!("{:?}",w.level()),"mysql_errno":w.code(),"sqlstate":w.sql_state().as_str(),"message":w.message()})).collect();
     json!({"warning_count":ctx.warnings.total_len(),"warnings_truncated":ctx.warnings.total_len()>warnings.len(),"warnings":warnings,"autocommit":ctx.autocommit,"in_transaction":ctx.in_transaction(),"time_zone":ctx.sysvars.time_zone})
 }
-fn emit<E: QueryEngine>(
-    output: &mut Output<E>,
-    ctx: &mut SessionContext,
-    response: QueryResponse,
-    statement: usize,
-    index: &mut usize,
-    meta: &J,
-) -> Result<()> {
-    if let QueryResponse::MultiResult(results) = response {
-        for result in results {
-            emit(output, ctx, result, statement, index, meta)?;
-        }
-        return Ok(());
-    }
-    let current = *index;
-    *index += 1;
-    let (columns, mut cursor): (Vec<crate::types::Column>, Option<Box<dyn ResultCursor>>) =
-        match response {
-            QueryResponse::ResultSet(r) => {
-                (r.columns, Some(Box::new(VecResultCursor::new(r.rows))))
-            }
-            QueryResponse::SharedResultSet(r) => (
-                r.columns.to_vec(),
-                Some(Box::new(VecResultCursor::new(r.rows))),
-            ),
-            QueryResponse::StreamingResultSet(r) => (r.columns, Some(r.cursor)),
-            QueryResponse::Ok | QueryResponse::OkAffected { .. } => {
-                let affected = if let QueryResponse::OkAffected { affected_rows } = response {
-                    affected_rows
-                } else {
-                    0
-                };
-                let result = json!({"statement_index":statement,"result_index":current,"kind":"ok","affected_rows":affected.to_string(),"matched_rows":meta["matched_rows"],"last_insert_id":meta["last_insert_id"],"info":meta["info"],"diagnostics":diagnostics(ctx)});
-                output.event(json!({"type":"result_end","result":result}))?;
-                output.push_result(result, 0)?;
-                return Ok(());
-            }
-            QueryResponse::MultiResult(_) => unreachable!(),
-        };
-    let metadata: Vec<_> = columns.iter().map(codec::column).collect();
-    output.event(json!({"type":"result_start","statement_index":statement,"result_index":current,"columns":metadata}))?;
-    let mut rows = Vec::new();
-    let mut row_count = 0u64;
-    let mut progress = if output.stream {
-        crate::engine::cancel::enter_work("send_result", "rows_sent", None)
-    } else {
-        None
-    };
-    let mut batch_bytes = 0usize;
-    let mut batch_memory = output.state.memory(0)?;
-    let cursor = cursor.as_mut().unwrap();
-    loop {
-        crate::engine::cancel::check_cancelled()?;
-        let Some(row) = cursor.next_row()? else { break };
-        if !output.stream && output.results_omitted {
-            row_count += 1;
-            continue;
-        }
-        let row = codec::row(row, &columns)?;
-        let size = codec::encoded_len(&row)?;
-        if output.stream {
-            output.state.grow_memory(
-                &mut batch_memory,
-                size * 2 + columns.len() * std::mem::size_of::<J>() + 64,
-            )?;
-        }
-        output.row(row, &mut rows, size)?;
-        batch_bytes += size;
-        row_count += 1;
-        if output.stream && batch_bytes >= 32768 {
-            let count = rows.len() as u64;
-            output.event(json!({"type":"rows","statement_index":statement,"result_index":current,"rows":std::mem::take(&mut rows)}))?;
-            if let Some(progress) = progress.as_mut() {
-                progress.advance(count);
-            }
-            batch_memory = output.state.memory(0)?;
-            batch_bytes = 0;
-        }
-    }
-    ctx.warnings.extend(cursor.take_warnings());
-    if output.stream && !rows.is_empty() {
-        let count = rows.len() as u64;
-        output.event(json!({"type":"rows","statement_index":statement,"result_index":current,"rows":std::mem::take(&mut rows)}))?;
-        if let Some(progress) = progress.as_mut() {
-            progress.advance(count);
-        }
-    }
-    let end = json!({"statement_index":statement,"result_index":current,"row_count":row_count.to_string(),"diagnostics":diagnostics(ctx)});
-    output.event(json!({"type":"result_end","result":end}))?;
-    if !output.stream && !output.results_omitted {
-        output.push_result(json!({"statement_index":statement,"result_index":current,"kind":"result_set","columns":metadata,"rows":rows,"row_count":row_count.to_string(),"diagnostics":diagnostics(ctx)}), batch_bytes)?;
-    }
-    Ok(())
-}
 fn parse_item(
     item: &SqlItem,
     ctx: &SessionContext,
@@ -1347,148 +1271,6 @@ fn temporary_forbidden(s: &crate::parser::Statement) -> bool {
             | S::XaCommit { .. }
             | S::XaRollback { .. }
     )
-}
-fn perform<E: QueryEngine>(
-    state: &State<E>,
-    session: &Session<E>,
-    ctx: &mut SessionContext,
-    items: &[SqlItem],
-    atomic: bool,
-    temporary: bool,
-    request: &RequestState<E>,
-    output: &mut Output<E>,
-    failed_at: &mut usize,
-    started: &mut bool,
-    owns_atomic_transaction: &mut bool,
-) -> Result<()> {
-    if session.closed.load(Ordering::Acquire)
-        || !state
-            .engine
-            .api_key_is_valid(&session.key_id, &session.owner)
-    {
-        return Err(Failure::new(
-            StatusCode::UNAUTHORIZED,
-            "INVALID_API_KEY",
-            "API key or session unavailable",
-        ));
-    }
-    if atomic && (ctx.in_transaction() || !ctx.autocommit) {
-        return Err(Failure::new(
-            StatusCode::CONFLICT,
-            "TRANSACTION_ACTIVE",
-            "Atomic batch requires autocommit and no transaction",
-        ));
-    }
-    // Decode all parameter values before the first side effect.
-    let mut prepared = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        *failed_at = index;
-        if index > 0 && !atomic {
-            for param in &item.params {
-                codec::validate_param(param, ctx)?;
-            }
-            continue;
-        }
-        let parsed = parse_item(item, ctx)?;
-        if matches!(
-            output.format,
-            OutputFormat::Structured {
-                explain_only: true,
-                ..
-            }
-        ) {
-            use crate::parser::Statement as S;
-            if !matches!(&parsed.0, S::Explain { analyze: false, target, .. }
-                if matches!(target.as_ref(), S::Select(_) | S::WithCte(_) | S::SetOperation(_)
-                    | S::Insert(_) | S::Update(_) | S::Delete(_)))
-            {
-                return Err(Failure::bad(
-                    "explain_sql accepts an explainable SQL statement, without EXPLAIN or ANALYZE",
-                ));
-            }
-        }
-        if atomic && !atomic_allowed(&parsed.0) {
-            return Err(Failure::bad(
-                "Atomic batch accepts transactional query and DML statements only",
-            ));
-        }
-        if temporary && temporary_forbidden(&parsed.0) {
-            return Err(Failure::bad(
-                "Explicit transactions require a persistent session",
-            ));
-        }
-        prepared.push(parsed);
-    }
-    output.event(json!({"type":"request_start","request_id":request.id,"session_id":if temporary{None}else{Some(&session.id)}}))?;
-    if atomic {
-        // Precondition/argument failures must never roll back a transaction
-        // which was already owned by the caller before this request.
-        *owns_atomic_transaction = true;
-        state.engine.execute(ctx, "BEGIN")?;
-    }
-    for (i, item) in items.iter().enumerate() {
-        *failed_at = i;
-        crate::engine::cancel::check_cancelled()?;
-        if !state
-            .engine
-            .api_key_is_valid(&session.key_id, &session.owner)
-        {
-            return Err(Failure::new(
-                StatusCode::UNAUTHORIZED,
-                "INVALID_API_KEY",
-                "API key expired or revoked",
-            ));
-        }
-        if i != 0 {
-            session.handle.mark_busy(
-                "Query",
-                Some(crate::engine::logging::redact_sql_for_log(&item.sql)),
-                &ctx.current_database,
-            );
-        }
-        let _process_context = crate::engine::cancel::install_session_cancel_context(ctx);
-        // Reparse subsequent statements under the SQL mode changed by previous SQL.
-        let (statement, params) = if i == 0 || atomic {
-            prepared[i].clone()
-        } else {
-            parse_item(item, ctx)?
-        };
-        if temporary && temporary_forbidden(&statement) {
-            return Err(Failure::bad(
-                "Explicit transactions require a persistent session",
-            ));
-        }
-        crate::mysql::connection_manager::record_statement();
-        state.executed.fetch_add(1, Ordering::Relaxed);
-        *started = true;
-        let response = state.engine.execute_parsed_with_params(
-            ctx,
-            &item.sql,
-            Arc::new(statement),
-            params,
-            Arc::from(item.sql.as_str()),
-        )?;
-        let insert = api::take_statement_ok_insert_id().unwrap_or(ctx.statement_insert_id);
-        let meta = json!({"last_insert_id":insert.to_string(),"matched_rows":api::take_statement_matched_rows().map(|v|v.to_string()),"info":api::take_statement_info()});
-        let mut index = 0;
-        emit(output, ctx, response, i, &mut index, &meta)?;
-        if temporary && !atomic && (!ctx.autocommit || ctx.in_transaction()) {
-            return Err(Failure::bad(
-                "SQL left an open transaction; use a persistent session",
-            ));
-        }
-    }
-    if atomic {
-        *failed_at = items.len();
-        session
-            .handle
-            .mark_busy("Query", Some("COMMIT".into()), &ctx.current_database);
-        session
-            .handle
-            .set_diagnostic_stage(session.handle.process_statement(), "commit");
-        state.engine.execute(ctx, "COMMIT")?;
-    }
-    Ok(())
 }
 pub async fn start<E: QueryEngine>(
     state: Arc<State<E>>,
@@ -1662,33 +1444,27 @@ pub async fn start<E: QueryEngine>(
     let worker_session = session.clone();
     let runtime = tokio::runtime::Handle::current();
     let supervision_request = request.clone();
-    let execute = move || {
-        let _runtime = runtime.enter();
+    let execute = async move {
         let _request_memory = request_memory;
         let Some(ctx) = worker_session.context.lock().take() else {
             *request.state.lock() = json!({"request_id":request.id,"state":"cancelled","execution_outcome":"not_started","http_status":504});
             request.finish();
-            return;
+            return Ok::<(), Failure>(());
         };
-        let mut owned = ContextGuard {
+        let owned = ContextGuard {
             session: worker_session.clone(),
             ctx: Some(ctx),
             returned: false,
         };
-        let ctx = owned.ctx.as_mut().unwrap();
         worker_session
             .handle
             .set_diagnostic_stage(worker_session.handle.process_statement(), "executing");
-        let _cancel = crate::engine::cancel::install_session_cancel_context(ctx);
         let deadline = absolute_deadline;
-        let _deadline = crate::engine::cancel::install_statement_deadline(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_nanos(1)),
-        );
         *request.state.lock() =
             json!({"request_id":request.id,"state":"running","execution_outcome":"unknown"});
-        let mut output = Output {
+        let output = Output {
+            capture: false,
+            captured: None,
             state: worker_state.clone(),
             tx,
             stream,
@@ -1700,212 +1476,233 @@ pub async fn start<E: QueryEngine>(
             collection_error: None,
             _memory: worker_state.memory(0).expect("zero-byte protocol charge"),
             deadline,
-            cancel: ctx.current_cancel_token().unwrap().clone(),
+            cancel: owned
+                .ctx
+                .as_ref()
+                .unwrap()
+                .current_cancel_token()
+                .unwrap()
+                .clone(),
             status: StatusCode::OK,
             permit: Some(permit),
         };
-        let mut failed_at = 0;
-        let mut started = false;
-        let mut owns_atomic_transaction = false;
-        let result = perform(
-            &worker_state,
-            &worker_session,
-            ctx,
-            &items,
+        let items = Arc::new(items);
+        let batch = async_execution::run(
+            worker_state.clone(),
+            worker_session.clone(),
+            owned,
+            output,
+            items.clone(),
             atomic,
             temporary,
-            &request,
-            &mut output,
-            &mut failed_at,
-            &mut started,
-            &mut owns_atomic_transaction,
-        );
-        let commit_failed = atomic && failed_at == items.len() && result.is_err();
-        if commit_failed {
-            worker_session.begin_close();
-        }
-        let mut rolled_back = false;
-        let mut cleanup_failed = false;
-        if !commit_failed
-            && result.is_err()
-            && (owns_atomic_transaction || temporary)
-            && ctx.in_transaction()
-        {
-            // Cleanup must remain possible after the query deadline or cancellation fired.
-            ctx.refresh_cancel_generations();
-            let _cleanup_cancel = crate::engine::cancel::install_session_cancel_context(ctx);
-            let _cleanup_deadline =
-                crate::engine::cancel::install_statement_deadline(Duration::ZERO);
-            rolled_back = worker_state
-                .engine
-                .rollback_session_for_cleanup(ctx)
-                .is_ok();
-            if !rolled_back {
-                // A caller must never be able to COMMIT a partially failed
-                // atomic batch after its rollback failed. Retain ownership for
-                // close_session cleanup and report the outcome as unknown.
-                cleanup_failed = true;
+            request.clone(),
+        )
+        .await?;
+        let finalize = move || {
+            let _runtime = runtime.enter();
+            let mut owned = batch.owned;
+            let mut output = batch.output;
+            let failed_at = batch.failed_at;
+            let started = batch.started;
+            let owns_atomic_transaction = batch.owns_atomic_transaction;
+            let result = batch.result;
+            let ctx = owned.ctx.as_mut().unwrap();
+            let _cancel = crate::engine::cancel::install_session_cancel_context(ctx);
+            let _deadline = crate::engine::cancel::install_statement_deadline(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_nanos(1)),
+            );
+            let commit_failed = atomic && failed_at == items.len() && result.is_err();
+            if commit_failed {
                 worker_session.begin_close();
             }
-        }
-        let mut final_error = None;
-        let mut status = match result {
-            Ok(()) => StatusCode::OK,
-            Err(e) => {
-                let status = e.status;
-                final_error = Some(e);
-                worker_state.failed.fetch_add(1, Ordering::Relaxed);
-                status
-            }
-        };
-        let execution = if final_error.is_none() {
-            "succeeded"
-        } else if !started {
-            "not_started"
-        } else if rolled_back {
-            "failed"
-        } else {
-            "unknown"
-        };
-        let transaction = if commit_failed || cleanup_failed {
-            "unknown"
-        } else if ctx.in_transaction() {
-            "active"
-        } else {
-            "idle"
-        };
-        let info = json!({"id":worker_session.id,"connection_id":ctx.connection_id,"database":ctx.current_database,"autocommit":ctx.autocommit,"in_transaction":ctx.in_transaction(),"closed":temporary||ctx.close_after_response||worker_session.closed.load(Ordering::Acquire),"time_zone":ctx.sysvars.time_zone});
-        *worker_session.info.lock() = info.clone();
-        worker_session
-            .transaction
-            .store(ctx.in_transaction(), Ordering::Release);
-        worker_session
-            .transaction_touched
-            .store(now(), Ordering::Release);
-        worker_session.handle.mark_idle(&ctx.current_database);
-        let error = final_error.as_ref().map(|e| {
-            let mut value = e.value();
-            value["statement_index"] = json!(if commit_failed { None } else { Some(failed_at) });
-            value["stage"] = json!(if commit_failed { "commit" } else { "execute" });
-            value["request_id"] = json!(request.id);
-            value["execution_outcome"] = json!(execution);
-            value["transaction_state"] = json!(transaction);
-            value["rollback_confirmed"] = json!(rolled_back);
-            value
-        });
-        let mut terminal = if stream {
-            if let Some(e) = error {
-                json!({"type":"error","error":e,"session":info})
-            } else {
-                json!({"type":"complete","request_id":request.id,"session":info})
-            }
-        } else {
-            json!({"request_id":request.id,"session_id":if temporary{None}else{Some(&worker_session.id)},"results":std::mem::take(&mut output.results),"session":info,"error":error,"execution_outcome":execution,"transaction_state":transaction})
-        };
-        if !stream
-            && (output.results_omitted
-                || codec::encoded_len(&terminal).unwrap_or(usize::MAX)
-                    > format.max_bytes(worker_state.config.max_json_response_bytes))
-        {
-            let failure = output.collection_error.take().unwrap_or_else(|| {
-                Failure::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "RESULT_TOO_LARGE",
-                    "Complete result exceeds configured response limit",
-                )
-            });
-            terminal["results"] = json!([]);
-            terminal["results_omitted"] = json!(true);
-            let mut detail = failure.value();
-            detail["execution_outcome"] = json!(execution);
-            detail["transaction_state"] = json!(transaction);
-            detail["rollback_confirmed"] = json!(rolled_back);
-            if final_error.is_none() {
-                terminal["error"] = detail;
-                status = failure.status;
-                final_error = Some(failure);
-            }
-        }
-        {
-            let mut record = request.state.lock();
-            let mut cached_error = if stream {
-                terminal.get("error").cloned().unwrap_or(J::Null)
-            } else {
-                terminal["error"].clone()
-            };
-            if let Some(error) = cached_error.as_object_mut() {
-                error.remove("message");
-                error.remove("message_truncated");
-            }
-            *record = json!({"request_id":request.id,"state":if final_error.is_none(){"completed"}else{"failed"},"http_status":status.as_u16(),"execution_outcome":execution,"transaction_state":transaction,"rollback_confirmed":rolled_back,"error":cached_error});
-            request.finish();
-        }
-        worker_state.elapsed_us.fetch_add(
-            admitted_at.elapsed().as_micros().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
-        // Publish the context before exposing the terminal frame: a fast client
-        // may immediately submit the next request on another HTTP connection.
-        if owned
-            .ctx
-            .as_ref()
-            .is_some_and(|ctx| ctx.current_txn.is_none() && ctx.xa_branch.is_none())
-        {
-            worker_session.txn_admission.lock().take();
-        }
-        if temporary {
-            worker_session.closed.store(true, Ordering::Release);
-            if let Some(context) = owned.ctx.as_mut() {
-                if worker_state.engine.close_session(context).is_ok() {
-                    worker_session.finish_cleanup(context.connection_id);
-                    owned.ctx.take();
+            let mut rolled_back = false;
+            let mut cleanup_failed = false;
+            if !commit_failed
+                && result.is_err()
+                && (owns_atomic_transaction || temporary)
+                && ctx.in_transaction()
+            {
+                // Cleanup must remain possible after the query deadline or cancellation fired.
+                ctx.refresh_cancel_generations();
+                let _cleanup_cancel = crate::engine::cancel::install_session_cancel_context(ctx);
+                let _cleanup_deadline =
+                    crate::engine::cancel::install_statement_deadline(Duration::ZERO);
+                rolled_back = worker_state
+                    .engine
+                    .rollback_session_for_cleanup(ctx)
+                    .is_ok();
+                if !rolled_back {
+                    // A caller must never be able to COMMIT a partially failed
+                    // atomic batch after its rollback failed. Retain ownership for
+                    // close_session cleanup and report the outcome as unknown.
+                    cleanup_failed = true;
+                    worker_session.begin_close();
                 }
             }
-        }
-        *worker_session.context.lock() = owned.ctx.take();
-        owned.returned = true;
-        output.status = status;
-        if let Err(error) = output.send(terminal, true) {
-            if error.status == StatusCode::SERVICE_UNAVAILABLE {
-                output._memory = worker_state.memory(0).expect("zero-byte protocol charge");
-                let mut detail = error.value();
+            let mut final_error = None;
+            let mut status = match result {
+                Ok(()) => StatusCode::OK,
+                Err(e) => {
+                    let status = e.status;
+                    final_error = Some(e);
+                    worker_state.failed.fetch_add(1, Ordering::Relaxed);
+                    status
+                }
+            };
+            let execution = if final_error.is_none() {
+                "succeeded"
+            } else if !started {
+                "not_started"
+            } else if rolled_back {
+                "failed"
+            } else {
+                "unknown"
+            };
+            let transaction = if commit_failed || cleanup_failed {
+                "unknown"
+            } else if ctx.in_transaction() {
+                "active"
+            } else {
+                "idle"
+            };
+            let info = json!({"id":worker_session.id,"connection_id":ctx.connection_id,"database":ctx.current_database,"autocommit":ctx.autocommit,"in_transaction":ctx.in_transaction(),"closed":temporary||ctx.close_after_response||worker_session.closed.load(Ordering::Acquire),"time_zone":ctx.sysvars.time_zone});
+            *worker_session.info.lock() = info.clone();
+            worker_session
+                .transaction
+                .store(ctx.in_transaction(), Ordering::Release);
+            worker_session
+                .transaction_touched
+                .store(now(), Ordering::Release);
+            worker_session.handle.mark_idle(&ctx.current_database);
+            let error = final_error.as_ref().map(|e| {
+                let mut value = e.value();
+                value["statement_index"] =
+                    json!(if commit_failed { None } else { Some(failed_at) });
+                value["stage"] = json!(if commit_failed { "commit" } else { "execute" });
+                value["request_id"] = json!(request.id);
+                value["execution_outcome"] = json!(execution);
+                value["transaction_state"] = json!(transaction);
+                value["rollback_confirmed"] = json!(rolled_back);
+                value
+            });
+            let mut terminal = if stream {
+                if let Some(e) = error {
+                    json!({"type":"error","error":e,"session":info})
+                } else {
+                    json!({"type":"complete","request_id":request.id,"session":info})
+                }
+            } else {
+                json!({"request_id":request.id,"session_id":if temporary{None}else{Some(&worker_session.id)},"results":std::mem::take(&mut output.results),"session":info,"error":error,"execution_outcome":execution,"transaction_state":transaction})
+            };
+            if !stream
+                && (output.results_omitted
+                    || codec::encoded_len(&terminal).unwrap_or(usize::MAX)
+                        > format.max_bytes(worker_state.config.max_json_response_bytes))
+            {
+                let failure = output.collection_error.take().unwrap_or_else(|| {
+                    Failure::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "RESULT_TOO_LARGE",
+                        "Complete result exceeds configured response limit",
+                    )
+                });
+                terminal["results"] = json!([]);
+                terminal["results_omitted"] = json!(true);
+                let mut detail = failure.value();
                 detail["execution_outcome"] = json!(execution);
                 detail["transaction_state"] = json!(transaction);
                 detail["rollback_confirmed"] = json!(rolled_back);
-                let fallback = json!({"request_id":request.id,"session_id":if temporary{None}else{Some(&worker_session.id)},"results":[],"results_omitted":true,"session":{"closed":temporary||worker_session.closed.load(Ordering::Acquire)},"error":detail,"execution_outcome":execution,"transaction_state":transaction});
-                {
-                    let mut summary = request.state.lock();
-                    summary["state"] = json!("failed");
-                    summary["http_status"] = json!(error.status.as_u16());
-                    summary["error"] = json!({"code":error.code});
+                if final_error.is_none() {
+                    terminal["error"] = detail;
+                    status = failure.status;
+                    final_error = Some(failure);
                 }
-                if output
-                    .send_control(&request, fallback, error.status)
-                    .is_err()
-                {
+            }
+            {
+                let mut record = request.state.lock();
+                let mut cached_error = if stream {
+                    terminal.get("error").cloned().unwrap_or(J::Null)
+                } else {
+                    terminal["error"].clone()
+                };
+                if let Some(error) = cached_error.as_object_mut() {
+                    error.remove("message");
+                    error.remove("message_truncated");
+                }
+                *record = json!({"request_id":request.id,"state":if final_error.is_none(){"completed"}else{"failed"},"http_status":status.as_u16(),"execution_outcome":execution,"transaction_state":transaction,"rollback_confirmed":rolled_back,"error":cached_error});
+                request.finish();
+            }
+            worker_state.elapsed_us.fetch_add(
+                admitted_at.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                Ordering::Relaxed,
+            );
+            // Publish the context before exposing the terminal frame: a fast client
+            // may immediately submit the next request on another HTTP connection.
+            if owned
+                .ctx
+                .as_ref()
+                .is_some_and(|ctx| ctx.current_txn.is_none() && ctx.xa_branch.is_none())
+            {
+                worker_session.txn_admission.lock().take();
+            }
+            if temporary {
+                worker_session.closed.store(true, Ordering::Release);
+                if let Some(context) = owned.ctx.as_mut() {
+                    if worker_state.engine.close_session(context).is_ok() {
+                        worker_session.finish_cleanup(context.connection_id);
+                        owned.ctx.take();
+                    }
+                }
+            }
+            *worker_session.context.lock() = owned.ctx.take();
+            owned.returned = true;
+            output.status = status;
+            if let Err(error) = output.send(terminal, true) {
+                if error.status == StatusCode::SERVICE_UNAVAILABLE {
+                    output._memory = worker_state.memory(0).expect("zero-byte protocol charge");
+                    let mut detail = error.value();
+                    detail["execution_outcome"] = json!(execution);
+                    detail["transaction_state"] = json!(transaction);
+                    detail["rollback_confirmed"] = json!(rolled_back);
+                    let fallback = json!({"request_id":request.id,"session_id":if temporary{None}else{Some(&worker_session.id)},"results":[],"results_omitted":true,"session":{"closed":temporary||worker_session.closed.load(Ordering::Acquire)},"error":detail,"execution_outcome":execution,"transaction_state":transaction});
+                    {
+                        let mut summary = request.state.lock();
+                        summary["state"] = json!("failed");
+                        summary["http_status"] = json!(error.status.as_u16());
+                        summary["error"] = json!({"code":error.code});
+                    }
+                    if output
+                        .send_control(&request, fallback, error.status)
+                        .is_err()
+                    {
+                        worker_session.begin_close();
+                    }
+                } else {
                     worker_session.begin_close();
                 }
-            } else {
-                worker_session.begin_close();
             }
-        }
-        if temporary
-            || worker_session
-                .context
-                .lock()
-                .as_ref()
-                .is_some_and(|c| c.close_after_response)
-        {
-            worker_session.closed.store(true, Ordering::Release);
-        }
+            if temporary
+                || worker_session
+                    .context
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|c| c.close_after_response)
+            {
+                worker_session.closed.store(true, Ordering::Release);
+            }
+        };
+        crate::util::blocking_pool::spawn_affine_observed(None, None, finalize)
+            .await
+            .map_err(|_| Failure::internal("SQL finalization worker failed"))
     };
     guard.started = true;
-    let task =
-        crate::util::blocking_pool::spawn_affine_observed(None, Some(&session.handle), execute);
+    let task = tokio::spawn(execute);
     guard.executing = true;
     let cleanup_session = session.clone();
     tokio::spawn(async move {
-        if task.await.is_err() {
+        if !matches!(task.await, Ok(Ok(()))) {
             cleanup_session.begin_close();
             *supervision_request.state.lock() = json!({"request_id":supervision_request.id,"state":"failed","execution_outcome":"unknown","http_status":500,"error":{"code":"INTERNAL_ERROR","message":"SQL execution worker failed"}});
             supervision_request.finish();

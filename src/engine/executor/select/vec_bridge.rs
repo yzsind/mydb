@@ -187,6 +187,13 @@ pub(crate) fn enter_batch_route_hint(
     BatchRouteHintGuard(previous)
 }
 
+pub(crate) fn batch_route_context() -> (bool, Option<usize>) {
+    (
+        crate::engine::executor::sort::key_encode::sort_key_encode_enabled(),
+        mem_budget::current_budget().map(|budget| budget.limit()),
+    )
+}
+
 /// Scalar/vector is a kernel choice inside the common BatchOperator graph.
 /// Compatibility is decided by the compiler, never by cardinality or mode.
 fn vectorize_enabled_for_plan(_plan: &PhysicalPlan) -> bool {

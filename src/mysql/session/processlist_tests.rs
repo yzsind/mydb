@@ -71,6 +71,35 @@ async fn assert_empty_result(client: &mut TcpStream, columns: u8) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn queued_peer_fin_is_detected_with_unread_bytes_without_consuming_commands() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (connection, _) = listener.accept().unwrap();
+    peer.write_all(b"unread command or TLS record").unwrap();
+    let mut byte = [0];
+    assert_eq!(connection.peek(&mut byte).unwrap(), 1);
+    assert!(!super::queued_peer_closed(connection.as_raw_fd()));
+    peer.shutdown(std::net::Shutdown::Write).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !super::queued_peer_closed(connection.as_raw_fd()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "unread bytes concealed peer FIN"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(connection.peek(&mut byte).unwrap(), 1);
+    assert_eq!(
+        byte,
+        [b'u'],
+        "EOF detection must not consume protocol bytes"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn processlist_protocol_routes_bypass_catalog_writer_and_blocking_worker() {
     let _limits = crate::util::env::scoped_vars(&[
@@ -108,7 +137,7 @@ async fn processlist_protocol_routes_bypass_catalog_writer_and_blocking_worker()
             .handle_single_query("SHOW /* note */ FULL PROCESSLIST; ;".into())
             .await
             .unwrap();
-        assert_empty_result(&mut client, 20).await;
+        assert_empty_result(&mut client, 21).await;
         session.handle_process_info(&[]).await.unwrap();
         assert_empty_result(&mut client, 8).await;
 
@@ -119,15 +148,15 @@ async fn processlist_protocol_routes_bypass_catalog_writer_and_blocking_worker()
         let ok = read_packet(&mut client).await.unwrap().unwrap();
         assert_eq!(ok.payload[0], 0);
         let id = u32::from_le_bytes(ok.payload[1..5].try_into().unwrap());
-        assert_eq!(u16::from_le_bytes(ok.payload[5..7].try_into().unwrap()), 20);
-        for _ in 0..21 {
+        assert_eq!(u16::from_le_bytes(ok.payload[5..7].try_into().unwrap()), 21);
+        for _ in 0..22 {
             read_packet(&mut client).await.unwrap().unwrap();
         }
         let mut execute = id.to_le_bytes().to_vec();
         execute.push(0);
         execute.extend_from_slice(&1_u32.to_le_bytes());
         session.handle_stmt_execute(&execute).await.unwrap();
-        assert_empty_result(&mut client, 20).await;
+        assert_empty_result(&mut client, 21).await;
     })
     .await;
     drop(catalog);

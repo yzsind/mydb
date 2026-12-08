@@ -307,12 +307,27 @@ async fn multi_query_local_infile_continues_sequence() {
 
 #[tokio::test]
 async fn multi_query_coalesced_updates_keep_logical_counts_and_error_prefix() {
+    let _priority =
+        crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
     for flags in [0, CLIENT_FOUND_ROWS] {
         let mut h = Harness::new(flags).await;
-        h.setup("CREATE TABLE t (id INT PRIMARY KEY, k TINYINT)");
-        h.setup("INSERT INTO t VALUES (1,1),(2,0)");
+        h.setup("CREATE TABLE t (id INT PRIMARY KEY, k TINYINT, payload TEXT)");
+        h.setup("INSERT INTO t VALUES (1,1,'first'),(2,0,'second')");
         h.setup("SET autocommit=0");
-        for _ in 0..3 {
+        let before = crate::engine::executor::prepared_sparse_batch_hits();
+        h.query("UPDATE t SET k=k+1 WHERE id=1; UPDATE t SET k=k+2 WHERE id=2")
+            .await;
+        h.ok(1, 1, 0, true).await;
+        h.ok(2, 1, 0, false).await;
+        assert_eq!(
+            crate::engine::executor::prepared_sparse_batch_hits(),
+            before + 1
+        );
+        h.setup("ROLLBACK");
+        for already_writing in [false, true, false] {
+            if already_writing {
+                h.setup("UPDATE t SET k=k+1 WHERE id=2");
+            }
             h.query("UPDATE t SET k=2 WHERE id=1; UPDATE t SET k=2 WHERE id=1; UPDATE t SET k=2 WHERE id=99; UPDATE t SET k=3 WHERE id=2").await;
             h.ok(1, 1, 0, true).await;
             h.ok(2, u8::from(flags != 0), 0, true).await;
@@ -331,21 +346,126 @@ async fn multi_query_coalesced_updates_keep_logical_counts_and_error_prefix() {
 
 #[tokio::test]
 async fn multi_query_compiled_batch_retains_insert_ids_and_per_update_warnings() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    check_multi_query_ids_and_per_update_warnings(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn multi_query_priority_batch_retains_insert_ids_and_per_update_warnings() {
+    let _priority =
+        crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
+    check_multi_query_ids_and_per_update_warnings(false).await;
+    for priority in crate::util::workload::Priority::ALL {
+        assert_eq!(crate::util::workload::global().status(priority).active, 0);
+        assert_eq!(crate::util::workload::global().status(priority).queued, 0);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn workload_text_preparation_publishes_parameterized_vehicle_before_dispatch() {
+    let _config = crate::util::env::scoped_vars(&[
+        ("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on")),
+        ("MYDB_AUTO_PARAMETERIZE", Some("select")),
+    ]);
     let mut h = Harness::new(0).await;
-    h.setup("CREATE TABLE ids (id INT PRIMARY KEY AUTO_INCREMENT, k INT)");
-    let (results, result) = h
+    h.setup("CREATE TABLE cost_text(id INT PRIMARY KEY,v INT)");
+    let values = (1..=20)
+        .map(|id| format!("({id},{})", id * 10))
+        .collect::<Vec<_>>()
+        .join(",");
+    h.setup(&format!("INSERT INTO cost_text VALUES {values}"));
+    let before = h
         .session
         .engine
-        .execute_text_dml_batch(
-            &mut h.session.context,
-            "INSERT INTO ids(k) VALUES (1); INSERT INTO ids(k) VALUES (2)",
-        )
-        .expect("compiled DML batch must remain enabled");
-    result.unwrap();
+        .database()
+        .storage_status()
+        .select_operator_compiles;
+    for id in 1..=20 {
+        h.query(&format!("SELECT v FROM cost_text WHERE id={id}"))
+            .await;
+        h.scalar(1, &(id * 10).to_string(), false).await;
+    }
     assert_eq!(
-        results.iter().map(|r| r.insert_id).collect::<Vec<_>>(),
-        [1, 2]
+        h.session
+            .engine
+            .database()
+            .storage_status()
+            .select_operator_compiles,
+        before + 1,
+        "classification and text dispatch must share one parameterized physical plan"
     );
+    let (_, params, _) = h
+        .session
+        .engine
+        .cached_text_statement(&h.session.context, "SELECT v FROM cost_text WHERE id=19")
+        .expect("parser-proven shared vehicle");
+    assert_eq!(params, vec![crate::types::Value::Int(19)]);
+    for low in 1..=10 {
+        h.query(&format!(
+            "SELECT SUM(v) FROM cost_text WHERE id BETWEEN {low} AND {}",
+            low + 3
+        ))
+        .await;
+        h.scalar(1, &((low + low + 3) * 20).to_string(), false)
+            .await;
+    }
+    h.query("SELECT v FROM cost_text WHERE id>1 ORDER BY id LIMIT 1")
+        .await;
+    h.scalar(1, "20", false).await;
+    let before = h
+        .session
+        .engine
+        .database()
+        .storage_status()
+        .select_operator_compiles;
+    h.setup("ALTER TABLE cost_text ADD COLUMN extra INT");
+    for id in 1..=4 {
+        h.query(&format!("SELECT v FROM cost_text WHERE id={id}"))
+            .await;
+        h.scalar(1, &(id * 10).to_string(), false).await;
+    }
+    assert_eq!(
+        h.session
+            .engine
+            .database()
+            .storage_status()
+            .select_operator_compiles,
+        before + 1,
+        "schema invalidation must replace the shared plan once"
+    );
+}
+
+async fn check_multi_query_ids_and_per_update_warnings(compiled: bool) {
+    let mut h = Harness::new(0).await;
+    h.setup("CREATE TABLE ids (id INT PRIMARY KEY AUTO_INCREMENT, k INT)");
+    if compiled {
+        let (results, result) = h
+            .session
+            .engine
+            .execute_text_dml_batch(
+                &mut h.session.context,
+                "INSERT INTO ids(k) VALUES (1); INSERT INTO ids(k) VALUES (2)",
+            )
+            .expect("compiled DML batch must remain enabled");
+        result.unwrap();
+        assert_eq!(
+            results.iter().map(|r| r.insert_id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    } else {
+        assert!(h
+            .session
+            .engine
+            .execute_text_dml_batch(
+                &mut h.session.context,
+                "INSERT INTO ids(k) VALUES (1); INSERT INTO ids(k) VALUES (2)"
+            )
+            .is_none());
+        h.query("INSERT INTO ids(k) VALUES (1); INSERT INTO ids(k) VALUES (2)")
+            .await;
+        h.ok(1, 1, 1, true).await;
+        h.ok(2, 1, 2, false).await;
+    }
     h.query("INSERT INTO ids(k) VALUES (3); INSERT INTO ids(k) VALUES (4)")
         .await;
     h.ok(1, 1, 3, true).await;
@@ -357,19 +477,26 @@ async fn multi_query_compiled_batch_retains_insert_ids_and_per_update_warnings()
     h.setup("SET autocommit=0");
     let sql =
         "UPDATE t SET k=1000 WHERE id=1; UPDATE t SET k=2 WHERE id=1; UPDATE t SET k=2 WHERE id=1";
-    let (results, result) = h
-        .session
-        .engine
-        .execute_text_dml_batch(&mut h.session.context, sql)
-        .expect("coalesced UPDATE batch must remain enabled");
-    result.unwrap();
-    assert_eq!(
-        results
-            .iter()
-            .map(|r| (r.affected_rows, r.warnings.len()))
-            .collect::<Vec<_>>(),
-        [(1, 1), (1, 0), (0, 0)]
-    );
+    if compiled {
+        let (results, result) = h
+            .session
+            .engine
+            .execute_text_dml_batch(&mut h.session.context, sql)
+            .expect("coalesced UPDATE batch must remain enabled");
+        result.unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| (r.affected_rows, r.warnings.len()))
+                .collect::<Vec<_>>(),
+            [(1, 1), (1, 0), (0, 0)]
+        );
+    } else {
+        h.query(sql).await;
+        assert_eq!(h.ok(1, 1, 0, true).await.1, 1);
+        assert_eq!(h.ok(2, 1, 0, true).await.1, 0);
+        assert_eq!(h.ok(3, 0, 0, false).await.1, 0);
+    }
     h.setup("ROLLBACK");
     h.query(sql).await;
     assert_eq!(h.ok(1, 1, 0, true).await.1, 1);

@@ -48,6 +48,12 @@ pub(crate) fn resolve_index_key(
     Ok((IndexKey::from(parts), unsatisfiable))
 }
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_POINT_BATCH_PROBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FulltextDiagnosticPosting {
     pub word: String,
@@ -882,7 +888,9 @@ impl Database {
             let mut visible = Vec::with_capacity(ids.len());
             for id in ids {
                 if let Some(row) = self.read_row(table, id, txn)? {
-                    if table.index_contains_row(index, &row.values)? && table.stored_index_key(index, &row.values)? == key {
+                    if table.index_contains_row(index, &row.values)?
+                        && table.stored_index_key(index, &row.values)? == key
+                    {
                         visible.push(id);
                     }
                 }
@@ -969,7 +977,9 @@ impl Database {
         // row also needs a key recheck after reconstructing its MVCC version.
         for id in ids {
             if let Some(row) = self.read_row(table, id, txn)? {
-                if table.index_contains_row(index, &row.values)? && table.stored_index_key(index, &row.values)? == key {
+                if table.index_contains_row(index, &row.values)?
+                    && table.stored_index_key(index, &row.values)? == key
+                {
                     return Ok(Some(id));
                 }
             }
@@ -1267,17 +1277,9 @@ impl Database {
                 }));
             }
             if candidate.is_none() {
-                self.recheck_unique_index_miss(
-                    txn.txn_id,
-                    table.id,
-                    &index.name,
-                    &key,
-                    || {
-                        self.with_index_read(table.id, &index.name, |file| {
-                            file.get_unique_one(&key)
-                        })
-                    },
-                )?
+                self.recheck_unique_index_miss(txn.txn_id, table.id, &index.name, &key, || {
+                    self.with_index_read(table.id, &index.name, |file| file.get_unique_one(&key))
+                })?
             } else {
                 candidate
             }
@@ -1330,6 +1332,117 @@ impl Database {
         self.with_index_read(table.id, &index.name, |index_file| {
             index_file.lookup_entries_many_sorted(&resolved, true, true)
         })
+    }
+
+    /// Opportunistic point locks for a savepoint-protected batch of existing
+    /// distinct keys. A miss falls back before acquiring any row lock. On
+    /// contention or concurrent index mutation the caller must roll back the
+    /// trial before scalar replay.
+    pub(crate) fn try_lock_present_unique_rows_for_write(
+        &self,
+        txn: TxnView,
+        table: &TableSchema,
+        index: &IndexSchema,
+        keys: &[IndexKey],
+        sorted_positions: &[usize],
+    ) -> Result<Option<Vec<RowId>>, QueryError> {
+        self.check_primary_read_view(table, txn)?;
+        debug_assert!(txn.txn_id != 0 && !table.is_partitioned());
+        debug_assert!(index.unique || index.primary);
+        debug_assert_eq!(keys.len(), sorted_positions.len());
+        if keys.len() < 2 {
+            return Ok(None);
+        }
+        let key_bytes = keys
+            .iter()
+            .map(|key| key.heap_capacity_bytes())
+            .fold(0usize, usize::saturating_add);
+        let bytes = keys
+            .len()
+            .saturating_mul(
+                std::mem::size_of::<IndexKey>()
+                    + 2 * std::mem::size_of::<(IndexKey, RowId)>()
+                    + std::mem::size_of::<RowId>(),
+            )
+            .saturating_add(key_bytes.saturating_mul(2));
+        let Some(_scratch) =
+            crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
+                crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,
+                bytes,
+            )
+        else {
+            return Ok(None);
+        };
+        for key in keys {
+            crate::engine::cancel::check_cancelled()?;
+            if self
+                .unique_reservations
+                .may_reserve_key(txn.txn_id, table.id, &index.name, key)
+                && !self.lock_manager_read().unique_key_uncontended(
+                    txn.txn_id,
+                    table.id,
+                    &index.name,
+                    key,
+                    &self.lock_owner_status(),
+                )
+            {
+                return Ok(None);
+            }
+        }
+        let sorted: Vec<_> = sorted_positions.iter().map(|&i| keys[i].clone()).collect();
+        debug_assert!(sorted.windows(2).all(|pair| pair[0] < pair[1]));
+        self.with_index_read(table.id, &index.name, |file| {
+            let Some(generation) = file.stable_generation() else {
+                return Ok(None);
+            };
+            let rows = file.lookup_entries_many_sorted(&sorted, true, true)?;
+            if rows.len() != keys.len()
+                || !rows
+                    .iter()
+                    .zip(&sorted)
+                    .all(|((actual, _), expected)| actual == expected)
+            {
+                return Ok(None);
+            }
+            let mut ordered = vec![rows[0].1; keys.len()];
+            for ((_, row), &position) in rows.into_iter().zip(sorted_positions) {
+                ordered[position] = row;
+            }
+            #[cfg(test)]
+            if let Some(hook) = AFTER_POINT_BATCH_PROBE.with(|cell| cell.borrow_mut().take()) {
+                hook();
+            }
+            for &row in &ordered {
+                crate::engine::cancel::check_cancelled()?;
+                // Do not wait under the handle guard or jump another
+                // transaction's FIFO.
+                if !self.try_row_lock_without_wait(
+                    txn.txn_id,
+                    table.id,
+                    row,
+                    LockMode::Exclusive,
+                )? {
+                    return Err(error(
+                        crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+                        "point batch needs a scalar row-lock wait",
+                    ));
+                }
+            }
+            // Leaf changes can run under the same shared handle. Validate
+            // the probed identities now that the row locks prevent changes.
+            if file.stable_generation() != Some(generation) {
+                return Err(error(
+                    crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+                    "point batch index changed during row-lock acquisition",
+                ));
+            }
+            Ok(Some(ordered))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn after_point_batch_probe_for_test(hook: impl FnOnce() + 'static) {
+        AFTER_POINT_BATCH_PROBE.with(|cell| cell.replace(Some(Box::new(hook))));
     }
 
     #[cfg(test)]
@@ -1585,7 +1698,8 @@ impl Database {
         }
         let repairs_after = self.has_pending_index_repairs();
         if entries.len() != before
-            || ((repairs_before || repairs_after) && (index.predicate.is_some() || index.has_multi_valued_parts()))
+            || ((repairs_before || repairs_after)
+                && (index.predicate.is_some() || index.has_multi_valued_parts()))
         {
             self.filter_and_dedup_repaired_index_entries(table, index, txn, &mut entries)?;
         }
@@ -1726,7 +1840,9 @@ impl Database {
 
     #[cfg(test)]
     pub(crate) fn physical_index_entries_for_test(
-        &self, table: &TableSchema, index: &IndexSchema,
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
     ) -> Result<Vec<(IndexKey, RowId)>, QueryError> {
         let mut entries = Vec::new();
         for storage_id in table.storage_ids() {
@@ -2065,7 +2181,9 @@ impl Database {
         txn: TxnView,
         max_entries: usize,
     ) -> Result<Option<(Vec<(IndexKey, RowId)>, u64)>, QueryError> {
-        self.lookup_prefixes_prefetched_mapped(table, index, keys, txn, max_entries, |key, row| (key, row))
+        self.lookup_prefixes_prefetched_mapped(table, index, keys, txn, max_entries, |key, row| {
+            (key, row)
+        })
     }
 
     pub(crate) fn lookup_prefixes_prefetched_mapped<T>(
@@ -2906,7 +3024,8 @@ impl Database {
                     let Some(row) = self.read_row(table, row_id, txn)? else {
                         return Ok(false);
                     };
-                    Ok(table.index_contains_row(index, &row.values)? && table.stored_index_key(index, &row.values)? == *key)
+                    Ok(table.index_contains_row(index, &row.values)?
+                        && table.stored_index_key(index, &row.values)? == *key)
                 },
                 choose.take().unwrap(),
             )

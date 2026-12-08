@@ -170,6 +170,22 @@ fn http_text_detection_keeps_node_controls_outside_request_admission() {
 }
 
 #[test]
+fn prepared_process_redaction_uses_the_cached_verdict() {
+    let credential = "/* client banner */ ALTER USER 'user' IDENTIFIED BY 'secret'";
+    let external = "SELECT HTTP_GET('https://example.test/resource')";
+    let plain = "SELECT item, quantity FROM inventory WHERE id=?";
+    assert_eq!(
+        SensitivityMemo::new(credential).process_redaction(credential),
+        Some("[redacted credential statement]")
+    );
+    assert_eq!(
+        SensitivityMemo::new(external).process_redaction(external),
+        Some(redaction_marker(external, false))
+    );
+    assert_eq!(SensitivityMemo::new(plain).process_redaction(plain), None);
+}
+
+#[test]
 fn http_null_inputs_need_no_runtime_or_network_admission() {
     crate::util::env::with_vars(&[("MYDB_HTTP_MAX_INFLIGHT", Some("invalid"))], || {
         assert_eq!(call("HTTP_GET", &[Value::Null]).unwrap(), Value::Null);

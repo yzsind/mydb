@@ -70,6 +70,7 @@ mod dispatch;
 pub(crate) mod graph;
 mod integer_range_text;
 mod salvage;
+pub mod workload_execution;
 pub(crate) use dispatch::statement_writes_only_temp_tables;
 pub(crate) mod rls;
 pub(crate) mod row_spool;
@@ -363,9 +364,12 @@ pub(crate) fn warn_successful_source_syntax_with_mode(sql: &str, parser_mode_bit
                 "'&&' is deprecated and will be removed in a future release. Please use AND instead",
             ),
             Token::StringConcat
-                if parser_mode_bits & crate::engine::api::SQL_MODE_PIPES_AS_CONCAT == 0 => Some(
-                "'|| as a synonym for OR' is deprecated and will be removed in a future release. Please use OR instead",
-            ),
+                if parser_mode_bits & crate::engine::api::SQL_MODE_PIPES_AS_CONCAT == 0 =>
+            {
+                Some(
+                    "'|| as a synonym for OR' is deprecated and will be removed in a future release. Please use OR instead",
+                )
+            }
             _ => None,
         };
         if let Some(message) = message {
@@ -470,8 +474,11 @@ pub(crate) fn warn_successful_source_syntax_with_mode(sql: &str, parser_mode_bit
                             .checked_sub(1)
                             .is_some_and(|i| word(&tokens[i], "USING")))
                 {
-                    crate::engine::api::push_statement_warning(crate::error::ConditionLevel::Warning,crate::error::catalog::ER_DEPRECATED_UTF8_ALIAS,
-                        "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.");
+                    crate::engine::api::push_statement_warning(
+                        crate::error::ConditionLevel::Warning,
+                        crate::error::catalog::ER_DEPRECATED_UTF8_ALIAS,
+                        "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.",
+                    );
                 } else if value.value.eq_ignore_ascii_case("macce") {
                     crate::engine::api::push_statement_warning(
                         crate::error::ConditionLevel::Warning,
@@ -3199,6 +3206,7 @@ impl StorageQueryEngine {
             &mut SessionContext,
         ) -> (Result<QueryResponse, QueryError>, QueryLogMetadata),
     ) -> Result<QueryResponse, QueryError> {
+        let workload = workload_execution::begin(self, session, sql)?;
         self.attach_expression_registry(session);
         let embedded_handle = session.cancel_handle.as_ref().and_then(|handle| {
             (!handle.session_handle_ref().statement_is_active())
@@ -3312,14 +3320,16 @@ impl StorageQueryEngine {
         if finish_diagnostics {
             finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
         }
-        self.finish_or_observe_query(
+        let mut result = self.finish_or_observe_query(
             session,
             sql,
             started,
             metadata,
             result,
             text_dml_digest_shape(sql).map(Arc::from),
-        )
+        );
+        workload.finish(&mut result);
+        result
     }
 
     /// Test-only accessor for the underlying [`Database`]. Lets
@@ -3914,6 +3924,61 @@ impl StorageQueryEngine {
 }
 
 impl QueryEngine for StorageQueryEngine {
+    fn try_prepare_execution(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        parsed: Option<&Arc<Statement>>,
+        params: &[Value],
+    ) -> Result<Option<Arc<workload_execution::PreparedExecution>>, QueryError> {
+        self.try_prepare_workload_execution(session, sql, parsed, params)
+    }
+
+    fn try_admit_prepared_transaction_progress(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        parsed: &Statement,
+    ) -> Result<bool, QueryError> {
+        self.admit_prepared_transaction_progress(session, sql, parsed)
+    }
+
+    fn try_prepare_execution_from_select_memo(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        params: &[Value],
+        memo: &Arc<crate::engine::api::PreparedSelectMemo>,
+    ) -> Result<Option<Arc<workload_execution::PreparedExecution>>, QueryError> {
+        self.try_prepare_workload_from_select_memo(session, sql, params, memo)
+    }
+
+    fn try_prepare_execution_from_locking_memo(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        params: &[Value],
+        memo: &crate::engine::api::PreparedDmlPlan,
+    ) -> Result<Option<Arc<workload_execution::PreparedExecution>>, QueryError> {
+        self.try_prepare_workload_from_locking_memo(session, sql, params, memo)
+    }
+
+    fn prepare_execution(
+        &self,
+        session: &mut SessionContext,
+        sql: &str,
+        parsed: Option<&Arc<Statement>>,
+        params: &[Value],
+    ) -> Result<Option<Arc<workload_execution::PreparedExecution>>, QueryError> {
+        self.prepare_workload_execution(session, sql, parsed, params)
+    }
+    fn prepared_execution_is_current(
+        &self,
+        execution: &workload_execution::PreparedExecution,
+    ) -> bool {
+        execution.is_current(self)
+    }
+
     fn catalog_admission(&self) -> Option<&crate::util::catalog_admission::CatalogAdmission> {
         Some(self.db.catalog_admission())
     }
@@ -4066,14 +4131,22 @@ impl QueryEngine for StorageQueryEngine {
         );
         let (shape, params) = scan_literal_normalized_dml(sql, true)?;
         let batch = self.prepare_text_dml_batch(session, sql, shape, &params)?;
+        let workload = if crate::util::workload::config().enabled {
+            Some(self.try_admit_text_point_update_batch(session, &batch, &params)?)
+        } else {
+            None
+        };
         let mut statements = Vec::with_capacity(batch.plans.len());
-        let result = self.execute_with_operation(session, sql, false, |session| {
+        let mut result = self.execute_with_operation(session, sql, false, |session| {
             if let Err(err) = self.db.ensure_operational() {
                 return (Err(err), QueryLogMetadata::default());
             }
             crate::engine::cancel::set_diagnostic_stage("dml_batch");
             self.execute_text_prepared_dml_batch(session, sql, params, batch, Some(&mut statements))
         });
+        if let Some(workload) = &workload {
+            workload.finish(&mut result);
+        }
         if result.is_err() {
             finish_statement_diagnostics(&self.db, session, false, &result);
         }
@@ -4161,6 +4234,11 @@ impl QueryEngine for StorageQueryEngine {
         session: &SessionContext,
         sql: &str,
     ) -> Result<Arc<Statement>, QueryError> {
+        if crate::util::workload::current().is_some() {
+            if let Some(parsed) = workload_execution::take_source_for_sql(session, sql) {
+                return Ok(parsed);
+            }
+        }
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
         let parse_bits = crate::engine::api::parse_temporal_sql_mode_bits(&session.sql_mode);
         if crate::engine::ai::sql::sql_may_have_ai(sql) {
@@ -4253,7 +4331,9 @@ impl QueryEngine for StorageQueryEngine {
             if count != expected_param_count {
                 return Err(crate::mysql::errors::error(
                     crate::mysql::errors::ER_WRONG_ARGUMENTS,
-                    format!("placeholder count mismatch: parsed {count}, expected {expected_param_count}"),
+                    format!(
+                        "placeholder count mismatch: parsed {count}, expected {expected_param_count}"
+                    ),
                 ));
             }
             let _http_scope = crate::engine::http::enter(&self.db);
@@ -4985,147 +5065,161 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         statement: Statement,
     ) -> Option<Result<QueryResponse, QueryError>> {
-        // The AST-bound fallback bypasses the text entry point. Preserve the
-        // session's row-lock timeout while executing and retrying this path.
-        let _lock_wait_guard = crate::storage::LockWaitTimeoutGuard::new(Some(
-            session
-                .sysvars
-                .innodb_lock_wait_timeout
-                .unwrap_or_else(crate::engine::api::global_innodb_lock_wait_timeout),
-        ));
-        // Deferred CTE/system scans capture their execution context after the
-        // inner dispatcher returns. Keep the registry installed through result
-        // wrapping so direct API executions have the same context as the wire.
-        select::with_shared_session_registry(&self.registry, || {
-            self.attach_expression_registry(session);
-            let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
-            let _group_concat_scope =
-                select::aggregate::enter_group_concat_max_len(session.group_concat_max_len);
-            let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
-            if let Err(err) = session.check_cancelled() {
-                return Some(Err(err));
-            }
-            // GQL programs have their own expression and storage dispatcher.
-            // Keep diagnostics, cancellation and per-execution authorization
-            // while avoiding SQL function scopes and relational plan hints.
-            if matches!(statement, Statement::Graph(_)) {
-                let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
-                let cancel_guard = crate::engine::cancel::install_session_cancel_context(session);
-                let result = self.execute_qualified_parsed_statement(session, sql, statement);
-                drop(cancel_guard);
-                finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
-                return Some(result);
-            }
-            // SAFETY: db/session outlive this statement, including the constant
-            // SELECT lane that bypasses dispatch. Sequence calls remain serial.
-            let traits = crate::engine::perf_events::prepared_sql_traits(sql)
-                .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
-            let sequence_dependent = traits.sequence_fn;
-            let user_var_dependent = traits.user_var_assign;
-            let _sequence_ctx = unsafe {
-                crate::engine::expr::install_sequence_eval_context(
-                    std::ptr::NonNull::from(self.db.as_ref()),
-                    std::ptr::NonNull::from(&*session),
-                )
-            };
-            let _load_file_ctx = unsafe {
-                crate::engine::expr::install_load_file_eval_context(
-                    std::ptr::NonNull::from(self.db.as_ref()),
-                    std::ptr::NonNull::from(&*session),
-                )
-            };
-            let http_dependent = crate::engine::http::may_call(&self.db, sql);
-            let _force_serial = (sequence_dependent
-                || user_var_dependent
-                || crate::planner::sql_mentions_load_file_fn(sql)
-                || http_dependent)
-                .then(crate::planner::force_serial_scope);
-            // Prepared-statement EXECUTE bypasses `execute_statement` (which is
-            // where L8 quota enforcement normally runs). Charge the per-account
-            // budget here so sqlx / Connector/J prepared-binding apps don't sneak
-            // past the limit.
-            let full_dispatch = user_var_dependent
-                || matches!(statement, Statement::Call(_))
-                || routines::statement_references_stored_function(&self.db, session, &statement);
-            // The full dispatcher charges the account itself.
-            if !session.internal_system_session && !full_dispatch {
-                let limits = &session.account_limits;
-                if let Err(err) = crate::engine::auth::charge_question(
-                    &session.authenticated_as,
-                    limits.max_questions,
-                ) {
+        let workload = match workload_execution::begin(self, session, sql) {
+            Ok(workload) => workload,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut result = (|| {
+            // The AST-bound fallback bypasses the text entry point. Preserve the
+            // session's row-lock timeout while executing and retrying this path.
+            let _lock_wait_guard = crate::storage::LockWaitTimeoutGuard::new(Some(
+                session
+                    .sysvars
+                    .innodb_lock_wait_timeout
+                    .unwrap_or_else(crate::engine::api::global_innodb_lock_wait_timeout),
+            ));
+            // Deferred CTE/system scans capture their execution context after the
+            // inner dispatcher returns. Keep the registry installed through result
+            // wrapping so direct API executions have the same context as the wire.
+            select::with_shared_session_registry(&self.registry, || {
+                self.attach_expression_registry(session);
+                let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
+                let _group_concat_scope =
+                    select::aggregate::enter_group_concat_max_len(session.group_concat_max_len);
+                let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
+                if let Err(err) = session.check_cancelled() {
                     return Some(Err(err));
                 }
-                if limits.max_updates != 0
-                    && crate::replication::is_replica_write_statement(&statement)
-                {
-                    if let Err(err) = crate::engine::auth::charge_update(
+                // GQL programs have their own expression and storage dispatcher.
+                // Keep diagnostics, cancellation and per-execution authorization
+                // while avoiding SQL function scopes and relational plan hints.
+                if matches!(statement, Statement::Graph(_)) {
+                    let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
+                    let cancel_guard =
+                        crate::engine::cancel::install_session_cancel_context(session);
+                    let result = self.execute_qualified_parsed_statement(session, sql, statement);
+                    drop(cancel_guard);
+                    finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
+                    return Some(result);
+                }
+                // SAFETY: db/session outlive this statement, including the constant
+                // SELECT lane that bypasses dispatch. Sequence calls remain serial.
+                let traits = crate::engine::perf_events::prepared_sql_traits(sql)
+                    .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
+                let sequence_dependent = traits.sequence_fn;
+                let user_var_dependent = traits.user_var_assign;
+                let _sequence_ctx = unsafe {
+                    crate::engine::expr::install_sequence_eval_context(
+                        std::ptr::NonNull::from(self.db.as_ref()),
+                        std::ptr::NonNull::from(&*session),
+                    )
+                };
+                let _load_file_ctx = unsafe {
+                    crate::engine::expr::install_load_file_eval_context(
+                        std::ptr::NonNull::from(self.db.as_ref()),
+                        std::ptr::NonNull::from(&*session),
+                    )
+                };
+                let http_dependent = crate::engine::http::may_call(&self.db, sql);
+                let _force_serial = (sequence_dependent
+                    || user_var_dependent
+                    || crate::planner::sql_mentions_load_file_fn(sql)
+                    || http_dependent)
+                    .then(crate::planner::force_serial_scope);
+                // Prepared-statement EXECUTE bypasses `execute_statement` (which is
+                // where L8 quota enforcement normally runs). Charge the per-account
+                // budget here so sqlx / Connector/J prepared-binding apps don't sneak
+                // past the limit.
+                let full_dispatch = user_var_dependent
+                    || matches!(statement, Statement::Call(_))
+                    || routines::statement_references_stored_function(
+                        &self.db, session, &statement,
+                    );
+                // The full dispatcher charges the account itself.
+                if !session.internal_system_session && !full_dispatch {
+                    let limits = &session.account_limits;
+                    if let Err(err) = crate::engine::auth::charge_question(
                         &session.authenticated_as,
-                        limits.max_updates,
+                        limits.max_questions,
                     ) {
                         return Some(Err(err));
                     }
-                }
-            }
-            let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
-            if let Some(simple_kind) =
-                simple_txn_control_kind(sql.trim_matches(|c: char| c.is_whitespace() || c == ';'))
-            {
-                let result = dispatch_simple_txn_control(&self.db, session, simple_kind);
-                finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
-                return Some(result);
-            }
-            if self.plan_cache_enabled {
-                self.db.record_plan_cache_hit();
-            }
-            let use_shared_plan_cache =
-                should_use_shared_plan_cache(self.plan_cache_enabled, session, &statement);
-            let _http_scope = crate::engine::http::enter(&self.db);
-            if http_dependent {
-                crate::engine::http::activate();
-            }
-            let _cancel_guard = crate::engine::cancel::install_session_cancel_context(session);
-            let result = if use_shared_plan_cache && !statement_skips_plan_cache_hint(&statement) {
-                // Prepared statements feed the plan cache through the same hint
-                // mechanism as COM_QUERY. Reuse the PREPARE-time strings when
-                // available; the disabled path avoids this key construction.
-                let (normalized_sql, database) = match crate::engine::cache::current_prepared_hint()
-                {
-                    Some(prep) => (prep.normalized_sql, prep.database),
-                    None => {
-                        let normalized = normalize_sql(sql);
-                        (
-                            Arc::<str>::from(normalized.as_str()),
-                            Arc::<str>::from(session.current_database.as_str()),
-                        )
+                    if limits.max_updates != 0
+                        && crate::replication::is_replica_write_statement(&statement)
+                    {
+                        if let Err(err) = crate::engine::auth::charge_update(
+                            &session.authenticated_as,
+                            limits.max_updates,
+                        ) {
+                            return Some(Err(err));
+                        }
                     }
+                }
+                let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
+                if let Some(simple_kind) = simple_txn_control_kind(
+                    sql.trim_matches(|c: char| c.is_whitespace() || c == ';'),
+                ) {
+                    let result = dispatch_simple_txn_control(&self.db, session, simple_kind);
+                    finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
+                    return Some(result);
+                }
+                if self.plan_cache_enabled {
+                    self.db.record_plan_cache_hit();
+                }
+                let use_shared_plan_cache =
+                    should_use_shared_plan_cache(self.plan_cache_enabled, session, &statement);
+                let _http_scope = crate::engine::http::enter(&self.db);
+                if http_dependent {
+                    crate::engine::http::activate();
+                }
+                let _cancel_guard = crate::engine::cancel::install_session_cancel_context(session);
+                let result =
+                    if use_shared_plan_cache && !statement_skips_plan_cache_hint(&statement) {
+                        // Prepared statements feed the plan cache through the same hint
+                        // mechanism as COM_QUERY. Reuse the PREPARE-time strings when
+                        // available; the disabled path avoids this key construction.
+                        let (normalized_sql, database) =
+                            match crate::engine::cache::current_prepared_hint() {
+                                Some(prep) => (prep.normalized_sql, prep.database),
+                                None => {
+                                    let normalized = normalize_sql(sql);
+                                    (
+                                        Arc::<str>::from(normalized.as_str()),
+                                        Arc::<str>::from(session.current_database.as_str()),
+                                    )
+                                }
+                            };
+                        let hint = crate::engine::cache::QueryHint {
+                            normalized_sql,
+                            database,
+                            semantics: plan_semantics(&self.db, session),
+                            parameterized: true,
+                            plan_cache: Arc::downgrade(&self.plan_cache),
+                        };
+                        crate::engine::cache::with_query_hint(hint, || {
+                            self.execute_qualified_parsed_statement(session, sql, statement)
+                        })
+                    } else {
+                        self.execute_qualified_parsed_statement(session, sql, statement)
+                    };
+                // Sequence state belongs to the live connection. A deferred cursor
+                // must not outlive that state or evaluate on a worker's copied session.
+                let result = if sequence_dependent || user_var_dependent {
+                    result.and_then(QueryResponse::materialize)
+                } else {
+                    result
                 };
-                let hint = crate::engine::cache::QueryHint {
-                    normalized_sql,
-                    database,
-                    semantics: plan_semantics(&self.db, session),
-                    parameterized: true,
-                    plan_cache: Arc::downgrade(&self.plan_cache),
-                };
-                crate::engine::cache::with_query_hint(hint, || {
-                    self.execute_qualified_parsed_statement(session, sql, statement)
-                })
-            } else {
-                self.execute_qualified_parsed_statement(session, sql, statement)
-            };
-            // Sequence state belongs to the live connection. A deferred cursor
-            // must not outlive that state or evaluate on a worker's copied session.
-            let result = if sequence_dependent || user_var_dependent {
-                result.and_then(QueryResponse::materialize)
-            } else {
-                result
-            };
-            let result = result
-                .and_then(|response| response.localize_timestamps(&session.sysvars.time_zone));
-            drop(_cancel_guard);
-            finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
-            Some(result)
-        })
+                let result = result
+                    .and_then(|response| response.localize_timestamps(&session.sysvars.time_zone));
+                drop(_cancel_guard);
+                finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
+                Some(result)
+            })
+        })();
+        if let Some(result) = &mut result {
+            workload.finish(result);
+        }
+        result
     }
 
     fn execute_prepared_select(
@@ -5202,6 +5296,28 @@ impl QueryEngine for StorageQueryEngine {
             select::aggregate::enter_group_concat_max_len(session.group_concat_max_len);
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
         let current_epoch = self.plan_cache.current_epoch();
+        if let Some(execution) = session
+            .workload
+            .as_ref()
+            .filter(|execution| {
+                execution.uncached.is_some()
+                    && execution.sql == sql
+                    && execution.is_current(self)
+                    && (session.workload_external
+                        || crate::util::workload::current()
+                            .is_some_and(|current| Arc::ptr_eq(&current, &execution.ticket)))
+            })
+            .cloned()
+        {
+            if let Some((template, compiled)) = &execution.uncached {
+                if tx::can_use_prepared_read(session, template.has_locking_read) {
+                    *state = PreparedSelectMemoState::Uncached(Arc::clone(template));
+                    return Some(
+                        self.run_uncached_prepared_select(session, template, compiled, sql, params),
+                    );
+                }
+            }
+        }
         if !self.plan_cache_enabled {
             let (template, compiled) = match state {
                 PreparedSelectMemoState::Uncached(template)
@@ -5250,15 +5366,42 @@ impl QueryEngine for StorageQueryEngine {
         }
         // Resolve the memo: reuse a still-valid plan, recompile a stale one,
         // compile an unclassified one, short-circuit a known-ineligible one.
-        let reusable = match &*state {
-            PreparedSelectMemoState::Ready(rp) => {
-                compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params)
+        let (reusable, workload_adopted) = match &*state {
+            PreparedSelectMemoState::Ready(rp) => (
+                compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params),
+                false,
+            ),
+            _ => {
+                let admitted = session.workload.as_ref().filter(|execution| {
+                    execution.select.is_some()
+                        && execution.sql == sql
+                        && execution.is_current(self)
+                        && (session.workload_external
+                            || crate::util::workload::current()
+                                .is_some_and(|current| Arc::ptr_eq(&current, &execution.ticket)))
+                });
+                // Admission can cost a parameterized shape before the text
+                // protocol chooses an exact literal template. Validate bindings
+                // before adoption so a miss recompiles the caller's own AST.
+                let reusable = admitted
+                    .and_then(|execution| execution.select.as_ref())
+                    .and_then(|memo| {
+                        compiled_select::reusable_memo(
+                            &self.db,
+                            memo,
+                            current_epoch,
+                            session,
+                            params,
+                        )
+                    });
+                (reusable, true)
             }
-            _ => None,
         };
         let rp = match state {
             _ if reusable.is_some() => {
-                self.db.record_prepared_plan_reuse();
+                if !workload_adopted {
+                    self.db.record_prepared_plan_reuse();
+                }
                 let rp = reusable.expect("checked above");
                 *state = PreparedSelectMemoState::Ready(Arc::clone(&rp));
                 rp
@@ -5332,18 +5475,28 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Option<Result<QueryResponse, QueryError>> {
-        let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
-        let _redo_scope = crate::storage::RedoScopeGuard::new(session.redo_enabled);
-        // Trait-method shim → inherent impl (kept inherent so the
-        // engine can call into the fast path without a trait-object
-        // hop in tests / inner helpers).
-        // Type proofs and memo identity must see this execution's parameter
-        // domains before compilation/reuse, while retaining text provenance.
-        crate::engine::params::with_params_slice_and_provenance(
-            params,
-            crate::engine::params::auto_parameterized_active(),
-            || self.execute_prepared_dml_impl(session, state, parsed, sql, params),
-        )
+        let workload = match workload_execution::begin(self, session, sql) {
+            Ok(workload) => workload,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut result = (|| {
+            let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
+            let _redo_scope = crate::storage::RedoScopeGuard::new(session.redo_enabled);
+            // Trait-method shim → inherent impl (kept inherent so the
+            // engine can call into the fast path without a trait-object
+            // hop in tests / inner helpers).
+            // Type proofs and memo identity must see this execution's parameter
+            // domains before compilation/reuse, while retaining text provenance.
+            crate::engine::params::with_params_slice_and_provenance(
+                params,
+                crate::engine::params::auto_parameterized_active(),
+                || self.execute_prepared_dml_impl(session, state, parsed, sql, params),
+            )
+        })();
+        if let Some(result) = &mut result {
+            workload.finish(result);
+        }
+        result
     }
 
     fn execute_large_text_dml_inline(
@@ -5726,6 +5879,7 @@ impl StorageQueryEngine {
             rp.has_locking_read,
             sql,
             params,
+            rp.workload_cost.unwrap_or(f64::INFINITY),
             |session, txn, connection_id| {
                 compiled_select::run_compiled_select(&self.db, session, rp, txn, connection_id)
             },
@@ -5746,6 +5900,11 @@ impl StorageQueryEngine {
             template.has_locking_read,
             sql,
             params,
+            if workload_execution::select_has_residual_subqueries(&template.select) {
+                f64::INFINITY
+            } else {
+                planner::plan_cost(&compiled.physical).total
+            },
             |session, txn, connection_id| {
                 compiled_select::run_uncached_compiled_select(
                     &self.db,
@@ -5769,8 +5928,10 @@ impl StorageQueryEngine {
         has_locking_read: bool,
         sql: &str,
         params: &[crate::types::Value],
+        cost: f64,
         run: impl FnOnce(&SessionContext, TxnView, u64) -> Result<QueryResponse, QueryError>,
     ) -> Result<QueryResponse, QueryError> {
+        let workload = workload_execution::begin_known(self, session, sql, cost)?;
         session.check_cancelled()?;
         let started = Instant::now();
         let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);
@@ -5820,14 +5981,16 @@ impl StorageQueryEngine {
             return result;
         }
         finish_statement_diagnostics(&self.db, session, preserve_warnings, &result);
-        self.finish_or_observe_query(
+        let mut result = self.finish_or_observe_query(
             session,
             sql,
             started,
             QueryLogMetadata::default(),
             result,
             None,
-        )
+        );
+        workload.finish(&mut result);
+        result
     }
 }
 
@@ -6133,7 +6296,10 @@ impl StorageQueryEngine {
         }) {
             plan
         } else {
-            let parsed = match parse_statement(sql) {
+            let parsed = match workload_execution::parsed_for_sql(session, sql)
+                .map(Ok)
+                .unwrap_or_else(|| parse_statement(sql))
+            {
                 Ok(statement) => statement,
                 // Preserve the canonical error surface in the ordinary parse
                 // path. Invalid statements are cold and do not merit carrying
@@ -6177,7 +6343,7 @@ impl StorageQueryEngine {
             // QueryEngine::cached_text_statement. Publish the still-
             // unqualified placeholder AST before the compiled DML plan takes
             // its own qualified copy.
-            self.cache_text_statement_shape(session, sql, &statement, &auto_result);
+            let _ = self.cache_text_statement_shape(session, sql, &statement, &auto_result);
             if qualify_statement_tables(&self.db, session, &mut statement).is_err() {
                 return ScannedTextDmlProbe::Parsed(fallback_statement);
             }
@@ -6308,6 +6474,7 @@ impl StorageQueryEngine {
         let current_epoch = self.prepared_dml_batch_cache.current_epoch();
         let batch = if let Some(batch) = self.prepared_dml_batch_cache.get(&key, |batch| {
             let mut offset = 0usize;
+            let mut previous = None;
             batch
                 .plans
                 .iter()
@@ -6318,13 +6485,37 @@ impl StorageQueryEngine {
                         return false;
                     };
                     offset += count;
-                    crate::engine::params::with_auto_params_slice(params, || {
+                    // The prepared identity compares parameter discriminants,
+                    // not values. Consecutive children sharing the very same
+                    // plan and domains only need one metadata check here.
+                    // The locking executor still validates before mutation.
+                    if !plan.rls_bound
+                        && previous.is_some_and(
+                            |(previous_plan, previous_params): (
+                                &Arc<crate::engine::api::PreparedDmlPlan>,
+                                &[Value],
+                            )| {
+                                Arc::ptr_eq(previous_plan, plan)
+                                    && previous_params
+                                        .iter()
+                                        .map(std::mem::discriminant)
+                                        .eq(params.iter().map(std::mem::discriminant))
+                            },
+                        )
+                    {
+                        return true;
+                    }
+                    let valid = crate::engine::params::with_auto_params_slice(params, || {
                         prepared_dml::memo_is_valid(&self.db, plan, session, current_epoch)
                     }) && should_use_shared_plan_cache(
                         self.plan_cache_enabled,
                         session,
                         &plan.statement,
-                    )
+                    );
+                    if valid {
+                        previous = Some((plan, params));
+                    }
+                    valid
                 })
         }) {
             batch
@@ -6391,7 +6582,62 @@ impl StorageQueryEngine {
         scanned_params: Vec<Value>,
     ) -> Option<(Result<QueryResponse, QueryError>, QueryLogMetadata)> {
         let batch = self.prepare_text_dml_batch(session, sql, shape, &scanned_params)?;
-        Some(self.execute_text_prepared_dml_batch(session, sql, scanned_params, batch, None))
+        let workload = if crate::util::workload::config().enabled {
+            self.try_admit_text_point_update_batch(session, &batch, &scanned_params)
+        } else {
+            None
+        };
+        let (mut result, metadata) =
+            self.execute_text_prepared_dml_batch(session, sql, scanned_params, batch, None);
+        if let Some(workload) = &workload {
+            workload.finish(&mut result);
+        }
+        Some((result, metadata))
+    }
+
+    fn homogeneous_text_dml_plan<'a>(
+        session: &SessionContext,
+        batch: &'a crate::engine::cache::PreparedDmlBatch,
+    ) -> Option<&'a crate::engine::api::PreparedDmlPlan> {
+        let first = batch.plans.first()?;
+        (session.account_limits.max_questions == 0
+            && session.account_limits.max_updates == 0
+            && batch.plans.iter().all(|plan| Arc::ptr_eq(first, plan)))
+        .then_some(first.as_ref())
+    }
+
+    fn try_admit_text_point_update_batch(
+        &self,
+        session: &SessionContext,
+        batch: &crate::engine::cache::PreparedDmlBatch,
+        params: &[Value],
+    ) -> Option<workload_execution::ExecutionGuard> {
+        if session.autocommit || session.explicit_txn {
+            // These modes retain the ordinary child statement boundaries.
+            return None;
+        }
+        let plan = Self::homogeneous_text_dml_plan(session, batch)?;
+        let point = plan.point_write.as_ref()?;
+        let crate::engine::api::PreparedPointWriteKind::Update(update) = &point.kind else {
+            return None;
+        };
+        if !update.replay_safe {
+            return None;
+        }
+        workload_execution::try_begin_point_update_batch(session, || {
+            let mut cost = 0.0;
+            let mut offset = 0;
+            for &count in batch.param_counts.iter() {
+                let end = offset + count;
+                cost += crate::engine::params::with_auto_params_slice(&params[offset..end], || {
+                    workload_execution::estimate_statement_cost(&self.db, &plan.statement)
+                })
+                .ok()
+                .flatten()?;
+                offset = end;
+            }
+            Some(cost)
+        })
     }
 
     fn execute_text_prepared_dml_batch(
@@ -6409,19 +6655,14 @@ impl StorageQueryEngine {
         let mut wait_stats = LockWaitStats::default();
         let mut response = QueryResponse::Ok;
         let mut offset = 0usize;
-        let homogeneous_point_update = batch
-            .plans
-            .first()
-            .is_some_and(|first| batch.plans.iter().all(|plan| Arc::ptr_eq(first, plan)))
-            && session.account_limits.max_questions == 0
-            && session.account_limits.max_updates == 0;
+        let homogeneous_plan = (!crate::util::workload::config().enabled
+            || crate::util::workload::current().is_some())
+        .then(|| Self::homogeneous_text_dml_plan(session, &batch))
+        .flatten();
         let mut gates_prechecked = false;
-        if homogeneous_point_update {
-            // Resource limits are statement-counted even though the physical
-            // update may be coalesced. Eligibility above admits only unlimited
-            // accounts, so charging every child before mutation preserves the
-            // counters without introducing a quota-failure boundary that
-            // could otherwise need successful-prefix replay.
+        if let Some(plan) = homogeneous_plan {
+            // Only unlimited accounts can take this path. Their resource
+            // charges are no-ops; the write gates still apply.
             for plan in batch.plans.iter() {
                 if let Err(err) = self.enforce_prepared_dml_global_gates(&plan.statement, session) {
                     return (Err(err), metadata.with_lock_wait_stats(wait_stats));
@@ -6429,12 +6670,10 @@ impl StorageQueryEngine {
                 if let Err(err) = enforce_session_write_access(&self.db, session, &plan.statement) {
                     return (Err(err), metadata.with_lock_wait_stats(wait_stats));
                 }
-                if let Err(err) = enforce_account_resource_limits(session, &plan.statement) {
-                    return (Err(err), metadata.with_lock_wait_stats(wait_stats));
-                }
             }
             gates_prechecked = true;
-            let mut param_sets = Vec::with_capacity(batch.param_counts.len());
+            let mut param_sets =
+                smallvec::SmallVec::<[&[Value]; 16]>::with_capacity(batch.param_counts.len());
             let mut batch_offset = 0usize;
             for count in batch.param_counts.iter().copied() {
                 let end = batch_offset + count;
@@ -6444,23 +6683,17 @@ impl StorageQueryEngine {
             match prepared_dml::execute_homogeneous_point_update_batch(
                 &self.db,
                 session,
-                batch
-                    .plans
-                    .first()
-                    .expect("non-empty homogeneous DML batch"),
+                plan,
                 &param_sets,
                 statements.as_deref_mut(),
             ) {
                 Ok(Some(batch_response)) => {
                     if statements.is_some() {
-                        for plan in batch.plans.iter() {
-                            if let Some(kind) =
-                                crate::engine::status_counters::classify_statement_com(
-                                    &plan.statement,
-                                )
-                            {
-                                crate::engine::status_counters::record_session_com(session, kind);
-                            }
+                        if let (Some(status), Some(kind)) = (
+                            &session.status,
+                            crate::engine::status_counters::classify_statement_com(&plan.statement),
+                        ) {
+                            status.add_com(kind, batch.plans.len() as u64);
                         }
                     }
                     return (
@@ -6474,12 +6707,25 @@ impl StorageQueryEngine {
                     // its statement savepoint. Replay children below without
                     // charging the already-checked account/global gates twice.
                 }
+                Err(err) if err.is(crate::error::catalog::ER_NEED_REPREPARE) => {
+                    // A metadata change can reject the batch before mutation.
+                    // Each child rebinds under its normal execution locks.
+                }
                 Err(err) => {
                     return (Err(err), metadata.with_lock_wait_stats(wait_stats));
                 }
             }
         }
-        for (plan, count) in batch.plans.iter().zip(batch.param_counts.iter().copied()) {
+        let (batch_sql, ranges) = crate::parser::split_query_statements(
+            sql,
+            crate::engine::api::parse_temporal_sql_mode_bits(&session.sql_mode),
+        );
+        for (index, (plan, count)) in batch
+            .plans
+            .iter()
+            .zip(batch.param_counts.iter().copied())
+            .enumerate()
+        {
             if statements.is_some() {
                 begin_statement_diagnostics(&self.db, session, sql);
                 if let Some(kind) =
@@ -6500,12 +6746,38 @@ impl StorageQueryEngine {
                 }
             }
             let end = offset + count;
-            let (result, statement_wait_stats) = self.execute_prepared_dml_core(
+            let workload = if crate::util::workload::config().enabled
+                && crate::util::workload::current().is_none()
+            {
+                let cost =
+                    crate::engine::params::with_params_slice(&scanned_params[offset..end], || {
+                        workload_execution::estimate_statement_cost(&self.db, &plan.statement)
+                    })
+                    .ok()
+                    .flatten();
+                match workload_execution::begin_known(
+                    self,
+                    session,
+                    ranges
+                        .get(index)
+                        .map_or(sql, |range| &batch_sql[range.clone()]),
+                    cost.unwrap_or(f64::INFINITY),
+                ) {
+                    Ok(guard) => Some(guard),
+                    Err(error) => return (Err(error), metadata.with_lock_wait_stats(wait_stats)),
+                }
+            } else {
+                None
+            };
+            let (mut result, statement_wait_stats) = self.execute_prepared_dml_core(
                 session,
                 plan,
                 &scanned_params[offset..end],
                 Instant::now(),
             );
+            if let Some(workload) = &workload {
+                workload.finish(&mut result);
+            }
             wait_stats.count = wait_stats.count.saturating_add(statement_wait_stats.count);
             wait_stats.elapsed = wait_stats
                 .elapsed
@@ -6827,13 +7099,16 @@ impl StorageQueryEngine {
         let mut statement = if let Some(statement) = scanned_statement {
             statement
         } else if bulk_dml_kind {
-            match parse_statement(sql) {
+            match workload_execution::parsed_for_sql(session, sql)
+                .map(Ok)
+                .unwrap_or_else(|| parse_statement(sql))
+            {
                 Ok(statement) => statement,
                 Err(err) => {
                     return (
                         Err(parse_error_to_query_error(err)),
                         QueryLogMetadata::default(),
-                    )
+                    );
                 }
             }
         } else {
@@ -6883,7 +7158,7 @@ impl StorageQueryEngine {
         if let Statement::MultiStatement { .. } = statement {
             self.execute_mode_aware_batch(session, sql, auto_mode)
         } else {
-            self.cache_text_statement_shape(session, sql, &statement, &auto_result);
+            let _ = self.cache_text_statement_shape(session, sql, &statement, &auto_result);
             self.execute_single_statement_tail(session, sql, statement, auto_result, true)
         }
     }
@@ -6908,9 +7183,13 @@ impl StorageQueryEngine {
             let range = ranges[index].clone();
             let _mode = crate::parser::ParserSqlModeGuard::activate(mode);
             let child_sql = &effective[range.clone()];
-            let mut statement = match parse_statement(child_sql) {
-                Ok(statement) => statement,
-                Err(error) => return (Err(parse_error_to_query_error(error)), metadata),
+            let workload = match workload_execution::begin(self, session, child_sql) {
+                Ok(guard) => guard,
+                Err(error) => return (Err(error), metadata),
+            };
+            let mut statement = match self.parse_cached_statement(session, child_sql) {
+                Ok(statement) => (*statement).clone(),
+                Err(error) => return (Err(error), metadata),
             };
             if let Err(err) = validate_text_bind_markers(child_sql, &statement) {
                 return (Err(err), metadata);
@@ -6925,13 +7204,14 @@ impl StorageQueryEngine {
             if promoted_safe_counter {
                 auto_result.fingerprint = None;
             }
-            let (result, child_metadata) = self.execute_single_statement_tail(
+            let (mut result, child_metadata) = self.execute_single_statement_tail(
                 session,
                 child_sql,
                 statement,
                 auto_result,
                 true,
             );
+            workload.finish(&mut result);
             metadata.is_ddl |= child_metadata.is_ddl;
             metadata.lock_wait_count = metadata
                 .lock_wait_count
@@ -6978,7 +7258,7 @@ impl StorageQueryEngine {
         sql: &str,
         statement: &Statement,
         auto_result: &crate::engine::auto_param::AutoParamResult,
-    ) {
+    ) -> Option<Arc<Statement>> {
         if auto_result.fingerprint.is_none() {
             if sql.len() <= 4096
                 && !matches!(
@@ -7008,13 +7288,13 @@ impl StorageQueryEngine {
                                 && scanned == params
                                 && parse_statement(&key.sql).ok().as_ref() == Some(&template)
                             {
-                                self.statement_cache.insert(key, Arc::new(template));
+                                return Some(self.statement_cache.insert(key, Arc::new(template)));
                             }
                         }
                     }
                 }
             }
-            return;
+            return None;
         }
         if !matches!(
             statement,
@@ -7023,12 +7303,12 @@ impl StorageQueryEngine {
                 | Statement::Update(_)
                 | Statement::Delete(_)
         ) {
-            return;
+            return None;
         }
         let parser_mode_bits = crate::engine::api::parse_temporal_sql_mode_bits(&session.sql_mode);
         let Some((key, mut scanned_params)) = text_shape_key_and_params(sql, parser_mode_bits)
         else {
-            return;
+            return None;
         };
         // This equality is the authority boundary: a lexical candidate is
         // published only when the complete parser + auto-parameterizer
@@ -7037,10 +7317,12 @@ impl StorageQueryEngine {
             || scanned_params != auto_result.params
             || parse_statement(&key.sql).ok().as_ref() != Some(statement)
         {
-            return;
+            return None;
         }
-        self.statement_cache
-            .insert(key, Arc::new(statement.clone()));
+        Some(
+            self.statement_cache
+                .insert(key, Arc::new(statement.clone())),
+        )
     }
 
     /// COM_QUERY inline route: the session obtains the exact cached AST and
@@ -7068,7 +7350,7 @@ impl StorageQueryEngine {
             auto_result.fingerprint = None;
         }
 
-        self.cache_text_statement_shape(session, sql, &statement, &auto_result);
+        let _ = self.cache_text_statement_shape(session, sql, &statement, &auto_result);
 
         self.execute_single_statement_tail(session, sql, statement, auto_result, false)
     }
@@ -7734,7 +8016,13 @@ impl StorageQueryEngine {
                     session.current_database,
                     err.code(),
                     err.sql_state(),
-                    if crate::engine::ai::sql::sql_may_have_ai(sql) || crate::engine::http::sensitive(sql) { crate::engine::http::redaction_marker(sql, true) } else { err.message() },
+                    if crate::engine::ai::sql::sql_may_have_ai(sql)
+                        || crate::engine::http::sensitive(sql)
+                    {
+                        crate::engine::http::redaction_marker(sql, true)
+                    } else {
+                        err.message()
+                    },
                 ));
             }
         }

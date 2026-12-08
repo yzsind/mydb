@@ -1601,6 +1601,18 @@ pub(super) fn execute_prepared_point_update(
     stmt: &Update,
     point: &crate::engine::api::PreparedPointWrite,
 ) -> Result<QueryResponse, QueryError> {
+    execute_prepared_point_update_with_key(db, session, txn, stmt, point, point.key.clone(), None)
+}
+
+pub(super) fn execute_prepared_point_update_with_key(
+    db: &Arc<Database>,
+    session: &mut SessionContext,
+    txn: TxnView,
+    stmt: &Update,
+    point: &crate::engine::api::PreparedPointWrite,
+    key: crate::storage::IndexKey,
+    locked_row: Option<crate::storage::RowId>,
+) -> Result<QueryResponse, QueryError> {
     crate::engine::cancel::check_cancelled()?;
     check_safe_updates(
         db,
@@ -1619,8 +1631,10 @@ pub(super) fn execute_prepared_point_update(
             crate::engine::expr::validate_dml_temporal_functions(selection)?;
         }
     }
-    let row_id =
-        db.lock_unique_index_row_for_write(txn, &point.table, &point.index, point.key.clone())?;
+    let row_id = match locked_row {
+        Some(row) => Some(row),
+        None => db.lock_unique_index_row_for_write(txn, &point.table, &point.index, key)?,
+    };
     let Some(row_id) = row_id else {
         crate::engine::api::set_statement_matched_rows(0);
         return Ok(QueryResponse::OkAffected { affected_rows: 0 });

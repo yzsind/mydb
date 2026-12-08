@@ -318,7 +318,7 @@ pub(super) fn seq_scan_stream(
                     batch.push(row);
                     if batch.len() >= batch_rows {
                         let chunk = std::mem::replace(&mut batch, Vec::with_capacity(batch_rows));
-                        if tx.send(Ok(chunk)).is_err() {
+                        if crate::util::workload::send(&tx, Ok(chunk)).is_err() {
                             consumer_gone = true;
                             return Err(error(
                                 crate::error::catalog::ER_QUERY_INTERRUPTED,
@@ -342,7 +342,7 @@ pub(super) fn seq_scan_stream(
             // Final flush — batch may carry a tail < batch_rows.
             if !batch.is_empty() && !consumer_gone {
                 let chunk = std::mem::take(&mut batch);
-                if tx.send(Ok(chunk)).is_err() {
+                if crate::util::workload::send(&tx, Ok(chunk)).is_err() {
                     consumer_gone = true;
                     return Err(error(
                         crate::error::catalog::ER_QUERY_INTERRUPTED,
@@ -356,7 +356,7 @@ pub(super) fn seq_scan_stream(
         if let Err(err) = result {
             let err = execution_context.terminal_error(err);
             if !consumer_gone {
-                let _ = tx.send(Err(err));
+                let _ = crate::util::workload::send(&tx, Err(err));
             }
         }
     });
@@ -462,13 +462,12 @@ fn send_columnar_chunk(
     batch: ResultBatch,
 ) -> bool {
     if !pending_rows.is_empty()
-        && tx
-            .send(Ok(ResultChunk::Rows(std::mem::take(pending_rows))))
+        && crate::util::workload::send(&tx, Ok(ResultChunk::Rows(std::mem::take(pending_rows))))
             .is_err()
     {
         return false;
     }
-    tx.send(Ok(ResultChunk::Columnar(batch))).is_ok()
+    crate::util::workload::send(&tx, Ok(ResultChunk::Columnar(batch))).is_ok()
 }
 
 struct ResultColumnAdjustment {
@@ -828,7 +827,7 @@ impl PlanStreamCursor {
                             if output.len() >= batch_rows {
                                 let chunk =
                                     std::mem::replace(&mut output, Vec::with_capacity(batch_rows));
-                                if tx.send(Ok(ResultChunk::Rows(chunk))).is_err() {
+                                if crate::util::workload::send(&tx, Ok(ResultChunk::Rows(chunk))).is_err() {
                                     return Ok(false);
                                 }
                             }
@@ -852,7 +851,7 @@ impl PlanStreamCursor {
                         }
                     }
                     if !output.is_empty() {
-                        let _ = tx.send(Ok(ResultChunk::Rows(output)));
+                        let _ = crate::util::workload::send(&tx, Ok(ResultChunk::Rows(output)));
                     }
                     super::plan::cap_limited_group_concat_warnings(
                         warning_checkpoint,
@@ -875,13 +874,13 @@ impl PlanStreamCursor {
                     emitted_rows = emitted_rows.saturating_add(1);
                     if batch.len() >= batch_rows {
                         let chunk = std::mem::replace(&mut batch, Vec::with_capacity(batch_rows));
-                        if tx.send(Ok(ResultChunk::Rows(chunk))).is_err() {
+                        if crate::util::workload::send(&tx, Ok(ResultChunk::Rows(chunk))).is_err() {
                             return Ok(());
                         }
                     }
                 }
                 if !batch.is_empty() {
-                    let _ = tx.send(Ok(ResultChunk::Rows(std::mem::take(&mut batch))));
+                    let _ = crate::util::workload::send(&tx, Ok(ResultChunk::Rows(std::mem::take(&mut batch))));
                 }
                 super::plan::cap_limited_group_concat_warnings(
                     warning_checkpoint,
@@ -892,7 +891,7 @@ impl PlanStreamCursor {
             });
             if let Err(err) = result {
                 let err = execution_context.terminal_error(err);
-                let _ = tx.send(Err(err));
+                let _ = crate::util::workload::send(&tx, Err(err));
             }
         });
         Self {
@@ -1115,7 +1114,7 @@ pub(super) fn parallel_exchange_unordered_stream(
                     return Ok(());
                 }
                 let batch = std::mem::replace(buf, Vec::with_capacity(GATHER_BATCH_ROWS));
-                if tx.send(Ok(batch)).is_err() {
+                if crate::util::workload::send(&tx, Ok(batch)).is_err() {
                     alive.store(false, Ordering::Relaxed);
                     return Err(error(
                         crate::error::catalog::ER_QUERY_INTERRUPTED,
@@ -1183,7 +1182,7 @@ pub(super) fn parallel_exchange_unordered_stream(
             if let Err(err) = result {
                 let err = worker_context.terminal_error(err);
                 if alive.load(Ordering::Relaxed) {
-                    let _ = tx.send(Err(err));
+                    let _ = crate::util::workload::send(&tx, Err(err));
                 }
             }
         }));
@@ -1342,7 +1341,7 @@ pub(super) fn parallel_exchange_partitioned_stream(
                     return Ok(());
                 }
                 let batch = std::mem::replace(buf, Vec::with_capacity(GATHER_BATCH_ROWS));
-                if tx.send(Ok(batch)).is_err() {
+                if crate::util::workload::send(&tx, Ok(batch)).is_err() {
                     alive.store(false, Ordering::Relaxed);
                     return Err(error(
                         crate::error::catalog::ER_QUERY_INTERRUPTED,
@@ -1477,7 +1476,7 @@ pub(super) fn parallel_exchange_partitioned_stream(
             if let Err(err) = result {
                 let err = worker_context.terminal_error(err);
                 if alive.load(Ordering::Relaxed) {
-                    let _ = tx.send(Err(err));
+                    let _ = crate::util::workload::send(&tx, Err(err));
                 }
             }
         }));

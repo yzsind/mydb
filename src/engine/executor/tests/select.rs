@@ -19322,6 +19322,7 @@ fn multi_statement_dml_batch_cache_engages_without_auto_param_env() {
 
 #[test]
 fn homogeneous_point_update_batch_coalesces_physical_rows_in_autocommit_off_txn() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -19395,6 +19396,7 @@ fn homogeneous_point_update_batch_coalesces_physical_rows_in_autocommit_off_txn(
 
 #[test]
 fn homogeneous_point_update_batch_replays_scalar_prefix_on_value_error() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -19430,6 +19432,7 @@ fn homogeneous_point_update_batch_replays_scalar_prefix_on_value_error() {
 
 #[test]
 fn homogeneous_decimal_counter_batch_combines_monotonic_repeated_key() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -22923,6 +22926,7 @@ fn parenthesized_join_keeps_leaf_metadata_for_views_and_prepare() {
 
 #[test]
 fn homogeneous_point_batch_preserves_unaffected_foreign_keys_and_sparse_rows() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -22987,6 +22991,7 @@ fn homogeneous_point_batch_preserves_unaffected_foreign_keys_and_sparse_rows() {
 
 #[test]
 fn homogeneous_point_batch_without_foreign_keys_preserves_sparse_payload_and_rollback() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE sparse_batch (id INT PRIMARY KEY, n DECIMAL(12,2), payload TEXT, tag VARBINARY(32))").unwrap();
@@ -23026,6 +23031,7 @@ fn homogeneous_point_batch_without_foreign_keys_preserves_sparse_payload_and_rol
 
 #[test]
 fn homogeneous_sparse_batch_keeps_repeated_key_coalescing_and_error_prefix() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE sparse_keys (tenant INT, id VARCHAR(8), n TINYINT, payload TEXT, PRIMARY KEY(tenant,id))").unwrap();
@@ -23090,7 +23096,102 @@ fn homogeneous_sparse_batch_keeps_repeated_key_coalescing_and_error_prefix() {
 }
 
 #[test]
+fn homogeneous_sparse_batch_lock_conflict_replays_only_the_successful_prefix() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE batch_conflict (id INT PRIMARY KEY, n INT, payload TEXT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO batch_conflict VALUES (1,10,'left'),(2,20,'right')")
+        .unwrap();
+
+    let mut owner = SessionContext::default();
+    engine.execute_with_session(&mut owner, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut owner, "UPDATE batch_conflict SET n=99 WHERE id=2")
+        .unwrap();
+
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET autocommit=0")
+        .unwrap();
+    engine
+        .execute_with_session(&mut session, "SET innodb_lock_wait_timeout=0")
+        .unwrap();
+    let error = engine.execute_with_session(&mut session,
+        "UPDATE batch_conflict SET n=n+1 WHERE id=1; UPDATE batch_conflict SET n=n+2 WHERE id=2")
+        .unwrap_err();
+    assert_eq!(error.code(), 1205);
+    let QueryResponse::ResultSet(rows) = engine
+        .execute_with_session(&mut session, "SELECT n FROM batch_conflict ORDER BY id")
+        .unwrap()
+    else {
+        panic!("result set");
+    };
+    assert_eq!(rows.rows, vec![vec![Value::Int(11)], vec![Value::Int(20)]]);
+    engine
+        .execute_with_session(&mut session, "ROLLBACK")
+        .unwrap();
+    engine.execute_with_session(&mut owner, "ROLLBACK").unwrap();
+}
+
+#[test]
+fn homogeneous_sparse_batch_reprobes_when_a_unique_key_moves() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = Arc::new(open_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE batch_key_move (id INT PRIMARY KEY, n INT, payload TEXT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO batch_key_move VALUES (1,10,'first'),(2,20,'old')")
+        .unwrap();
+
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET autocommit=0")
+        .unwrap();
+    let writer = Arc::clone(&engine);
+    crate::storage::Database::after_point_batch_probe_for_test(move || {
+        std::thread::spawn(move || {
+            writer
+                .execute("UPDATE batch_key_move SET id=3 WHERE id=2")
+                .unwrap();
+            writer
+                .execute("INSERT INTO batch_key_move VALUES (2,100,'new')")
+                .unwrap();
+        })
+        .join()
+        .unwrap();
+    });
+    engine
+        .execute_with_session(
+            &mut session,
+            "UPDATE batch_key_move SET n=n+1 WHERE id=1; UPDATE batch_key_move SET n=n+2 WHERE id=2",
+        )
+        .unwrap();
+    let QueryResponse::ResultSet(rows) = engine
+        .execute_with_session(&mut session, "SELECT n FROM batch_key_move ORDER BY id")
+        .unwrap()
+    else {
+        panic!("result set");
+    };
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![Value::Int(11)],
+            vec![Value::Int(102)],
+            vec![Value::Int(20)]
+        ]
+    );
+    engine
+        .execute_with_session(&mut session, "ROLLBACK")
+        .unwrap();
+}
+
+#[test]
 fn homogeneous_sparse_batch_large_distinct_and_repeated_keys() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -23148,6 +23249,7 @@ fn homogeneous_sparse_batch_large_distinct_and_repeated_keys() {
 
 #[test]
 fn homogeneous_point_batch_with_foreign_key_replays_error_prefix() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -23187,6 +23289,7 @@ fn homogeneous_point_batch_with_foreign_key_replays_error_prefix() {
 
 #[test]
 fn sparse_point_batch_keeps_volatile_assignments_on_scalar_path() {
+    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
