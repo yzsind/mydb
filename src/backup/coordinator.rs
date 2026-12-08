@@ -1309,7 +1309,7 @@ impl Coordinator {
             }
         }
         let target = self.capture_target()?;
-        if automatic && path.local().is_none() {
+        if automatic {
             let guard = self.control.lock().unwrap_or_else(|e| e.into_inner());
             if guard.as_ref().is_some_and(|state| {
                 target.lsn == state.cursor

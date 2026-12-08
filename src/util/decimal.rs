@@ -384,6 +384,30 @@ pub fn exact_binary(
             (quotient, result_scale)
         }
     };
+    if op == DecimalBinaryOp::Div
+        && context
+            .result
+            .is_some_and(|spec| spec.precision == MAX_DECIMAL_INTERMEDIATE_PRECISION)
+        && value.magnitude() >= cached_pow10_big(MAX_DECIMAL_INTERMEDIATE_PRECISION).magnitude()
+    {
+        // Integer digits and fractional digits occupy separate base-1e9
+        // words. Drop excess fractional scratch words before shaping.
+        let integer_digits = value.magnitude().to_str_radix(10).len() - usize::from(scale);
+        let available_scale = usize::from(MAX_DECIMAL_INTERMEDIATE_PRECISION)
+            .saturating_sub(integer_digits.div_ceil(9) * 9) as u8;
+        let value = rescale_exact(ExactDecimal::from_big(value, scale), available_scale, false);
+        return shape_exact(
+            value,
+            DecimalContext {
+                result: Some(DecimalResultSpec {
+                    precision: MAX_DECIMAL_INTERMEDIATE_PRECISION,
+                    scale: available_scale,
+                }),
+                ..context
+            },
+        )
+        .map(Some);
+    }
     shape_exact(ExactDecimal::from_big(value, scale), context).map(Some)
 }
 

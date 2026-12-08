@@ -4,6 +4,91 @@ use super::vector_type::HnswEnv;
 use super::*;
 
 #[test]
+fn mixed_online_indexes_pin_fulltext_baseline_until_statistics_finish() {
+    for backend in ["memory", "paged"] {
+        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        for algo in ["HNSW", "IVF"] {
+            for partition in ["", "PARTITION BY HASH(id) PARTITIONS 2"] {
+                let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+                let engine = Arc::new(open_strict_test_engine(dir.path()));
+                engine.database().set_undo_retention_ms(0).unwrap();
+                engine.execute(&format!("CREATE TABLE t(id INT PRIMARY KEY,n INT,body TEXT,g GEOMETRY NOT NULL,v VECTOR(2) NOT NULL) {partition}")).unwrap();
+                engine.execute("INSERT INTO t VALUES(1,10,'quartz amber',POINT(1,1),'[1,1]'),(2,20,'silver quartz',POINT(2,2),'[2,2]')").unwrap();
+                let hook = engine.database().install_ddl_backfill_test_hook();
+                let worker = engine.clone();
+                let ddl = std::thread::spawn(move || {
+                    let mut session = SessionContext::default();
+                    session.connection_id = 48801;
+                    worker.execute_with_session(&mut session, &format!("ALTER TABLE t ADD INDEX ni(n),ADD FULLTEXT ft(body),ADD SPATIAL sp(g),ADD INDEX ann(v) USING {algo},LOCK=NONE"))
+                });
+                let reached = hook.wait_until_reached(Duration::from_secs(10));
+                let pinned = engine.database().active_snapshot_count();
+                let changes = (|| -> Result<(), QueryError> {
+                    let mut writer = SessionContext::default();
+                    writer.connection_id = 48802;
+                    writer.sysvars.lock_wait_timeout = Some(0);
+                    for _ in 0..25 {
+                        engine.execute_with_session(&mut writer, "UPDATE t SET n=n+1,body='cobalt quartz quartz',g=POINT(3,3),v='[0,0]' WHERE id=1")?;
+                        engine.database().purge_obsolete_undo();
+                    }
+                    for sql in [
+                        "DELETE FROM t WHERE id=2",
+                        "BEGIN",
+                        "SAVEPOINT retained",
+                        "UPDATE t SET body='discarded token',v='[99,99]' WHERE id=1",
+                        "INSERT INTO t VALUES(8,80,'discarded token',POINT(8,8),'[8,8]')",
+                        "ROLLBACK TO SAVEPOINT retained",
+                        "INSERT INTO t VALUES(3,30,'amber quartz',POINT(3,3),'[3,3]')",
+                        "COMMIT",
+                    ] {
+                        engine.execute_with_session(&mut writer, sql)?;
+                    }
+                    engine.database().purge_obsolete_undo();
+                    Ok(())
+                })();
+                hook.release();
+                let result = ddl.join().unwrap();
+                assert!(reached, "{backend}/{algo}/{partition}: {result:?}");
+                changes.unwrap();
+                result.unwrap_or_else(|err| {
+                    panic!("baseline was purged: {backend}/{algo}/{partition}: {err}")
+                });
+                assert!(
+                    pinned > 0,
+                    "baseline must be pinned before admitting source writes"
+                );
+                assert_eq!(engine.database().active_snapshot_count(), 0);
+                let txn = engine.database().begin_read_only_txn().unwrap();
+                super::fulltext_incremental::assert_corpora(&engine, "test.t", txn);
+                engine.database().rollback_txn(txn.txn_id).unwrap();
+                assert_eq!(
+                    query_rows(
+                        &engine,
+                        "SELECT id,n FROM t FORCE INDEX(ni) WHERE n>=0 ORDER BY id"
+                    ),
+                    vec![
+                        vec![Value::Int(1), Value::Int(35)],
+                        vec![Value::Int(3), Value::Int(30)]
+                    ]
+                );
+                assert_eq!(
+                    query_rows(
+                        &engine,
+                        "SELECT id FROM t FORCE INDEX(ann) ORDER BY L2_DISTANCE(v,'[0,0]') LIMIT 1"
+                    ),
+                    vec![vec![Value::Int(1)]]
+                );
+                drop(engine);
+                let engine = open_strict_test_engine(dir.path());
+                let txn = engine.database().begin_read_only_txn().unwrap();
+                super::fulltext_incremental::assert_corpora(&engine, "test.t", txn);
+                engine.database().rollback_txn(txn.txn_id).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn vector_online_ddl_accepts_none_and_persists() {
     let _env = HnswEnv::set(&[
         ("MYDB_VECTOR_STORAGE", "paged"),
@@ -1132,6 +1217,168 @@ fn vector_online_ddl_cosine_validation_ignores_rolled_back_top_versions() {
             vec![vec![Value::Int(1)]]
         );
         assert!(engine.execute("INSERT INTO t VALUES(3,'[0,0]',1)").is_err());
+    }
+}
+
+#[test]
+fn vector_online_ddl_retries_late_tail_outside_publication_admission() {
+    for backend in ["memory", "paged"] {
+        let _env = HnswEnv::set(&[
+            ("MYDB_VECTOR_STORAGE", backend),
+            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+        ]);
+        for algo in ["HNSW", "IVF"] {
+            let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+            let engine = Arc::new(open_strict_test_engine(dir.path()));
+            engine
+                .execute(
+                    "CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(2,FLOAT16) NOT NULL,active INT)",
+                )
+                .unwrap();
+            let before = engine.database().online_index_tail_retries_for_test();
+            let writer = engine.clone();
+            *crate::storage::VECTOR_BUILD_BEFORE_PUBLISH_HOOK.lock() = Some(Box::new(move || {
+                std::thread::spawn(move || {
+                    let mut s = SessionContext::default();
+                    s.connection_id = 33154;
+                    let values = (1..=128)
+                        .map(|id| format!("({id},'[{id},{id}]',1)"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    writer
+                        .execute_with_session(&mut s, &format!("INSERT INTO t VALUES {values}"))
+                        .unwrap();
+                })
+                .join()
+                .unwrap();
+            }));
+            let mut s = SessionContext::default();
+            s.connection_id = 33153;
+            let result = engine.execute_with_session(
+                &mut s,
+                &format!(
+                    "ALTER TABLE t ADD INDEX ai(active),ADD INDEX ix(v) USING {algo},LOCK=NONE"
+                ),
+            );
+            crate::storage::VECTOR_BUILD_BEFORE_PUBLISH_HOOK
+                .lock()
+                .take();
+            result.unwrap();
+            assert_eq!(
+                engine.database().online_index_tail_retries_for_test(),
+                before + 1,
+                "late tail must be replayed with write admission open: {backend}/{algo}"
+            );
+            assert_eq!(
+                query_rows(&engine, "SELECT COUNT(*) FROM t"),
+                vec![vec![Value::Int(128)]]
+            );
+            let sql = "SELECT id FROM t FORCE INDEX(ix) ORDER BY L2_DISTANCE(v,'[64,64]') LIMIT 1";
+            assert_eq!(query_rows(&engine, sql), vec![vec![Value::Int(64)]]);
+            engine.checkpoint().unwrap();
+            drop(engine);
+            let recovered = open_strict_test_engine(dir.path());
+            assert_eq!(query_rows(&recovered, sql), vec![vec![Value::Int(64)]]);
+            assert_eq!(
+                query_rows(&recovered, "SELECT COUNT(*) FROM t"),
+                vec![vec![Value::Int(128)]]
+            );
+        }
+    }
+}
+
+#[test]
+fn vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers() {
+    for backend in ["memory", "paged"] {
+        let _env = HnswEnv::set(&[
+            ("MYDB_VECTOR_STORAGE", backend),
+            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+        ]);
+        for algo in ["HNSW", "IVF"] {
+            let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+            let engine = Arc::new(open_strict_test_engine(dir.path()));
+            engine
+                .execute("CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(2) NOT NULL,active INT)")
+                .unwrap();
+            let before = engine.database().online_index_tail_retries_for_test();
+            let first = engine.clone();
+            let (writer_tx, writer_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            *crate::storage::VECTOR_BUILD_BEFORE_PUBLISH_HOOK.lock() = Some(Box::new(move || {
+                let second = first.clone();
+                std::thread::spawn(move || {
+                    let mut s = SessionContext::default();
+                    s.connection_id = 33172;
+                    let values = (1..=1500)
+                        .map(|id| format!("({id},'[{id},1]',1)"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    first
+                        .execute_with_session(&mut s, &format!("INSERT INTO t VALUES {values}"))
+                        .unwrap();
+                })
+                .join()
+                .unwrap();
+                *crate::storage::VECTOR_BUILD_BEFORE_PUBLISH_HOOK.lock() =
+                    Some(Box::new(move || {
+                        let worker = std::thread::spawn(move || {
+                            let mut s = SessionContext::default();
+                            s.connection_id = 33173;
+                            let result = second.execute_with_session(
+                                &mut s,
+                                "INSERT INTO t VALUES(1501,'[1501,1]',2)",
+                            );
+                            let _ = done_tx.send(result.is_ok());
+                            result
+                        });
+                        writer_tx.send(worker).unwrap();
+                        assert_eq!(
+                            done_rx.recv_timeout(Duration::from_secs(2)),
+                            Ok(true),
+                            "outside catch-up retained writer admission"
+                        );
+                    }));
+            }));
+            let mut s = SessionContext::default();
+            s.connection_id = 33171;
+            let result = engine.execute_with_session(&mut s, &format!(
+                "ALTER TABLE t ADD INDEX ai(active),ADD INDEX ii(id),ADD INDEX ix(v) USING {algo},LOCK=NONE"
+            ));
+            crate::storage::VECTOR_BUILD_BEFORE_PUBLISH_HOOK
+                .lock()
+                .take();
+            result.unwrap();
+            writer_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .join()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                engine.database().online_index_tail_retries_for_test(),
+                before + 1,
+                "{backend}/{algo}"
+            );
+            let verify = |engine: &StorageQueryEngine| {
+                assert_eq!(
+                    query_rows(engine, "SELECT COUNT(*) FROM t"),
+                    vec![vec![Value::Int(1501)]]
+                );
+                assert_eq!(
+                    query_rows(engine, "SELECT id FROM t FORCE INDEX(ai) WHERE active=2"),
+                    vec![vec![Value::Int(1501)]]
+                );
+                assert_eq!(
+                    query_rows(engine, "SELECT id FROM t FORCE INDEX(ii) WHERE id=1501"),
+                    vec![vec![Value::Int(1501)]]
+                );
+                assert_eq!(query_rows(engine, "SELECT id FROM t FORCE INDEX(ix) ORDER BY L2_DISTANCE(v,'[1501,1]') LIMIT 1"), vec![vec![Value::Int(1501)]]);
+            };
+            verify(&engine);
+            engine.checkpoint().unwrap();
+            drop(engine);
+            verify(&open_strict_test_engine(dir.path()));
+        }
     }
 }
 

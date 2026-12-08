@@ -155,34 +155,36 @@ pub(super) fn plan_write_candidates<'a>(
     }
     let predicate = extract_index_predicate(expr)?;
     let index = table.best_index_for_columns(std::slice::from_ref(&predicate.column))?;
-    let column = &table.columns[table.column_index(&predicate.column).ok()?];
-    let target = target_for_index_column(table, index, 0);
-    if !crate::planner::index_bounds::concrete_comparison_preserved(
-        target,
-        &IndexConstraintValue::Concrete(predicate.value.clone()),
-    ) {
+    if predicate.op != BinaryOp::Eq && index.column_prefix_len(0).is_some() {
         return None;
     }
-    let key = IndexKey::from(vec![KeyPart::from_column_value_with_collation(
-        &predicate.value,
-        &column.data_type,
-        column.collation.as_deref(),
-    )]);
+    let target = target_for_index_column(table, index, 0);
+    let constraint = IndexConstraintValue::Concrete(predicate.value);
+    if !crate::planner::index_bounds::concrete_comparison_preserved(target, &constraint) {
+        return None;
+    }
+    let key = IndexKey::from(vec![constraint_key_part_for_index(
+        &constraint,
+        target,
+        index,
+        0,
+    )?]);
+    let bound = |key, inclusive| IndexBound {
+        key,
+        inclusive: crate::planner::index_bounds::range_bound_inclusive(target, inclusive),
+    };
     let access = match predicate.op {
-        BinaryOp::Eq => EngineIndexAccess::Lookup { key, exact: true },
+        BinaryOp::Eq => EngineIndexAccess::Lookup {
+            key,
+            exact: index.columns.len() == 1 && index.key_parts_are_exact(1),
+        },
         BinaryOp::Gt | BinaryOp::GtEq => EngineIndexAccess::Range {
-            low: Some(IndexBound {
-                key,
-                inclusive: predicate.op == BinaryOp::GtEq,
-            }),
+            low: Some(bound(key, predicate.op == BinaryOp::GtEq)),
             high: None,
         },
         BinaryOp::Lt | BinaryOp::LtEq => EngineIndexAccess::Range {
             low: None,
-            high: Some(IndexBound {
-                key,
-                inclusive: predicate.op == BinaryOp::LtEq,
-            }),
+            high: Some(bound(key, predicate.op == BinaryOp::LtEq)),
         },
         _ => return None,
     };

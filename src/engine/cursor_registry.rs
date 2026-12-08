@@ -888,7 +888,13 @@ pub fn named_active_count() -> usize {
     named_registry().lock().cursors.len()
 }
 
-fn named_evict_idle() -> usize {
+pub(crate) fn named_may_need_sweep() -> bool {
+    NAMED_STATS.get().is_some_and(|stats| {
+        stats.opened_total.load(Ordering::Relaxed) > stats.closed_total.load(Ordering::Relaxed)
+    })
+}
+
+pub(crate) fn named_evict_idle() -> usize {
     let max_idle = max_idle_ms();
     if max_idle == 0 {
         return 0;

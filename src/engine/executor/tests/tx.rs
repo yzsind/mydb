@@ -1060,6 +1060,146 @@ fn async_row_lock_release_before_registration_is_immediately_eligible() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn changing_async_row_target_notifies_the_previous_fifo_successor() {
+    for unique in [false, true] {
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = open_async_row_lock_test_engine(dir.path());
+        let db = engine.db_for_tests();
+        let owner = db.begin_txn().unwrap().txn_id;
+        let other_owner = db.begin_txn().unwrap().txn_id;
+        let first = db.begin_txn().unwrap().txn_id;
+        let second = db.begin_txn().unwrap().txn_id;
+        let target = crate::storage::NonblockingRowWaitTarget {
+            txn_id: first,
+            table_id: 7,
+            row_id: crate::storage::RowId::new(3, 1),
+            mode: crate::storage::LockMode::Exclusive,
+        };
+        let other = crate::storage::NonblockingRowWaitTarget {
+            row_id: crate::storage::RowId::new(4, 2),
+            ..target
+        };
+        let next = crate::storage::NonblockingRowWaitTarget {
+            txn_id: second,
+            ..target
+        };
+        db.acquire_row_lock_blocking(owner, target.table_id, target.row_id, target.mode)
+            .unwrap();
+        db.acquire_row_lock_blocking(other_owner, other.table_id, other.row_id, other.mode)
+            .unwrap();
+        let key = crate::storage::IndexKey(vec![crate::storage::KeyPart::Int(42)].into());
+        if unique {
+            db.lock_unique_keys_nonblocking(other_owner, vec![(7, "uk", key.clone())])
+                .unwrap();
+        }
+        let _first_signal = db.subscribe_row_lock_async_signal(target).unwrap();
+        let mut next_signal = db.subscribe_row_lock_async_signal(next).unwrap();
+        db.rollback_txn(owner).unwrap();
+        assert!(db.async_row_lock_ready(target));
+        assert!(!db.async_row_lock_ready(next));
+        let _other_signal = if unique {
+            let err = db
+                .lock_unique_keys_nonblocking(first, vec![(7, "uk", key)])
+                .unwrap_err();
+            assert!(crate::storage::is_lock_wait_pending_error(&err));
+            None
+        } else {
+            Some(db.subscribe_row_lock_async_signal(other).unwrap())
+        };
+        assert!(db.async_row_lock_ready(next));
+        tokio::time::timeout(std::time::Duration::from_millis(300), next_signal.changed())
+            .await
+            .expect("withdrawing a FIFO head did not wake its successor")
+            .unwrap();
+        db.rollback_txn(first).unwrap();
+        db.rollback_txn(second).unwrap();
+        db.rollback_txn(other_owner).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn async_row_retry_keeps_fifo_position_when_acquiring_other_rows() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_async_row_lock_test_engine(dir.path());
+    let db = engine.db_for_tests();
+    let owner = db.begin_txn().unwrap().txn_id;
+    let first = db.begin_txn().unwrap().txn_id;
+    let second = db.begin_txn().unwrap().txn_id;
+    let target = crate::storage::NonblockingRowWaitTarget {
+        txn_id: first,
+        table_id: 7,
+        row_id: crate::storage::RowId::new(3, 1),
+        mode: crate::storage::LockMode::Exclusive,
+    };
+    let next = crate::storage::NonblockingRowWaitTarget {
+        txn_id: second,
+        ..target
+    };
+    db.acquire_row_lock_blocking(owner, target.table_id, target.row_id, target.mode)
+        .unwrap();
+    let _first_signal = db.subscribe_row_lock_async_signal(target).unwrap();
+    let mut second_signal = db.subscribe_row_lock_async_signal(next).unwrap();
+    db.rollback_txn(owner).unwrap();
+    assert!(db.async_row_lock_ready(target));
+    crate::storage::with_nonblocking_lock_waits(|| {
+        db.acquire_row_lock_blocking(first, 7, crate::storage::RowId::new(4, 2), target.mode)
+    })
+    .unwrap();
+    assert!(
+        db.async_row_lock_ready(target),
+        "an unrelated grant surrendered the retry ticket"
+    );
+    assert!(db.process_lock_wait_resource(first).is_none());
+    assert!(
+        !db.async_row_lock_ready(next),
+        "a later waiter overtook the retry"
+    );
+    crate::storage::with_nonblocking_lock_waits(|| {
+        db.acquire_row_lock_blocking(first, target.table_id, target.row_id, target.mode)
+    })
+    .unwrap();
+    db.rollback_txn(first).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), second_signal.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(db.async_row_lock_ready(next));
+    db.rollback_txn(second).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn eligible_async_row_registration_remains_cancellable_before_retry() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_async_row_lock_test_engine(dir.path());
+    let db = engine.db_for_tests();
+    let owner = db.begin_txn().unwrap().txn_id;
+    let waiter = db.begin_txn().unwrap().txn_id;
+    let next = db.begin_txn().unwrap().txn_id;
+    let row = crate::storage::RowId::new(3, 1);
+    db.acquire_row_lock_blocking(owner, 7, row, crate::storage::LockMode::Exclusive)
+        .unwrap();
+    let error = crate::storage::with_nonblocking_lock_waits(|| {
+        db.acquire_row_lock_blocking(waiter, 7, row, crate::storage::LockMode::Exclusive)
+    })
+    .unwrap_err();
+    assert!(crate::storage::is_lock_would_block_error(&error));
+    let target = crate::storage::take_nonblocking_row_wait_target().unwrap();
+    let first_signal = db.subscribe_row_lock_async_signal(target).unwrap();
+    assert!(!db.async_row_lock_ready(target));
+    db.rollback_txn(owner).unwrap();
+    let signal = db.subscribe_row_lock_async_signal(target).unwrap();
+    assert!(db.async_row_lock_ready(target));
+    drop(first_signal);
+    drop(signal);
+    db.rollback_txn(waiter).unwrap();
+    crate::storage::with_nonblocking_lock_waits(|| {
+        db.acquire_row_lock_blocking(next, 7, row, crate::storage::LockMode::Exclusive)
+    })
+    .expect("cancelled eligible waiter left a ghost FIFO head");
+    db.rollback_txn(next).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn async_row_lock_upgrade_waits_without_eager_grant() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_async_row_lock_test_engine(dir.path());

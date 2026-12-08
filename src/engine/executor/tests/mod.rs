@@ -34,6 +34,7 @@ mod release_audit_1123;
 mod release_audit_1201;
 mod release_audit_20261203;
 mod release_audit_followup_1107;
+mod release_wal_audit_20261207;
 mod remaining_issues_20261204;
 mod rest_access_keys;
 mod rls;

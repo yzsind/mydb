@@ -2053,6 +2053,14 @@ impl Database {
 
     fn reset_auto_increment(&self, table_id: u64) -> Result<(), QueryError> {
         let state = self.auto_increment_state(table_id, 0)?;
+        self.replace_auto_increment_max(&state, 0)
+    }
+
+    fn replace_auto_increment_max(
+        &self,
+        state: &Arc<AutoIncrementState>,
+        max_value: u64,
+    ) -> Result<(), QueryError> {
         let _slow = state.slow_path.lock();
         let version = state
             .version
@@ -2064,9 +2072,10 @@ impl Database {
                     "AUTO_INCREMENT version overflow",
                 )
             })?;
+        self.persist_auto_increment_state(state, version, max_value)?;
+        state.max_value.store(max_value, Ordering::Release);
         state.version.store(version, Ordering::Release);
-        state.max_value.store(0, Ordering::Release);
-        self.persist_auto_increment_state(&state, version, 0)
+        Ok(())
     }
 
     fn prepare_exchange_auto_increment(

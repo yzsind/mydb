@@ -2546,6 +2546,13 @@ impl LogManager {
         Self::scan_with_mode(data_dir, WalReadMode::Recovery)
     }
 
+    /// Inspect an open writer under its append mutex. Recovery scans may
+    /// truncate a tail and are only safe before the writer is opened.
+    pub(crate) fn scan_live(&mut self, data_dir: &Path) -> Result<WalScan, QueryError> {
+        self.flush_pending_writes()?;
+        Self::scan_with_mode(data_dir, WalReadMode::Strict)
+    }
+
     pub(crate) fn scan_with_mode(
         data_dir: &Path,
         mode: WalReadMode,
@@ -4319,6 +4326,8 @@ pub enum WalReaderError {
         requested: u64,
         master_next_lsn: u64,
     },
+    /// A cursor within the advertised range has no physical WAL frame.
+    MissingLsn { requested: u64 },
     /// I/O or decode error reading the segment file.
     Io(QueryError),
 }
@@ -4491,10 +4500,15 @@ impl WalReader {
                 WalRecordType::from_u16(read_u16(&header, 32)).map_err(WalReaderError::Io)?;
             let logical_start_lsn =
                 frame_logical_start(record_type, lsn, &payload).map_err(WalReaderError::Io)?;
-            if logical_start_lsn != self.cursor_lsn {
+            if logical_start_lsn > self.cursor_lsn {
+                return Err(WalReaderError::MissingLsn {
+                    requested: self.cursor_lsn,
+                });
+            }
+            if logical_start_lsn < self.cursor_lsn {
                 return Err(WalReaderError::Io(error(crate::error::catalog::ER_GET_ERRNO,
                     format!(
-                        "WAL stream: frame logical start LSN {logical_start_lsn} doesn't match expected {}",
+                        "WAL stream: frame logical start LSN {logical_start_lsn} precedes expected {}",
                         self.cursor_lsn
                     ),
                 )));
@@ -4512,6 +4526,13 @@ impl WalReader {
         }
 
         if frame_count == 0 {
+            if self.cursor_lsn <= safe_high_lsn
+                && self.cursor_lsn <= self.state.durable_lsn.load(Ordering::Acquire)
+            {
+                return Err(WalReaderError::MissingLsn {
+                    requested: self.cursor_lsn,
+                });
+            }
             Ok(None)
         } else {
             Ok(Some(WalReadChunk {
@@ -4582,12 +4603,7 @@ impl WalReader {
                 lsn >= seg.first_lsn
                     && (lsn <= seg.last_lsn || seg.status == WalSegmentStatus::Active)
             })
-            .ok_or_else(|| {
-                WalReaderError::Io(error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    format!("no WAL segment contains LSN {lsn}"),
-                ))
-            })?;
+            .ok_or(WalReaderError::MissingLsn { requested: lsn })?;
         let mut file = OpenOptions::new()
             .read(true)
             .open(&segment.path)
@@ -4601,27 +4617,12 @@ impl WalReader {
             match file.read_exact(&mut header) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    return Err(WalReaderError::Io(error(
-                        crate::error::catalog::ER_GET_ERRNO,
-                        format!("LSN {lsn} not found in segment {}", segment.segment_id),
-                    )));
+                    return Err(WalReaderError::MissingLsn { requested: lsn });
                 }
                 Err(err) => return Err(io_err(err).into()),
             }
-            // Zero header = preallocated tail (or sealed-trimmed end);
-            // the LSN we're looking for isn't in this segment.
-            if header.iter().all(|&b| b == 0) {
-                return Err(WalReaderError::Io(error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    format!("LSN {lsn} not present (segment end reached)"),
-                )));
-            }
-            let magic = read_u32(&header, 0);
-            if magic != WAL_RECORD_MAGIC {
-                return Err(WalReaderError::Io(error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    format!("LSN {lsn} not present (segment end reached)"),
-                )));
+            if read_u32(&header, 0) != WAL_RECORD_MAGIC {
+                return Err(WalReaderError::MissingLsn { requested: lsn });
             }
             let payload_len = read_u32(&header, 4) as u64;
             let frame_len = payload_len + WAL_FRAME_HEADER_LEN as u64;
@@ -4661,13 +4662,7 @@ impl WalReader {
                         return Ok(());
                     }
                 }
-                return Err(WalReaderError::Io(error(
-                    crate::error::catalog::ER_GET_ERRNO,
-                    format!(
-                        "LSN {lsn} not present in segment {} (skipped over)",
-                        segment.segment_id
-                    ),
-                )));
+                return Err(WalReaderError::MissingLsn { requested: lsn });
             }
             // Skip this frame's payload.
             file.seek(SeekFrom::Current(payload_len as i64))
@@ -4814,6 +4809,12 @@ fn compress_txn_batch_frame(bytes: &mut Vec<u8>, txn_id: u64) {
     wal_record_buf_return(scratch);
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_COMPRESSED_WAL_DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static BEFORE_RECOVERY_TAIL_TRUNCATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn expand_compressed_txn_batch(input: &[u8]) -> Result<Option<WalRecordBuffer>, QueryError> {
     if input.len() < 4 || read_u32(input, 0) & COMPRESSED_TXN_BATCH == 0 {
         return Ok(None);
@@ -4833,6 +4834,12 @@ fn expand_compressed_txn_batch(input: &[u8]) -> Result<Option<WalRecordBuffer>, 
             crate::error::catalog::ER_GET_ERRNO,
             "invalid compressed WAL batch size",
         ));
+    }
+    #[cfg(test)]
+    if FAIL_COMPRESSED_WAL_DECODE.with(|flag| flag.replace(false)) {
+        return Err(
+            crate::error::catalog::ER_OUTOFMEMORY.error("injected WAL decode allocation failure")
+        );
     }
     let (mut bytes, charge) = controlled_wal_buffer(raw_len)?;
     bytes.resize(raw_len, 0);
@@ -5965,6 +5972,12 @@ fn visit_segment_records_located_from(
                 )));
             }
             if recover {
+                #[cfg(test)]
+                BEFORE_RECOVERY_TAIL_TRUNCATE.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().take() {
+                        hook();
+                    }
+                });
                 let file = reader.get_mut();
                 file.set_len(offset).map_err(io_err)?;
             }
@@ -6033,7 +6046,7 @@ fn visit_segment_records_located_from(
             Err(err) => {
                 // A complete checksummed frame cannot be an incomplete append.
                 // Unsupported semantics must not silently erase durable history.
-                if forced {
+                if forced && !err.is(crate::error::catalog::ER_OUTOFMEMORY) {
                     recover_or_fail!(format!("undecodable payload: {}", err.message()));
                 }
                 return Err(err);
@@ -10005,6 +10018,14 @@ mod tests {
         assert_eq!(next, end + 1);
         LogManager::sync_durable_to(&log, next).unwrap();
         drop(log);
+        let path = segment_path(&crate::storage::naming::system_wal_dir(dir.path()), 1);
+        let original = fs::read(&path).unwrap();
+        std::env::set_var("MYDB_WAL_FORCE_RECOVER", "1");
+        FAIL_COMPRESSED_WAL_DECODE.with(|flag| flag.set(true));
+        let scan = scan_segment_with_id(&path, 1, false);
+        std::env::remove_var("MYDB_WAL_FORCE_RECOVER");
+        assert!(scan.unwrap_err().is(crate::error::catalog::ER_OUTOFMEMORY));
+        assert_eq!(fs::read(&path).unwrap(), original);
         let scan = LogManager::scan(dir.path()).unwrap();
         let batch: Vec<_> = scan
             .records
@@ -10545,6 +10566,29 @@ mod tests {
                 .size_bytes,
             valid
         );
+    }
+
+    #[test]
+    fn wal_reader_reports_gap_in_advertised_durable_range() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut log = LogManager::open(dir.path()).unwrap();
+        let path = log.active_info.path.clone();
+        let first = log.append(0, WalPayload::CheckpointBegin).unwrap();
+        let missing_offset = log.active_info.size_bytes;
+        let missing = log.append(0, WalPayload::CheckpointBegin).unwrap();
+        let last = log.append(0, WalPayload::CheckpointBegin).unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(log));
+        LogManager::sync_durable_to(&log, last).unwrap();
+
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        write_all_at(&file, &[0; WAL_FRAME_HEADER_LEN], missing_offset).unwrap();
+        assert!(matches!(WalReader::open(&log, missing),
+            Err(WalReaderError::MissingLsn { requested }) if requested == missing));
+        let mut reader = WalReader::open(&log, first).unwrap();
+        let chunk = reader.next_durable_chunk(last, 4096).unwrap().unwrap();
+        assert_eq!(chunk.end_lsn, first);
+        assert!(matches!(reader.next_durable_chunk(last, 4096),
+            Err(WalReaderError::MissingLsn { requested }) if requested == missing));
     }
 
     #[test]

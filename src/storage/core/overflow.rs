@@ -739,23 +739,53 @@ impl OverflowFile {
         // already resident, so only the page IDs are needed during the write.
         let n_pages = stored.len().div_ceil(OVFL_PAGE_PAYLOAD).max(1);
         let (generation, allocated) = self.reserve_chain_pages(n_pages)?;
-        // The meta page already records the reservation, so a failure while
-        // writing the chain below only leaks these pages.
         let contiguous = allocated
             .windows(2)
             .all(|pair| pair[1] == pair[0].saturating_add(1));
-        for (i, &pid) in allocated.iter().enumerate() {
-            let start = i * OVFL_PAGE_PAYLOAD;
-            let end = ((i + 1) * OVFL_PAGE_PAYLOAD).min(stored.len());
-            let next = allocated.get(i + 1).copied().unwrap_or(0);
-            // The head page carries the HEAD bit + compression bit; subsequent pages get 0.
-            let flags = if i == 0 {
-                OVFL_FLAG_HEAD | compressed_flag | if contiguous { OVFL_FLAG_CONTIGUOUS } else { 0 }
-            } else {
-                0
-            };
-            let after = encode_overflow_page(flags, next, generation, &stored[start..end]);
-            self.write_page_logged(pid, after)?;
+        let write_result = (|| {
+            for (i, &pid) in allocated.iter().enumerate() {
+                let start = i * OVFL_PAGE_PAYLOAD;
+                let end = ((i + 1) * OVFL_PAGE_PAYLOAD).min(stored.len());
+                let next = allocated.get(i + 1).copied().unwrap_or(0);
+                // The head page carries the HEAD bit + compression bit; subsequent pages get 0.
+                let flags = if i == 0 {
+                    OVFL_FLAG_HEAD
+                        | compressed_flag
+                        | if contiguous { OVFL_FLAG_CONTIGUOUS } else { 0 }
+                } else {
+                    0
+                };
+                let after = encode_overflow_page(flags, next, generation, &stored[start..end]);
+                #[cfg(test)]
+                if FAIL_LOB_CHAIN_PAGE.with(|page| {
+                    if page.get() == i + 1 {
+                        page.set(0);
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    return Err(error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        "injected LOB chain page write failure",
+                    ));
+                }
+                self.write_page_logged(pid, after)?;
+            }
+            Ok(())
+        })();
+        if let Err(original) = write_result {
+            return Err(
+                match self.reclaim_reserved_chain_pages(&allocated, generation) {
+                    Ok(()) => original,
+                    Err(cleanup) => original.map_message(|message| {
+                        format!(
+                            "{message}; could not reclaim reserved LOB pages: {}",
+                            cleanup.message()
+                        )
+                    }),
+                },
+            );
         }
         let lob = LobRef {
             first_page_id: allocated[0],
@@ -771,11 +801,31 @@ impl OverflowFile {
         Ok(lob)
     }
 
+    // The reservation has never been published as a LobRef. Rebuild its
+    // links from the owned IDs, since unwritten pages cannot be traversed.
+    fn reclaim_reserved_chain_pages(
+        &mut self,
+        pages: &[u64],
+        generation: u64,
+    ) -> Result<(), QueryError> {
+        self.clear_free_list_cache();
+        for (index, &page) in pages.iter().enumerate() {
+            let next = pages.get(index + 1).copied().unwrap_or(self.free_head);
+            self.write_page_logged(page, encode_overflow_page(0, next, generation, &[]))?;
+        }
+        self.free_head = pages[0];
+        self.free_count = self.free_count.saturating_add(pages.len() as u64);
+        self.persist_meta()
+    }
+
     fn reclaim_unpublished_lob(&mut self, lob: LobRef, error: QueryError) -> QueryError {
         match self.free_chain(lob) {
             Ok(()) => error,
             Err(cleanup) => error.map_message(|message| {
-                format!("{message}; could not reclaim unpublished LOB: {}", cleanup.message())
+                format!(
+                    "{message}; could not reclaim unpublished LOB: {}",
+                    cleanup.message()
+                )
             }),
         }
     }
@@ -1567,7 +1617,10 @@ impl OverflowFile {
             )?;
             let mut out = Vec::new();
             out.try_reserve_exact(needed).map_err(|_| {
-                error(crate::error::catalog::ER_OUTOFMEMORY, "cannot reserve LOB slice")
+                error(
+                    crate::error::catalog::ER_OUTOFMEMORY,
+                    "cannot reserve LOB slice",
+                )
             })?;
             let mut stream = OverflowStream::new(self, lob, flags)?;
             visit_legacy_compressed_lob(&mut stream, |start, bytes| {
@@ -1726,35 +1779,42 @@ impl<'a> OverflowStream<'a> {
         crate::engine::cancel::check_cancelled()?;
         let page_id = self.next;
         if self.prefetch_at == Some(page_id) && page_id <= self.lob.last_page_id {
-            let end = page_id.saturating_add(LOB_STREAM_BATCH_PAGES as u64)
+            let end = page_id
+                .saturating_add(LOB_STREAM_BATCH_PAGES as u64)
                 .min(self.lob.last_page_id.saturating_add(1))
                 .min(self.file.page_count);
-            self.file.buffer_pool.prefetch_range(&self.file.file_key, page_id, end, None);
+            self.file
+                .buffer_pool
+                .prefetch_range(&self.file.file_key, page_id, end, None);
             self.prefetch_at = (end <= self.lob.last_page_id && end > page_id).then_some(end);
         }
-        let (length, next) = self.file.buffer_pool.with_raw_page(self.file.page_key(page_id), |page| {
-            if page.len() != PAGE_SIZE
-                || read_u32(page, OVFL_OFF_MAGIC) != OVFL_MAGIC
-                || read_u16(page, OVFL_OFF_VERSION) != OVFL_VERSION
-                || read_u64(page, OVFL_OFF_GENERATION) != self.lob.generation
-                || read_u32(page, 16) != page_checksum(page, 16)
-            {
-                return Err(invalid_lob_stream());
-            }
-            let length = read_u16(page, OVFL_OFF_PAYLOAD_LEN) as usize;
-            let head = read_u16(page, OVFL_OFF_FLAGS) & OVFL_FLAG_HEAD != 0;
-            let next = read_u64(page, OVFL_OFF_NEXT);
-            if head != (self.stored == 0)
-                || length > OVFL_PAGE_PAYLOAD
-                || (next != 0 && length != OVFL_PAGE_PAYLOAD)
-                || (next == 0) != (page_id == self.lob.last_page_id)
-            {
-                return Err(invalid_lob_stream());
-            }
-            self.page.clear();
-            self.page.extend_from_slice(&page[OVFL_HEADER_SIZE..OVFL_HEADER_SIZE + length]);
-            Ok((length, next))
-        })?;
+        let (length, next) =
+            self.file
+                .buffer_pool
+                .with_raw_page(self.file.page_key(page_id), |page| {
+                    if page.len() != PAGE_SIZE
+                        || read_u32(page, OVFL_OFF_MAGIC) != OVFL_MAGIC
+                        || read_u16(page, OVFL_OFF_VERSION) != OVFL_VERSION
+                        || read_u64(page, OVFL_OFF_GENERATION) != self.lob.generation
+                        || read_u32(page, 16) != page_checksum(page, 16)
+                    {
+                        return Err(invalid_lob_stream());
+                    }
+                    let length = read_u16(page, OVFL_OFF_PAYLOAD_LEN) as usize;
+                    let head = read_u16(page, OVFL_OFF_FLAGS) & OVFL_FLAG_HEAD != 0;
+                    let next = read_u64(page, OVFL_OFF_NEXT);
+                    if head != (self.stored == 0)
+                        || length > OVFL_PAGE_PAYLOAD
+                        || (next != 0 && length != OVFL_PAGE_PAYLOAD)
+                        || (next == 0) != (page_id == self.lob.last_page_id)
+                    {
+                        return Err(invalid_lob_stream());
+                    }
+                    self.page.clear();
+                    self.page
+                        .extend_from_slice(&page[OVFL_HEADER_SIZE..OVFL_HEADER_SIZE + length]);
+                    Ok((length, next))
+                })?;
         self.stored += length as u64;
         if self.stored > self.lob.total_len {
             return Err(invalid_lob_stream());
@@ -1780,7 +1840,10 @@ impl<'a> OverflowStream<'a> {
 }
 
 fn invalid_lob_stream() -> QueryError {
-    error(crate::error::catalog::ER_GET_ERRNO, "corrupt LOB byte stream")
+    error(
+        crate::error::catalog::ER_GET_ERRNO,
+        "corrupt LOB byte stream",
+    )
 }
 
 /// Decode an existing raw LZ4 block with a bounded history window. The
@@ -1789,9 +1852,7 @@ fn visit_legacy_compressed_lob(
     stream: &mut OverflowStream<'_>,
     mut visit: impl FnMut(u64, &[u8]) -> Result<(), QueryError>,
 ) -> Result<(), QueryError> {
-    use crate::engine::executor::mem_budget::{
-        ControlledMemoryCategory, ControlledMemoryCharge,
-    };
+    use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
 
     const WINDOW: usize = 1 << 16;
 
@@ -1812,7 +1873,8 @@ fn visit_legacy_compressed_lob(
         Ok(len)
     }
 
-    let _charge = ControlledMemoryCharge::try_new(ControlledMemoryCategory::StorageScratch, WINDOW)?;
+    let _charge =
+        ControlledMemoryCharge::try_new(ControlledMemoryCategory::StorageScratch, WINDOW)?;
     let mut history = vec![0u8; WINDOW];
     let mut written = 0u64;
     let expected = stream.lob.total_len;
@@ -1834,7 +1896,9 @@ fn visit_legacy_compressed_lob(
         for _ in 0..literals {
             emit(&mut written, stream.byte()?, &mut history)?;
         }
-        let Some(low) = stream.next_byte()? else { break };
+        let Some(low) = stream.next_byte()? else {
+            break;
+        };
         let distance = u64::from(u16::from_le_bytes([low, stream.byte()?]));
         let matches = length(stream, token & 15)? + 4;
         if distance == 0 || distance > written || matches > expected - written {
@@ -1975,6 +2039,8 @@ static LOB_FULL_MATERIALIZATIONS_FOR_TEST: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 thread_local! { static FAIL_LOB_META_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+thread_local! { static FAIL_LOB_CHAIN_PAGE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 pub(crate) fn lob_full_materializations_for_test() -> u64 {

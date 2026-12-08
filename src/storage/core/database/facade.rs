@@ -570,7 +570,7 @@ impl Database {
             .max(native_clock)
             .max(crate::wal::read_source_clock(&data_dir)?);
         let prepared_metadata = collect_prepared_metadata_source(&scan.records)?;
-        let (txns, lock_manager) = TransactionManager::from_wal_source(&scan.records)?;
+        let (txns, mut lock_manager) = TransactionManager::from_wal_source(&scan.records)?;
         let min_retained_txn_id_seed = recovered_committed_txn_prefix_source(&scan.records, &txns)?;
         let mut retained_undo_txns = txns
             .active_undo_heads_with_txn()
@@ -750,6 +750,17 @@ impl Database {
         };
         let source_clock = log.lock().source_clock();
         source_clock.fetch_max(commit_hlc_seed, Ordering::Release);
+        let row_lock_signals = Arc::new(RowLockSignals::new());
+        let row_lock_parkers = Arc::new(RowLockParkers::new());
+        let row_lock_async_registry = Arc::new(crate::engine::api::AsyncRowLockRegistry::default());
+        let row_locks_sharded = Arc::new(ShardedRowLocks::with_notifications(
+            Arc::clone(&row_lock_signals),
+            Arc::clone(&row_lock_parkers),
+            Arc::clone(&row_lock_async_registry),
+        ));
+        if row_lock_sharding_enabled() {
+            lock_manager.sharded_rows = Some(Arc::clone(&row_locks_sharded));
+        }
         let mut db = Self {
             #[cfg(test)]
             lazy_fixture_heaps,
@@ -815,7 +826,7 @@ impl Database {
             sequences: crate::storage::sequence::SequenceManager::default(),
             lock_wait_mutex: Mutex::new(()),
             lock_wait_signal: Condvar::new(),
-            row_lock_async_registry: Arc::new(crate::engine::api::AsyncRowLockRegistry::default()),
+            row_lock_async_registry,
             lock_wait_waiters: AtomicU64::new(0),
             config: config.clone(),
             runtime_config: RwLock::new(runtime_config),
@@ -942,12 +953,13 @@ impl Database {
             undo_publish_lock_samples: AtomicU64::new(0),
             wait_events: Mutex::new(WaitEventHistory::default()),
             read_only_txn_count: AtomicU64::new(0),
-            row_lock_signals: RowLockSignals::new(),
-            row_lock_parkers: crate::storage::core::RowLockParkers::new(),
+            row_lock_signals,
+            row_lock_parkers,
             table_locks_sharded: crate::storage::core::ShardedTableLocks::new(),
-            row_locks_sharded: crate::storage::core::ShardedRowLocks::new(),
+            row_locks_sharded,
             row_lock_waiters: AtomicU64::new(0),
             commit_gc_counter: AtomicU64::new(0),
+            background_txn_gc_workers: AtomicUsize::new(0),
             // `MYDB_DDL_ASYNC=1` opts ADD INDEX into background-thread
             // backfill (see field doc in core.rs). Default false keeps
             // every existing CREATE INDEX → SELECT test working

@@ -2047,7 +2047,7 @@ impl Database {
     }
 
     pub(crate) fn lock_diagnostic_scope(&self) -> u64 {
-        &self.row_locks_sharded as *const ShardedRowLocks as usize as u64
+        Arc::as_ptr(&self.row_locks_sharded) as usize as u64
     }
 
     pub(crate) fn async_row_lock_timing_stats(
@@ -3339,7 +3339,9 @@ impl Database {
         let temporal_enabled = self.undo_retention_ms() > 0;
         let history_index_batch = if temporal_enabled {
             let batch = super::temporal::TemporalHistory::encode_history_index_batch(
-                self.txns_read()?.history_index_batch(txn_id),
+                // The registry log serializes this snapshot. Do not retain
+                // the global transaction-directory lease while waiting on it.
+                self.index_repair_state.writer_entries(txn_id),
             )?;
             self.temporal_history
                 .reserve_commit_capacity(txn_id, batch.len())?;
@@ -3738,7 +3740,19 @@ impl Database {
             })
     }
 
+    pub(crate) fn register_background_txn_gc(self: &Arc<Self>) -> BackgroundTxnGcGuard {
+        self.background_txn_gc_workers.fetch_add(1, Ordering::AcqRel);
+        BackgroundTxnGcGuard { database: Arc::clone(self) }
+    }
+
     fn maybe_gc_after_commit(&self) {
+        // The registered worker already drains slots and index repairs. Never
+        // make an arbitrary foreground COMMIT repeat its entire backlog.
+        // Its lifetime guard restores the direct-Database fallback on exit,
+        // including spawn failure and unwinding.
+        if self.background_txn_gc_workers.load(Ordering::Acquire) != 0 {
+            return;
+        }
         let n = self.commit_gc_counter.fetch_add(1, Ordering::Relaxed);
         // The engine's maintenance worker runs GC off the commit path. Keep a
         // coarse fallback for direct Database users/tests so slots remain
@@ -5757,6 +5771,7 @@ impl Database {
             index_build_serial_builds: INDEX_BUILD_SERIAL_BUILDS.load(Ordering::Relaxed),
             index_build_degree_downgrades: INDEX_BUILD_DEGREE_DOWNGRADES.load(Ordering::Relaxed),
             online_index_prepare_us: ONLINE_INDEX_PREPARE_US.load(Ordering::Relaxed),
+            online_index_write_drain_us: ONLINE_INDEX_WRITE_DRAIN_US.load(Ordering::Relaxed),
             online_index_replay_us: ONLINE_INDEX_REPLAY_US.load(Ordering::Relaxed),
             online_index_validation_us: ONLINE_INDEX_VALIDATION_US.load(Ordering::Relaxed),
             online_index_publish_us: ONLINE_INDEX_PUBLISH_US.load(Ordering::Relaxed),
@@ -6673,15 +6688,21 @@ impl Database {
             // Decide under the shared directory lock, then clear under the
             // registry latch alone: an exclusive directory lock here would
             // stall every concurrent BEGIN/COMMIT for the whole pass.
-            let writers = self
-                .txns
-                .read()
-                .obsolete_index_repair_writers(oldest_snapshot_scn);
-            self.index_repair_state.purge_finished(
-                &writers,
-                &self.index_repair_epochs,
-                &self.index_repair_version,
-            );
+            // Registry log shards can wait for active registrations. Collect
+            // identities before entering the transaction directory, and bound
+            // each shared-directory verdict batch independently of history size.
+            let ids = self.index_repair_state.writer_ids();
+            for batch in ids.chunks(1024) {
+                let writers = self
+                    .txns
+                    .read()
+                    .obsolete_index_repair_writers(batch.iter().copied(), oldest_snapshot_scn);
+                self.index_repair_state.purge_finished(
+                    &writers,
+                    &self.index_repair_epochs,
+                    &self.index_repair_version,
+                );
+            }
         }
         // Ledger pruning advances its availability baseline only when there
         // are no active readers. Existing TxnView values carry the baseline

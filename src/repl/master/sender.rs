@@ -521,9 +521,14 @@ where
             let resync = Resync {
                 new_start_lsn: match &err {
                     WalReaderError::Truncated { min_available, .. } => *min_available,
-                    _ => 0,
+                    _ => env.log.lock().min_available_lsn(),
                 },
-                reason: format!("WalReader open failed: {err:?}"),
+                reason: match err {
+                    WalReaderError::MissingLsn { requested } => {
+                        format!("source WAL is missing LSN {requested} within its advertised range")
+                    }
+                    _ => format!("WalReader open failed: {err:?}"),
+                },
             };
             let _ = protocol::write_frame_async(&mut writer, &Message::Resync(resync)).await;
             let _ = writer.flush().await;
@@ -650,6 +655,22 @@ where
                     )
                     .await;
                     let _ = writer.flush().await;
+                    return Ok(());
+                }
+                Err(WalReaderError::MissingLsn { requested }) => {
+                    let new_start_lsn = env.log.lock().min_available_lsn();
+                    protocol::write_frame_async(
+                        &mut writer,
+                        &Message::Resync(Resync {
+                            new_start_lsn,
+                            reason: format!(
+                                "source WAL is missing LSN {requested} within its advertised range"
+                            ),
+                        }),
+                    )
+                    .await
+                    .map_err(io_err)?;
+                    writer.flush().await.map_err(io_err)?;
                     return Ok(());
                 }
                 Err(WalReaderError::FutureLsn { .. }) => {

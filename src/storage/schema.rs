@@ -1947,7 +1947,7 @@ impl TableSchema {
         Ok(())
     }
 
-    fn rebuild_generated_column_runtime(&mut self) {
+    pub(crate) fn rebuild_generated_column_runtime(&mut self) {
         if !self
             .columns
             .iter()

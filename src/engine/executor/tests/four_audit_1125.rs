@@ -50,7 +50,7 @@ fn audit1125_regexp_search_region_all_operands() {
 #[test]
 fn audit1125_temporal_components_and_precision() {
     let (_dir, e, mut s) = fixture();
-    let r=rows(&e,&mut s,"SELECT CAST('00010101000000' AS DATETIME), CAST('1-01-01' AS DATE), CAST('-001-01-01' AS DATE), CAST('1 10' AS TIME), DATE_ADD('2020-01-01',INTERVAL '1.9' MICROSECOND)");
+    let r=rows(&e,&mut s,"SELECT CAST('00010101000000' AS DATETIME), CAST('1-01-01' AS DATE), CAST('-001-01-01' AS DATE), CAST('1 10' AS TIME), CAST('1 1' AS TIME), DATE_ADD('2020-01-01',INTERVAL '1.9' MICROSECOND)");
     let text: Vec<_> = r[0].iter().map(Value::to_display_string).collect();
     assert_eq!(
         text,
@@ -59,6 +59,7 @@ fn audit1125_temporal_components_and_precision() {
             "0001-01-01",
             "NULL",
             "34:00:00",
+            "00:00:01",
             "2020-01-01 00:00:00.000001"
         ]
     );

@@ -67,8 +67,8 @@ pub(crate) struct TxnRowState {
     /// True while this txn has an outstanding `waits_for` edge in the global
     /// deadlock graph; gates the global latch on the success path.
     pub(crate) waiting: bool,
-    /// The row this txn is currently blocked on (for cross-shard waiter
-    /// migration when it switches the row it waits on).
+    /// Retained row FIFO target. Its ticket can outlive the current wait edge
+    /// while a whole statement replays earlier row accesses.
     pub(crate) waiting_on: Option<(u64, RowId)>,
 }
 
@@ -89,6 +89,13 @@ pub(crate) struct ShardedRowLocks {
     row_shards: Box<[parking_lot::Mutex<RowShard>]>,
     txn_shards: Box<[parking_lot::Mutex<FastHashMap<u64, TxnRowState>>]>,
     mask: usize,
+    notifications: Option<RowQueueNotifications>,
+}
+
+struct RowQueueNotifications {
+    signals: Arc<RowLockSignals>,
+    parkers: Arc<RowLockParkers>,
+    asynchronous: Arc<crate::engine::api::AsyncRowLockRegistry>,
 }
 
 impl std::fmt::Debug for ShardedRowLocks {
@@ -124,11 +131,50 @@ impl ShardedRowLocks {
             row_shards: row_shards.into_boxed_slice(),
             txn_shards: txn_shards.into_boxed_slice(),
             mask: n - 1,
+            notifications: None,
+        }
+    }
+
+    pub(crate) fn with_notifications(
+        signals: Arc<RowLockSignals>,
+        parkers: Arc<RowLockParkers>,
+        asynchronous: Arc<crate::engine::api::AsyncRowLockRegistry>,
+    ) -> Self {
+        let mut locks = Self::new();
+        locks.notifications = Some(RowQueueNotifications {
+            signals,
+            parkers,
+            asynchronous,
+        });
+        locks
+    }
+
+    fn notify_withdrawn_wait(&self, key: (u64, RowId)) {
+        let Some(notifications) = &self.notifications else {
+            return;
+        };
+        let next = self
+            .row_shard(key)
+            .lock()
+            .row_waiters
+            .get(&key)
+            .and_then(|queue| queue.front())
+            .map(|waiter| waiter.txn_id);
+        // Enter notification latches only after releasing storage latches.
+        notifications.signals.notify_rows(std::iter::once(key.1));
+        if let Some(next) = next {
+            notifications.parkers.unpark(next);
+            notifications.asynchronous.notify(next);
         }
     }
 
     #[inline]
     fn row_shard(&self, key: (u64, RowId)) -> &parking_lot::Mutex<RowShard> {
+        &self.row_shards[self.row_shard_index(key)]
+    }
+
+    #[inline]
+    fn row_shard_index(&self, key: (u64, RowId)) -> usize {
         // Mix table and row identity. RowId is (page_id, slot_id, generation);
         // fold them with the table id so colliding physical ids across tables
         // land in different shards.
@@ -137,7 +183,24 @@ impl ShardedRowLocks {
         h ^= (r.page_id as u64).wrapping_mul(0xD1B54A32D192ED03);
         h ^= (r.slot_id as u64).wrapping_mul(0x94D049BB133111EB);
         h ^= h >> 29;
-        &self.row_shards[(h as usize) & self.mask]
+        (h as usize) & self.mask
+    }
+
+    /// Called under the wait-graph latch only after its recorded edges suggest
+    /// a cycle. Pin shards in ascending order so release/grant/FIFO changes
+    /// cannot create a cycle assembled from different moments in time.
+    pub(crate) fn with_deadlock_snapshot<R>(
+        &self,
+        inspect: impl FnOnce(&dyn Fn(u64, u64, RowId, LockMode) -> LockBlockers) -> R,
+    ) -> R {
+        let shards = self.row_shards.iter().map(|shard| shard.lock()).collect::<Vec<_>>();
+        inspect(&|waiter, table, row, mode| {
+            let key = (table, row);
+            match Self::compat(&shards[self.row_shard_index(key)], key, waiter, mode) {
+                LockOwnerCheck::Conflict(owners) => owners,
+                _ => LockBlockers::new(),
+            }
+        })
     }
 
     #[inline]
@@ -300,9 +363,16 @@ impl ShardedRowLocks {
             drop(shard);
             self.into_conflict(txn_id, key, owners, mode)
         } else {
+            // Eligibility is not a grant. Keep an existing FIFO ticket
+            // discoverable until the statement actually retries or cancels;
+            // clearing waiting_on here would orphan that queued entry.
+            let queued = shard
+                .row_waiters
+                .get(&key)
+                .is_some_and(|queue| queue.iter().any(|waiter| waiter.txn_id == txn_id));
             drop(shard);
             RowAcquireOutcome::Acquired {
-                cleared_wait: self.clear_waiting(txn_id, Some(key)),
+                cleared_wait: !queued && self.clear_waiting(txn_id, Some(key)),
             }
         }
     }
@@ -463,6 +533,12 @@ impl ShardedRowLocks {
             if let Some(held) = granted {
                 entry.log.push(held);
             }
+            // Statement replay may acquire earlier rows before reaching the
+            // contended row again. Those grants must not surrender its FIFO
+            // position; only the requested row or explicit cleanup ends it.
+            if entry.waiting_on.is_some_and(|waiting| waiting != key) {
+                return std::mem::take(&mut entry.waiting);
+            }
             (entry.waiting_on.take(), std::mem::take(&mut entry.waiting))
         };
         self.dequeue_stale_wait(txn_id, stale, Some(key));
@@ -475,7 +551,14 @@ impl ShardedRowLocks {
         let (stale, cleared) = {
             let mut map = self.txn_shard(txn_id).lock();
             match map.get_mut(&txn_id) {
-                Some(entry) => (entry.waiting_on.take(), std::mem::take(&mut entry.waiting)),
+                Some(entry) => {
+                    if key.is_some_and(|key| {
+                        entry.waiting_on.is_some_and(|waiting| waiting != key)
+                    }) {
+                        return std::mem::take(&mut entry.waiting);
+                    }
+                    (entry.waiting_on.take(), std::mem::take(&mut entry.waiting))
+                }
                 None => (None, false),
             }
         };
@@ -497,6 +580,8 @@ impl ShardedRowLocks {
         if let Some(stale) = stale.filter(|stale| Some(*stale) != granted) {
             let mut shard = self.row_shard(stale).lock();
             Self::dequeue_waiter(&mut shard, stale, txn_id);
+            drop(shard);
+            self.notify_withdrawn_wait(stale);
             self.diagnostic_event(
                 crate::util::lock_diagnostics::CANCEL_WAIT,
                 txn_id,
@@ -524,12 +609,7 @@ impl ShardedRowLocks {
             entry.waiting_on = Some(key);
             prev
         };
-        if let Some(prev_key) = prev {
-            if prev_key != key {
-                let mut shard = self.row_shard(prev_key).lock();
-                Self::dequeue_waiter(&mut shard, prev_key, txn_id);
-            }
-        }
+        self.dequeue_stale_wait(txn_id, prev, Some(key));
         self.diagnostic_event(crate::util::lock_diagnostics::WAIT, txn_id, key, _mode);
         RowAcquireOutcome::Conflict { owners }
     }
@@ -630,6 +710,12 @@ impl ShardedRowLocks {
             );
         }
         waiting_on
+    }
+
+    pub(crate) fn withdraw_row_wait(&self, txn_id: u64) {
+        if let Some(key) = self.clear_wait_row(txn_id) {
+            self.notify_withdrawn_wait(key);
+        }
     }
 
     pub(crate) fn blocked_waiting_row(&self, txn_id: u64) -> Option<(u64, RowId)> {
@@ -772,9 +858,17 @@ impl ShardedRowLocks {
             let stale = {
                 let mut map = self.txn_shard(txn_id).lock();
                 let entry = map.entry(txn_id).or_default();
+                let consumes_ticket = entry.waiting_on.is_none_or(|(table, row)| {
+                    table == table_id && acquired.contains(&row)
+                });
                 cleared_wait = std::mem::take(&mut entry.waiting);
+                let stale = if consumes_ticket {
+                    entry.waiting_on.take()
+                } else {
+                    None
+                };
                 entry.log.push(HeldLock::Rows(table_id, acquired));
-                entry.waiting_on.take()
+                stale
             };
             self.dequeue_stale_wait(txn_id, stale, None);
         }
@@ -1193,6 +1287,49 @@ pub(crate) fn row_lock_sharding_enabled() -> bool {
 #[cfg(test)]
 mod audit_reinstate_tests {
     use super::*;
+
+    #[test]
+    fn deadlock_detection_rechecks_released_owner_before_fifo_reentry() {
+        let rows = Arc::new(ShardedRowLocks::new());
+        let mut graph = TxnLockManager::default();
+        graph.sharded_rows = Some(Arc::clone(&rows));
+        let row = RowId::new(7, 0);
+        assert!(matches!(rows.try_acquire(1, 77, row, LockMode::Exclusive, true), RowAcquireOutcome::Acquired { .. }));
+        let RowAcquireOutcome::Conflict { owners } = rows.try_acquire(2, 77, row, LockMode::Exclusive, true) else { panic!("second locker must wait"); };
+        assert!(is_lock_wait_pending_error(&graph.record_row_lock_wait(2, owners, 77, row, LockMode::Exclusive).unwrap_err()));
+        // The old owner released its row while the front waiter has not retried.
+        // Reentering must queue behind that waiter, without inventing a cycle.
+        rows.release_txn(1);
+        let RowAcquireOutcome::Conflict { owners } = rows.try_acquire(1, 77, row, LockMode::Exclusive, true) else { panic!("FIFO reentry must wait"); };
+        let result = graph.record_row_lock_wait(1, owners, 77, row, LockMode::Exclusive);
+        assert!(result.as_ref().is_err_and(is_lock_wait_pending_error), "false deadlock: {result:?}");
+    }
+
+    #[test]
+    fn deadlock_snapshot_preserves_real_cross_row_and_unique_row_cycles() {
+        for mixed in [false, true] {
+            let rows = Arc::new(ShardedRowLocks::new());
+            let mut graph = TxnLockManager::default();
+            graph.sharded_rows = Some(Arc::clone(&rows));
+            let first = RowId::new(7, 0);
+            let second = RowId::new(8, 0);
+            if mixed {
+                graph.acquire_unique_key_lock(1, 77, "primary", &IndexKey::from(vec![KeyPart::Int(1)]), true, &|_| Some(TxnStatus::Active)).unwrap();
+            } else {
+                assert!(matches!(rows.try_acquire(1, 77, first, LockMode::Exclusive, true), RowAcquireOutcome::Acquired { .. }));
+            }
+            assert!(matches!(rows.try_acquire(2, 77, second, LockMode::Exclusive, true), RowAcquireOutcome::Acquired { .. }));
+            let RowAcquireOutcome::Conflict { owners } = rows.try_acquire(1, 77, second, LockMode::Exclusive, true) else { panic!("must wait"); };
+            assert!(is_lock_wait_pending_error(&graph.record_row_lock_wait(1, owners, 77, second, LockMode::Exclusive).unwrap_err()));
+            let error = if mixed {
+                graph.acquire_unique_key_lock(2, 77, "primary", &IndexKey::from(vec![KeyPart::Int(1)]), true, &|_| Some(TxnStatus::Active)).unwrap_err()
+            } else {
+                let RowAcquireOutcome::Conflict { owners } = rows.try_acquire(2, 77, first, LockMode::Exclusive, true) else { panic!("must wait"); };
+                graph.record_row_lock_wait(2, owners, 77, first, LockMode::Exclusive).unwrap_err()
+            };
+            assert!(error.is(crate::error::catalog::ER_LOCK_DEADLOCK), "mixed={mixed}: {error:?}");
+        }
+    }
 
     #[test]
     fn diagnostic_blockers_follow_live_fifo_predecessors_after_owner_release() {

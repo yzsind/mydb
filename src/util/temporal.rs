@@ -64,6 +64,19 @@ pub(crate) fn parse_time_fraction(text: &str) -> Result<u32, TimeParseError> {
 /// is capped at 839, a sentinel beyond the TIME endpoint; callers decide
 /// whether to saturate, reject, or use components in temporal arithmetic.
 pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseError> {
+    parse_time_duration_with_days(text, time_has_days(text))
+}
+
+fn time_has_days(text: &str) -> bool {
+    let text = text.trim_start();
+    text.split_once(|ch: char| ch.is_ascii_whitespace())
+        .is_some_and(|(_, tail)| {
+            let tail = tail.trim_start();
+            tail.len() > 1 && tail.as_bytes()[0].is_ascii_digit()
+        })
+}
+
+fn parse_time_duration_with_days(text: &str, has_days: bool) -> Result<TimeParts, TimeParseError> {
     let text = text.trim();
     let (neg, body) = if let Some(body) = text.strip_prefix('-') {
         (true, body)
@@ -111,7 +124,10 @@ pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseErro
         }
         (hour.min(839) as u32, minute, second)
     } else if main.bytes().any(|b| b.is_ascii_whitespace()) {
-        let mut fields = main.split_whitespace();
+        let mut fields = main.split_ascii_whitespace();
+        if !has_days {
+            return Err(TimeParseError::Syntax);
+        }
         let days = fields
             .next()
             .ok_or(TimeParseError::Syntax)?
@@ -163,6 +179,7 @@ pub(crate) fn parse_time_duration(text: &str) -> Result<TimeParts, TimeParseErro
 /// Parse the duration prefix used by SQL's permissive TIME conversion.
 /// Keep truncation separate from malformed fields and numeric overflow.
 pub(crate) fn parse_time_duration_prefix(text: &str) -> Result<(TimeParts, bool), TimeParseError> {
+    let has_days = time_has_days(text);
     let text = text.trim();
     let bytes = text.as_bytes();
     let mut end = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
@@ -186,7 +203,14 @@ pub(crate) fn parse_time_duration_prefix(text: &str) -> Result<(TimeParts, bool)
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
         return Err(TimeParseError::Syntax);
     }
-    let parts = parse_time_duration(&text[..end])?;
+    // With no colon, a one-byte suffix after the spaces is trailing
+    // text. A longer digit-led suffix introduces an hours field.
+    if !has_days && !text[..end].contains(':') {
+        if let Some(space) = text[..end].find(|ch: char| ch.is_ascii_whitespace()) {
+            end = space;
+        }
+    }
+    let parts = parse_time_duration_with_days(&text[..end], has_days)?;
     Ok((parts, end != text.len()))
 }
 

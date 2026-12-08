@@ -1496,6 +1496,9 @@ pub struct PlanTable {
     /// Committed INSERT minus DELETE rows since ANALYZE. UPDATE contributes
     /// zero. This is separate from the unsigned touched-row staleness counter.
     pub(crate) live_row_delta: i64,
+    /// Anticipated MVCC heap-validation mode, aligned with schema.indexes.
+    /// This is a physical access cost dependency, independent of memory load.
+    pub(crate) index_heap_visibility: Arc<[bool]>,
     pub partition_pruning: crate::storage::PartitionPruningPlan,
     /// Explicit PARTITION selection belongs to this table reference, including
     /// its alias. It must never constrain another scan or nested statement.
@@ -1518,6 +1521,7 @@ impl PlanTable {
             row_schema: Arc::new(OnceLock::new()),
             stats_sidecar_delta: 0,
             live_row_delta: 0,
+            index_heap_visibility: Arc::from([]),
             partition_pruning: crate::storage::PartitionPruningPlan::All,
             explicit_partition_storage_ids: None,
         }
@@ -1583,9 +1587,25 @@ impl PlanTable {
             row_schema: Arc::new(OnceLock::new()),
             stats_sidecar_delta: sidecar_delta,
             live_row_delta,
+            index_heap_visibility: Arc::from([]),
             partition_pruning: crate::storage::PartitionPruningPlan::All,
             explicit_partition_storage_ids: None,
         }
+    }
+
+    fn with_index_visibility(mut self, db: &Database) -> Self {
+        let write_intent = db.table_has_write_intent_for_cost(&self.schema);
+        self.index_heap_visibility = self
+            .schema
+            .indexes
+            .iter()
+            .map(|index| {
+                write_intent
+                    || db.index_visibility_requires_heap_for_cost(self.table_id, &index.name)
+            })
+            .collect::<Vec<_>>()
+            .into();
+        self
     }
 
     fn with_system_time(mut self, system_time: Option<crate::parser::SystemTimeAsOf>) -> Self {
@@ -1617,6 +1637,7 @@ fn plan_table_for_ref_if_resolved(db: &Database, table_ref: &TableRef) -> Option
             sidecar,
             live_delta,
         )
+        .with_index_visibility(db)
     })
 }
 
@@ -5492,8 +5513,13 @@ fn validate_select_in_column_scope(
     for (index, order_by) in select.order_by.iter().enumerate() {
         validate_expr_columns(db, &order_by.expr, &scope, Some(&aliases), true)?;
         if check_distinct_order && !distinct_order_is_selected(db, &order_by.expr, select, scope) {
-            return Err(error(crate::error::catalog::ER_FIELD_IN_ORDER_NOT_SELECT,
-                format!("Expression #{} of ORDER BY clause is not in SELECT list; this is incompatible with DISTINCT", index + 1)));
+            return Err(error(
+                crate::error::catalog::ER_FIELD_IN_ORDER_NOT_SELECT,
+                format!(
+                    "Expression #{} of ORDER BY clause is not in SELECT list; this is incompatible with DISTINCT",
+                    index + 1
+                ),
+            ));
         }
     }
     for window in &select.named_windows {
@@ -5744,8 +5770,10 @@ fn scope_table_for_ref(
         {
             validate_expr_columns(db, expr, &argument_scope, None, false)?;
             if expr_has_aggregate(expr) || expr_has_window_function(expr) {
-                return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    "aggregate and window functions in generate_series arguments require a scalar subquery"));
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "aggregate and window functions in generate_series arguments require a scalar subquery",
+                ));
             }
         }
         return Ok(ScopeTable {
@@ -7471,7 +7499,7 @@ fn rewrite_unused_left_join_as_anti(select: &Select, tables: &[PlanTable]) -> Op
             SelectItem::QualifiedWildcard(qualifier)
                 if matches_table(qualifier, &right.schema.name, right.alias.as_deref()) =>
             {
-                return None
+                return None;
             }
             SelectItem::Expr { expr, .. } => upper.push(expr),
             _ => {}
@@ -10722,6 +10750,7 @@ fn plan_table(db: &Database, table: &TableRef) -> Result<PlanTable, QueryError> 
     }
     Ok(
         PlanTable::with_sidecar(schema.id, schema, table.alias.clone(), sidecar, live_delta)
+            .with_index_visibility(db)
             .with_system_time(table.system_time.clone()),
     )
 }
@@ -11080,7 +11109,7 @@ fn build_series_kind(
                         scale,
                     })
                     .unwrap_or(crate::types::ColumnType::LongLong),
-            ))
+            ));
         }
     };
     let scale = a.1.max(b.1).max(c.1);
@@ -12123,7 +12152,7 @@ fn try_knn_vector_scan(
         if match_distance_call(order_expr).is_some() {
             crate::engine::api::push_statement_warning(
                 crate::error::ConditionLevel::Warning,
-                 crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+                crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
                 "descending vector distance requests farthest-first order and cannot use a nearest-neighbour vector index; falling back to a full sort",
             );
         }
@@ -12248,7 +12277,7 @@ fn try_knn_vector_scan(
     if hnsw_hint.is_some() && ivf_hint.is_some() {
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Warning,
-             crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+            crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
             "HNSW_EF and IVF_NPROBE cannot pin the same KNN scan simultaneously; choosing the lower-cost compatible index",
         );
     }
@@ -12341,7 +12370,7 @@ fn try_knn_vector_scan(
     if index.is_none() && (hnsw_hint.is_some() || ivf_hint.is_some()) {
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Warning,
-             crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+            crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
             "the requested algorithm-specific vector hint has no compatible index; falling back to an exact scan",
         );
     }
@@ -13001,8 +13030,10 @@ fn choose_scan(
                         .any(|n| n.eq_ignore_ascii_case(&i.name))
                 })
         {
-            return Err(error(crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "FORCE INDEX cannot use a partial index: query does not imply its WHERE predicate under the current expression settings"));
+            return Err(error(
+                crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                "FORCE INDEX cannot use a partial index: query does not imply its WHERE predicate under the current expression settings",
+            ));
         }
     }
     if table.sample.is_some() {
@@ -13647,6 +13678,10 @@ fn choose_scan(
                 qual_cpu,
             );
             if has_query_use_index
+                || hints.index_hints.iter().any(|hint| {
+                    matches!(hint.hint_type, IndexHintType::Force)
+                        && matches!(hint.scope, IndexHintScope::All | IndexHintScope::Join)
+                })
                 || total_rows <= 1_000.0
                 || plan_cost(&plan).weighted_total() < seq_compare_cost.weighted_total()
             {
@@ -15347,20 +15382,38 @@ fn choose_covering_index_scan(
         }
     }
     let index = best?;
-    // Covering index: full leaf walk, no heap fetch. Use the dedicated
-    // index-only cost formula so the cost reflects "read just the index"
-    // rather than the residual heap term that `index_range_scan` keeps
-    // even at correlation=1.0. The output width is the projected
-    // (required-column) width — *not* the full table row — so the per-row
-    // decode cost matches the projected seq-scan it is compared against in
-    // `choose_scan` (both emit the same columns) and the page-count
-    // difference is what decides.
+    // MVCC compensation disables the leaf-only visibility shortcut. Cost
+    // the heap probes that execution then performs instead of treating key
+    // coverage as proof that no heap access is necessary. Same-table write
+    // intent anticipates that mode before the first old-key retirement. The
+    // projected width matches the competing sequential scan's width.
     let row_width = projected_indices_for_referenced(table, required)
         .map(|indices| projected_row_width(table, Some(indices.as_slice())))
         .unwrap_or_else(|| operator_cost::estimated_row_width(&table.schema));
     let height = index_cost_height(&table.schema, index, total_rows);
     let leaf_pages = index_cost_leaf_pages(&table.schema, index, total_rows, total_rows);
-    let cost = operator_cost::index_fast_scan(ctx, height, leaf_pages, total_rows, row_width);
+    let requires_heap = table
+        .schema
+        .indexes
+        .iter()
+        .position(|candidate| candidate.name.eq_ignore_ascii_case(&index.name))
+        .and_then(|position| table.index_heap_visibility.get(position))
+        .copied()
+        .unwrap_or(false);
+    let cost = if requires_heap {
+        operator_cost::index_range_scan(
+            ctx,
+            height,
+            leaf_pages,
+            total_rows,
+            total_rows,
+            table_heap_pages_for_cost(&table.schema),
+            row_width,
+            index_cost_correlation(&table.schema, index),
+        )
+    } else {
+        operator_cost::index_fast_scan(ctx, height, leaf_pages, total_rows, row_width)
+    };
     if index.is_global() {
         let member_count = table.resolved_partition_storage_ids(None).map_or_else(
             || {
@@ -15504,6 +15557,9 @@ pub(crate) fn table_row_estimate(_db: &Database, table: &PlanTable) -> Result<f6
     // *touched*, not a signed live-row delta. Adding them to an analyzed
     // row_count makes UPDATE and DELETE grow a table forever. Keep the last
     // analyzed population as the estimate until auto-ANALYZE refreshes it.
+    // DDL can invalidate distribution statistics by clearing analyzed_at,
+    // without discarding that population baseline. Keep adding signed live
+    // deltas to a nonzero baseline in that state as well.
     // For a never-analyzed/previously-empty table, the touched-row counter is
     // still the only non-blocking population signal and is used as a
     // low-confidence bootstrap estimate.
@@ -15511,7 +15567,7 @@ pub(crate) fn table_row_estimate(_db: &Database, table: &PlanTable) -> Result<f6
     let modified = stats
         .modified_rows_since_analyze
         .saturating_add(table.stats_sidecar_delta);
-    let rows = if stats.analyzed_at_unix_ms.is_some() {
+    let rows = if stats.row_count != 0 || stats.analyzed_at_unix_ms.is_some() {
         (stats.row_count as i128 + table.live_row_delta as i128).max(0) as f64
     } else if table.live_row_delta != 0 {
         table.live_row_delta.max(0) as f64

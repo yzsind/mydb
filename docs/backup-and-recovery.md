@@ -194,9 +194,6 @@ damaged chunks.
 A job completes after its catalog commit is confirmed. Network and service
 errors are reported in the existing job and archive status fields. The source
 retains required WAL until its confirmed remote receipt has been saved locally.
-In continuous mode an idle remote stream publishes a new time fence at most
-once per 60 seconds. New WAL and explicit `BACKUP WAL` requests follow their
-normal archive paths.
 
 ## 3. Create and Confirm a Full Backup
 
@@ -253,6 +250,9 @@ SHOW MYDB BACKUP JOBS;
 Enabling the policy initially enters `WAITING_BASE`; no base ready for WAL continuation exists yet. Wait for the full backup job to reach `COMPLETED`, confirm `Lifecycle=ACTIVE`, and record `Stream_ID`. Before releasing the capture write barrier, the first base transfers responsibility for retaining WAL after its end position to the archive stream.
 
 The server then archives automatically. Periodic background checks do not guarantee a fixed one-second recovery point. Progress depends on job duration, load, disks, and error retries; use `Durable_Archived_LSN`, `Covered_Time`, and health status to assess it.
+
+An idle continuous stream publishes a time fence at most once per 60 seconds.
+New WAL and explicit `BACKUP WAL` requests can advance coverage immediately.
 
 If previous full backups were created with archiving disabled, create another full backup after enabling archiving to establish a new archive stream.
 
@@ -636,7 +636,7 @@ Output includes `requested_window_start`, `actual_history_start`, `delete_bases`
 
 Applying a pruning plan requires an exclusive repository lease. Direct query processes and other repository operations holding shared leases make it report busy; retry after those operations exit. Pruning stops on corrupt metadata, invalid coverage, or missing required keys. Do not manually delete bases, archives, or catalog records from the repository to free space.
 
-Pruning uses a durable plan. After interruption, repeating `prune --apply` continues processing leftover directories from committed deletions, complete unpublished artifacts, and recognizable temporary blobs. If a new archive has referenced a formerly orphaned blob, the retry preserves it. Private recovery, import, export, and initialization workspaces record ownership and hold file locks. Retrying the same target reclaims workspaces whose owners are gone; unknown files are not deleted as ordinary orphan blobs.
+Pruning uses a durable plan. After interruption, repeating `prune --apply` continues processing leftover directories from committed deletions, complete unpublished artifacts, and recognizable temporary blobs. A complete, never-published archive anchor may still be pinned by its source: garbage collection refuses to delete it and reports an error until source publication is recovered. Unpublished standalone bases remain eligible for cleanup. If a new archive has referenced a formerly orphaned blob, the retry preserves it. Private recovery, import, export, and initialization workspaces record ownership and hold file locks. Retrying the same target reclaims workspaces whose owners are gone; unknown files are not deleted as ordinary orphan blobs.
 
 ## 12. Routine Monitoring and Troubleshooting
 

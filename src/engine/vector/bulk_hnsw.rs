@@ -1414,9 +1414,9 @@ impl BulkHnsw {
         crate::engine::cancel::check_cancelled()?;
         Ok(())
     }
-    fn repair_connectivity(&self) -> Result<(), QueryError> {
+    fn repair_connectivity(&self) -> Result<usize, QueryError> {
         if self.rows.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let started = std::time::Instant::now();
         let timing = std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some();
@@ -1453,21 +1453,76 @@ impl BulkHnsw {
         let mut anchor = visit(self.entry, &mut seen, &mut pending, &mut neighbors)?;
         let mut scratch = Scratch::new(self.rows.len(), self.ef, self.m);
         let mut bridges = 0usize;
+        let mut searches = 0usize;
+        let mut leaf_cache_attempted = false;
+        let mut zero_leaves = None;
         for id in 0..self.rows.len() {
             if id % 64 == 0 {
                 crate::engine::cancel::check_cancelled()?;
             }
             if seen[id] == 0 {
                 self.refresh_prefetch();
+                // Coincident components can reuse an optimal construction-
+                // distance leaf. Cache only a bounded set of fingerprints;
+                // verify both its current leaf status and construction distance.
+                // A hash collision cannot select a nonzero-distance bridge.
+                // Dot distances have no zero lower bound and retain search.
+                if !leaf_cache_attempted {
+                    leaf_cache_attempted = true;
+                    if self.metric == Metric::L2
+                        || (self.metric == Metric::Cosine
+                            && (self.scan_codec.is_none() || self.native_online))
+                    {
+                        let capacity = self.rows.len().min(16_384);
+                        if let Some(charge) = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
+                            crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,
+                            capacity.saturating_mul(64),
+                        ) {
+                            let mut leaves = hashbrown::HashMap::<u64, u32, ahash::RandomState>::default();
+                            if leaves.try_reserve(capacity).is_ok() {
+                                let hash = leaves.hasher().hash_one(self.code(anchor));
+                                leaves.insert(hash, anchor);
+                                zero_leaves = Some((charge, leaves));
+                            }
+                        }
+                    }
+                }
+                let zero_leaf = zero_leaves.as_ref().and_then(|(_, leaves)| {
+                    let hash = leaves.hasher().hash_one(self.code(id as u32));
+                    leaves.get(&hash).copied().filter(|&leaf| {
+                        if seen[leaf as usize] != 1 {
+                            return false;
+                        }
+                        if self.distance(id as u32, leaf) != 0.0 {
+                            return false;
+                        }
+                        // An original query scored against a lossy scan code
+                        // can have positive error even for identical vectors.
+                        // Require an exact geometric optimum as well, rather
+                        // than treating the asymmetric estimate as a metric.
+                        self.scan_codec.is_none()
+                            || self.native_online
+                            || super::distance::ordering_distance(
+                                self.exact_row(id as u32),
+                                self.exact_row(leaf),
+                                self.metric,
+                            ) == 0.0
+                    })
+                });
                 // Connect near the new component rather than chaining unrelated
                 // components through an arbitrary leaf. Only discovery leaves
                 // are eligible, so pruning cannot destroy the existing tree.
-                if let Some(near) = self
-                    .search(id as u32, self.entry, 0, &mut scratch)?
-                    .into_iter()
-                    .find(|candidate| seen[candidate.id as usize] == 1)
-                {
-                    anchor = near.id;
+                if let Some(leaf) = zero_leaf {
+                    anchor = leaf;
+                } else {
+                    searches += 1;
+                    if let Some(near) = self
+                        .search(id as u32, self.entry, 0, &mut scratch)?
+                        .into_iter()
+                        .find(|candidate| seen[candidate.id as usize] == 1)
+                    {
+                        anchor = near.id;
+                    }
                 }
                 self.neighbors(anchor, 0, &mut neighbors);
                 // Only this leaf needs a spare edge. Preserve every other
@@ -1480,16 +1535,23 @@ impl BulkHnsw {
                 self.store_locked(anchor, 0, &neighbors);
                 seen[anchor as usize] = 2;
                 anchor = visit(id as u32, &mut seen, &mut pending, &mut neighbors)?;
+                if let Some((_, leaves)) = &mut zero_leaves {
+                    let hash = leaves.hasher().hash_one(self.code(anchor));
+                    if leaves.len() == self.rows.len().min(16_384) && !leaves.contains_key(&hash) {
+                        leaves.clear();
+                    }
+                    leaves.insert(hash, anchor);
+                }
                 bridges += 1;
             }
         }
         if timing {
             eprintln!(
-                "[hnsw] bounded connectivity: bridges={bridges} elapsed={:?}",
+                "[hnsw] bounded connectivity: bridges={bridges} searches={searches} elapsed={:?}",
                 started.elapsed()
             );
         }
-        Ok(())
+        Ok(searches)
     }
     pub(crate) fn release_codes(&mut self) -> usize {
         let bytes = self.codes.capacity()
@@ -2007,6 +2069,93 @@ mod tests {
                 .unwrap();
         }
         graph
+    }
+
+    #[test]
+    fn coincident_component_repair_reuses_optimal_zero_distance_leaf() {
+        let rows = 2048;
+        let mut graph = graph(rows, 3, true);
+        graph.build(4).unwrap();
+        graph.entry = 0;
+        for id in 0..rows as u32 {
+            graph.store_locked(id, 0, &[]);
+        }
+        let started = std::time::Instant::now();
+        let searches = graph.repair_connectivity().unwrap();
+        println!(
+            "coincident repair rows={rows} searches={searches} elapsed={:?}",
+            started.elapsed()
+        );
+        let mut reached = vec![false; rows];
+        let mut pending = vec![graph.entry];
+        let mut neighbors = Vec::new();
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut reached[id as usize], true) {
+                continue;
+            }
+            graph.neighbors(id, 0, &mut neighbors);
+            assert!(neighbors.len() <= graph.m * 2);
+            for &other in &neighbors {
+                assert_eq!(graph.distance(id, other), 0.0);
+            }
+            pending.extend(neighbors.iter().copied());
+        }
+        assert!(reached.into_iter().all(|value| value));
+        assert!(
+            searches <= 1,
+            "redundant zero-distance component searches: {searches}"
+        );
+    }
+
+    #[test]
+    fn scan_component_repair_uses_exact_coincidence_despite_estimation_error() {
+        let directory = temporary_directory();
+        let rows = 512;
+        let vector = [0.123, 0.617, -0.333];
+        let codec = ScanCodec::from_ranges(Metric::L2, &[-0.9; 3], &[0.9; 3]).unwrap();
+        let mut graph =
+            BulkHnsw::new_scan(rows, 3, Metric::L2, 4, 16, codec, directory.path(), true).unwrap();
+        for id in 0..rows {
+            graph
+                .push(
+                    RowId {
+                        page_id: id as u32,
+                        slot_id: 0,
+                    },
+                    &vector,
+                )
+                .unwrap();
+        }
+        graph.build(4).unwrap();
+        let mut scratch = Scratch::new(rows, graph.ef, graph.m);
+        graph.prepare_query(0, &mut scratch);
+        assert!(graph.query_distance(0, 1, &scratch) > 0.0);
+        assert_eq!(graph.distance(0, 1), 0.0);
+        graph.entry = 0;
+        for id in 0..rows as u32 {
+            graph.store_locked(id, 0, &[]);
+        }
+        let searches = graph.repair_connectivity().unwrap();
+        let mut reached = vec![false; rows];
+        let mut pending = vec![graph.entry];
+        let mut neighbors = Vec::new();
+        while let Some(id) = pending.pop() {
+            if std::mem::replace(&mut reached[id as usize], true) {
+                continue;
+            }
+            graph.neighbors(id, 0, &mut neighbors);
+            assert!(neighbors.len() <= graph.m * 2);
+            for &other in &neighbors {
+                assert_eq!(graph.exact_row(id), graph.exact_row(other));
+                assert_eq!(graph.distance(id, other), 0.0);
+            }
+            pending.extend(neighbors.iter().copied());
+        }
+        assert!(reached.into_iter().all(|value| value));
+        assert!(
+            searches <= 1,
+            "redundant scan component searches: {searches}"
+        );
     }
 
     #[test]

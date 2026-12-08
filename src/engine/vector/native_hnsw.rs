@@ -560,6 +560,8 @@ pub(crate) struct NativeHnsw {
     query_counters: super::query_stats::QueryCounters,
     #[cfg(test)]
     csr_build_failure: Mutex<Option<QueryError>>,
+    #[cfg(test)]
+    group_allocation_failure: AtomicBool,
 }
 
 impl NativeHnsw {
@@ -608,6 +610,8 @@ impl NativeHnsw {
             query_counters: super::query_stats::QueryCounters::default(),
             #[cfg(test)]
             csr_build_failure: Mutex::new(None),
+            #[cfg(test)]
+            group_allocation_failure: AtomicBool::new(false),
         })
     }
     fn definition_bytes(&self) -> Result<Vec<u8>, QueryError> {
@@ -2654,6 +2658,21 @@ impl NativeHnsw {
                     .saturating_sub(self.quantizer().unwrap().record_len()),
             )?;
         }
+        // Reserve group ownership before persisting or publishing a node.
+        #[cfg(test)]
+        if self.group_allocation_failure.swap(false, Ordering::Relaxed) {
+            return Err(crate::error::catalog::ER_OUTOFMEMORY
+                .error("injected HNSW group allocation failure"));
+        }
+        state
+            .groups
+            .try_reserve(1)
+            .map_err(|_| codec::vector_err("native HNSW group allocation failed"))?;
+        let mut members = Vec::new();
+        members
+            .try_reserve(1)
+            .map_err(|_| codec::vector_err("native HNSW posting allocation failed"))?;
+        members.push(id);
         let vid = if let Some(file) = &self.file {
             file.append_native_node(0, row, level, &payload.payload, group as u64)?
         } else {
@@ -2689,15 +2708,6 @@ impl NativeHnsw {
                 Vec::new()
             },
         });
-        state
-            .groups
-            .try_reserve(1)
-            .map_err(|_| codec::vector_err("native HNSW group allocation failed"))?;
-        let mut members = Vec::new();
-        members
-            .try_reserve(1)
-            .map_err(|_| codec::vector_err("native HNSW posting allocation failed"))?;
-        members.push(id);
         let next_collision = state.group_heads.insert(hash, group);
         state.groups.push(NavigationGroup {
             representative: id,
@@ -3174,6 +3184,37 @@ mod duplicate_regressions {
         edges.push(1).unwrap();
         assert_eq!(edges.get(0), 65_536);
         assert_eq!(edges.get(1), 1);
+    }
+
+    #[test]
+    fn audit_20261207_group_allocation_failure_keeps_graph_reusable() {
+        let graph = NativeHnsw::new(VectorDataType::Float32, 2, Metric::L2, 4, 16, None).unwrap();
+        let row = RowId {
+            page_id: 1,
+            slot_id: 0,
+        };
+        let value = codec::parse_text("[1,2]").unwrap();
+        graph
+            .group_allocation_failure
+            .store(true, Ordering::Relaxed);
+        let err = graph.insert(row, value.clone()).unwrap_err();
+        assert!(err.is(crate::error::catalog::ER_OUTOFMEMORY));
+        {
+            let state = graph.state.read();
+            assert!(state.nodes.is_empty(), "failed allocation published a node");
+            assert!(state.groups.is_empty());
+            assert!(state.rows.is_empty());
+            assert!(state.by_vid.is_empty());
+            assert!(state.entry.is_none());
+        }
+        graph.insert(row, value.clone()).unwrap();
+        graph.prepare_csr().unwrap();
+        let request = VectorSearchRequest {
+            candidate_limit: 1,
+            rerank_limit: 1,
+            effort: super::super::VectorSearchEffort::Hnsw { ef: 16 },
+        };
+        assert_eq!(graph.search(&value, request).unwrap().candidates[0].0, row);
     }
 
     #[test]

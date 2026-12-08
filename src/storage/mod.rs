@@ -2,6 +2,8 @@ pub(crate) mod capture;
 pub(crate) mod catalog;
 pub(crate) mod control;
 mod core;
+#[cfg(test)]
+pub(crate) use core::online_index_cutover_test_hook;
 pub(crate) use core::take_buffered_txn_begin;
 pub(crate) use core::MappedVectorNavigation;
 pub(crate) use core::BTREE_MAX_PAGE_KEY_BYTES;
@@ -35,6 +37,8 @@ mod temporal;
 pub mod vector_config;
 pub use recovery_context::DatabaseOpenMode;
 mod txn;
+#[cfg(test)]
+pub(crate) use txn::index_repair_cleanup_test_hook;
 pub(crate) use txn::{metadata_wait_timeout, MetadataWaitTimeoutGuard};
 pub(crate) use txn::{DataLockRetry, LockWaitResource};
 mod undo;

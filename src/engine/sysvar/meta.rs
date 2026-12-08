@@ -145,6 +145,10 @@ pub enum DataType {
         min: u64,
         max: u64,
     },
+    UIntClamped {
+        min: u64,
+        max: u64,
+    },
     Double {
         min: f64,
         max: f64,
@@ -226,7 +230,7 @@ impl DataType {
                 }
                 Ok(SysVarValue::Int(n as i64))
             }
-            DataType::UInt { min, max } => {
+            DataType::UInt { min, max } | DataType::UIntClamped { min, max } => {
                 let n: i128 = match &raw {
                     SysVarValue::UInt(u) => *u as i128,
                     SysVarValue::Int(i) => *i as i128,
@@ -237,6 +241,18 @@ impl DataType {
                     }
                     _ => return Err(wrong_value_for_var(name, &raw.to_display_string())),
                 };
+                if matches!(self, DataType::UIntClamped { .. })
+                    && (n < i128::from(*min) || n > i128::from(*max))
+                {
+                    crate::engine::api::push_statement_warning(
+                        crate::error::ConditionLevel::Warning,
+                        crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+                        format!("Truncated incorrect {name} value: '{n}'"),
+                    );
+                    return Ok(SysVarValue::UInt(
+                        n.clamp(i128::from(*min), i128::from(*max)) as u64,
+                    ));
+                }
                 if n < 0 {
                     return Err(out_of_range(name, &n.to_string()));
                 }
@@ -588,7 +604,7 @@ impl SysVarDef {
         self.select_type.unwrap_or(match self.data_type {
             DataType::Bool => SelectType::Bool,
             DataType::Int { .. } => SelectType::Int,
-            DataType::UInt { .. } => SelectType::UInt,
+            DataType::UInt { .. } | DataType::UIntClamped { .. } => SelectType::UInt,
             DataType::Double { .. } => SelectType::Double,
             _ => SelectType::Text,
         })

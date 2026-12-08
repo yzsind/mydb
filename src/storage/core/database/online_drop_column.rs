@@ -4,15 +4,13 @@
 // barrier. Projecting historical index operations directly is unsafe: deleting
 // an obsolete (dropped, retained) key can erase a still-live retained key.
 
-#[cfg(test)]
 static DROP_COLUMN_LOCK_HOLD_US: AtomicU64 = AtomicU64::new(0);
+static DROP_COLUMN_LOCK_HOLD_MAX_US: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
 struct DropColumnHoldTimer {
     started: Instant,
 }
 
-#[cfg(test)]
 impl DropColumnHoldTimer {
     fn start() -> Self {
         Self {
@@ -21,17 +19,22 @@ impl DropColumnHoldTimer {
     }
 }
 
-#[cfg(test)]
 impl Drop for DropColumnHoldTimer {
     fn drop(&mut self) {
-        DROP_COLUMN_LOCK_HOLD_US.fetch_add(
-            self.started.elapsed().as_micros().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
+        let us = self.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        DROP_COLUMN_LOCK_HOLD_US.fetch_add(us, Ordering::Relaxed);
+        DROP_COLUMN_LOCK_HOLD_MAX_US.fetch_max(us, Ordering::Relaxed);
     }
 }
 
 impl Database {
+    pub(crate) fn online_drop_column_perf_snapshot(&self) -> [u64; 2] {
+        [
+            DROP_COLUMN_LOCK_HOLD_US.load(Ordering::Relaxed),
+            DROP_COLUMN_LOCK_HOLD_MAX_US.load(Ordering::Relaxed),
+        ]
+    }
+
     #[cfg(test)]
     pub(crate) fn drop_column_hold_us_for_test(&self) -> u64 {
         DROP_COLUMN_LOCK_HOLD_US.load(Ordering::Relaxed)
@@ -208,7 +211,6 @@ impl Database {
                     "ddl/drop-column/shared-build",
                 )?;
             }
-            #[cfg(test)]
             let prepare_hold = DropColumnHoldTimer::start();
             self.try_online_index_data_barrier_mode(txn.txn_id, &ids, true)?;
             job = Some(self.register_ddl_job_with_subject(
@@ -243,7 +245,6 @@ impl Database {
             }
             self.release_mdl_duration(owner, MdlDuration::Transaction);
             self.notify_non_row_lock_waiters();
-            #[cfg(test)]
             drop(prepare_hold);
             #[cfg(test)]
             self.pause_ddl_backfill_for_test();
@@ -261,6 +262,7 @@ impl Database {
             // each touched row on a heavily partitioned table.
             targets.sort_unstable_by_key(|target| target.table.id);
             Self::set_alter_copy_job_state(job, "CATCH_UP");
+            let mut reader_drain = None;
             for attempt in 0..64 {
                 Self::check_alter_copy_cancelled(job)?;
                 let read = TxnView {
@@ -285,7 +287,6 @@ impl Database {
                     hook.pause();
                 }
                 self.online_index_barrier(&source, owner, false)?;
-                #[cfg(test)]
                 let hold = DropColumnHoldTimer::start();
                 self.try_online_index_data_barrier(txn.txn_id, &ids)?;
                 // Never wait for an unrelated cleanup I/O while holding table X.
@@ -295,6 +296,9 @@ impl Database {
                     None
                 };
                 let Some(_cleanup) = cleanup else {
+                    if reader_drain.is_none() {
+                        reader_drain = Some(self.retain_online_reader_drain(&source, owner)?);
+                    }
                     for id in &ids {
                         self.table_locks_sharded
                             .downgrade_exclusive_to_shared_mode(
@@ -309,7 +313,6 @@ impl Database {
                     }
                     self.release_mdl_duration(owner, MdlDuration::Transaction);
                     self.notify_non_row_lock_waiters();
-                    #[cfg(test)]
                     drop(hold);
                     if attempt == 63 {
                         return Err(error(
@@ -620,7 +623,7 @@ impl Database {
                 let mut target = OnlineIndexTarget {
                     table: leaf.clone(),
                     index,
-                    log: Arc::new(OnlineIndexBuildLog::new()),
+                    log: Arc::new(OnlineIndexBuildLog::new(self.data_dir())),
                     _capture: capture,
                     file: Some(file),
                     validation_initialized: false,

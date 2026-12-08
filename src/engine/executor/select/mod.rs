@@ -3995,7 +3995,7 @@ fn execute_select_inner(
                     plan_deps_match_catalog(db, deps) && plan_object_deps_match_catalog(db, obj)
                 },
                 |cached| {
-                    cached.zone_pruning_current(db)
+                    cached.access_cost_current(db)
                         && if plan_contains_cte_scan(&cached.physical) {
                             reusable_cte_lookup_pipeline(&cached.physical)
                         } else {

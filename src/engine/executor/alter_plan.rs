@@ -102,6 +102,22 @@ pub(super) fn plan_persistent_alter(
             _ => {}
         }
     }
+    // The private candidate can validate AUTO_INCREMENT and its new
+    // supporting index together before making either change visible.
+    candidate_binding |= stmt.actions.iter().any(|action| {
+        let column = match action {
+            AlterAction::ModifyColumn(column)
+            | AlterAction::ChangeColumn {
+                new_def: column, ..
+            } if column.auto_increment => column,
+            _ => return false,
+        };
+        stmt.actions.iter().any(|action| matches!(
+            action,
+            AlterAction::AddIndex(index)
+                if index.columns.first().is_some_and(|name| name.eq_ignore_ascii_case(&column.name))
+        ))
+    });
     let mut required = if candidate_binding {
         AlterAlgorithm::Copy
     } else {

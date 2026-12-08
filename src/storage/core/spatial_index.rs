@@ -339,12 +339,18 @@ impl SpatialCursor {
     }
 }
 
+#[derive(Debug)]
+struct RowLocation {
+    leaf: u64,
+    entries: u32,
+}
+
 #[derive(Debug, Default)]
 enum Locator {
     #[default]
     Uninitialized,
     Ready {
-        rows: HashMap<u64, u64>,
+        rows: HashMap<u64, RowLocation>,
         charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
     },
     Disabled,
@@ -356,14 +362,45 @@ impl Locator {
         };
         if rows.len() == rows.capacity() && !rows.contains_key(&row) {
             let additional = rows.capacity().max(64);
-            if charge.try_grow(additional.saturating_mul(40)).is_err()
+            if charge.try_grow(additional.saturating_mul(56)).is_err()
                 || rows.try_reserve(additional).is_err()
             {
                 *self = Self::Disabled;
                 return;
             }
         }
-        rows.insert(row, leaf);
+        let location = rows.entry(row).or_insert(RowLocation { leaf, entries: 0 });
+        location.entries = location.entries.saturating_add(1);
+        location.leaf = if location.entries == 1 { leaf } else { 0 };
+    }
+
+    fn remove(&mut self, row: u64) {
+        let Self::Ready { rows, .. } = self else {
+            return;
+        };
+        if let Some(location) = rows.get_mut(&row) {
+            // Saturation retains a conservative presence hint forever.
+            if location.entries == u32::MAX {
+                return;
+            }
+            if location.entries > 1 {
+                location.entries -= 1;
+                // The deleted version may have occupied the cached leaf.
+                location.leaf = 0;
+            } else {
+                rows.remove(&row);
+            }
+        }
+    }
+
+    fn relocate(&mut self, row: u64, leaf: u64) {
+        if let Self::Ready { rows, .. } = self {
+            if let Some(location) = rows.get_mut(&row) {
+                if location.entries == 1 {
+                    location.leaf = leaf;
+                }
+            }
+        }
     }
 }
 
@@ -465,7 +502,7 @@ impl SpatialIndexFile {
         let Some(charge) =
             crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
                 crate::engine::executor::mem_budget::ControlledMemoryCategory::DerivedCache,
-                2560,
+                3584,
             )
         else {
             *locator = Locator::Disabled;
@@ -505,7 +542,14 @@ impl SpatialIndexFile {
     }
     fn cached_leaf(&self, item: Item) -> Option<Option<u64>> {
         match &*self.locator.lock() {
-            Locator::Ready { rows, .. } => Some(rows.get(&item.pointer).copied()),
+            Locator::Ready { rows, .. } => match rows.get(&item.pointer) {
+                None => Some(None),
+                Some(location) if location.entries == 1 && location.leaf != 0 => {
+                    Some(Some(location.leaf))
+                }
+                // Different MVCC keys for one row may reside in different leaves.
+                Some(_) => None,
+            },
             _ => None,
         }
     }
@@ -640,10 +684,11 @@ impl SpatialIndexFile {
         }
         {
             let mut locator = self.locator.lock();
-            if let Locator::Ready { rows, .. } = &mut *locator {
-                for (kind, item) in changes {
-                    if *kind == WalIndexOpKind::Delete {
-                        rows.remove(&item.pointer);
+            for (kind, item) in changes {
+                match kind {
+                    WalIndexOpKind::Delete => locator.remove(item.pointer),
+                    WalIndexOpKind::Insert => {
+                        locator.insert(item.pointer, single_leaf_id.unwrap_or(0))
                     }
                 }
             }
@@ -653,7 +698,7 @@ impl SpatialIndexFile {
                     // decoding and rehashing the entire leaf on each write.
                     for (kind, item) in changes {
                         if *kind == WalIndexOpKind::Insert {
-                            locator.insert(item.pointer, id);
+                            locator.relocate(item.pointer, id);
                         }
                     }
                 } else {
@@ -661,7 +706,7 @@ impl SpatialIndexFile {
                         let bytes = self.read(id)?;
                         if bytes[24] == 1 && read_u16(&bytes, 26) == 0 {
                             for item in Node::decode(&bytes)?.items {
-                                locator.insert(item.pointer, id);
+                                locator.relocate(item.pointer, id);
                             }
                         }
                     }
@@ -1441,11 +1486,15 @@ impl<'a> Edit<'a> {
         }
         let n = self.node(id)?;
         if n.level == 0 {
-            return Ok(n
+            let found = n
                 .items
                 .iter()
                 .position(|e| e.pointer == item.pointer && e.mbr.equals(&item.mbr))
-                .map(|i| (id, i)));
+                .map(|i| (id, i));
+            if found.is_some() && self.pages.is_empty() {
+                self.tree.locator.lock().relocate(item.pointer, id);
+            }
+            return Ok(found);
         }
         for (i, e) in n.items.iter().enumerate() {
             if e.mbr.contains(&item.mbr) {
@@ -1819,6 +1868,131 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn spatial_index_locator_preserves_multiple_keys_for_one_row() {
+        let dir = directory();
+        let tree = open(dir.path(), true);
+        tree.apply(0, (0..1800).map(|i| entry(i, WalIndexOpKind::Insert)))
+            .unwrap();
+        let original = entry(7, WalIndexOpKind::Insert);
+        let another = IndexBatchEntry {
+            key: key(Mbr::new(1_000_000.0, 1_000_000.0, 1_000_001.0, 1_000_001.0)),
+            ..original.clone()
+        };
+        tree.apply(0, [another.clone(), original.clone()]).unwrap();
+        tree.validate().unwrap();
+        assert_eq!(tree.entries().unwrap().len(), 1801);
+        tree.apply(
+            0,
+            [IndexBatchEntry {
+                kind: WalIndexOpKind::Delete,
+                ..original.clone()
+            }],
+        )
+        .unwrap();
+        let entries = tree.entries().unwrap();
+        assert_eq!(entries.len(), 1800);
+        assert!(!entries
+            .iter()
+            .any(|e| e.1 == original.row_id && e.0 == original.key));
+        assert!(entries
+            .iter()
+            .any(|e| e.1 == another.row_id && e.0 == another.key));
+        tree.apply(0, [original.clone(), another.clone()]).unwrap();
+        tree.validate().unwrap();
+        tree.flush().unwrap();
+        drop(tree);
+        let tree = open(dir.path(), false);
+        tree.apply(
+            0,
+            [
+                IndexBatchEntry {
+                    kind: WalIndexOpKind::Delete,
+                    ..another
+                },
+                original,
+            ],
+        )
+        .unwrap();
+        tree.validate().unwrap();
+        assert_eq!(tree.entries().unwrap().len(), 1800);
+    }
+
+    #[test]
+    fn spatial_index_locator_matches_version_set_through_bulk_replay_and_splits() {
+        let dir = directory();
+        let mut tree = open(dir.path(), true);
+        let mut baseline = (0..1800)
+            .map(|i| {
+                let e = entry(i, WalIndexOpKind::Insert);
+                IndexEntry {
+                    key: e.key,
+                    row_id: e.row_id,
+                }
+            })
+            .collect::<Vec<_>>();
+        baseline.sort();
+        let mut expected = baseline
+            .iter()
+            .map(|e| (e.key.clone(), e.row_id))
+            .collect::<HashSet<_>>();
+        tree.build_sorted(baseline.into_iter().map(Ok)).unwrap();
+        let mut random = 0x62a93c17u64;
+        for step in 0..1600 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let row = ((random >> 32) % 8) as u32;
+            let version = ((random >> 40) % 48) as u32;
+            let x = (version * 137) as f64;
+            let y = (row * 23) as f64;
+            let key = key(Mbr::new(x, y, x + 2.0, y + 3.0));
+            let row_id = entry(row, WalIndexOpKind::Insert).row_id;
+            if random & 4 == 0 {
+                expected.remove(&(key.clone(), row_id));
+                tree.apply(
+                    0,
+                    [IndexBatchEntry {
+                        kind: WalIndexOpKind::Delete,
+                        key,
+                        row_id,
+                    }],
+                )
+                .unwrap();
+            } else {
+                expected.insert((key.clone(), row_id));
+                if step % 3 == 0 {
+                    tree.insert_many(0, vec![(key.clone(), row_id), (key, row_id)])
+                        .unwrap();
+                } else {
+                    let e = IndexBatchEntry {
+                        kind: WalIndexOpKind::Insert,
+                        key,
+                        row_id,
+                    };
+                    tree.apply(0, [e.clone(), e]).unwrap();
+                }
+            }
+            if step % 100 == 0 {
+                tree.validate().unwrap();
+                let actual = tree.entries().unwrap();
+                assert_eq!(actual.len(), expected.len(), "step {step}");
+                assert_eq!(
+                    actual.into_iter().collect::<HashSet<_>>(),
+                    expected,
+                    "step {step}"
+                );
+            }
+            if step == 799 {
+                tree.flush().unwrap();
+                drop(tree);
+                tree = open(dir.path(), false);
+            }
+        }
+        tree.validate().unwrap();
+        let actual = tree.entries().unwrap();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual.into_iter().collect::<HashSet<_>>(), expected);
+    }
+
     #[test]
     fn spatial_index_persisted_split_delete_reuse_and_reopen() {
         let dir = directory();

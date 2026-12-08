@@ -71,6 +71,7 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
     let async_row_timing = db.async_row_lock_timing_stats();
     let ddl_copy = db.ddl_copy_perf_snapshot();
     let online_constraint = db.online_constraint_perf_snapshot();
+    let online_drop_column = db.online_drop_column_perf_snapshot();
     let load_shadow = db.load_shadow_perf_snapshot();
     let index_build_extended = crate::storage::index_build_extended_perf_snapshot();
     let connection_metrics = crate::mysql::server::connection_metrics();
@@ -296,6 +297,8 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         "index_build_parallel_builds" => status.index_build_parallel_builds.to_string(),
         "index_build_serial_builds" => status.index_build_serial_builds.to_string(),
         "index_build_degree_downgrades" => status.index_build_degree_downgrades.to_string(),
+        "online_drop_column_lock_hold_us" => online_drop_column[0].to_string(),
+        "online_drop_column_lock_hold_max_us" => online_drop_column[1].to_string(),
         "online_constraint_lock_hold_us" => online_constraint[0].to_string(),
         "online_constraint_lock_hold_max_us" => online_constraint[1].to_string(),
         "online_constraint_scanned_rows" => online_constraint[2].to_string(),
@@ -310,6 +313,7 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         "online_constraint_baseline_parallel_runs" => online_constraint[11].to_string(),
         "online_constraint_baseline_workers_peak" => online_constraint[12].to_string(),
         "online_index_prepare_us" => status.online_index_prepare_us.to_string(),
+        "online_index_write_drain_us" => status.online_index_write_drain_us.to_string(),
         "online_index_replay_us" => status.online_index_replay_us.to_string(),
         "online_index_validation_us" => status.online_index_validation_us.to_string(),
         "online_index_publish_us" => status.online_index_publish_us.to_string(),

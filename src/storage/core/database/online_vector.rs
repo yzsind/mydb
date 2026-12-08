@@ -126,7 +126,16 @@ impl<'a> PrivateVectorIndexBuild<'a> {
     }
 
     fn replay(&mut self) -> Result<(), QueryError> {
+        self.replay_with_budget(None)
+    }
+
+    fn replay_with_budget(&mut self, budget: Option<&OnlineIndexCutoverBudget>) -> Result<(), QueryError> {
+        if let Some(budget) = budget { budget.check()?; }
         let batch = self.registration.take_private()?;
+        self.replay_batch(batch, budget)
+    }
+
+    fn replay_batch(&mut self, batch: VectorBuildDelta, budget: Option<&OnlineIndexCutoverBudget>) -> Result<(), QueryError> {
         if !batch.ops.is_empty() {
             self.dirty = true;
             self.pages_dirty = true;
@@ -137,6 +146,7 @@ impl<'a> PrivateVectorIndexBuild<'a> {
         let cosine =
             self.index.vector_meta_for_table(&self.table).metric_enum() == vector::Metric::Cosine;
         for (&row_id, (_, value)) in &batch.ops {
+            if let Some(budget) = budget { budget.check()?; }
             crate::engine::cancel::check_cancelled()?;
             if cosine && value.as_ref().is_some_and(vector::distance::typed_is_zero) {
                 return Err(vector::vector_err(
@@ -158,8 +168,10 @@ impl<'a> PrivateVectorIndexBuild<'a> {
             });
             size = size.saturating_add(bytes);
             graph.replace_row(row_id, value.clone())?;
+            if let Some(budget) = budget { budget.check()?; }
         }
         self.log_batch(&mut entries)?;
+        if let Some(budget) = budget { budget.check()?; }
         Ok(())
     }
 
@@ -226,14 +238,17 @@ impl<'a> PrivateVectorIndexBuild<'a> {
         Ok(())
     }
 
-    fn needs_model_training(&self) -> Result<bool, QueryError> {
-        let graph = self.graph.as_ref().unwrap();
-        let pending = match graph.as_ref() {
+    fn model_training_pending(&self) -> bool {
+        match self.graph.as_ref().unwrap().as_ref() {
             VectorGraph::NativeHnsw(native) => native.quantization_pending(),
             VectorGraph::NativeIvf(native) => native.quantization_pending(),
             _ => false,
-        };
-        if !pending {
+        }
+    }
+
+    fn needs_model_training(&self) -> Result<bool, QueryError> {
+        let graph = self.graph.as_ref().unwrap();
+        if !self.model_training_pending() {
             return Ok(false);
         }
         let minimum = match &self.index.vector.as_ref().unwrap().quantization {
@@ -313,6 +328,15 @@ impl Database {
 
 impl VectorBuildRegistration<'_> {
     fn take_private(&self) -> Result<VectorBuildDelta, QueryError> {
+        self.take_private_if_bounded(usize::MAX, usize::MAX)?
+            .ok_or_else(vector::persistence::corrupt)
+    }
+
+    fn take_private_if_bounded(
+        &self,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<Option<VectorBuildDelta>, QueryError> {
         let mut deltas = self.db.vector_build_deltas.lock();
         let delta = deltas
             .get_mut(&self.key)
@@ -326,10 +350,15 @@ impl VectorBuildRegistration<'_> {
                 "vector build delta exceeded its memory admission",
             ));
         }
+        if delta.ops.len() > max_rows
+            || delta.charge.as_ref().map_or(0, |charge| charge.bytes()) > max_bytes
+        {
+            return Ok(None);
+        }
         let batch = std::mem::take(delta);
         delta.builders = batch.builders;
         delta.next_seq = batch.next_seq;
-        Ok(batch)
+        Ok(Some(batch))
     }
 }
 
@@ -357,7 +386,13 @@ impl Database {
 #[cfg(test)]
 static ONLINE_VECTOR_MODEL_RETRIES: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
+static ONLINE_INDEX_TAIL_RETRIES: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
 impl Database {
+    pub(crate) fn online_index_tail_retries_for_test(&self) -> u64 {
+        ONLINE_INDEX_TAIL_RETRIES.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn vector_model_retries_for_test(&self) -> u64 {
         ONLINE_VECTOR_MODEL_RETRIES.load(Ordering::Relaxed)
     }

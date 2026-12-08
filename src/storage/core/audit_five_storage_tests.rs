@@ -95,6 +95,38 @@ fn audit_five_lob_extent_meta_failure_preserves_free_chain() {
 }
 
 #[test]
+fn audit_20261207_failed_lob_chain_returns_every_reserved_page() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
+    let id = m3_lob_table(&db);
+    db.with_overflow_mut(id, |lob| {
+        let live = lob.allocate_chain_compressible(b"keep live", false)?;
+        let original_pages = lob.page_count;
+        for failed_page in [1, 2, 5] {
+            FAIL_LOB_CHAIN_PAGE.with(|page| page.set(failed_page));
+            assert!(lob
+                .allocate_chain_compressible(&vec![8; OVFL_PAGE_PAYLOAD * 5], false)
+                .is_err());
+            assert_eq!(
+                lob.free_count, 5,
+                "reservation leaked at page {failed_page}"
+            );
+            assert_eq!(lob.count_free_list()?, 5);
+            assert_eq!(lob.page_count, original_pages + 5);
+            assert_eq!(lob.read_chain(live)?, b"keep live");
+        }
+        let value = vec![9; OVFL_PAGE_PAYLOAD * 5];
+        let reused = lob.allocate_chain_compressible(&value, false)?;
+        assert_eq!(lob.page_count, original_pages + 5);
+        assert_eq!(lob.free_count, 0);
+        assert_eq!(lob.read_chain(reused)?, value);
+        Ok(())
+    })
+    .unwrap();
+    db.flush_dirty_data().unwrap();
+}
+
+#[test]
 fn release_report_lob_reclaim_survives_queue_loss_and_restart() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let (id, lob, live) = {

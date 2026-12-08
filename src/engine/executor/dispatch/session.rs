@@ -658,6 +658,7 @@ pub(super) fn execute_set_names_statement(
     session.character_set_connection = charset_info.name.to_string();
     session.character_set_results = Some(charset_info.name.to_string());
     session.collation_connection = collation_name.to_string();
+    note_charset_changes(session);
     Ok(QueryResponse::Ok)
 }
 
@@ -694,7 +695,31 @@ pub(super) fn execute_set_character_set_statement(
     session.character_set_results = Some(charset_info.name.to_string());
     session.character_set_connection = connection_charset;
     session.collation_connection = connection_collation;
+    note_charset_changes(session);
     Ok(QueryResponse::Ok)
+}
+
+fn note_charset_changes(session: &mut SessionContext) {
+    for name in [
+        "character_set_client",
+        "character_set_connection",
+        "character_set_results",
+        "collation_connection",
+    ] {
+        if session.tracks_sysvar(name) {
+            let value = match name {
+                "character_set_client" => session.character_set_client.clone(),
+                "character_set_connection" => session.character_set_connection.clone(),
+                "character_set_results" => session
+                    .character_set_results
+                    .clone()
+                    .unwrap_or_else(|| "NULL".into()),
+                _ => session.collation_connection.clone(),
+            };
+            session.note_sysvar_change(name, value);
+        }
+    }
+    session.mark_pfs_variables_dirty();
 }
 
 /// Apply a `SET TRANSACTION ...` characteristics list. Bare scope (None)

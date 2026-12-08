@@ -1795,7 +1795,7 @@ impl<'a> LoadDataParser<'a> {
 fn load_single_character(value: &str) -> Result<Option<char>, String> {
     let mut chars = value.chars();
     let first = chars.next();
-    if chars.next().is_some() {
+    if value.len() > 1 {
         return Err("Field separator argument is not what is expected".into());
     }
     Ok(first)

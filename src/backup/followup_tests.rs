@@ -90,6 +90,32 @@ fn export_rejects_same_length_corruption_against_original_base_manifest() {
 }
 
 #[test]
+fn audit_20261207_gc_preserves_unpublished_archive_anchor() {
+    let f = Fixture::new();
+    let pointer = f.repository.join("catalog/CURRENT");
+    let published = fs::read(&pointer).unwrap();
+    // Model an interrupted CURRENT publication after the immutable base and
+    // generation were installed. The source can still reconcile this base.
+    atomic_replace(
+        &pointer,
+        &serde_json::to_vec(&super::repository::Position::default()).unwrap(),
+    )
+    .unwrap();
+    let error = super::management::gc(&f.repository, true, None).unwrap_err();
+    assert!(
+        error.message().contains("unpublished archive anchor"),
+        "{error:?}"
+    );
+    assert!(f.repository.join("bases").join(&f.base).exists());
+    atomic_replace(&pointer, &published).unwrap();
+    super::management::gc(&f.repository, true, None).unwrap();
+    super::repository::Repository::open(&f.repository, None)
+        .unwrap()
+        .base(&f.base)
+        .unwrap();
+}
+
+#[test]
 fn dry_run_validates_target_without_creating_destination_or_parent() {
     let f = Fixture::new();
     let target = f.root.path().join("absent-parent/image");

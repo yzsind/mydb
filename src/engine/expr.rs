@@ -14048,6 +14048,31 @@ where
 {
     let charset_name = string_value(&eval_arg(charset_expr)?);
     let charset = crate::charset::resolve_charset(&charset_name)?;
+    if let Some((source_inner, source_charset)) = convert_using_args(inner) {
+        let is_introducer = matches!(inner,
+            Expr::Function { args, .. } if matches!(args.get(2), Some(Expr::Literal(Literal::Bool(true))))
+        );
+        if !is_introducer {
+            let Some(bytes) = eval_convert_using_bytes(source_inner, source_charset, eval_arg)?
+            else {
+                return Ok(None);
+            };
+            let source_name = string_value(&eval_arg(source_charset)?);
+            let source = crate::charset::resolve_charset(&source_name)?;
+            if charset.name == "binary" || source.name == charset.name {
+                return Ok(Some(bytes));
+            }
+            if source.name == "binary" {
+                crate::charset::decode_bytes(charset.name, &bytes)?;
+                return Ok(Some(bytes));
+            }
+            let text = crate::charset::decode_bytes(source.name, &bytes)?;
+            return Ok(Some(crate::charset::encode_string_with_replacement(
+                charset.name,
+                &text,
+            )?));
+        }
+    }
     let value = eval_arg(inner)?;
     if matches!(value, Value::Null) {
         return Ok(None);
@@ -21274,6 +21299,17 @@ pub(super) fn function_metadata_decimals(name: &str, args: &[Expr]) -> Option<u8
     }
 
     match name.to_ascii_uppercase().as_str() {
+        "CAST"
+            if matches!(
+                args.get(1),
+                Some(Expr::Literal(Literal::String(name))) if name == "TIME" || name == "DATETIME"
+            ) =>
+        {
+            match args.get(2) {
+                Some(Expr::Literal(Literal::Int(fsp))) => u8::try_from(*fsp).ok(),
+                _ => Some(0),
+            }
+        }
         "PI" => Some(6),
         "TIMESTAMPADD" => {
             let unit = args.first().map(interval_unit_from_arg).unwrap_or_default();
@@ -27681,26 +27717,33 @@ fn try_decimal_big_division(left: &Value, right: &Value) -> Option<Result<Value,
     if right_mag.is_zero() {
         return Some(division_by_zero_value());
     }
-    let result_scale = crate::util::decimal::division_intermediate_scale(
-        left_scale,
-        right_scale,
-        session_div_precision_increment(),
-    );
-    let exponent = result_scale as i32 + right_scale as i32 - left_scale as i32;
-    let (numerator, denominator) = if exponent >= 0 {
-        let mut numerator = left_mag;
-        if let Err(err) = checked_big_decimal_scale(&mut numerator, exponent as u32) {
-            return Some(Err(err));
-        }
-        (numerator, right_mag)
-    } else {
-        let mut denominator = right_mag;
-        if let Err(err) = checked_big_decimal_scale(&mut denominator, (-exponent) as u32) {
-            return Some(Err(err));
-        }
-        (left_mag, denominator)
-    };
-    Some(finish_big_decimal(numerator / denominator, result_scale))
+    let left = crate::util::decimal::ExactDecimal::from_big(left_mag, left_scale);
+    let right = crate::util::decimal::ExactDecimal::from_big(right_mag, right_scale);
+    let increment = session_div_precision_increment();
+    Some(
+        match crate::util::decimal::exact_binary(
+            left.as_ref(),
+            crate::util::decimal::DecimalBinaryOp::Div,
+            right.as_ref(),
+            crate::util::decimal::DecimalContext {
+                result: Some(crate::util::decimal::DecimalResultSpec {
+                    precision: crate::util::decimal::MAX_DECIMAL_INTERMEDIATE_PRECISION,
+                    scale: crate::util::decimal::division_intermediate_scale(
+                        left_scale,
+                        right_scale,
+                        increment,
+                    ),
+                }),
+                div_precision_increment: increment,
+                rounding: crate::util::decimal::DecimalRoundingMode::Truncate,
+                ..Default::default()
+            },
+        ) {
+            Ok(Some(value)) => Ok(Value::from_exact_decimal(value)),
+            Ok(None) => division_by_zero_value(),
+            Err(_) => Err(decimal_overflow_error()),
+        },
+    )
 }
 
 /// Native arithmetic when both operands have a fixed-scale integer

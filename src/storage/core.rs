@@ -1044,6 +1044,18 @@ fn snapshot_shard() -> usize {
     SHARD.with(|shard| *shard)
 }
 
+pub(crate) struct BackgroundTxnGcGuard {
+    database: Arc<Database>,
+}
+
+impl Drop for BackgroundTxnGcGuard {
+    fn drop(&mut self) {
+        self.database
+            .background_txn_gc_workers
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[derive(Debug)]
 pub struct Database {
     _snapshot_runtime: Option<crate::storage::image_io::SnapshotRuntime>,
@@ -1444,9 +1456,9 @@ pub struct Database {
     // M1.1 - Counter for read-only transactions started.
     read_only_txn_count: AtomicU64,
     // Sharded condvars for fine-grained row-lock waiter wakeups.
-    pub(crate) row_lock_signals: RowLockSignals,
+    pub(crate) row_lock_signals: Arc<RowLockSignals>,
     // P4 — directed front-waiter wakeup registry (txn_id -> parked thread).
-    pub(crate) row_lock_parkers: RowLockParkers,
+    pub(crate) row_lock_parkers: Arc<RowLockParkers>,
     // P2 — table-level (IS/IX/S/SIX/X) lock store, sharded by table_id, split
     // out of the global `lock_manager` so the per-DML IX hot path stays off the
     // global latch. Single source of truth for table locks.
@@ -1454,7 +1466,7 @@ pub struct Database {
     // P3 — row-lock store, sharded by (table_id,row_id), split out of the
     // global `lock_manager`. Active only when `row_lock_sharding_enabled()`
     // (MYDB_ROW_LOCK_SHARDS); otherwise the legacy single-latch path is used.
-    pub(crate) row_locks_sharded: ShardedRowLocks,
+    pub(crate) row_locks_sharded: Arc<ShardedRowLocks>,
     /// Number of threads currently parked in `wait_for_specific_row` on a row
     /// shard condvar. Gates the 256-shard `row_lock_signals.notify_all`
     /// thundering herd that every statement's MDL release would otherwise fire
@@ -1462,6 +1474,7 @@ pub struct Database {
     /// it stays 0 unless real row-lock contention is in flight.
     row_lock_waiters: AtomicU64,
     commit_gc_counter: AtomicU64,
+    background_txn_gc_workers: AtomicUsize,
     /// Enables internal online-DDL worker/catch-up paths. The SQL connection
     /// still waits for Public, failure or cancellation; this flag must never
     /// change statement completion semantics. Initial value comes from
@@ -4531,6 +4544,7 @@ pub struct StorageStatus {
     pub index_build_serial_builds: u64,
     pub index_build_degree_downgrades: u64,
     pub online_index_prepare_us: u64,
+    pub online_index_write_drain_us: u64,
     pub online_index_replay_us: u64,
     pub online_index_validation_us: u64,
     pub online_index_publish_us: u64,

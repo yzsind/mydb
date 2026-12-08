@@ -1360,8 +1360,9 @@ pub fn eval_value_per_row(program: &ExprProgram, batch: &Batch) -> Result<Vec<Va
     crate::engine::cancel::check_cancelled()?;
     if !matches!(super::config::effective_mode(), super::config::VecMode::Off) {
         if let Some(column) = program.try_eval_column(batch) {
+            let column_type = program.result_type().column_type();
             return Ok((0..batch.num_rows())
-                .map(|row| column.value_at(row))
+                .map(|row| column.typed_value_at(row, column_type))
                 .collect());
         }
     }

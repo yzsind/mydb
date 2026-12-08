@@ -400,28 +400,31 @@ fn trigger_release_1122_indirect_subject_write_rolls_back() {
 
 #[test]
 fn trigger_release_1122_depth_limit_rolls_back_and_restores_context() {
-    let (_dir, e, mut s) = setup();
-    for index in 0..34 {
-        exec(&e, &mut s, &format!("CREATE TABLE c{index}(id INT)")).unwrap();
-        if index > 0 {
-            let prev = index - 1;
-            exec(&e, &mut s, &format!("CREATE TRIGGER tr{prev} AFTER INSERT ON c{prev} FOR EACH ROW INSERT INTO c{index} VALUES(NEW.id)")).unwrap();
+    with_test_env(&[("MYDB_TRIGGER_MAX_DEPTH", Some("32"))], || {
+        let (_dir, e, mut s) = setup();
+        for index in 0..34 {
+            exec(&e, &mut s, &format!("CREATE TABLE c{index}(id INT)")).unwrap();
+            if index > 0 {
+                let prev = index - 1;
+                exec(&e, &mut s, &format!("CREATE TRIGGER tr{prev} AFTER INSERT ON c{prev} FOR EACH ROW INSERT INTO c{index} VALUES(NEW.id)")).unwrap();
+            }
         }
-    }
-    assert_eq!(
-        exec(&e, &mut s, "INSERT INTO c0 VALUES(1)")
-            .unwrap_err()
-            .code(),
-        1456
-    );
-    for index in 0..34 {
-        assert!(
-            result_rows(exec(&e, &mut s, &format!("SELECT * FROM c{index}")).unwrap()).is_empty()
+        assert_eq!(
+            exec(&e, &mut s, "INSERT INTO c0 VALUES(1)")
+                .unwrap_err()
+                .code(),
+            1456
         );
-    }
-    exec(&e, &mut s, "INSERT INTO c1 VALUES(2)").unwrap();
-    assert_eq!(
-        result_rows(exec(&e, &mut s, "SELECT * FROM c33").unwrap()),
-        vec![vec![Value::Int(2)]]
-    );
+        for index in 0..34 {
+            assert!(
+                result_rows(exec(&e, &mut s, &format!("SELECT * FROM c{index}")).unwrap())
+                    .is_empty()
+            );
+        }
+        exec(&e, &mut s, "INSERT INTO c1 VALUES(2)").unwrap();
+        assert_eq!(
+            result_rows(exec(&e, &mut s, "SELECT * FROM c33").unwrap()),
+            vec![vec![Value::Int(2)]]
+        );
+    });
 }
