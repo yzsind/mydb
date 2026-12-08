@@ -37,16 +37,18 @@ migration or mixed-version native replication support. Logical SQL exports can
 be reviewed and imported using the new namespace.
 
 Historical release notes and performance reports describe the versions that
-were actually measured. Existing GitHub, image-repository and community
-coordinates are unchanged. Existing download links retain the original asset
-names; they do not imply that wodenbase binaries have been uploaded.
+were actually measured. The GitHub repository is now
+[`yzsind/wodenbase`](https://github.com/yzsind/wodenbase). Image-repository and
+community coordinates are unchanged. Existing download links use the new
+repository address and retain the original asset names; they do not imply
+that wodenbase binaries have been uploaded.
 
 ## References that retain the old name
 
-- GitHub repository, historical release downloads, mirror URLs, Docker Hub and
-  community coordinates keep their existing addresses. A source rename does
-  not publish renamed binaries or images. Current Docker examples build the
-  local tag `wodenbase:local`.
+- Historical release asset names, mirror URLs, Docker Hub and community
+  coordinates retain their existing names. Renaming the source and GitHub
+  repository does not publish renamed binaries or images. Current Docker
+  examples build the local tag `wodenbase:local`.
 - Historical release notes, benchmark reports and captured result fixtures keep
   the names and versions of the builds they describe. They are not current
   configuration examples.

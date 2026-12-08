@@ -9,12 +9,12 @@
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
-| macOS Apple Silicon | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
-| Linux ARM64 (glibc 2.17+) | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
-| Windows x64 | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
-| Build information | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-build-info.json) |
-| SHA-256 checksums | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
+| macOS Apple Silicon | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
+| Windows x64 | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
+| Build information | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-build-info.json) |
+| SHA-256 checksums | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/SHA256SUMS) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
 Verify the archive against `SHA256SUMS` before extracting it.
 
@@ -296,11 +296,11 @@ requires ROW/FULL; native promotion requires external fencing.
 
 ## Packages and feedback
 
-Use [GitHub Releases](https://github.com/yzsind/mydb/releases) for published
+Use [GitHub Releases](https://github.com/yzsind/wodenbase/releases) for published
 packages, build information, and checksums. Verify an archive against its
 matching `SHA256SUMS` before use. Release archives include `mydb`, `mydb-cli`,
 `mydb-backup`, licenses, third-party notices, and corresponding MPL source
 archives; Linux archives also include the systemd installer.
 
 - [Documentation](README.md) and [issue reporting](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues)

@@ -9,11 +9,11 @@
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
-| macOS Apple Silicon | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) |
-| Windows x64 | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-windows-x86_64.zip) |
-| Build information | [Download](https://github.com/yzsind/mydb/releases/download/v1.0.6/mydb-1.0.6-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-build-info.json) |
-| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.6/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/SHA256SUMS) |
+| macOS Apple Silicon | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-linux-x86_64.tar.gz) |
+| Windows x64 | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.6/mydb-1.0.6-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-windows-x86_64.zip) |
+| Build information | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.6/mydb-1.0.6-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/mydb-1.0.6-build-info.json) |
+| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.6/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.6/SHA256SUMS) |
 
 Verify the archive against `SHA256SUMS` before extracting it.
 
@@ -26,7 +26,7 @@ The release remains a public preview for feature validation, compatibility
 testing, and evaluation in controlled environments. The MySQL compatibility
 baseline remains **8.0.46**.
 
-See the [source changes since 1.0.5](https://github.com/yzsind/mydb/compare/v1.0.5...v1.0.6)
+See the [source changes since 1.0.5](https://github.com/yzsind/wodenbase/compare/v1.0.5...v1.0.6)
 and the [1.0.5 release notes](release-notes-1.0.5.md).
 
 **Upgrading from 1.0.5 requires logical migration to a fresh data directory.**
@@ -268,10 +268,10 @@ See [changing versions](changing-versions.md) and the
 
 ## Packages and feedback
 
-Use [GitHub Releases](https://github.com/yzsind/mydb/releases) for published
+Use [GitHub Releases](https://github.com/yzsind/wodenbase/releases) for published
 packages and checksums. Release archives include `mydb`, `mydb-cli`,
 `mydb-backup`, the Apache-2.0 license, third-party notices, and corresponding MPL
 source archives. Verify archives against their matching `SHA256SUMS`.
 
 - [Documentation](README.md) and [issue reporting](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues)

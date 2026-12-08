@@ -9,12 +9,12 @@
 
 | Platform | GitHub | Fast Download (China) |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17 baseline) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.4/mydb-1.0.4-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-windows-x86_64.zip) |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17 baseline) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-linux-x86_64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/wodenbase/releases/download/v1.0.4/mydb-1.0.4-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/mydb-1.0.4-windows-x86_64.zip) |
 
 Verify the archives with SHA256SUMS.
-[GitHub](https://github.com/yzsind/mydb/releases/download/v1.0.4/SHA256SUMS) ·
+[GitHub](https://github.com/yzsind/wodenbase/releases/download/v1.0.4/SHA256SUMS) ·
 [Fast Download (China)](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.4/SHA256SUMS)
 
 Each archive includes `mydb`, `mydb-cli`, `mydb-backup`, the Apache-2.0
@@ -27,7 +27,7 @@ MyDB 1.0.4 adds **property graphs for GraphRAG and image embeddings**, extends
 online index creation and schema maintenance, and improves recursive queries,
 pagination, MySQL compatibility, and replication correctness. These notes cover
 source changes since
-[MyDB 1.0.3](https://github.com/yzsind/mydb/releases/tag/v1.0.3).
+[MyDB 1.0.3](https://github.com/yzsind/wodenbase/releases/tag/v1.0.3).
 
 - **GraphRAG:** use GQL and SQL over one MySQL connection and transaction to
   combine graph traversal, vector retrieval, and document lookups.
@@ -269,9 +269,9 @@ See [changing versions](changing-versions.md), the
 
 ## Downloads, documentation, and feedback
 
-- [GitHub Releases](https://github.com/yzsind/mydb/releases) for published
+- [GitHub Releases](https://github.com/yzsind/wodenbase/releases) for published
   packages, checksums, and package-specific validation details
-- [Source changes since 1.0.3](https://github.com/yzsind/mydb/compare/v1.0.3...v1.0.4)
+- [Source changes since 1.0.3](https://github.com/yzsind/wodenbase/compare/v1.0.3...v1.0.4)
 - [Documentation](README.md) and [issue reporting](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues)
 - [Apache License 2.0](../LICENSE)

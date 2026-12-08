@@ -10,7 +10,7 @@
 MyDB 1.0.3 adds **partial indexes and transactional full-text scoring statistics**,
 reduces DELETE and HNSW overhead, and improves MySQL compatibility, recovery,
 and replication security. These notes cover source changes since
-[MyDB 1.0.2](https://github.com/yzsind/mydb/releases/tag/v1.0.2).
+[MyDB 1.0.2](https://github.com/yzsind/wodenbase/releases/tag/v1.0.2).
 
 - **Partial indexes:** index only qualifying rows, including unique, full-text,
   spatial, HNSW, and IVF indexes.
@@ -204,9 +204,9 @@ See [changing versions](changing-versions.md), the
 
 ## Downloads, documentation, and feedback
 
-- [GitHub Releases](https://github.com/yzsind/mydb/releases) for published
+- [GitHub Releases](https://github.com/yzsind/wodenbase/releases) for published
   packages, checksums, and package-specific validation details
-- [Source changes since 1.0.2](https://github.com/yzsind/mydb/compare/v1.0.2...24bbc95f45eb1d7450e6f2801a986c06a7111a67)
+- [Source changes since 1.0.2](https://github.com/yzsind/wodenbase/compare/v1.0.2...24bbc95f45eb1d7450e6f2801a986c06a7111a67)
 - [Documentation](README.md) and [issue reporting](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues)
 - [Apache License 2.0](../LICENSE)

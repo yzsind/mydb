@@ -9,11 +9,11 @@
 
 | Platform | Archive | Native validation environment |
 | --- | --- | --- |
-| macOS Apple Silicon | [`mydb-1.0.1-macos-arm64.tar.gz`](https://github.com/yzsind/mydb/releases/download/v1.0.1/mydb-1.0.1-macos-arm64.tar.gz) | macOS ARM64 |
-| Linux x86_64 (glibc 2.17 baseline) | [`mydb-1.0.1-linux-x86_64.tar.gz`](https://github.com/yzsind/mydb/releases/download/v1.0.1/mydb-1.0.1-linux-x86_64.tar.gz) | Ubuntu 24.04 x86_64 |
-| Windows x64 | [`mydb-1.0.1-windows-x86_64.zip`](https://github.com/yzsind/mydb/releases/download/v1.0.1/mydb-1.0.1-windows-x86_64.zip) | GitHub `windows-2022` x64 runner |
+| macOS Apple Silicon | [`mydb-1.0.1-macos-arm64.tar.gz`](https://github.com/yzsind/wodenbase/releases/download/v1.0.1/mydb-1.0.1-macos-arm64.tar.gz) | macOS ARM64 |
+| Linux x86_64 (glibc 2.17 baseline) | [`mydb-1.0.1-linux-x86_64.tar.gz`](https://github.com/yzsind/wodenbase/releases/download/v1.0.1/mydb-1.0.1-linux-x86_64.tar.gz) | Ubuntu 24.04 x86_64 |
+| Windows x64 | [`mydb-1.0.1-windows-x86_64.zip`](https://github.com/yzsind/wodenbase/releases/download/v1.0.1/mydb-1.0.1-windows-x86_64.zip) | GitHub `windows-2022` x64 runner |
 
-[Download SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.1/SHA256SUMS) to verify the archives.
+[Download SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.1/SHA256SUMS) to verify the archives.
 
 Each runtime archive includes `mydb`, `mydb-cli`, `mydb-backup`,
 the Apache-2.0 license, third-party license texts, and required corresponding
@@ -27,7 +27,7 @@ recovery. It adds an optional loopback HTTP listener alongside REST and MCP
 HTTPS, and low disk space protection for persistent instances on Linux and
 macOS. It also improves query planning, scans, vector processing, and prepared
 writes. These notes cover changes since
-[MyDB 1.0.0](https://github.com/yzsind/mydb/releases/tag/v1.0.0).
+[MyDB 1.0.0](https://github.com/yzsind/wodenbase/releases/tag/v1.0.0).
 
 **Release maturity** — 1.0.1 is a public preview for feature validation,
 compatibility testing, and evaluation in controlled environments.
@@ -81,17 +81,17 @@ See [MySQL 8.0 compatibility](mysql80-compatibility.md) and
 
 - `ALTER TABLE ... MODIFY COLUMN` and `CHANGE COLUMN` can update a column
   comment in the same atomic operation when a supported table copy is needed.
-  The column change and comment are published together. [Issue #3](https://github.com/yzsind/mydb/issues/3)
+  The column change and comment are published together. [Issue #3](https://github.com/yzsind/wodenbase/issues/3)
 - Index nested-loop joins retain the correct projected columns after columns are
   inserted with `FIRST` or `AFTER`, moved, or dropped. This fixes spurious
-  unknown-column errors on affected plans. [Issue #5](https://github.com/yzsind/mydb/issues/5)
+  unknown-column errors on affected plans. [Issue #5](https://github.com/yzsind/wodenbase/issues/5)
 - An unqualified `GROUP BY` name can bind to a uniquely selected source column
   when the joined inputs have more than one column with that name. Genuine
-  ambiguity still raises an error. [Issue #6](https://github.com/yzsind/mydb/issues/6)
+  ambiguity still raises an error. [Issue #6](https://github.com/yzsind/wodenbase/issues/6)
 - Client disconnects on Linux and macOS can signal cancellation even while the
   connection is executing an inline query. When the statement unwinds, the
   session rolls back uncommitted work and releases locks.
-  [Issue #8](https://github.com/yzsind/mydb/issues/8)
+  [Issue #8](https://github.com/yzsind/wodenbase/issues/8)
 - SQL result handling preserves the bound decimal scale for division and certain
   temporal arithmetic, and preserves fractional precision when coercing temporal
   `CASE` and `IF` results. Decimal division also uses the declared result scale
@@ -120,11 +120,11 @@ See [MySQL 8.0 compatibility](mysql80-compatibility.md) and
   It works with REST SQL, MCP, or both. The listeners share resource limits.
   Persistent SQL sessions stay on their original listener and API key, and
   authenticated operations still honor global and account TLS requirements.
-  [Issue #4](https://github.com/yzsind/mydb/issues/4)
+  [Issue #4](https://github.com/yzsind/wodenbase/issues/4)
 - When MCP has completed a statement but cannot retain its result rows, the
   response marks the rows as omitted and preserves the execution outcome,
   transaction state, and request handle. Clients can use that outcome to decide
-  whether a retry is safe. [Issue #32](https://github.com/yzsind/mydb/issues/32)
+  whether a retry is safe. [Issue #32](https://github.com/yzsind/wodenbase/issues/32)
 
 See [REST listener configuration](rest-api.md#serve-local-http-alongside-https)
 and [MCP](mcp.md).
@@ -226,7 +226,7 @@ See [backup and recovery](backup-and-recovery.md),
   [platform requirements](hardware-and-os-requirements.md) for details.
 - The reported intermittent stalls during sustained single-connection bulk
   inserts on Linux remain under investigation. Follow
-  [issue #7](https://github.com/yzsind/mydb/issues/7) for updates.
+  [issue #7](https://github.com/yzsind/wodenbase/issues/7) for updates.
 
 ## Benchmark result validation
 
@@ -249,15 +249,15 @@ safety tests, and native verification of extracted packages. Package checks
 cover file hashes, binary versions and help, required TLS, typed SQL,
 transaction rollback, crash recovery, and secondary index reads. Linux packages
 also require the glibc 2.17 ABI check. The
-[GitHub Release](https://github.com/yzsind/mydb/releases/tag/v1.0.1) records the
+[GitHub Release](https://github.com/yzsind/wodenbase/releases/tag/v1.0.1) records the
 source commit and validation results.
 
 ## Documentation, feedback, and license
 
 - [Documentation](README.md) and the new [Simplified Chinese project README](../readme_cn.md)
 - [Feature overview](feature-overview.md) and [issue reporting guide](reporting-issues.md)
-- [Source changes since 1.0.0](https://github.com/yzsind/mydb/compare/v1.0.0...v1.0.1)
-- [Report an issue](https://github.com/yzsind/mydb/issues) with the exact version,
+- [Source changes since 1.0.0](https://github.com/yzsind/wodenbase/compare/v1.0.0...v1.0.1)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues) with the exact version,
   OS, relevant logs, and reproducible SQL or scripts.
 - [Apache License 2.0](../LICENSE)
 

@@ -1,8 +1,8 @@
 # Docker Deployment
 
-[GitHub repository](https://github.com/yzsind/mydb) ·
+[GitHub repository](https://github.com/yzsind/wodenbase) ·
 [Docker Hub](https://hub.docker.com/r/ninedata/mydb) ·
-[Releases](https://github.com/yzsind/mydb/releases)
+[Releases](https://github.com/yzsind/wodenbase/releases)
 
 Build this checkout locally and tag the result `wodenbase:local` as shown below.
 Historical images at `ninedata/mydb` use the pre-rename configuration and formats;
@@ -144,7 +144,7 @@ The repository root provides the Dockerfile used above.
 To build a local Linux AMD64 image on an Apple Silicon Mac:
 
 ```bash
-git clone https://github.com/yzsind/mydb.git wodenbase
+git clone https://github.com/yzsind/wodenbase.git wodenbase
 cd wodenbase
 
 docker buildx build \

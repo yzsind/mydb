@@ -120,8 +120,8 @@ See [changing versions](changing-versions.md) and the
 
 Release archives include `mydb`, `mydb-cli`, `mydb-backup`, the Apache-2.0
 license, third-party notices, and corresponding MPL source archives. Verify
-published archives against their `SHA256SUMS`. See [GitHub Releases](https://github.com/yzsind/mydb/releases).
+published archives against their `SHA256SUMS`. See [GitHub Releases](https://github.com/yzsind/wodenbase/releases).
 
-- [Source changes since 1.0.4](https://github.com/yzsind/mydb/compare/v1.0.4...dd7264a63577970c13f2cc0b15e1fc7c2b32df7e)
+- [Source changes since 1.0.4](https://github.com/yzsind/wodenbase/compare/v1.0.4...dd7264a63577970c13f2cc0b15e1fc7c2b32df7e)
 - [Documentation](README.md) and [issue reporting](reporting-issues.md)
-- [Report an issue](https://github.com/yzsind/mydb/issues)
+- [Report an issue](https://github.com/yzsind/wodenbase/issues)

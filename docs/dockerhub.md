@@ -9,10 +9,10 @@ see the [namespace and storage boundary](wodenbase-renaming.md).
 
 Mixed transactional and analytical workloads, with native AI retrieval.
 
-[GitHub repository](https://github.com/yzsind/mydb) ·
-[Documentation](https://github.com/yzsind/mydb/blob/main/docs/README.md) ·
-[Docker deployment guide](https://github.com/yzsind/mydb/blob/main/docs/docker.md) ·
-[Releases](https://github.com/yzsind/mydb/releases)
+[GitHub repository](https://github.com/yzsind/wodenbase) ·
+[Documentation](https://github.com/yzsind/wodenbase/blob/main/docs/README.md) ·
+[Docker deployment guide](https://github.com/yzsind/wodenbase/blob/main/docs/docker.md) ·
+[Releases](https://github.com/yzsind/wodenbase/releases)
 
 wodenbase is a general-purpose database built in Rust for HTAP (hybrid
 transactional/analytical processing) mixed workloads, AI agents, and MySQL
@@ -73,7 +73,7 @@ December 1, 2026. These measurements have not been rerun under the wodenbase nam
 These measurements used the same 16-vCPU host, 10 GiB database memory limits,
 and durable commits. TPC-DS totals cover only matching MyDB/MySQL query files.
 TPC-derived results are unaudited and are not official TPC benchmark results.
-See the [detailed comparison](https://github.com/yzsind/mydb/blob/main/docs/performance-comparison.md)
+See the [detailed comparison](https://github.com/yzsind/wodenbase/blob/main/docs/performance-comparison.md)
 for build identities, methodology, result differences, and limitations; these
 historical measurements do not benchmark the current Docker image.
 
@@ -81,9 +81,9 @@ An independent single-engine sysbench measurement on November 16, 2026 reached
 **1,327,407 queries/s** point select (P95 0.55 ms) with 100M rows and 300 clients
 on 16 vCPU cores. It used a separate client host, sysbench's `special` access
 distribution, and one 300-second run; see the public
-[sysbench record](https://github.com/yzsind/mydb/blob/main/docs/sysbench-100m-300clients-2026-11-16.md).
+[sysbench record](https://github.com/yzsind/wodenbase/blob/main/docs/sysbench-100m-300clients-2026-11-16.md).
 
-The [November 24 Cohere 1M HNSW benchmark](https://github.com/yzsind/mydb/blob/main/docs/vector-cohere-1m-hnsw-benchmark-2026-11-24.md)
+The [November 24 Cohere 1M HNSW benchmark](https://github.com/yzsind/wodenbase/blob/main/docs/vector-cohere-1m-hnsw-benchmark-2026-11-24.md)
 reports **5,121 vs 2,142 queries/s (2.39x)** at 16 clients with a
 32 GiB database memory limit, and **458 vs 139 queries/s (3.29x)**
 with a 2 GiB limit, for the historical MyDB build and PostgreSQL 18.6 + pgvector 0.8.7.
@@ -165,7 +165,7 @@ graceful shutdown through SIGTERM.
 The `latest` tag can change. Record `SELECT VERSION()` and pin an image digest
 for repeatable deployments. Before changing images, check physical-format
 compatibility and preserve a verified backup; see
-[changing versions](https://github.com/yzsind/mydb/blob/main/docs/changing-versions.md).
+[changing versions](https://github.com/yzsind/wodenbase/blob/main/docs/changing-versions.md).
 
 ## Try vector search
 
@@ -244,7 +244,7 @@ arguments. Arguments after the image name are passed to the server.
 
 For supported persisted global variables, values saved by `SET PERSIST` are
 loaded after these startup inputs and can override them on an existing volume;
-see [configuration precedence](https://github.com/yzsind/mydb/blob/main/docs/configuration.md#precedence-and-when-settings-take-effect).
+see [configuration precedence](https://github.com/yzsind/wodenbase/blob/main/docs/configuration.md#precedence-and-when-settings-take-effect).
 
 Bind-mounted data directories must be writable by UID/GID `10001:10001`.
 On macOS Docker Desktop, use Linux named volumes for database files and backup
@@ -272,6 +272,6 @@ wodenbase is licensed under the Apache License 2.0.
 
 This file is the Docker Hub publication copy. Update it together with the project
 README and linked public reports when publishing; the
-[Docker guide](https://github.com/yzsind/mydb/blob/main/docs/docker.md) is the
+[Docker guide](https://github.com/yzsind/wodenbase/blob/main/docs/docker.md) is the
 canonical deployment guide. See
-[current source changes](https://github.com/yzsind/mydb/blob/main/docs/current-source.md).
+[current source changes](https://github.com/yzsind/wodenbase/blob/main/docs/current-source.md).

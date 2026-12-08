@@ -69,7 +69,7 @@ FROM ${RUNTIME_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="wodenbase" \
       org.opencontainers.image.description="MySQL-protocol-compatible database written in Rust" \
-      org.opencontainers.image.source="https://github.com/yzsind/mydb" \
+      org.opencontainers.image.source="https://github.com/yzsind/wodenbase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update \

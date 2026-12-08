@@ -1,6 +1,6 @@
 # Reporting Issues
 
-Report bugs at [wodenbase GitHub Issues](https://github.com/yzsind/mydb/issues).
+Report bugs at [wodenbase GitHub Issues](https://github.com/yzsind/wodenbase/issues).
 Search existing issues first, then open one issue per problem with a descriptive
 title. Reports may be written in English or Chinese.
 
