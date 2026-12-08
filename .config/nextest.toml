@@ -105,8 +105,10 @@ priority = 10
 # Projection cancellation also asserts wall-clock latency after closing a stream.
 # Mixed vector/scalar late-writer convergence must finish inside the unchanged
 # 100ms publication budget; concurrent persistence fixtures can consume it.
+# The decided-commit maintenance fixture also pauses a writer during that
+# budget, so unrelated scheduling and I/O must not consume its remaining time.
 [[profile.default.overrides]]
-filter = 'test(b14_vec_like_kernel_beats_row_oracle_release) | test(parallel_projection_matches_serial_and_releases_workers_on_close) | test(vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers)'
+filter = 'test(b14_vec_like_kernel_beats_row_oracle_release) | test(parallel_projection_matches_serial_and_releases_workers_on_close) | test(vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers) | test(vector_online_ddl_waits_for_decided_commit_maintenance_and_preserves_old_snapshot)'
 threads-required = "num-test-threads"
 
 # Inherit the bounded default concurrency, setup, resource groups, priorities
