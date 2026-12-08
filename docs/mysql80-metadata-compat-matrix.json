@@ -1,9 +1,9 @@
 {
   "counts": {
-    "wb_native": 21,
     "mysql80_community": 76,
     "mysql_legacy_compat": 3,
-    "mysql_optional_plugin_compat": 7
+    "mysql_optional_plugin_compat": 7,
+    "wb_native": 21
   },
   "description": "Per-object information_schema compatibility matrix. Extra legacy, optional-plugin and wodenbase-native views do not weaken the 76-table supported core gate.",
   "oracle_mysql_baseline": "8.0.46 Community",
