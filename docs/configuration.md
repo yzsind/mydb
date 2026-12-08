@@ -11,6 +11,12 @@ automatically scan `/etc/my.cnf`, the user's home directory, or the data directo
 and it does not support `!include`, `!includedir`, `--defaults-file`, group suffixes,
 or `print-defaults`.
 
+Pre-rename `MYDB_*` environment variables and the `[mydb]` option group are
+rejected during server startup. Remove old environment settings even when their
+`WB_*` replacements are already present, and change the server group to
+`[wodenbase]`. See the [migration checklist](wodenbase-renaming.md#migration-checklist)
+before reusing configuration, service definitions or data from an earlier build.
+
 The default MySQL protocol port is `8738`. Override it with `--port`,
 `WB_PORT`, or the `port` config option.
 

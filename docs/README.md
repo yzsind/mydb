@@ -29,6 +29,7 @@ retain their original scope and measurements.
 | [Why wodenbase](why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
 | [Feature Overview](feature-overview.md) | Capabilities, limitations, and release maturity |
 | [Current Source Changes](current-source.md) | Current SQL behavior, credentials, and physical compatibility |
+| [Product Namespace and Migration](wodenbase-renaming.md) | Old-to-new names, server/client configuration, logical transfer, and verification after the rename |
 | [MySQL 8.0 Compatibility](mysql80-compatibility.md) | Supported behavior, intentional differences, and migration boundaries |
 | [wodenbase CLI](wodenbase-cli.md) | Interactive SQL, scripts, output, TLS, and client settings |
 | [Startup Configuration](configuration.md) | Configuration files, CLI, environment variables, system variables, and precedence |

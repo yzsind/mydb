@@ -3,7 +3,7 @@
 The existing Docker Hub coordinate `ninedata/mydb` is retained. The examples
 build this checkout as `wodenbase:local` to use the wodenbase namespace below.
 Historical images retain their original names, configuration and physical formats;
-see the [namespace and storage boundary](wodenbase-renaming.md).
+see the [namespace and migration guide](https://github.com/yzsind/wodenbase/blob/main/docs/wodenbase-renaming.md).
 
 **A high-performance MySQL-compatible database for HTAP and AI agents.**
 
@@ -203,7 +203,7 @@ provides approximate nearest-neighbor search.
 
 | Setting | Behavior |
 | --- | --- |
-| Image architecture | `linux/amd64` only; other architectures build from source |
+| Source-build architectures | `linux/amd64` and `linux/arm64`; build a local image for the target architecture |
 | MySQL protocol port | `8738` |
 | Persistent data directory | `/var/lib/wodenbase` |
 | Automatically loaded configuration | `/etc/wodenbase/wodenbase.cnf` |

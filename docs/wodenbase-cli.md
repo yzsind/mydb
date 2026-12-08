@@ -3,8 +3,9 @@
 `wodenbase-cli` is wodenbase's Rust command-line client. It provides an interactive SQL
 monitor, script execution, TLS, completion and formatted results over the MySQL
 classic protocol. The client is an independent crate and does not link the server
-engine. Current release packages include it alongside the server and the backup
-tool.
+engine. Packages built from this checkout include it alongside the server and
+the backup tool. Historical MyDB downloads contain the earlier client; see the
+[namespace and migration guide](wodenbase-renaming.md).
 
 ## Build and connect
 
@@ -191,7 +192,10 @@ Relative upload paths are resolved from the client's working directory.
 The client reads only its dedicated INI file: `~/.wodenbase-cli.cnf` on Unix, or
 `%APPDATA%\wodenbase-cli\config.ini` on Windows. `--config PATH` replaces that path;
 `--no-config` disables file loading. A missing default file is allowed; an explicit
-missing file is an error. The only accepted section is `[wodenbase-cli]`:
+missing file is an error. Pre-rename default files and `MYDB_CLI_*` environment
+variables are not read; move the settings to the new path and `WB_CLI_*` names.
+An explicitly loaded file with the old `[mydb-cli]` section fails. The only
+accepted section is `[wodenbase-cli]`:
 
 ```ini
 [wodenbase-cli]

@@ -35,7 +35,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds wodenbase 1.0.8, a public preview for feature validation and controlled-environment evaluation.
-Read [current source changes](docs/current-source.md) and the [namespace and storage boundary](docs/wodenbase-renaming.md) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
+Read [current source changes](docs/current-source.md) and the [rename migration checklist](docs/wodenbase-renaming.md#migration-checklist) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -49,8 +49,6 @@ each capability's supported scope.
 
 ## Performance evaluation
 The following measurements and CI records describe historical MyDB builds; they have not been rerun under the wodenbase name.
-
-
 
 **Over 1 million QPS on 16 CPU cores** — sysbench, November 16, 2026:
 

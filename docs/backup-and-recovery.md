@@ -4,6 +4,12 @@ This guide covers creating, inspecting, querying, restoring, archiving, and reta
 
 wodenbase is a public preview. See the [Feature Overview](feature-overview.md) for release maturity and boundaries. Rehearse recovery in the target deployment environment before using these procedures. For recovery across versions, check the [storage format versions](storage-format-versions.md); the product version alone does not establish physical format compatibility.
 
+Pre-rename MyDB physical backups and repositories are incompatible, including
+those labeled `1.0.8`. Keep the original compatible binary to read them; transfer
+reviewed logical schema and data into a fresh wodenbase directory and create a
+new backup repository. Renaming a repository or editing its format markers does
+not migrate it. See the [migration checklist](wodenbase-renaming.md#migration-checklist).
+
 ## 1. Capabilities and Recovery Scope
 
 | Capability | Entry point | Result and purpose |

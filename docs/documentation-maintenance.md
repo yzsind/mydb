@@ -11,6 +11,24 @@ The current package version is `1.0.8`. Read
 restoring a physical backup, or connecting native replicas. A product version
 string alone does not establish physical compatibility.
 
+## Product naming and historical evidence
+
+Current guides, examples, configuration templates and machine-readable
+references use `wodenbase` and its `WB_*`, `wb_*` and `Wb_*` interfaces.
+The [namespace and migration guide](wodenbase-renaming.md) lists the names,
+configuration paths and migration steps. Keep the English and Chinese project
+READMEs, client manual, deployment guides and Docker Hub publication copy
+consistent when these interfaces change.
+
+Historical release notes, benchmark reports, captured results and published
+asset URLs retain the names of the actual builds and files. Do not relabel old
+measurements as new wodenbase results or invent renamed download/image URLs.
+Local development paths under `/tmp/mydb` follow repository policy and are not
+product interfaces. The Docker Hub publication copy uses absolute public links
+so that it can be pasted outside this repository.
+
+## Documentation contracts
+
 The [feature overview](feature-overview.md) states preview maturity, and the
 [MySQL compatibility reference](mysql80-compatibility.md) describes supported
 behavior and intentional differences. A listed MySQL-shaped metadata object

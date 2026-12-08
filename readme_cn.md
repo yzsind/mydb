@@ -30,7 +30,7 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
 当前源码构建的 wodenbase 版本为 1.0.8，属于公开预览阶段，用于功能验证和受控环境下的评估。
-使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[命名空间与存储兼容边界](docs/wodenbase-renaming.md)。[历史 MyDB 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
+使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[更名迁移清单](docs/wodenbase-renaming.md#migration-checklist)。[历史 MyDB 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
 
 当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。
 参见[当前源码变更](docs/current-source.md)；运行发布包时，请使用对应 Git 标签的文档。
@@ -169,6 +169,23 @@ mysql -h127.0.0.1 -P8738 -uroot -proot test
 新的数据目录包含 `test` 数据库和本地 `root` 账户，密码为 `root`。
 运行 `SELECT 1;` 检查连接。输入 `quit` 退出客户端，然后在服务器终端按 **Ctrl+C** 停止服务。
 使用同一数据目录重新启动即可再次打开已有数据。
+
+### Linux systemd 服务
+
+从当前源码生成的 Linux 发布包包含 Bash 安装脚本，可将包内的 wodenbase 安装为服务：
+
+```bash
+sudo bash ./install-systemd.sh
+```
+
+脚本创建专用的 `wodenbase` 账户、含随机初始 root 密码的私有配置和服务单元。
+检查配置后，执行 `sudo systemctl start wodenbase` 启动；如需开机启动，执行
+`sudo systemctl enable wodenbase`。源码构建的二进制也可配合仓库中的
+`scripts/install-systemd.sh` 使用，详见 [systemd 安装指南](docs/systemd.md)。
+
+使用 `sudo bash ./install-systemd.sh --uninstall` 卸载，配置、数据和服务账户会保留。
+从旧 MyDB 服务迁移时，需按[迁移清单](docs/wodenbase-renaming.md#migration-checklist)
+准备新数据目录并逻辑导入；安装脚本不转换旧数据。
 
 ### 原生 Rust 客户端
 
