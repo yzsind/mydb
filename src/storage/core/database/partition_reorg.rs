@@ -1835,7 +1835,7 @@ impl Database {
                 }
             }
             for (path, job) in group {
-                self.recover_reorg_journal_until(&path, job, &stop)?;
+                self.recover_reorg_journal_until(&path, job, &stop, true)?;
                 completed += 1;
             }
         }
@@ -1970,7 +1970,7 @@ impl Database {
         path: &Path,
         journal: PartitionReorgJournal,
     ) -> Result<(), QueryError> {
-        self.recover_reorg_journal_until(path, journal, || false)
+        self.recover_reorg_journal_until(path, journal, || false, false)
     }
 
     fn recover_reorg_journal_until(
@@ -1978,6 +1978,7 @@ impl Database {
         path: &Path,
         mut journal: PartitionReorgJournal,
         stop: impl Fn() -> bool,
+        bounded: bool,
     ) -> Result<(), QueryError> {
         if let Some(exchange) = &journal.global_exchange {
             let table = self.table_by_id(journal.table_id);
@@ -2104,7 +2105,33 @@ impl Database {
                     .collect::<Vec<_>>()
             })
             .collect::<std::collections::BTreeSet<_>>();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let limit_work = bounded && victims.len() > 32;
+        let mut processed = 0;
+        let mut completed_storage = None;
         for sid in victims {
+            if limit_work && (processed >= 32 || Instant::now() >= deadline) {
+                if let Some(watermark) = completed_storage {
+                    // These phases already own only a cleanup worklist. Drop
+                    // its completed sorted prefix durably before releasing
+                    // SU, so the next pass never starts from the first leaf.
+                    let remaining = match journal.phase {
+                        PartitionDdlPhase::Cleanup
+                        | PartitionDdlPhase::Swapped
+                        | PartitionDdlPhase::Done => &mut journal.source_sids,
+                        PartitionDdlPhase::Failed => &mut journal.build_sids,
+                        _ => {
+                            return Err(error(
+                                crate::error::catalog::ER_GET_ERRNO,
+                                "bounded partition cleanup requires a decided publication",
+                            ))
+                        }
+                    };
+                    remaining.retain(|id| *id > watermark);
+                    self.update_partition_reorg_journal(path, &mut journal)?;
+                    return Ok(());
+                }
+            }
             // Another DDL may already have replaced the target or moved it
             // through EXCHANGE before deferred cleanup runs. Never infer
             // liveness solely from this journal's original logical table.
@@ -2119,6 +2146,8 @@ impl Database {
             } else {
                 live_ids.contains(&(sid, journal.generation))
             };
+            processed += 1;
+            completed_storage = Some(sid);
             if live {
                 continue;
             }

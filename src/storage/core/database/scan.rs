@@ -158,12 +158,29 @@ impl Database {
         &self,
         table: &TableSchema,
     ) -> Result<ScanCachePolicy, QueryError> {
-        let storage_ids = if table.is_partitioned() {
-            table.storage_ids()
-        } else {
-            vec![table.id]
+        let Some(partitioning) = &table.partitioning else {
+            return self.scan_cache_policy_for_storage_ids(&[table.id]);
         };
-        self.scan_cache_policy_for_storage_ids(&storage_ids)
+        let identity = (
+            self as *const Self as usize,
+            table.id,
+            table.schema_version,
+            self.table_write_epoch(table.id),
+        );
+        let pages = partitioning.scan_pages(identity, || {
+            let mut pages = 0u64;
+            for storage_id in partitioning.storage_ids() {
+                crate::engine::cancel::check_cancelled()?;
+                pages = pages
+                    .saturating_add(self.with_heap_read(storage_id, |heap| heap.page_count())?);
+            }
+            Ok(pages)
+        })?;
+        // Failure to admit optional lookup metadata must not force quadratic
+        // sibling I/O. Bulk is the conservative cache policy under pressure.
+        Ok(pages.map_or(ScanCachePolicy::Bulk, |pages| {
+            self.buffer_pool.scan_cache_policy(pages)
+        }))
     }
 
     /// Pad a heap-decoded row out to `table.columns.len()` by appending

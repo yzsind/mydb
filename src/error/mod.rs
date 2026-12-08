@@ -244,6 +244,7 @@ pub(crate) enum InternalErrorKind {
     ReplicaSnapshotBlocked,
     ReplicaHandshakeRejected,
     ShutdownRecoveryRequired,
+    PartitionIntegrity,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -4651,6 +4651,9 @@ where
                     == Some(crate::engine::cache::SelectExecutionClass::ReadOnlyNonBlocking)
                     && statement_is_lock_safe_read(parsed.as_ref())
                     && context_allows_inline_lock_safe_read(&self.context)
+                    && !self
+                        .engine
+                        .read_requires_worker(&self.context, parsed.as_ref())
                 {
                     let catalog = match self.catalog_read_permit().await {
                         Ok(permit) => permit,
@@ -5743,13 +5746,18 @@ where
             .write_packet(self.command_response_sequence, &prepare_ok)
             .await?;
         let mut sequence_id = self.command_response_sequence.wrapping_add(1);
-        for idx in 0..if send_prepare_metadata {
+        for _idx in 0..if send_prepare_metadata {
             param_count
         } else {
             0
         } {
             batch
-                .write_packet(sequence_id, &parameter_definition_packet(idx + 1))
+                .write_packet(
+                    sequence_id,
+                    &parameter_definition_packet(crate::charset::collation_id(
+                        &self.context.collation_connection,
+                    )),
+                )
                 .await?;
             sequence_id = sequence_id.wrapping_add(1);
         }
@@ -6251,6 +6259,9 @@ where
                     if computed_ordering
                         || needs_async_progress
                         || !workload_allows_inline(&self.context)
+                        || self
+                            .engine
+                            .read_requires_worker(&self.context, arc.as_ref())
                     {
                         let engine = Arc::clone(&self.engine);
                         let mut context = self.park_context();
@@ -9447,6 +9458,9 @@ where
             && statement_is_lock_safe_read(statement.as_ref())
             && !statement_has_computed_ordering(statement.as_ref())
             && context_allows_inline_lock_safe_read(&self.context)
+            && !self
+                .engine
+                .read_requires_worker(&self.context, statement.as_ref())
         {
             let catalog = match self.catalog_read_permit().await {
                 Ok(permit) => permit,
@@ -11529,6 +11543,9 @@ fn stmt_param_to_value(
         StmtParamValue::Double(v) => Value::Double(*v),
         StmtParamValue::Binary(v) => Value::Bytes(v.clone()),
         StmtParamValue::Bytes(v) => {
+            if connection_charset.eq_ignore_ascii_case("binary") {
+                return Ok(Value::Bytes(v.clone()));
+            }
             // Binary-protocol byte params are normally text in the connection
             // charset. Raw binary (e.g. a `VECTOR` sent as little-endian f32
             // bytes, or any BLOB) is not valid in a text charset like
@@ -15049,6 +15066,16 @@ mod tests {
         match stmt_param_to_value(&raw, "utf8mb4").unwrap() {
             Value::Bytes(b) => assert_eq!(b, vec![0x00, 0x00, 0x80, 0x3f, 0xff, 0xfe, 0x00, 0x01]),
             other => panic!("expected raw Value::Bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn audit_reports_binary_connection_string_params_preserve_octets() {
+        for bytes in [vec![0x80, 0xff, 0], b"text".to_vec()] {
+            assert_eq!(
+                stmt_param_to_value(&StmtParamValue::Bytes(bytes.clone()), "binary").unwrap(),
+                crate::types::Value::Bytes(bytes)
+            );
         }
     }
 

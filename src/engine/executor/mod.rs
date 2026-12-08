@@ -973,7 +973,7 @@ fn execute_child_statement(
         crate::binlog::enter_ddl_txn_context(
             &session.current_database,
             &ddl_binlog_source_sql(source_sql, &statement, &session.authenticated_as),
-            &binlog_ctx_from_session(session),
+            &binlog_ctx_from_session(db, session),
             &session.authenticated_as,
         )
     });
@@ -995,7 +995,7 @@ fn maybe_log_binlog_ddl(
         && !crate::binlog::current_ddl_transaction_staged()
     {
         let _sql_log_bin_guard = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
-        let ctx = binlog_ctx_from_session(session);
+        let ctx = binlog_ctx_from_session(db, session);
         let safe_sql = credential_safe_binlog_sql(db, session, sql)?;
         crate::binlog::record_ddl_autocommit_with(&session.current_database, &safe_sql, &ctx)?;
     }
@@ -1021,7 +1021,7 @@ fn maybe_log_binlog_ddl_lazy(
     {
         let _sql_log_bin_guard = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
         let normalized = credential_safe_binlog_sql(db, session, sql)?;
-        let ctx = binlog_ctx_from_session(session);
+        let ctx = binlog_ctx_from_session(db, session);
         crate::binlog::record_ddl_autocommit_with(&session.current_database, &normalized, &ctx)?;
     }
     result
@@ -1505,8 +1505,12 @@ pub(crate) fn credential_safe_binlog_sql_from_catalog(
 
 /// Lifts the replication-relevant slice of session state into a
 /// `BinlogQueryContext` for the next QUERY_EVENT (DDL or transaction BEGIN).
-fn binlog_ctx_from_session(session: &SessionContext) -> crate::binlog::BinlogQueryContext {
-    let client_id = crate::charset::collation_id(&session.character_set_client);
+fn binlog_ctx_from_session(
+    db: &Database,
+    session: &SessionContext,
+) -> crate::binlog::BinlogQueryContext {
+    let client_id = crate::charset::client_charset_id(&session.character_set_client)
+        .unwrap_or(crate::charset::UTF8MB4_0900_AI_CI_ID);
     let conn_id = crate::charset::collation_id(&session.collation_connection);
     let server_id = crate::charset::collation_id(&session.sysvars.collation_server);
     crate::binlog::BinlogQueryContext {
@@ -1519,7 +1523,14 @@ fn binlog_ctx_from_session(session: &SessionContext) -> crate::binlog::BinlogQue
         server_collation_id: server_id,
         time_zone: session.sysvars.time_zone.clone(),
         lc_time_names: 0,
-        charset_database_id: conn_id,
+        charset_database_id: crate::charset::collation_id(
+            &session
+                .sysvars
+                .collation_database
+                .clone()
+                .or_else(|| db.schema_collation(&session.current_database))
+                .unwrap_or_else(|| crate::charset::DEFAULT_COLLATION.to_string()),
+        ),
         explicit_defaults_for_timestamp: session.sysvars.explicit_defaults_for_timestamp,
         foreign_key_checks: session.foreign_key_checks,
         unique_checks: session.sysvars.unique_checks,
@@ -3970,6 +3981,20 @@ impl QueryEngine for StorageQueryEngine {
 
     fn catalog_admission(&self) -> Option<&crate::util::catalog_admission::CatalogAdmission> {
         Some(self.db.catalog_admission())
+    }
+    fn read_requires_worker(&self, session: &SessionContext, statement: &Statement) -> bool {
+        let Statement::Select(select) = statement else {
+            return true;
+        };
+        if select.derived.is_some() || !select.joins.is_empty() || select.from.len() > 1 {
+            return true;
+        }
+        select.from.first().is_some_and(|table| {
+            table.has_table_function()
+                || self
+                    .db
+                    .read_table_requires_worker(&qualify_table_name(session, &table.name))
+        })
     }
     fn sql_may_call_http(&self, sql: &str) -> bool {
         crate::engine::http::may_call(&self.db, sql)
@@ -7407,7 +7432,7 @@ impl StorageQueryEngine {
             && !statement_is_temp_ddl(session, &statement);
         let ddl_binlog_context =
             (binloggable_ddl && session.sql_log_bin && crate::binlog::enabled()).then(|| {
-                let ctx = binlog_ctx_from_session(session);
+                let ctx = binlog_ctx_from_session(&self.db, session);
                 crate::binlog::enter_ddl_txn_context(
                     &session.current_database,
                     &ddl_binlog_source_sql(sql, &statement, &session.authenticated_as),
@@ -7480,7 +7505,7 @@ impl StorageQueryEngine {
             && !statement_is_temp_ddl(session, &statement);
         let ddl_binlog_context =
             (binloggable_ddl && session.sql_log_bin && crate::binlog::enabled()).then(|| {
-                let ctx = binlog_ctx_from_session(session);
+                let ctx = binlog_ctx_from_session(&self.db, session);
                 crate::binlog::enter_ddl_txn_context(
                     &session.current_database,
                     &ddl_binlog_source_sql(sql, &statement, &session.authenticated_as),
@@ -7522,7 +7547,7 @@ impl StorageQueryEngine {
             && !statement_is_temp_ddl(session, &statement);
         let ddl_binlog_context =
             (binloggable_ddl && session.sql_log_bin && crate::binlog::enabled()).then(|| {
-                let ctx = binlog_ctx_from_session(session);
+                let ctx = binlog_ctx_from_session(&self.db, session);
                 crate::binlog::enter_ddl_txn_context(
                     &session.current_database,
                     &ddl_binlog_source_sql(sql, &statement, &session.authenticated_as),

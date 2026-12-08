@@ -783,13 +783,10 @@ fn remaining_repair_reconstructs_missing_source_index_entries_while_writable() {
     db.delete_indexes_deferred_at(txn.txn_id, sid, &broken, &row.values, row.row_id)
         .unwrap();
     db.commit_txn(txn.txn_id).unwrap();
-    assert_eq!(
-        engine
-            .execute("ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE")
-            .unwrap_err()
-            .code(),
-        1030
-    );
+    let check = rows(&engine, "ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE");
+    assert_eq!(check.len(), 1);
+    assert_eq!(check[0][2], Value::String("error".into()));
+    assert!(check[0][3].to_display_string().contains("index 'vi'"));
     assert_eq!(
         db.physical_index_entries_for_test(&table, &broken.indexes[0])
             .unwrap()

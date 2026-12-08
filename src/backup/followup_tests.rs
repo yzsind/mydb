@@ -2312,3 +2312,37 @@ fn audit1123_gc_keeps_corrupt_live_data_and_removes_unreferenced_blobs() {
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert!(repo.base(&f.base).is_err());
 }
+
+#[test]
+fn audit_reports_gc_removes_orphaned_cold_catalog_branch() {
+    let f = Fixture::new();
+    let repo = super::repository::Repository::open(&f.repository, None).unwrap();
+    let old = repo.position().unwrap();
+    let (_, base) = repo.base(&f.base).unwrap();
+    let stream = f
+        .coordinator
+        .control
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap()
+        .stream_id
+        .unwrap();
+    repo.test_seed_loose_fences(
+        &stream,
+        base.manifest.end_lsn,
+        base.manifest.end_commit_unix_us,
+        3,
+    )
+    .unwrap();
+    repo.checkpoint().unwrap();
+    let directory = f.repository.join("catalog/generations");
+    let orphan = directory.join(format!("{:020}-{}", old.generation, "a".repeat(64)));
+    fs::write(&orphan, b"unpublished crash-window branch").unwrap();
+    assert!(repo.gc_history().unwrap() > 0);
+    assert!(!orphan.exists());
+    repo.verify_history().unwrap();
+    let current = repo.position().unwrap();
+    repo.visit_since(&current, &old, |_| Ok(())).unwrap();
+    assert_eq!(repo.gc_history().unwrap(), 0);
+}

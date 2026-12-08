@@ -6727,11 +6727,13 @@ fn eval_function_inner(
         }
         "LENGTH" => {
             if args.len() == 1 {
-                if let Some((inner, cs)) = convert_using_args(&args[0]) {
-                    return Ok(match eval_convert_using_bytes(inner, cs, &mut eval_arg)? {
-                        None => Value::Null,
-                        Some(bytes) => Value::Int(bytes.len() as i64),
-                    });
+                if let Some((inner, cs, introducer)) = convert_using_args(&args[0]) {
+                    return Ok(
+                        match eval_convert_using_bytes(inner, cs, introducer, &mut eval_arg)? {
+                            None => Value::Null,
+                            Some(bytes) => Value::Int(bytes.len() as i64),
+                        },
+                    );
                 }
                 if let Some(len) = fixed_current_temporal_display_len(&args[0]) {
                     return Ok(Value::Int(len as i64));
@@ -7211,8 +7213,8 @@ fn eval_function_inner(
                 None
             };
             let value = if target == "BINARY" {
-                if let Some((inner, charset)) = convert_using_args(&args[0]) {
-                    eval_convert_using_bytes(inner, charset, &mut eval_arg)?
+                if let Some((inner, charset, introducer)) = convert_using_args(&args[0]) {
+                    eval_convert_using_bytes(inner, charset, introducer, &mut eval_arg)?
                         .map(Value::Bytes)
                         .unwrap_or(Value::Null)
                 } else {
@@ -7245,6 +7247,25 @@ fn eval_function_inner(
                     cast_to_integer_source(&value, true, direct_integer_cast_source(&args[0]))
                 }
                 "CHAR" => {
+                    if connection_charset() == "binary" {
+                        let mut bytes = value_bytes(&value);
+                        if args.len() > 2 {
+                            let max_len = uint_value(&eval_arg(&args[2])?)?;
+                            if max_len > i32::MAX as u64 {
+                                return Err(crate::error::catalog::ER_DATA_OUT_OF_RANGE
+                                    .error("CHAR length is out of range"));
+                            }
+                            if bytes.len() > max_len as usize {
+                                crate::engine::api::push_statement_warning(
+                                    crate::error::ConditionLevel::Warning,
+                                    crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+                                    "Truncated incorrect CHAR value",
+                                );
+                                bytes.truncate(max_len as usize);
+                            }
+                        }
+                        return Ok(Value::Bytes(bytes));
+                    }
                     let s = if matches!(value, Value::Geometry(_) | Value::Bytes(_)) {
                         match string_value_for_connection(&value) {
                             Ok(text) => text,
@@ -7562,7 +7583,21 @@ fn eval_function_inner(
             } else {
                 decode_introducer_operand(value, &args[0])?
             };
-            let value = if introducer && !matches!(value, Value::Bytes(_)) {
+            let value = if introducer && matches!(&args[0], Expr::Literal(Literal::HexBytes(_))) {
+                let mut bytes = value_bytes(&value);
+                let width = match charset.name {
+                    "ucs2" | "utf16" | "utf16le" => 2,
+                    "utf32" => 4,
+                    _ => 1,
+                };
+                let padding = (width - bytes.len() % width) % width;
+                if padding != 0 {
+                    let mut aligned = vec![0; padding];
+                    aligned.append(&mut bytes);
+                    bytes = aligned;
+                }
+                Value::Bytes(bytes)
+            } else if introducer && !matches!(value, Value::Bytes(_)) {
                 let client_charset =
                     with_session_view(|view| view.map(|v| v.character_set_client().to_string()))
                         .unwrap_or_else(|| "utf8mb4".to_string());
@@ -7581,21 +7616,28 @@ fn eval_function_inner(
                     // byte encoding — `string_value` would lossily map any
                     // non-UTF-8 byte to U+FFFD instead.
                     if let Value::Bytes(bytes) = &value {
-                        let text =
-                            crate::charset::decode_bytes(charset.name, bytes).map_err(|err| {
+                        let text = match crate::charset::decode_bytes(charset.name, bytes) {
+                            Ok(text) => text,
+                            Err(_) => {
+                                let message = format!(
+                                    "Invalid {} character string: '{}'",
+                                    charset.name,
+                                    hex_upper_encode(bytes)
+                                );
                                 if introducer {
-                                    error(
+                                    return Err(error(
                                         crate::error::catalog::ER_INVALID_CHARACTER_STRING,
-                                        format!(
-                                            "Invalid {} character string: '{}'",
-                                            charset.name,
-                                            hex_upper_encode(bytes)
-                                        ),
-                                    )
-                                } else {
-                                    err
+                                        message,
+                                    ));
                                 }
-                            })?;
+                                crate::engine::api::push_statement_warning(
+                                    crate::error::ConditionLevel::Warning,
+                                    crate::error::catalog::ER_INVALID_CHARACTER_STRING,
+                                    message,
+                                );
+                                return Ok(Value::Null);
+                            }
+                        };
                         return Ok(Value::String(text));
                     }
                     let text = string_value(&value);
@@ -7814,11 +7856,13 @@ fn eval_function_inner(
         }
         "HEX" => {
             if args.len() == 1 {
-                if let Some((inner, cs)) = convert_using_args(&args[0]) {
-                    return Ok(match eval_convert_using_bytes(inner, cs, &mut eval_arg)? {
-                        None => Value::Null,
-                        Some(bytes) => Value::String(hex_upper_encode(&bytes)),
-                    });
+                if let Some((inner, cs, introducer)) = convert_using_args(&args[0]) {
+                    return Ok(
+                        match eval_convert_using_bytes(inner, cs, introducer, &mut eval_arg)? {
+                            None => Value::Null,
+                            Some(bytes) => Value::String(hex_upper_encode(&bytes)),
+                        },
+                    );
                 }
             }
             let value = eval_one(name, args, &mut eval_arg)?;
@@ -7858,11 +7902,13 @@ fn eval_function_inner(
         }
         "ASCII" => {
             if args.len() == 1 {
-                if let Some((inner, cs)) = convert_using_args(&args[0]) {
-                    return Ok(match eval_convert_using_bytes(inner, cs, &mut eval_arg)? {
-                        None => Value::Null,
-                        Some(bytes) => Value::Int(bytes.first().copied().unwrap_or(0) as i64),
-                    });
+                if let Some((inner, cs, introducer)) = convert_using_args(&args[0]) {
+                    return Ok(
+                        match eval_convert_using_bytes(inner, cs, introducer, &mut eval_arg)? {
+                            None => Value::Null,
+                            Some(bytes) => Value::Int(bytes.first().copied().unwrap_or(0) as i64),
+                        },
+                    );
                 }
             }
             let value = eval_one(name, args, &mut eval_arg)?;
@@ -7870,6 +7916,10 @@ fn eval_function_inner(
         }
         "ORD" => {
             let value = eval_one(name, args, &mut eval_arg)?;
+            if let Some((_, charset, _)) = convert_using_args(&args[0]) {
+                let charset = string_value(&eval_arg(charset)?);
+                return eval_ord_charset(value, &charset);
+            }
             eval_ord_value(value)
         }
         "CHAR" => {
@@ -7905,6 +7955,9 @@ fn eval_function_inner(
             let charset_name = string_value(&eval_arg(&args[1])?);
             let charset = crate::charset::resolve_charset(&charset_name)?;
             let raw = value_bytes(&bytes);
+            if charset.name == "binary" {
+                return Ok(Value::Bytes(raw));
+            }
             match crate::charset::decode_bytes(charset.name, &raw) {
                 Ok(text) => Ok(Value::String(text)),
                 Err(_) => {
@@ -8233,11 +8286,13 @@ fn eval_function_inner(
         }
         "BIT_LENGTH" => {
             if args.len() == 1 {
-                if let Some((inner, cs)) = convert_using_args(&args[0]) {
-                    return Ok(match eval_convert_using_bytes(inner, cs, &mut eval_arg)? {
-                        None => Value::Null,
-                        Some(bytes) => Value::Int((bytes.len() * 8) as i64),
-                    });
+                if let Some((inner, cs, introducer)) = convert_using_args(&args[0]) {
+                    return Ok(
+                        match eval_convert_using_bytes(inner, cs, introducer, &mut eval_arg)? {
+                            None => Value::Null,
+                            Some(bytes) => Value::Int((bytes.len() * 8) as i64),
+                        },
+                    );
                 }
             }
             let value = eval_one(name, args, &mut eval_arg)?;
@@ -8247,11 +8302,13 @@ fn eval_function_inner(
         }
         "OCTET_LENGTH" => {
             if args.len() == 1 {
-                if let Some((inner, cs)) = convert_using_args(&args[0]) {
-                    return Ok(match eval_convert_using_bytes(inner, cs, &mut eval_arg)? {
-                        None => Value::Null,
-                        Some(bytes) => Value::Int(bytes.len() as i64),
-                    });
+                if let Some((inner, cs, introducer)) = convert_using_args(&args[0]) {
+                    return Ok(
+                        match eval_convert_using_bytes(inner, cs, introducer, &mut eval_arg)? {
+                            None => Value::Null,
+                            Some(bytes) => Value::Int(bytes.len() as i64),
+                        },
+                    );
                 }
             }
             let value = eval_one(name, args, &mut eval_arg)?;
@@ -8271,6 +8328,24 @@ fn eval_function_inner(
             // (0x00) and Ctrl-Z (0x1A). Without escaping NUL/^Z the returned
             // literal contains raw control bytes that client parsers reject or
             // that terminate strings early.
+            if connection_charset() == "binary" {
+                let bytes = value_bytes(&value);
+                let mut out = Vec::with_capacity(bytes.len() + 2);
+                out.push(b'\'');
+                for byte in bytes {
+                    match byte {
+                        b'\'' | b'\\' => {
+                            out.push(b'\\');
+                            out.push(byte);
+                        }
+                        0 => out.extend_from_slice(b"\\0"),
+                        0x1a => out.extend_from_slice(b"\\Z"),
+                        _ => out.push(byte),
+                    }
+                }
+                out.push(b'\'');
+                return Ok(Value::Bytes(out));
+            }
             let s = string_value_for_connection(&value)?;
             let mut out = String::with_capacity(s.len() + 2);
             out.push('\'');
@@ -13596,7 +13671,12 @@ fn append_repeated_bytes(
         let count = (out.len() - start)
             .min(bytes - (out.len() - start))
             .min(64 * 1024);
-        out.extend_from_within(start..start + count);
+        // Every capped copy must resume at the current pattern phase.
+        // Restarting at zero after a non-multiple of pattern.len() corrupts
+        // both UTF-8 text and binary patterns.
+        let phase = (out.len() - start) % pattern.len();
+        let count = count.min(out.len() - start - phase);
+        out.extend_from_within(start + phase..start + phase + count);
     }
     Ok(())
 }
@@ -13687,9 +13767,9 @@ pub(crate) fn eval_pad_core(
     if pad_left {
         out.extend_from_slice(s.as_bytes());
     }
-    Ok(Value::String(
-        String::from_utf8(out).expect("padding ends at a character boundary"),
-    ))
+    Ok(Value::String(String::from_utf8(out).map_err(|_| {
+        crate::error::catalog::ER_INVALID_CHARACTER_STRING.error("Invalid UTF-8 padding result")
+    })?))
 }
 
 /// Checked sizing and bounded cancellable copies are shared by text/binary
@@ -13717,7 +13797,10 @@ pub(crate) fn eval_repeat_core(value: &Value, n: i64) -> Result<Value, QueryErro
     Ok(if matches!(value, Value::Bytes(_)) {
         Value::Bytes(out)
     } else {
-        Value::String(String::from_utf8(out).expect("repeated text is UTF-8"))
+        Value::String(String::from_utf8(out).map_err(|_| {
+            crate::error::catalog::ER_INVALID_CHARACTER_STRING
+                .error("Invalid UTF-8 repetition result")
+        })?)
     })
 }
 
@@ -14023,12 +14106,40 @@ fn decode_introducer_operand(value: Value, operand: &Expr) -> Result<Value, Quer
     }
 }
 
-fn convert_using_args(expr: &Expr) -> Option<(&Expr, &Expr)> {
+pub(crate) fn eval_ord_charset(value: Value, charset: &str) -> Result<Value, QueryError> {
+    if matches!(value, Value::Null) {
+        return Ok(Value::Null);
+    }
+    if matches!(charset, "binary" | "utf8mb4" | "utf8mb3") {
+        return eval_ord_value(value);
+    }
+    let text = match &value {
+        Value::Bytes(bytes) => crate::charset::decode_bytes(charset, bytes)?,
+        _ => string_value(&value),
+    };
+    let mut utf8 = [0; 4];
+    let first = text
+        .chars()
+        .next()
+        .map_or("", |ch| ch.encode_utf8(&mut utf8));
+    let bytes = crate::charset::encode_string(charset, first)?;
+    Ok(Value::Int(
+        bytes
+            .iter()
+            .fold(0i64, |n, byte| (n << 8) | i64::from(*byte)),
+    ))
+}
+
+fn convert_using_args(expr: &Expr) -> Option<(&Expr, &Expr, bool)> {
     match expr {
         Expr::Function { name, args, .. }
             if matches!(args.len(), 2 | 3) && name.eq_ignore_ascii_case("CONVERT_USING") =>
         {
-            Some((&args[0], &args[1]))
+            Some((
+                &args[0],
+                &args[1],
+                matches!(args.get(2), Some(Expr::Literal(Literal::Bool(true)))),
+            ))
         }
         _ => None,
     }
@@ -14041,6 +14152,7 @@ fn convert_using_args(expr: &Expr) -> Option<(&Expr, &Expr)> {
 fn eval_convert_using_bytes<F>(
     inner: &Expr,
     charset_expr: &Expr,
+    introducer: bool,
     eval_arg: &mut F,
 ) -> Result<Option<Vec<u8>>, QueryError>
 where
@@ -14048,12 +14160,45 @@ where
 {
     let charset_name = string_value(&eval_arg(charset_expr)?);
     let charset = crate::charset::resolve_charset(&charset_name)?;
-    if let Some((source_inner, source_charset)) = convert_using_args(inner) {
-        let is_introducer = matches!(inner,
-            Expr::Function { args, .. } if matches!(args.get(2), Some(Expr::Literal(Literal::Bool(true))))
-        );
+    if introducer {
+        let value = eval_arg(inner)?;
+        if matches!(value, Value::Null) {
+            return Ok(None);
+        }
+        let mut bytes = if matches!(value, Value::Bytes(_)) {
+            value_bytes(&value)
+        } else {
+            let client =
+                with_session_view(|view| view.map(|view| view.character_set_client().to_string()))
+                    .unwrap_or_else(|| "utf8mb4".into());
+            crate::charset::encode_string(&client, &string_value(&value))?
+        };
+        if matches!(inner, Expr::Literal(Literal::HexBytes(_))) {
+            let width = match charset.name {
+                "ucs2" | "utf16" | "utf16le" => 2,
+                "utf32" => 4,
+                _ => 1,
+            };
+            let padding = (width - bytes.len() % width) % width;
+            if padding != 0 {
+                let mut aligned = vec![0; padding];
+                aligned.append(&mut bytes);
+                bytes = aligned;
+            }
+        }
+        crate::charset::decode_bytes(charset.name, &bytes).map_err(|_| {
+            crate::error::catalog::ER_INVALID_CHARACTER_STRING.error(format!(
+                "Invalid {} character string: '{}'",
+                charset.name,
+                hex_upper_encode(&bytes)
+            ))
+        })?;
+        return Ok(Some(bytes));
+    }
+    if let Some((source_inner, source_charset, is_introducer)) = convert_using_args(inner) {
         if !is_introducer {
-            let Some(bytes) = eval_convert_using_bytes(source_inner, source_charset, eval_arg)?
+            let Some(bytes) =
+                eval_convert_using_bytes(source_inner, source_charset, false, eval_arg)?
             else {
                 return Ok(None);
             };
@@ -14084,7 +14229,18 @@ where
     // A binary-string input is already in the target encoding (the
     // CONVERT itself validates it via `decode_bytes`).
     if let Value::Bytes(bytes) = &value {
-        crate::charset::decode_bytes(charset.name, bytes)?;
+        if crate::charset::decode_bytes(charset.name, bytes).is_err() {
+            crate::engine::api::push_statement_warning(
+                crate::error::ConditionLevel::Warning,
+                crate::error::catalog::ER_INVALID_CHARACTER_STRING,
+                format!(
+                    "Invalid {} character string: '{}'",
+                    charset.name,
+                    hex_upper_encode(bytes)
+                ),
+            );
+            return Ok(None);
+        }
         return Ok(Some(bytes.clone()));
     }
     let text = string_value(&value);
