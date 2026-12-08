@@ -143,7 +143,7 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download a prebuilt package from the [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8) . 
+Download a prebuilt package from the [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8).
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
