@@ -29,7 +29,7 @@ SELECT CONCAT('[',LTRIM('  WodenBase  '),']');
 Result:
 
 ```text
-[wodenbase  ]
+[WodenBase  ]
 ```
 
 ## Notes
