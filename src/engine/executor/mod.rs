@@ -5271,7 +5271,6 @@ impl QueryEngine for StorageQueryEngine {
             select::aggregate::enter_group_concat_max_len(session.group_concat_max_len);
         let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
         let current_epoch = self.plan_cache.current_epoch();
-        let mut workload_adopted = false;
         if let Some(execution) = session
             .workload
             .as_ref()
@@ -5340,28 +5339,38 @@ impl QueryEngine for StorageQueryEngine {
                 self.run_uncached_prepared_select(session, &template, &compiled, sql, params),
             );
         }
-        if !matches!(state, PreparedSelectMemoState::Ready(_)) {
-            if let Some(execution) = session.workload.as_ref().filter(|execution| {
-                execution.select.is_some()
-                    && execution.sql == sql
-                    && execution.is_current(self)
-                    && (session.workload_external
-                        || crate::util::workload::current()
-                            .is_some_and(|current| Arc::ptr_eq(&current, &execution.ticket)))
-            }) {
-                if let Some(memo) = &execution.select {
-                    workload_adopted = true;
-                    *state = PreparedSelectMemoState::Ready(Arc::clone(memo));
-                }
-            }
-        }
         // Resolve the memo: reuse a still-valid plan, recompile a stale one,
         // compile an unclassified one, short-circuit a known-ineligible one.
-        let reusable = match &*state {
-            PreparedSelectMemoState::Ready(rp) => {
-                compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params)
+        let (reusable, workload_adopted) = match &*state {
+            PreparedSelectMemoState::Ready(rp) => (
+                compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params),
+                false,
+            ),
+            _ => {
+                let admitted = session.workload.as_ref().filter(|execution| {
+                    execution.select.is_some()
+                        && execution.sql == sql
+                        && execution.is_current(self)
+                        && (session.workload_external
+                            || crate::util::workload::current()
+                                .is_some_and(|current| Arc::ptr_eq(&current, &execution.ticket)))
+                });
+                // Admission can cost a parameterized shape before the text
+                // protocol chooses an exact literal template. Validate bindings
+                // before adoption so a miss recompiles the caller's own AST.
+                let reusable = admitted
+                    .and_then(|execution| execution.select.as_ref())
+                    .and_then(|memo| {
+                        compiled_select::reusable_memo(
+                            &self.db,
+                            memo,
+                            current_epoch,
+                            session,
+                            params,
+                        )
+                    });
+                (reusable, true)
             }
-            _ => None,
         };
         let rp = match state {
             _ if reusable.is_some() => {

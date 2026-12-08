@@ -237,6 +237,38 @@ fn workload_simple_session_assignments_are_high_without_planning() {
 }
 
 #[test]
+fn workload_literal_select_rebinds_after_parameterized_admission() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE wl(id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO wl VALUES (1,10),(2,20)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    let sql = "SELECT v FROM wl WHERE id=2 ORDER BY id";
+    let parameterized = engine
+        .prepare_cached(&mut session, "SELECT v FROM wl WHERE id=? ORDER BY id", 1)
+        .unwrap();
+    let admission = engine
+        .prepare_execution(&mut session, sql, Some(&parameterized), &[Value::Int(2)])
+        .unwrap()
+        .unwrap();
+    assert!(admission.select.is_some());
+    let _permit = admission.ticket.acquire_sync(|| Ok(())).unwrap();
+    session.workload = Some(admission);
+    session.workload_external = true;
+    let literal = engine.prepare_cached(&mut session, sql, 0).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    let response = engine
+        .execute_prepared_select(&mut session, &mut state, &literal, sql, &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows_of(response), vec![vec![Value::Int(20)]]);
+}
+
+#[test]
 fn workload_statistics_refresh_rebinds_admitted_statements_before_execution() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());

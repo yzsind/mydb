@@ -618,7 +618,6 @@ impl StorageQueryEngine {
                         }
                     }
                     if !published_vehicle
-                        && owned_params.is_some()
                         && !auto.params.is_empty()
                         && matches!(statement, Statement::Select(_))
                     {
@@ -626,7 +625,7 @@ impl StorageQueryEngine {
                         // A partial rewrite (for example LIMIT alone) cannot
                         // be adopted with that vehicle's empty parameter list.
                         statement = (*source).clone();
-                        bound = owned_params.as_deref().unwrap();
+                        bound = &[];
                     }
                 }
                 memo_params = retained_bindings(bound);
