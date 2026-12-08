@@ -102,12 +102,18 @@ first startup to choose a different password. TLS is advertised by default.
 
 ## Documentation and verification
 
-- [Configuration](https://github.com/yzsind/mydb/blob/v{version}/docs/configuration.md)
-- [Documentation](https://github.com/yzsind/mydb/blob/v{version}/docs/README.md)
-- [Downloads, checksums, and build evidence](https://github.com/yzsind/mydb/releases/tag/v{version})
+The links below track current source documentation. For this package's exact
+behavior, use the source revision and worktree status recorded in its build
+manifest. Historical MyDB release tags and downloads do not describe this
+wodenbase build or establish physical-format compatibility.
 
-`SHA256SUMS`, platform build manifests, Linux ABI evidence, dependency lockfiles,
-and the validation record are separate release attachments.
+- [Configuration](https://github.com/yzsind/mydb/blob/main/docs/configuration.md)
+- [Documentation](https://github.com/yzsind/mydb/blob/main/docs/README.md)
+- [Namespace and storage boundary](https://github.com/yzsind/mydb/blob/main/docs/wodenbase-renaming.md)
+
+`SHA256SUMS`, platform build manifests and dependency lockfiles are generated
+beside the archive; Linux portable builds also generate ABI evidence. Keep the
+matching files and validation record with the package.
 ''', encoding='utf-8')
 
 

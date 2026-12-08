@@ -24,13 +24,13 @@ Returns lowercase hexadecimal digest text; NULL input or an unsupported digest l
 ## Examples
 
 ```sql
-SELECT SHA2('mydb', 256);
+SELECT SHA2('wodenbase', 256);
 ```
 
 Result:
 
 ```text
-b50d3038fdd554ed9b9d694bc52f73d9899d2576ed6d48899402b5923284edf1
+820b3ec64a76c7ed4c122ebfeb0080b135f5f9b72d80a32c9e1355b776120bcc
 ```
 
 ## Notes

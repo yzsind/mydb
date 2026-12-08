@@ -1,8 +1,9 @@
 # wodenbase
 
-The existing Docker Hub coordinate is retained. Build this checkout locally to
-use the wodenbase namespace below; this change does not publish a replacement
-image. Historical images retain their original names and configuration.
+The existing Docker Hub coordinate `ninedata/mydb` is retained. The examples
+build this checkout as `wodenbase:local` to use the wodenbase namespace below.
+Historical images retain their original names, configuration and physical formats;
+see the [namespace and storage boundary](wodenbase-renaming.md).
 
 **A high-performance MySQL-compatible database for HTAP and AI agents.**
 
@@ -58,21 +59,21 @@ predicates, or persistent schema expressions.
 
 ## Performance overview
 
-Selected wodenbase vs. MySQL 8.0.46 results measured on November 17, 2026:
+Selected historical MyDB 1.0.5 vs. MySQL 8.0.46 results measured on
+December 1, 2026. These measurements have not been rerun under the wodenbase name:
 
-| Workload | wodenbase | MySQL 8.0 | Advantage |
+| Workload | MyDB 1.0.5 | MySQL 8.0.46 | Advantage |
 | --- | ---: | ---: | ---: |
-| Point queries, 100M rows, 20 clients | 295,724 queries/s | 184,108 queries/s | 1.61x throughput |
-| Read-only transactions, 100M rows, 20 clients | 13,522 transactions/s | 7,477 transactions/s | 1.81x throughput |
-| TPC-H-derived analytics, SF=10, sum of 22 query medians | 50.636 s | 1,205.299 s | 23.80x speedup |
-| TPC-DS-derived analytics, SF=10, 84/99 matching query files | 92.427 s | 4,468.101 s | 48.34x speedup on that subset |
-| Bulk import, TPC-H SF=10, `LOAD DATA LOCAL INFILE` | 37.281 s | 374.490 s | 10.04x speedup |
+| Point queries, 100M rows, 20 clients | 362,229 queries/s | 209,711 queries/s | **1.73x throughput** |
+| Read-only transactions, 100M rows, 20 clients | 15,422 transactions/s | 7,951 transactions/s | **1.94x throughput** |
+| TPC-H-derived analytics, SF=10, sum of 22 matching query medians | 51.334 s | 1,216.016 s | **23.69x speedup** |
+| TPC-DS-derived analytics, SF=10, 87/99 matching query files | 98.098 s | 4,614.178 s | **47.04x speedup on that subset** |
+| TPC-H-derived bulk import, SF=10, LOAD DATA LOCAL INFILE | 35.617 s | 370.317 s | **10.40x speedup** |
 
 These measurements used the same 16-vCPU host, 10 GiB database memory limits,
-and durable commits. TPC-DS totals cover only matching wodenbase/MySQL files; this
-subset differs from the historical three-engine comparison. TPC-derived
-results are unaudited and are not official TPC benchmark results. See the
-[detailed comparison](https://github.com/yzsind/mydb/blob/main/docs/performance-comparison.md)
+and durable commits. TPC-DS totals cover only matching MyDB/MySQL query files.
+TPC-derived results are unaudited and are not official TPC benchmark results.
+See the [detailed comparison](https://github.com/yzsind/mydb/blob/main/docs/performance-comparison.md)
 for build identities, methodology, result differences, and limitations; these
 historical measurements do not benchmark the current Docker image.
 
@@ -85,8 +86,8 @@ distribution, and one 300-second run; see the public
 The [November 24 Cohere 1M HNSW benchmark](https://github.com/yzsind/mydb/blob/main/docs/vector-cohere-1m-hnsw-benchmark-2026-11-24.md)
 reports **5,121 vs 2,142 queries/s (2.39x)** at 16 clients with a
 32 GiB database memory limit, and **458 vs 139 queries/s (3.29x)**
-with a 2 GiB limit, for wodenbase and PostgreSQL 18.6 + pgvector 0.8.7.
-wodenbase query-candidate memoization was disabled. Recall@100 was
+with a 2 GiB limit, for the historical MyDB build and PostgreSQL 18.6 + pgvector 0.8.7.
+MyDB query-candidate memoization was disabled. Recall@100 was
 94.741% vs 94.395% at 32 GiB and
 95.331% vs 94.341% at 2 GiB.
 
@@ -98,18 +99,17 @@ Docker image.
 
 ## Quick start
 
-Download the prebuilt `ninedata/mydb:latest` image from Docker Hub and start
-the database:
+From the repository root, build the local image and start the database:
 
 ```bash
-docker build -t ninedata/mydb:latest .
+docker build -t wodenbase:local .
 docker volume create wodenbase-data
 
 docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
   -v wodenbase-data:/var/lib/wodenbase \
   -e WB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  wodenbase:local
 ```
 
 Connect using the SQL client included in the container:
@@ -234,7 +234,7 @@ docker run -d --name wodenbase-custom \
   -v "$(pwd)/wodenbase.cnf:/etc/wodenbase/wodenbase.cnf:ro" \
   -e WB_ROOT_PASSWORD='change-me' \
   -e WB_MEMORY_TARGET=1G \
-  ninedata/mydb:latest
+  wodenbase:local
 ```
 
 Keep `host = 0.0.0.0`, `port = 8738`, and `data_dir = /var/lib/wodenbase` in this

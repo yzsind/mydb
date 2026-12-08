@@ -1203,7 +1203,7 @@ for those catalogs; unsupported direct catalog writes remain explicit errors.
 
 ### wodenbase → wodenbase Native Physical Replication
 
-➕ **wodenbase extension** (`WB_REPL_PORT` 3316): protocol v3, format fingerprints,
+➕ **wodenbase extension** (`WB_REPL_PORT` 3316): protocol v5, format fingerprints,
 mTLS, received/durable/applied watermarks, slots/retention, staged base backups, timeline/fencing,
 and manual controlled switchover. SQL surface: `CHANGE WB MASTER TO` / `START|STOP|RESET WB REPLICATION` /
 `STOP|RESUME MASTER WRITES` / controlled or `FORCE FENCED` `PROMOTE TO MASTER` /
@@ -1214,7 +1214,7 @@ downstream MySQL binlog positions are not guaranteed to be continuous after prom
 
 ## 11. Storage Engine and Persistence
 
-wodenbase has a single physical storage engine (named `WB`) that implements MVCC,
+wodenbase has a single physical storage engine (named `wodenbase`) that implements MVCC,
 WAL, undo, and crash recovery. `SHOW ENGINES` and `information_schema.ENGINES`
 also show the `InnoDB` compatibility alias;
 `ENGINE=InnoDB` is still executed by the wodenbase engine. It neither reads nor
@@ -1408,11 +1408,14 @@ degenerate into no-ops.
   `--no-default-features`; tool binaries additionally need `--features tools`.
 
 ```bash
-# Start the server from a release package (see the project README for downloads)
+# Build the current source checkout (see the project README)
+# cargo build --release --locked
+# Add target/release to PATH, or invoke target/release/wodenbase directly
 wodenbase --host 127.0.0.1 --port 3307
 
-# Or run the published Docker image; see docs/docker.md
-# docker run -d -p 127.0.0.1:3307:8738 ninedata/mydb:latest
+# Or build and run a local Docker image; see docs/docker.md
+# docker build -t wodenbase:local .
+# docker run -d -p 127.0.0.1:3307:8738 wodenbase:local
 
 # Smoke test
 mysql -h127.0.0.1 -P3307 -uroot -proot test -e "SELECT 1"

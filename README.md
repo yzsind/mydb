@@ -16,7 +16,7 @@ Mixed transactional and analytical workloads, with native AI retrieval.
   <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat.svg" alt="Join the wodenbase WeChat group via QR code" width="224" height="40"></a>
 </p>
 
-[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [Fast download in China](#quick-start) · [Why wodenbase](docs/why-wodenbase.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
+[Build and downloads](#quick-start) · [Fast download in China](#quick-start) · [Why wodenbase](docs/why-wodenbase.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
 </div>
 
@@ -35,7 +35,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds wodenbase 1.0.8, a public preview for feature validation and controlled-environment evaluation.
-See the [1.0.8 release notes](docs/release-notes-1.0.8.md) for changes and upgrade requirements from 1.0.7 or earlier.
+Read [current source changes](docs/current-source.md) and the [namespace and storage boundary](docs/wodenbase-renaming.md) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -67,7 +67,7 @@ for configuration, methodology, and complete results.
 ### Smart indexing: fewer full scans without manual indexes
 
 Changing filters and agent-generated SQL make query patterns hard to predict.
-MyDB enables automatic **Zone Maps** on persistent user tables by default.
+wodenbase enables automatic **Zone Maps** on persistent user tables by default.
 Per-block summaries let eligible scans skip blocks that cannot match a
 predicate, reducing work without requiring a hand-built B-tree index for every
 filtering pattern. Serial, parallel, and vectorized scans retain final
@@ -271,17 +271,17 @@ ORDER BY revenue_rank, region;
 
 ### Docker
 
-Build the image from this checkout before using the renamed configuration. The existing Docker Hub coordinate is retained; this change does not publish a new image. Stop any local instance using port `8738` first:
+Build the image from this checkout before using the renamed configuration. The examples use the local tag `wodenbase:local`; historical Docker Hub images retain their original configuration and formats. Stop any local instance using port `8738` first:
 
 ```bash
-docker build -t ninedata/mydb:latest .
+docker build -t wodenbase:local .
 docker volume create wodenbase-data
 
 docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
   -v wodenbase-data:/var/lib/wodenbase \
   -e WB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  wodenbase:local
 
 docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```

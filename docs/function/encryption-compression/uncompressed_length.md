@@ -23,10 +23,10 @@ Returns the integer length recorded in the first four compressed bytes, 0 for em
 ## Examples
 
 ```sql
-SELECT UNCOMPRESSED_LENGTH(COMPRESS('mydb'));
+SELECT UNCOMPRESSED_LENGTH(COMPRESS('wodenbase'));
 ```
 
-Result: 4
+Result: 9
 
 ## Notes
 

@@ -17,10 +17,10 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 ## Examples
 
 ```sql
-SELECT UCASE('mydb');
+SELECT UCASE('wodenbase');
 ```
 
-Result: WB
+Result: WODENBASE
 
 ## Related Functions
 

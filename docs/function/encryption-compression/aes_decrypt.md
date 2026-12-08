@@ -29,7 +29,7 @@ Returns plaintext as binary bytes using the session block_encryption_mode. SQL N
 
 ```sql
 SET SESSION block_encryption_mode='aes-128-ecb';
-SELECT CONVERT(AES_DECRYPT(AES_ENCRYPT('mydb','secret'),'secret') USING utf8mb4);
+SELECT CONVERT(AES_DECRYPT(AES_ENCRYPT('wodenbase','secret'),'secret') USING utf8mb4);
 ```
 
 Result:

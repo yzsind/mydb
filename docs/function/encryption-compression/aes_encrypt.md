@@ -29,7 +29,7 @@ Returns ciphertext as binary bytes using the session block_encryption_mode. SQL 
 
 ```sql
 SET SESSION block_encryption_mode='aes-128-ecb';
-SELECT LENGTH(AES_ENCRYPT('mydb','secret'));
+SELECT LENGTH(AES_ENCRYPT('wodenbase','secret'));
 ```
 
 Result:

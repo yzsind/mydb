@@ -23,13 +23,13 @@ Returns a lowercase 32-character hexadecimal MD5 digest. SQL NULL returns NULL. 
 ## Examples
 
 ```sql
-SELECT MD5('mydb');
+SELECT MD5('wodenbase');
 ```
 
 Result:
 
 ```text
-e04d88072f90f86a07481418b8ff4b6b
+0b846d787ba1bc1e101d07b1f4bf6def
 ```
 
 ## Notes

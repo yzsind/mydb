@@ -328,7 +328,7 @@ process can use bucket credentials with list and read permissions only.
 ```bash
 WB_OBJECT_STORE_CONFIG=/etc/wodenbase/object-store.json \
   wodenbase --backup-repository oss://wodenbase-oss-backups/prod \
-    --base BASE_ID --runtime-dir /var/tmp/mydb-query \
+    --base BASE_ID --runtime-dir /tmp/mydb/query-runtime \
     --host 127.0.0.1 --port 4838
 ```
 

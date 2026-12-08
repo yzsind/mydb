@@ -23,13 +23,13 @@ Returns the integer formed by the first character's encoded bytes in big-endian 
 ## Examples
 
 ```sql
-SELECT ORD('mydb');
+SELECT ORD('wodenbase');
 ```
 
 Result:
 
 ```text
-109
+119
 ```
 
 ## Notes

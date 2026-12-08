@@ -4,7 +4,9 @@
 [Docker Hub](https://hub.docker.com/r/ninedata/mydb) ·
 [Releases](https://github.com/yzsind/mydb/releases)
 
-Pull the prebuilt `ninedata/mydb:latest` image from Docker Hub to get started.
+Build this checkout locally and tag the result `wodenbase:local` as shown below.
+Historical images at `ninedata/mydb` use the pre-rename configuration and formats;
+see the [namespace and storage boundary](wodenbase-renaming.md).
 The image enables TLS, `fast-alloc`, and `zstd-compression` by default, and the
 database process runs as the non-root user with UID/GID `10001:10001`. It contains
 the server, `wodenbase-backup`, the native Rust `wodenbase-cli`, a MySQL-compatible SQL
@@ -19,19 +21,18 @@ reusing an existing volume with another image version.
 
 ## Quick start
 
-Build this checkout locally to use the wodenbase names below. The existing
-image-repository coordinate is retained; historical published images use their
-original configuration and this change does not publish a replacement.
+Run the following commands from the repository root. They build and use the
+local image; they do not download or publish a replacement Docker Hub image.
 
 ```bash
-docker build -t ninedata/mydb:latest .
+docker build -t wodenbase:local .
 
 docker volume create wodenbase-data
 docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
   -v wodenbase-data:/var/lib/wodenbase \
   -e WB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  wodenbase:local
 
 docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```
@@ -80,7 +81,7 @@ docker run -d --name wodenbase-custom \
   -v wodenbase-custom-data:/var/lib/wodenbase \
   -v "$(pwd)/wodenbase.cnf:/etc/wodenbase/wodenbase.cnf:ro" \
   -e WB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  wodenbase:local
 ```
 
 A custom configuration in a container must listen on `0.0.0.0` and should set
@@ -94,7 +95,7 @@ loading of the fixed path:
 ```bash
 docker run --rm \
   -v "$(pwd)/custom.cnf:/run/wodenbase/custom.cnf:ro" \
-  ninedata/mydb:latest --config /run/wodenbase/custom.cnf
+  wodenbase:local --config /run/wodenbase/custom.cnf
 ```
 
 All existing `WB_*` environment variables can be passed directly via `-e` or
@@ -106,7 +107,7 @@ docker run -d --name wodenbase \
   -v wodenbase-data:/var/lib/wodenbase \
   --env-file ./wodenbase.env \
   -e WB_MEMORY_TARGET=1G \
-  ninedata/mydb:latest --slow-sql-ms 250
+  wodenbase:local --slow-sql-ms 250
 ```
 
 Configuration precedence inside the container is: image default or mounted
@@ -137,13 +138,13 @@ docker start wodenbase
 docker logs --tail 100 wodenbase
 ```
 
-## Optional: build from source
+## Cross-platform source build
 
-The repository root also provides a Dockerfile for optional source builds.
+The repository root provides the Dockerfile used above.
 To build a local Linux AMD64 image on an Apple Silicon Mac:
 
 ```bash
-git clone https://github.com/yzsind/mydb.git
+git clone https://github.com/yzsind/mydb.git wodenbase
 cd wodenbase
 
 docker buildx build \
@@ -177,9 +178,6 @@ RAM, start with a 16 GiB VM allocation for release source builds; the required
 headroom varies with the source revision, target architecture, and other
 workloads. This is a build resource setting, not a database runtime memory
 requirement. See the [Docker Desktop resource settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced).
-
-The published image is amd64-only and has been verified locally; for other
-architectures, use the source-build instructions above.
 
 `--progress=plain` distinguishes image download, system dependency installation,
 and Cargo download/compile durations. The first build still downloads the Rust

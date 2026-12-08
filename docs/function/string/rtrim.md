@@ -23,7 +23,7 @@ Returns text/binary content after removing trailing space characters (0x20). Oth
 ## Examples
 
 ```sql
-SELECT CONCAT('[',RTRIM('  mydb  '),']');
+SELECT CONCAT('[',RTRIM('  wodenbase  '),']');
 ```
 
 Result:

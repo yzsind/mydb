@@ -23,7 +23,7 @@ Returns the original binary bytes for a valid COMPRESS payload, empty bytes for 
 ## Examples
 
 ```sql
-SELECT UNCOMPRESS(COMPRESS('mydb'));
+SELECT UNCOMPRESS(COMPRESS('wodenbase'));
 ```
 
 Result: wodenbase

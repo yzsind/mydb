@@ -1,5 +1,9 @@
 # Queries without user-created indexes: MyDB vs. MySQL
 
+> Historical measurement: MyDB names, build identities and settings below
+> identify the tested pre-rename revision. These results have not been rerun
+> under the wodenbase name. See [current source changes](current-source.md).
+
 **November 25, 2026 · MyDB 1.0.3 vs. MySQL 8.0.46**
 
 ## Query results

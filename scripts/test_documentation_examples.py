@@ -30,6 +30,48 @@ def port():
         return s.getsockname()[1]
 
 
+def check_literal_function_examples(connection):
+    """Compare literal SQL examples with the results printed in their pages."""
+    categories = {
+        "conversion-charset": "convert_using",
+        "encryption-compression": (
+            "aes_decrypt aes_encrypt compress md5 sha2 to_base64 uncompress "
+            "uncompressed_length"
+        ),
+        "json": "json_quote json_search json_unquote",
+        "string": (
+            "bit_length character_length concat find_in_set insert instr lcase "
+            "left length locate lower lpad ltrim mid octet_length ord position "
+            "quote regexp_instr regexp_like regexp_replace regexp_substr repeat "
+            "replace reverse right rpad rtrim soundex substr substring trim ucase upper"
+        ),
+    }
+    checked = 0
+    for category, names in categories.items():
+        for name in names.split():
+            path = ROOT / "docs/function" / category / f"{name}.md"
+            example = path.read_text().split("## Examples\n", 1)[1].split("\n## ", 1)[0]
+            sql = re.search(r"```sql\n(.*?)\n```", example, re.DOTALL)[1]
+            result = re.search(
+                r"Result:\s*(?:```text\n(.*?)\n```|([^\n]+))", example, re.DOTALL
+            )
+            assert result is not None, f"{path}: missing example result"
+            expected = result[1] if result[1] is not None else result[2]
+            with connection.cursor() as cursor:
+                # These literal examples contain no semicolons inside SQL strings.
+                for statement in sql.split(";"):
+                    if statement.strip():
+                        cursor.execute(statement)
+                        rows = cursor.fetchall() if cursor.description else ()
+            actual = "\n".join(
+                "\t".join(v.decode("utf-8") if isinstance(v, bytes) else str(v) for v in row)
+                for row in rows
+            )
+            assert actual == expected, f"{path}: expected {expected!r}, got {actual!r}"
+            checked += 1
+    return checked
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", type=Path, default=ROOT / "target/debug/wodenbase")
@@ -133,6 +175,8 @@ def main():
             [str(args.binary.resolve()), "--help"], text=True
         )
         checks.append("startup-default-host")
+        count = check_literal_function_examples(c)
+        checks.append(f"literal-function-examples:{count}")
         for _ in range(2):
             script(c, blocks("docs/statement/examples.md")[0])
             script(c, blocks("docs/statement/ddl/alter-table.md")[0])

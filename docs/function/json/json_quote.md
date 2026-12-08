@@ -27,7 +27,7 @@ string instead of embedding it as a JSON scalar.
 ## Examples
 
 ```sql
-SELECT JSON_QUOTE('mydb');
+SELECT JSON_QUOTE('wodenbase');
 ```
 
 Result: "wodenbase"

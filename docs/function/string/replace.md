@@ -25,13 +25,13 @@ Returns text/binary content with every case-sensitive occurrence of from_str rep
 ## Examples
 
 ```sql
-SELECT REPLACE('mydb', 'db', 'x');
+SELECT REPLACE('wodenbase', 'base', 'x');
 ```
 
 Result:
 
 ```text
-myx
+wodenx
 ```
 
 ## Notes

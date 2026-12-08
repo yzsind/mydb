@@ -1,11 +1,13 @@
 # wodenbase Native Physical Replication
 
-Native replication is a wodenbase→wodenbase WAL stream independent of the MySQL binlog. Protocol v4 only connects nodes whose physical formats match exactly and distinguishes four progress watermarks:
+Native replication is a wodenbase→wodenbase WAL stream independent of the MySQL binlog. Protocol v5 only connects nodes whose physical formats match exactly and distinguishes four progress watermarks:
 
 - `received_lsn`: network frames have passed envelope/WAL CRC and range validation;
 - `durable_lsn`: frames have entered the replica's durable WAL;
 - `applied_lsn`: frames have been projected into the online Database;
 - `durable_applied_lsn`: satisfies both durable and applied — the only watermark allowed for semi-sync ACKs, restartpoints, and planned promotion.
+
+See the [format registry](storage-format-versions.md) and the [namespace boundary](wodenbase-renaming.md) before connecting pre-rename peers.
 
 The local WAL tail cannot be inferred as applied within the process. After an apply failure, reconnection requests data from the last `durable_applied_lsn + 1`; a Database still alive within the same process skips the prefix it has already applied successfully, preventing a repeated BEGIN from temporarily overriding the visibility of already-committed transactions. Reconnect reconciles the progress watermark with the minimum of the engine's successfully applied position and the locally durable WAL position; received but failed records are retried. Restartpoints also preserve the WAL needed by the persisted progress file. After a process restart, recovery redoes the local WAL before advancing progress.
 

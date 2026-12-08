@@ -160,7 +160,7 @@ Every build includes the MySQL replica receiver. The IO thread pulls binlog into
 
 ### 7.3 Native wodenbase physical replication
 
-wodenbase provides native WAL physical replication independent of MySQL binlog, managed with `WB` keywords. It includes protocol v3/mTLS, async/semi-sync, four-watermark ACKs, slots, timeline/fork detection, retention, staged base physical backups, manually controlled promote/demote, and status queries.
+wodenbase provides native WAL physical replication independent of MySQL binlog, managed with `WB` keywords. It includes protocol v5/mTLS, async/semi-sync, four-watermark ACKs, slots, timeline/fork detection, retention, staged base physical backups, manually controlled promote/demote, and status queries.
 
 ### 7.4 Online Backup and PITR
 

@@ -23,7 +23,7 @@ Returns binary data containing a four-byte little-endian uncompressed byte lengt
 ## Examples
 
 ```sql
-SELECT UNCOMPRESS(COMPRESS('mydb'));
+SELECT UNCOMPRESS(COMPRESS('wodenbase'));
 ```
 
 Result: wodenbase

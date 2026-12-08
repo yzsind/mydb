@@ -9,7 +9,7 @@
 | wodenbase→wodenbase control | [CHANGE MASTER](change-wb-master.md) · [CHANGE SEQUENCE SYNC](change-wb-sequence-sync.md) · [START](start-wb-replication.md) · [STOP](stop-wb-replication.md) · [RESET](reset-wb-replication.md) |
 | wodenbase role switching | [STOP WRITES](stop-master-writes.md) · [RESUME WRITES](resume-master-writes.md) · [PROMOTE](promote-to-master.md) · [DEMOTE](demote-to-replica.md) · [DROP REPLICA](drop-wb-replica.md) |
 
-The MySQL→wodenbase receiver is included in every build; wodenbase→wodenbase uses a separate protocol v3, LSN, timeline, and slot, and is not mixed with MySQL binlog commands.
+The MySQL→wodenbase receiver is included in every build; wodenbase→wodenbase uses a separate protocol v5, LSN, timeline, and slot, and is not mixed with MySQL binlog commands.
 
 When wodenbase is the binlog source, each encoded event must fit the 1 GiB replication packet limit, including protocol framing. A transaction that would emit an oversized event fails before commit with error 1118. Large transactions may contain multiple events; one row image remains indivisible.
 

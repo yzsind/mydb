@@ -25,7 +25,7 @@ Returns text/binary content of len characters/bytes, padding at the left by repe
 ## Examples
 
 ```sql
-SELECT LPAD('mydb', 6, '0');
+SELECT LPAD('wodenbase', 11, '0');
 ```
 
 Result:

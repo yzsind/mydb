@@ -27,7 +27,7 @@ Returns a JSON string path for one match, or a JSON array of paths when all find
 ## Examples
 
 ```sql
-SELECT JSON_SEARCH('{"a":"mydb"}', 'one', 'mydb');
+SELECT JSON_SEARCH('{"a":"wodenbase"}', 'one', 'wodenbase');
 ```
 
 Result: "$.a"

@@ -1,5 +1,9 @@
 # Cohere 1M HNSW benchmark: MyDB and pgvector
 
+> Historical measurement: MyDB names, build identities and settings below
+> identify the tested pre-rename revision. These results have not been rerun
+> under the wodenbase name. See [current source changes](current-source.md).
+
 **Measured November 24, 2026.** This benchmark compares MyDB with PostgreSQL
 18.6 and pgvector 0.8.7 on one million 768-dimensional FLOAT32 vectors, using
 cosine distance and Top-100 retrieval. MyDB query-candidate memoization is

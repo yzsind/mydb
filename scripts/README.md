@@ -20,8 +20,10 @@ Release archives use `wodenbase-VERSION-macos-arm64.tar.gz`,
 Each archive contains a single directory matching its filename without the archive
 extension. `release_archive.py` shares naming and layout between native and portable
 Linux builds; `verify_release_package.py` checks this layout before extraction.
-Runtime archives contain only the three executables, a short `README.md`, `LICENSE`,
-and `third-party/`. Platform `*.build-manifest.json`, Linux `*.abi.json`, and
+Runtime archives contain the three executables, a short `README.md`, `LICENSE`,
+and `third-party/`; Linux archives also include `install-systemd.sh`. These are
+locally generated wodenbase packages; historical MyDB release assets retain their
+original names and formats. Platform `*.build-manifest.json`, Linux `*.abi.json`, and
 `wodenbase-VERSION.Cargo.lock` and `wodenbase-VERSION-cli.Cargo.lock` are separate attachments;
 `SHA256SUMS` covers the archives and build evidence. The verifier reads the matching
 manifest and lockfiles beside the archive. Use `--files-only` for another platform's

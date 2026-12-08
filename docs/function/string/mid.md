@@ -18,10 +18,10 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 ## Examples
 
 ```sql
-SELECT MID('mydb', 3, 2);
+SELECT MID('wodenbase', 3, 2);
 ```
 
-Result: db
+Result: de
 
 ## Related Functions
 

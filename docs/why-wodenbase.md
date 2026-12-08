@@ -217,24 +217,23 @@ See [Time Travel Queries](mysql80-compatibility.md#time-travel-queries),
 ### Published workload measurements
 
 Published experiments show measured advantages on individual workloads;
-they do not measure a concurrent HTAP workload. The following MySQL comparisons
-come from completed development runs on the same 16-vCPU host, with 10 GiB
-per-database cgroup memory limits and synchronous durable commits.
+they do not measure a concurrent HTAP workload. The following historical MyDB
+1.0.5 comparisons were measured on December 1, 2026, on the same 16-vCPU host,
+with 10 GiB per-database cgroup memory limits and synchronous durable commits.
+They have not been rerun under the wodenbase name.
 
-| Workload | wodenbase | MySQL 8.0.46 | Measured advantage |
+| Workload | MyDB 1.0.5 | MySQL 8.0.46 | Measured advantage |
 | --- | ---: | ---: | ---: |
-| Point queries, 100M rows, 20 clients | 316,968 queries/s | 174,566 queries/s | **1.82x throughput** |
-| Read-only transactions, 100M rows, 20 clients | 14,323 transactions/s | 7,294 transactions/s | **1.96x throughput** |
-| TPC-H-derived analytics, SF=10, sum of 22 query medians | 57.727 s | 882.784 s | **15.29x speedup** |
-| TPC-DS-derived analytics, SF=10, 55 matching query files | 113.968 s | 2,576.552 s | **22.61x speedup on that subset** |
-| TPC-H-derived bulk import, SF=10, LOAD DATA LOCAL INFILE | 25.708 s | 357.495 s | **13.91x speedup** |
+| Point queries, 100M rows, 20 clients | 362,229 queries/s | 209,711 queries/s | **1.73x throughput** |
+| Read-only transactions, 100M rows, 20 clients | 15,422 transactions/s | 7,951 transactions/s | **1.94x throughput** |
+| TPC-H-derived analytics, SF=10, sum of 22 matching query medians | 51.334 s | 1,216.016 s | **23.69x speedup** |
+| TPC-DS-derived analytics, SF=10, 87/99 matching query files | 98.098 s | 4,614.178 s | **47.04x speedup on that subset** |
+| TPC-H-derived bulk import, SF=10, LOAD DATA LOCAL INFILE | 35.617 s | 370.317 s | **10.40x speedup** |
 
-These October 22–24, 2026 experiments cover different development builds.
-TPC-derived results are unaudited, the TPC-DS figure is a matching-result subset
-rather than a full-suite speedup, and the import figure excludes secondary-index
-creation and ANALYZE. They are workload-specific historical observations, not
-current-release guarantees. The [Performance Comparison](performance-comparison.md)
-provides measurement procedures, correctness checks, conditions, and limitations.
+TPC-derived results are unaudited. The TPC-DS figure covers only matching query
+files, and the import figure excludes secondary-index creation and ANALYZE.
+See the [Performance Comparison](performance-comparison.md) for build identities,
+correctness checks, conditions, per-query timings, and limitations.
 
 ## MySQL compatibility
 

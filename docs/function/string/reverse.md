@@ -23,13 +23,13 @@ Returns text in reverse character order, or binary data in reverse byte order. S
 ## Examples
 
 ```sql
-SELECT REVERSE('mydb');
+SELECT REVERSE('wodenbase');
 ```
 
 Result:
 
 ```text
-bdym
+esabnedow
 ```
 
 ## Notes

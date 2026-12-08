@@ -23,10 +23,10 @@ Returns uppercase text using Unicode case mapping. Binary input has no character
 ## Examples
 
 ```sql
-SELECT UPPER('mydb');
+SELECT UPPER('wodenbase');
 ```
 
-Result: WB
+Result: WODENBASE
 
 ## Notes
 

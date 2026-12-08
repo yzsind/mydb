@@ -24,10 +24,10 @@ Returns the one-based position of substr in str, 0 when not found, or SQL NULL f
 ## Examples
 
 ```sql
-SELECT INSTR('mydb', 'db');
+SELECT INSTR('wodenbase', 'base');
 ```
 
-Result: 3
+Result: 6
 
 ## Notes
 

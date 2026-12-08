@@ -16,7 +16,7 @@
   <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat-zh.svg" alt="查看二维码，扫码加入 wodenbase 微信群" width="224" height="40"></a>
 </p>
 
-[下载](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [中国加速下载](#快速开始) · [为什么选择 wodenbase](docs/why-wodenbase.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
+[构建与下载](#快速开始) · [中国加速下载](#快速开始) · [为什么选择 wodenbase](docs/why-wodenbase.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
 
 </div>
 
@@ -30,7 +30,7 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
 当前源码构建的 wodenbase 版本为 1.0.8，属于公开预览阶段，用于功能验证和受控环境下的评估。
-版本变更及从 1.0.7 或更早版本升级的要求见 [1.0.8 发布说明](docs/release-notes-1.0.8.md)。
+使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[命名空间与存储兼容边界](docs/wodenbase-renaming.md)。[历史 MyDB 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
 
 当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。
 参见[当前源码变更](docs/current-source.md)；运行发布包时，请使用对应 Git 标签的文档。
@@ -64,7 +64,7 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 ### 智能索引：无需手动建索引即可减少全表扫描
 
 不断变化的过滤条件和智能体生成的 SQL，让查询模式难以提前预测。
-MyDB 默认在持久化用户表上启用自动 **Zone Maps（分段地图）**。
+wodenbase 默认在持久化用户表上启用自动 **Zone Maps（分段地图）**。
 块级摘要让符合条件的扫描跳过不可能满足查询条件的数据块，减少为每一种过滤模式手动建立 B-tree 索引的需要。
 串行、并行和向量化扫描都会保留最终查询条件检查；摘要缺失或不可信时会回退到普通扫描。
 
@@ -229,17 +229,17 @@ ORDER BY revenue_rank, region;
 
 ### Docker
 
-先从当前源码构建镜像，再使用新配置启动。本次修改保留现有镜像仓库坐标，不发布新镜像（先停止占用 `8738` 端口的本地实例）：
+先从当前源码构建镜像，再使用新配置启动。示例使用本地标签 `wodenbase:local`，历史 Docker Hub 镜像仍使用其原有配置和存储格式（先停止占用 `8738` 端口的本地实例）：
 
 ```bash
-docker build -t ninedata/mydb:latest .
+docker build -t wodenbase:local .
 docker volume create wodenbase-data
 
 docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
   -v wodenbase-data:/var/lib/wodenbase \
   -e WB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  wodenbase:local
 
 docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```

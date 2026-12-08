@@ -23,13 +23,13 @@ Returns a phonetic Soundex text code for the input. SQL NULL returns NULL. It is
 ## Examples
 
 ```sql
-SELECT SOUNDEX('mydb');
+SELECT SOUNDEX('wodenbase');
 ```
 
 Result:
 
 ```text
-M310
+W3512
 ```
 
 ## Notes

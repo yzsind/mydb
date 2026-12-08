@@ -23,13 +23,13 @@ Returns the encoded byte length multiplied by 8, as an integer. SQL NULL returns
 ## Examples
 
 ```sql
-SELECT BIT_LENGTH('mydb');
+SELECT BIT_LENGTH('wodenbase');
 ```
 
 Result:
 
 ```text
-32
+72
 ```
 
 ## Notes

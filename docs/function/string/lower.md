@@ -23,7 +23,7 @@ Returns lowercase text using Unicode case mapping. Binary input has no character
 ## Examples
 
 ```sql
-SELECT LOWER('MyDB');
+SELECT LOWER('Wodenbase');
 ```
 
 Result: wodenbase

@@ -12,7 +12,7 @@ Shows the cluster, timeline, LSN, and generation of a wodenbase native physical 
 
 ## Behavior, Prerequisites, and Limitations
 
-- Belongs only to the wodenbase→wodenbase protocol v3 and is not interchangeable with SHOW BINARY LOG STATUS.
+- Belongs only to the wodenbase→wodenbase protocol v5 and is not interchangeable with SHOW BINARY LOG STATUS.
 - `Active_Slot_Count`, `Invalidated_Slot_Count`, and `Abandoned_Slot_Count` each summarize retention state; `Min_Slot_Acked_LSN` counts only active slots; for connection state, see SHOW WB REPLICAS.
 - With an initialized manager, the row includes the actual Role and listener state even when the node is not currently master. Without a native manager, execution returns 1235.
 

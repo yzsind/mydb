@@ -17,10 +17,10 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 ## Examples
 
 ```sql
-SELECT OCTET_LENGTH('mydb');
+SELECT OCTET_LENGTH('wodenbase');
 ```
 
-Result: 4
+Result: 9
 
 ## Related Functions
 

@@ -14,16 +14,17 @@ the Visual C++ runtime and Universal CRT.
 ## Operating systems
 
 The table below describes source-build support and platform verification.
-The 1.0.2 release provides portable archives for macOS arm64, Linux x86_64
-with glibc 2.17 or newer, and Windows x64. Docker images can be built locally;
-they are not included in the GitHub release. Other source-build targets do
-not imply prebuilt packages are available. See
+Build wodenbase from this checkout or package it locally. Existing MyDB
+release downloads predate the rename and retain their original binaries and
+physical formats; see the [namespace boundary](wodenbase-renaming.md).
+Portable Linux packaging targets glibc 2.17 or newer; Docker images can be built
+locally. Source-build support does not imply prebuilt packages are available. See
 [platforms and distribution](../README.md#platforms-and-distribution).
 
 | Platform | Status | Notes |
 | --- | --- | --- |
 | Linux x86_64 | Supported | The release archive targets glibc 2.17 or newer; see below for kernel and filesystem notes |
-| Linux aarch64 | Supported | Source builds and Dockerfile support (`linux/arm64`); source builds only |
+| Linux aarch64 | Supported | Source builds and Dockerfile support (`linux/arm64`); no renamed prebuilt package is implied |
 | macOS (Apple Silicon and Intel) | Supported | Development and regression platform; CI runs a compile and release smoke pass on macOS |
 | Windows 11 x64 | Native foreground operation verified | Local NTFS, ordinary account; startup, TLS, SQL, process crash recovery, replication tests, and backup/restore verified |
 | Windows 10 x64 / Windows Server 2016 and later x64 | Expected compatible; not individually verified | Within the toolchain baseline; require compatible runtimes and local NTFS; this is a static compatibility assessment, not native acceptance |

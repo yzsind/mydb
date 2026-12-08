@@ -23,13 +23,13 @@ Returns SQL-quoted text with escape sequences. SQL NULL returns the text `NULL` 
 ## Examples
 
 ```sql
-SELECT QUOTE('mydb');
+SELECT QUOTE('wodenbase');
 ```
 
 Result:
 
 ```text
-'mydb'
+'wodenbase'
 ```
 
 ## Notes
