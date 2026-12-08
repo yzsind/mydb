@@ -3766,6 +3766,7 @@ impl IndexFile {
         keys: Vec<EncodedInternedKey>,
         records: Vec<u128>,
         index_schema: &IndexSchema,
+        diagnostic_name: &str,
         log: Arc<crate::wal::LogMutex>,
         durability: DurabilityMode,
         buffer_pool: Arc<BufferPool>,
@@ -3791,6 +3792,7 @@ impl IndexFile {
                 &keys,
                 &records,
                 index_schema,
+                diagnostic_name,
             )?;
         }
         record_bulk_index_build(&index, true, started);
@@ -6024,10 +6026,18 @@ impl IndexFile {
         keys: &[EncodedInternedKey],
         records: &[u128],
         index: &IndexSchema,
+        diagnostic_name: &str,
     ) -> Result<(), QueryError> {
         let lsn = self.prepare_direct_bulk_load()?;
         let started = Instant::now();
-        let level = self.bulk_load_interned_leaf_level_direct(keys, records, index, lsn, txn_id)?;
+        let level = self.bulk_load_interned_leaf_level_direct(
+            keys,
+            records,
+            index,
+            diagnostic_name,
+            lsn,
+            txn_id,
+        )?;
         INDEX_BUILD_LEAF_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         self.finish_fixed_direct_stream_level(level, lsn)
     }
@@ -6165,6 +6175,7 @@ impl IndexFile {
         keys: &[EncodedInternedKey],
         records: &[u128],
         index: &IndexSchema,
+        diagnostic_name: &str,
         lsn: u64,
         txn_id: u64,
     ) -> Result<Vec<(u64, IndexEntry)>, QueryError> {
@@ -6224,7 +6235,7 @@ impl IndexFile {
             let rank = interned_record_rank(record);
             if index.unique && !key.has_null && previous_unique_rank == Some(rank) {
                 let entry = separator(record)?;
-                return Err(duplicate_entry_error_for_index(&index.name, &entry.key));
+                return Err(duplicate_entry_error_for_index(diagnostic_name, &entry.key));
             }
             if index.unique && !key.has_null {
                 previous_unique_rank = Some(rank);

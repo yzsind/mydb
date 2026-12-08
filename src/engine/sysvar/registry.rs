@@ -548,6 +548,25 @@ impl Registry {
         Ok(coerced)
     }
 
+    /// Check scope/access before rejecting state variables without SET DEFAULT.
+    pub(crate) fn check_default(
+        &self,
+        name: &str,
+        set_scope: SetScope,
+        session: &SessionContext,
+        db: Option<&Database>,
+    ) -> Result<(), QueryError> {
+        let var = self
+            .get_entry(name)
+            .ok_or_else(|| unknown_system_variable(name))?;
+        Self::writable_scope(var, set_scope, session, db)?;
+        if !var.def.has_default {
+            return Err(crate::error::catalog::ER_NO_DEFAULT
+                .error(format!("Variable '{name}' doesn't have a default value")));
+        }
+        Ok(())
+    }
+
     /// Immutable registration default, never the live global value.
     pub fn compiled_default(&self, name: &str) -> Option<SysVarValue> {
         let var = self.get_entry(name)?;

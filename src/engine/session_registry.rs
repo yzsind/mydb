@@ -338,6 +338,9 @@ struct SessionEntry {
     /// performance_schema.session_connect_attrs.
     connection_attrs: std::collections::BTreeMap<String, String>,
     session_variables: Vec<(String, String)>,
+    /// Insert IDs change through DML and expression workers without a SET.
+    /// Read their shared source when inspecting another connection's variables.
+    last_insert_id: Option<Arc<AtomicU64>>,
     user_variables: crate::engine::user_variables::UserVariables,
     pfs_autocommit: bool,
     pfs_isolation: String,
@@ -743,6 +746,7 @@ impl SessionRegistry {
             time_reference_unix_secs: None,
             connection_attrs: std::collections::BTreeMap::new(),
             session_variables: Vec::new(),
+            last_insert_id: None,
             user_variables: Default::default(),
             pfs_autocommit: true,
             pfs_isolation: "REPEATABLE READ".to_string(),
@@ -1268,6 +1272,17 @@ impl SessionRegistry {
                     .session_memory_peak
                     .load(Ordering::Relaxed)
                     .max(query_peak_bytes.unwrap_or(0));
+                let mut session_variables = entry.session_variables.clone();
+                if let Some(source) = &entry.last_insert_id {
+                    let value = source.load(Ordering::Relaxed).to_string();
+                    for name in ["identity", "last_insert_id"] {
+                        if let Ok(index) = session_variables
+                            .binary_search_by(|(candidate, _)| candidate.as_str().cmp(name))
+                        {
+                            session_variables[index].1.clone_from(&value);
+                        }
+                    }
+                }
                 ProcessInfo {
                     id,
                     user: entry.user.clone(),
@@ -1283,7 +1298,7 @@ impl SessionRegistry {
                         .map(|state| state.as_str().to_string()),
                     info: entry.info.as_ref().map(|text| text.as_str().to_owned()),
                     connection_attrs: entry.connection_attrs.clone(),
-                    session_variables: entry.session_variables.clone(),
+                    session_variables,
                     user_variables: entry.user_variables.clone(),
                     autocommit: entry.pfs_autocommit,
                     isolation: entry.pfs_isolation.clone(),
@@ -1791,12 +1806,14 @@ impl SessionHandle {
         user_variables: crate::engine::user_variables::UserVariables,
         autocommit: bool,
         isolation: String,
+        last_insert_id: Arc<AtomicU64>,
     ) {
         let mut entry = self.entry.lock();
         entry.session_variables = session_variables;
         entry.user_variables = user_variables;
         entry.pfs_autocommit = autocommit;
         entry.pfs_isolation = isolation;
+        entry.last_insert_id = Some(last_insert_id);
     }
 
     /// Replace one canonical session-variable value after a single-variable

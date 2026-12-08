@@ -425,6 +425,11 @@ Closing the loop on MySQL 8.0 semantics:
 - **OK packet info text**: `Records: N Duplicates: D Warnings: W` (multi-row VALUES / with modifiers / INSERT…SELECT).
 - **`NO_AUTO_VALUE_ON_ZERO`**: ✅ genuinely effective (an explicit 0 is stored as-is; only NULL triggers auto-increment).
 - **`LAST_INSERT_ID(expr)`**: sets the session last_insert_id side effect.
+- **`@@identity` / `@@last_insert_id`**: session-only synonyms for the
+  `LAST_INSERT_ID()` value, with session/local reads, integer assignments,
+  unsigned 64-bit results, and SHOW/performance_schema visibility. Negative
+  integer assignments clamp to zero with warning 1292; non-integer assignments
+  report 1232 and DEFAULT reports 1230. SET does not publish an OK-packet insert ID.
 - Column charset representability is strongly validated at INSERT with 1366.
 - **`INSERT DELAYED`**: △ accepted + warning 1287.
 

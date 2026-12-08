@@ -222,7 +222,11 @@ impl Database {
                             };
                         let stream: Box<dyn Iterator<Item = Result<IndexEntry, QueryError>>> =
                             if index.unique {
-                                Box::new(UniqueCheckedIndexEntries::new(stream, index))
+                                Box::new(UniqueCheckedIndexEntries::new(
+                                    stream,
+                                    index,
+                                    index_diagnostic_name(&leaf, index),
+                                ))
                             } else {
                                 stream
                             };

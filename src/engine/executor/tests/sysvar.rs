@@ -467,6 +467,257 @@ fn one_row(engine: &StorageQueryEngine, session: &mut SessionContext, sql: &str)
     }
 }
 
+fn issue256_assert_insert_ids(engine: &StorageQueryEngine, session: &mut SessionContext, id: u64) {
+    assert_eq!(
+        one_row(engine, session,
+            "SELECT @@identity,@@last_insert_id,@@session.identity,@@local.last_insert_id,@@SESSION.IDENTITY"),
+        vec![Value::UInt(id); 5]
+    );
+    assert_eq!(
+        crate::storage::value_to_string(&one_row(engine, session, "SELECT LAST_INSERT_ID()")[0]),
+        id.to_string()
+    );
+}
+
+#[test]
+fn issue256_insert_id_sysvars_share_connection_state() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    let mut peer = SessionContext::default();
+    issue256_assert_insert_ids(&engine, &mut session, 0);
+    for (sql, id) in [
+        ("SET identity=73", 73),
+        ("SET @@session.last_insert_id=42", 42),
+        ("SET LOCAL identity=0", 0),
+        ("SET last_insert_id=18446744073709551615", u64::MAX),
+        ("SET identity=CAST('42' AS UNSIGNED)", 42),
+        ("SET identity=1,last_insert_id=@@identity+1", 43),
+        ("SELECT LAST_INSERT_ID(100)", 100),
+        ("SET last_insert_id=LAST_INSERT_ID(200)", 200),
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+        issue256_assert_insert_ids(&engine, &mut session, id);
+        issue256_assert_insert_ids(&engine, &mut peer, 0);
+    }
+    for sql in [
+        "CREATE TABLE issue256_ids(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,v INT)",
+        "INSERT INTO issue256_ids(v) VALUES(10),(20)",
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+    }
+    assert_eq!(session.statement_insert_id, 1);
+    issue256_assert_insert_ids(&engine, &mut session, 1);
+    engine
+        .execute_with_session(&mut session, "INSERT INTO issue256_ids VALUES(100,30)")
+        .unwrap();
+    issue256_assert_insert_ids(&engine, &mut session, 1);
+    engine
+        .execute_with_session(&mut peer, "INSERT INTO issue256_ids(v) VALUES(40)")
+        .unwrap();
+    issue256_assert_insert_ids(&engine, &mut peer, 101);
+    issue256_assert_insert_ids(&engine, &mut session, 1);
+    engine
+        .execute_with_session(&mut session, "START TRANSACTION")
+        .unwrap();
+    engine
+        .execute_with_session(&mut session, "INSERT INTO issue256_ids(v) VALUES(50)")
+        .unwrap();
+    engine
+        .execute_with_session(&mut session, "ROLLBACK")
+        .unwrap();
+    issue256_assert_insert_ids(&engine, &mut session, 102);
+    let QueryResponse::ResultSet(result) = engine
+        .execute_with_session(
+            &mut session,
+            "SELECT LAST_INSERT_ID(v),@@identity,@@last_insert_id FROM issue256_ids ORDER BY id",
+        )
+        .unwrap()
+    else {
+        panic!("expected shared expression state");
+    };
+    assert_eq!(
+        result.rows,
+        [10, 20, 30, 40]
+            .into_iter()
+            .map(|id| vec![Value::UInt(id); 3])
+            .collect::<Vec<_>>()
+    );
+    issue256_assert_insert_ids(&engine, &mut session, 40);
+}
+
+#[test]
+fn issue256_insert_id_sysvars_validation_and_scope() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    for name in ["identity", "last_insert_id"] {
+        engine
+            .execute_with_session(&mut session, "SET identity=73")
+            .unwrap();
+        for value in [
+            "'42'",
+            "'abc'",
+            "0x2a",
+            "1.0",
+            "1e0",
+            "NULL",
+            "18446744073709551616",
+        ] {
+            let sql = format!("SET {name}={value}");
+            let err = engine.execute_with_session(&mut session, &sql).unwrap_err();
+            assert_eq!(err.code(), 1232, "{sql}: {err}");
+            assert_eq!(
+                err.message(),
+                format!("Incorrect argument type to variable '{name}'")
+            );
+            issue256_assert_insert_ids(&engine, &mut session, 73);
+        }
+        for (sql, code) in [
+            (format!("SET {name}=DEFAULT"), 1230),
+            (format!("SET @@session.{name}=DEFAULT"), 1230),
+            (format!("SELECT @@global.{name}"), 1238),
+            (format!("SET GLOBAL {name}=1"), 1228),
+            (format!("SET GLOBAL {name}=DEFAULT"), 1228),
+            (format!("SET PERSIST {name}=1"), 1228),
+            (format!("SET PERSIST_ONLY {name}=1"), 1228),
+            (format!("SET {name}=1,last_insert_id='bad'"), 1232),
+        ] {
+            let err = engine.execute_with_session(&mut session, &sql).unwrap_err();
+            assert_eq!(err.code(), code, "{sql}: {err}");
+            issue256_assert_insert_ids(&engine, &mut session, 73);
+        }
+        engine
+            .execute_with_session(&mut session, &format!("SET {name}=-1"))
+            .unwrap();
+        assert_eq!(
+            one_row(&engine, &mut session, "SHOW WARNINGS"),
+            vec![
+                Value::String("Warning".into()),
+                Value::Int(1292),
+                Value::String(format!("Truncated incorrect {name} value: '-1'"))
+            ]
+        );
+        issue256_assert_insert_ids(&engine, &mut session, 0);
+        for (value, id) in [
+            ("TRUE", 1),
+            ("FALSE", 0),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            engine
+                .execute_with_session(&mut session, &format!("SET {name}={value}"))
+                .unwrap();
+            assert_eq!(session.warning_count(), 0);
+            assert_eq!(session.statement_insert_id, 0);
+            issue256_assert_insert_ids(&engine, &mut session, id);
+        }
+    }
+}
+
+#[test]
+fn issue256_insert_id_sysvars_show_and_prepared_metadata() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    let sql = "SELECT @@identity,@@session.last_insert_id";
+    let columns = engine
+        .describe_prepared_statement(&mut session, sql)
+        .unwrap();
+    for column in &columns {
+        assert_eq!(column.column_type, ColumnType::LongLong);
+        assert_ne!(
+            column.source.flags & crate::mysql::protocol::UNSIGNED_FLAG,
+            0
+        );
+    }
+    engine
+        .execute_with_session(&mut session, &format!("PREPARE ids FROM '{sql}'"))
+        .unwrap();
+    for id in [0, 42, u64::MAX] {
+        engine
+            .execute_with_session(&mut session, &format!("SET identity={id}"))
+            .unwrap();
+        let QueryResponse::ResultSet(result) = engine
+            .execute_with_session(&mut session, "EXECUTE ids")
+            .unwrap()
+        else {
+            panic!("expected prepared result");
+        };
+        assert_eq!(result.rows, vec![vec![Value::UInt(id); 2]]);
+        assert_eq!(result.columns, columns);
+        for name in ["identity", "last_insert_id"] {
+            assert_eq!(
+                one_row(
+                    &engine,
+                    &mut session,
+                    &format!("SHOW SESSION VARIABLES LIKE '{name}'")
+                ),
+                vec![Value::String(name.into()), Value::String(id.to_string())]
+            );
+            let QueryResponse::ResultSet(result) = engine
+                .execute_with_session(
+                    &mut session,
+                    &format!("SHOW GLOBAL VARIABLES LIKE '{name}'"),
+                )
+                .unwrap()
+            else {
+                panic!("expected SHOW result");
+            };
+            assert!(result.rows.is_empty());
+        }
+        let QueryResponse::ResultSet(result) = engine.execute_with_session(&mut session,
+            "SELECT VARIABLE_NAME,VARIABLE_VALUE FROM performance_schema.session_variables WHERE VARIABLE_NAME IN ('identity','last_insert_id') ORDER BY VARIABLE_NAME").unwrap() else {
+            panic!("expected session variables");
+        };
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![
+                    Value::String("identity".into()),
+                    Value::String(id.to_string())
+                ],
+                vec![
+                    Value::String("last_insert_id".into()),
+                    Value::String(id.to_string())
+                ],
+            ]
+        );
+    }
+}
+
+#[test]
+fn issue256_insert_id_sysvars_routine_and_trigger_restoration() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    for sql in [
+        "CREATE TABLE issue256_trigger(v INT)",
+        "CREATE FUNCTION issue256_function() RETURNS BIGINT BEGIN SET identity=77; RETURN @@last_insert_id; END",
+        "CREATE PROCEDURE issue256_procedure() SET last_insert_id=88",
+        "CREATE TRIGGER issue256_before BEFORE INSERT ON issue256_trigger FOR EACH ROW BEGIN SET identity=99; SET NEW.v=@@last_insert_id; END",
+        "SET identity=42",
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+    }
+    assert_eq!(
+        one_row(&engine, &mut session, "SELECT issue256_function()"),
+        vec![Value::Int(77)]
+    );
+    issue256_assert_insert_ids(&engine, &mut session, 42);
+    engine
+        .execute_with_session(&mut session, "INSERT INTO issue256_trigger VALUES(1)")
+        .unwrap();
+    assert_eq!(
+        one_row(&engine, &mut session, "SELECT v FROM issue256_trigger"),
+        vec![Value::Int(99)]
+    );
+    issue256_assert_insert_ids(&engine, &mut session, 42);
+    engine
+        .execute_with_session(&mut session, "CALL issue256_procedure()")
+        .unwrap();
+    issue256_assert_insert_ids(&engine, &mut session, 88);
+}
+
 #[test]
 fn server_version_includes_product_version_and_build_date() {
     let dir = tempfile::tempdir().unwrap();

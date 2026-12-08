@@ -26,9 +26,13 @@ impl LobMaterializer for FulltextBuildLobReader {
     }
 }
 
-fn fulltext_build_program(index: &IndexSchema) -> Arc<CompiledIndexKeyProgram> {
+fn fulltext_build_program(
+    table: &TableSchema,
+    index: &IndexSchema,
+) -> Arc<CompiledIndexKeyProgram> {
     Arc::new(CompiledIndexKeyProgram {
         index: index.clone(),
+        diagnostic_name: index_diagnostic_name(table, index),
         direct_parts: None,
         decode_schema: vec![ParamTarget::String, ParamTarget::Bytes],
         fixed_ops: None,
@@ -306,7 +310,7 @@ impl Database {
             .min(page_count.max(1) as usize);
         let task_pages = encoded_scan_task_pages(page_count, requested);
         let requested = requested.min(page_count.div_ceil(task_pages).max(1) as usize);
-        let program = fulltext_build_program(index);
+        let program = fulltext_build_program(table, index);
         let requested_bytes =
             crate::engine::executor::mem_budget::query_mem_limit_bytes().max(16 * 1024 * 1024);
         let (_lease, _charge, bytes) =
@@ -626,7 +630,7 @@ mod fulltext_build_tests {
                 meta.ngram_size = Some(2);
                 let tokenizer = crate::storage::fulltext::build_tokenizer_from_meta(meta);
                 let cfg = crate::storage::fulltext::payload::config_from_meta(meta);
-                let program = fulltext_build_program(&index);
+                let program = fulltext_build_program(&table, &index);
                 for values in [
                     vec![
                         Value::String("Alpha alpha_beta THE beta ALPHA".into()),
@@ -680,7 +684,7 @@ mod fulltext_build_tests {
                 meta.positions = Some(stored_positions);
                 let tokenizer = crate::storage::fulltext::build_tokenizer_from_meta(meta);
                 let cfg = crate::storage::fulltext::payload::config_from_meta(meta);
-                let program = fulltext_build_program(&index);
+                let program = fulltext_build_program(&table, &index);
                 for text in ["beta", "beta beta"] {
                     let values = vec![Value::String("alpha".into()), Value::String(text.into())];
                     let mut actual = Vec::new();
@@ -710,7 +714,7 @@ mod fulltext_build_tests {
             .iter()
             .find(|index| index.is_fulltext())
             .unwrap();
-        let program = fulltext_build_program(index);
+        let program = fulltext_build_program(&table, index);
         let budget = 16 * 1024 * 1024;
         let mut sorters = (0..3)
             .map(|_| EncodedIndexSorter::new(program.clone(), budget))
@@ -753,7 +757,7 @@ mod fulltext_build_tests {
             .iter()
             .find(|index| index.is_fulltext())
             .unwrap();
-        let program = fulltext_build_program(index);
+        let program = fulltext_build_program(&table, index);
         for budget in [1024 * 1024, 16 * 1024 * 1024] {
             let mut sorters = (0..2)
                 .map(|_| EncodedIndexSorter::new(program.clone(), budget).with_sort_degree(1))

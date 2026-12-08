@@ -2715,6 +2715,7 @@ fn unique_index_rejects_pre_existing_duplicate() {
         .execute("CREATE UNIQUE INDEX v_uniq ON t (v)")
         .expect_err("UNIQUE index over duplicate values must fail");
     assert_eq!(err.code(), 1062);
+    assert_eq!(err.message(), "Duplicate entry '100' for key 't.v_uniq'");
 
     // The failed DDL must not leave a half-built index visible.
     let QueryResponse::ResultSet(jobs) = engine
@@ -2764,6 +2765,7 @@ fn batched_add_unique_index_rejects_pre_existing_duplicate() {
         )
         .expect_err("batched UNIQUE build must reject duplicate ordered keys");
     assert_eq!(err.code(), 1062);
+    assert_eq!(err.message(), "Duplicate entry '100' for key 't.v_uniq'");
 
     let QueryResponse::ResultSet(indexes) = engine.execute("SHOW INDEX FROM t").unwrap() else {
         panic!("expected result set");
@@ -2780,6 +2782,146 @@ fn batched_add_unique_index_rejects_pre_existing_duplicate() {
     assert_eq!(jobs.rows.len(), 1);
     assert_eq!(jobs.rows[0][5], Value::String("FAILED".into()));
     assert!(!matches!(jobs.rows[0][9], Value::Null));
+}
+
+#[test]
+fn index_build_duplicate_diagnostics_use_logical_qualified_names() {
+    let cases = [
+        ("v INT NOT NULL", "v", "42"),
+        ("v DATE NOT NULL", "v", "'2026-12-04'"),
+        ("v VARCHAR(20)", "v", "'a '"),
+        ("v VARBINARY(20)", "v(2)", "X'616263'"),
+        ("v DECIMAL(50,3)", "v", "123.125"),
+        ("a INT NOT NULL,b INT NOT NULL", "a,b", "7,8"),
+        ("a INT,b BIGINT UNSIGNED,c VARCHAR(20)", "a,b,c", "7,8,'x'"),
+    ];
+    for persistent in [false, true] {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = if persistent {
+            open_relaxed_test_engine(dir.path())
+        } else {
+            open_test_engine(dir.path())
+        };
+        for algorithm in ["", ", LOCK=EXCLUSIVE", ", ALGORITHM=COPY"] {
+            for (definition, columns, values) in cases {
+                for primary in [false, true] {
+                    // A user index resembling a capture name must remain unchanged.
+                    let (clause, name) = if primary {
+                        (format!("PRIMARY KEY({columns})"), "PRIMARY")
+                    } else {
+                        (
+                            format!("UNIQUE KEY `__mydb_pk_user`({columns})"),
+                            "__mydb_pk_user",
+                        )
+                    };
+                    engine
+                        .execute(&format!(
+                            "CREATE TABLE diag(marker INT,{definition}) CHARSET latin1"
+                        ))
+                        .unwrap();
+                    engine
+                        .execute(&format!("INSERT INTO diag VALUES(1,{values}),(2,{values})"))
+                        .unwrap();
+                    let before = query_rows(&engine, "SELECT * FROM diag ORDER BY marker");
+                    let sql = format!("ALTER TABLE diag ADD {clause}{algorithm}");
+                    let err = engine.execute(&sql).expect_err(&sql);
+                    assert_eq!(err.code(), 1062, "{sql}: {err:?}");
+                    assert_eq!(err.sql_state(), "23000", "{sql}: {err:?}");
+                    assert!(
+                        err.message().ends_with(&format!(" for key 'diag.{name}'")),
+                        "persistent={persistent}, {definition}, {sql}: {err:?}"
+                    );
+                    if definition == "v VARCHAR(20)" {
+                        assert!(err.message().starts_with("Duplicate entry 'a '"), "{err:?}");
+                    }
+                    assert_eq!(
+                        query_rows(&engine, "SELECT * FROM diag ORDER BY marker"),
+                        before
+                    );
+                    let table = engine.database().table("test.diag").unwrap();
+                    assert!(table.indexes.is_empty(), "{sql}: {:?}", table.indexes);
+                    assert!(table.pending_primary_key.is_none(), "{sql}");
+                    engine.execute("DROP TABLE diag").unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn index_build_duplicate_diagnostics_cover_expressions_and_partitions() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_relaxed_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE expr_diag(v VARCHAR(20))")
+        .unwrap();
+    engine
+        .execute("INSERT INTO expr_diag VALUES('A'),('a')")
+        .unwrap();
+    engine
+        .execute(
+            "CREATE TABLE part_diag(a INT NOT NULL,b VARCHAR(20)) PARTITION BY HASH(a) PARTITIONS 2",
+        )
+        .unwrap();
+    engine
+        .execute("INSERT INTO part_diag VALUES(1,'x'),(1,'x'),(2,'y')")
+        .unwrap();
+    for algorithm in ["", ", LOCK=EXCLUSIVE", ", ALGORITHM=COPY"] {
+        let sql = format!("ALTER TABLE expr_diag ADD UNIQUE KEY uq((LOWER(v))){algorithm}");
+        let err = engine.execute(&sql).expect_err(&sql);
+        assert_eq!(err.message(), "Duplicate entry 'a' for key 'expr_diag.uq'");
+        for (clause, name) in [
+            ("PRIMARY KEY(a,b)", "PRIMARY"),
+            ("UNIQUE KEY uq(a,b)", "uq"),
+        ] {
+            let sql = format!("ALTER TABLE part_diag ADD {clause}{algorithm}");
+            let err = engine.execute(&sql).expect_err(&sql);
+            assert_eq!(
+                err.message(),
+                format!("Duplicate entry '1-x' for key 'part_diag.{name}'")
+            );
+        }
+    }
+}
+
+#[test]
+fn index_build_duplicate_diagnostics_preserve_user_identifiers() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_relaxed_test_engine(dir.path());
+    engine.execute("CREATE DATABASE diag_schema").unwrap();
+    engine
+        .execute("CREATE TABLE diag_schema.`diag'表`(v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO diag_schema.`diag'表` VALUES(7),(7)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    for sql in [
+        "CREATE UNIQUE INDEX `__mydb_pk_user'索引` ON diag_schema.`diag'表`(v)",
+        "ALTER TABLE diag_schema.`diag'表` ADD UNIQUE KEY `__mydb_pk_user'索引`(v), ALGORITHM=COPY",
+    ] {
+        let err = engine
+            .execute_with_session(&mut session, sql)
+            .expect_err(sql);
+        assert_eq!(
+            err.message(),
+            "Duplicate entry '7' for key 'diag'表.__mydb_pk_user'索引'"
+        );
+        let QueryResponse::ResultSet(warnings) = engine
+            .execute_with_session(&mut session, "SHOW WARNINGS")
+            .unwrap()
+        else {
+            panic!("expected warnings");
+        };
+        assert_eq!(
+            warnings.rows,
+            vec![vec![
+                Value::String("Error".into()),
+                Value::Int(1062),
+                Value::String(err.message().into()),
+            ]]
+        );
+    }
 }
 
 /// NULL values are allowed to repeat in a non-PRIMARY UNIQUE index

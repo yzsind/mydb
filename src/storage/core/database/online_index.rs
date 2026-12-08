@@ -2511,7 +2511,7 @@ impl Database {
                 for (key, _) in &entries {
                     let key = Self::online_index_logical_key(&target.index, key)?;
                     if !key.contains_null() && previous.as_ref() == Some(&key) {
-                        return Err(duplicate_entry_error_for_index(&target.index.name, &key));
+                        return Err(duplicate_entry_error(&target.table, &target.index, &key));
                     }
                     previous = Some(key);
                 }
