@@ -8270,6 +8270,14 @@ pub(super) fn execute_qualified_statement(
     super::rls::enforce_policy_statement(&statement)?;
     let _rowid_demand = crate::storage::rowid::DemandScope::enter_before_view_rewrite(&statement);
     authorize_statement(db, session, &statement)?;
+    if session.sysvars.mydb_skip_corrupt_pages {
+        if let Statement::Select(stmt) = &mut statement {
+            if !stmt.from.is_empty() || stmt.table.is_some() {
+                apply_sql_select_limit(session, stmt);
+                return super::salvage::execute_select(db, session, stmt);
+            }
+        }
+    }
     if crate::binlog::enabled() {
         let kind = match &statement {
             Statement::Grant(g) => Some(&g.kind),

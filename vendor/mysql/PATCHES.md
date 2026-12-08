@@ -12,6 +12,13 @@ upstream behavior. Parser failures remain errors. CA and hostname verification,
 dangerous opt-in flags, cipher suites, protocol negotiation, and client
 authentication are unchanged.
 
+TLS configuration also explicitly selects the feature-requested crypto provider
+when no process-wide default is installed (ring wins if both client features
+are enabled). This avoids rustls's ambiguous-provider panic when the application
+uses AWS-LC for server-side post-quantum TLS and ring for outbound connections.
+An explicitly installed application provider still takes precedence. Both the
+connection and its certificate verifier use this selection.
+
 The root build fingerprint includes this directory. Docker builds copy it,
 and release inventories include its notices and upstream provenance rather
 than treating it as first-party code. Upstream updates must reapply and review

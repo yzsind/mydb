@@ -488,3 +488,81 @@ fn native_bpsw_matches_seven_base_reference() {
         }
     }
 }
+
+#[test]
+fn explicit_ecm_strategy_retains_complete_factorization_contract() {
+    let n = BigUint::from(53u32 * 59);
+    for stage in [EcmStageTwo::Pairing, EcmStageTwo::Polynomial] {
+        let mut ctx = TestContext::default();
+        let result = factor_with_options(
+            n.clone(),
+            FactorOptions {
+                method: FactorMethod::Ecm,
+                ecm_stage_two: stage,
+            },
+            &mut ctx,
+            &mut rng(),
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            [(53u32.into(), 1), (59u32.into(), 1)].into_iter().collect()
+        );
+        assert_eq!(ctx.used.get(), 0);
+    }
+    let bad = FactorOptions {
+        method: FactorMethod::Rho,
+        ecm_stage_two: EcmStageTwo::Polynomial,
+    };
+    assert!(matches!(
+        factor_with_options(n, bad, &mut Unrestricted, &mut rng()),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn explicit_rho_completes_balanced_eighty_bit_factors() {
+    let p = big("550223813911");
+    let q = big("1099511973103");
+    let mut ctx = TestContext {
+        cancel_after: 500_000,
+        ..Default::default()
+    };
+    let actual = factor(&p * &q, FactorMethod::Rho, &mut ctx, &mut rng()).unwrap();
+    assert_eq!(actual, [(p, 1), (q, 1)].into_iter().collect());
+    assert_eq!(ctx.used.get(), 0);
+}
+
+#[test]
+fn automatic_near_factors_use_the_deterministic_probe_before_randomness() {
+    struct NoRandom;
+    impl rand::RngCore for NoRandom {
+        fn next_u32(&mut self) -> u32 {
+            panic!("near factors must not require random probes")
+        }
+        fn next_u64(&mut self) -> u64 {
+            panic!("near factors must not require random probes")
+        }
+        fn fill_bytes(&mut self, _dest: &mut [u8]) {
+            panic!("near factors must not require random probes")
+        }
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), rand::Error> {
+            panic!("near factors must not require random probes")
+        }
+    }
+    let p = 1_099_511_973_103u64;
+    let mut q = p + 2;
+    while !is_prime64(q) {
+        q += 2;
+    }
+    let mut ctx = TestContext::default();
+    let result = factor(
+        BigUint::from(p) * q,
+        FactorMethod::Auto,
+        &mut ctx,
+        &mut NoRandom,
+    )
+    .unwrap();
+    assert_eq!(result, [(p.into(), 1), (q.into(), 1)].into_iter().collect());
+    assert_eq!(ctx.used.get(), 0);
+}

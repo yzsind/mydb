@@ -10,6 +10,12 @@
 
 [English](README.md) · [简体中文](readme_cn.md)
 
+<p>
+  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="加入 MyDB Discord 社区" width="224" height="40"></a>
+  &nbsp;
+  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat-zh.svg" alt="查看二维码，扫码加入 MyDB 微信群" width="224" height="40"></a>
+</p>
+
 [下载](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [中国加速下载](#快速开始) · [为什么选择 MyDB](docs/why-mydb.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
 
 </div>
@@ -123,9 +129,9 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 ## 快速开始
 
-从 [MyDB 1.0.7 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.7) 或杭州 OSS 下载对应平台的预编译包。解压前请核对 SHA-256。
+从 [MyDB 1.0.7 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.7) 。
 
-| 平台或文件 | GitHub | 中国加速下载（杭州 OSS） |
+| 平台或文件 | GitHub | 中国加速下载|
 | --- | --- | --- |
 | macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
 | Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |

@@ -73,6 +73,38 @@ impl PrimalityTest {
                 return Ok(Primality::Composite);
             }
         }
+        // Reuse one Montgomery modulus across all witnesses. The basic
+        // arithmetic backend does not perform primality decisions itself.
+        match n.bits() {
+            65..=128 => {
+                return fixed_check(
+                    self,
+                    n,
+                    &crate::modular::Montgomery::<{ crypto_bigint::nlimbs(128) }>::new(n),
+                    context,
+                    rng,
+                );
+            }
+            129..=192 => {
+                return fixed_check(
+                    self,
+                    n,
+                    &crate::modular::Montgomery::<{ crypto_bigint::nlimbs(192) }>::new(n),
+                    context,
+                    rng,
+                );
+            }
+            193..=256 => {
+                return fixed_check(
+                    self,
+                    n,
+                    &crate::modular::Montgomery::<{ crypto_bigint::nlimbs(256) }>::new(n),
+                    context,
+                    rng,
+                );
+            }
+            _ => {}
+        }
         let minus_one = n - 1u8;
         let twos = minus_one.trailing_zeros().unwrap();
         let odd = &minus_one >> twos;
@@ -94,6 +126,75 @@ impl PrimalityTest {
         context.checkpoint().map_err(Error::Control)?;
         Ok(Primality::Probable)
     }
+}
+
+fn fixed_check<M: crate::modular::Residues, C: Context, R: Rng + ?Sized>(
+    test: PrimalityTest,
+    n: &BigUint,
+    math: &M,
+    context: &mut C,
+    rng: &mut R,
+) -> Result<Primality, Error<C::Error>> {
+    let minus_one = n - 1u32;
+    let twos = minus_one.trailing_zeros().unwrap();
+    let odd = &minus_one >> twos;
+    let one = math.one();
+    let negative_one = math.sub(&math.encode(BigUint::ZERO), &one);
+    if test.algorithm != Algorithm::Mr
+        && !fixed_sprp(math, &odd, twos, &2u32.into(), &one, &negative_one, context)?
+    {
+        return Ok(Primality::Composite);
+    }
+    if test.algorithm != Algorithm::Mr && !strong_lucas(n, context)? {
+        return Ok(Primality::Composite);
+    }
+    if test.algorithm != Algorithm::Bpsw {
+        for _ in 0..test.rounds {
+            let witness = rng.gen_biguint_range(&2u32.into(), &minus_one);
+            if !fixed_sprp(math, &odd, twos, &witness, &one, &negative_one, context)? {
+                return Ok(Primality::Composite);
+            }
+        }
+    }
+    context.checkpoint().map_err(Error::Control)?;
+    Ok(Primality::Probable)
+}
+
+fn fixed_sprp<M: crate::modular::Residues, C: Context>(
+    math: &M,
+    odd: &BigUint,
+    twos: u64,
+    base: &BigUint,
+    one: &M::Value,
+    negative_one: &M::Value,
+    context: &mut C,
+) -> Result<bool, Error<C::Error>> {
+    context.checkpoint().map_err(Error::Control)?;
+    let base = math.encode(base.clone());
+    let mut value = base.clone();
+    for bit in (0..odd.bits() - 1).rev() {
+        if bit & 63 == 0 {
+            context.checkpoint().map_err(Error::Control)?;
+        }
+        value = math.square(&value);
+        if odd.bit(bit) {
+            value = math.mul(&value, &base);
+        }
+    }
+    if &value == one || &value == negative_one {
+        return Ok(true);
+    }
+    for _ in 1..twos {
+        context.checkpoint().map_err(Error::Control)?;
+        value = math.square(&value);
+        if &value == negative_one {
+            return Ok(true);
+        }
+        if &value == one {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 fn sprp<C: Context>(
@@ -333,12 +434,6 @@ fn native_lucas(n: u64, math: &Montgomery64) -> bool {
 fn subtract(a: BigUint, b: BigUint, n: &BigUint) -> BigUint {
     if a >= b { a - b } else { n - (b - a) }
 }
-fn half(mut a: BigUint, n: &BigUint) -> BigUint {
-    if a.bit(0) {
-        a += n;
-    }
-    a >> 1usize
-}
 fn signed_residue(a: i64, n: &BigUint) -> BigUint {
     let v = BigUint::from(a.unsigned_abs()) % n;
     if a < 0 && !v.is_zero() { n - v } else { v }
@@ -397,30 +492,51 @@ fn strong_lucas<C: Context>(n: &BigUint, context: &mut C) -> Result<bool, Error<
         },
         n,
     );
-    let d = signed_residue(d, n);
     let index = n + 1u8;
     let twos = index.trailing_zeros().unwrap();
     let odd = index >> twos;
-    let (mut u, mut v, mut qk) = (BigUint::one(), BigUint::one(), q.clone());
-    for bit in (0..odd.bits() - 1).rev() {
+    let one = BigUint::one();
+    let negative_one = n - &one;
+    let unit_q = q == one || q == negative_one;
+    let times_q = |a: BigUint| {
+        if unit_q {
+            if q == one || a.is_zero() { a } else { n - a }
+        } else {
+            a * &q % n
+        }
+    };
+    let double = |a: &BigUint| {
+        let mut value = a << 1usize;
+        if &value >= n {
+            value -= n;
+        }
+        value
+    };
+    // Adjacent V values avoid division by two and multiplication by D.
+    // Jacobi(D,n)=-1 makes D invertible, so U_k=0 iff 2V_(k+1)=V_k.
+    // For Q=+/-1, its powers need no modular multiplications at all.
+    let (mut v, mut next, mut qk) = (BigUint::from(2u32), one.clone(), one.clone());
+    for bit in (0..odd.bits()).rev() {
         context.checkpoint().map_err(Error::Control)?;
-        u = &u * &v % n;
-        v = subtract(&v * &v % n, (&qk << 1usize) % n, n);
-        qk = &qk * &qk % n;
-        if odd.bit(bit) {
-            let next_u = half((&u + &v) % n, n);
-            v = half((&d * &u + &v) % n, n);
-            u = next_u;
-            qk = qk * &q % n;
+        let cross = subtract(&v * &next % n, qk.clone(), n);
+        if !odd.bit(bit) {
+            v = subtract(&v * &v % n, double(&qk), n);
+            next = cross;
+            qk = if unit_q { one.clone() } else { &qk * &qk % n };
+        } else {
+            v = cross;
+            let qnext = times_q(qk.clone());
+            next = subtract(&next * &next % n, double(&qnext), n);
+            qk = times_q(if unit_q { one.clone() } else { &qk * &qk % n });
         }
     }
-    if u.is_zero() || v.is_zero() {
+    if v.is_zero() || double(&next) == v {
         return Ok(true);
     }
     for _ in 1..twos {
         context.checkpoint().map_err(Error::Control)?;
-        v = subtract(&v * &v % n, (&qk << 1usize) % n, n);
-        qk = &qk * &qk % n;
+        v = subtract(&v * &v % n, double(&qk), n);
+        qk = if unit_q { one.clone() } else { &qk * &qk % n };
         if v.is_zero() {
             return Ok(true);
         }

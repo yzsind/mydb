@@ -13,6 +13,108 @@ use openssl::x509::extension::{
 use openssl::x509::{X509NameBuilder, X509};
 use std::time::Duration;
 
+#[tokio::test]
+async fn server_tls_negotiates_hybrid_and_classical_key_exchange() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::crypto::{aws_lc_rs, ring};
+    use tokio_rustls::rustls::{version, ClientConfig, NamedGroup, ProtocolVersion};
+    use tokio_rustls::TlsConnector;
+
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(cert.der().clone()).unwrap();
+    let acceptor = tls_acceptor_from_cert_and_key(
+        vec![cert.der().clone()],
+        PrivateKeyDer::from(PrivatePkcs8KeyDer::from(signing_key.serialize_der())),
+    )
+    .unwrap();
+    let mut hybrid_only = aws_lc_rs::default_provider();
+    hybrid_only.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let mut hybrid_first = aws_lc_rs::default_provider();
+    hybrid_first.kx_groups = vec![
+        aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::X25519,
+    ];
+    let mut cases = vec![
+        (
+            "hybrid only",
+            hybrid_only,
+            &version::TLS13,
+            NamedGroup::X25519MLKEM768,
+        ),
+        (
+            "hybrid and classical",
+            hybrid_first,
+            &version::TLS13,
+            NamedGroup::X25519MLKEM768,
+        ),
+    ];
+    for group in ring::ALL_KX_GROUPS {
+        for version in [&version::TLS13, &version::TLS12] {
+            let mut provider = ring::default_provider();
+            provider.kx_groups = vec![*group];
+            cases.push(("classical", provider, version, group.name()));
+        }
+    }
+    for (label, provider, version, expected_group) in cases {
+        let client = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client));
+        // The hybrid ClientHello and ServerHello exceed this buffer, exercising
+        // fragmented handshake records and backpressure in both directions.
+        let (client_io, server_io) = tokio::io::duplex(256);
+        let server = async {
+            let mut stream = acceptor.accept(server_io).await.unwrap();
+            let connection = stream.get_ref().1;
+            assert_eq!(
+                connection.negotiated_key_exchange_group().unwrap().name(),
+                expected_group,
+                "{label}"
+            );
+            assert_eq!(connection.protocol_version(), Some(version.version));
+            let mut request = [0; 4];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(&request, b"ping");
+            stream.write_all(b"pong").await.unwrap();
+            stream.flush().await.unwrap();
+        };
+        let client = async {
+            let mut stream = connector
+                .connect("localhost".try_into().unwrap(), client_io)
+                .await
+                .unwrap();
+            assert_eq!(
+                stream
+                    .get_ref()
+                    .1
+                    .negotiated_key_exchange_group()
+                    .unwrap()
+                    .name(),
+                expected_group,
+                "{label}"
+            );
+            assert!(matches!(
+                stream.get_ref().1.protocol_version(),
+                Some(ProtocolVersion::TLSv1_2 | ProtocolVersion::TLSv1_3)
+            ));
+            stream.write_all(b"ping").await.unwrap();
+            stream.flush().await.unwrap();
+            let mut response = [0; 4];
+            stream.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response, b"pong");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("TLS handshake timed out: {label}, {expected_group:?}"));
+    }
+}
+
 fn ec_key() -> PKey<Private> {
     PKey::from_ec_key(
         EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap(),
@@ -177,10 +279,15 @@ async fn mysql_tls_client_preserves_trust_hostname_and_identity_formats() {
                 for cert in load_certs(&ca_path).unwrap() {
                     roots.add(cert).unwrap();
                 }
-                let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-                    .build()
-                    .unwrap();
-                let config = ServerConfig::builder()
+                let provider =
+                    Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+                let verifier =
+                    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                        .build()
+                        .unwrap();
+                let config = ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
                     .with_client_cert_verifier(verifier)
                     .with_single_cert(
                         load_certs(&server_cert_path).unwrap(),

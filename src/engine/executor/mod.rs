@@ -69,6 +69,7 @@ mod ddl_deprecation;
 mod dispatch;
 pub(crate) mod graph;
 mod integer_range_text;
+mod salvage;
 pub(crate) use dispatch::statement_writes_only_temp_tables;
 pub(crate) mod rls;
 pub(crate) mod row_spool;
@@ -4792,7 +4793,8 @@ impl QueryEngine for StorageQueryEngine {
             .then(crate::planner::force_serial_scope);
         let (result, metadata) = match statement.as_ref() {
             Statement::Select(select)
-                if !crate::engine::ai::sql::sql_may_have_ai(sql)
+                if !session.sysvars.mydb_skip_corrupt_pages
+                    && !crate::engine::ai::sql::sql_may_have_ai(sql)
                     && session.sysvars.sql_select_limit == u64::MAX
                     && crate::engine::executor::select::const_operator_supported(select)
                     && !routines::select_references_stored_function(
@@ -5109,6 +5111,9 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Option<Result<QueryResponse, QueryError>> {
+        if session.sysvars.mydb_skip_corrupt_pages {
+            return None;
+        }
         // Callers try this memo first for every prepared statement. Reject
         // non-SELECT statements before capturing the statement's
         // authorization snapshot; their own path captures it again.
@@ -5344,6 +5349,9 @@ impl QueryEngine for StorageQueryEngine {
         session: &SessionContext,
         sql: &str,
     ) -> Option<(Arc<Statement>, Vec<Value>, Arc<str>)> {
+        if session.sysvars.mydb_skip_corrupt_pages {
+            return None;
+        }
         // Large DML cannot use the parameterized shape cache, and the
         // exact-text fallback only accepts SELECT. Avoid scanning, hashing
         // and copying the payload for a lookup that cannot hit.
@@ -6666,6 +6674,26 @@ impl StorageQueryEngine {
         session: &mut SessionContext,
         sql: &str,
     ) -> (Result<QueryResponse, QueryError>, QueryLogMetadata) {
+        if session.sysvars.mydb_skip_corrupt_pages {
+            if crate::parser::sql_is_effectively_empty(sql) {
+                return (Ok(QueryResponse::Ok), QueryLogMetadata::default());
+            }
+            if has_non_trailing_statement_separator(sql) {
+                return self.execute_mode_aware_batch(
+                    session,
+                    sql,
+                    crate::engine::auto_param::AutoParameterizeMode::Off,
+                );
+            }
+            let result = match parse_statement(sql) {
+                Ok(statement) => {
+                    self.execute_statement_with_lock_wait_reparse(session, statement, sql)
+                        .0
+                }
+                Err(err) => Err(parse_error_to_query_error(err)),
+            };
+            return (result, QueryLogMetadata::default());
+        }
         // Fast-path 0: `BEGIN` / `COMMIT` / `ROLLBACK`. OLTP clients
         // (TPC-C, sysbench, plain JDBC `con.commit()`) send these on
         // every transaction, but the full dispatch path parses the SQL
@@ -7273,6 +7301,9 @@ impl StorageQueryEngine {
         already_qualified: bool,
         retry_sql: Option<&str>,
     ) -> (Result<QueryResponse, QueryError>, LockWaitStats) {
+        if let Err(err) = salvage::enforce_statement(session, &statement) {
+            return (Err(err), LockWaitStats::default());
+        }
         let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
         let _redo_scope = crate::storage::RedoScopeGuard::new(session.redo_enabled);
         crate::engine::cancel::set_process_base_state(process_state_for_statement(&statement));

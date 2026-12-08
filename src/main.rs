@@ -1,12 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use mydb::binlog::BinlogConfig;
 use mydb::engine::{QueryLogConfig, SessionRegistry, StorageQueryEngine};
 use mydb::mysql::server::{configure_open_files_limit, load_or_generate_tls_acceptor, MysqlServer};
 use mydb::startup_config::{self, StartupConfig};
-use mydb::util::logging::log_message;
+use mydb::util::logging::{log_message, log_startup_debug};
 
 // Default fast global allocator. The macOS/system allocator spends ~10% of
 // query-thread CPU in malloc/free on the high-churn OLTP path; mimalloc's
@@ -20,8 +21,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: mydb::util::mapped_alloc::MappedSystem = mydb::util::mapped_alloc::MappedSystem;
 
-/// ASCII banner printed to the log once the engine is open and the server is
-/// about to start accepting connections.
+/// ASCII banner printed with the product identity before server initialization.
 const MYDB_BANNER: &str = r#"
    ███╗   ███╗ ██╗   ██╗ ██████╗ ██████╗
    ████╗ ████║ ╚██╗ ██╔╝ ██╔══██╗ ██╔══██╗
@@ -33,6 +33,7 @@ const MYDB_BANNER: &str = r#"
 "#;
 
 fn main() -> std::io::Result<()> {
+    let startup_started = Instant::now();
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "backup") {
         let Ok(args) = args.map(std::ffi::OsString::into_string).collect() else {
@@ -92,6 +93,16 @@ fn main() -> std::io::Result<()> {
         print_help();
         return Ok(());
     }
+    let server_version = mydb::engine::sysvar::builtin::server::MYDB_VERSION_STRING;
+    let compat_version = server_version
+        .split_once("-mydb-")
+        .map_or(server_version, |(version, _)| version);
+    log_message(format_args!(
+        "MyDB {} | MySQL compatibility: {compat_version} | Build: {}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        env!("MYDB_BUILD_DATE"),
+        MYDB_BANNER.trim_matches('\n'),
+    ));
     mydb::backup::validate_object_store_config().map_err(startup_error)?;
     for warning in &startup.warnings {
         eprintln!("mydb: warning: {warning}");
@@ -136,7 +147,7 @@ fn main() -> std::io::Result<()> {
         .build()?;
     #[cfg(unix)]
     mydb::util::connection_dispatch::initialize(worker_threads, set_thread_qos)?;
-    let result = runtime.block_on(async_main(startup));
+    let result = runtime.block_on(async_main(startup, startup_started));
     #[cfg(unix)]
     mydb::util::connection_dispatch::shutdown();
     result
@@ -202,7 +213,7 @@ fn import_graph(args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
+async fn async_main(startup: StartupConfig, startup_started: Instant) -> std::io::Result<()> {
     let config = Config::from_startup();
     mydb::engine::validate_http_startup_config().map_err(startup_error)?;
     configure_open_files_limit();
@@ -322,10 +333,10 @@ async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
     if !engine.db_handle().is_snapshot_read_only() {
         mydb::backup::init_background_archiver(Arc::clone(engine.db_handle()))
             .map_err(startup_error)?;
-        let binlog_started = std::time::Instant::now();
+        let binlog_started = Instant::now();
         mydb::binlog::init_global(data_dir.clone(), config.binlog.clone())
             .map_err(startup_error)?;
-        log_message(format_args!(
+        log_startup_debug(format_args!(
             "mydb startup: binlog_init={}ms",
             binlog_started.elapsed().as_millis()
         ));
@@ -388,12 +399,17 @@ async fn async_main(startup: StartupConfig) -> std::io::Result<()> {
     };
     let server = MysqlServer::with_tls(addr, engine, tls_acceptor, registry);
 
-    log_message(format_args!("\n{MYDB_BANNER}"));
     log_message(format_args!(
-        "mydb listening on {addr}; slow SQL threshold={}ms; ssl={ssl_status}; log_bin={}",
-        config.slow_sql_ms,
-        if config.binlog.enabled { "ON" } else { "OFF" },
+        "mydb listening on {addr}; startup={}ms",
+        startup_started.elapsed().as_millis(),
     ));
+    log_message(format_args!("TLS: {ssl_status}"));
+    log_message(format_args!(
+        "Binlog: {} | Slow SQL threshold: {}ms",
+        if config.binlog.enabled { "ON" } else { "OFF" },
+        config.slow_sql_ms,
+    ));
+    log_message("mydb startup complete; ready for connections");
     let result = server.run_with_listener(listener).await;
     if let Some(task) = rest_task {
         task.await

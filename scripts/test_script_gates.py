@@ -148,7 +148,8 @@ class GateTests(unittest.TestCase):
         prefix = package_prefix('1.0.0', 'x86_64-unknown-linux-gnu')
         payload = self.root / 'payload'; payload.mkdir(); (payload / 'third-party').mkdir()
         contents = {}
-        for name in ['mydb', 'mydb-cli', 'mydb-backup', 'README.md', 'LICENSE', 'third-party/packages.json']:
+        for name in ['mydb', 'mydb-cli', 'mydb-backup', 'README.md', 'LICENSE',
+                     'third-party/packages.json', 'install-systemd.sh']:
             path = payload / name; path.write_text('fixture'); contents[name] = path
         manifest = dict(schema_version=2, version='1.0.0', host='x86_64-unknown-linux-gnu',
             source_sha256='source', files={name: hashlib.sha256(path.read_bytes()).hexdigest()

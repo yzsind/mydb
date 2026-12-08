@@ -14,6 +14,31 @@ or `print-defaults`.
 The default MySQL protocol port is `8738`. Override it with `--port`,
 `MYDB_PORT`, or the `port` config option.
 
+## Startup Log
+
+Startup output begins with the MyDB product version, MySQL compatibility
+version, build date, and ASCII banner. The complete server version string is
+also available with `mydb --version` or `mydb -V` without starting the server.
+
+By default, startup reports one recovery summary followed by the MySQL listening
+address, total server startup time, TLS mode, binary logging state, and slow SQL
+threshold. The final startup line is `mydb startup complete; ready for connections`.
+The total server startup time includes configuration, authentication
+initialization, storage recovery, replication initialization, and TLS setup up to
+the point where the MySQL accept loop is about to start.
+
+Set `startup_log_detail=debug` in `[mydb]`, or
+`MYDB_STARTUP_LOG_DETAIL=debug`, to include WAL scan, REDO/UNDO phase, zone summary,
+engine initialization, and binary log initialization diagnostics. The default is
+`summary`; other values are rejected. Detailed lines carry a `[debug]` prefix.
+The `engine_init` timing covers database initialization and is distinct from
+the total server startup time. This option does not control runtime query logs.
+
+Normal disk protection messages (reserve allocation/release and write resumption)
+are omitted. Low disk space that pauses ordinary writes and reserve allocation
+failures still produce diagnostics. Startup warnings and errors remain visible
+in both modes.
+
 ## Format
 
 The file must be UTF-8 and use MySQL-style INI syntax. The server reads the
@@ -99,6 +124,15 @@ The combined budget leaves capacity for a lock-releasing worker. An explicit
 
 ## TLS
 
+MyDB supports TLS 1.2 and TLS 1.3. The SQL server uses rustls with the AWS-LC
+crypto provider, enabling the standardized TLS 1.3 hybrid key exchange group
+`X25519MLKEM768` (X25519 combined with ML-KEM-768). Classical X25519, P-256,
+and P-384 key exchange remain available for existing TLS 1.2/1.3 clients. No
+new server option or special certificate is needed. Hybrid key exchange does
+not imply post-quantum certificate signatures, and TLS 1.3 alone does not
+prove that hybrid key exchange was negotiated. REST/MCP HTTPS shares the
+server TLS configuration; native replication retains its existing TLS provider.
+
 The server defaults to `ssl_mode=auto`: it advertises TLS and generates an
 ephemeral self-signed certificate when no certificate or key is configured.
 Advertising TLS still allows plaintext connections unless
@@ -153,6 +187,21 @@ For Connector/J, use
 `jdbc:mysql://db.example.com:8738/test?sslMode=VERIFY_IDENTITY` and configure the
 issuing CA in the JVM trust store or with `trustCertificateKeyStoreUrl`,
 `trustCertificateKeyStoreType`, and `trustCertificateKeyStorePassword`.
+
+Connector/J delegates TLS to the JVM's JSSE provider. A provider supporting
+`X25519MLKEM768`, such as SunJSSE in JDK 27, can negotiate hybrid key exchange
+without changes to JDBC calls. Older JVMs continue to negotiate classical TLS.
+JDK vendor backports vary; support for the standalone ML-KEM API does not by
+itself imply TLS support. See the [JDK 27 release notes](https://www.oracle.com/java/technologies/javase/27all-relnotes.html).
+
+To require hybrid key exchange with a supporting SunJSSE runtime, set
+`-Djdk.tls.namedGroups=X25519MLKEM768` and use the JDBC URL
+`jdbc:mysql://db.example.com:8738/test?sslMode=VERIFY_IDENTITY&tlsVersions=TLSv1.3`.
+This JVM-wide restriction makes a connection fail if the peer cannot negotiate
+that group. Leave the named-group restriction unset to retain classical fallback.
+For verification, enable `-Djavax.net.debug=ssl:handshake` and check that the
+**ServerHello** `key_share.server_share` selects `X25519MLKEM768`. An advertised
+ClientHello group, `Ssl_version`, or `Ssl_cipher` alone is insufficient evidence.
 
 If TLS is deliberately disabled, SHA-2 full authentication needs RSA encryption.
 Connector/J then requires a preconfigured trusted `serverRSAPublicKeyFile` or an

@@ -851,7 +851,22 @@ fn tls_acceptor_from_cert_and_key(
     certs: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> std::io::Result<TlsAcceptor> {
-    let builder = ServerConfig::builder();
+    use tokio_rustls::rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+
+    // Prefer the standardized hybrid group while retaining every classical
+    // group previously offered to TLS 1.2 and TLS 1.3 clients. Keep this local:
+    // outbound HTTP/MySQL clients also compile ring into the same process.
+    let mut provider = default_provider();
+    provider.kx_groups = vec![
+        kx_group::X25519MLKEM768,
+        kx_group::X25519,
+        kx_group::SECP256R1,
+        kx_group::SECP384R1,
+    ];
+    let provider = Arc::new(provider);
+    let builder = ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?;
     let config = if let Some(ca_path) = crate::util::env::var_os("MYDB_SSL_CA") {
         let ca_certs = load_certs(Path::new(&ca_path))?;
         let mut roots = RootCertStore::empty();
@@ -865,7 +880,7 @@ fn tls_acceptor_from_cert_and_key(
                 ),
             ));
         }
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
             .allow_unauthenticated()
             .build()
             .map_err(|err| {

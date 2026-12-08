@@ -22,6 +22,20 @@ use crate::{
     Result, SslOpts,
 };
 
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
+        return provider.clone();
+    }
+    // Honor the selected backend even when the application also enables the
+    // other rustls provider. Do not install a process-wide default as a side effect.
+    #[cfg(feature = "rustls-tls-ring")]
+    return Arc::new(rustls::crypto::ring::default_provider());
+    #[cfg(all(not(feature = "rustls-tls-ring"), feature = "rustls-tls"))]
+    return Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    #[cfg(not(any(feature = "rustls-tls-ring", feature = "rustls-tls")))]
+    ClientConfig::builder().crypto_provider().clone()
+}
+
 impl Stream {
     pub fn make_secure(self, host: url::Host, ssl_opts: SslOpts) -> Result<Stream> {
         if self.is_socket() {
@@ -58,7 +72,7 @@ impl Stream {
             }
         }
 
-        let mut provider = (**ClientConfig::builder().crypto_provider()).clone();
+        let mut provider = (*crypto_provider()).clone();
         if let Some(cipher_suites) = ssl_opts.cipher_suites() {
             provider.cipher_suites.retain(|x| {
                 x.suite()
@@ -82,9 +96,10 @@ impl Stream {
             .map_err(|_| webpki::InvalidDnsNameError)?
             .to_owned();
         let mut dangerous = config.dangerous();
-        let web_pki_verifier = WebPkiServerVerifier::builder(Arc::new(root_store))
-            .build()
-            .map_err(TlsError::from)?;
+        let web_pki_verifier =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), crypto_provider())
+                .build()
+                .map_err(TlsError::from)?;
         let dangerous_verifier = DangerousVerifier::new(
             ssl_opts.accept_invalid_certs(),
             ssl_opts.skip_domain_validation(),
@@ -250,9 +265,10 @@ mod tests {
         root_store
             .add(certs(&mut &*ca).next().unwrap().unwrap())
             .unwrap();
-        let verifier = WebPkiServerVerifier::builder(Arc::new(root_store))
-            .build()
-            .unwrap();
+        let verifier =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), crypto_provider())
+                .build()
+                .unwrap();
         let dangerous_verifier = DangerousVerifier::new(false, skip_domain_validation, verifier);
 
         let server_cert = std::fs::read(server_cert_path).unwrap();
@@ -362,11 +378,6 @@ mod tests {
         // Define an ephemeral port/address for testing
         let test_addr = "127.0.0.1:28443";
 
-        // Install default crypto provider for rustls (required in rustls 0.23+)
-        let _ = (**ClientConfig::builder().crypto_provider())
-            .clone()
-            .install_default();
-
         // 1. Spin up the permissive OpenSSL server in the background
         start_openssl_server(test_addr);
 
@@ -374,7 +385,9 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
 
         // 2. Configure the Rustls Client to use our permissive verifier
-        let client_config = ClientConfig::builder()
+        let client_config = ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier(true)))
             .with_no_client_auth();
