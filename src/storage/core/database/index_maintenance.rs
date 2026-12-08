@@ -387,16 +387,16 @@ struct IndexEntryRunMerger {
 struct UniqueCheckedIndexEntries<I> {
     inner: I,
     previous: Option<IndexKey>,
-    index_name: String,
+    diagnostic_name: String,
     primary: bool,
 }
 
 impl<I> UniqueCheckedIndexEntries<I> {
-    fn new(inner: I, index: &IndexSchema) -> Self {
+    fn new(inner: I, index: &IndexSchema, diagnostic_name: String) -> Self {
         Self {
             inner,
             previous: None,
-            index_name: index.name.clone(),
+            diagnostic_name,
             primary: index.primary,
         }
     }
@@ -423,7 +423,7 @@ where
         let nullable_unique = !self.primary && has_null;
         if !nullable_unique && self.previous.as_ref() == Some(&entry.key) {
             return Some(Err(duplicate_entry_error_for_index(
-                &self.index_name,
+                &self.diagnostic_name,
                 &entry.key,
             )));
         }
@@ -434,6 +434,7 @@ where
 
 fn validate_unique_memory_entries(
     entries: &[IndexEntry],
+    table: &TableSchema,
     index: &IndexSchema,
 ) -> Result<(), QueryError> {
     if !index.unique {
@@ -453,7 +454,7 @@ fn validate_unique_memory_entries(
             continue;
         }
         if previous == Some(&entry.key) {
-            return Err(duplicate_entry_error_for_index(&index.name, &entry.key));
+            return Err(duplicate_entry_error(table, index, &entry.key));
         }
         previous = Some(&entry.key);
     }
@@ -728,6 +729,7 @@ pub(crate) struct LoadDataIndexBuilders {
 
 struct LoadDataIndexPlan {
     index: IndexSchema,
+    diagnostic_name: String,
     sorter: LoadDataIndexSorter,
     empty_at_start: bool,
     last_lsn: Option<u64>,
@@ -1019,6 +1021,7 @@ impl Database {
                 ))
             };
             plans.push(LoadDataIndexPlan {
+                diagnostic_name: index_diagnostic_name(table, index),
                 index: {
                     let mut writable = index.clone();
                     writable.unique = index.enforces_uniqueness();
@@ -1521,6 +1524,7 @@ impl LoadDataIndexBuilders {
         for plan in self.plans {
             let LoadDataIndexPlan {
                 index,
+                diagnostic_name,
                 sorter,
                 empty_at_start,
                 last_lsn,
@@ -1537,9 +1541,24 @@ impl LoadDataIndexBuilders {
                 }
             };
             if empty_at_start {
-                Self::finish_empty_plan(db, self.table_id, txn_id, index, last_lsn, sorted)?;
+                Self::finish_empty_plan(
+                    db,
+                    self.table_id,
+                    txn_id,
+                    index,
+                    &diagnostic_name,
+                    last_lsn,
+                    sorted,
+                )?;
             } else {
-                Self::finish_existing_plan(db, self.table_id, txn_id, &index, sorted)?;
+                Self::finish_existing_plan(
+                    db,
+                    self.table_id,
+                    txn_id,
+                    &index,
+                    &diagnostic_name,
+                    sorted,
+                )?;
             }
         }
         Ok(())
@@ -1550,6 +1569,7 @@ impl LoadDataIndexBuilders {
         table_id: u64,
         txn_id: u64,
         index: IndexSchema,
+        diagnostic_name: &str,
         last_lsn: Option<u64>,
         sorted: LoadDataSortedEntries,
     ) -> Result<(), QueryError> {
@@ -1562,7 +1582,12 @@ impl LoadDataIndexBuilders {
             // merges its already-WAL-logged stream into the published tree.
             if !file.is_empty()? {
                 return Self::finish_prelogged_existing_file(
-                    file, txn_id, last_lsn, &index, sorted,
+                    file,
+                    txn_id,
+                    last_lsn,
+                    &index,
+                    diagnostic_name,
+                    sorted,
                 );
             }
             match sorted {
@@ -1577,7 +1602,11 @@ impl LoadDataIndexBuilders {
                         file.bulk_load_prelogged_sorted_stream(
                             txn_id,
                             last_lsn,
-                            UniqueCheckedIndexEntries::new(stream, &index),
+                            UniqueCheckedIndexEntries::new(
+                                stream,
+                                &index,
+                                diagnostic_name.to_owned(),
+                            ),
                         )
                     } else {
                         file.bulk_load_prelogged_sorted_stream(txn_id, last_lsn, stream)
@@ -1589,7 +1618,11 @@ impl LoadDataIndexBuilders {
                         file.bulk_load_prelogged_sorted_stream(
                             txn_id,
                             last_lsn,
-                            UniqueCheckedIndexEntries::new(stream, &index),
+                            UniqueCheckedIndexEntries::new(
+                                stream,
+                                &index,
+                                diagnostic_name.to_owned(),
+                            ),
                         )
                     } else {
                         file.bulk_load_prelogged_sorted_stream(txn_id, last_lsn, stream)
@@ -1604,6 +1637,7 @@ impl LoadDataIndexBuilders {
         txn_id: u64,
         last_lsn: Option<u64>,
         index: &IndexSchema,
+        diagnostic_name: &str,
         sorted: LoadDataSortedEntries,
     ) -> Result<(), QueryError> {
         const CHUNK: usize = 4096;
@@ -1622,6 +1656,7 @@ impl LoadDataIndexBuilders {
                     Self::validate_prelogged_unique_entry(
                         file,
                         index,
+                        diagnostic_name,
                         &mut previous_unique,
                         &entry,
                     )?;
@@ -1638,6 +1673,7 @@ impl LoadDataIndexBuilders {
                     Self::validate_prelogged_unique_entry(
                         file,
                         index,
+                        diagnostic_name,
                         &mut previous_unique,
                         &entry,
                     )?;
@@ -1655,6 +1691,7 @@ impl LoadDataIndexBuilders {
                     Self::validate_prelogged_unique_entry(
                         file,
                         index,
+                        diagnostic_name,
                         &mut previous_unique,
                         &entry,
                     )?;
@@ -1671,6 +1708,7 @@ impl LoadDataIndexBuilders {
     fn validate_prelogged_unique_entry(
         file: &IndexFile,
         index: &IndexSchema,
+        diagnostic_name: &str,
         previous: &mut Option<IndexKey>,
         entry: &IndexEntry,
     ) -> Result<(), QueryError> {
@@ -1689,7 +1727,7 @@ impl LoadDataIndexBuilders {
             return Ok(());
         }
         if previous.as_ref() == Some(&entry.key) || file.get_unique_one(&entry.key)?.is_some() {
-            return Err(duplicate_entry_error_for_index(&index.name, &entry.key));
+            return Err(duplicate_entry_error_for_index(diagnostic_name, &entry.key));
         }
         *previous = Some(entry.key.clone());
         Ok(())
@@ -1700,6 +1738,7 @@ impl LoadDataIndexBuilders {
         table_id: u64,
         txn_id: u64,
         index: &IndexSchema,
+        diagnostic_name: &str,
         sorted: LoadDataSortedEntries,
     ) -> Result<(), QueryError> {
         const CHUNK: usize = 4096;
@@ -1715,6 +1754,7 @@ impl LoadDataIndexBuilders {
                         Self::validate_prelogged_unique_entry(
                             file,
                             index,
+                            diagnostic_name,
                             &mut previous_unique,
                             &IndexEntry {
                                 key: key.clone(),
@@ -2564,7 +2604,11 @@ impl DdlCopyIndexBuilders {
                     if plan.index.unique {
                         IndexFile::create_rebuilt_from_sorted_stream_with_durability(
                             path,
-                            UniqueCheckedIndexEntries::new(stream, &plan.index),
+                            UniqueCheckedIndexEntries::new(
+                                stream,
+                                &plan.index,
+                                index_diagnostic_name(table, &plan.index),
+                            ),
                             db.log.clone(),
                             db.config.durability,
                             db.buffer_pool.clone(),
@@ -2584,7 +2628,11 @@ impl DdlCopyIndexBuilders {
                     if plan.index.unique {
                         IndexFile::create_rebuilt_from_sorted_stream_with_durability(
                             path,
-                            UniqueCheckedIndexEntries::new(stream, &plan.index),
+                            UniqueCheckedIndexEntries::new(
+                                stream,
+                                &plan.index,
+                                index_diagnostic_name(table, &plan.index),
+                            ),
                             db.log.clone(),
                             db.config.durability,
                             db.buffer_pool.clone(),
@@ -4746,7 +4794,7 @@ impl Database {
                 }
                 if let Some(prev) = &prev_key {
                     if prev == &key {
-                        return Err(duplicate_entry_error_for_index(&index.name, &key));
+                        return Err(duplicate_entry_error(table, index, &key));
                     }
                 }
                 prev_key = Some(key);
@@ -4842,7 +4890,7 @@ impl Database {
         )?;
         let index_file = match entries {
             SortedIndexEntries::Memory(entries) => {
-                validate_unique_memory_entries(&entries, index)?;
+                validate_unique_memory_entries(&entries, table, index)?;
                 IndexFile::create_rebuilt_from_sorted_with_durability(
                     path,
                     entries,
@@ -4855,7 +4903,11 @@ impl Database {
                 let merger = runs.into_merger()?;
                 let stream: Box<dyn Iterator<Item = Result<IndexEntry, QueryError>>> =
                     if index.unique {
-                        Box::new(UniqueCheckedIndexEntries::new(merger, index))
+                        Box::new(UniqueCheckedIndexEntries::new(
+                            merger,
+                            index,
+                            index_diagnostic_name(table, index),
+                        ))
                     } else {
                         Box::new(merger)
                     };
@@ -5373,6 +5425,7 @@ mod concurrent_load_publish_tests {
             table.id,
             1,
             index.clone(),
+            &index_diagnostic_name(&table, &index),
             None,
             sorted_entries(&[1, 3], 1),
         )
@@ -5382,6 +5435,7 @@ mod concurrent_load_publish_tests {
             table.id,
             2,
             index.clone(),
+            &index_diagnostic_name(&table, &index),
             None,
             sorted_entries(&[2, 4], 2),
         )
@@ -5409,10 +5463,15 @@ mod concurrent_load_publish_tests {
             table.id,
             3,
             index,
+            "t.PRIMARY",
             None,
             sorted_entries(&[2], 3),
         )
         .unwrap_err();
         assert_eq!(duplicate.code(), crate::error::catalog::ER_DUP_ENTRY.code());
+        assert_eq!(
+            duplicate.message(),
+            "Duplicate entry '2' for key 't.PRIMARY'"
+        );
     }
 }

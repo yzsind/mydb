@@ -149,6 +149,12 @@ pub enum DataType {
         min: u64,
         max: u64,
     },
+    /// Integer expressions only; out-of-range integers are clamped with a
+    /// warning. Unlike ordinary integer settings, quoted numbers are rejected.
+    StrictUIntClamped {
+        min: u64,
+        max: u64,
+    },
     Double {
         min: f64,
         max: f64,
@@ -179,6 +185,14 @@ pub enum DataType {
 
 impl DataType {
     pub fn coerce(&self, name: &str, raw: SysVarValue) -> Result<SysVarValue, QueryError> {
+        if matches!(self, DataType::StrictUIntClamped { .. })
+            && !matches!(
+                raw,
+                SysVarValue::Int(_) | SysVarValue::UInt(_) | SysVarValue::Bool(_)
+            )
+        {
+            return Err(wrong_type_for_var(name));
+        }
         if matches!(self, DataType::StrictString { .. })
             && !matches!(raw, SysVarValue::String(_) | SysVarValue::Null)
         {
@@ -230,7 +244,9 @@ impl DataType {
                 }
                 Ok(SysVarValue::Int(n as i64))
             }
-            DataType::UInt { min, max } | DataType::UIntClamped { min, max } => {
+            DataType::UInt { min, max }
+            | DataType::UIntClamped { min, max }
+            | DataType::StrictUIntClamped { min, max } => {
                 let n: i128 = match &raw {
                     SysVarValue::UInt(u) => *u as i128,
                     SysVarValue::Int(i) => *i as i128,
@@ -241,8 +257,10 @@ impl DataType {
                     }
                     _ => return Err(wrong_value_for_var(name, &raw.to_display_string())),
                 };
-                if matches!(self, DataType::UIntClamped { .. })
-                    && (n < i128::from(*min) || n > i128::from(*max))
+                if matches!(
+                    self,
+                    DataType::UIntClamped { .. } | DataType::StrictUIntClamped { .. }
+                ) && (n < i128::from(*min) || n > i128::from(*max))
                 {
                     crate::engine::api::push_statement_warning(
                         crate::error::ConditionLevel::Warning,
@@ -537,6 +555,8 @@ pub struct SysVarDef {
     pub persistable: bool,
     /// Whether SET SESSION ... = DEFAULT uses the compiled default.
     pub(crate) compiled_session_default: bool,
+    /// State variables may be initialized on connect without accepting SET DEFAULT.
+    pub(crate) has_default: bool,
     pub data_type: DataType,
     /// Native SQL result metadata for variables that expose typed `@@` values.
     pub(super) select_type: Option<SelectType>,
@@ -558,6 +578,7 @@ impl SysVarDef {
             global_access: None,
             persistable: true,
             compiled_session_default: false,
+            has_default: true,
             data_type,
             select_type: None,
             aliases: &[],
@@ -595,6 +616,11 @@ impl SysVarDef {
         self
     }
 
+    pub(crate) const fn without_default(mut self) -> Self {
+        self.has_default = false;
+        self
+    }
+
     pub(crate) const fn with_select_type(mut self, select_type: SelectType) -> Self {
         self.select_type = Some(select_type);
         self
@@ -604,7 +630,9 @@ impl SysVarDef {
         self.select_type.unwrap_or(match self.data_type {
             DataType::Bool => SelectType::Bool,
             DataType::Int { .. } => SelectType::Int,
-            DataType::UInt { .. } | DataType::UIntClamped { .. } => SelectType::UInt,
+            DataType::UInt { .. }
+            | DataType::UIntClamped { .. }
+            | DataType::StrictUIntClamped { .. } => SelectType::UInt,
             DataType::Double { .. } => SelectType::Double,
             _ => SelectType::Text,
         })

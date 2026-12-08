@@ -81,6 +81,35 @@ pub(crate) fn reset_query_globals_for_mtr() {
 }
 
 pub(crate) fn register(reg: &mut Registry) {
+    // MySQL exposes both spellings in SHOW/P_S, so register two names over
+    // the same connection state rather than a lookup-only registry alias.
+    for name in ["identity", "last_insert_id"] {
+        reg.register(SysVar::settable(
+            SysVarDef::new(
+                name,
+                Scope::Session,
+                DataType::StrictUIntClamped {
+                    min: 0,
+                    max: u64::MAX,
+                },
+            )
+            .without_default()
+            .with_doc("Connection-local LAST_INSERT_ID() value; identity is its synonym."),
+            |ctx| {
+                SysVarValue::UInt(
+                    ctx.session
+                        .map_or(0, |session| session.last_insert_id.load(Ordering::Relaxed)),
+                )
+            },
+            |ctx, value| {
+                // SET changes the SQL value only, not the OK-packet insert ID.
+                ctx.session
+                    .last_insert_id
+                    .store(value.as_u64().unwrap(), Ordering::Relaxed);
+                Ok(())
+            },
+        ));
+    }
     reg.register(SysVar::settable(
         SysVarDef::new("row_security", Scope::Session, DataType::Bool)
             .with_doc("Apply row security; OFF errors unless the effective identity bypasses RLS."),

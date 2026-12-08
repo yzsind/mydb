@@ -1411,6 +1411,7 @@ where
                 .effective_isolation()
                 .as_mysql_name()
                 .replace('-', " "),
+            self.context.last_insert_id.clone(),
         );
         self.context.mark_pfs_variables_published();
     }
@@ -17509,6 +17510,9 @@ mod init_connect_tests;
 
 #[cfg(test)]
 mod auth_handshake_tests;
+
+#[cfg(test)]
+mod insert_id_tests;
 
 #[cfg(test)]
 mod generate_series_tests;

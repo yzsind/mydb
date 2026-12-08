@@ -465,6 +465,7 @@ fn execute_set_statement_validated(
             Expr::Default(_) | Expr::DefaultQualified(_)
         ) {
             let registry = sysvar::registry();
+            registry.check_default(&name, set_scope, session, Some(db.as_ref()))?;
             let value = if set_scope.requested_scope() == sysvar::Scope::Session
                 && registry.get(&name).is_some_and(|var| {
                     var.scope() == sysvar::Scope::Both && !var.def.compiled_session_default

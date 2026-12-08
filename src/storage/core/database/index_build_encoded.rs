@@ -5,6 +5,8 @@
 #[derive(Clone)]
 pub(crate) struct CompiledIndexKeyProgram {
     index: IndexSchema,
+    // Shared by validators so row loops never format or clone diagnostic names.
+    diagnostic_name: String,
     direct_parts: Option<Vec<CompiledIndexKeyPart>>,
     decode_schema: Vec<ParamTarget>,
     fixed_ops: Option<Vec<FixedKeyOp>>,
@@ -390,7 +392,6 @@ struct ValidatedFixed128IndexIter {
     program: Arc<CompiledIndexKeyProgram>,
     unique: bool,
     primary: bool,
-    index_name: String,
     previous_key: Option<u128>,
 }
 
@@ -410,7 +411,6 @@ struct ValidatedFixedRecordCursor {
     program: Arc<CompiledIndexKeyProgram>,
     unique: bool,
     primary: bool,
-    index_name: String,
     previous_ordinal: Option<u32>,
 }
 
@@ -454,7 +454,7 @@ impl Iterator for ValidatedFixed128IndexIter {
         let identity = encoded >> ((16 - self.key_width) * 8);
         if self.unique && !has_null && self.previous_key == Some(identity) {
             return Some(Err(encoded_duplicate_entry_error(
-                &self.index_name,
+                &self.program.diagnostic_name,
                 key_bytes,
                 &self.program,
             )));
@@ -491,7 +491,6 @@ impl ValidatedFixedRecordCursor {
             program,
             unique: index.unique,
             primary: index.primary,
-            index_name: index.name.clone(),
             previous_ordinal: None,
         }
     }
@@ -522,7 +521,7 @@ impl ValidatedFixedRecordCursor {
             });
         if duplicate {
             return Some(Err(encoded_duplicate_entry_error(
-                &self.index_name,
+                &self.program.diagnostic_name,
                 key_bytes,
                 &self.program,
             )));
@@ -602,7 +601,6 @@ struct ValidatedEncodedRecordIter {
     program: Arc<CompiledIndexKeyProgram>,
     unique: bool,
     primary: bool,
-    index_name: String,
     previous: Option<smallvec::SmallVec<[u8; 32]>>,
 }
 
@@ -613,7 +611,6 @@ struct ValidatedFixed128Iter {
     program: Arc<CompiledIndexKeyProgram>,
     unique: bool,
     primary: bool,
-    index_name: String,
     previous_key: Option<u128>,
 }
 
@@ -783,7 +780,7 @@ impl Iterator for ValidatedFixed128Iter {
             let key_identity = encoded >> ((16 - self.key_width) * 8);
             if self.unique && !has_null && self.previous_key == Some(key_identity) {
                 return Some(Err(encoded_duplicate_entry_error(
-                    &self.index_name,
+                    &self.program.diagnostic_name,
                     key,
                     &self.program,
                 )));
@@ -837,7 +834,6 @@ fn validated_fixed128_from_sorted(
         program,
         unique: index.unique,
         primary: index.primary,
-        index_name: index.name.clone(),
         previous_key: None,
     })
 }
@@ -876,7 +872,7 @@ impl Iterator for ValidatedEncodedRecordIter {
                 .is_some_and(|key| key.as_slice() == record.order_key.as_slice())
         {
             return Some(Err(match self.program.materialize_key(&record) {
-                Ok(key) => duplicate_entry_error_for_index(&self.index_name, &key),
+                Ok(key) => duplicate_entry_error_for_index(&self.program.diagnostic_name, &key),
                 Err(err) => err,
             }));
         }
@@ -897,7 +893,6 @@ fn validated_encoded_record_iter(
         program,
         unique: index.unique,
         primary: index.primary,
-        index_name: index.name.clone(),
         previous: None,
     })
 }
@@ -919,7 +914,6 @@ fn validated_encoded_index_iter(
             program,
             unique: index.unique,
             primary: index.primary,
-            index_name: index.name.clone(),
             previous_key: None,
         }),
         EncodedSortedRecords::Fixed {
@@ -1253,7 +1247,10 @@ fn visit_encoded_leaf_keys(
                     } else {
                         decode_leaf_order_key(order, &program.decode_schema)?
                     };
-                    return Err(duplicate_entry_error_for_index(&index.name, &key));
+                    return Err(duplicate_entry_error_for_index(
+                        &program.diagnostic_name,
+                        &key,
+                    ));
                 }
                 if let Some(counts) = validation.as_mut() {
                     if equal {
@@ -1462,6 +1459,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                 keys,
                 records,
                 index,
+                &program.diagnostic_name,
                 db.log.clone(),
                 db.config.durability,
                 db.buffer_pool.clone(),
@@ -5828,6 +5826,7 @@ impl CompiledIndexKeyProgram {
             });
         Ok(Self {
             index: index.clone(),
+            diagnostic_name: index_diagnostic_name(table, index),
             direct_parts,
             decode_schema,
             fixed_ops,
@@ -7491,10 +7490,63 @@ mod encoded_index_program_tests {
     }
 
     #[test]
+    fn interned_index_build_duplicate_uses_diagnostic_name() {
+        let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let db = Database::open_with_durability(root.path(), DurabilityMode::Relaxed).unwrap();
+        let (mut program, record) = record_for(
+            vec![ParamTarget::String],
+            IndexKey::from(vec![KeyPart::String("a ".into())]),
+            RowId {
+                page_id: 1,
+                slot_id: 0,
+            },
+        );
+        program.diagnostic_name = "diag.uq".into();
+        let sorted = EncodedSortedRecords::Interned {
+            keys: vec![EncodedInternedKey {
+                order_key: record.order_key.into_vec(),
+                materialized_key: record.materialized_key,
+                has_null: record.has_null,
+            }],
+            records: vec![
+                pack_interned_record(
+                    0,
+                    0,
+                    RowId {
+                        page_id: 1,
+                        slot_id: 0,
+                    },
+                ),
+                pack_interned_record(
+                    0,
+                    0,
+                    RowId {
+                        page_id: 1,
+                        slot_id: 1,
+                    },
+                ),
+            ],
+        };
+        let mut index = dummy_index();
+        index.unique = true;
+        let err = create_rebuilt_from_encoded_sorted(
+            &db,
+            root.path().join("diag.idx"),
+            &index,
+            Arc::new(program),
+            sorted,
+            &mut None,
+        )
+        .err()
+        .expect("interned build must reject duplicate keys");
+        assert_eq!(err.message(), "Duplicate entry 'a ' for key 'diag.uq'");
+    }
+
+    #[test]
     fn fixed128_spilled_unique_allows_nulls_and_rejects_cross_run_duplicate() {
         let root = tempfile::tempdir().unwrap();
         let tmp = IndexSortTmpDir::create(root.path()).unwrap();
-        let (program, _) = record_for(
+        let (mut program, _) = record_for(
             vec![ParamTarget::Int],
             IndexKey::from(vec![KeyPart::Int(0)]),
             RowId {
@@ -7502,6 +7554,7 @@ mod encoded_index_program_tests {
                 slot_id: 0,
             },
         );
+        program.diagnostic_name = "spill.uq".into();
         let encode = |key: KeyPart, page_id: u32| {
             let order = program
                 .encode_key(&IndexKey::from(vec![key]))
@@ -7538,7 +7591,8 @@ mod encoded_index_program_tests {
         assert!(source.next().unwrap().is_ok());
         assert!(source.next().unwrap().is_ok());
         assert!(source.next().unwrap().is_ok());
-        assert!(source.next().unwrap().is_err());
+        let err = source.next().unwrap().unwrap_err();
+        assert_eq!(err.message(), "Duplicate entry '7' for key 'spill.uq'");
     }
 
     #[test]
@@ -8028,6 +8082,7 @@ mod encoded_index_program_tests {
             .collect::<Option<Vec<_>>>();
         let program = CompiledIndexKeyProgram {
             index: dummy_index(),
+            diagnostic_name: "encoded_test".into(),
             direct_parts: None,
             decode_schema: schema,
             fixed_signed_widths: fixed_ops.as_ref().and_then(|ops| {

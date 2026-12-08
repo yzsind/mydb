@@ -3,7 +3,20 @@
 const UNIQUE_SCAN_ENTRIES_PER_KEY: usize = 4;
 
 fn duplicate_entry_error(table: &TableSchema, index: &IndexSchema, key: &IndexKey) -> QueryError {
-    duplicate_entry_error_for_index(&format!("{}.{}", table.name, index.name), key)
+    duplicate_entry_error_for_index(&index_diagnostic_name(table, index), key)
+}
+
+fn index_diagnostic_name(table: &TableSchema, index: &IndexSchema) -> String {
+    // Capture indexes keep their physical name for file access and DML. Only
+    // diagnostics use the final logical identity recorded by the DDL job.
+    let name = table
+        .pending_primary_key
+        .as_ref()
+        .filter(|pending| pending.capture_name.eq_ignore_ascii_case(&index.name))
+        .map_or(index.name.as_str(), |pending| {
+            pending.final_index.name.as_str()
+        });
+    format!("{}.{}", table.name, name)
 }
 
 fn duplicate_entry_error_for_index(index_name: &str, key: &IndexKey) -> QueryError {
