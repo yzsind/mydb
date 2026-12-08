@@ -363,7 +363,7 @@ fn audit_20260926_wal_precedes_single_apply() {
 #[test]
 fn audit_20260926_replicated_batch_records_online_build_changes() {
     let (_dir, mut index) = audit_index_raw("online.idx");
-    let log = Arc::new(OnlineIndexBuildLog::new());
+    let log = Arc::new(OnlineIndexBuildLog::new(_dir.path()));
     index.online_build_log = Some(log.clone());
     let old = leaf_entry(100, 0);
     let new = leaf_entry(200, 0);

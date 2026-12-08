@@ -49,9 +49,10 @@ impl PreparedExecution {
             && self.security_epoch == engine.db.row_security_catalog_snapshot().epoch
             && (self.deps.is_empty() || select::plan_deps_match_catalog(&engine.db, &self.deps))
             && self.cbo_epoch == crate::engine::cbo::cbo_epoch()
-            && self.uncached.as_ref().is_none_or(|(template, _)| {
+            && self.uncached.as_ref().is_none_or(|(template, compiled)| {
                 select::plan_deps_match_catalog(&engine.db, &template.deps)
                     && select::plan_object_deps_match_catalog(&engine.db, &template.object_deps)
+                    && compiled.access_cost_current(&engine.db)
             })
             && self.select.as_ref().is_none_or(|memo| {
                 select::plan_deps_match_catalog(&engine.db, &memo.compiled.deps)
@@ -59,7 +60,7 @@ impl PreparedExecution {
                         &engine.db,
                         &memo.compiled.object_deps,
                     )
-                    && memo.compiled.zone_pruning_current(&engine.db)
+                    && memo.compiled.access_cost_current(&engine.db)
             })
     }
 

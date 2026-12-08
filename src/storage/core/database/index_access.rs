@@ -334,10 +334,7 @@ impl Database {
         })
     }
 
-    /// Add old spatial keys needed by this snapshot after probing the physical
-    /// R-tree. Keep repairs out of the shared cache: their visibility depends
-    /// on the reader's snapshot. A repair version change during the probe
-    /// requires a fresh physical probe while the repair directory is pinned.
+    /// Estimate spatial selectivity from persisted R-tree pages.
     pub(crate) fn spatial_estimate_fraction(
         &self,
         storage_id: u64,
@@ -372,17 +369,10 @@ impl Database {
     ) -> Result<Vec<RowId>, QueryError> {
         let key_matches =
             |key: &IndexKey| decode_mbr_key(key).is_some_and(|mbr| mbr.intersects(&query));
-        let mut rows = self.txns_read()?.index_visibility_repair_row_ids(
-            txn,
-            table.id,
-            &index.name,
-            key_matches,
-            |txn_id| {
-                self.temporal_history
-                    .txn_commit(txn_id)
-                    .map(|entry| entry.commit_scn)
-            },
-        );
+        let candidates =
+            self.index_repair_state
+                .candidates(table.id, &index.name, None, None, key_matches);
+        let mut rows = Self::spatial_repair_row_ids(candidates);
         if txn.historical {
             rows.extend(
                 self.temporal_history
@@ -394,6 +384,9 @@ impl Database {
         Ok(rows)
     }
 
+    /// Merge a post-probe retirement snapshot without pinning directory
+    /// shards across physical I/O. Rollback epoch validation closes the race
+    /// between physical restoration and removal of its repair candidate.
     pub(crate) fn spatial_search_visible(
         &self,
         table: &TableSchema,
@@ -402,38 +395,55 @@ impl Database {
         txn: TxnView,
     ) -> Result<spatial_index::SpatialCandidates, QueryError> {
         self.check_index_read_view(table, index, txn)?;
-        let version_before = self.index_repair_version.load(Ordering::Acquire);
-        let mut ids = self.spatial_search(table.id, &index.name, query)?;
-        let version_after = self.index_repair_version.load(Ordering::Acquire);
-        if !txn.historical && version_before == version_after && version_after & 1 == 0 {
-            return Ok(ids);
+        let version = self.index_repair_version();
+        if !txn.historical && version & 1 == 0 {
+            let ids = self.spatial_search(table.id, &index.name, query)?;
+            if self.index_repair_version() == version {
+                return Ok(ids);
+            }
         }
-
-        let txns = self.txns_read()?;
-        if self.index_repair_version.load(Ordering::Acquire) != version_before {
-            ids = self.spatial_search(table.id, &index.name, query)?;
-        }
+        // A post-probe snapshot captures every retirement that could have
+        // hidden an old physical key. Retry if rollback removed a repair in
+        // between; purge cannot discard history required by this read view.
+        let (mut ids, candidates) = self.retry_if_rollback_overlapped(table, index, || {
+            #[cfg(test)]
+            if let Some(hook) =
+                crate::storage::txn::index_repair_cleanup_test_hook::BEFORE_SPATIAL_PROBE
+                    .with(|hook| hook.borrow_mut().take())
+            {
+                hook();
+            }
+            let ids = self.spatial_search(table.id, &index.name, query)?;
+            #[cfg(test)]
+            if let Some(hook) = crate::storage::txn::index_repair_cleanup_test_hook::AFTER_SPATIAL_PROBE
+                .with(|hook| hook.borrow_mut().take())
+            {
+                hook();
+            }
+            let candidates = self.index_repair_state.candidates(
+                table.id, &index.name, None, None,
+                |key| decode_mbr_key(key).is_some_and(|mbr| mbr.intersects(&query)),
+            );
+            #[cfg(test)]
+            if let Some(hook) =
+                crate::storage::txn::index_repair_cleanup_test_hook::AFTER_SPATIAL_SNAPSHOT
+                    .with(|hook| hook.borrow_mut().take())
+            {
+                hook();
+            }
+            Ok((ids, candidates))
+        })?;
         let previous_len = ids.len();
-        let key_matches =
-            |key: &IndexKey| decode_mbr_key(key).is_some_and(|mbr| mbr.intersects(&query));
-        ids.extend_checked(txns.index_visibility_repair_row_ids(
-            txn,
-            table.id,
-            &index.name,
-            key_matches,
-            |txn_id| {
-                self.temporal_history
-                    .txn_commit(txn_id)
-                    .map(|entry| entry.commit_scn)
-            },
-        ))?;
+        ids.extend_checked(Self::spatial_repair_row_ids(candidates))?;
         if txn.historical {
             self.record_temporal_history_index_hit();
             ids.extend_checked(
                 self.temporal_history
-                    .history_index_entries(txn, table.id, &index.name, key_matches)
+                    .history_index_entries(txn, table.id, &index.name, |key| {
+                        decode_mbr_key(key).is_some_and(|mbr| mbr.intersects(&query))
+                    })
                     .into_iter()
-                    .map(|(_, row_id)| row_id),
+                    .map(|(_, row)| row),
             )?;
         }
         if ids.len() != previous_len {
@@ -459,6 +469,14 @@ impl Database {
         self.index_repair_version.load(Ordering::Acquire)
     }
 
+    /// Monotonic registration/removal version for one index scope. The low
+    /// bit reports retained keys; changes also detect register/rollback ABA.
+    pub(crate) fn index_repair_scope_version(&self, table_id: u64, index_name: &str) -> u64 {
+        self.index_repair_epochs
+            .version(table_id, index_name)
+            .load(Ordering::Acquire)
+    }
+
     /// Per-index check used after the global atomic says some repair
     /// exists. Unrelated tables/indexes retain page visibility shortcuts.
     pub(crate) fn has_pending_index_repairs_for(&self, table_id: u64, index_name: &str) -> bool {
@@ -467,6 +485,27 @@ impl Database {
         self.retained_index_deletes.load(Ordering::Acquire) != 0
             || (self.index_repair_version.load(Ordering::Acquire) & 1 != 0
                 && self.index_repair_epochs.has_keys(table_id, index_name))
+    }
+
+    /// Anticipate MVCC and topology contention before a same-table writer
+    /// reaches its first old-key registration. This is only a costing hint.
+    pub(crate) fn table_has_write_intent_for_cost(&self, table: &TableSchema) -> bool {
+        self.mdl
+            .has_write_intent(&MdlObjectKey::table(&table.database, &table.name))
+    }
+
+    /// Scoped planning dependency. Process-wide transient delete barriers
+    /// may disable a shortcut briefly, but must not re-plan unrelated tables.
+    pub(crate) fn index_visibility_requires_heap_for_cost(
+        &self,
+        table_id: u64,
+        index_name: &str,
+    ) -> bool {
+        // Epoch buckets deliberately collide. A conservative positive is
+        // suitable for visibility checks, but unrelated registrations must
+        // not invalidate a cached cost dependency.
+        self.index_repair_epochs.has_keys(table_id, index_name)
+            && self.index_repair_state.has_entries_for(table_id, index_name)
     }
 
     /// Run a physical read followed by its repair merge again whenever a
@@ -528,6 +567,25 @@ impl Database {
             .txns_read()?
             .slot(writer)
             .map(|slot| (slot.status, slot.commit_scn)))
+    }
+
+    /// Spatial entries are candidates, not an MVCC result. Keep captured
+    /// rows even if their writer rolls back after the snapshot: the physical
+    /// probe may have missed its restored key. Heap visibility and the exact
+    /// spatial SQL predicate remain authoritative for every returned row.
+    fn spatial_repair_row_ids(
+        candidates: Vec<crate::storage::txn::IndexRepairCandidate>,
+    ) -> Vec<RowId> {
+        let mut rows: Vec<_> = candidates
+            .into_iter()
+            .map(|candidate| candidate.row_id)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        if rows.capacity() > rows.len().saturating_mul(2) {
+            rows.shrink_to_fit();
+        }
+        rows
     }
 
     /// Keep the repair candidates whose retired keys `txn` must still see.
@@ -1028,7 +1086,6 @@ impl Database {
         // starve a reader. Fall back to a coordinated probe: holding the key's
         // registry shard shared excludes any writer from retiring this key
         // (and then removing its physical entry) until the probe finishes.
-        let txns = self.txns_read()?;
         let repair_key = repair_key.unwrap_or_else(|| crate::storage::txn::IndexRepairKey {
             table_id: table.id,
             index_name: normalize_name(&index.name),
@@ -1040,13 +1097,12 @@ impl Database {
             &mut probe,
         );
         let candidate = candidate?;
-        let recheck = txn.historical || self.index_repair_epochs.has_keys(table.id, &index.name);
-        let repairs = txns.live_repair_entries(txn, candidates, |id| {
-            self.temporal_history
-                .txn_commit(id)
-                .map(|entry| entry.commit_scn)
-        });
-        Ok((candidate, repairs, recheck))
+        // Writer states are resolved after releasing the registry shard.
+        // No directory lease may span that shard or the physical page probe.
+        let repairs = self.live_index_repair_entries(txn, candidates)?;
+        // A writer may finish after the coordinated probe. Keep exact key
+        // ownership checks even if its final repair has since disappeared.
+        Ok((candidate, repairs, true))
     }
 
     pub fn lookup_index_for_write(
@@ -1696,68 +1752,39 @@ impl Database {
         self.visible_key_index_entries_with_bound::<true>(table, index, key, txn)
     }
 
-    /// Snapshot the MVCC compensation entries for one composite-index
-    /// prefix. A streaming prefix cursor merges this small ordered side set
-    /// with the persisted leaf walk instead of materialising the complete
-    /// prefix merely because an in-flight DELETE/UPDATE temporarily removed
-    /// an old key from the B-tree.
-    pub(crate) fn prefix_index_visibility_repair_entries(
-        &self,
-        table: &TableSchema,
-        index: &IndexSchema,
-        prefix: &IndexKey,
-        txn: TxnView,
-    ) -> Result<Vec<(IndexKey, RowId)>, QueryError> {
-        // Equal inclusive tuple-prefix bounds cover exactly this prefix,
-        // without first walking retirements belonging to the rest of the
-        // index. Reuse the same bound resolution and MVCC merge as the
-        // physical ordered cursor, including NULL and collated key parts.
-        let bound = IndexBound {
-            key: prefix.clone(),
-            inclusive: true,
-        };
-        self.range_index_visibility_repair_entries(
-            table,
-            index,
-            Some(bound.clone()),
-            Some(bound),
-            txn,
-        )
-    }
-
-    /// Snapshot MVCC compensation entries inside one ordered range. Native
-    /// range cursors merge this usually tiny side stream with the persisted
-    /// B-tree walk, avoiding whole-range materialization whenever concurrent
-    /// DML temporarily retires an old index key.
-    pub(crate) fn range_index_visibility_repair_entries(
+    /// Fetch newly registered MVCC compensation keys for an ordered range.
+    /// The watermark precedes shard reads, so concurrent registrations cannot
+    /// disappear between successive refreshes. Consumers retain earlier keys.
+    pub(crate) fn range_index_visibility_repair_entries_since(
         &self,
         table: &TableSchema,
         index: &IndexSchema,
         low: Option<IndexBound>,
         high: Option<IndexBound>,
         txn: TxnView,
-    ) -> Result<Vec<(IndexKey, RowId)>, QueryError> {
+        since: u64,
+    ) -> Result<(Vec<(IndexKey, RowId)>, u64), QueryError> {
         self.check_index_read_view(table, index, txn)?;
         debug_assert!(!txn.historical);
         let (low, low_unsat) = resolve_index_bound(index, low)?;
         let (high, high_unsat) = resolve_index_bound(index, high)?;
         if low_unsat || high_unsat {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), since));
         }
-        let mut entries = Vec::new();
-        self.add_bounded_index_visibility_repair_entries(
-            table,
-            index,
-            txn,
+        let (candidates, watermark) = self.index_repair_state.candidates_since(
+            table.id,
+            &index.name,
             low.as_ref(),
             high.as_ref(),
-            &mut entries,
-        )?;
+            |_| true,
+            since,
+        );
+        let mut entries = self.live_index_repair_entries(txn, candidates)?;
         entries.sort_unstable_by(|left, right| {
             left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
         });
         entries.dedup();
-        Ok(entries)
+        Ok((entries, watermark))
     }
 
     pub fn range_index_bounds_entries(

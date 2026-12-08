@@ -1012,15 +1012,6 @@ pub(crate) fn show_create_table(
         }));
     }
     if let Some(view) = db.view_definition(&session.current_database, table_name) {
-        if view.invalid {
-            return Err(crate::storage::error(
-                crate::error::catalog::ER_VIEW_INVALID,
-                format!(
-                    "View '{}.{}' references invalid objects",
-                    view.database, view.name
-                ),
-            ));
-        }
         let required = RequiredPrivilege {
             privilege: Privilege::ShowView,
             scope: PrivilegeScope::Table {
@@ -3488,6 +3479,11 @@ pub(crate) fn show_grants_result(
         for line in lines {
             rows.push(vec![Value::String(line)]);
         }
+    } else {
+        rows.push(vec![Value::String(format!(
+            "GRANT USAGE ON *.* TO {}",
+            account.role_sql_name()
+        ))]);
     }
 
     // Pass 2: All other scopes in deterministic order. The BTreeMap key
@@ -3642,19 +3638,12 @@ pub(crate) fn show_grants_result(
             ))]);
         }
     }
-    let mut rows = portable;
-    if rows.is_empty() {
-        rows.push(vec![Value::String(format!(
-            "GRANT USAGE ON *.* TO {}",
-            account.role_sql_name()
-        ))]);
-    }
     Ok(QueryResponse::ResultSet(ResultSet {
         columns: vec![col(
             &format!("Grants for {}", account.current_user_value()),
             ColumnType::VarString,
         )],
-        rows,
+        rows: portable,
     }))
 }
 

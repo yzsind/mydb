@@ -390,6 +390,16 @@ pub(crate) fn collect_index_constraints(
     }
 }
 
+/// A narrowed or rounded key can coincide with a row that satisfies a
+/// strict SQL comparison. Keep the endpoint for the residual to recheck.
+pub(crate) fn range_bound_inclusive(target: ParamTarget, inclusive: bool) -> bool {
+    inclusive
+        || matches!(
+            target,
+            ParamTarget::Decimal { .. } | ParamTarget::Date | ParamTarget::Float32
+        )
+}
+
 pub(crate) fn build_range_bounds(
     index: &IndexSchema,
     parts: &[KeyPart],
@@ -442,13 +452,7 @@ pub(crate) fn build_range_bounds(
             low_parts.push(convert(value.clone(), range_target)?);
             Some(IndexBound {
                 key: IndexKey::from(low_parts),
-                // Rounding to a DECIMAL key may land on a qualifying row.
-                // Include the rounded endpoint and retain the exact residual.
-                inclusive: *inclusive
-                    || matches!(
-                        range_target,
-                        ParamTarget::Decimal { .. } | ParamTarget::Date
-                    ),
+                inclusive: range_bound_inclusive(range_target, *inclusive),
             })
         })
     };
@@ -469,13 +473,7 @@ pub(crate) fn build_range_bounds(
             high_parts.push(convert(value.clone(), range_target)?);
             Some(IndexBound {
                 key: IndexKey::from(high_parts),
-                // Rounding to a DECIMAL key may land on a qualifying row.
-                // Include the rounded endpoint and retain the exact residual.
-                inclusive: *inclusive
-                    || matches!(
-                        range_target,
-                        ParamTarget::Decimal { .. } | ParamTarget::Date
-                    ),
+                inclusive: range_bound_inclusive(range_target, *inclusive),
             })
         })
     };

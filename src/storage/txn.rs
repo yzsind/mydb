@@ -543,10 +543,11 @@ pub(crate) struct IndexRepairEntry {
     pub(crate) creator: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct IndexRepairLogEntry {
     key: IndexRepairKey,
     seq: u64,
+    _charge: ControlledMemoryCharge,
 }
 
 const INDEX_REPAIR_SCOPES: usize = 128;
@@ -666,14 +667,59 @@ pub(crate) mod index_repair_cleanup_test_hook {
             const { RefCell::new(None) };
         pub(crate) static AFTER_POINT_PROBE: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
+        pub(crate) static BEFORE_WRITER_SCAN: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static BEFORE_CANDIDATE_SCAN: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static AFTER_SPATIAL_SNAPSHOT: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static AFTER_SPATIAL_PROBE: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static BEFORE_SPATIAL_PROBE: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static AFTER_SPATIAL_CURSOR_OPEN: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        pub(crate) static AFTER_SPATIAL_CURSOR_END: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
     }
 }
 
-type IndexRepairEntryMap = BTreeMap<IndexRepairKey, Vec<IndexRepairEntry>>;
+mod index_repair_bucket;
+use crate::engine::executor::mem_budget::{
+    ControlledMemoryCategory, ControlledMemoryCharge, StorageLatchAdmissionScope,
+};
+use index_repair_bucket::IndexRepairBucket;
+
+type IndexRepairEntryMap = BTreeMap<IndexRepairKey, IndexRepairBucket>;
 /// Registered retirements of one row in one index, `(seq, writer)` in
 /// registration order.
 type IndexRepairRowMap =
-    hashbrown::HashMap<(u64, String, RowId), SmallVec<[(u64, u64); 2]>, ahash::RandomState>;
+    hashbrown::HashMap<(u64, String, RowId), IndexRepairRowChain, ahash::RandomState>;
+
+#[derive(Debug)]
+struct IndexRepairRowChain {
+    entries: SmallVec<[(u64, u64); 2]>,
+    charge: ControlledMemoryCharge,
+}
+
+#[derive(Debug)]
+struct IndexRepairRows {
+    map: IndexRepairRowMap,
+    charge: ControlledMemoryCharge,
+}
+
+impl Default for IndexRepairRows {
+    fn default() -> Self {
+        Self {
+            map: IndexRepairRowMap::default(),
+            charge: ControlledMemoryCharge::try_new_recoverable(
+                ControlledMemoryCategory::SystemMetadata,
+                0,
+            )
+            .unwrap(),
+        }
+    }
+}
 
 /// Old-key visibility repairs. A writer publishes here before removing a
 /// physical index entry; slot publication remains separate.
@@ -686,8 +732,10 @@ type IndexRepairRowMap =
 /// keys distribute writes within that group. Range readers only visit that
 /// index's group under short read leases and merge.
 ///
-/// Lock order: transaction directory -> log shard -> entry shard. Readers
-/// never take a log shard, and no path holds two entry shards at once.
+/// Lock order: transaction directory -> log shard -> entry shard -> row shard.
+/// Readers never take a log shard. Range snapshots visit one entry shard at
+/// a time and release it before any physical index search; mutation holds
+/// one entry shard.
 #[derive(Debug)]
 pub(crate) struct IndexRepairState {
     entry_shards: Box<[CachePadded<parking_lot::RwLock<IndexRepairEntryMap>>]>,
@@ -695,7 +743,7 @@ pub(crate) struct IndexRepairState {
     /// Retirement chains by row, sharded by row id. A row's writers are
     /// serialized by its row lock, so the chain is in version order and the
     /// previous retirer of a row is the creator of the key retired next.
-    row_shards: Box<[CachePadded<parking_lot::Mutex<IndexRepairRowMap>>]>,
+    row_shards: Box<[CachePadded<parking_lot::Mutex<IndexRepairRows>>]>,
     /// Distinct retired keys across all entry shards; drives the global
     /// version's non-empty bit.
     keys: AtomicUsize,
@@ -714,7 +762,7 @@ impl Default for IndexRepairState {
                 .map(|_| CachePadded::new(parking_lot::Mutex::new(HashMap::new())))
                 .collect(),
             row_shards: (0..INDEX_REPAIR_ENTRY_SHARDS)
-                .map(|_| CachePadded::new(parking_lot::Mutex::new(IndexRepairRowMap::default())))
+                .map(|_| CachePadded::new(parking_lot::Mutex::new(IndexRepairRows::default())))
                 .collect(),
             keys: AtomicUsize::new(0),
             writers: AtomicUsize::new(0),
@@ -748,7 +796,7 @@ impl IndexRepairState {
         &self.entry_shards[Self::entry_shard_of(key)]
     }
 
-    fn row_shard(&self, row_id: RowId) -> &parking_lot::Mutex<IndexRepairRowMap> {
+    fn row_shard(&self, row_id: RowId) -> &parking_lot::Mutex<IndexRepairRows> {
         let hash = (u64::from(row_id.page_id) << 16 | u64::from(row_id.slot_id))
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             >> 32;
@@ -763,27 +811,83 @@ impl IndexRepairState {
         row_id: RowId,
         seq: u64,
         txn_id: u64,
-    ) -> u64 {
+    ) -> Result<u64, QueryError> {
         let mut rows = self.row_shard(row_id).lock();
+        let row_key = (key.table_id, key.index_name.as_str(), row_id);
+        let hash = rows.map.hasher().hash_one(row_key);
+        let exists = rows
+            .map
+            .raw_entry()
+            .from_hash(hash, |(table, name, row)| {
+                (*table, name.as_str(), *row) == row_key
+            })
+            .is_some();
+        if !exists {
+            let charge = ControlledMemoryCharge::try_new_recoverable(
+                ControlledMemoryCategory::SystemMetadata,
+                key.index_name.len(),
+            )?;
+            if rows.map.len() == rows.map.capacity() {
+                let additional = rows.map.capacity().max(4);
+                let bytes = (additional * 2 + 8)
+                    * (std::mem::size_of::<((u64, String, RowId), IndexRepairRowChain)>() + 1);
+                rows.charge.try_grow_recoverable(bytes)?;
+                if rows.map.try_reserve(additional).is_err() {
+                    rows.charge.shrink(bytes);
+                    return Err(index_repair_bucket::memory_error());
+                }
+            }
+            rows.map.insert(
+                (key.table_id, key.index_name.clone(), row_id),
+                IndexRepairRowChain {
+                    entries: SmallVec::new(),
+                    charge,
+                },
+            );
+        }
         let chain = rows
-            .entry((key.table_id, key.index_name.clone(), row_id))
-            .or_default();
-        let creator = chain.last().map_or(0, |&(_, writer)| writer);
-        chain.push((seq, txn_id));
-        creator
+            .map
+            .raw_entry_mut()
+            .from_hash(hash, |(table, name, row)| {
+                (*table, name.as_str(), *row) == row_key
+            });
+        let hashbrown::hash_map::RawEntryMut::Occupied(mut chain) = chain else {
+            unreachable!()
+        };
+        let chain = chain.get_mut();
+        if chain.entries.len() == chain.entries.capacity() {
+            let additional = chain.entries.capacity();
+            let old_heap = if chain.entries.spilled() {
+                chain.entries.capacity()
+            } else {
+                0
+            };
+            let bytes = (chain.entries.capacity() + additional - old_heap)
+                * std::mem::size_of::<(u64, u64)>();
+            chain.charge.try_grow_recoverable(bytes)?;
+            if chain.entries.try_reserve(additional).is_err() {
+                chain.charge.shrink(bytes);
+                return Err(index_repair_bucket::memory_error());
+            }
+        }
+        let creator = chain.entries.last().map_or(0, |&(_, writer)| writer);
+        chain.entries.push((seq, txn_id));
+        Ok(creator)
     }
 
     fn remove_row_retirement(&self, key: &IndexRepairKey, row_id: RowId, seq: u64) {
         let mut rows = self.row_shard(row_id).lock();
         // The borrowed name hashes the same way as the stored String.
         let row_key = (key.table_id, key.index_name.as_str(), row_id);
-        let hash = rows.hasher().hash_one(row_key);
-        if let hashbrown::hash_map::RawEntryMut::Occupied(mut entry) =
-            rows.raw_entry_mut().from_hash(hash, |(table, name, row)| {
+        let hash = rows.map.hasher().hash_one(row_key);
+        if let hashbrown::hash_map::RawEntryMut::Occupied(mut entry) = rows
+            .map
+            .raw_entry_mut()
+            .from_hash(hash, |(table, name, row)| {
                 (*table, name.as_str(), *row) == row_key
             })
         {
-            let chain = entry.get_mut();
+            let chain = &mut entry.get_mut().entries;
             if chain.last().is_some_and(|entry| entry.0 == seq) {
                 chain.pop();
             } else {
@@ -792,6 +896,9 @@ impl IndexRepairState {
             if chain.is_empty() {
                 entry.remove();
             }
+        }
+        if rows.map.is_empty() {
+            *rows = IndexRepairRows::default();
         }
     }
 
@@ -848,42 +955,80 @@ impl IndexRepairState {
         if repairs.peek().is_none() {
             return Ok(());
         }
+        // Never reclaim synchronously under directory/log/entry latches.
+        let _admission = StorageLatchAdmissionScope::enter();
         let mut logs = self.log_shard(txn_id).lock();
+        logs.try_reserve(1)
+            .map_err(|_| index_repair_bucket::memory_error())?;
         let log = logs.entry(txn_id).or_default();
         let was_empty = log.is_empty();
-        for (key, row_id, single_key) in repairs {
-            let mut shard = self.entry_shard(&key).write();
-            let entries = shard.entry(key.clone()).or_default();
-            let new_key = entries.is_empty();
-            if !log.is_empty()
-                && entries
-                    .iter()
-                    .any(|entry| entry.txn_id == txn_id && entry.row_id == row_id)
-            {
-                continue;
+        let result = (|| {
+            for (key, row_id, single_key) in repairs {
+                let mut shard = self.entry_shard(&key).write();
+                if shard
+                    .get(&key)
+                    .is_some_and(|entries| entries.contains(txn_id, row_id))
+                {
+                    continue;
+                }
+                // Cover the ordered key node, duplicated key payload and log
+                // capacity slack in addition to each bucket's own allocation.
+                let charge = ControlledMemoryCharge::try_new_recoverable(
+                    ControlledMemoryCategory::SystemMetadata,
+                    512usize.saturating_add(
+                        key.index_name
+                            .len()
+                            .saturating_add(key.key.heap_capacity_bytes())
+                            .saturating_mul(2),
+                    ),
+                )?;
+                log.try_reserve(1)
+                    .map_err(|_| index_repair_bucket::memory_error())?;
+                let entries = shard.entry(key.clone()).or_default();
+                let new_key = entries.is_empty();
+                let reserved = entries.reserve_one();
+                if let Err(err) = reserved {
+                    if new_key {
+                        shard.remove(&key);
+                    }
+                    return Err(err);
+                }
+                let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+                let creator = if single_key {
+                    match self.push_row_retirement(&key, row_id, seq, txn_id) {
+                        Ok(creator) => creator,
+                        Err(err) => {
+                            if new_key {
+                                shard.remove(&key);
+                            }
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    0
+                };
+                entries.push_reserved(IndexRepairEntry {
+                    txn_id,
+                    row_id,
+                    seq,
+                    creator,
+                });
+                if new_key {
+                    self.keys.fetch_add(1, Ordering::AcqRel);
+                }
+                epochs.publish_registration(&key, new_key);
+                advance_repair_version(version, &self.keys);
+                drop(shard);
+                log.push(IndexRepairLogEntry {
+                    key,
+                    seq,
+                    _charge: charge,
+                });
             }
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            let creator = if single_key {
-                self.push_row_retirement(&key, row_id, seq, txn_id)
-            } else {
-                0
-            };
-            entries.push(IndexRepairEntry {
-                txn_id,
-                row_id,
-                seq,
-                creator,
-            });
-            if new_key {
-                self.keys.fetch_add(1, Ordering::AcqRel);
-            }
-            // Publish while the shard lease is held so an optimistic reader
-            // that misses this entry is guaranteed to see the version move.
-            epochs.publish_registration(&key, new_key);
-            advance_repair_version(version, &self.keys);
-            drop(shard);
-            log.push(IndexRepairLogEntry { key, seq });
-        }
+            Ok(())
+        })();
+        // A later allocation may fail after earlier repairs were published.
+        // Preserve their log length so statement rollback can remove them.
         if was_empty && !log.is_empty() {
             self.writers.fetch_add(1, Ordering::AcqRel);
         }
@@ -891,7 +1036,7 @@ impl IndexRepairState {
         if log.is_empty() {
             logs.remove(&txn_id);
         }
-        Ok(())
+        result
     }
 
     /// Drop `txn_id`'s registrations beyond `len`. `rollback` marks a
@@ -933,7 +1078,7 @@ impl IndexRepairState {
         version: &AtomicU64,
         rollback: bool,
     ) {
-        for IndexRepairLogEntry { key, seq } in removed.into_iter().rev() {
+        for IndexRepairLogEntry { key, seq, _charge } in removed.into_iter().rev() {
             let epoch = epochs.for_key(&key);
             if rollback {
                 epoch.rollbacks.fetch_add(1, Ordering::AcqRel);
@@ -961,14 +1106,7 @@ impl IndexRepairState {
         let entries = bucket.get_mut();
         // Registration assigns seq and appends while holding this shard.
         // Removals preserve that order, including across writers.
-        let removed = if entries.last().is_some_and(|entry| entry.seq == seq) {
-            entries.pop()
-        } else {
-            entries
-                .binary_search_by_key(&seq, |entry| entry.seq)
-                .ok()
-                .map(|pos| entries.remove(pos))
-        };
+        let removed = entries.remove_seq(seq);
         if let Some(repair) = removed {
             debug_assert_eq!(repair.txn_id, txn_id);
             self.remove_row_retirement(bucket.key(), repair.row_id, seq);
@@ -1033,7 +1171,7 @@ impl IndexRepairState {
                 let mut removals = [0_u16; INDEX_REPAIR_SCOPES];
                 let mut touched_scopes = 0_u128;
                 let mut total_removed = 0;
-                for IndexRepairLogEntry { key, seq } in shards[shard].drain(..) {
+                for IndexRepairLogEntry { key, seq, _charge } in shards[shard].drain(..) {
                     let scope = IndexRepairEpochs::scope(key.table_id, &key.index_name);
                     let bit = 1_u128 << scope;
                     if touched_scopes & bit == 0 {
@@ -1077,12 +1215,28 @@ impl IndexRepairState {
         version: &AtomicU64,
     ) {
         for (txn_id, head) in writers {
-            self.truncate(*txn_id, 0, head.as_ref(), epochs, version, false);
+            // Terminal writers cannot register more repairs. Detach their log
+            // before touching entry shards: directory snapshots visit log
+            // shards under TM.read(), so retaining this latch through a large
+            // cleanup indirectly blocks every concurrent BEGIN and COMMIT.
+            let removed = self.log_shard(*txn_id).lock().remove(txn_id);
+            let Some(removed) = removed else { continue };
+            if let Some(head) = head {
+                head.set_index_repair_log_len(0);
+            }
+            self.remove_logged_repairs(*txn_id, removed, epochs, version, false);
+            self.writers.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
     /// Transaction ids that own registrations.
     pub(crate) fn writer_ids(&self) -> Vec<u64> {
+        #[cfg(test)]
+        if let Some(hook) =
+            index_repair_cleanup_test_hook::BEFORE_WRITER_SCAN.with(|hook| hook.borrow_mut().take())
+        {
+            hook();
+        }
         let mut ids = Vec::new();
         for shard in self.log_shards.iter() {
             ids.extend(shard.lock().keys().copied());
@@ -1092,6 +1246,12 @@ impl IndexRepairState {
 
     /// Retired keys and row ids registered by `txn_id`, in registration order.
     pub(crate) fn writer_entries(&self, txn_id: u64) -> Vec<(IndexRepairKey, RowId)> {
+        #[cfg(test)]
+        if let Some(hook) =
+            index_repair_cleanup_test_hook::BEFORE_WRITER_SCAN.with(|hook| hook.borrow_mut().take())
+        {
+            hook();
+        }
         let logs = self.log_shard(txn_id).lock();
         let Some(log) = logs.get(&txn_id) else {
             return Vec::new();
@@ -1101,7 +1261,7 @@ impl IndexRepairState {
             let shard = self.entry_shard(&logged.key).read();
             if let Some(entry) = shard
                 .get(&logged.key)
-                .and_then(|entries| entries.iter().find(|entry| entry.seq == logged.seq))
+                .and_then(|entries| entries.get_seq(logged.seq))
             {
                 batch.push((logged.key.clone(), entry.row_id));
             }
@@ -1119,8 +1279,31 @@ impl IndexRepairState {
         index_name: &str,
         low: Option<&IndexBound>,
         high: Option<&IndexBound>,
-        mut key_matches: impl FnMut(&IndexKey) -> bool,
+        key_matches: impl FnMut(&IndexKey) -> bool,
     ) -> Vec<IndexRepairCandidate> {
+        self.candidates_since(table_id, index_name, low, high, key_matches, 0)
+            .0
+    }
+
+    /// Incremental retirement snapshot. Capture the watermark before visiting
+    /// shards: a registration allocates its sequence while holding its shard,
+    /// so every earlier sequence is either observed or already compensated.
+    pub(crate) fn candidates_since(
+        &self,
+        table_id: u64,
+        index_name: &str,
+        low: Option<&IndexBound>,
+        high: Option<&IndexBound>,
+        mut key_matches: impl FnMut(&IndexKey) -> bool,
+        since: u64,
+    ) -> (Vec<IndexRepairCandidate>, u64) {
+        #[cfg(test)]
+        if let Some(hook) = index_repair_cleanup_test_hook::BEFORE_CANDIDATE_SCAN
+            .with(|hook| hook.borrow_mut().take())
+        {
+            hook();
+        }
+        let watermark = self.next_seq.load(Ordering::Acquire);
         let index_name = normalize_name(index_name);
         let start = IndexRepairKey {
             table_id,
@@ -1140,7 +1323,7 @@ impl IndexRepairState {
                 {
                     continue;
                 }
-                out.extend(entries.iter().map(|entry| IndexRepairCandidate {
+                out.extend(entries.since(since).map(|entry| IndexRepairCandidate {
                     key: key.key.clone(),
                     row_id: entry.row_id,
                     writer: entry.txn_id,
@@ -1151,7 +1334,7 @@ impl IndexRepairState {
         if out.len() > 1 {
             out.sort_by(|a, b| a.key.cmp(&b.key));
         }
-        out
+        (out, watermark)
     }
 
     /// Collect suspect rows within a candidate-sized work budget. Count
@@ -1261,7 +1444,10 @@ impl IndexRepairState {
 
     #[cfg(test)]
     pub(crate) fn entry_count(&self, key: &IndexRepairKey) -> usize {
-        self.entry_shard(key).read().get(key).map_or(0, Vec::len)
+        self.entry_shard(key)
+            .read()
+            .get(key)
+            .map_or(0, IndexRepairBucket::len)
     }
 
     #[cfg(test)]
@@ -1780,6 +1966,7 @@ impl UniquePointTables {
 /// caller (`Database::slot_status_cache`).
 #[derive(Debug, Default)]
 pub(crate) struct LockManager {
+    pub(crate) sharded_rows: Option<Arc<crate::storage::core::ShardedRowLocks>>,
     // Default false keeps detection enabled. This setting shares the graph's
     // latch, so runtime changes are ordered with every conflict check.
     pub(crate) deadlock_detection_disabled: bool,
@@ -4601,10 +4788,6 @@ impl LockManager {
 }
 
 impl TransactionManager {
-    pub(crate) fn history_index_batch(&self, txn_id: u64) -> Vec<(IndexRepairKey, RowId)> {
-        self.index_repairs.writer_entries(txn_id)
-    }
-
     #[cfg(test)]
     pub(crate) fn register_index_repairs<I>(
         &mut self,
@@ -4637,33 +4820,12 @@ impl TransactionManager {
         )
     }
 
+    #[cfg(test)]
     fn repair_writer_state(&self, writer: u64) -> Option<(TxnStatus, Option<u64>)> {
         self.slot(writer).map(|slot| (slot.status, slot.commit_scn))
     }
 
-    pub(crate) fn index_visibility_repair_row_ids(
-        &self,
-        txn: TxnView,
-        table_id: u64,
-        index_name: &str,
-        key_matches: impl FnMut(&IndexKey) -> bool,
-        mut durable_commit_scn: impl FnMut(u64) -> Option<u64>,
-    ) -> Vec<RowId> {
-        self.index_repairs
-            .candidates(table_id, index_name, None, None, key_matches)
-            .into_iter()
-            .filter(|candidate| {
-                repair_entry_live_for(
-                    txn,
-                    candidate.writer,
-                    self.repair_writer_state(candidate.writer),
-                    &mut durable_commit_scn,
-                )
-            })
-            .map(|candidate| candidate.row_id)
-            .collect()
-    }
-
+    #[cfg(test)]
     pub(crate) fn live_repair_entries(
         &self,
         txn: TxnView,
@@ -4713,10 +4875,10 @@ impl TransactionManager {
     /// instead of excluding every BEGIN/COMMIT for the whole pass.
     pub(crate) fn obsolete_index_repair_writers(
         &self,
+        writer_ids: impl IntoIterator<Item = u64>,
         oldest_snapshot_scn: Option<u64>,
     ) -> Vec<(u64, Option<UndoHead>)> {
-        self.index_repairs
-            .writer_ids()
+        writer_ids
             .into_iter()
             .filter(|txn_id| {
                 self.slots.get(txn_id).is_none_or(|slot| match slot.status {
@@ -5487,6 +5649,15 @@ impl LockManager {
         mode: Option<LockMode>,
     ) -> Result<(), QueryError> {
         debug_assert!(!owners.is_empty());
+        // A replay can encounter a unique/table dependency before revisiting
+        // its old row. Withdraw that FIFO ticket before recording the new
+        // dependency, rather than trapping its successor behind a transaction
+        // that can no longer consume the row grant.
+        if !matches!(resource, LockWaitResource::Row(_, _)) {
+            if let Some(rows) = &self.sharded_rows {
+                rows.withdraw_row_wait(txn_id);
+            }
+        }
         let existing_wait = self
             .waits_for
             .get(&txn_id)
@@ -5516,6 +5687,34 @@ impl LockManager {
         // must be detected on retry after the detector is enabled again.
         if !self.deadlock_detection_disabled && self.detect_deadlock(txn_id, &owners) {
             self.deadlock_count = self.deadlock_count.saturating_add(1);
+            // Preserve the bounded wait graph before removing the victim edge.
+            // Diagnostics run only on an actual detected cycle.
+            let mut pending = SmallVec::<[u64; 8]>::from_slice(&[txn_id]);
+            let mut seen = SmallVec::<[u64; 16]>::new();
+            let mut cycle = Vec::new();
+            while let Some(waiter) = pending.pop() {
+                if seen.contains(&waiter) {
+                    continue;
+                }
+                if seen.len() == 64 {
+                    break;
+                }
+                seen.push(waiter);
+                if let Some(wait) = self.waits_for.get(&waiter) {
+                    cycle.push(format!(
+                        "txn={} owners={:?} resource={}",
+                        waiter,
+                        wait.owners,
+                        Self::format_wait_resource(&wait.resource)
+                    ));
+                    pending.extend(wait.owners.iter().copied());
+                }
+            }
+            crate::util::logging::log_message(format_args!(
+                "transaction deadlock victim={} graph=[{}]",
+                txn_id,
+                cycle.join(" | ")
+            ));
             self.waits_for.remove(&txn_id);
             self.remove_waiter_for_resource(txn_id, &resource);
             return Err(error(
@@ -5655,6 +5854,47 @@ impl LockManager {
     }
 
     pub(crate) fn detect_deadlock(&self, waiting_txn: u64, owners: &[u64]) -> bool {
+        if !self.deadlock_reachable(waiting_txn, owners, |_, wait| wait.owners.clone()) {
+            return false;
+        }
+        let Some(rows) = &self.sharded_rows else {
+            return true;
+        };
+        // A released owner can reenter behind its former waiter. Recorded
+        // edges then form a false cycle until that waiter retries. Verify all
+        // row edges against one stable physical-lock/FIFO snapshot, while
+        // unique reservations remain stable under this graph's own latch.
+        rows.with_deadlock_snapshot(|probe| {
+            let blockers = |waiter, wait: &LockWait| match &wait.resource {
+                LockWaitResource::Row(table, row) => probe(
+                    waiter,
+                    *table,
+                    *row,
+                    wait.mode.unwrap_or(LockMode::Exclusive),
+                ),
+                LockWaitResource::Unique(lock) => wait
+                    .owners
+                    .iter()
+                    .copied()
+                    .filter(|owner| self.has_unique_reservation(lock, *owner))
+                    .collect(),
+                LockWaitResource::Table(_) => wait.owners.clone(),
+            };
+            let current = self
+                .waits_for
+                .get(&waiting_txn)
+                .map(|wait| blockers(waiting_txn, wait))
+                .unwrap_or_else(|| LockBlockers::from_slice(owners));
+            self.deadlock_reachable(waiting_txn, &current, blockers)
+        })
+    }
+
+    fn deadlock_reachable(
+        &self,
+        waiting_txn: u64,
+        owners: &[u64],
+        blockers: impl Fn(u64, &LockWait) -> LockBlockers,
+    ) -> bool {
         // Most waits have one blocker and stay entirely inline. Exclusive
         // requests over a shared row can have several blockers, so walk the
         // complete graph instead of treating it as a functional graph.
@@ -5669,7 +5909,7 @@ impl LockManager {
             }
             seen.push(owner);
             if let Some(wait) = self.waits_for.get(&owner) {
-                pending.extend(wait.owners.iter().copied());
+                pending.extend(blockers(owner, wait));
             }
         }
         false
@@ -6277,8 +6517,228 @@ mod group_commit_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    #[test]
+    fn index_repair_registration_rejects_memory_pressure_without_publication() {
+        let repairs = IndexRepairState::default();
+        let epochs = IndexRepairEpochs::default();
+        let version = AtomicU64::new(0);
+        let head = UndoHead::default();
+        let key = IndexRepairKey {
+            table_id: 71,
+            index_name: "shared_key".into(),
+            key: IndexKey::from(vec![crate::storage::KeyPart::Int(7)]),
+        };
+        let result =
+            crate::engine::executor::mem_budget::with_test_effective_memory_limit(1, || {
+                repairs.register(
+                    1,
+                    [(key.clone(), RowId::new(1, 0), true)],
+                    &head,
+                    &epochs,
+                    &version,
+                )
+            });
+        assert!(
+            result.is_err(),
+            "repair directory bypassed memory admission"
+        );
+        assert_eq!(repairs.entry_count(&key), 0);
+        assert_eq!(head.index_repair_log_len(), 0);
+        assert!(!repairs.has_writers());
+        assert_eq!(version.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn index_repair_partial_admission_failure_retains_rollback_log() {
+        let repairs = IndexRepairState::default();
+        let epochs = IndexRepairEpochs::default();
+        let version = AtomicU64::new(0);
+        let head = UndoHead::default();
+        let keys = [1, 2].map(|id| IndexRepairKey {
+            table_id: 71,
+            index_name: "shared_key".into(),
+            key: IndexKey::from(vec![crate::storage::KeyPart::Int(id)]),
+        });
+        index_repair_bucket::FAIL_RESERVATION_AFTER.with(|remaining| remaining.set(Some(1)));
+        let result = repairs.register(
+            1,
+            keys.iter()
+                .cloned()
+                .map(|key| (key, RowId::new(1, 0), true)),
+            &head,
+            &epochs,
+            &version,
+        );
+        assert!(result.is_err());
+        assert_eq!(head.index_repair_log_len(), 1);
+        assert!(repairs.has_writers());
+        assert_eq!(repairs.entry_count(&keys[0]), 1);
+        assert_eq!(repairs.entry_count(&keys[1]), 0);
+        repairs.clear_rolled_back(1, &head, &epochs, &version);
+        assert_eq!(head.index_repair_log_len(), 0);
+        assert!(!repairs.has_writers());
+        assert!(!repairs.has_entries_for(71, "shared_key"));
+        assert_eq!(version.load(Ordering::Acquire) & 1, 0);
+        assert!(repairs
+            .row_shards
+            .iter()
+            .all(|rows| rows.lock().map.is_empty()));
+    }
+
+    #[test]
+    fn hot_key_retirement_purge_preserves_incremental_visibility() {
+        let repairs = IndexRepairState::default();
+        let epochs = IndexRepairEpochs::default();
+        let version = AtomicU64::new(0);
+        let key = IndexRepairKey {
+            table_id: 71,
+            index_name: "shared_key".into(),
+            key: IndexKey::from(vec![crate::storage::KeyPart::Int(7)]),
+        };
+        let count = 50_000u64;
+        let started = std::time::Instant::now();
+        for writer in 1..=count {
+            repairs
+                .register(
+                    writer,
+                    [(key.clone(), RowId::new(writer as u32, 0), false)],
+                    &UndoHead::default(),
+                    &epochs,
+                    &version,
+                )
+                .unwrap();
+        }
+        let registered = started.elapsed();
+        repairs
+            .register(
+                2,
+                [(key.clone(), RowId::new(2, 0), false)],
+                &UndoHead::default(),
+                &epochs,
+                &version,
+            )
+            .unwrap();
+        assert_eq!(repairs.entry_count(&key), count as usize);
+        let odd = (1..=count)
+            .step_by(2)
+            .map(|writer| (writer, None))
+            .collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        repairs.purge_finished(&odd, &epochs, &version);
+        let purged = started.elapsed();
+        let all = repairs.exact_candidates(71, "shared_key", &key.key);
+        assert_eq!(all.len(), count as usize / 2);
+        assert!(all.iter().all(|entry| entry.writer % 2 == 0));
+        let (incremental, watermark) =
+            repairs.candidates_since(71, "shared_key", None, None, |_| true, count / 2);
+        assert_eq!(incremental.len(), count as usize / 4);
+        assert_eq!(watermark, count);
+        assert!(incremental
+            .iter()
+            .all(|entry| entry.writer > count / 2 && entry.writer % 2 == 0));
+        let even = (1..=count)
+            .rev()
+            .filter(|writer| writer % 2 == 0)
+            .map(|writer| (writer, None))
+            .collect::<Vec<_>>();
+        repairs.purge_finished(&even, &epochs, &version);
+        assert_eq!(repairs.entry_count(&key), 0);
+        assert!(!repairs.has_writers());
+        assert!(!repairs.has_entries_for(71, "shared_key"));
+        println!("hot-key registrations={count} register={registered:?} purge-half={purged:?}");
+    }
+
+    #[test]
+    fn finished_repair_cleanup_does_not_pin_transaction_directory_behind_entry_latch() {
+        let mut txns = TransactionManager::default();
+        let key = IndexRepairKey {
+            table_id: 1,
+            index_name: "ik".into(),
+            key: IndexKey::from(vec![crate::storage::KeyPart::Int(7)]),
+        };
+        txns.begin_with_id(1, 0, false, true, 1).unwrap();
+        txns.register_index_repairs(1, [key.clone()], RowId::new(1, 1))
+            .unwrap();
+        txns.publish_commit(1, 9).unwrap();
+        let head = txns.slot(1).unwrap().undo_head.clone();
+        let repairs = Arc::clone(&txns.index_repairs);
+        let epochs = Arc::clone(&txns.index_repair_epochs);
+        let version = Arc::clone(&txns.index_repair_version);
+        let directory = Arc::new(parking_lot::RwLock::new(txns));
+        let entry_lease = repairs.entry_shard(&key).write();
+        let purge_repairs = Arc::clone(&repairs);
+        let purge_head = head.clone();
+        let purge = thread::spawn(move || {
+            purge_repairs.purge_finished(&[(1, Some(purge_head))], &epochs, &version);
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while head.index_repair_log_len() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let lookup_directory = Arc::clone(&directory);
+        let lookup_repairs = Arc::clone(&repairs);
+        let (send, receive) = std::sync::mpsc::channel();
+        let lookup = thread::spawn(move || {
+            let ids = lookup_repairs.writer_ids();
+            let obsolete = lookup_directory
+                .read()
+                .obsolete_index_repair_writers(ids, None);
+            send.send(obsolete.len()).unwrap();
+        });
+        let finished = receive.recv_timeout(Duration::from_secs(2));
+        let directory_available = directory.try_write().is_some();
+        drop(entry_lease);
+        purge.join().unwrap();
+        lookup.join().unwrap();
+        assert_eq!(
+            finished,
+            Ok(0),
+            "directory scan waited for physical repair cleanup"
+        );
+        assert!(
+            directory_available,
+            "cleanup indirectly held the transaction directory"
+        );
+        assert!(!repairs.has_writers());
+        assert!(!repairs.has_entries_for(1, "ik"));
+    }
+
     fn make_err() -> QueryError {
         error(crate::error::catalog::ER_GET_ERRNO, "induced sync failure")
+    }
+
+    #[test]
+    fn incremental_repairs_skip_old_versions_and_keep_new_registrations_after_rollback() {
+        let mut txns = TransactionManager::default();
+        let key = IndexRepairKey {
+            table_id: 1,
+            index_name: "ik".into(),
+            key: IndexKey::from(vec![crate::storage::KeyPart::Int(7)]),
+        };
+        for writer in 1..=4 {
+            txns.begin_with_id(writer, 0, false, true, 1).unwrap();
+        }
+        let row = RowId::new(1, 1);
+        txns.register_index_repairs(1, [key.clone()], row).unwrap();
+        txns.register_index_repairs(2, [key.clone()], row).unwrap();
+        let state = Arc::clone(&txns.index_repairs);
+        let (first, watermark) = state.candidates_since(1, "IK", None, None, |_| true, 0);
+        assert_eq!(first.len(), 2);
+        assert!(state
+            .candidates_since(1, "ik", None, None, |_| true, watermark)
+            .0
+            .is_empty());
+        txns.clear_index_repairs(2);
+        txns.register_index_repairs(3, [key.clone()], row).unwrap();
+        let (next, watermark) = state.candidates_since(1, "ik", None, None, |_| true, watermark);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].writer, 3);
+        txns.clear_index_repairs(1);
+        txns.clear_index_repairs(3);
+        txns.register_index_repairs(4, [key], row).unwrap();
+        let (next, _) = state.candidates_since(1, "ik", None, None, |_| true, watermark);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].writer, 4);
     }
 
     #[test]
@@ -6476,7 +6936,8 @@ mod group_commit_tests {
             .unwrap();
         txns.publish_commit(2, 9).unwrap();
         let before = epoch();
-        let writers = txns.obsolete_index_repair_writers(None);
+        let ids = txns.index_repairs.writer_ids();
+        let writers = txns.obsolete_index_repair_writers(ids, None);
         txns.index_repairs.purge_finished(
             &writers,
             &txns.index_repair_epochs,

@@ -346,7 +346,7 @@ pub(super) fn compile_prepared_select_from_memo(
         |deps, objects| {
             plan_deps_match_catalog(db, deps) && plan_object_deps_match_catalog(db, objects)
         },
-        |compiled| compiled.zone_pruning_current(db),
+        |compiled| compiled.access_cost_current(db),
     ) {
         db.record_select_compiled_plan_hit();
         compiled
@@ -518,7 +518,7 @@ fn memo_catalog_is_valid(db: &Database, rp: &PreparedSelectMemo, current_epoch: 
         && rp.compiled.cbo_epoch == crate::engine::cbo::cbo_epoch()
         && plan_deps_match_catalog(db, &rp.compiled.deps)
         && plan_object_deps_match_catalog(db, &rp.compiled.object_deps)
-        && rp.compiled.zone_pruning_current(db)
+        && rp.compiled.access_cost_current(db)
 }
 
 /// Execute a validated [`PreparedSelectMemo`]. Mirrors
@@ -595,16 +595,39 @@ fn run_checked_compiled_select(
 ) -> Result<QueryResponse, QueryError> {
     let mdl_guard = acquire_prepared_select_mdl(db, session, select, mdl_requests)?;
     let mdl_scope = super::stream_mdl::StatementScope::enter(db, connection_id);
-    let result =
-        if !plan_deps_match_catalog(db, deps) || !plan_object_deps_match_catalog(db, object_deps) {
-            Err(crate::storage::error(
-                crate::error::catalog::ER_NEED_REPREPARE,
-                "table definition changed before compiled SELECT acquired metadata locks",
-            ))
-        } else {
-            charge_prepared_select_question(session)
-                .and_then(|()| execute_compiled_select(db, txn, select, compiled))
-        };
+    let result = if !plan_deps_match_catalog(db, deps)
+        || !plan_object_deps_match_catalog(db, object_deps)
+    {
+        Err(crate::storage::error(
+            crate::error::catalog::ER_NEED_REPREPARE,
+            "table definition changed before compiled SELECT acquired metadata locks",
+        ))
+    } else {
+        charge_prepared_select_question(session).and_then(|()| {
+            if compiled.access_cost_current(db) {
+                return execute_compiled_select(db, txn, select, compiled);
+            }
+            // A lock wait can outlive the access-cost mode captured
+            // by the prepared memo. Re-plan once under the granted
+            // MDL, retaining the current parameter scope and semantic
+            // envelope. Cost churn must not become a reprepare error.
+            let physical = Arc::new(crate::engine::params::with_current_params(|params, _| {
+                crate::planner::with_planning_params(params.unwrap_or(&[]), || {
+                    crate::planner::plan_prepared_physical_select(db, select)
+                })
+            })?);
+            let current = crate::engine::cache::CompiledSelectPlan::new(
+                Arc::new(select.clone()),
+                physical,
+                smallvec::SmallVec::new(),
+                smallvec::SmallVec::new(),
+                compiled.epoch,
+            );
+            db.record_prepared_plan_compile();
+            db.record_select_operator_compile();
+            execute_compiled_select(db, txn, select, &current)
+        })
+    };
     // Preserve transaction-duration tickets, atomic fast grants and the
     // ticketed statement-duration release policy carried by the guard.
     super::stream_mdl::finish(db, connection_id, mdl_guard, result, mdl_scope.outermost())

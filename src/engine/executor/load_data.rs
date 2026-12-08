@@ -323,12 +323,24 @@ pub(super) fn execute_load_data_with_reader(
             );
         }
     }
+    let separator = |value: Option<char>| {
+        value
+            .map(|c| {
+                if c.is_ascii() {
+                    Ok(c as u8)
+                } else {
+                    Err(crate::error::catalog::ER_WRONG_FIELD_TERMINATORS
+                        .error("Field separator argument is not what is expected"))
+                }
+            })
+            .transpose()
+    };
     let parser = FieldParser {
         input_charset: LoadLegacyCharset::from_name(stmt.charset.as_deref()),
         field_terminator: stmt.field_terminated_by.as_bytes().to_vec(),
         line_terminator: stmt.line_terminated_by.as_bytes().to_vec(),
-        enclosed_by: stmt.field_enclosed_by.map(|c| c as u8),
-        escaped_by: stmt.field_escaped_by.map(|c| c as u8),
+        enclosed_by: separator(stmt.field_enclosed_by)?,
+        escaped_by: separator(stmt.field_escaped_by)?,
         line_starting_by: stmt.line_starting_by.as_bytes().to_vec(),
     };
 
@@ -870,16 +882,18 @@ fn execute_load_data_general(
                         bind_target(db, session, table, target, field, charset, &mut row)?;
                     }
                 } else {
-                    // Positional binding for DATA. G11 — column-count mismatch.
+                    // Positional binding for DATA. Convert supplied columns
+                    // before reporting missing fields on a short strict row.
                     let field_count = source.len();
-                    if field_count > num_targets
-                        || (field_count < num_targets
-                            && targets[field_count..]
-                                .iter()
-                                .any(|target| matches!(target, LoadTarget::Column(_))))
-                    {
+                    let missing_columns = field_count < num_targets
+                        && targets[field_count..]
+                            .iter()
+                            .any(|target| matches!(target, LoadTarget::Column(_)));
+                    if field_count > num_targets {
                         warn_load_field_count(field_count, num_targets)?;
                     }
+                    let strict_short_row =
+                        missing_columns && load_is_strict() && !stmt.ignore_duplicates;
                     let mut fields = source.into_iter();
                     for target in targets {
                         let field = match fields.next() {
@@ -888,6 +902,23 @@ fn execute_load_data_general(
                             None => None,
                         };
                         bind_target(db, session, table, target, field, charset, &mut row)?;
+                        if strict_short_row {
+                            if let LoadTarget::Column(name) = target {
+                                let index = table.column_index(name)?;
+                                let column = &table.columns[index];
+                                if !matches!(row[index], Value::Null) {
+                                    crate::storage::coerce_routine_typed_value(
+                                        std::mem::replace(&mut row[index], Value::Null),
+                                        &column.name,
+                                        &column.data_type,
+                                        column.unsigned,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    if missing_columns {
+                        warn_load_field_count(field_count, num_targets)?;
                     }
                 }
 
@@ -5789,8 +5820,10 @@ impl FieldParser {
         {
             fields.pop();
         }
-        warn_load_field_count(fields.len(), num_fields)?;
-        (0..num_fields.min(fields.len()))
+        if fields.len() > num_fields {
+            warn_load_field_count(fields.len(), num_fields)?;
+        }
+        let row = (0..num_fields.min(fields.len()))
             .map(|i| match fields.get(i).and_then(|v| v.as_deref()) {
                 None => Ok(Value::Null),
                 Some(bytes) => match coercion_plan.get(i) {
@@ -5798,7 +5831,11 @@ impl FieldParser {
                     None => Ok(str_to_string_value(load_utf8(bytes)?)),
                 },
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if fields.len() < num_fields {
+            warn_load_field_count(fields.len(), num_fields)?;
+        }
+        Ok(row)
     }
 
     /// Split a line into raw field byte-vectors (post-unescape, post-
@@ -8083,6 +8120,30 @@ mod tests {
         let engine = StorageQueryEngine::open_with_storage_config(tmp.path(), config).unwrap();
         crate::engine::sysvar::builtin::query::allow_test_server_files();
         (engine, tmp)
+    }
+
+    #[test]
+    fn short_strict_load_reports_bad_supplied_field_before_missing_columns() {
+        let (engine, dir) = setup_strict_load_engine();
+        engine
+            .execute("CREATE TABLE short_load (a INT DEFAULT 0,b INT DEFAULT 0,c INT DEFAULT 0)")
+            .unwrap();
+        let path = dir.path().join("short.csv");
+        let charset = ["", "CHARACTER SET gbk"];
+        for (contents, error_code) in [("1,\n", 1366), ("1,2\n", 1261)] {
+            std::fs::write(&path, contents).unwrap();
+            for clause in charset {
+                let sql = format!(
+                    "LOAD DATA INFILE '{}' INTO TABLE short_load {clause} FIELDS TERMINATED BY ','",
+                    path.display()
+                );
+                assert_eq!(
+                    engine.execute(&sql).unwrap_err().code(),
+                    error_code,
+                    "{sql}"
+                );
+            }
+        }
     }
 
     fn check_bulk_load_index_visibility(strict: bool) {

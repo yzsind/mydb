@@ -160,9 +160,24 @@ pub(super) fn candidates(
         let path = format!("bases/{id}");
         validate_path(repo, &path)?;
         if !live.contains(&path) && !garbage.paths.contains(&path) {
-            if let Err(error) = repo.base(&id) {
-                if !historically_owned(repo, position, &path)? {
-                    return Err(error);
+            match repo.base(&id) {
+                Ok((base, _)) => {
+                    if let Some(stream) = &base.stream_id {
+                        let descriptor = repo.stream(stream)?;
+                        if descriptor.anchor_base == base.id
+                            && !historically_owned(repo, position, &path)?
+                        {
+                            return Err(backup_err(format!(
+                                "unpublished archive anchor '{}' may still be pinned by its source; restore source publication before garbage collection",
+                                base.id
+                            )));
+                        }
+                    }
+                }
+                Err(error) => {
+                    if !historically_owned(repo, position, &path)? {
+                        return Err(error);
+                    }
                 }
             }
             garbage.insert(path)?;

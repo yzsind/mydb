@@ -15,25 +15,34 @@ fn series_relations_expose_join_key_metadata() {
             panic!("expected SELECT");
         };
         let source = &select.from[0];
-        let left = plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
+        let left =
+            plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
         let source = &select.joins[0].table;
-        let right = plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
+        let right =
+            plan_generate_series(&db, source, source.generate_series.as_ref().unwrap()).unwrap();
         for plan in [&left, &right] {
             let tables = collect_physical_plan_tables(plan);
             assert_eq!(tables.len(), 1, "missing source metadata: {sql}");
-            let PhysicalPlan::GenerateSeries { relation, columns, .. } = plan else {
+            let PhysicalPlan::GenerateSeries {
+                relation, columns, ..
+            } = plan
+            else {
                 unreachable!();
             };
-            assert!(matches_table(relation, &tables[0].schema.name, tables[0].alias.as_deref()));
+            assert!(matches_table(
+                relation,
+                &tables[0].schema.name,
+                tables[0].alias.as_deref()
+            ));
             assert_eq!(tables[0].schema.columns.len(), columns.len());
             for (actual, expected) in tables[0].schema.columns.iter().zip(columns) {
                 assert_eq!(actual.name, expected.name);
                 assert_eq!(actual.data_type.column_type(), expected.column_type);
             }
         }
-        let (left_keys, right_keys, null_safe, residual) = extract_join_keys_for_plans(
-            &left, &right, select.joins[0].condition.as_ref().unwrap(),
-        ).expect("series equality must be available as a hash key");
+        let (left_keys, right_keys, null_safe, residual) =
+            extract_join_keys_for_plans(&left, &right, select.joins[0].condition.as_ref().unwrap())
+                .expect("series equality must be available as a hash key");
         assert_eq!(left_keys.len(), 1);
         assert_eq!(right_keys.len(), 1);
         assert_eq!(null_safe, vec![false]);
@@ -54,7 +63,9 @@ fn spatial_access_costs_residuals_and_competes_with_parallel_scans() {
     stats.row_count = 1_000_000;
     stats.heap_page_count = 10_000;
     let table = PlanTable::new(schema.id, schema, None);
-    let broad = parsed_filter("SELECT * FROM spatial_costs WHERE MBRIntersects(g,ST_GeomFromText('POLYGON((10.1 10.1,90.1 10.1,90.1 90.1,10.1 90.1,10.1 10.1))'))");
+    let broad = parsed_filter(
+        "SELECT * FROM spatial_costs WHERE MBRIntersects(g,ST_GeomFromText('POLYGON((10.1 10.1,90.1 10.1,90.1 90.1,10.1 90.1,10.1 10.1))'))",
+    );
     let plan = choose_scan(db, &table, Some(broad.clone()), &ScanHints::none()).unwrap();
     assert!(
         matches!(
@@ -64,7 +75,9 @@ fn spatial_access_costs_residuals_and_competes_with_parallel_scans() {
         "dense spatial candidates must compete with the anticipated heap path: {plan:?}"
     );
 
-    let sparse = parsed_filter("SELECT * FROM spatial_costs WHERE MBRIntersects(g,ST_GeomFromText('POLYGON((40.1 40.1,41.1 40.1,41.1 41.1,40.1 41.1,40.1 40.1))'))");
+    let sparse = parsed_filter(
+        "SELECT * FROM spatial_costs WHERE MBRIntersects(g,ST_GeomFromText('POLYGON((40.1 40.1,41.1 40.1,41.1 41.1,40.1 41.1,40.1 40.1))'))",
+    );
     let plan = choose_scan(db, &table, Some(sparse), &ScanHints::none()).unwrap();
     assert!(
         matches!(plan, PhysicalPlan::SpatialScan { .. }),
@@ -237,11 +250,32 @@ fn independent_inner_join_can_precede_a_preserved_join() {
         "SELECT f.*,o.*,d.* FROM island_fact f LEFT JOIN island_optional o ON f.id=o.id JOIN island_dim d ON f.d=d.d WHERE d.flag=1 ORDER BY f.id,o.v",
         "SELECT f.id,o.v,d.flag FROM island_fact f LEFT JOIN island_optional o ON f.id=o.id JOIN island_dim d ON o.id=d.d WHERE d.flag=1 ORDER BY f.id,o.v",
     ] {
-        let QueryResponse::ResultSet(actual) = engine.execute(sql).unwrap().materialize().unwrap() else { panic!("rows") };
-        let QueryResponse::ResultSet(expected) = engine.execute(&sql.replacen("SELECT", "SELECT STRAIGHT_JOIN", 1)).unwrap().materialize().unwrap() else { panic!("rows") };
+        let QueryResponse::ResultSet(actual) = engine.execute(sql).unwrap().materialize().unwrap()
+        else {
+            panic!("rows")
+        };
+        let QueryResponse::ResultSet(expected) = engine
+            .execute(&sql.replacen("SELECT", "SELECT STRAIGHT_JOIN", 1))
+            .unwrap()
+            .materialize()
+            .unwrap()
+        else {
+            panic!("rows")
+        };
         assert_eq!(actual.rows, expected.rows, "{sql}");
-        assert_eq!(actual.columns.iter().map(|column| (&column.name, column.column_type)).collect::<Vec<_>>(),
-            expected.columns.iter().map(|column| (&column.name, column.column_type)).collect::<Vec<_>>(), "{sql}");
+        assert_eq!(
+            actual
+                .columns
+                .iter()
+                .map(|column| (&column.name, column.column_type))
+                .collect::<Vec<_>>(),
+            expected
+                .columns
+                .iter()
+                .map(|column| (&column.name, column.column_type))
+                .collect::<Vec<_>>(),
+            "{sql}"
+        );
     }
 }
 
@@ -364,7 +398,10 @@ fn inlj_constant_probe_prefix_does_not_reapply_its_equality_selectivity() {
             JoinType::Inner,
             100.0,
         );
-        assert_eq!(kept,base,"an exact constant probe already implements {equality}; do not charge its selectivity twice");
+        assert_eq!(
+            kept, base,
+            "an exact constant probe already implements {equality}; do not charge its selectivity twice"
+        );
     }
     let condition = parsed_filter("SELECT 1 WHERE probe_inner.id=probe_outer.id");
     let inner = scan(
@@ -738,7 +775,10 @@ fn hash_join_cost_prices_exact_runtime_integer_suffix_probes() {
     *covering = true;
     let ordinary = cost(&right, false);
     assert_eq!(ordinary.total, null_safe.total);
-    assert!(accelerated.total<ordinary.total,"a bounded exact-key filter replaces the broad prefix scan: accelerated={accelerated:?}, ordinary={ordinary:?}");
+    assert!(
+        accelerated.total < ordinary.total,
+        "a bounded exact-key filter replaces the broad prefix scan: accelerated={accelerated:?}, ordinary={ordinary:?}"
+    );
 }
 
 #[test]
@@ -1015,7 +1055,9 @@ fn inner_constant_prefix_preserves_comparison_and_outer_join_results() {
         for predicate in predicates {
             for join in ["JOIN", "LEFT JOIN"] {
                 let sql = |hint| {
-                    format!("SELECT {hint} o.id,i.v FROM constant_outer o {join} constant_inner i ON i.id=o.id AND i.tenant={predicate} ORDER BY o.id,i.v")
+                    format!(
+                        "SELECT {hint} o.id,i.v FROM constant_outer o {join} constant_inner i ON i.id=o.id AND i.tenant={predicate} ORDER BY o.id,i.v"
+                    )
                 };
                 let rows = |sql: String| match engine.execute(&sql).unwrap().materialize().unwrap()
                 {
@@ -1049,7 +1091,8 @@ fn vector_cost_signatures_cover_nested_literals_and_output_aliases() {
         "SELECT id FROM (WITH q AS (SELECT id FROM t ORDER BY MAX_INNER_PRODUCT_DISTANCE(v,TO_VECTOR('[1,2,3]')) LIMIT 10) SELECT id FROM q) AS s",
         "SELECT id FROM t WHERE id IN (SELECT id FROM u ORDER BY HAMMING_DISTANCE(v,TO_VECTOR('[1,0]','BINARY')) LIMIT 1)",
     ] {
-        let crate::parser::Statement::Select(select) = crate::parser::parse_statement(sql).unwrap() else {
+        let crate::parser::Statement::Select(select) = crate::parser::parse_statement(sql).unwrap()
+        else {
             panic!("SELECT required")
         };
         let a = crate::engine::expr::with_session_expr_info(&first, || {
@@ -1178,15 +1221,39 @@ fn derived_subquery_pushdown_proves_all_producers_and_rejects_hidden_other_corre
     };
     let table = plan_table(engine.db_for_tests(), &source.from[0]).unwrap();
     for (sql, expected) in [
-        ("SELECT q.tag FROM (SELECT d2.tag,RANK() OVER(PARTITION BY d2.tag ORDER BY d2.k) rn FROM binding_dim d2) q WHERE q.rn<=1", true),
-        ("SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 WHERE d2.k=f.k) q", false),
-        ("SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 WHERE d2.k=d.k) q", true),
-        ("SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 UNION ALL SELECT d3.tag FROM binding_dim d3) q", true),
-        ("SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 UNION ALL SELECT d3.tag FROM binding_dim d3 WHERE d3.k=f.k) q", false),
-        ("SELECT q.rv FROM (SELECT RAND() rv FROM binding_dim d2) q", false),
+        (
+            "SELECT q.tag FROM (SELECT d2.tag,RANK() OVER(PARTITION BY d2.tag ORDER BY d2.k) rn FROM binding_dim d2) q WHERE q.rn<=1",
+            true,
+        ),
+        (
+            "SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 WHERE d2.k=f.k) q",
+            false,
+        ),
+        (
+            "SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 WHERE d2.k=d.k) q",
+            true,
+        ),
+        (
+            "SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 UNION ALL SELECT d3.tag FROM binding_dim d3) q",
+            true,
+        ),
+        (
+            "SELECT q.tag FROM (SELECT d2.tag FROM binding_dim d2 UNION ALL SELECT d3.tag FROM binding_dim d3 WHERE d3.k=f.k) q",
+            false,
+        ),
+        (
+            "SELECT q.rv FROM (SELECT RAND() rv FROM binding_dim d2) q",
+            false,
+        ),
     ] {
-        let Statement::Select(subquery) = parse_statement(sql).unwrap() else { panic!("select") };
-        assert_eq!(subquery_correlation_only_uses_table(engine.db_for_tests(), &subquery, &table), expected, "{sql}");
+        let Statement::Select(subquery) = parse_statement(sql).unwrap() else {
+            panic!("select")
+        };
+        assert_eq!(
+            subquery_correlation_only_uses_table(engine.db_for_tests(), &subquery, &table),
+            expected,
+            "{sql}"
+        );
     }
 }
 
@@ -1518,7 +1585,9 @@ fn reverse_semi_anti_cost_selects_hash_over_broad_noncovering_lookup() {
         160_000.0,
         Some(parsed_filter("SELECT * FROM existence_build WHERE a < b")),
     );
-    let condition = parsed_filter("SELECT * FROM existence_probe, existence_build WHERE existence_probe.id = existence_build.fk");
+    let condition = parsed_filter(
+        "SELECT * FROM existence_probe, existence_build WHERE existence_probe.id = existence_build.fk",
+    );
     let (left_keys, right_keys, _, _) =
         extract_join_keys_for_plans(&outer, &inner, &condition).unwrap();
     for join_type in [JoinType::Semi, JoinType::Anti] {
@@ -1812,6 +1881,35 @@ fn cbo_row_estimate_does_not_treat_updates_as_inserted_rows() {
 }
 
 #[test]
+fn cbo_stale_statistics_keep_population_baseline_and_signed_live_delta() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE stale_population (id INT)")
+        .unwrap();
+    let mut schema = (*engine.db_for_tests().table("stale_population").unwrap()).clone();
+    schema.stats.row_count = 10_000_000;
+    schema.stats.analyzed_at_unix_ms = None;
+    schema.stats.modified_rows_since_analyze = 1;
+    for delta in [0, 73, -17, -10_000_001] {
+        let table = PlanTable::with_sidecar(schema.id, Arc::new(schema.clone()), None, 500, delta);
+        assert_eq!(
+            table_row_estimate(engine.db_for_tests(), &table).unwrap(),
+            (10_000_000i64 + delta).max(0) as f64,
+            "invalidating distribution statistics must retain the population baseline, delta={delta}"
+        );
+    }
+    schema.stats.row_count = 0;
+    for delta in [73, -17] {
+        let table = PlanTable::with_sidecar(schema.id, Arc::new(schema.clone()), None, 500, delta);
+        assert_eq!(
+            table_row_estimate(engine.db_for_tests(), &table).unwrap(),
+            delta.max(0) as f64
+        );
+    }
+}
+
+#[test]
 fn cbo_filter_estimation_preserves_zero_and_sql_null_semantics() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -2009,23 +2107,59 @@ fn low_frequency_dense_domain_rejects_noninteger_keys() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     for (name, ty, values) in [
-        ("text_domain", "VARCHAR(32)", "('key-a',1),('key-b',2),('key-c',2)"),
-        ("numeric_text_domain", "VARCHAR(32)", "('01',1),('001',2),('1',2)"),
-        ("decimal_domain", "DECIMAL(8,2)", "(0.10,1),(0.20,2),(0.30,2)"),
+        (
+            "text_domain",
+            "VARCHAR(32)",
+            "('key-a',1),('key-b',2),('key-c',2)",
+        ),
+        (
+            "numeric_text_domain",
+            "VARCHAR(32)",
+            "('01',1),('001',2),('1',2)",
+        ),
+        (
+            "decimal_domain",
+            "DECIMAL(8,2)",
+            "(0.10,1),(0.20,2),(0.30,2)",
+        ),
         ("float_domain", "DOUBLE", "(0.1,1),(0.2,2),(0.3,2)"),
-        ("temporal_domain", "DATETIME(6)", "('2026-01-01 00:00:00.000001',1),('2026-01-01 00:00:00.000002',2),('2026-01-01 00:00:00.000003',2)"),
+        (
+            "temporal_domain",
+            "DATETIME(6)",
+            "('2026-01-01 00:00:00.000001',1),('2026-01-01 00:00:00.000002',2),('2026-01-01 00:00:00.000003',2)",
+        ),
     ] {
-        engine.execute(&format!("CREATE TABLE {name} (id {ty} PRIMARY KEY, flag INT, KEY f(flag,id))")).unwrap();
-        engine.execute(&format!("INSERT INTO {name} VALUES {values}")).unwrap();
+        engine
+            .execute(&format!(
+                "CREATE TABLE {name} (id {ty} PRIMARY KEY, flag INT, KEY f(flag,id))"
+            ))
+            .unwrap();
+        engine
+            .execute(&format!("INSERT INTO {name} VALUES {values}"))
+            .unwrap();
         engine.execute(&format!("ANALYZE TABLE {name}")).unwrap();
         let table = engine.db_for_tests().table(name).unwrap();
         let filter = parsed_filter(&format!("SELECT * FROM {name} WHERE flag=1"));
-        assert!(numeric_domain_cardinality_cap(&table, "id").is_none(), "{ty}");
-        assert!(filtered_key_domain_for_schema(&table, &filter, "id", 1.0).is_none(), "{ty}");
-        let Statement::Select(select) = parse_statement(&format!("SELECT * FROM {name} WHERE flag=1")).unwrap() else { unreachable!() };
+        assert!(
+            numeric_domain_cardinality_cap(&table, "id").is_none(),
+            "{ty}"
+        );
+        assert!(
+            filtered_key_domain_for_schema(&table, &filter, "id", 1.0).is_none(),
+            "{ty}"
+        );
+        let Statement::Select(select) =
+            parse_statement(&format!("SELECT * FROM {name} WHERE flag=1")).unwrap()
+        else {
+            unreachable!()
+        };
         let plan = build_physical_plan(engine.db_for_tests(), &select).unwrap();
         assert!(key_numeric_min_max_in_plan(&plan, "id").is_none(), "{ty}");
-        let Statement::Select(unfiltered) = parse_statement(&format!("SELECT * FROM {name}")).unwrap() else { unreachable!() };
+        let Statement::Select(unfiltered) =
+            parse_statement(&format!("SELECT * FROM {name}")).unwrap()
+        else {
+            unreachable!()
+        };
         let right = build_physical_plan(engine.db_for_tests(), &unfiltered).unwrap();
         let key = Expr::Identifier("id".into());
         assert!(estimate_equijoin_rows(&plan, &right, &[key.clone()], &[key], 1.0, 3.0) <= 1.0);
@@ -2732,7 +2866,9 @@ fn fractional_datetime_cast_bounds_share_range_estimate() {
         estimate_filter_rows(&table, &expr, 4.0)
     };
     let text = estimate("dt BETWEEN '2020-01-01 00:00:00.000001' AND '2020-01-01 00:00:00.000002'");
-    let cast = estimate("dt BETWEEN CAST('2020-01-01 00:00:00.000001' AS DATETIME(6)) AND CAST('2020-01-01 00:00:00.000002' AS DATETIME(6))");
+    let cast = estimate(
+        "dt BETWEEN CAST('2020-01-01 00:00:00.000001' AS DATETIME(6)) AND CAST('2020-01-01 00:00:00.000002' AS DATETIME(6))",
+    );
     assert!(text > 0.0);
     assert_eq!(cast, text);
 }
@@ -3303,8 +3439,12 @@ fn applied_membership_preserves_join_cardinality_without_unique_statistics() {
         );
         assert!(estimate(&same_alias_other_relation, 1.0) < 5.0);
         for condition in [
-            format!("e.{foreign_key} NOT IN (SELECT d.{domain_key} FROM member_domain d WHERE d.label='a')"),
-            format!("e.{foreign_key} IN (SELECT d.{domain_key} FROM member_domain d WHERE d.label='a') OR e.{foreign_key} IS NULL"),
+            format!(
+                "e.{foreign_key} NOT IN (SELECT d.{domain_key} FROM member_domain d WHERE d.label='a')"
+            ),
+            format!(
+                "e.{foreign_key} IN (SELECT d.{domain_key} FROM member_domain d WHERE d.label='a') OR e.{foreign_key} IS NULL"
+            ),
         ] {
             let mut alternative = input.clone();
             let PhysicalPlan::Apply { predicate, .. } = &mut alternative else {
@@ -3499,12 +3639,7 @@ fn sip_keyset_prefilter_makes_matching_unique_join_lossless() {
     let customer_key = Expr::CompoundIdentifier(vec!["c".into(), "c_nationkey".into()]);
     let nation_key = Expr::CompoundIdentifier(vec!["n".into(), "n_nationkey".into()]);
     assert!(
-        keyset_join_estimates_one_match(
-            &customer,
-            &nation_region,
-            &customer_key,
-            &nation_key,
-        ),
+        keyset_join_estimates_one_match(&customer, &nation_region, &customer_key, &nation_key,),
         "multi-hop SIP keyset should prove the nation-region subtree key-preserving: customer={customer:?}, nation_region={nation_region:?}"
     );
     let customer_joined = estimate_equijoin_rows(
@@ -5452,7 +5587,9 @@ fn index_nlj_cost_respects_projected_inner_width() {
         plan.children().iter().find_map(|child| lookup_cost(child))
     }
     let cost = |projection| {
-        let sql = format!("SELECT /*+ ORDERED INDEX_NLJ(d) */ {projection} FROM projection_outer f JOIN projection_inner d ON f.id=d.id");
+        let sql = format!(
+            "SELECT /*+ ORDERED INDEX_NLJ(d) */ {projection} FROM projection_outer f JOIN projection_inner d ON f.id=d.id"
+        );
         let Statement::Select(select) = parse_statement(&sql).unwrap() else {
             unreachable!()
         };
@@ -5569,8 +5706,10 @@ fn equijoin_unique_tuple_ndv_survives_additional_dependent_attributes() {
         let lk = order.map(|column| key("l", column));
         let rk = order.map(|column| key("r", column));
         let extended = estimate_equijoin_rows(&left, &right, &lk, &rk, 1000.0, 1000.0);
-        assert!((extended - pair).abs() < 1.0,
-            "adding attributes determined by a complete unique key must not invent a larger tuple domain: {extended} vs {pair}");
+        assert!(
+            (extended - pair).abs() < 1.0,
+            "adding attributes determined by a complete unique key must not invent a larger tuple domain: {extended} vs {pair}"
+        );
     }
     let mixed = scan("SELECT * FROM unique_tuple_left l CROSS JOIN unique_tuple_right r");
     assert!(
@@ -5862,37 +6001,39 @@ fn equivalence_ranges_reach_all_inner_join_keys() {
         "SELECT a.id FROM left_keys a,middle_keys b,right_keys c WHERE a.id=b.id AND b.id=c.id AND c.id<17 AND 3<=a.id",
         "SELECT a.id FROM left_keys a CROSS JOIN middle_keys b CROSS JOIN right_keys c WHERE a.id=b.id AND b.id=c.id AND c.id<17 AND 3<=a.id",
     ] {
-        let Statement::Select(mut select) = parse_statement(sql).unwrap() else { panic!("expected SELECT") };
-    propagate_equivalence_constraints(engine.db_for_tests(), &mut select);
-    let mut predicates = Vec::new();
-    split_conjuncts(select.selection.as_ref().unwrap(), &mut predicates);
-    for alias in ["a", "b", "c"] {
-        for (op, value) in [(BinaryOp::Lt, 17), (BinaryOp::GtEq, 3)] {
-            assert!(
-                predicates.iter().any(|expr| {
-                    let Expr::Binary {
-                        left,
-                        op: actual_op,
-                        right,
-                    } = expr
-                    else {
-                        return false;
-                    };
-                    let matches_bound = |column: &Expr, bound: &Expr, actual_op| {
-                        actual_op == op
-                            && equivalence_column_key(column) == Some(col(alias, "id"))
-                            && expr_to_plan_constraint(bound).is_some_and(|constraint| {
-                                matches!(constraint,
+        let Statement::Select(mut select) = parse_statement(sql).unwrap() else {
+            panic!("expected SELECT")
+        };
+        propagate_equivalence_constraints(engine.db_for_tests(), &mut select);
+        let mut predicates = Vec::new();
+        split_conjuncts(select.selection.as_ref().unwrap(), &mut predicates);
+        for alias in ["a", "b", "c"] {
+            for (op, value) in [(BinaryOp::Lt, 17), (BinaryOp::GtEq, 3)] {
+                assert!(
+                    predicates.iter().any(|expr| {
+                        let Expr::Binary {
+                            left,
+                            op: actual_op,
+                            right,
+                        } = expr
+                        else {
+                            return false;
+                        };
+                        let matches_bound = |column: &Expr, bound: &Expr, actual_op| {
+                            actual_op == op
+                                && equivalence_column_key(column) == Some(col(alias, "id"))
+                                && expr_to_plan_constraint(bound).is_some_and(|constraint| {
+                                    matches!(constraint,
                             PlanConstraintValue::Concrete(Value::Int(v)) if v == value)
-                            })
-                    };
-                    matches_bound(left, right, *actual_op)
-                        || matches_bound(right, left, crate::engine::expr::flip_cmp(*actual_op))
-                }),
-                "missing range on {alias}: {predicates:?}"
-            );
+                                })
+                        };
+                        matches_bound(left, right, *actual_op)
+                            || matches_bound(right, left, crate::engine::expr::flip_cmp(*actual_op))
+                    }),
+                    "missing range on {alias}: {predicates:?}"
+                );
+            }
         }
-    }
     }
 }
 
@@ -6407,7 +6548,9 @@ fn exact_integer_arithmetic_bounds_reuse_literal_statistics_and_access() {
         "CREATE TABLE arithmetic_bounds(k INT,v VARCHAR(12),INDEX by_k(k),INDEX by_v(v))",
         "INSERT INTO arithmetic_bounds VALUES(1,'01'),(2,'2'),(2,'02'),(3,' 2'),(4,'2.0'),(5,NULL),(NULL,'five')",
         "ANALYZE TABLE arithmetic_bounds",
-    ] {engine.execute(sql).unwrap();}
+    ] {
+        engine.execute(sql).unwrap();
+    }
     let table = engine.db_for_tests().table("arithmetic_bounds").unwrap();
     for (expression, literal) in [
         ("k=1+1", "k=2"),

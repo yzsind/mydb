@@ -1576,11 +1576,40 @@ impl Database {
         &self,
         table_ids: &HashSet<u64>,
     ) -> Result<u64, QueryError> {
-        use crate::storage::data_dictionary::DD_INDEX_COLUMN_USAGE;
+        use crate::storage::data_dictionary::{DD_INDEXES, DD_INDEX_COLUMN_USAGE};
         if table_ids.is_empty() {
             return Ok(0);
         }
         let txns = self.txns_read()?;
+        let table_id = |values: &[Value]| {
+            values.first().and_then(|value| match value {
+                Value::UInt(value) => Some(*value),
+                Value::Int(value) if *value >= 0 => Some(*value as u64),
+                _ => None,
+            })
+        };
+        let mut building: HashMap<u64, HashSet<String>> = HashMap::new();
+        self.with_heap_read(DD_INDEXES, |heap| {
+            heap.scan_mvcc_until(|row| {
+                if row.header.is_deleted()
+                    || matches!(
+                        txns.status(row.header.last_txn_id),
+                        Some(TxnStatus::Active | TxnStatus::Prepared | TxnStatus::RolledBack)
+                    )
+                {
+                    return Ok(false);
+                }
+                if row.values.get(7).and_then(crate::types::value_str) == Some("BUILDING") {
+                    if let (Some(table), Some(name)) = (
+                        table_id(&row.values).filter(|id| table_ids.contains(id)),
+                        row.values.get(2).and_then(crate::types::value_str),
+                    ) {
+                        building.entry(table).or_default().insert(name.to_owned());
+                    }
+                }
+                Ok(false)
+            })
+        })?;
         let mut count = 0u64;
         self.with_heap_read(DD_INDEX_COLUMN_USAGE, |heap| {
             heap.scan_mvcc_until(|row| {
@@ -1592,12 +1621,20 @@ impl Database {
                 {
                     return Ok(false);
                 }
-                let table_id = row.values.first().and_then(|value| match value {
-                    Value::UInt(value) => Some(*value),
-                    Value::Int(value) if *value >= 0 => Some(*value as u64),
-                    _ => None,
-                });
-                if table_id.is_some_and(|table_id| table_ids.contains(&table_id)) {
+                let table_id = table_id(&row.values);
+                let included = matches!(row.values.get(6), Some(Value::Int(1) | Value::UInt(1)));
+                let is_building = table_id
+                    .and_then(|id| building.get(&id))
+                    .is_some_and(|names| {
+                        row.values
+                            .get(1)
+                            .and_then(crate::types::value_str)
+                            .is_some_and(|name| names.contains(name))
+                    });
+                if table_id.is_some_and(|table_id| table_ids.contains(&table_id))
+                    && !included
+                    && !is_building
+                {
                     count = count.saturating_add(1);
                 }
                 Ok(false)

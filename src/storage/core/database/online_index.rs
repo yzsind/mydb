@@ -6,6 +6,7 @@ static ONLINE_INDEX_BARRIER_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static ONLINE_INDEX_TAIL_ENTRIES_PEAK: AtomicU64 = AtomicU64::new(0);
 static ONLINE_INDEX_TAIL_BYTES_PEAK: AtomicU64 = AtomicU64::new(0);
 static ONLINE_INDEX_LOG_BYTES_PEAK: AtomicU64 = AtomicU64::new(0);
+static ONLINE_INDEX_WRITE_DRAIN_US: AtomicU64 = AtomicU64::new(0);
 
 struct OnlineIndexTimer<'a>(&'a AtomicU64, Instant);
 impl Drop for OnlineIndexTimer<'_> {
@@ -29,6 +30,7 @@ const PRIMARY_PUBLICATION_JOB_TAG: u64 = 1 << 63;
 #[derive(Debug)]
 struct OnlineIndexBuildLog {
     state: parking_lot::Mutex<OnlineIndexBuildLogState>,
+    data_dir: PathBuf,
 }
 
 #[derive(Debug)]
@@ -36,22 +38,357 @@ struct OnlineIndexBuildLogState {
     entries: Vec<IndexBatchEntry>,
     charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
     failed: bool,
+    failure: Option<QueryError>,
     limit_bytes: usize,
+    count: usize,
+    bytes: usize,
+    spool: Option<OnlineIndexLogSpool>,
+    reader: Option<std::vec::IntoIter<IndexBatchEntry>>,
+    read_count: usize,
 }
 
-impl OnlineIndexBuildLog {
+const ONLINE_INDEX_LOG_MEMORY_BYTES: usize = 8 * 1024 * 1024;
+const ONLINE_INDEX_LOG_BUFFER_BYTES: usize = 64 * 1024;
+static ONLINE_INDEX_LOG_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct OnlineIndexLogSpool {
+    writer: Option<std::io::BufWriter<File>>,
+    reader: Option<std::io::BufReader<File>>,
+    max_key_bytes: usize,
+    charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+impl OnlineIndexLogSpool {
+    fn new(data_dir: &Path) -> Result<Self, QueryError> {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        let charge = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::DdlOnlineLog,
+            ONLINE_INDEX_LOG_BUFFER_BYTES,
+        )
+        .ok_or_else(OnlineIndexBuildLogState::memory_error)?;
+        let sequence = ONLINE_INDEX_LOG_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = data_dir.join(format!(
+            ".online-index-log-{}-{sequence}",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(io_err)?;
+        // BUILDING indexes are discarded during recovery. Unlink their scratch
+        // log immediately so cancellation and crashes cannot leak spill files.
+        fs::remove_file(path).map_err(io_err)?;
+        Ok(Self {
+            writer: Some(std::io::BufWriter::with_capacity(
+                ONLINE_INDEX_LOG_BUFFER_BYTES,
+                file,
+            )),
+            reader: None,
+            max_key_bytes: 0,
+            charge,
+        })
+    }
+
+    fn record(&mut self, entry: &IndexBatchEntry) -> Result<(), QueryError> {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        let length = encoded_index_key_len(&entry.key)?;
+        let frame_length = u32::try_from(length).map_err(|_| {
+            error(
+                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+                "online index log key is too large",
+            )
+        })?;
+        let _charge = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::DdlOnlineLog,
+            length,
+        )
+        .ok_or_else(OnlineIndexBuildLogState::memory_error)?;
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(length)
+            .map_err(|_| OnlineIndexBuildLogState::memory_error())?;
+        encode_index_key_into(&entry.key, &mut encoded)?;
+        let mut header = [0u8; 11];
+        header[..4].copy_from_slice(&frame_length.to_le_bytes());
+        header[4] = entry.kind as u8;
+        header[5..9].copy_from_slice(&entry.row_id.page_id.to_le_bytes());
+        header[9..].copy_from_slice(&entry.row_id.slot_id.to_le_bytes());
+        let writer = self.writer.as_mut().expect("capture precedes replay");
+        writer.write_all(&header).map_err(io_err)?;
+        writer.write_all(&encoded).map_err(io_err)?;
+        self.max_key_bytes = self.max_key_bytes.max(length);
+        Ok(())
+    }
+
+    fn next(
+        &mut self,
+    ) -> Result<
+        (
+            IndexBatchEntry,
+            crate::engine::executor::mem_budget::ControlledMemoryCharge,
+        ),
+        QueryError,
+    > {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        if let Some(writer) = self.writer.take() {
+            // Rotation detached this batch from the capture latch. Flush and
+            // read outside that latch; the next generation already admits DML.
+            let mut file = writer.into_inner().map_err(|e| io_err(e.into_error()))?;
+            file.seek(SeekFrom::Start(0)).map_err(io_err)?;
+            self.reader = Some(std::io::BufReader::with_capacity(
+                ONLINE_INDEX_LOG_BUFFER_BYTES,
+                file,
+            ));
+        }
+        let reader = self.reader.as_mut().unwrap();
+        let mut header = [0u8; 11];
+        reader.read_exact(&mut header).map_err(io_err)?;
+        let length = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        if length < 4 || length > self.max_key_bytes {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "corrupt online index change log frame",
+            ));
+        }
+        let kind = match header[4] {
+            1 => WalIndexOpKind::Insert,
+            2 => WalIndexOpKind::Delete,
+            _ => {
+                return Err(error(
+                    crate::error::catalog::ER_GET_ERRNO,
+                    "corrupt online index change log operation",
+                ))
+            }
+        };
+        let mut prefix = [0u8; 4];
+        reader.read_exact(&mut prefix).map_err(io_err)?;
+        let parts = u32::from_le_bytes(prefix) as usize;
+        if parts > length - 4 {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "corrupt online index change log key",
+            ));
+        }
+        let bytes = length
+            .saturating_mul(2)
+            .saturating_add(parts.saturating_mul(std::mem::size_of::<KeyPart>()));
+        let charge =
+            ControlledMemoryCharge::try_new(ControlledMemoryCategory::DdlOnlineLog, bytes)?;
+        let mut encoded = Vec::new();
+        encoded
+            .try_reserve_exact(length)
+            .map_err(|_| OnlineIndexBuildLogState::memory_error())?;
+        encoded.resize(length, 0);
+        encoded[..4].copy_from_slice(&prefix);
+        reader.read_exact(&mut encoded[4..]).map_err(io_err)?;
+        let mut offset = 0;
+        let key = decode_index_key_from(&encoded, &mut offset)?;
+        if offset != length {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "trailing online index change log key bytes",
+            ));
+        }
+        Ok((
+            IndexBatchEntry {
+                kind,
+                key,
+                row_id: RowId::new(
+                    u32::from_le_bytes(header[5..9].try_into().unwrap()),
+                    u16::from_le_bytes(header[9..].try_into().unwrap()),
+                ),
+            },
+            charge,
+        ))
+    }
+}
+
+struct OnlineIndexLogChunk {
+    entries: Vec<IndexBatchEntry>,
+    _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+fn coalesce_online_index_entries(entries: &mut Vec<IndexBatchEntry>) {
+    if entries.len() < 2 { return; }
+    // Every physical (key, row) is an idempotent set member. Its last operation
+    // determines the final state, even for rollback compensation. Keep the
+    // relative order of retained operations. Cancelling opposite pairs alone
+    // would be wrong when an INSERT was already present in the baseline.
+    let Some(_charge) = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
+        crate::engine::executor::mem_budget::ControlledMemoryCategory::DdlOnlineLog,
+        entries.len().saturating_mul(64),
+    ) else { return; };
+    let mut seen = HashSet::new();
+    let mut keep = Vec::new();
+    if seen.try_reserve(entries.len()).is_err() || keep.try_reserve_exact(entries.len()).is_err() { return; }
+    keep.resize(entries.len(), false);
+    for (position, entry) in entries.iter().enumerate().rev() {
+        // Collation equality can hide different covering payloads. Preserve
+        // their complete ordered history, including case/accent replacements.
+        keep[position] = entry.key.0.iter().any(|part| matches!(part, KeyPart::CollatedString { .. } | KeyPart::Param { .. } | KeyPart::Statement { .. }))
+            || seen.insert((&entry.key, entry.row_id));
+    }
+    drop(seen);
+    let mut position = 0;
+    entries.retain(|_| {
+        let retained = keep[position];
+        position += 1;
+        retained
+    });
+}
+
+fn online_index_entry_payload_bytes(entry: &IndexBatchEntry) -> usize {
+    entry
+        .key
+        .0
+        .iter()
+        .map(key_part_payload_capacity)
+        .sum::<usize>()
+        + if entry.key.0.spilled() {
+            entry.key.0.capacity() * std::mem::size_of::<KeyPart>()
+        } else {
+            0
+        }
+}
+
+impl OnlineIndexBuildLogState {
+    fn memory_error() -> QueryError {
+        error(
+            crate::error::catalog::ER_OUTOFMEMORY,
+            "online index change log could not reserve memory",
+        )
+    }
+
     fn new() -> Self {
         use crate::engine::executor::mem_budget::{
             ControlledMemoryCategory, ControlledMemoryCharge,
         };
         Self {
-            state: parking_lot::Mutex::new(OnlineIndexBuildLogState {
-                entries: Vec::new(),
-                charge: ControlledMemoryCharge::try_new(ControlledMemoryCategory::DdlOnlineLog, 0)
-                    .expect("zero byte charge"),
-                failed: false,
-                limit_bytes: 64 * 1024 * 1024,
-            }),
+            entries: Vec::new(),
+            charge: ControlledMemoryCharge::try_new(ControlledMemoryCategory::DdlOnlineLog, 0)
+                .expect("zero byte charge"),
+            failed: false,
+            failure: None,
+            limit_bytes: 64 * 1024 * 1024,
+            count: 0,
+            bytes: 0,
+            spool: None,
+            reader: None,
+            read_count: 0,
+        }
+    }
+
+    fn resident_bytes(&self) -> usize {
+        self.charge.bytes() + self.spool.as_ref().map_or(0, |spool| spool.charge.bytes())
+    }
+
+    fn spill(&mut self, data_dir: &Path) -> Result<(), QueryError> {
+        ONLINE_INDEX_LOG_BYTES_PEAK.fetch_max(self.resident_bytes() as u64, Ordering::Relaxed);
+        self.spool = Some(OnlineIndexLogSpool::new(data_dir)?);
+        let entries = std::mem::take(&mut self.entries);
+        let _charge = self.charge.split(self.charge.bytes());
+        for entry in entries {
+            self.spool.as_mut().unwrap().record(&entry)?;
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, entry: IndexBatchEntry, data_dir: &Path) -> Result<(), QueryError> {
+        if self.limit_bytes == 0 {
+            return Err(Self::memory_error());
+        }
+        let payload = online_index_entry_payload_bytes(&entry);
+        let logical_bytes = payload.saturating_add(std::mem::size_of::<IndexBatchEntry>());
+        if self.spool.is_none() {
+            let growth = if self.entries.len() == self.entries.capacity() {
+                self.entries.capacity().max(64) * std::mem::size_of::<IndexBatchEntry>()
+            } else {
+                0
+            };
+            let bytes = payload.saturating_add(growth);
+            if self.charge.bytes().saturating_add(bytes)
+                > self.limit_bytes.min(ONLINE_INDEX_LOG_MEMORY_BYTES)
+                || !self.charge.try_grow_optional(bytes)
+            {
+                self.spill(data_dir)?;
+            } else if growth != 0 {
+                let extra = self.entries.capacity().max(64);
+                if self.entries.try_reserve_exact(extra).is_err() {
+                    self.charge.shrink(bytes);
+                    self.spill(data_dir)?;
+                }
+            }
+        }
+        if let Some(spool) = &mut self.spool {
+            spool.record(&entry)?;
+        } else {
+            self.entries.push(entry);
+        }
+        self.count += 1;
+        self.bytes = self.bytes.saturating_add(logical_bytes);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn next_chunk(&mut self) -> Result<Option<OnlineIndexLogChunk>, QueryError> {
+        self.next_chunk_bounded(4096)
+    }
+
+    fn next_chunk_bounded(&mut self, limit: usize) -> Result<Option<OnlineIndexLogChunk>, QueryError> {
+        use crate::engine::executor::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
+        let count = (self.count - self.read_count).min(limit);
+        if count == 0 {
+            return Ok(None);
+        }
+        let vector_bytes = count * std::mem::size_of::<IndexBatchEntry>();
+        let mut charge =
+            ControlledMemoryCharge::try_new(ControlledMemoryCategory::DdlOnlineLog, vector_bytes)?;
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| Self::memory_error())?;
+        if self.spool.is_none() && self.reader.is_none() {
+            self.reader = Some(std::mem::take(&mut self.entries).into_iter());
+        }
+        for _ in 0..count {
+            let entry = if let Some(spool) = &mut self.spool {
+                let (entry, mut entry_charge) = spool.next()?;
+                charge.absorb(&mut entry_charge);
+                entry
+            } else {
+                self.reader
+                    .as_mut()
+                    .unwrap()
+                    .next()
+                    .expect("captured count")
+            };
+            entries.push(entry);
+            self.read_count += 1;
+            if charge.bytes().saturating_sub(vector_bytes) >= 1024 * 1024 {
+                break;
+            }
+        }
+        Ok(Some(OnlineIndexLogChunk {
+            entries,
+            _charge: charge,
+        }))
+    }
+}
+
+impl OnlineIndexBuildLog {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            state: parking_lot::Mutex::new(OnlineIndexBuildLogState::new()),
+            data_dir: data_dir.to_owned(),
         }
     }
 
@@ -61,53 +398,179 @@ impl OnlineIndexBuildLog {
             return;
         }
         for entry in entries {
-            let payload = entry
-                .key
-                .0
-                .iter()
-                .map(key_part_payload_capacity)
-                .sum::<usize>()
-                + if entry.key.0.spilled() {
-                    entry.key.0.capacity() * std::mem::size_of::<KeyPart>()
-                } else {
-                    0
-                };
-            let growth = if state.entries.len() == state.entries.capacity() {
-                state.entries.capacity().max(64) * std::mem::size_of::<IndexBatchEntry>()
-            } else {
-                0
-            };
-            let bytes = payload.saturating_add(growth);
-            // Cancel the candidate, never a business write, on log exhaustion.
-            if state.charge.bytes().saturating_add(bytes) > state.limit_bytes
-                || !state.charge.try_grow_optional(bytes)
-            {
+            // A capture I/O/resource failure cancels the candidate, never DML.
+            if let Err(err) = state.record(entry, &self.data_dir) {
                 state.failed = true;
+                state.failure = Some(err);
                 return;
             }
-            if growth != 0 {
-                let extra = state.entries.capacity().max(64);
-                if state.entries.try_reserve_exact(extra).is_err() {
-                    state.failed = true;
-                    return;
-                }
-            }
-            state.entries.push(entry);
         }
     }
 
     fn take(&self) -> Result<OnlineIndexBuildLogState, QueryError> {
         let mut state = self.state.lock();
-        ONLINE_INDEX_LOG_BYTES_PEAK.fetch_max(state.charge.bytes() as u64, Ordering::Relaxed);
+        ONLINE_INDEX_LOG_BYTES_PEAK.fetch_max(state.resident_bytes() as u64, Ordering::Relaxed);
         if state.failed {
-            return Err(error(
-                crate::error::catalog::ER_OUTOFMEMORY,
-                "online index build change log exceeded its memory budget",
-            ));
+            return Err(state
+                .failure
+                .clone()
+                .unwrap_or_else(OnlineIndexBuildLogState::memory_error));
         }
-        let mut empty = Self::new().state.into_inner();
-        std::mem::swap(&mut *state, &mut empty);
-        Ok(empty)
+        let mut empty = OnlineIndexBuildLogState::new();
+        empty.limit_bytes = state.limit_bytes;
+        Ok(std::mem::replace(&mut *state, empty))
+    }
+}
+
+#[cfg(test)]
+mod online_index_log_spill_tests {
+    use super::*;
+
+    fn entry(n: u32) -> IndexBatchEntry {
+        IndexBatchEntry {
+            kind: if n % 3 == 0 {
+                WalIndexOpKind::Delete
+            } else {
+                WalIndexOpKind::Insert
+            },
+            row_id: RowId::new(n, n as u16),
+            key: IndexKey::from(vec![
+                KeyPart::Null,
+                KeyPart::Int(i64::MIN),
+                KeyPart::UInt(u64::MAX),
+                KeyPart::Float32(u32::MAX),
+                KeyPart::Float64(u64::MAX),
+                KeyPart::Decimal {
+                    value: i128::MIN,
+                    scale: 38,
+                },
+                KeyPart::DecimalWide {
+                    value: num_bigint::BigInt::from(10u32).pow(60),
+                    scale: 30,
+                },
+                KeyPart::Bytes(vec![0, 255, 0]),
+                KeyPart::String("a\0中文".into()),
+                KeyPart::CollatedString {
+                    collation_id: 45,
+                    value: "É\0a".into(),
+                },
+                KeyPart::Date(i32::MIN),
+                KeyPart::Time(i64::MIN),
+                KeyPart::DateTime(i64::MAX),
+                KeyPart::Year(255),
+                KeyPart::Int(i64::from(n)),
+            ]),
+        }
+    }
+
+    #[test]
+    fn online_index_replay_coalescing_matches_set_oracle_for_every_short_history() {
+        let mut identity = [entry(1), entry(1)];
+        for item in &mut identity {
+            item.key.0.retain(|part| !matches!(part, KeyPart::CollatedString { .. }));
+        }
+        identity[1].row_id = RowId::new(2, 3);
+        for encoded in 0..4096u32 {
+            let mut operations = Vec::new();
+            let mut remaining = encoded;
+            for _ in 0..6 {
+                let choice = remaining & 3;
+                remaining >>= 2;
+                let mut operation = identity[(choice >> 1) as usize].clone();
+                operation.kind = if choice & 1 == 0 { WalIndexOpKind::Insert } else { WalIndexOpKind::Delete };
+                operations.push(operation);
+            }
+            let mut coalesced = operations.clone();
+            coalesce_online_index_entries(&mut coalesced);
+            assert!(coalesced.len() <= 2);
+            for initial in 0..4 {
+                let mut expected = HashSet::new();
+                for (position, item) in identity.iter().enumerate() {
+                    if initial & (1 << position) != 0 { expected.insert((item.key.clone(), item.row_id)); }
+                }
+                let mut actual = expected.clone();
+                for (state, log) in [(&mut expected, &operations), (&mut actual, &coalesced)] {
+                    for operation in log {
+                        let item = (operation.key.clone(), operation.row_id);
+                        match operation.kind {
+                            WalIndexOpKind::Insert => { state.insert(item); }
+                            WalIndexOpKind::Delete => { state.remove(&item); }
+                        }
+                    }
+                }
+                assert_eq!(actual, expected, "history={encoded}, initial={initial}");
+            }
+            let last_positions = coalesced.iter().map(|operation| operations.iter().rposition(|candidate| candidate.row_id == operation.row_id && candidate.key == operation.key).unwrap()).collect::<Vec<_>>();
+            assert!(last_positions.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        // Physical keys remain independent even when their row identity matches.
+        let mut different_keys = vec![entry(1), entry(2)];
+        different_keys[1].row_id = different_keys[0].row_id;
+        coalesce_online_index_entries(&mut different_keys);
+        assert_eq!(different_keys.len(), 2);
+        let mut covering = ["é", "E", "e "].into_iter().flat_map(|value| {
+            [WalIndexOpKind::Delete, WalIndexOpKind::Insert].into_iter().map(move |kind| IndexBatchEntry {
+                kind, row_id: RowId::new(9, 0),
+                key: IndexKey::from(vec![KeyPart::CollatedString { collation_id: 45, value: if kind == WalIndexOpKind::Delete { "e".into() } else { value.into() } }, KeyPart::Int(7)]),
+            })
+        }).collect::<Vec<_>>();
+        let expected = covering.iter().map(|e| (e.kind, format!("{:?}", e.key))).collect::<Vec<_>>();
+        coalesce_online_index_entries(&mut covering);
+        assert_eq!(covering.iter().map(|e| (e.kind, format!("{:?}", e.key))).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn online_index_log_spill_preserves_keys_order_and_capture_rotation() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let log = OnlineIndexBuildLog::new(dir.path());
+        log.state.lock().limit_bytes = 4096;
+        log.record((0..6000).map(entry));
+        let mut first = log.take().unwrap();
+        assert!(first.spool.is_some());
+        assert!(first.resident_bytes() <= ONLINE_INDEX_LOG_BUFFER_BYTES);
+        assert_eq!(first.count, 6000);
+        log.record((6000..7000).map(entry));
+        let mut next = 0;
+        while let Some(chunk) = first.next_chunk().unwrap() {
+            for actual in chunk.entries {
+                let expected = entry(next);
+                assert_eq!(actual.kind, expected.kind);
+                assert_eq!(actual.key, expected.key);
+                assert_eq!(actual.row_id, expected.row_id);
+                next += 1;
+            }
+        }
+        assert_eq!(next, 6000);
+        let mut second = log.take().unwrap();
+        while let Some(chunk) = second.next_chunk().unwrap() {
+            for actual in chunk.entries {
+                let expected = entry(next);
+                assert_eq!(actual.kind, expected.kind);
+                assert_eq!(actual.key, expected.key);
+                assert_eq!(actual.row_id, expected.row_id);
+                next += 1;
+            }
+        }
+        assert_eq!(next, 7000);
+        assert_eq!(log.take().unwrap().count, 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn online_index_log_spill_reports_io_failure_and_truncated_frames() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let absent = OnlineIndexBuildLog::new(&dir.path().join("absent"));
+        absent.state.lock().limit_bytes = 1;
+        absent.record([entry(1)]);
+        assert!(absent.take().is_err());
+        let log = OnlineIndexBuildLog::new(dir.path());
+        log.state.lock().limit_bytes = 1;
+        log.record([entry(1)]);
+        let mut batch = log.take().unwrap();
+        let writer = batch.spool.as_mut().unwrap().writer.as_mut().unwrap();
+        writer.flush().unwrap();
+        writer.get_mut().set_len(3).unwrap();
+        assert!(batch.next_chunk().is_err());
     }
 }
 
@@ -154,6 +617,66 @@ impl Drop for OnlineIndexDescriptorGuard<'_> {
 struct OnlineIndexMdlGuard<'a> {
     db: &'a Database,
     owner: u64,
+}
+
+// Retain the read admission fence across writable final-tail retries. Without
+// this, each retry admits new long readers while writers replenish the tail,
+// so a short publication budget may never converge. No data lock is retained.
+struct OnlineReaderDrainGuard<'a> {
+    db: &'a Database,
+    owner: u64,
+    key: MdlObjectKey,
+}
+impl Drop for OnlineReaderDrainGuard<'_> {
+    fn drop(&mut self) {
+        if self.db.mdl.clear_reader_drain(self.owner, &self.key) {
+            self.db.notify_non_row_lock_waiters();
+        }
+    }
+}
+
+/// Cooperative budget for a complete write-admission fence, including its
+/// drain wait, replay and flushes. Expiry aborts the private build before
+/// publication; synchronous storage operations are checked on both sides.
+const ONLINE_INDEX_CUTOVER_BUDGET: Duration = Duration::from_millis(100);
+
+#[cfg(test)]
+pub(crate) mod online_index_cutover_test_hook {
+    thread_local! {
+        pub(crate) static BEFORE_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+        pub(crate) static AFTER_REPLAY_CHUNK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+}
+
+
+struct OnlineIndexCutoverBudget {
+    started: std::cell::Cell<Option<Instant>>,
+}
+
+impl OnlineIndexCutoverBudget {
+    fn new() -> Self { Self { started: std::cell::Cell::new(None) } }
+    fn start(&self) { if self.started.get().is_none() { self.started.set(Some(Instant::now())); } }
+    fn deadline(&self) -> Instant {
+        self.started.get().expect("cutover admission is fenced") + ONLINE_INDEX_CUTOVER_BUDGET
+    }
+    fn check(&self) -> Result<(), QueryError> {
+        if self.started.get().is_some_and(|started| started.elapsed() >= ONLINE_INDEX_CUTOVER_BUDGET) {
+            return Err(error(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
+                "online index build exceeded its write-pause time budget"));
+        }
+        Ok(())
+    }
+    fn reopened(&self) {
+        if let Some(started) = self.started.take() {
+            ONLINE_INDEX_WRITE_DRAIN_US.fetch_add(
+                started.elapsed().as_micros().min(u64::MAX as u128) as u64, Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+impl Drop for OnlineIndexCutoverBudget {
+    fn drop(&mut self) { self.reopened(); }
 }
 
 /// Keep raw storage writers out as well as SQL writers, until the executor
@@ -583,7 +1106,7 @@ impl Database {
                             )?;
                         }
                         let capture = self.index_handle(storage_id, &name)?;
-                        let log = Arc::new(OnlineIndexBuildLog::new());
+                        let log = Arc::new(OnlineIndexBuildLog::new(self.data_dir()));
                         {
                             let mut handle = capture.write();
                             handle.flush()?;
@@ -605,6 +1128,15 @@ impl Database {
                 Ok(())
             })();
             prepared?;
+            // The FULLTEXT baseline is scanned after scalar and ANN builds.
+            // A vector DDL needs a writable WAL transaction, which does not
+            // pin a read snapshot. Retain the prepare frontier independently
+            // until the deferred statistics scan finishes, before admitting
+            // any source writer that could obsolete its required versions.
+            let statistics_snapshot = targets
+                .iter()
+                .any(|target| target.index.is_fulltext())
+                .then(|| StorageReadSnapshot::new(self));
             // Source writers are drained. The allocation frontier covers all
             // committed source rows even if another table holds back visible_scn.
             let statistics_view = TxnView {
@@ -612,6 +1144,7 @@ impl Database {
                     .next_scn_atomic
                     .load(Ordering::Acquire)
                     .saturating_sub(1),
+                snapshot_registered: statistics_snapshot.is_some() || ddl_txn.snapshot_registered,
                 ..ddl_txn
             };
             let prepared_schema = self.table(table_name)?;
@@ -668,6 +1201,7 @@ impl Database {
                 candidate.build()?;
             }
             self.build_online_fulltext_statistics(&source, &prepared_schema, &names, statistics_view)?;
+            drop(statistics_snapshot);
             #[cfg(test)]
             if vector_wal.is_some() {
                 self.test_vector_crash_point(21, self.log_state_atomics.next_lsn().saturating_sub(1))?;
@@ -701,6 +1235,7 @@ impl Database {
             }
             // Continue replay outside the barrier. Only a bounded final batch
             // is admitted to the publication window.
+            let cutover_budget = OnlineIndexCutoverBudget::new();
             for attempt in 0..64 {
                 crate::engine::cancel::check_cancelled()?;
                 self.replay_online_index_targets(&mut targets, true)?;
@@ -716,7 +1251,14 @@ impl Database {
                     let hook = VECTOR_BUILD_BEFORE_PUBLISH_HOOK.lock().take();
                     if let Some(hook) = hook { hook(); }
                 }
-                self.online_index_barrier_mode(&source, owner, false, barrier_mode)?;
+                #[cfg(test)]
+                if let Some(hook) = online_index_cutover_test_hook::BEFORE_BARRIER.with(|hook| hook.borrow_mut().take()) {
+                    hook();
+                }
+                self.online_index_barrier_checked_with_budget(
+                    &source, owner, false, barrier_mode, Some(&cutover_budget), || Ok(()),
+                )?;
+                cutover_budget.check()?;
                 // Admission checks and retry windows also exclude writers.
                 // Count them alongside the final cutover, without counting
                 // the outside replay/training between barrier attempts.
@@ -724,11 +1266,11 @@ impl Database {
                 self.try_online_index_data_barrier_mode(ddl_txn.txn_id, &lock_ids, read_compatible)?;
                 let pending: usize = targets
                     .iter()
-                    .map(|t| t.log.state.lock().entries.len())
+                    .map(|t| t.log.state.lock().count)
                     .sum();
                 let pending_bytes: usize = targets
                     .iter()
-                    .map(|t| t.log.state.lock().charge.bytes())
+                    .map(|t| t.log.state.lock().bytes)
                     .sum();
                 let vector_pending =
                     vector_builds
@@ -755,19 +1297,26 @@ impl Database {
                     // First-model training may revisit the whole raw graph.
                     // Release the source barrier and train in the next outside
                     // catch-up iteration, even when this tail itself is small.
-                    let training = vector_builds.iter().try_fold(false, |needed, c| {
-                        Ok::<_, QueryError>(needed || c.needs_model_training()?)
+                    let training = vector_builds.iter().try_fold(false, |needed, candidate| {
+                        Ok::<_, QueryError>(needed || candidate.needs_model_training()?)
                     })?;
                     if !training { break; }
                     #[cfg(test)]
                     ONLINE_VECTOR_MODEL_RETRIES.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    #[cfg(test)]
+                    ONLINE_INDEX_TAIL_RETRIES.fetch_add(1, Ordering::Relaxed);
                 }
+                // Reopen all admission before replaying another generation.
+                // Retaining a drain ticket here turns outside work into an
+                // unbounded write pause, even after releasing transaction MDL.
                 for id in &lock_ids {
                     self.table_locks_sharded
                         .downgrade_exclusive_to_intent_shared(ddl_txn.txn_id, *id)?;
                 }
                 self.notify_non_row_lock_waiters();
                 self.release_mdl_duration(owner, MdlDuration::Transaction);
+                cutover_budget.reopened();
                 if attempt == 63 {
                     return Err(error(
                         crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
@@ -781,15 +1330,33 @@ impl Database {
             }
             let publish_timer = OnlineIndexTimer(&ONLINE_INDEX_PUBLISH_US, Instant::now());
             let published = (|| {
-                self.try_online_index_data_barrier_mode(ddl_txn.txn_id, &lock_ids, read_compatible)?;
-                self.replay_online_index_targets(&mut targets, true)?;
-                for candidate in &mut vector_builds {
-                    candidate.replay()?;
-                    candidate.flush_pages()?;
-                }
-                for target in &targets {
-                    target.file.as_ref().unwrap().flush()?;
-                }
+                let replayed: Result<(), QueryError> = (|| {
+                    // ANN and page traversal loops already cooperate with
+                    // statement cancellation. Give those inner loops the same
+                    // fence deadline, while preserving any tighter query cap.
+                    let _deadline = crate::engine::cancel::limit_statement_deadline(cutover_budget.deadline());
+                    cutover_budget.check()?;
+                    self.try_online_index_data_barrier_mode(ddl_txn.txn_id, &lock_ids, read_compatible)?;
+                    self.replay_online_index_targets_with_budget(&mut targets, true, Some(&cutover_budget))?;
+                    for candidate in &mut vector_builds {
+                        cutover_budget.check()?;
+                        candidate.replay_with_budget(Some(&cutover_budget))?;
+                        candidate.flush_pages()?;
+                        cutover_budget.check()?;
+                    }
+                    for target in &targets {
+                        cutover_budget.check()?;
+                        target.file.as_ref().unwrap().flush()?;
+                        cutover_budget.check()?;
+                    }
+                    Ok(())
+                })();
+                replayed.map_err(|err| {
+                    if err.is(crate::error::catalog::ER_QUERY_TIMEOUT) {
+                        if let Err(timeout) = cutover_budget.check() { return timeout; }
+                    }
+                    err
+                })?;
                 if targets.iter().any(|t| t.null_key_groups != 0) {
                     return Err(error(
                         crate::error::catalog::ER_INVALID_USE_OF_NULL,
@@ -806,6 +1373,7 @@ impl Database {
                         "duplicate index key",
                     ));
                 }
+                cutover_budget.check()?;
                 Self::enter_alter_copy_finalizing(&job)?;
                 {
                     let current = self.table(table_name)?;
@@ -1289,6 +1857,11 @@ impl Database {
 
     #[cfg(test)]
     pub(crate) fn exhaust_online_index_log_for_test(&self, name: &str) {
+        self.set_online_index_log_limit_for_test(name, 0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_online_index_log_limit_for_test(&self, name: &str, bytes: usize) {
         let table = self.table(name).unwrap();
         for index in table
             .indexes
@@ -1304,7 +1877,7 @@ impl Database {
                     .unwrap()
                     .state
                     .lock()
-                    .limit_bytes = 0;
+                    .limit_bytes = bytes;
             }
         }
     }
@@ -1371,10 +1944,22 @@ impl Database {
         owner: u64,
         cleanup: bool,
         mode: MdlLockType,
-        check: impl Fn() -> Result<(), QueryError>,
+        check: impl FnMut() -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        self.online_index_barrier_checked_with_budget(table, owner, cleanup, mode, None, check)
+    }
+
+    fn online_index_barrier_checked_with_budget(
+        &self,
+        table: &TableSchema,
+        owner: u64,
+        cleanup: bool,
+        mode: MdlLockType,
+        budget: Option<&OnlineIndexCutoverBudget>,
+        check: impl FnMut() -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
         let _timer = OnlineIndexTimer(&ONLINE_INDEX_BARRIER_WAIT_US, Instant::now());
-        self.wait_for_online_ddl_mdl(
+        self.wait_for_online_ddl_mdl_with_budget(
             owner,
             &[MdlRequest {
                 key: MdlObjectKey::table(&table.database, &table.name),
@@ -1383,6 +1968,7 @@ impl Database {
             (!cleanup).then(crate::storage::txn::metadata_wait_timeout),
             "ddl/online-index/barrier",
             check,
+            budget,
         )
     }
 
@@ -1392,7 +1978,19 @@ impl Database {
         requests: &[MdlRequest],
         timeout: Option<Duration>,
         context: &str,
-        check: impl Fn() -> Result<(), QueryError>,
+        check: impl FnMut() -> Result<(), QueryError>,
+    ) -> Result<(), QueryError> {
+        self.wait_for_online_ddl_mdl_with_budget(owner, requests, timeout, context, check, None)
+    }
+
+    fn wait_for_online_ddl_mdl_with_budget(
+        &self,
+        owner: u64,
+        requests: &[MdlRequest],
+        timeout: Option<Duration>,
+        context: &str,
+        mut check: impl FnMut() -> Result<(), QueryError>,
+        budget: Option<&OnlineIndexCutoverBudget>,
     ) -> Result<(), QueryError> {
         let started = Instant::now();
         let timed_out = || timeout.is_some_and(|limit| started.elapsed() >= limit);
@@ -1402,18 +2000,34 @@ impl Database {
                 "online DDL timed out waiting for metadata locks",
             )
         };
-        let check_cancelled = || {
+        let mut check_cancelled = || {
             if timeout.is_some() {
                 self.ensure_operational()?;
                 crate::engine::cancel::check_cancelled()?;
+                if let Some(budget) = budget { budget.check()?; }
                 check()?;
             }
             Ok(())
         };
+        // Yield to one stable cohort, not to an endlessly renewed population
+        // of short transactions. Existing holders can still reacquire/upgrade
+        // past our pending ticket to finish their transactions normally.
+        let long_lived_highwater = requests
+            .iter()
+            .map(|request| {
+                self.mdl
+                    .long_lived_blocker_highwater(&request.key, owner, request.lock_type)
+            })
+            .max()
+            .unwrap_or(0);
         let long_lived_blocker = || {
             requests.iter().any(|request| {
-                self.mdl
-                    .has_long_lived_blocker(&request.key, owner, request.lock_type)
+                self.mdl.has_long_lived_blocker(
+                    &request.key,
+                    owner,
+                    request.lock_type,
+                    long_lived_highwater,
+                )
             })
         };
         let poll = || {
@@ -1424,6 +2038,9 @@ impl Database {
         };
         let result = (|| {
             let mut attempted = false;
+            let mut readers_drained = !requests
+                .iter()
+                .any(|request| request.lock_type == MdlLockType::Exclusive);
             let mut wait_stage = None;
             loop {
                 check_cancelled()?;
@@ -1431,16 +2048,27 @@ impl Database {
                     return Err(timeout_error());
                 }
                 attempted = true;
-                match self.acquire_mdl(
-                    owner,
-                    Some(owner),
-                    MdlDuration::Transaction,
-                    requests.to_vec(),
-                    context,
-                ) {
-                    Ok(()) => return Ok(()),
-                    Err(err) if is_lock_wait_pending_error(&err) => {}
-                    Err(err) => return Err(err),
+                if let Some(budget) = budget { budget.start(); }
+                let waiting_readers = if !readers_drained && !long_lived_blocker() {
+                    readers_drained = self
+                        .mdl
+                        .prepare_exclusive_reader_drain(owner, requests, context)?;
+                    !readers_drained
+                } else {
+                    false
+                };
+                if !waiting_readers {
+                    match self.acquire_mdl(
+                        owner,
+                        Some(owner),
+                        MdlDuration::Transaction,
+                        requests.to_vec(),
+                        context,
+                    ) {
+                        Ok(()) => return Ok(()),
+                        Err(err) if is_lock_wait_pending_error(&err) => {}
+                        Err(err) => return Err(err),
+                    }
                 }
                 if timed_out() {
                     return Err(timeout_error());
@@ -1463,10 +2091,16 @@ impl Database {
                 });
                 if long_lived_blocker() {
                     // Give diagnostics and deadlock detection one turn to see the
-                    // request, then admit new statements until all durable holders
-                    // have left. Acquire the full request set atomically on retry.
+                    // request, then admit new statements until the original holders
+                    // have left. Preserve the statement's retained read fence:
+                    // reopening reads here makes every final-tail retry refill.
+                    // Acquire the full transaction request set atomically on retry.
                     poll()?;
-                    self.mdl.clear_pending_for_owner(owner);
+                    self.mdl.clear_pending_duration(owner, MdlDuration::Transaction);
+                    if let Some(budget) = budget { budget.reopened(); }
+                    readers_drained = !requests
+                        .iter()
+                        .any(|request| request.lock_type == MdlLockType::Exclusive);
                     self.notify_non_row_lock_waiters();
                     #[cfg(test)]
                     {
@@ -1495,7 +2129,8 @@ impl Database {
                     .any(|request| request.lock_type == MdlLockType::Exclusive)
                     && started.elapsed() < ONLINE_INDEX_BARRIER_UNFENCED_GRACE
                 {
-                    self.mdl.clear_pending_for_owner(owner);
+                    self.mdl.clear_pending_duration(owner, MdlDuration::Transaction);
+                    if let Some(budget) = budget { budget.reopened(); }
                     self.notify_non_row_lock_waiters();
                 }
                 poll()?;
@@ -1505,6 +2140,22 @@ impl Database {
             self.notify_non_row_lock_waiters();
         }
         result
+    }
+
+    fn retain_online_reader_drain<'a>(
+        &'a self,
+        table: &TableSchema,
+        owner: u64,
+    ) -> Result<OnlineReaderDrainGuard<'a>, QueryError> {
+        let key = MdlObjectKey::table(&table.database, &table.name);
+        self.mdl.retain_reader_drain(
+            owner,
+            &[MdlRequest {
+                key: key.clone(),
+                lock_type: MdlLockType::Exclusive,
+            }],
+        )?;
+        Ok(OnlineReaderDrainGuard { db: self, owner, key })
     }
 
     fn online_table_exclusive_barrier(
@@ -1678,47 +2329,68 @@ impl Database {
         targets: &mut [OnlineIndexTarget],
         validate: bool,
     ) -> Result<(), QueryError> {
+        self.replay_online_index_targets_with_budget(targets, validate, None)
+    }
+
+    fn replay_online_index_targets_with_budget(
+        &self,
+        targets: &mut [OnlineIndexTarget],
+        validate: bool,
+        budget: Option<&OnlineIndexCutoverBudget>,
+    ) -> Result<(), QueryError> {
         let _timer = OnlineIndexTimer(&ONLINE_INDEX_REPLAY_US, Instant::now());
         for target in targets {
+            if let Some(budget) = budget { budget.check()?; }
             // Streamed counts describe the pre-replay tree. Every replay,
             // including the first, must update them before publication.
             let validate = validate || target.validation_initialized;
-            let batch = target.log.take()?;
+            let mut batch = target.log.take()?;
             let file = target.file.as_ref().unwrap();
-            let _validation_charge = if validate && target.index.unique {
-                Some(crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
-                    crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,
-                    batch.charge.bytes().saturating_mul(2),
-                )?)
-            } else {
-                None
-            };
-            let keys = if validate && target.index.unique {
-                batch
-                    .entries
-                    .iter()
-                    .map(|e| Self::online_index_logical_key(&target.index, &e.key))
-                    .collect::<Result<BTreeSet<_>, QueryError>>()?
-            } else {
-                BTreeSet::new()
-            };
-            let before = keys
-                .into_iter()
-                .map(|key| Self::online_index_key_state(target, &key).map(|state| (key, state)))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut entries = batch.entries.into_iter();
             loop {
+                if let Some(budget) = budget { budget.check()?; }
+                let Some(mut chunk) = batch.next_chunk_bounded(if budget.is_some() { 32 } else { 4096 })? else { break };
+                coalesce_online_index_entries(&mut chunk.entries);
+                let _validation_charge = if validate && target.index.unique {
+                    Some(crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
+                    crate::engine::executor::mem_budget::ControlledMemoryCategory::StorageScratch,
+                    chunk.entries.iter().map(|e| online_index_entry_payload_bytes(e)
+                        .saturating_add(std::mem::size_of::<IndexBatchEntry>()))
+                        .sum::<usize>().saturating_mul(2),
+                )?)
+                } else {
+                    None
+                };
+                let keys = if validate && target.index.unique {
+                    chunk
+                        .entries
+                        .iter()
+                        .map(|e| Self::online_index_logical_key(&target.index, &e.key))
+                        .collect::<Result<BTreeSet<_>, QueryError>>()?
+                } else {
+                    BTreeSet::new()
+                };
+                let before = keys
+                    .into_iter()
+                    .map(|key| Self::online_index_key_state(target, &key).map(|state| (key, state)))
+                    .collect::<Result<Vec<_>, _>>()?;
                 crate::engine::cancel::check_cancelled()?;
-                let chunk = entries.by_ref().take(4096).collect::<Vec<_>>();
-                if chunk.is_empty() {
-                    break;
+                file.apply_batch_deferred(txn_id_for_ddl(), chunk.entries, None)?;
+                #[cfg(test)]
+                if budget.is_some() {
+                    if let Some(hook) = online_index_cutover_test_hook::AFTER_REPLAY_CHUNK.with(|hook| hook.borrow_mut().take()) {
+                        hook();
+                    }
                 }
-                file.apply_batch_deferred(txn_id_for_ddl(), chunk, None)?;
-            }
-            for (key, old) in before {
-                let new = Self::online_index_key_state(target, &key)?;
-                Self::adjust_online_index_count(&mut target.null_key_groups, old.0, new.0)?;
-                Self::adjust_online_index_count(&mut target.duplicate_key_groups, old.1, new.1)?;
+                if let Some(budget) = budget { budget.check()?; }
+                for (key, old) in before {
+                    let new = Self::online_index_key_state(target, &key)?;
+                    Self::adjust_online_index_count(&mut target.null_key_groups, old.0, new.0)?;
+                    Self::adjust_online_index_count(
+                        &mut target.duplicate_key_groups,
+                        old.1,
+                        new.1,
+                    )?;
+                }
             }
         }
         Ok(())

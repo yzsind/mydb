@@ -88,7 +88,7 @@ async fn prepared_explain_releases_catalog_read_admission_before_statistics_publ
         let result = session
             .execute_prepared_statement_blocking(
                 Arc::from(sql),
-                statement,
+                Arc::new(statement),
                 vec![crate::types::Value::Int(0)],
                 None,
                 crate::engine::perf_events::prepared_statement_texts(sql),
@@ -115,7 +115,7 @@ async fn prepared_explain_releases_catalog_read_admission_before_statistics_publ
         let result = session
             .execute_prepared_statement_blocking(
                 Arc::from(sql),
-                parse_statement(sql).unwrap(),
+                Arc::new(parse_statement(sql).unwrap()),
                 Vec::new(),
                 None,
                 crate::engine::perf_events::prepared_statement_texts(sql),

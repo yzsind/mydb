@@ -1124,7 +1124,7 @@ fn audit1109_buffered_single_insert_records_online_build_log() {
         pool,
     )
     .unwrap();
-    let build_log = Arc::new(OnlineIndexBuildLog::new());
+    let build_log = Arc::new(OnlineIndexBuildLog::new(dir.path()));
     index.online_build_log = Some(build_log.clone());
     begin_txn_wal_buffering(&log, 71, 0, true);
     let item = entry(vec![KeyPart::Int(7)], 7);

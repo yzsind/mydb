@@ -255,12 +255,17 @@ impl Receiver {
                 ),
             ));
         }
+        let cluster_uuid = crate::repl::role::uuid_bytes_to_string(&ack.cluster_uuid);
+        let timeline_uuid = crate::repl::role::uuid_bytes_to_string(&ack.timeline_uuid);
+        let identity_changed = initial_progress.last_master_uuid != master_uuid
+            || initial_progress.last_master_epoch != ack.epoch
+            || initial_progress.cluster_uuid != cluster_uuid
+            || initial_progress.timeline_uuid != timeline_uuid;
         initial_progress.source_heartbeat_ms = ack.heartbeat_ms;
         initial_progress.last_master_uuid.clone_from(&master_uuid);
         initial_progress.last_master_epoch = ack.epoch;
-        initial_progress.cluster_uuid = crate::repl::role::uuid_bytes_to_string(&ack.cluster_uuid);
-        initial_progress.timeline_uuid =
-            crate::repl::role::uuid_bytes_to_string(&ack.timeline_uuid);
+        initial_progress.cluster_uuid = cluster_uuid;
+        initial_progress.timeline_uuid = timeline_uuid;
         initial_progress.source_current_lsn = ack.current_lsn;
         initial_progress.source_durable_lsn = ack.durable_lsn;
         initial_progress.source_generation = ack.generation;
@@ -269,6 +274,19 @@ impl Receiver {
         initial_progress
             .source_fence_token_hash
             .clone_from(&ack.fence_token_hash);
+        // The accepted handshake proves ancestry at the requested boundary.
+        // Persist its identity before applying child-timeline WAL: otherwise
+        // recovery can pair that newer LSN with a throttled parent identity.
+        if identity_changed {
+            crate::repl::replica::progress::save_progress(&self.data_dir, &initial_progress)
+                .map_err(|err| {
+                    error(
+                        crate::error::catalog::ER_GET_ERRNO,
+                        format!("persist accepted source identity: {err}"),
+                    )
+                })?;
+        }
+        on_event(ReceiverEvent::Progress(initial_progress.clone()));
         on_event(ReceiverEvent::Connected {
             master_uuid: master_uuid.clone(),
             master_epoch: ack.epoch,
@@ -853,6 +871,16 @@ mod release_audit_tests {
             .unwrap()
             .unwrap();
         peer.abort();
+        if accepted {
+            let progress = crate::repl::replica::progress::load_progress(dir.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                progress.timeline_uuid,
+                crate::repl::role::uuid_bytes_to_string(&[1; 16])
+            );
+            assert_eq!(progress.durable_applied_lsn, 0);
+        }
     }
 
     #[tokio::test]
@@ -863,5 +891,10 @@ mod release_audit_tests {
     #[tokio::test]
     async fn source_heartbeat_is_used_for_idle_watchdog() {
         with_peer(true, Duration::from_millis(5300)).await;
+    }
+
+    #[tokio::test]
+    async fn audit_20261207_accepted_handshake_persists_timeline_before_wal() {
+        with_peer(true, Duration::from_millis(20)).await;
     }
 }

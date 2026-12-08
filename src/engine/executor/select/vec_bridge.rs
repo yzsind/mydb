@@ -3701,7 +3701,7 @@ impl BatchOperator for QueryProjectionBatchOperator<'_> {
                             } else if let Some(column) =
                                 precomputed.get(index).and_then(Option::as_ref)
                             {
-                                column.value_at(row)
+                                column.typed_value_at(row, program.result_type().column_type())
                             } else {
                                 crate::engine::expr_program::with_eval_scratch(|scratch| {
                                     program.eval_row(&view, scratch)

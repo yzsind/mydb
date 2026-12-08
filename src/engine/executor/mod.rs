@@ -3004,9 +3004,11 @@ impl UndoPurgeHandle {
         if db.is_snapshot_read_only() {
             return Self::disabled();
         }
+        let gc_registration = db.register_background_txn_gc();
         let worker = crate::engine::background::BackgroundWorker::spawn(
             "mydb-undo-purge",
             move |worker_shutdown| {
+                let _gc_registration = gc_registration;
                 // Drain-driven cadence. Each `purge_obsolete_undo()`
                 // reports whether its batch filled (`true` ⇒ still behind,
                 // more eligible undo pending; `false` ⇒ caught up). Per
@@ -3997,6 +3999,10 @@ impl QueryEngine for StorageQueryEngine {
 
     fn row_lock_async_ready(&self, signal: &crate::engine::api::AsyncRowLockSignal) -> bool {
         self.db.async_row_lock_ready(signal.target)
+    }
+
+    fn row_lock_async_complete(&self, signal: &crate::engine::api::AsyncRowLockSignal) {
+        let _ = self.db.clear_txn_wait(signal.target.txn_id);
     }
 
     fn is_ready(&self) -> bool {

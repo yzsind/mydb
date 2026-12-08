@@ -5,6 +5,7 @@ mod boolean_read;
 mod collation_read;
 mod conditional;
 mod crypto_read;
+mod floating_cast;
 mod format_read;
 mod integer_string;
 mod json;
@@ -37,6 +38,7 @@ use chrono::{Datelike, NaiveDate};
 use collation_read::{CollationRead, LikeRead};
 use conditional::Conditional;
 use crypto_read::CryptoRead;
+use floating_cast::FloatingCast;
 use format_read::FormatRead;
 use integer_string::IntegerString;
 use json::JsonRead;
@@ -402,6 +404,9 @@ fn string_bound(node: &ExprNode, schema: &BatchSchema) -> Option<u64> {
 }
 
 fn contract(node: &ExprNode, schema: &BatchSchema) -> Option<Contract> {
+    if let Some(cast) = FloatingCast::bind(node, schema) {
+        return Some(cast.contract());
+    }
     if let Some(division) = ConstantExactDivision::bind(node, schema) {
         return Some(division.contract());
     }
@@ -909,6 +914,9 @@ fn contract(node: &ExprNode, schema: &BatchSchema) -> Option<Contract> {
 /// Bound speculative owned buffers from actual lanes, including intermediate
 /// columns. A small numeric result must not admit an enormous string child.
 fn workspace(node: &ExprNode, batch: &Batch) -> Option<(usize, usize)> {
+    if let Some(cast) = FloatingCast::bind(node, batch.schema()) {
+        return cast.workspace(batch);
+    }
     if let Some(read) = VectorRead::bind(node, batch.schema()) {
         return read.workspace(batch);
     }
@@ -1399,6 +1407,9 @@ fn operand<'a>(node: &ExprNode, batch: &'a Batch) -> Option<std::borrow::Cow<'a,
 }
 
 fn evaluate(node: &ExprNode, batch: &Batch) -> Option<ColumnVector> {
+    if let Some(cast) = FloatingCast::bind(node, batch.schema()) {
+        return cast.evaluate(batch);
+    }
     if let Some(division) = ConstantExactDivision::bind(node, batch.schema()) {
         return division.evaluate(batch);
     }

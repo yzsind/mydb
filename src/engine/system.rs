@@ -55,6 +55,7 @@ impl QueryEngine for StubQueryEngine {
             // whereas the compiled empty default retains mydb's historical
             // strict posture.
             session.temporal_sql_mode_bits = crate::engine::api::TEMPORAL_MODE_EXPLICIT;
+            session.mark_pfs_variables_dirty();
             return Ok(QueryResponse::Ok);
         }
 

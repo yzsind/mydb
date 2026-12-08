@@ -2937,20 +2937,19 @@ pub(super) fn execute_trigger_body_checked(
     new_writable: bool,
     registry: &SessionRegistry,
 ) -> Result<Option<Vec<Value>>, QueryError> {
-    let max_depth = std::env::var("MYDB_TRIGGER_MAX_DEPTH")
+    let max_depth = crate::util::env::var("MYDB_TRIGGER_MAX_DEPTH")
         .ok()
         .and_then(|raw| raw.parse::<u32>().ok())
-        .unwrap_or(32);
-    ROUTINE_DEPTH.with(|depth| {
-        let current = depth.get();
-        if current >= max_depth {
+        .unwrap_or(255)
+        .min(255);
+    TRIGGER_STACK.with(|stack| {
+        if stack.borrow().len() > max_depth as usize {
             return Err(error(
                 crate::error::catalog::ER_SP_RECURSION_LIMIT,
                 format!("recursive trigger limit {max_depth} was exceeded"),
             ));
         }
-        depth.set(current + 1);
-        let result = execute_trigger_body_inner(
+        execute_trigger_body_inner(
             db,
             session,
             trigger,
@@ -2959,9 +2958,7 @@ pub(super) fn execute_trigger_body_checked(
             new_row,
             new_writable,
             registry,
-        );
-        depth.set(current);
-        result
+        )
     })
 }
 

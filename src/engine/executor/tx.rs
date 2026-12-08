@@ -75,7 +75,9 @@ pub(super) fn prepared_select_read_view(
     has_locking_read: bool,
 ) -> Result<(TxnView, Option<crate::storage::SnapshotGuard>), QueryError> {
     Ok(
-        if can_use_current_transaction_read_select(session, has_locking_read) {
+        if session.xa_branch.is_some()
+            || can_use_current_transaction_read_select(session, has_locking_read)
+        {
             tx::current_transaction_read_select_view(db, session)?
         } else if session.explicit_txn || !session.autocommit {
             let isolation = session.start_transaction_isolation();

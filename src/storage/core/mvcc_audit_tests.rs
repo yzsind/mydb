@@ -2,13 +2,58 @@
 use super::*;
 
 fn audit_int_db() -> (tempfile::TempDir, Arc<Database>) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = Arc::new(Database::open_with_config(dir.path(), test_storage_config(DurabilityMode::Strict, true)).unwrap());
     db.create_table("t", vec![lob_col("id", DataType::Int, true), lob_col("v", DataType::Int, false)], vec!["id".into()], vec![]).unwrap();
     let t = db.begin_txn().unwrap();
     db.insert_rows(t, "test.t", vec![vec![Value::Int(1), Value::Int(10)], vec![Value::Int(2), Value::Int(20)]]).unwrap();
     db.commit_txn(t.txn_id).unwrap();
     (dir, db)
+}
+
+#[test]
+fn background_gc_lifetime_keeps_foreground_free_and_restores_fallback() {
+    let (_dir, db) = audit_int_db();
+    db.commit_gc_counter.store(0, Ordering::Relaxed);
+    let first = db.register_background_txn_gc();
+    let second = db.register_background_txn_gc();
+    let directory = db.txns.write();
+    let (send, receive) = std::sync::mpsc::channel();
+    let foreground_db = Arc::clone(&db);
+    let foreground = crate::util::thread_spawn::spawn(move || {
+        foreground_db.maybe_gc_after_commit();
+        send.send(()).unwrap();
+    });
+    let completed = receive.recv_timeout(Duration::from_secs(2));
+    if completed.is_err() {
+        drop(directory);
+        foreground.join().unwrap();
+        panic!("foreground waited for background maintenance: {completed:?}");
+    }
+    foreground.join().unwrap();
+    drop(first);
+    assert_eq!(db.background_txn_gc_workers.load(Ordering::Acquire), 1);
+    db.maybe_gc_after_commit();
+    assert_eq!(db.commit_gc_counter.load(Ordering::Relaxed), 0);
+    drop(second);
+    let (send, receive) = std::sync::mpsc::channel();
+    let fallback_db = Arc::clone(&db);
+    let fallback = crate::util::thread_spawn::spawn(move || {
+        fallback_db.maybe_gc_after_commit();
+        send.send(()).unwrap();
+    });
+    let pending = receive.recv_timeout(Duration::from_millis(30));
+    drop(directory);
+    fallback.join().unwrap();
+    assert!(matches!(pending, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+    assert_eq!(db.commit_gc_counter.load(Ordering::Relaxed), 1);
+    assert_eq!(db.background_txn_gc_workers.load(Ordering::Acquire), 0);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _registration = db.register_background_txn_gc();
+        panic!("simulate maintenance failure");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(db.background_txn_gc_workers.load(Ordering::Acquire), 0);
 }
 
 #[test]
@@ -648,4 +693,413 @@ fn cancelled_bulk_dml_after_first_write_rolls_back_and_reopens() {
         assert_eq!(rows.len(), 4096);
         assert!(rows.iter().all(|r| r.values[1] == before));
     }
+}
+
+#[test]
+fn coordinated_unique_probe_does_not_pin_transaction_directory_during_physical_read() {
+    let (_dir, db) = audit_int_db();
+    let table = db.table("test.t").unwrap();
+    let index = table.indexes.iter().find(|index| index.primary).unwrap();
+    let key = IndexKey::from(vec![KeyPart::Int(1)]);
+    let row_id = db.lookup_index(&table, index, key.clone()).unwrap()[0];
+    let writer = db.begin_dml_txn().unwrap();
+    let other = Arc::clone(&db);
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        start_rx.recv().unwrap();
+        done_tx.send(other.begin_dml_txn().unwrap().txn_id).unwrap();
+    });
+    let mut probes = 0;
+    let mut concurrent_writer = None;
+    let result = db
+        .probe_unique_index_candidate(
+            &table,
+            index,
+            &key,
+            TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted),
+            || {
+                probes += 1;
+                if probes <= 2 {
+                    db.register_index_repair_entries(
+                        writer.txn_id,
+                        [(
+                            IndexRepairKey {
+                                table_id: table.id,
+                                index_name: index.name.clone(),
+                                key: IndexKey::from(vec![KeyPart::Int(100 + probes)]),
+                            },
+                            row_id,
+                            true,
+                        )],
+                    )?;
+                    if probes == 2 {
+                        // Invalidate and empty the directory before fallback.
+                        // The coordinated read must retain exact key validation.
+                        db.rollback_txn(writer.txn_id)?;
+                    }
+                } else {
+                    start_tx.send(()).unwrap();
+                    concurrent_writer =
+                        done_rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
+                }
+                Ok(Some(row_id))
+            },
+        )
+        .unwrap();
+    let progressed = concurrent_writer.is_some();
+    let other_writer = concurrent_writer.unwrap_or_else(|| {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+    });
+    worker.join().unwrap();
+    db.rollback_txn(other_writer).unwrap();
+    assert_eq!(
+        probes, 3,
+        "exercise the coordinated fallback after two invalidations"
+    );
+    assert!(
+        progressed,
+        "physical index probe pinned the transaction directory"
+    );
+    assert_eq!(result.0, Some(row_id));
+    assert!(result.1.is_empty());
+    assert!(
+        result.2,
+        "a coordinated probe retains exact key ownership validation"
+    );
+}
+
+fn audit_directory_writer_can_progress(db: &Database) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < deadline {
+        if db.txns.try_write().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
+#[test]
+fn repair_writer_collection_does_not_pin_transaction_directory() {
+    let (_dir, db) = audit_int_db();
+    let table = db.table("test.t").unwrap();
+    let writer = db.begin_dml_txn().unwrap();
+    db.register_index_repair_entries(
+        writer.txn_id,
+        [(
+            IndexRepairKey {
+                table_id: table.id,
+                index_name: "primary".into(),
+                key: IndexKey::from(vec![KeyPart::Int(1)]),
+            },
+            RowId::new(1, 0),
+            true,
+        )],
+    )
+    .unwrap();
+    let other = Arc::clone(&db);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        crate::storage::txn::index_repair_cleanup_test_hook::BEFORE_WRITER_SCAN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }));
+        });
+        other.purge_obsolete_index_repairs();
+    });
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    let progressed = audit_directory_writer_can_progress(&db);
+    release_tx.send(()).unwrap();
+    worker.join().unwrap();
+    db.rollback_txn(writer.txn_id).unwrap();
+    assert!(
+        progressed,
+        "registry writer collection pinned the transaction directory"
+    );
+}
+
+fn audit_spatial_engine() -> (tempfile::TempDir, crate::engine::StorageQueryEngine) {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine =
+        crate::engine::StorageQueryEngine::open_with_storage_config_without_background_workers(
+            dir.path(),
+            test_storage_config(DurabilityMode::Memory, true),
+        )
+        .unwrap();
+    engine
+        .execute(
+            "CREATE TABLE spatial_latch (id INT PRIMARY KEY,g GEOMETRY NOT NULL SRID 0,SPATIAL ix(g))",
+        )
+        .unwrap();
+    engine
+        .execute("INSERT INTO spatial_latch VALUES (1,ST_GeomFromText('POINT(1 2)'))")
+        .unwrap();
+    (dir, engine)
+}
+
+#[test]
+fn spatial_repair_reads_do_not_pin_transaction_directory() {
+    let (_dir, engine) = audit_spatial_engine();
+    let db = engine.db_for_tests();
+    let table = db.table("test.spatial_latch").unwrap();
+    let index = table
+        .indexes
+        .iter()
+        .find(|index| index.name == "ix")
+        .unwrap()
+        .clone();
+    let view = TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted);
+    let row = db.scan_rows("test.spatial_latch", view).unwrap().remove(0);
+    let writer = db.begin_dml_txn().unwrap();
+    db.register_index_repair_entries(
+        writer.txn_id,
+        [(
+            IndexRepairKey {
+                table_id: table.id,
+                index_name: index.name.clone(),
+                key: table.index_key(&index, &row.values).unwrap(),
+            },
+            row.row_id,
+            true,
+        )],
+    )
+    .unwrap();
+    for cursor in [false, true] {
+        let other = Arc::clone(&db);
+        let table = Arc::clone(&table);
+        let index = index.clone();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::storage::txn::index_repair_cleanup_test_hook::BEFORE_CANDIDATE_SCAN.with(
+                |hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                    }));
+                },
+            );
+            let query = crate::engine::geo::Mbr::new(0.0, 0.0, 10.0, 10.0);
+            if cursor {
+                other
+                    .spatial_visibility_repairs(&table, &index, query, view)
+                    .unwrap()
+                    .len()
+            } else {
+                other
+                    .spatial_search_visible(&table, &index, query, view)
+                    .unwrap()
+                    .len()
+            }
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        let progressed = audit_directory_writer_can_progress(&db);
+        release_tx.send(()).unwrap();
+        let count = worker.join().unwrap();
+        assert_eq!(count, 1);
+        assert!(
+            progressed,
+            "spatial repair read pinned the transaction directory"
+        );
+    }
+    db.rollback_txn(writer.txn_id).unwrap();
+}
+
+#[test]
+fn spatial_candidate_snapshot_survives_rollback_after_physical_probe() {
+    let (_dir, engine) = audit_spatial_engine();
+    let db = engine.db_for_tests();
+    let table = db.table("test.spatial_latch").unwrap();
+    let index = table
+        .indexes
+        .iter()
+        .find(|index| index.name == "ix")
+        .unwrap();
+    let reader = db.begin_txn().unwrap();
+    let row_id = db
+        .lookup_index(
+            &table,
+            table.indexes.iter().find(|index| index.primary).unwrap(),
+            IndexKey::from(vec![KeyPart::Int(1)]),
+        )
+        .unwrap()[0];
+    let writer = db.begin_dml_txn().unwrap();
+    db.delete_row_by_id(writer, &table, row_id).unwrap();
+    let query = crate::engine::geo::Mbr::new(0.0, 0.0, 10.0, 10.0);
+    assert!(!db
+        .spatial_search(table.id, &index.name, query)
+        .unwrap()
+        .contains(&row_id));
+    let other = Arc::clone(&db);
+    crate::storage::txn::index_repair_cleanup_test_hook::AFTER_SPATIAL_SNAPSHOT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            other.rollback_txn(writer.txn_id).unwrap();
+        }));
+    });
+    let candidates = db
+        .spatial_search_visible(&table, index, query, reader)
+        .unwrap();
+    assert!(
+        candidates.contains(&row_id),
+        "a restored old key must survive the captured candidate set"
+    );
+    assert!(db.read_row(&table, row_id, reader).unwrap().is_some());
+    assert!(db
+        .spatial_search(table.id, &index.name, query)
+        .unwrap()
+        .contains(&row_id));
+    db.rollback_txn(reader.txn_id).unwrap();
+}
+
+#[test]
+fn spatial_rollback_between_physical_probe_and_repair_snapshot_retries() {
+    let (_dir, engine) = audit_spatial_engine();
+    let db = engine.db_for_tests();
+    let table = db.table("test.spatial_latch").unwrap();
+    let index = table.indexes.iter().find(|index| index.name == "ix").unwrap();
+    let reader = db.begin_txn().unwrap();
+    let row_id = db.lookup_index(
+        &table, table.indexes.iter().find(|index| index.primary).unwrap(),
+        IndexKey::from(vec![KeyPart::Int(1)]),
+    ).unwrap()[0];
+    let writer = db.begin_dml_txn().unwrap();
+    db.delete_row_by_id(writer, &table, row_id).unwrap();
+    let other = Arc::clone(&db);
+    crate::storage::txn::index_repair_cleanup_test_hook::AFTER_SPATIAL_PROBE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || other.rollback_txn(writer.txn_id).unwrap()));
+    });
+    let candidates = db.spatial_search_visible(
+        &table, index, crate::engine::geo::Mbr::new(0.0, 0.0, 10.0, 10.0), reader,
+    ).unwrap();
+    assert!(candidates.contains(&row_id), "rollback removal lost a visible spatial row");
+    db.rollback_txn(reader.txn_id).unwrap();
+}
+
+#[test]
+fn spatial_candidate_snapshot_survives_retirement_before_physical_probe() {
+    let (_dir, engine) = audit_spatial_engine();
+    let db = engine.db_for_tests();
+    let table = db.table("test.spatial_latch").unwrap();
+    let index = table
+        .indexes
+        .iter()
+        .find(|index| index.name == "ix")
+        .unwrap();
+    let primary = table.indexes.iter().find(|index| index.primary).unwrap();
+    let reader = db.begin_txn().unwrap();
+    let row_id = db
+        .lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(1)]))
+        .unwrap()[0];
+    let unrelated = db.begin_dml_txn().unwrap();
+    db.register_index_repair_entries(
+        unrelated.txn_id,
+        [(
+            IndexRepairKey {
+                table_id: table.id,
+                index_name: primary.name.clone(),
+                key: IndexKey::from(vec![KeyPart::Int(1)]),
+            },
+            row_id,
+            true,
+        )],
+    )
+    .unwrap();
+    let writer = db.begin_dml_txn().unwrap();
+    let other = Arc::clone(&db);
+    let writer_table = Arc::clone(&table);
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        start_rx.recv().unwrap();
+        other
+            .delete_row_by_id(writer, &writer_table, row_id)
+            .unwrap();
+        let _ = done_tx.send(());
+    });
+    crate::storage::txn::index_repair_cleanup_test_hook::BEFORE_SPATIAL_PROBE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            start_tx.send(()).unwrap();
+            assert!(
+                done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+                "spatial physical probe blocked retirement registration"
+            );
+        }));
+    });
+    let candidates = db
+        .spatial_search_visible(
+            &table,
+            index,
+            crate::engine::geo::Mbr::new(0.0, 0.0, 10.0, 10.0),
+            reader,
+        )
+        .unwrap();
+    worker.join().unwrap();
+    let old_row_visible = db.read_row(&table, row_id, reader).unwrap().is_some();
+    db.rollback_txn(writer.txn_id).unwrap();
+    db.rollback_txn(unrelated.txn_id).unwrap();
+    db.rollback_txn(reader.txn_id).unwrap();
+    assert!(old_row_visible);
+    assert!(
+        candidates.contains(&row_id),
+        "retirement after the repair snapshot lost an MVCC-visible spatial row"
+    );
+}
+
+#[test]
+fn temporal_commit_repair_snapshot_does_not_pin_transaction_directory() {
+    let (_dir, db) = audit_int_db();
+    db.set_undo_retention_ms(60_000).unwrap();
+    let writer = db.begin_dml_txn().unwrap();
+    db.update_rows(
+        writer,
+        "test.t",
+        None,
+        |row| Ok(row[0] == Value::Int(1)),
+        |_| Ok(vec![Value::Int(1), Value::Int(11)]),
+    )
+    .unwrap();
+    let other = Arc::clone(&db);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        crate::storage::txn::index_repair_cleanup_test_hook::BEFORE_WRITER_SCAN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }));
+        });
+        other.commit_txn(writer.txn_id).unwrap();
+    });
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    let progressed = audit_directory_writer_can_progress(&db);
+    release_tx.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(
+        progressed,
+        "temporal commit repair snapshot pinned the transaction directory"
+    );
+    let rows = db
+        .scan_rows(
+            "test.t",
+            TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted),
+        )
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.values[0] == Value::Int(1))
+            .unwrap()
+            .values[1],
+        Value::Int(11)
+    );
 }

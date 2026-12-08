@@ -646,6 +646,21 @@ pub fn install_statement_deadline(dur: Duration) -> StatementDeadlineGuard {
     }
 }
 
+/// Bound a nested storage phase without extending an existing query deadline.
+/// Workers inherit the tighter absolute deadline through CancellationSnapshot.
+pub(crate) fn limit_statement_deadline(deadline: Instant) -> StatementDeadlineGuard {
+    let prev = STATEMENT_DEADLINE.with(|cell| {
+        let previous = cell.get();
+        cell.set(Some(previous.map_or(deadline, |outer| outer.min(deadline))));
+        previous
+    });
+    let prev_installed = STATEMENT_DEADLINE_INSTALLED.with(|cell| cell.replace(true));
+    StatementDeadlineGuard {
+        prev,
+        prev_installed,
+    }
+}
+
 /// Only the outer query chooses a deadline. Nested SELECT/CTE dispatch must
 /// neither restart its clock nor re-enable a cap disabled by an outer hint.
 pub fn install_query_deadline(dur: Duration) -> Option<StatementDeadlineGuard> {
@@ -797,6 +812,31 @@ mod tests {
             assert!(!STATEMENT_DEADLINE_INSTALLED.with(Cell::get));
             assert!(STATEMENT_DEADLINE.with(Cell::get).is_none());
         }
+    }
+
+    #[test]
+    fn nested_storage_deadline_preserves_outer_limit_and_restores_scope() {
+        let _outer = install_statement_deadline(Duration::from_secs(10));
+        let outer = STATEMENT_DEADLINE.with(Cell::get).unwrap();
+        {
+            let _later = limit_statement_deadline(outer + Duration::from_secs(1));
+            assert_eq!(STATEMENT_DEADLINE.with(Cell::get), Some(outer));
+        }
+        let past = Instant::now() - Duration::from_millis(1);
+        {
+            let _earlier = limit_statement_deadline(past);
+            let snapshot = CancellationSnapshot::capture();
+            crate::util::thread_spawn::spawn(move || {
+                let _scope = snapshot.enter();
+                assert!(check_cancelled()
+                    .unwrap_err()
+                    .is(crate::error::catalog::ER_QUERY_TIMEOUT));
+            })
+            .join()
+            .unwrap();
+        }
+        assert_eq!(STATEMENT_DEADLINE.with(Cell::get), Some(outer));
+        check_cancelled().unwrap();
     }
 
     #[test]

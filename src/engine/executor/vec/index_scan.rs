@@ -153,6 +153,7 @@ enum RepairScope {
 struct RepairRefresh {
     source: RepairSource,
     seen_version: Option<u64>,
+    seen_sequence: u64,
 }
 
 enum RepairSource {
@@ -185,6 +186,7 @@ impl RepairRefresh {
                 scope,
             },
             seen_version: None,
+            seen_sequence: 0,
         }
     }
 
@@ -193,6 +195,7 @@ impl RepairRefresh {
         Self {
             source: RepairSource::Fixed(Some(repairs)),
             seen_version: None,
+            seen_sequence: 0,
         }
     }
 
@@ -212,22 +215,25 @@ impl RepairRefresh {
         if self.seen_version == Some(version) {
             return Ok(None);
         }
-        let entries = if db.has_pending_index_repairs_for(table.id, &index.name) {
-            match scope {
-                RepairScope::Range { low, high } => db.range_index_visibility_repair_entries(
-                    table,
-                    index,
-                    low.clone(),
-                    high.clone(),
-                    txn,
-                )?,
-                RepairScope::Prefix(prefix) => {
-                    db.prefix_index_visibility_repair_entries(table, index, prefix, txn)?
-                }
+        let (low, high) = match scope {
+            RepairScope::Range { low, high } => (low.clone(), high.clone()),
+            RepairScope::Prefix(prefix) => {
+                let bound = Some(IndexBound {
+                    key: prefix.clone(),
+                    inclusive: true,
+                });
+                (bound.clone(), bound)
             }
-        } else {
-            Vec::new()
         };
+        let (entries, watermark) = db.range_index_visibility_repair_entries_since(
+            table,
+            index,
+            low,
+            high,
+            txn,
+            self.seen_sequence,
+        )?;
+        self.seen_sequence = watermark;
         self.seen_version = Some(version);
         Ok(Some(entries))
     }
@@ -485,6 +491,7 @@ impl<C: OrderedIndexCursor> RepairAwareCursor<C> {
         emitted: Option<&(IndexKey, RowId)>,
     ) -> Result<(), QueryError> {
         while self.physical.len() == 0 && !self.cursor.is_finished() {
+            crate::engine::cancel::check_cancelled()?;
             let position = self.cursor.resume_position();
             let epoch = self.refresh.rollback_epoch();
             let physical = self.cursor.next_chunk(chunk_size.max(1))?;

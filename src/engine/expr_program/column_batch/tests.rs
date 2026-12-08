@@ -2245,6 +2245,208 @@ fn checked_legacy_column(sql: &str, schema: Arc<BatchSchema>, columns: Vec<Colum
     );
 }
 
+fn floating_cast_parity(kind: ColumnType, unsigned: bool, values: Vec<Value>) {
+    let (_, base) = compile("x", kind);
+    let mut field = base.fields()[0].clone();
+    if unsigned {
+        field.source.flags |= crate::mysql::protocol::UNSIGNED_FLAG;
+    }
+    let schema = Arc::new(BatchSchema::new(vec![field]));
+    let input = crate::engine::executor::vec::expr_batch::batch_schema_to_input(&schema);
+    let batch = Batch::new(schema, vec![ColumnVector::from_values(values)]);
+    for (sql, output_type) in [
+        ("CAST(x AS FLOAT)", ColumnType::Float),
+        ("CAST(x AS DOUBLE)", ColumnType::Double),
+        ("CAST(CAST(x AS FLOAT) AS DOUBLE)", ColumnType::Double),
+    ] {
+        let ast = crate::parser::parse_expr_fragment(sql).unwrap();
+        let program = ExprCompiler::compile(&ast, &input).unwrap();
+        let legacy = ExprCompiler::compile_legacy_oracle(&ast, &input).unwrap();
+        let expected = oracle(&legacy, &batch).unwrap();
+        let output = program
+            .try_eval_column(&batch)
+            .expect("native floating cast");
+        assert_eq!(
+            crate::engine::executor::vec::expr_batch::eval_value_per_row(&program, &batch).unwrap(),
+            expected,
+            "materialized {sql}"
+        );
+        for (row, expected) in expected.iter().enumerate() {
+            let actual = output.typed_value_at(row, output_type);
+            match (&actual, expected) {
+                (Value::Float(a), Value::Float(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{sql} row={row}")
+                }
+                (Value::Double(a), Value::Double(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{sql} row={row}")
+                }
+                _ => assert_eq!(&actual, expected, "{sql} row={row}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_cast_numeric_lanes_match_scalar_rounding_and_nulls() {
+    let integers = [
+        i64::MIN,
+        -16_777_217,
+        -1,
+        0,
+        1,
+        16_777_215,
+        16_777_216,
+        16_777_217,
+        16_777_219,
+        (1_i64 << 53) + 1,
+        (1_i64 << 62) + (1_i64 << 38) + 1,
+        i64::MAX,
+    ];
+    let values = (0..3075)
+        .map(|row| {
+            if row % 17 == 0 {
+                Value::Null
+            } else {
+                Value::Int(integers[row % integers.len()])
+            }
+        })
+        .collect();
+    floating_cast_parity(ColumnType::LongLong, false, values);
+    floating_cast_parity(
+        ColumnType::LongLong,
+        true,
+        vec![
+            Value::Null,
+            Value::UInt(0),
+            Value::UInt(16_777_217),
+            Value::UInt((1_u64 << 63) + (1_u64 << 39) + 1),
+            Value::UInt(u64::MAX),
+        ],
+    );
+    floating_cast_parity(
+        ColumnType::Bit { bits: 64 },
+        true,
+        vec![Value::Null, Value::UInt(0), Value::UInt(u64::MAX)],
+    );
+    for kind in [ColumnType::Float, ColumnType::Double] {
+        floating_cast_parity(
+            kind,
+            false,
+            vec![
+                Value::Null,
+                Value::Double(-0.0),
+                Value::Double(f64::from(f32::from_bits(1))),
+                Value::Double(1.234567890123),
+                Value::Double(-16_777_217.0),
+                Value::Double(f64::from(f32::MAX)),
+            ],
+        );
+    }
+    for (precision, scale, values) in [
+        (
+            9,
+            3,
+            vec![
+                Value::DecimalCompact(1, 3),
+                Value::DecimalCompact(-999_999_999, 3),
+                Value::Null,
+            ],
+        ),
+        (
+            18,
+            6,
+            vec![
+                Value::DecimalCompact(1, 6),
+                Value::DecimalCompact(999_999_999_999_999_999, 6),
+                Value::Null,
+            ],
+        ),
+        (
+            38,
+            0,
+            vec![
+                Value::Decimal128(16_777_217, 0),
+                Value::Decimal128(10_i128.pow(38) - 1, 0),
+                Value::Null,
+            ],
+        ),
+        (
+            65,
+            30,
+            vec![
+                Value::from_exact_decimal(crate::util::decimal::ExactDecimal::from_big(
+                    num_bigint::BigInt::from(10_u8).pow(65) - 1,
+                    30,
+                )),
+                Value::Null,
+            ],
+        ),
+    ] {
+        floating_cast_parity(ColumnType::Decimal { precision, scale }, false, values);
+    }
+    floating_cast_parity(ColumnType::Long, false, vec![Value::Null; 5]);
+}
+
+#[test]
+fn floating_cast_declines_diagnostics_and_skips_hidden_overflow() {
+    use crate::engine::executor::vec::batch::Selection;
+    for invalid in [f64::MAX, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let (program, schema) = compile("CAST(x AS FLOAT)", ColumnType::Double);
+        assert!(!program.column_parallel_safe(&schema));
+        let batch = Batch::new(
+            schema,
+            vec![ColumnVector::F64 {
+                data: vec![1.234567890123, -0.0, invalid],
+                nulls: None,
+            }],
+        );
+        crate::engine::api::clear_statement_warnings();
+        assert!(program.try_eval_column(&batch).is_none());
+        assert_eq!(crate::engine::api::statement_warning_count(), 0);
+        assert!(oracle(&program, &batch)
+            .unwrap_err()
+            .is(crate::error::catalog::ER_DATA_OUT_OF_RANGE));
+        let selected = batch
+            .clone()
+            .with_selection(Selection::Indices(vec![0, 1, 0]));
+        let output = program.try_eval_column(&selected).unwrap();
+        assert_eq!(
+            output.value_at(0),
+            Value::Double(f64::from(1.234567890123_f32))
+        );
+        let Value::Double(zero) = output.value_at(1) else {
+            panic!("double lane");
+        };
+        assert_eq!(zero.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(output.value_at(2), Value::Null);
+        let mut nulls = Bitmap::new_all_valid(3);
+        nulls.set(2, false);
+        let nullable = Batch::new(
+            batch.schema().clone(),
+            vec![ColumnVector::F64 {
+                data: vec![1.0, 2.0, invalid],
+                nulls: Some(nulls),
+            }],
+        );
+        assert!(program.try_eval_column(&nullable).is_some());
+    }
+    for sql in ["CAST(x AS FLOAT)", "CAST(x AS DOUBLE)"] {
+        let (program, schema) = compile(sql, ColumnType::VarString);
+        let batch = Batch::new(
+            schema,
+            vec![ColumnVector::from_values(vec![Value::String(
+                "3bad".into(),
+            )])],
+        );
+        crate::engine::api::clear_statement_warnings();
+        assert!(program.try_eval_column(&batch).is_none());
+        assert_eq!(crate::engine::api::statement_warning_count(), 0);
+        assert!(oracle(&program, &batch).is_ok());
+        assert!(crate::engine::api::statement_warning_count() > 0);
+        crate::engine::api::clear_statement_warnings();
+    }
+}
+
 #[test]
 fn exact_decimal_columns_keep_rounding_scale_sign_and_no_float_conversion() {
     let values = vec![

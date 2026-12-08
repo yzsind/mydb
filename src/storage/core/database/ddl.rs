@@ -4275,31 +4275,28 @@ impl Database {
     }
 
     pub fn set_auto_increment(&self, name: &str, next_value: u64) -> Result<(), QueryError> {
-        if next_value == 0 {
-            // S28 — MySQL treats `AUTO_INCREMENT = 0` as a no-op (the counter
-            // can never be set below the current max), not an error. Previously
-            // mydb rejected it with 1064.
-            return Ok(());
-        }
         let (database, _) = split_table_name(DEFAULT_DATABASE, name);
         check_table_ddl_writable(&database)?;
         let table = self.table(name)?;
         validate_auto_increment_schema(&table)?;
         if table.auto_increment_column_index().is_none() {
+            if next_value == 0 {
+                return Ok(());
+            }
             return Err(error(
                 crate::error::catalog::ER_WRONG_AUTO_KEY,
                 "table has no AUTO_INCREMENT column",
             ));
         }
         let current_max = self.current_auto_increment_max(&table)?;
-        let requested_max = next_value.saturating_sub(1);
-        let max_value = current_max.max(requested_max);
         let state = self.auto_increment_state(table.id, current_max)?;
-        state.max_value.fetch_max(max_value, Ordering::AcqRel);
-        // B1 — drop any idle reservations any connection had for
-        // this table. Their `next` is below the new counter and
-        // would collide with values about to be allocated.
-        self.persist_auto_increment_max(table.id, max_value)?;
+        if next_value == 0 {
+            // A new version invalidates every cached range reserved against
+            // the old high-water mark before they can collide with new IDs.
+            self.replace_auto_increment_max(&state, current_max)?;
+        } else {
+            self.persist_auto_increment_max(table.id, current_max.max(next_value - 1))?;
+        }
         // This DDL may be the last write before a crash. Publish the same
         // durability guarantee as an acknowledged ordinary transaction.
         if self.config.durability != DurabilityMode::Memory {
@@ -11419,6 +11416,20 @@ impl Database {
             .filter(|key| self.catalog().tables.contains_key(*key))
             .map(|name| self.pin_ddl_table(name))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut table = (*source).clone();
+        let old_qualified = table.qualified_name();
+        retarget_column_table_references(
+            &mut table.columns,
+            &table.name,
+            &old_qualified,
+            &new_table,
+            &format!("{new_database}.{new_table}"),
+        )?;
+        table.database = new_database.clone();
+        table.name = new_table.clone();
+        validate_and_prepare_generated_columns(&mut table)?;
+        table.rebuild_generated_column_runtime();
+        table.bump_schema_version();
         let mut changed_table_ids = vec![table_id];
         let mut changed_triggers = Vec::new();
         {
@@ -11437,23 +11448,10 @@ impl Database {
                     format!("Table '{new_name}' already exists"),
                 ));
             }
-            let Some(table_arc) = catalog.tables.remove(&old_key) else {
+            if catalog.tables.remove(&old_key).is_none() {
                 self.remove_rename_table_intent(rename_intent_path.as_ref());
                 return Err(ddl_table_not_found(&table_name));
-            };
-            let mut table = (*table_arc).clone();
-            let old_qualified = table.qualified_name();
-            retarget_column_table_references(
-                &mut table.columns,
-                &table.name,
-                &old_qualified,
-                &new_table,
-                &format!("{new_database}.{new_table}"),
-            )?;
-            table.database = new_database.clone();
-            table.name = new_table.clone();
-            validate_and_prepare_generated_columns(&mut table)?;
-            table.bump_schema_version();
+            }
             catalog.tables.insert(new_key.clone(), Arc::new(table));
             for trigger in catalog.triggers.values_mut() {
                 if normalize_name(&trigger.table_database) == old_database

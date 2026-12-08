@@ -3832,27 +3832,23 @@ fn alter_primary_index_invisible_is_3522() {
     exec_ok(&engine, "ALTER TABLE t ALTER INDEX k INVISIBLE");
 }
 
-/// Regression for S28 (alter-table-review-2026-07): `ALTER TABLE ...
-/// AUTO_INCREMENT = 0` is a no-op in MySQL (the counter can't be lowered),
-/// not error 1064.
 #[test]
-fn alter_auto_increment_zero_is_noop() {
-    let dir = tempfile::tempdir().unwrap();
+fn alter_auto_increment_zero_resets_to_highest_existing_id() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());
     exec_ok(
         &engine,
         "CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT, v INT)",
     );
-    exec_ok(&engine, "INSERT INTO t (v) VALUES (10), (20)");
-    // Must not error; counter stays at its current high-water mark.
+    exec_ok(&engine, "INSERT INTO t (id,v) VALUES (10,10),(20,20)");
+    exec_ok(&engine, "DELETE FROM t WHERE id=20");
     exec_ok(&engine, "ALTER TABLE t AUTO_INCREMENT = 0");
     exec_ok(&engine, "INSERT INTO t (v) VALUES (30)");
     let QueryResponse::ResultSet(rs) = engine.execute("SELECT id FROM t WHERE v = 30").unwrap()
     else {
         panic!("expected result set");
     };
-    // Next id continues from the existing max (3), not reset.
-    assert_eq!(rs.rows[0][0], Value::Int(3));
+    assert_eq!(rs.rows[0][0], Value::Int(11));
 }
 
 /// Column CHARSET name is MySQL's synonym for CHARACTER SET name.

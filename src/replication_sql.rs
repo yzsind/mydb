@@ -82,22 +82,6 @@ pub(crate) fn parse_show_relaylog_events_clause(
     };
     let mut tail = trimmed["SHOW RELAYLOG EVENTS".len()..].trim();
 
-    // FOR CHANNEL '<name>' may appear at the end — strip it first so the
-    // optional clauses below get a clean tail.
-    let upper_tail = tail.to_ascii_uppercase();
-    if let Some(pos) = upper_tail.rfind("FOR CHANNEL") {
-        let value_part = tail[pos + "FOR CHANNEL".len()..].trim();
-        let (quoted, after) = extract_quoted_string(value_part)?;
-        if !after.trim().is_empty() {
-            return Err(error(
-                crate::error::catalog::ER_PARSE_ERROR,
-                "extra tokens after FOR CHANNEL clause",
-            ));
-        }
-        req.channel = Some(quoted);
-        tail = tail[..pos].trim();
-    }
-
     let upper_tail = tail.to_ascii_uppercase();
     if let Some(rest) = upper_tail.strip_prefix("IN ") {
         let pos_after_in = tail.len() - rest.len();
@@ -129,6 +113,14 @@ pub(crate) fn parse_show_relaylog_events_clause(
             req.limit = Some(first as usize);
             tail = after;
         }
+    }
+    if tail
+        .get(.."FOR CHANNEL ".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("FOR CHANNEL "))
+    {
+        let (channel, after) = extract_quoted_string(tail["FOR CHANNEL ".len()..].trim_start())?;
+        req.channel = Some(channel);
+        tail = after.trim();
     }
     if !tail.is_empty() {
         return Err(error(

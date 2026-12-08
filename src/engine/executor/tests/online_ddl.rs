@@ -1,4 +1,122 @@
+use super::support::query_rows;
 use super::*;
+use crate::storage::online_index_cutover_test_hook;
+
+#[test]
+fn online_index_cutover_time_budget_aborts_private_tail_and_reopens_writers() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = std::sync::Arc::new(open_strict_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
+        .unwrap();
+    let writer = engine.clone();
+    online_index_cutover_test_hook::BEFORE_BARRIER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::thread::spawn(move || {
+                let values = (1..=256)
+                    .map(|id| format!("({id},{id})"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                writer
+                    .execute(&format!("INSERT INTO t VALUES {values}"))
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+        }));
+    });
+    online_index_cutover_test_hook::AFTER_REPLAY_CHUNK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|| std::thread::sleep(Duration::from_millis(120))));
+    });
+    let error = engine
+        .execute("ALTER TABLE t ADD INDEX vi(v),LOCK=NONE")
+        .unwrap_err();
+    assert!(
+        error.is(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT),
+        "{error:?}"
+    );
+    assert!(
+        error.message().contains("write-pause time budget"),
+        "{error:?}"
+    );
+    let table = engine.database().table("test.t").unwrap();
+    assert!(!table.indexes.iter().any(|index| index.name == "vi"));
+    engine.execute("INSERT INTO t VALUES(257,257)").unwrap();
+    engine.execute("CHECK TABLE t").unwrap();
+    drop(engine);
+    let recovered = open_strict_test_engine(dir.path());
+    assert_eq!(
+        query_rows(&recovered, "SELECT COUNT(*) FROM t"),
+        vec![vec![Value::Int(257)]]
+    );
+    assert!(!recovered
+        .database()
+        .table("test.t")
+        .unwrap()
+        .indexes
+        .iter()
+        .any(|index| index.name == "vi"));
+}
+
+#[test]
+fn online_unique_index_spill_replays_savepoint_compensation_across_chunks() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = std::sync::Arc::new(open_relaxed_test_engine(dir.path()));
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
+        .unwrap();
+    let rows = (1..=32)
+        .map(|i| format!("({i},{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!("INSERT INTO t VALUES {rows}"))
+        .unwrap();
+    let hook = engine
+        .database()
+        .install_online_index_validation_test_hook();
+    let worker = engine.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 7181;
+        worker.execute_with_session(
+            &mut session,
+            "ALTER TABLE t ADD UNIQUE INDEX vi(v),LOCK=NONE",
+        )
+    });
+    let reached = hook.wait_until_reached(Duration::from_secs(5));
+    engine
+        .database()
+        .set_online_index_log_limit_for_test("test.t", 4096);
+    let changes = (|| -> Result<(), QueryError> {
+        let mut writer = SessionContext::default();
+        writer.connection_id = 7182;
+        engine.execute_with_session(&mut writer, "BEGIN")?;
+        engine.execute_with_session(&mut writer, "SAVEPOINT initial")?;
+        engine.execute_with_session(&mut writer, "UPDATE t SET v=0")?;
+        for _ in 0..80 {
+            engine.execute_with_session(&mut writer, "UPDATE t SET v=v+1")?;
+        }
+        engine.execute_with_session(&mut writer, "ROLLBACK TO SAVEPOINT initial")?;
+        engine.execute_with_session(&mut writer, "UPDATE t SET v=v+10000")?;
+        engine.execute_with_session(&mut writer, "INSERT INTO t VALUES(1000,7)")?;
+        engine.execute_with_session(&mut writer, "SAVEPOINT retained")?;
+        engine.execute_with_session(&mut writer, "UPDATE t SET v=0")?;
+        engine.execute_with_session(&mut writer, "ROLLBACK TO SAVEPOINT retained")?;
+        engine.execute_with_session(&mut writer, "COMMIT")?;
+        Ok(())
+    })();
+    hook.release();
+    let result = ddl.join().unwrap();
+    assert!(reached, "validation hook not reached: {result:?}");
+    changes.unwrap();
+    result.unwrap();
+    assert_online_index_matches_heap(&engine, "vi");
+    engine.execute("CHECK TABLE t").unwrap();
+    drop(engine);
+    let engine = open_relaxed_test_engine(dir.path());
+    assert_online_index_matches_heap(&engine, "vi");
+}
 
 #[test]
 fn load_data_private_index_generation_covers_old_wal() {

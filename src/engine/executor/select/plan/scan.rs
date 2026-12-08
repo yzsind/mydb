@@ -4814,7 +4814,7 @@ pub(in crate::engine::executor::select) fn execute_index_in_lookup_ids(
             return Err(error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
                 "IN subquery must return rows",
-            ))
+            ));
         }
     };
     // The IN key (`key_prefix` ∪ `in_column`) spans the whole index only
@@ -6291,13 +6291,13 @@ pub(super) fn open_spatial_scan(
 }
 
 enum SpatialScanSource {
-    Cursor(crate::storage::SpatialCursor),
+    Cursor(crate::storage::SpatialCursor, u64),
     Snapshot(crate::storage::SpatialCandidates, usize),
 }
 impl SpatialScanSource {
     fn next(&mut self) -> Result<Option<RowId>, QueryError> {
         match self {
-            Self::Cursor(cursor) => cursor.next(),
+            Self::Cursor(cursor, _) => cursor.next(),
             Self::Snapshot(rows, offset) => {
                 let row = rows.get(*offset).copied();
                 *offset += usize::from(row.is_some());
@@ -6332,6 +6332,27 @@ impl PlanStream for SpatialScanStream {
             } else {
                 self.repairs.as_mut().and_then(Iterator::next)
             };
+            if matches!(self.current.as_ref(), Some(SpatialScanSource::Cursor(_, version))
+                if self.db.index_repair_scope_version(self.storage_id, &self.index.name) != *version)
+            {
+                // A retirement followed by rollback may leave neither a
+                // physical hit nor a repair after navigation. Drop topology
+                // leases, then switch once to a coordinated candidate snapshot.
+                // Retain `seen` so previously emitted rows are not duplicated.
+                self.current = None;
+                let mut physical = (*self.table.schema).clone();
+                physical.id = self.storage_id;
+                self.current = Some(SpatialScanSource::Snapshot(
+                    self.db.spatial_search_visible(
+                        &physical,
+                        &self.index,
+                        self.window,
+                        self.txn,
+                    )?,
+                    0,
+                ));
+                continue;
+            }
             if let Some(row_id) = row_id {
                 if self.seen.len() == self.seen.capacity() && !self.seen.contains(&row_id) {
                     self.seen_charge
@@ -6366,7 +6387,14 @@ impl PlanStream for SpatialScanStream {
                 }
                 return Ok(Some(row));
             }
-            if matches!(self.current.take(), Some(SpatialScanSource::Cursor(_))) {
+            if matches!(self.current.take(), Some(SpatialScanSource::Cursor(..))) {
+                #[cfg(test)]
+                if let Some(hook) =
+                    crate::storage::index_repair_cleanup_test_hook::AFTER_SPATIAL_CURSOR_END
+                        .with(|hook| hook.borrow_mut().take())
+                {
+                    hook();
+                }
                 // Merge repairs after navigation: a concurrent delete may have
                 // removed an unvisited entry after this cursor was opened.
                 let mut physical = (*self.table.schema).clone();
@@ -6392,24 +6420,40 @@ impl PlanStream for SpatialScanStream {
             self.seen.clear();
             let mut physical = (*self.table.schema).clone();
             physical.id = storage_id;
-            self.current = Some(if crate::planner::connection_thread_execution_required() {
-                SpatialScanSource::Snapshot(
-                    self.db.spatial_search_visible(
+            let version = self
+                .db
+                .index_repair_scope_version(storage_id, &self.index.name);
+            self.current = Some(
+                if crate::planner::connection_thread_execution_required()
+                    || self.txn.historical
+                    || version & 1 != 0
+                {
+                    SpatialScanSource::Snapshot(
+                        self.db.spatial_search_visible(
+                            &physical,
+                            &self.index,
+                            self.window,
+                            self.txn,
+                        )?,
+                        0,
+                    )
+                } else {
+                    let cursor = self.db.spatial_scan_cursor(
                         &physical,
                         &self.index,
                         self.window,
                         self.txn,
-                    )?,
-                    0,
-                )
-            } else {
-                SpatialScanSource::Cursor(self.db.spatial_scan_cursor(
-                    &physical,
-                    &self.index,
-                    self.window,
-                    self.txn,
-                )?)
-            });
+                    )?;
+                    #[cfg(test)]
+                    if let Some(hook) =
+                        crate::storage::index_repair_cleanup_test_hook::AFTER_SPATIAL_CURSOR_OPEN
+                            .with(|hook| hook.borrow_mut().take())
+                    {
+                        hook();
+                    }
+                    SpatialScanSource::Cursor(cursor, version)
+                },
+            );
         }
     }
 }
@@ -6792,7 +6836,7 @@ pub(super) fn execute_vector_index_scan(
             ) {
                 Ok(result) => result,
                 Err(index_error) if vector::persistence::is_maintenance_pending(&index_error) => {
-                    break 'candidate_search true
+                    break 'candidate_search true;
                 }
                 Err(index_error) => return Err(index_error),
             };
@@ -7834,6 +7878,86 @@ mod fulltext_posting_seek_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod spatial_cursor_regression_tests {
+    use super::*;
+
+    #[test]
+    fn spatial_streaming_cursor_keeps_old_row_when_rollback_clears_repairs_after_navigation() {
+        for late in [false, true] {
+            let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+            let mut config = crate::engine::executor::tests::memory_test_storage_config();
+            config.buffer_pool_pages = 256;
+            let engine = crate::engine::StorageQueryEngine::open_with_storage_config_without_background_workers(
+                dir.path(), config,
+            ).unwrap();
+            engine.execute("CREATE TABLE spatial_cursor_latch(id INT PRIMARY KEY,g GEOMETRY NOT NULL SRID 0,SPATIAL ix(g))").unwrap();
+            engine
+                .execute("INSERT INTO spatial_cursor_latch VALUES(1,ST_GeomFromText('POINT(1 2)'))")
+                .unwrap();
+            let db = engine.db_for_tests();
+            let table = db.table("test.spatial_cursor_latch").unwrap();
+            let index = table
+                .indexes
+                .iter()
+                .find(|index| index.name == "ix")
+                .unwrap();
+            let reader = db.begin_txn().unwrap();
+            let row_id = db.scan_rows("test.spatial_cursor_latch", reader).unwrap()[0].row_id;
+            let writer = db.begin_dml_txn().unwrap();
+            if late {
+                let other = Arc::clone(&db);
+                let table = Arc::clone(&table);
+                crate::storage::index_repair_cleanup_test_hook::AFTER_SPATIAL_CURSOR_OPEN.with(
+                    |hook| {
+                        *hook.borrow_mut() = Some(Box::new(move || {
+                            other.delete_row_by_id(writer, &table, row_id).unwrap();
+                        }));
+                    },
+                );
+            } else {
+                db.delete_row_by_id(writer, &table, row_id).unwrap();
+            }
+            let rolled_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let observed = Arc::clone(&rolled_back);
+            let other = Arc::clone(&db);
+            crate::storage::index_repair_cleanup_test_hook::AFTER_SPATIAL_CURSOR_END.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    other.rollback_txn(writer.txn_id).unwrap();
+                    observed.store(true, std::sync::atomic::Ordering::Release);
+                }));
+            });
+            let rows = execute_spatial_scan(
+                &db,
+                reader,
+                &PlanTable::new(table.id, Arc::clone(&table), None),
+                index,
+                &planner::SpatialProbe::Constant {
+                    mbr: [0.0, 0.0, 10.0, 10.0],
+                    srid: 0,
+                    function: "MBRCONTAINS".into(),
+                    column_first: false,
+                },
+                &None,
+            )
+            .unwrap();
+            crate::storage::index_repair_cleanup_test_hook::AFTER_SPATIAL_CURSOR_END.with(|hook| {
+                hook.borrow_mut().take();
+            });
+            if !rolled_back.load(std::sync::atomic::Ordering::Acquire) {
+                db.rollback_txn(writer.txn_id).unwrap();
+            }
+            db.rollback_txn(reader.txn_id).unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "streaming spatial rollback lost an old visible row; late={late}"
+            );
+            assert_eq!(rows[0].fields[0].value, Value::Int(1));
         }
     }
 }
