@@ -14,7 +14,7 @@ use crate::types::QueryError;
 
 pub(crate) const PATH: &str = "system/storage.control";
 const SIZE: usize = 128;
-const MAGIC: &[u8; 8] = b"MYDBCTL2";
+const MAGIC: &[u8; 8] = b"WBCTL2\0\0";
 
 fn format_digest() -> &'static [u8; 32] {
     static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
@@ -77,6 +77,9 @@ impl Control {
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, QueryError> {
+        if bytes.starts_with(b"MYDB") {
+            return Err(corrupt("legacy mydb data directories are not supported; use a fresh wodenbase data directory"));
+        }
         if bytes.len() != SIZE || &bytes[..8] != MAGIC {
             return Err(corrupt("invalid length or magic"));
         }
@@ -211,6 +214,26 @@ fn contains_file(path: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_mydb_control_is_rejected_before_creating_a_wodenbase_lock() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let root = dir.path();
+        let old = include_bytes!("../../tests/fixtures/storage-format-v1/legacy-mydb-control.bin");
+        fs::create_dir(root.join("system")).unwrap();
+        fs::write(root.join(PATH), old).unwrap();
+        fs::write(root.join("system/mydb.lock"), b"legacy lock").unwrap();
+        let error = crate::storage::Database::open(root).err().unwrap();
+        assert!(error.message().contains("legacy mydb data directories"));
+        assert_eq!(fs::read(root.join(PATH)).unwrap(), old);
+        assert_eq!(
+            fs::read(root.join("system/mydb.lock")).unwrap(),
+            b"legacy lock"
+        );
+        assert!(!root.join("system/wodenbase.lock").exists());
+        assert_eq!(fs::read_dir(root.join("system")).unwrap().count(), 2);
+    }
+
     #[test]
     fn release_format_golden_control_file() {
         let bytes = Control {

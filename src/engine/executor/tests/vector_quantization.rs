@@ -43,9 +43,9 @@ fn populate_table(engine: &StorageQueryEngine, table: &str) {
 }
 fn matrix(backend: &str) {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let mut count = 0;
     for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8"] {
@@ -84,9 +84,9 @@ fn matrix(backend: &str) {
                             .any(|v| v.to_display_string().contains("Using vector index")),
                         "{explain:?}"
                     );
-                    assert_eq!(text(&engine,"SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),quant);
+                    assert_eq!(text(&engine,"SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),quant);
                     if quant != "none" {
-                        let work=query_rows(&engine,"SELECT QUANTIZATION_STATE,QUANTIZER_BYTES,COMPRESSED_BYTES,HEAP_RERANKS,EXACT_FALLBACKS FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'");
+                        let work=query_rows(&engine,"SELECT QUANTIZATION_STATE,QUANTIZER_BYTES,COMPRESSED_BYTES,HEAP_RERANKS,EXACT_FALLBACKS FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'");
                         assert_eq!(work[0][0].to_display_string(), "READY");
                         assert!(work[0][1].to_display_string().parse::<u64>().unwrap() > 0);
                         assert!(work[0][2].to_display_string().parse::<u64>().unwrap() > 0);
@@ -121,9 +121,9 @@ fn vector_quantization_matrix_paged() {
 #[test]
 fn quantized_ivf_native_payloads_survive_reopen_and_incremental_dml() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let preparation = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();
@@ -237,9 +237,9 @@ fn vector_quantization_pending_pq_trains_after_growth() {
     for backend in ["memory", "paged"] {
         for algo in ["HNSW", "IVF"] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
             ]);
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = open_strict_test_engine(dir.path());
@@ -252,16 +252,16 @@ fn vector_quantization_pending_pq_trains_after_growth() {
                     options(algo, "pq")
                 ))
                 .unwrap();
-            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"PENDING_TRAINING");
+            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"PENDING_TRAINING");
             engine
                 .execute("INSERT INTO items VALUES(90,'[1,2,3,4,5,6,7]')")
                 .unwrap();
             let sql = "SELECT id FROM items ORDER BY L2_DISTANCE(v,'[1,2,3,4,5,6,7]') LIMIT 1";
             assert_eq!(text(&engine, sql), "90");
-            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"PENDING_TRAINING");
+            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"PENDING_TRAINING");
             populate(&engine);
             assert_eq!(text(&engine, sql), "90");
-            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"READY");
+            assert_eq!(text(&engine,"SELECT QUANTIZATION_STATE FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"),"READY");
         }
     }
 }
@@ -270,9 +270,9 @@ fn vector_quantization_pending_pq_trains_after_growth() {
 fn vector_quantization_dml_mvcc_and_restart() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let mut cases = Vec::new();
@@ -349,7 +349,7 @@ fn vector_quantization_dml_mvcc_and_restart() {
         let engine = open_strict_test_engine(dir.path());
         for (table, q, sql) in cases {
             if q == "sq8" {
-                let status = query_rows(&engine, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS");
+                let status = query_rows(&engine, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS");
                 assert!(
                     status
                         .iter()
@@ -362,10 +362,10 @@ fn vector_quantization_dml_mvcc_and_restart() {
                 "TABLE_SCHEMA='test' AND TABLE_NAME='{}' AND INDEX_NAME='vx'",
                 table.to_ascii_lowercase()
             );
-            assert_eq!(text(&engine, &format!("SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE {predicate}")), q);
-            assert_eq!(text(&engine, &format!("SELECT IS_LOADED FROM information_schema.MYDB_VECTOR_INDEXES WHERE {predicate}")), "0");
+            assert_eq!(text(&engine, &format!("SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE {predicate}")), q);
+            assert_eq!(text(&engine, &format!("SELECT IS_LOADED FROM information_schema.WB_VECTOR_INDEXES WHERE {predicate}")), "0");
             assert_eq!(text(&engine, &sql), "0");
-            assert_eq!(text(&engine, &format!("SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE {predicate}")), q);
+            assert_eq!(text(&engine, &format!("SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE {predicate}")), q);
         }
     }
 }
@@ -374,9 +374,9 @@ fn vector_quantization_dml_mvcc_and_restart() {
 fn vector_quantization_high_dimensional_overflow_and_model_recovery() {
     use std::io::{Seek, SeekFrom, Write};
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let dimension = 8191;
@@ -481,11 +481,11 @@ fn vector_quantization_high_dimensional_overflow_and_model_recovery() {
 #[test]
 fn vector_quantization_retraining_and_parallel_build() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_BUILD_THREADS", "4"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "0"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BUILD_THREADS", "4"),
+        ("WB_HNSW_COMPACT_DISABLE", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -520,7 +520,7 @@ fn vector_quantization_retraining_and_parallel_build() {
     );
     let before = text(
         &engine,
-        "SELECT GENERATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'",
+        "SELECT GENERATION FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'",
     );
     engine
         .execute("UPDATE items SET v='[10000,1,2,3,4,5,6]' WHERE id<103")
@@ -530,7 +530,7 @@ fn vector_quantization_retraining_and_parallel_build() {
         before,
         text(
             &engine,
-            "SELECT GENERATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"
+            "SELECT GENERATION FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'"
         )
     );
     let rows = query_rows(
@@ -543,7 +543,7 @@ fn vector_quantization_retraining_and_parallel_build() {
         .all(|r| r[0].to_display_string().parse::<u32>().unwrap() < 103));
     let after = text(
         &engine,
-        "SELECT GENERATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'",
+        "SELECT GENERATION FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_SCHEMA='test' AND INDEX_NAME='vx'",
     );
     assert_ne!(before, after);
     engine
@@ -552,7 +552,7 @@ fn vector_quantization_retraining_and_parallel_build() {
     assert_eq!(
         text(
             &engine,
-            "SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='vy'"
+            "SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='vy'"
         ),
         "sq4"
     );
@@ -560,7 +560,7 @@ fn vector_quantization_retraining_and_parallel_build() {
     assert_eq!(
         text(
             &engine,
-            "SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='vy'"
+            "SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='vy'"
         ),
         "sq4"
     );
@@ -571,9 +571,9 @@ fn vector_quantization_partitioned_prepared_and_relational_boundaries() {
     for backend in ["memory", "paged"] {
         for q in ["sq8", "sq4", "pq", "bq"] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
             ]);
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = open_test_engine(dir.path());
@@ -622,7 +622,7 @@ fn vector_quantization_partitioned_prepared_and_relational_boundaries() {
                 )
             );
             engine
-                .execute_with_session(&mut session, "SET mydb_hnsw_rerank_mult=4")
+                .execute_with_session(&mut session, "SET wb_hnsw_rerank_mult=4")
                 .unwrap();
             let QueryResponse::ResultSet(explain)=engine.execute_with_session(&mut session,&format!("EXPLAIN FORMAT=JSON SELECT /*+ HNSW_EF(1024) */ id FROM items ORDER BY L2_DISTANCE(v,'{first}') LIMIT 10")).unwrap() else{panic!()};
             let json = explain.rows[0][0].to_display_string();
@@ -635,9 +635,9 @@ fn vector_quantization_partitioned_prepared_and_relational_boundaries() {
 fn vector_quantization_copy_validates_type_and_dimension_before_publication() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = open_relaxed_test_engine(dir.path());
@@ -659,7 +659,7 @@ fn vector_quantization_copy_validates_type_and_dimension_before_publication() {
                 if q == "pq" {
                     let error=engine.execute(&format!("ALTER TABLE {table} MODIFY COLUMN v VECTOR(2,FLOAT16) NOT NULL, ALGORITHM=COPY")).unwrap_err();
                     assert!(error.message().contains("pq_m"), "{error}");
-                    assert_eq!(text(&engine,&format!("SELECT DECLARED_DIMENSIONS FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='{index}'")),"7");
+                    assert_eq!(text(&engine,&format!("SELECT DECLARED_DIMENSIONS FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='{index}'")),"7");
                 }
                 assert!(engine.execute(&format!("ALTER TABLE {table} MODIFY COLUMN v VECTOR(7,BINARY) NOT NULL, ALGORITHM=COPY")).is_err());
                 assert!(engine
@@ -682,7 +682,7 @@ fn vector_quantization_copy_validates_type_and_dimension_before_publication() {
                     ),
                     "0"
                 );
-                assert_eq!(text(&engine,&format!("SELECT QUANTIZATION FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='{index}'")),q);
+                assert_eq!(text(&engine,&format!("SELECT QUANTIZATION FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='{index}'")),q);
                 let create = query_rows(&engine, &format!("SHOW CREATE TABLE {table}"))[0][1]
                     .to_display_string();
                 assert!(create.contains("vector(7,bfloat16)"), "{create}");
@@ -693,10 +693,10 @@ fn vector_quantization_copy_validates_type_and_dimension_before_publication() {
 
 fn check_quantized_hnsw_parallel_paged_image_survives_restart_and_dml(datatype: &str) {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BUILD_THREADS", "4"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BUILD_THREADS", "4"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let assert_index = |engine: &StorageQueryEngine, sql: &str, index: &str| {
         let QueryResponse::ResultSet(plan) = engine.execute(&format!("EXPLAIN {sql}")).unwrap()
@@ -848,9 +848,9 @@ fn quantized_hnsw_parallel_paged_image_survives_restart_and_dml_int8() {
 #[test]
 fn quantized_rerank_batch_transfers_wide_values_and_handles_empty_filters() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -876,9 +876,9 @@ fn quantized_rerank_batch_transfers_wide_values_and_handles_empty_filters() {
 #[test]
 fn cosine_heap_rerank_preserves_extreme_domains_and_reopened_rows() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for quantization in ["sq8", "bq"] {
         for scale in [1e-30f32, 1.0, 1e30] {
@@ -942,9 +942,9 @@ fn cosine_heap_rerank_preserves_extreme_domains_and_reopened_rows() {
 #[test]
 fn quantized_late_materialization_matches_oracle_across_native_types_and_layouts() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8"] {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -1003,10 +1003,10 @@ fn quantized_late_materialization_matches_oracle_across_native_types_and_layouts
 #[test]
 fn narrow_rerank_projection_preserves_scalars_nulls_and_transaction_values() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_MAPPED_NAVIGATION", "0"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_MAPPED_NAVIGATION", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for quantization in ["none", "sq4"] {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -1060,8 +1060,8 @@ fn narrow_rerank_projection_preserves_scalars_nulls_and_transaction_values() {
 #[test]
 fn vector_internal_order_does_not_escape_into_output_projection() {
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());

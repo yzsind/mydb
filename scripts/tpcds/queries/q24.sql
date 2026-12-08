@@ -1,4 +1,4 @@
--- TPC-DS Query 24 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 24 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with ssales as
 (select c_last_name
       ,c_first_name

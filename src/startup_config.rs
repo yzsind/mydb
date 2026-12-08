@@ -57,7 +57,7 @@ pub struct StartupConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
     Mysqld,
-    Mydb,
+    Wb,
     Ignored,
 }
 
@@ -118,248 +118,239 @@ macro_rules! spec {
     };
 }
 
-// Deliberately explicit: adding a new MYDB_* variable elsewhere does not make
+// Deliberately explicit: adding a new WB_* variable elsewhere does not make
 // it a supported option-file setting.  Registered GLOBAL sysvars are handled
 // separately below, using their registry metadata as the whitelist.
 static OPTION_SPECS: &[OptionSpec] = &[
     spec!(
         "workload_priority_enabled",
-        "MYDB_WORKLOAD_PRIORITY_ENABLED",
+        "WB_WORKLOAD_PRIORITY_ENABLED",
         OptionKind::Bool
     ),
     spec!(
         "workload_high_cost_limit",
-        "MYDB_WORKLOAD_HIGH_COST_LIMIT",
+        "WB_WORKLOAD_HIGH_COST_LIMIT",
         OptionKind::NonNegativeFloat
     ),
     spec!(
         "workload_normal_cost_limit",
-        "MYDB_WORKLOAD_NORMAL_COST_LIMIT",
+        "WB_WORKLOAD_NORMAL_COST_LIMIT",
         OptionKind::NonNegativeFloat
     ),
     spec!(
         "startup_log_detail",
-        "MYDB_STARTUP_LOG_DETAIL",
+        "WB_STARTUP_LOG_DETAIL",
         OptionKind::Enum(&["summary", "debug"])
     ),
-    spec!(cli, "mcp_enabled", "MYDB_MCP_ENABLED", OptionKind::Bool),
+    spec!(cli, "mcp_enabled", "WB_MCP_ENABLED", OptionKind::Bool),
     spec!(
         cli,
         "mcp_max_inflight",
-        "MYDB_MCP_MAX_INFLIGHT",
+        "WB_MCP_MAX_INFLIGHT",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "mcp_max_result_rows",
-        "MYDB_MCP_MAX_RESULT_ROWS",
+        "WB_MCP_MAX_RESULT_ROWS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "mcp_max_result_bytes",
-        "MYDB_MCP_MAX_RESULT_BYTES",
+        "WB_MCP_MAX_RESULT_BYTES",
         OptionKind::U64Range(8192, 1073741824)
     ),
     spec!(
         cli,
         "mcp_allowed_origins",
-        "MYDB_MCP_ALLOWED_ORIGINS",
+        "WB_MCP_ALLOWED_ORIGINS",
         OptionKind::String
     ),
-    spec!(cli, "rest_enabled", "MYDB_REST_ENABLED", OptionKind::Bool),
-    spec!(cli, "rest_host", "MYDB_REST_HOST", OptionKind::IpAddr),
-    spec!(cli, "rest_port", "MYDB_REST_PORT", OptionKind::U16),
+    spec!(cli, "rest_enabled", "WB_REST_ENABLED", OptionKind::Bool),
+    spec!(cli, "rest_host", "WB_REST_HOST", OptionKind::IpAddr),
+    spec!(cli, "rest_port", "WB_REST_PORT", OptionKind::U16),
     spec!(
         cli,
         "rest_tls_mode",
-        "MYDB_REST_TLS_MODE",
+        "WB_REST_TLS_MODE",
         OptionKind::Enum(&["required", "disabled"])
     ),
     spec!(
         cli,
         "rest_loopback_http_addr",
-        "MYDB_REST_LOOPBACK_HTTP_ADDR",
+        "WB_REST_LOOPBACK_HTTP_ADDR",
         OptionKind::SocketAddr
     ),
     spec!(
         cli,
         "rest_ssl_cert",
-        "MYDB_REST_SSL_CERT",
+        "WB_REST_SSL_CERT",
         OptionKind::NonEmpty
     ),
-    spec!(
-        cli,
-        "rest_ssl_key",
-        "MYDB_REST_SSL_KEY",
-        OptionKind::NonEmpty
-    ),
+    spec!(cli, "rest_ssl_key", "WB_REST_SSL_KEY", OptionKind::NonEmpty),
     spec!(
         cli,
         "rest_previous_keys_file",
-        "MYDB_REST_PREVIOUS_KEYS_FILE",
+        "WB_REST_PREVIOUS_KEYS_FILE",
         OptionKind::NonEmpty
     ),
     spec!(
         cli,
         "rest_max_connections",
-        "MYDB_REST_MAX_CONNECTIONS",
+        "WB_REST_MAX_CONNECTIONS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_sessions",
-        "MYDB_REST_MAX_SESSIONS",
+        "WB_REST_MAX_SESSIONS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_sessions_per_key",
-        "MYDB_REST_MAX_SESSIONS_PER_KEY",
+        "WB_REST_MAX_SESSIONS_PER_KEY",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_inflight",
-        "MYDB_REST_MAX_INFLIGHT",
+        "WB_REST_MAX_INFLIGHT",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_request_bytes",
-        "MYDB_REST_MAX_REQUEST_BYTES",
+        "WB_REST_MAX_REQUEST_BYTES",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_header_bytes",
-        "MYDB_REST_MAX_HEADER_BYTES",
+        "WB_REST_MAX_HEADER_BYTES",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_json_response_bytes",
-        "MYDB_REST_MAX_JSON_RESPONSE_BYTES",
+        "WB_REST_MAX_JSON_RESPONSE_BYTES",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_memory_limit_mb",
-        "MYDB_REST_MEMORY_LIMIT_MB",
+        "WB_REST_MEMORY_LIMIT_MB",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_default_timeout_ms",
-        "MYDB_REST_DEFAULT_TIMEOUT_MS",
+        "WB_REST_DEFAULT_TIMEOUT_MS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_max_timeout_ms",
-        "MYDB_REST_MAX_TIMEOUT_MS",
+        "WB_REST_MAX_TIMEOUT_MS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_session_idle_timeout_ms",
-        "MYDB_REST_SESSION_IDLE_TIMEOUT_MS",
+        "WB_REST_SESSION_IDLE_TIMEOUT_MS",
         OptionKind::U64Range(1, 1073741824)
     ),
     spec!(
         cli,
         "rest_transaction_idle_timeout_ms",
-        "MYDB_REST_TRANSACTION_IDLE_TIMEOUT_MS",
+        "WB_REST_TRANSACTION_IDLE_TIMEOUT_MS",
         OptionKind::U64Range(1, 1073741824)
     ),
-    spec!(cli, "http_enabled", "MYDB_HTTP_ENABLED", OptionKind::Bool),
+    spec!(cli, "http_enabled", "WB_HTTP_ENABLED", OptionKind::Bool),
     spec!(
         cli,
         "http_local_config",
-        "MYDB_HTTP_LOCAL_CONFIG",
+        "WB_HTTP_LOCAL_CONFIG",
         OptionKind::String
     ),
     spec!(
         cli,
         "http_max_inflight",
-        "MYDB_HTTP_MAX_INFLIGHT",
+        "WB_HTTP_MAX_INFLIGHT",
         OptionKind::U64Range(1, 256)
     ),
     spec!(
         cli,
         "http_max_queue",
-        "MYDB_HTTP_MAX_QUEUE",
+        "WB_HTTP_MAX_QUEUE",
         OptionKind::U64Range(1, 4096)
     ),
     spec!(
         cli,
         "http_memory_limit_mb",
-        "MYDB_HTTP_MEMORY_LIMIT_MB",
+        "WB_HTTP_MEMORY_LIMIT_MB",
         OptionKind::U64Range(1, 65536)
     ),
     spec!(
         "http_max_request_bytes",
-        "MYDB_HTTP_MAX_REQUEST_BYTES",
+        "WB_HTTP_MAX_REQUEST_BYTES",
         OptionKind::U64Range(1, 67108864)
     ),
     spec!(
         "http_max_response_bytes",
-        "MYDB_HTTP_MAX_RESPONSE_BYTES",
+        "WB_HTTP_MAX_RESPONSE_BYTES",
         OptionKind::U64Range(1, 67108864)
     ),
     spec!(
         "http_max_header_bytes",
-        "MYDB_HTTP_MAX_HEADER_BYTES",
+        "WB_HTTP_MAX_HEADER_BYTES",
         OptionKind::U64Range(1, 1048576)
     ),
     spec!(
         "http_max_calls_per_statement",
-        "MYDB_HTTP_MAX_CALLS_PER_STATEMENT",
+        "WB_HTTP_MAX_CALLS_PER_STATEMENT",
         OptionKind::U64Range(1, 1000000)
     ),
-    spec!("ai_enabled", "MYDB_AI_ENABLED", OptionKind::Bool),
-    spec!(
-        "ai_local_config",
-        "MYDB_AI_LOCAL_CONFIG",
-        OptionKind::String
-    ),
+    spec!("ai_enabled", "WB_AI_ENABLED", OptionKind::Bool),
+    spec!("ai_local_config", "WB_AI_LOCAL_CONFIG", OptionKind::String),
     spec!(
         "ai_max_inflight",
-        "MYDB_AI_MAX_INFLIGHT",
+        "WB_AI_MAX_INFLIGHT",
         OptionKind::U64Range(1, 256)
     ),
     spec!(
         "ai_max_queue",
-        "MYDB_AI_MAX_QUEUE",
+        "WB_AI_MAX_QUEUE",
         OptionKind::U64Range(1, 4096)
     ),
     spec!(
         "ai_memory_limit_mb",
-        "MYDB_AI_MEMORY_LIMIT_MB",
+        "WB_AI_MEMORY_LIMIT_MB",
         OptionKind::U64Range(1, 65536)
     ),
-    spec!(cli, "init_connect", "MYDB_INIT_CONNECT", OptionKind::String),
+    spec!(cli, "init_connect", "WB_INIT_CONNECT", OptionKind::String),
     OptionSpec {
         name: "host",
-        env: "MYDB_HOST",
+        env: "WB_HOST",
         kind: OptionKind::IpAddr,
         aliases: &["bind_address"],
         cli: true,
         sensitive: false,
     },
-    spec!(cli, "port", "MYDB_PORT", OptionKind::U64Range(1, 65535)),
+    spec!(cli, "port", "WB_PORT", OptionKind::U64Range(1, 65535)),
     OptionSpec {
         name: "data_dir",
-        env: "MYDB_DATA_DIR",
+        env: "WB_DATA_DIR",
         kind: OptionKind::NonEmpty,
         aliases: &["datadir"],
         cli: true,
         sensitive: false,
     },
-    spec!(cli, "slow_sql_ms", "MYDB_SLOW_SQL_MS", OptionKind::U64),
+    spec!(cli, "slow_sql_ms", "WB_SLOW_SQL_MS", OptionKind::U64),
     OptionSpec {
         name: "ssl_cert",
-        env: "MYDB_SSL_CERT",
+        env: "WB_SSL_CERT",
         kind: OptionKind::NonEmpty,
         aliases: &["ssl_certificate"],
         cli: true,
@@ -367,121 +358,116 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "ssl_key",
-        env: "MYDB_SSL_KEY",
+        env: "WB_SSL_KEY",
         kind: OptionKind::NonEmpty,
         aliases: &[],
         cli: true,
         sensitive: true,
     },
-    spec!("ssl_ca", "MYDB_SSL_CA", OptionKind::NonEmpty),
+    spec!("ssl_ca", "WB_SSL_CA", OptionKind::NonEmpty),
     spec!(
         cli,
         "ssl_mode",
-        "MYDB_SSL_MODE",
+        "WB_SSL_MODE",
         OptionKind::Enum(&[
             "auto", "on", "enabled", "enable", "disabled", "disable", "off", "0", "false",
         ])
     ),
-    spec!(cli, "general_log", "MYDB_GENERAL_LOG", OptionKind::Bool),
+    spec!(cli, "general_log", "WB_GENERAL_LOG", OptionKind::Bool),
     spec!(
         cli,
         "general_log_file",
-        "MYDB_GENERAL_LOG_FILE",
+        "WB_GENERAL_LOG_FILE",
         OptionKind::NonEmpty
     ),
-    spec!(
-        cli,
-        "slow_query_log",
-        "MYDB_SLOW_QUERY_LOG",
-        OptionKind::Bool
-    ),
+    spec!(cli, "slow_query_log", "WB_SLOW_QUERY_LOG", OptionKind::Bool),
     spec!(
         cli,
         "slow_query_log_file",
-        "MYDB_SLOW_QUERY_LOG_FILE",
+        "WB_SLOW_QUERY_LOG_FILE",
         OptionKind::NonEmpty
     ),
-    spec!(cli, "log_output", "MYDB_LOG_OUTPUT", OptionKind::LogOutput),
+    spec!(cli, "log_output", "WB_LOG_OUTPUT", OptionKind::LogOutput),
     spec!(
         cli,
         "long_query_time",
-        "MYDB_LONG_QUERY_TIME",
+        "WB_LONG_QUERY_TIME",
         OptionKind::NonNegativeFloat
     ),
     spec!(
         cli,
         "min_examined_row_limit",
-        "MYDB_MIN_EXAMINED_ROW_LIMIT",
+        "WB_MIN_EXAMINED_ROW_LIMIT",
         OptionKind::U64
     ),
     spec!(
         cli,
         "log_slow_admin_statements",
-        "MYDB_LOG_SLOW_ADMIN_STATEMENTS",
+        "WB_LOG_SLOW_ADMIN_STATEMENTS",
         OptionKind::Bool
     ),
     spec!(
         cli,
         "log_queries_not_using_indexes",
-        "MYDB_LOG_QUERIES_NOT_USING_INDEXES",
+        "WB_LOG_QUERIES_NOT_USING_INDEXES",
         OptionKind::Bool
     ),
-    spec!(cli, "log_error", "MYDB_LOG_ERROR", OptionKind::NonEmpty),
+    spec!(cli, "log_error", "WB_LOG_ERROR", OptionKind::NonEmpty),
     spec!(
         cli,
         "log_error_verbosity",
-        "MYDB_LOG_ERROR_VERBOSITY",
+        "WB_LOG_ERROR_VERBOSITY",
         OptionKind::U64Range(1, 3)
     ),
     spec!(
         cli,
         "log_timestamps",
-        "MYDB_LOG_TIMESTAMPS",
+        "WB_LOG_TIMESTAMPS",
         OptionKind::Enum(&["UTC", "SYSTEM"])
     ),
-    spec!(cli, "log_bin", "MYDB_LOG_BIN", OptionKind::Bool),
-    spec!(cli, "server_id", "MYDB_SERVER_ID", OptionKind::U32),
-    spec!(cli, "server_uuid", "MYDB_SERVER_UUID", OptionKind::NonEmpty),
+    spec!(cli, "log_bin", "WB_LOG_BIN", OptionKind::Bool),
+    spec!(cli, "server_id", "WB_SERVER_ID", OptionKind::U32),
+    spec!(cli, "server_uuid", "WB_SERVER_UUID", OptionKind::NonEmpty),
     spec!(
         cli,
         "binlog_base_name",
-        "MYDB_BINLOG_BASE_NAME",
+        "WB_BINLOG_BASE_NAME",
         OptionKind::NonEmpty
     ),
     spec!(
         cli,
         "binlog_checksum",
-        "MYDB_BINLOG_CHECKSUM",
+        "WB_BINLOG_CHECKSUM",
         OptionKind::Enum(&["CRC32", "NONE", "OFF"])
     ),
     spec!(
         cli,
         "binlog_retention_hours",
-        "MYDB_BINLOG_RETENTION_HOURS",
+        "WB_BINLOG_RETENTION_HOURS",
         OptionKind::U64
     ),
     spec!(
         cli,
         "binlog_retention_bytes",
-        "MYDB_BINLOG_RETENTION_BYTES",
+        "WB_BINLOG_RETENTION_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         cli,
         "log_replica_updates",
-        "MYDB_LOG_REPLICA_UPDATES",
+        "WB_LOG_REPLICA_UPDATES",
         OptionKind::Bool
     ),
-    spec!(cli, "sync_binlog", "MYDB_SYNC_BINLOG", OptionKind::U64),
+    spec!(cli, "sync_binlog", "WB_SYNC_BINLOG", OptionKind::U64),
     spec!(
         cli,
         "binlog_rotate_bytes",
-        "MYDB_BINLOG_ROTATE_BYTES",
+        "WB_BINLOG_ROTATE_BYTES",
         OptionKind::Bytes
     ),
     OptionSpec {
         name: "tokio_workers",
-        env: "MYDB_TOKIO_WORKERS",
+        env: "WB_TOKIO_WORKERS",
         kind: OptionKind::U64Range(1, 1024),
         aliases: &[],
         cli: false,
@@ -489,7 +475,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "tokio_affinity",
-        env: "MYDB_TOKIO_AFFINITY",
+        env: "WB_TOKIO_AFFINITY",
         kind: OptionKind::Enum(&["auto", "off"]),
         aliases: &[],
         cli: false,
@@ -497,7 +483,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "event_workers",
-        env: "MYDB_EVENT_WORKERS",
+        env: "WB_EVENT_WORKERS",
         kind: OptionKind::U64Range(1, 32),
         aliases: &[],
         cli: false,
@@ -505,7 +491,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     OptionSpec {
         name: "thread_qos",
-        env: "MYDB_THREAD_QOS",
+        env: "WB_THREAD_QOS",
         kind: OptionKind::Enum(&["interactive", "initiated"]),
         aliases: &[],
         cli: false,
@@ -513,398 +499,390 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     spec!(
         "durability",
-        "MYDB_DURABILITY",
+        "WB_DURABILITY",
         OptionKind::Enum(&["strict", "relaxed", "memory"])
     ),
-    spec!("redo_enabled", "MYDB_REDO_ENABLED", OptionKind::Bool),
+    spec!("redo_enabled", "WB_REDO_ENABLED", OptionKind::Bool),
     OptionSpec {
         name: "zone_map_enabled",
-        env: "MYDB_ZONE_MAP_ENABLED",
-        aliases: &["mydb_zone_map_enabled"],
+        env: "WB_ZONE_MAP_ENABLED",
+        aliases: &["wb_zone_map_enabled"],
         kind: OptionKind::Bool,
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "wal_sync_method",
-        env: "MYDB_WAL_SYNC_METHOD",
+        env: "WB_WAL_SYNC_METHOD",
         kind: OptionKind::Enum(&["fdatasync", "fsync", "fullfsync", "barrierfsync", "nosync"]),
-        aliases: &["mydb_wal_sync_method"],
+        aliases: &["wb_wal_sync_method"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "wal_write_buffer_bytes",
-        env: "MYDB_WAL_WRITE_BUFFER_BYTES",
+        env: "WB_WAL_WRITE_BUFFER_BYTES",
         kind: OptionKind::BytesRange(0, crate::wal::MAX_WAL_WRITE_BUFFER_BYTES),
-        aliases: &["mydb_wal_write_buffer_bytes"],
+        aliases: &["wb_wal_write_buffer_bytes"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "wal_segment_bytes",
-        env: "MYDB_WAL_SEGMENT_BYTES",
+        env: "WB_WAL_SEGMENT_BYTES",
         kind: OptionKind::Bytes,
-        aliases: &["mydb_wal_segment_bytes"],
+        aliases: &["wb_wal_segment_bytes"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "disk_recovery_reserve_bytes",
-        "MYDB_DISK_RECOVERY_RESERVE_BYTES",
+        "WB_DISK_RECOVERY_RESERVE_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         "disk_write_min_free_bytes",
-        "MYDB_DISK_WRITE_MIN_FREE_BYTES",
+        "WB_DISK_WRITE_MIN_FREE_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         "checkpoint_interval_ms",
-        "MYDB_CHECKPOINT_INTERVAL_MS",
+        "WB_CHECKPOINT_INTERVAL_MS",
         OptionKind::U64
     ),
     OptionSpec {
         name: "checkpoint_wal_bytes",
-        env: "MYDB_CHECKPOINT_WAL_BYTES",
+        env: "WB_CHECKPOINT_WAL_BYTES",
         kind: OptionKind::Bytes,
-        aliases: &["mydb_checkpoint_wal_bytes"],
+        aliases: &["wb_checkpoint_wal_bytes"],
         cli: false,
         sensitive: false,
     },
-    spec!("lock_wait_ms", "MYDB_LOCK_WAIT_MS", OptionKind::U64),
+    spec!("lock_wait_ms", "WB_LOCK_WAIT_MS", OptionKind::U64),
     OptionSpec {
         name: "group_commit_us",
-        env: "MYDB_GROUP_COMMIT_US",
+        env: "WB_GROUP_COMMIT_US",
         kind: OptionKind::U64,
-        aliases: &["mydb_group_commit_us"],
+        aliases: &["wb_group_commit_us"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "group_commit_adaptive",
-        env: "MYDB_GROUP_COMMIT_ADAPTIVE",
+        env: "WB_GROUP_COMMIT_ADAPTIVE",
         kind: OptionKind::Bool,
-        aliases: &["mydb_group_commit_adaptive"],
+        aliases: &["wb_group_commit_adaptive"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "memory_target",
-        env: "MYDB_MEMORY_TARGET",
+        env: "WB_MEMORY_TARGET",
         kind: OptionKind::Mebibytes,
-        aliases: &["mydb_memory_target_mb"],
+        aliases: &["wb_memory_target_mb"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "executor_memory_target",
-        env: "MYDB_EXECUTOR_MEMORY_TARGET",
+        env: "WB_EXECUTOR_MEMORY_TARGET",
         kind: OptionKind::Mebibytes,
-        aliases: &["mydb_executor_memory_target_mb"],
+        aliases: &["wb_executor_memory_target_mb"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "executor_memory_pct",
-        "MYDB_EXECUTOR_MEMORY_PCT",
+        "WB_EXECUTOR_MEMORY_PCT",
         OptionKind::U64Range(1, 100)
     ),
     OptionSpec {
         name: "buffer_pool_pages",
-        env: "MYDB_BUFFER_POOL_PAGES",
+        env: "WB_BUFFER_POOL_PAGES",
         kind: OptionKind::U64,
-        aliases: &["mydb_buffer_pool_pages"],
+        aliases: &["wb_buffer_pool_pages"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "buffer_pool_pct",
-        "MYDB_BUFFER_POOL_PCT",
+        "WB_BUFFER_POOL_PCT",
         OptionKind::U64Range(1, 100)
     ),
     spec!(
         "buffer_pool_io_threads",
-        "MYDB_BUFFER_POOL_IO_THREADS",
+        "WB_BUFFER_POOL_IO_THREADS",
         OptionKind::U64
     ),
     spec!(
         "buffer_pool_decoded_cache",
-        "MYDB_BUFFER_POOL_DECODED_CACHE",
+        "WB_BUFFER_POOL_DECODED_CACHE",
         OptionKind::Removed("decoded cache has been removed")
     ),
     spec!(
         "buffer_pool_decoded_cache_max_pct",
-        "MYDB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
+        "WB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
         OptionKind::Removed("decoded cache has been removed")
     ),
     OptionSpec {
         name: "buffer_pool_prefetch_pages",
-        env: "MYDB_BUFFER_POOL_PREFETCH_PAGES",
+        env: "WB_BUFFER_POOL_PREFETCH_PAGES",
         kind: OptionKind::U64,
-        aliases: &["mydb_buffer_pool_prefetch_pages"],
+        aliases: &["wb_buffer_pool_prefetch_pages"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "buffer_pool_small_scan_pct",
-        env: "MYDB_BUFFER_POOL_SMALL_SCAN_PCT",
+        env: "WB_BUFFER_POOL_SMALL_SCAN_PCT",
         kind: OptionKind::U64Range(0, 100),
-        aliases: &["mydb_buffer_pool_small_scan_pct"],
+        aliases: &["wb_buffer_pool_small_scan_pct"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "buffer_pool_file_cache_max",
-        "MYDB_BUFFER_POOL_FILE_CACHE_MAX",
+        "WB_BUFFER_POOL_FILE_CACHE_MAX",
         OptionKind::U64
     ),
     OptionSpec {
         name: "undo_retention_ms",
-        env: "MYDB_UNDO_RETENTION_MS",
+        env: "WB_UNDO_RETENTION_MS",
         kind: OptionKind::U64,
-        aliases: &["mydb_undo_retention_ms"],
+        aliases: &["wb_undo_retention_ms"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "recyclebin",
-        env: "MYDB_RECYCLEBIN",
+        env: "WB_RECYCLEBIN",
         kind: OptionKind::Bool,
-        aliases: &["mydb_recyclebin"],
+        aliases: &["wb_recyclebin"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "recyclebin_retention_seconds",
-        env: "MYDB_RECYCLEBIN_RETENTION_SECONDS",
+        env: "WB_RECYCLEBIN_RETENTION_SECONDS",
         kind: OptionKind::U64Range(1, 31_536_000),
-        aliases: &["mydb_recyclebin_retention_seconds"],
+        aliases: &["wb_recyclebin_retention_seconds"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "recyclebin_min_free_pct",
-        env: "MYDB_RECYCLEBIN_MIN_FREE_PCT",
+        env: "WB_RECYCLEBIN_MIN_FREE_PCT",
         kind: OptionKind::U64Range(0, 89),
-        aliases: &["mydb_recyclebin_min_free_pct"],
+        aliases: &["wb_recyclebin_min_free_pct"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "recyclebin_target_free_pct",
-        env: "MYDB_RECYCLEBIN_TARGET_FREE_PCT",
+        env: "WB_RECYCLEBIN_TARGET_FREE_PCT",
         kind: OptionKind::U64Range(1, 90),
-        aliases: &["mydb_recyclebin_target_free_pct"],
+        aliases: &["wb_recyclebin_target_free_pct"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "recyclebin_gc_interval_ms",
-        env: "MYDB_RECYCLEBIN_GC_INTERVAL_MS",
+        env: "WB_RECYCLEBIN_GC_INTERVAL_MS",
         kind: OptionKind::U64Range(1000, 3_600_000),
-        aliases: &["mydb_recyclebin_gc_interval_ms"],
+        aliases: &["wb_recyclebin_gc_interval_ms"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "undo_segment_bytes",
-        env: "MYDB_UNDO_SEGMENT_BYTES",
+        env: "WB_UNDO_SEGMENT_BYTES",
         kind: OptionKind::Bytes,
-        aliases: &["mydb_undo_segment_bytes"],
+        aliases: &["wb_undo_segment_bytes"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "undo_purge_interval_ms",
-        env: "MYDB_UNDO_PURGE_INTERVAL_MS",
+        env: "WB_UNDO_PURGE_INTERVAL_MS",
         kind: OptionKind::U64,
-        aliases: &["mydb_undo_purge_interval_ms"],
+        aliases: &["wb_undo_purge_interval_ms"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "undo_purge_batch_records",
-        env: "MYDB_UNDO_PURGE_BATCH_RECORDS",
+        env: "WB_UNDO_PURGE_BATCH_RECORDS",
         kind: OptionKind::U64Range(1, u64::MAX),
-        aliases: &["mydb_undo_purge_batch_records"],
+        aliases: &["wb_undo_purge_batch_records"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "undo_tablespace_max_bytes",
-        env: "MYDB_UNDO_TABLESPACE_MAX_BYTES",
+        env: "WB_UNDO_TABLESPACE_MAX_BYTES",
         kind: OptionKind::Bytes,
-        aliases: &["mydb_undo_tablespace_max_bytes"],
+        aliases: &["wb_undo_tablespace_max_bytes"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "undo_mem_soft_limit",
-        "MYDB_UNDO_MEM_SOFT_LIMIT",
+        "WB_UNDO_MEM_SOFT_LIMIT",
         OptionKind::Bytes
     ),
     OptionSpec {
         name: "undo_txn_max_bytes",
-        env: "MYDB_UNDO_TXN_MAX_BYTES",
+        env: "WB_UNDO_TXN_MAX_BYTES",
         kind: OptionKind::Bytes,
-        aliases: &["mydb_undo_txn_max_bytes"],
+        aliases: &["wb_undo_txn_max_bytes"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "undo_retention_guarantee",
-        env: "MYDB_UNDO_RETENTION_GUARANTEE",
+        env: "WB_UNDO_RETENTION_GUARANTEE",
         kind: OptionKind::Bool,
-        aliases: &["mydb_undo_retention_guarantee"],
+        aliases: &["wb_undo_retention_guarantee"],
         cli: false,
         sensitive: false,
     },
-    spec!("parallel_degree", "MYDB_PARALLEL_DEGREE", OptionKind::U64),
+    spec!("parallel_degree", "WB_PARALLEL_DEGREE", OptionKind::U64),
     spec!(
         "parallel_threshold_rows",
-        "MYDB_PARALLEL_THRESHOLD_ROWS",
+        "WB_PARALLEL_THRESHOLD_ROWS",
         OptionKind::U64
     ),
     spec!(
         "parallel_min_pages",
-        "MYDB_PARALLEL_MIN_PAGES",
+        "WB_PARALLEL_MIN_PAGES",
         OptionKind::U64
     ),
-    spec!(
-        "parallel_disable",
-        "MYDB_PARALLEL_DISABLE",
-        OptionKind::Bool
-    ),
+    spec!("parallel_disable", "WB_PARALLEL_DISABLE", OptionKind::Bool),
     spec!(
         "vectorized",
-        "MYDB_VECTORIZED",
+        "WB_VECTORIZED",
         OptionKind::Enum(&["off", "on", "auto"])
     ),
-    spec!("plan_cache", "MYDB_PLAN_CACHE", OptionKind::Bool),
-    spec!("hnsw_query_memo", "MYDB_HNSW_QUERY_MEMO", OptionKind::Bool),
+    spec!("plan_cache", "WB_PLAN_CACHE", OptionKind::Bool),
+    spec!("hnsw_query_memo", "WB_HNSW_QUERY_MEMO", OptionKind::Bool),
     OptionSpec {
         name: "query_mem_limit_mb",
-        env: "MYDB_QUERY_MEM_LIMIT_MB",
+        env: "WB_QUERY_MEM_LIMIT_MB",
         kind: OptionKind::Mebibytes,
-        aliases: &["mydb_query_mem_limit_mb"],
+        aliases: &["wb_query_mem_limit_mb"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "query_mem_quota_pct",
-        "MYDB_QUERY_MEM_QUOTA_PCT",
+        "WB_QUERY_MEM_QUOTA_PCT",
         OptionKind::U64Range(1, 100)
     ),
     OptionSpec {
         name: "process_mem_limit_mb",
-        env: "MYDB_PROCESS_MEM_LIMIT_MB",
+        env: "WB_PROCESS_MEM_LIMIT_MB",
         kind: OptionKind::Mebibytes,
-        aliases: &["mydb_process_mem_limit_mb"],
+        aliases: &["wb_process_mem_limit_mb"],
         cli: false,
         sensitive: false,
     },
     OptionSpec {
         name: "idle_memory_reclaim",
-        env: "MYDB_IDLE_MEMORY_RECLAIM",
+        env: "WB_IDLE_MEMORY_RECLAIM",
         kind: OptionKind::Bool,
-        aliases: &["mydb_idle_memory_reclaim"],
+        aliases: &["wb_idle_memory_reclaim"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "session_temp_table_limit",
-        "MYDB_SESSION_TEMP_TABLE_LIMIT",
+        "WB_SESSION_TEMP_TABLE_LIMIT",
         OptionKind::U64
     ),
     spec!(
         "session_temp_storage_limit_bytes",
-        "MYDB_SESSION_TEMP_STORAGE_LIMIT",
+        "WB_SESSION_TEMP_STORAGE_LIMIT",
         OptionKind::U64
     ),
     spec!(
         "session_temp_undo_limit_bytes",
-        "MYDB_SESSION_TEMP_UNDO_LIMIT",
+        "WB_SESSION_TEMP_UNDO_LIMIT",
         OptionKind::U64
     ),
     spec!(
         "temp_disk_limit_bytes",
-        "MYDB_TEMP_DISK_LIMIT",
+        "WB_TEMP_DISK_LIMIT",
         OptionKind::U64
     ),
     spec!(
         "temp_file_limit_per_query_bytes",
-        "MYDB_TEMP_FILE_LIMIT_PER_QUERY",
+        "WB_TEMP_FILE_LIMIT_PER_QUERY",
         OptionKind::U64
     ),
     spec!(
         "temp_disk_reserve_pct",
-        "MYDB_TEMP_DISK_RESERVE_PCT",
+        "WB_TEMP_DISK_RESERVE_PCT",
         OptionKind::U64Range(0, 90)
     ),
     spec!(
         "work_area_oversubscribe_pct",
-        "MYDB_WORK_AREA_OVERSUBSCRIBE_PCT",
+        "WB_WORK_AREA_OVERSUBSCRIBE_PCT",
         OptionKind::U64Range(100, 100_000)
     ),
     OptionSpec {
         name: "hash_join_mem_limit_mb",
-        env: "MYDB_HASH_JOIN_MEM_LIMIT_MB",
+        env: "WB_HASH_JOIN_MEM_LIMIT_MB",
         kind: OptionKind::Mebibytes,
-        aliases: &["mydb_hash_join_mem_limit_mb"],
+        aliases: &["wb_hash_join_mem_limit_mb"],
         cli: false,
         sensitive: false,
     },
     spec!(
         "hash_join_grace_partitions",
-        "MYDB_HASH_JOIN_GRACE_PARTITIONS",
+        "WB_HASH_JOIN_GRACE_PARTITIONS",
         OptionKind::U64Range(2, 256)
     ),
     spec!(
         "hash_join_grace_max_depth",
-        "MYDB_HASH_JOIN_GRACE_MAX_DEPTH",
+        "WB_HASH_JOIN_GRACE_MAX_DEPTH",
         OptionKind::U64Range(1, 8)
     ),
     spec!(
         "hash_join_parallelism",
-        "MYDB_HASH_JOIN_PARALLELISM",
+        "WB_HASH_JOIN_PARALLELISM",
         OptionKind::U64Range(1, 64)
     ),
     spec!(
         "hash_join_work_area",
-        "MYDB_HASH_JOIN_WORK_AREA",
+        "WB_HASH_JOIN_WORK_AREA",
         OptionKind::Bool
     ),
     spec!(
         "hash_join_fallback",
-        "MYDB_HASH_JOIN_FALLBACK",
+        "WB_HASH_JOIN_FALLBACK",
         OptionKind::Enum(&["chunked", "error"])
     ),
     spec!(
         "vector_storage",
-        "MYDB_VECTOR_STORAGE",
+        "WB_VECTOR_STORAGE",
         OptionKind::Enum(&["paged", "memory"])
     ),
     spec!(
         "max_connections",
-        "MYDB_MAX_CONNECTIONS",
+        "WB_MAX_CONNECTIONS",
         OptionKind::U64Range(1, 1_000_000)
     ),
     spec!(
         "max_allowed_packet",
-        "MYDB_MAX_ALLOWED_PACKET",
+        "WB_MAX_ALLOWED_PACKET",
         OptionKind::BytesRange(1024, 1024 * 1024 * 1024)
     ),
-    spec!("open_files_limit", "MYDB_OPEN_FILES_LIMIT", OptionKind::U64),
-    spec!("listen_backlog", "MYDB_LISTEN_BACKLOG", OptionKind::U64),
-    spec!(
-        "handshake_timeout",
-        "MYDB_HANDSHAKE_TIMEOUT",
-        OptionKind::U64
-    ),
+    spec!("open_files_limit", "WB_OPEN_FILES_LIMIT", OptionKind::U64),
+    spec!("listen_backlog", "WB_LISTEN_BACKLOG", OptionKind::U64),
+    spec!("handshake_timeout", "WB_HANDSHAKE_TIMEOUT", OptionKind::U64),
     OptionSpec {
         name: "root_password",
-        env: "MYDB_ROOT_PASSWORD",
+        env: "WB_ROOT_PASSWORD",
         kind: OptionKind::String,
         aliases: &[],
         cli: false,
@@ -912,7 +890,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     spec!(
         "default_auth_plugin",
-        "MYDB_DEFAULT_AUTH_PLUGIN",
+        "WB_DEFAULT_AUTH_PLUGIN",
         OptionKind::Enum(&[
             "caching_sha2_password",
             "mysql_native_password",
@@ -921,14 +899,14 @@ static OPTION_SPECS: &[OptionSpec] = &[
     ),
     spec!(
         "repl_source_host",
-        "MYDB_REPL_SOURCE_HOST",
+        "WB_REPL_SOURCE_HOST",
         OptionKind::NonEmpty
     ),
-    spec!("repl_source_port", "MYDB_REPL_SOURCE_PORT", OptionKind::U16),
-    spec!("repl_user", "MYDB_REPL_USER", OptionKind::NonEmpty),
+    spec!("repl_source_port", "WB_REPL_SOURCE_PORT", OptionKind::U16),
+    spec!("repl_user", "WB_REPL_USER", OptionKind::NonEmpty),
     OptionSpec {
         name: "repl_password",
-        env: "MYDB_REPL_PASSWORD",
+        env: "WB_REPL_PASSWORD",
         kind: OptionKind::String,
         aliases: &[],
         cli: false,
@@ -936,61 +914,61 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     spec!(
         "repl_source_log_file",
-        "MYDB_REPL_SOURCE_LOG_FILE",
+        "WB_REPL_SOURCE_LOG_FILE",
         OptionKind::String
     ),
     spec!(
         "repl_source_log_pos",
-        "MYDB_REPL_SOURCE_LOG_POS",
+        "WB_REPL_SOURCE_LOG_POS",
         OptionKind::U64
     ),
-    spec!("repl_server_id", "MYDB_REPL_SERVER_ID", OptionKind::U32),
+    spec!("repl_server_id", "WB_REPL_SERVER_ID", OptionKind::U32),
     spec!(
         "repl_auto_position",
-        "MYDB_REPL_AUTO_POSITION",
+        "WB_REPL_AUTO_POSITION",
         OptionKind::Bool
     ),
     spec!(
         "repl_connect_retry_ms",
-        "MYDB_REPL_CONNECT_RETRY_MS",
+        "WB_REPL_CONNECT_RETRY_MS",
         OptionKind::U64
     ),
     spec!(
         "repl_relay_sync_txns",
-        "MYDB_REPL_RELAY_SYNC_TXNS",
+        "WB_REPL_RELAY_SYNC_TXNS",
         OptionKind::U64Range(1, 1_000_000)
     ),
     spec!(
         "repl_relay_sync_interval_ms",
-        "MYDB_REPL_RELAY_SYNC_INTERVAL_MS",
+        "WB_REPL_RELAY_SYNC_INTERVAL_MS",
         OptionKind::U64Range(1, 60_000)
     ),
     spec!(
         "repl_progress_sync_txns",
-        "MYDB_REPL_PROGRESS_SYNC_TXNS",
+        "WB_REPL_PROGRESS_SYNC_TXNS",
         OptionKind::U64Range(1, 1_000_000)
     ),
     spec!(
         "repl_progress_sync_interval_ms",
-        "MYDB_REPL_PROGRESS_SYNC_INTERVAL_MS",
+        "WB_REPL_PROGRESS_SYNC_INTERVAL_MS",
         OptionKind::U64Range(1, 60_000)
     ),
     spec!(
         "repl_apply_batch_txns",
-        "MYDB_REPL_APPLY_BATCH_TXNS",
+        "WB_REPL_APPLY_BATCH_TXNS",
         OptionKind::U64Range(1, 1_000_000)
     ),
     spec!(
         "repl_apply_batch_bytes",
-        "MYDB_REPL_APPLY_BATCH_BYTES",
+        "WB_REPL_APPLY_BATCH_BYTES",
         OptionKind::BytesRange(1, 1_099_511_627_776)
     ),
-    spec!("repl_do_db", "MYDB_REPL_DO_DB", OptionKind::String),
-    spec!("repl_ignore_db", "MYDB_REPL_IGNORE_DB", OptionKind::String),
-    spec!("repl_channel", "MYDB_REPL_CHANNEL", OptionKind::String),
+    spec!("repl_do_db", "WB_REPL_DO_DB", OptionKind::String),
+    spec!("repl_ignore_db", "WB_REPL_IGNORE_DB", OptionKind::String),
+    spec!("repl_channel", "WB_REPL_CHANNEL", OptionKind::String),
     spec!(
         "repl_ssl_mode",
-        "MYDB_REPL_SSL_MODE",
+        "WB_REPL_SSL_MODE",
         OptionKind::Enum(&[
             "DISABLED",
             "PREFERRED",
@@ -999,30 +977,26 @@ static OPTION_SPECS: &[OptionSpec] = &[
             "VERIFY_IDENTITY"
         ])
     ),
-    spec!("repl_ssl_ca", "MYDB_REPL_SSL_CA", OptionKind::NonEmpty),
-    spec!("repl_ssl_cert", "MYDB_REPL_SSL_CERT", OptionKind::NonEmpty),
+    spec!("repl_ssl_ca", "WB_REPL_SSL_CA", OptionKind::NonEmpty),
+    spec!("repl_ssl_cert", "WB_REPL_SSL_CERT", OptionKind::NonEmpty),
     OptionSpec {
         name: "repl_ssl_key",
-        env: "MYDB_REPL_SSL_KEY",
+        env: "WB_REPL_SSL_KEY",
         kind: OptionKind::NonEmpty,
         aliases: &[],
         cli: false,
         sensitive: true,
     },
-    spec!(
-        "repl_ssl_cipher",
-        "MYDB_REPL_SSL_CIPHER",
-        OptionKind::String
-    ),
-    spec!("repl_auto_start", "MYDB_REPL_AUTO_START", OptionKind::Bool),
+    spec!("repl_ssl_cipher", "WB_REPL_SSL_CIPHER", OptionKind::String),
+    spec!("repl_auto_start", "WB_REPL_AUTO_START", OptionKind::Bool),
     spec!(
         "repl_require_secure_transport",
-        "MYDB_REPL_REQUIRE_SECURE_TRANSPORT",
+        "WB_REPL_REQUIRE_SECURE_TRANSPORT",
         OptionKind::Bool
     ),
     spec!(
         "repl_mode",
-        "MYDB_REPL_MODE",
+        "WB_REPL_MODE",
         OptionKind::Enum(&[
             "async",
             "asynchronous",
@@ -1033,7 +1007,7 @@ static OPTION_SPECS: &[OptionSpec] = &[
     ),
     spec!(
         "role",
-        "MYDB_ROLE",
+        "WB_ROLE",
         OptionKind::Enum(&[
             "standalone",
             "auto",
@@ -1046,81 +1020,65 @@ static OPTION_SPECS: &[OptionSpec] = &[
     ),
     spec!(
         "sequence_sync_policy",
-        "MYDB_SEQUENCE_SYNC_POLICY",
+        "WB_SEQUENCE_SYNC_POLICY",
         OptionKind::Enum(&["local", "remote_apply"])
     ),
     spec!(
         "sequence_sync_replicas",
-        "MYDB_SEQUENCE_SYNC_REPLICAS",
+        "WB_SEQUENCE_SYNC_REPLICAS",
         OptionKind::NonEmpty
     ),
     spec!(
         "sequence_wal_batch",
-        "MYDB_SEQUENCE_WAL_BATCH",
+        "WB_SEQUENCE_WAL_BATCH",
         OptionKind::U64Range(1, i64::MAX as u64)
     ),
-    spec!(
-        "repl_bind_host",
-        "MYDB_REPL_BIND_HOST",
-        OptionKind::NonEmpty
-    ),
+    spec!("repl_bind_host", "WB_REPL_BIND_HOST", OptionKind::NonEmpty),
     spec!(
         "repl_master_host",
-        "MYDB_REPL_MASTER_HOST",
+        "WB_REPL_MASTER_HOST",
         OptionKind::NonEmpty
     ),
-    spec!("repl_master_port", "MYDB_REPL_MASTER_PORT", OptionKind::U16),
-    spec!("repl_port", "MYDB_REPL_PORT", OptionKind::U16),
+    spec!("repl_master_port", "WB_REPL_MASTER_PORT", OptionKind::U16),
+    spec!("repl_port", "WB_REPL_PORT", OptionKind::U16),
     spec!(
         "repl_semi_sync_timeout_ms",
-        "MYDB_REPL_SEMI_SYNC_TIMEOUT_MS",
+        "WB_REPL_SEMI_SYNC_TIMEOUT_MS",
         OptionKind::U64
     ),
     spec!(
         "repl_semi_sync_wait_count",
-        "MYDB_REPL_SEMI_SYNC_WAIT_COUNT",
+        "WB_REPL_SEMI_SYNC_WAIT_COUNT",
         OptionKind::U64
     ),
-    spec!(
-        "repl_heartbeat_ms",
-        "MYDB_REPL_HEARTBEAT_MS",
-        OptionKind::U64
-    ),
-    spec!(
-        "repl_reconnect_ms",
-        "MYDB_REPL_RECONNECT_MS",
-        OptionKind::U64
-    ),
-    spec!(
-        "repl_chunk_bytes",
-        "MYDB_REPL_CHUNK_BYTES",
-        OptionKind::Bytes
-    ),
+    spec!("repl_heartbeat_ms", "WB_REPL_HEARTBEAT_MS", OptionKind::U64),
+    spec!("repl_reconnect_ms", "WB_REPL_RECONNECT_MS", OptionKind::U64),
+    spec!("repl_chunk_bytes", "WB_REPL_CHUNK_BYTES", OptionKind::Bytes),
     spec!(
         "repl_slot_timeout_ms",
-        "MYDB_REPL_SLOT_TIMEOUT_MS",
+        "WB_REPL_SLOT_TIMEOUT_MS",
         OptionKind::U64
     ),
     spec!(
         "repl_max_inflight_bytes",
-        "MYDB_REPL_MAX_INFLIGHT_BYTES",
+        "WB_REPL_MAX_INFLIGHT_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         "repl_max_retained_bytes",
-        "MYDB_REPL_MAX_RETAINED_BYTES",
+        "WB_REPL_MAX_RETAINED_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         "repl_tls_mode",
-        "MYDB_REPL_TLS_MODE",
+        "WB_REPL_TLS_MODE",
         OptionKind::Enum(&["auto", "disabled", "verify_identity"])
     ),
-    spec!("repl_tls_ca", "MYDB_REPL_TLS_CA", OptionKind::NonEmpty),
-    spec!("repl_tls_cert", "MYDB_REPL_TLS_CERT", OptionKind::NonEmpty),
+    spec!("repl_tls_ca", "WB_REPL_TLS_CA", OptionKind::NonEmpty),
+    spec!("repl_tls_cert", "WB_REPL_TLS_CERT", OptionKind::NonEmpty),
     OptionSpec {
         name: "repl_tls_key",
-        env: "MYDB_REPL_TLS_KEY",
+        env: "WB_REPL_TLS_KEY",
         kind: OptionKind::NonEmpty,
         aliases: &[],
         cli: false,
@@ -1128,110 +1086,110 @@ static OPTION_SPECS: &[OptionSpec] = &[
     },
     spec!(
         "repl_tls_server_name",
-        "MYDB_REPL_TLS_SERVER_NAME",
+        "WB_REPL_TLS_SERVER_NAME",
         OptionKind::NonEmpty
     ),
     spec!(
         "repl_max_connections",
-        "MYDB_REPL_MAX_CONNECTIONS",
+        "WB_REPL_MAX_CONNECTIONS",
         OptionKind::U64
     ),
     spec!(
         "repl_max_base_backups",
-        "MYDB_REPL_MAX_BASE_BACKUPS",
+        "WB_REPL_MAX_BASE_BACKUPS",
         OptionKind::U64
     ),
     spec!(
         "repl_apply_queue_bytes",
-        "MYDB_REPL_APPLY_QUEUE_BYTES",
+        "WB_REPL_APPLY_QUEUE_BYTES",
         OptionKind::Bytes
     ),
     spec!(
         "repl_bootstrap_max_attempts",
-        "MYDB_REPL_BOOTSTRAP_MAX_ATTEMPTS",
+        "WB_REPL_BOOTSTRAP_MAX_ATTEMPTS",
         OptionKind::U32
     ),
     spec!(
         "repl_base_backup_drain_ms",
-        "MYDB_REPL_BASE_BACKUP_DRAIN_MS",
+        "WB_REPL_BASE_BACKUP_DRAIN_MS",
         OptionKind::U64
     ),
     spec!(
         "repl_base_backup_disk_reserve_pct",
-        "MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT",
+        "WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT",
         OptionKind::U64
     ),
     spec!(
         cli,
         "backup_repository",
-        "MYDB_BACKUP_REPOSITORY",
+        "WB_BACKUP_REPOSITORY",
         OptionKind::NonEmpty
     ),
-    spec!(cli, "base", "MYDB_BACKUP_BASE", OptionKind::NonEmpty),
+    spec!(cli, "base", "WB_BACKUP_BASE", OptionKind::NonEmpty),
     spec!(
         cli,
         "runtime_dir",
-        "MYDB_BACKUP_RUNTIME_DIR",
+        "WB_BACKUP_RUNTIME_DIR",
         OptionKind::NonEmpty
     ),
     spec!(
         "backup_workers",
-        "MYDB_BACKUP_WORKERS",
+        "WB_BACKUP_WORKERS",
         OptionKind::U64Range(1, 8)
     ),
     spec!(
         "backup_queue_capacity",
-        "MYDB_BACKUP_QUEUE_CAPACITY",
+        "WB_BACKUP_QUEUE_CAPACITY",
         OptionKind::U64Range(1, 256)
     ),
     spec!(
         "backup_copy_threads",
-        "MYDB_BACKUP_COPY_THREADS",
+        "WB_BACKUP_COPY_THREADS",
         OptionKind::U64Range(1, 64)
     ),
     spec!(
         "backup_open_files",
-        "MYDB_BACKUP_OPEN_FILES",
+        "WB_BACKUP_OPEN_FILES",
         OptionKind::U64Range(16, 4096)
     ),
     spec!(
         "backup_bandwidth_bytes_per_sec",
-        "MYDB_BACKUP_BANDWIDTH_BYTES_PER_SEC",
+        "WB_BACKUP_BANDWIDTH_BYTES_PER_SEC",
         OptionKind::U64
     ),
     spec!(
         "backup_chunk_memory_bytes",
-        "MYDB_BACKUP_CHUNK_MEMORY_BYTES",
+        "WB_BACKUP_CHUNK_MEMORY_BYTES",
         OptionKind::U64Range(8 << 20, 1 << 30)
     ),
     spec!(
         "backup_spool_limit_bytes",
-        "MYDB_BACKUP_SPOOL_LIMIT_BYTES",
+        "WB_BACKUP_SPOOL_LIMIT_BYTES",
         OptionKind::U64Range(4 << 20, u64::MAX)
     ),
     spec!(
         "backup_foreground_commit_target_us",
-        "MYDB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
+        "WB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
         OptionKind::U64Range(0, 60_000_000)
     ),
     spec!(
         "backup_freeze_budget_ms",
-        "MYDB_BACKUP_FREEZE_BUDGET_MS",
+        "WB_BACKUP_FREEZE_BUDGET_MS",
         OptionKind::U64Range(1, 30000)
     ),
     spec!(
         "object_store_config",
-        "MYDB_OBJECT_STORE_CONFIG",
+        "WB_OBJECT_STORE_CONFIG",
         OptionKind::NonEmpty
     ),
     spec!(
         "backup_remote_spool_dir",
-        "MYDB_BACKUP_REMOTE_SPOOL_DIR",
+        "WB_BACKUP_REMOTE_SPOOL_DIR",
         OptionKind::NonEmpty
     ),
     OptionSpec {
         name: "backup_key_file",
-        env: "MYDB_BACKUP_KEY_FILE",
+        env: "WB_BACKUP_KEY_FILE",
         kind: OptionKind::NonEmpty,
         aliases: &[],
         cli: false,
@@ -1248,7 +1206,7 @@ fn startup_environment(
 ) -> HashMap<std::ffi::OsString, std::ffi::OsString> {
     let mut snapshot = environment
         .into_iter()
-        .filter(|(key, _)| key.to_str().is_some_and(|key| key.starts_with("MYDB_")))
+        .filter(|(key, _)| key.to_str().is_some_and(|key| key.starts_with("WB_")))
         .collect::<HashMap<_, _>>();
     snapshot.extend(
         overrides
@@ -1260,10 +1218,7 @@ fn startup_environment(
 
 /// Read a stable startup option without mutating the OS environment.
 pub fn var(key: &str) -> Result<String, std::env::VarError> {
-    if let Some(snapshot) = STARTUP_ENVIRONMENT
-        .get()
-        .filter(|_| key.starts_with("MYDB_"))
-    {
+    if let Some(snapshot) = STARTUP_ENVIRONMENT.get().filter(|_| key.starts_with("WB_")) {
         return snapshot
             .get(std::ffi::OsStr::new(key))
             .ok_or(std::env::VarError::NotPresent)
@@ -1278,10 +1233,7 @@ pub fn var(key: &str) -> Result<String, std::env::VarError> {
 }
 
 pub fn var_os(key: &str) -> Option<std::ffi::OsString> {
-    if let Some(snapshot) = STARTUP_ENVIRONMENT
-        .get()
-        .filter(|_| key.starts_with("MYDB_"))
-    {
+    if let Some(snapshot) = STARTUP_ENVIRONMENT.get().filter(|_| key.starts_with("WB_")) {
         return snapshot.get(std::ffi::OsStr::new(key)).cloned();
     }
     std::env::var_os(key)
@@ -1291,14 +1243,15 @@ pub fn var_os(key: &str) -> Option<std::ffi::OsString> {
 /// the immutable startup overlay. Must run before any worker thread starts.
 pub fn bootstrap(args: &[String]) -> Result<StartupConfig, ConfigError> {
     let (config_path, help) = scan_config_path(args)?;
+    reject_legacy_environment(std::env::vars_os().map(|(key, _)| key))?;
     let entries = match &config_path {
         Some(path) => read_option_file(path)?,
         None => Vec::new(),
     };
     let env = snapshot_environment()?;
-    if std::env::var_os("MYDB_HNSW_QUANTIZE").is_some() {
+    if std::env::var_os("WB_HNSW_QUANTIZE").is_some() {
         return Err(ConfigError::new(
-            "MYDB_HNSW_QUANTIZE was removed; use WITH (quantization=sq8) on each vector index",
+            "WB_HNSW_QUANTIZE was removed; use WITH (quantization=sq8) on each vector index",
         ));
     }
     let mut resolved = resolve_fixed_entries(&entries, &env).map_err(|err| match &config_path {
@@ -1331,6 +1284,19 @@ pub fn bootstrap(args: &[String]) -> Result<StartupConfig, ConfigError> {
         sysvars,
         help,
     })
+}
+
+fn reject_legacy_environment(
+    keys: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<(), ConfigError> {
+    for key in keys {
+        if let Some(suffix) = key.to_str().and_then(|key| key.strip_prefix("MYDB_")) {
+            return Err(ConfigError::new(format!(
+                "environment variable MYDB_{suffix} is no longer supported; use WB_{suffix}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn snapshot_environment() -> Result<BTreeMap<String, String>, ConfigError> {
@@ -1447,7 +1413,14 @@ fn parse_option_file(bytes: &[u8], path: &Path) -> Result<Vec<Entry>, ConfigErro
             }
             group = Some(match name.as_str() {
                 "mysqld" => Group::Mysqld,
-                "mydb" => Group::Mydb,
+                "wodenbase" => Group::Wb,
+                "mydb" => {
+                    return Err(at(
+                        path,
+                        line_no,
+                        "[mydb] is no longer supported; use [wodenbase]",
+                    ))
+                }
                 _ => Group::Ignored,
             });
             continue;
@@ -1529,7 +1502,7 @@ fn resolve_fixed_entries(
     env: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>, ConfigError> {
     let mut file_values: HashMap<&'static str, (&Entry, String)> = HashMap::new();
-    for wanted_group in [Group::Mysqld, Group::Mydb] {
+    for wanted_group in [Group::Mysqld, Group::Wb] {
         for entry in entries.iter().filter(|entry| entry.group == wanted_group) {
             let Some((spec, inverted)) = find_spec(&entry.key) else {
                 continue;
@@ -1641,21 +1614,21 @@ fn validate_cross_options(
             })
             .unwrap_or(Ok(default))
     };
-    let high = workload_number("MYDB_WORKLOAD_HIGH_COST_LIMIT", 100.0)?;
-    let normal = workload_number("MYDB_WORKLOAD_NORMAL_COST_LIMIT", 10_000.0)?;
+    let high = workload_number("WB_WORKLOAD_HIGH_COST_LIMIT", 100.0)?;
+    let normal = workload_number("WB_WORKLOAD_NORMAL_COST_LIMIT", 10_000.0)?;
     if high >= normal {
         return Err(ConfigError::new(
             "workload_high_cost_limit must be less than workload_normal_cost_limit",
         ));
     }
-    let cert = effective("MYDB_SSL_CERT");
-    let key = effective("MYDB_SSL_KEY");
+    let cert = effective("WB_SSL_CERT");
+    let key = effective("WB_SSL_KEY");
     if cert.is_some() != key.is_some() {
         return Err(ConfigError::new(
             "ssl_cert and ssl_key must be configured together",
         ));
     }
-    let disabled = effective("MYDB_SSL_MODE")
+    let disabled = effective("WB_SSL_MODE")
         .map(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -1668,9 +1641,9 @@ fn validate_cross_options(
             "ssl_mode=disabled cannot be combined with ssl_cert/ssl_key",
         ));
     }
-    let repl_ca = effective("MYDB_REPL_TLS_CA");
-    let repl_cert = effective("MYDB_REPL_TLS_CERT");
-    let repl_key = effective("MYDB_REPL_TLS_KEY");
+    let repl_ca = effective("WB_REPL_TLS_CA");
+    let repl_cert = effective("WB_REPL_TLS_CERT");
+    let repl_key = effective("WB_REPL_TLS_KEY");
     let repl_count = usize::from(repl_ca.is_some())
         + usize::from(repl_cert.is_some())
         + usize::from(repl_key.is_some());
@@ -1692,7 +1665,7 @@ fn resolve_sysvar_entries(
     let mut selected: HashMap<String, (&Entry, SysVarValue)> = HashMap::new();
     let mut provenance = HashMap::new();
     let mut warnings = Vec::new();
-    for wanted_group in [Group::Mysqld, Group::Mydb] {
+    for wanted_group in [Group::Mysqld, Group::Wb] {
         for entry in entries.iter().filter(|entry| entry.group == wanted_group) {
             if let Some((spec, _)) = find_spec(&entry.key) {
                 if !env.contains_key(spec.env) {
@@ -1710,11 +1683,11 @@ fn resolve_sysvar_entries(
                 }
                 continue;
             }
-            // A registered `mydb_foo` variable may be written either by its
+            // A registered `wb_foo` variable may be written either by its
             // formal sysvar name or by the option-file spelling obtained from
-            // `MYDB_FOO` (`foo`).  The registry lookup is the whitelist: this
-            // does not expose arbitrary MYDB_* debug/fault environment knobs.
-            let prefixed_name = format!("mydb_{}", entry.key);
+            // `WB_FOO` (`foo`).  The registry lookup is the whitelist: this
+            // does not expose arbitrary WB_* debug/fault environment knobs.
+            let prefixed_name = format!("wb_{}", entry.key);
             let Some(var) = registry
                 .get(&entry.key)
                 .or_else(|| registry.get(&prefixed_name))
@@ -1722,9 +1695,9 @@ fn resolve_sysvar_entries(
                 let location = path
                     .map(|p| format!("{}:{}", p.display(), entry.line))
                     .unwrap_or_else(|| format!("line {}", entry.line));
-                if entry.group == Group::Mydb {
+                if entry.group == Group::Wb {
                     return Err(ConfigError::new(format!(
-                        "{location}: unknown option '{}' in [mydb]",
+                        "{location}: unknown option '{}' in [wodenbase]",
                         entry.key
                     )));
                 }
@@ -1742,7 +1715,7 @@ fn resolve_sysvar_entries(
                     "option '{}' cannot be assigned at server startup",
                     entry.key
                 );
-                if entry.group == Group::Mydb {
+                if entry.group == Group::Wb {
                     return Err(ConfigError::new(format!("{location}: {message}")));
                 }
                 warnings.push(format!("{location}: ignoring {message}"));
@@ -1945,9 +1918,9 @@ fn normalize_sysvar_bool(data_type: &DataType, raw: &str) -> String {
 }
 
 fn sysvar_env_name(name: &str) -> Option<String> {
-    let suffix = name.strip_prefix("mydb_")?;
+    let suffix = name.strip_prefix("wb_")?;
     Some(format!(
-        "MYDB_{}",
+        "WB_{}",
         suffix.replace('.', "_").to_ascii_uppercase()
     ))
 }
@@ -1976,6 +1949,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_product_configuration_is_rejected_explicitly() {
+        for group in ["mydb", "MYDB", "MyDb"] {
+            let error = parse(format!("[{group}]\nport=3307\n").as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("use [wodenbase]"));
+        }
+        let error = reject_legacy_environment(["MYDB_ROOT_PASSWORD".into()]).unwrap_err();
+        assert!(error.to_string().contains("use WB_ROOT_PASSWORD"));
+        reject_legacy_environment(["WB_ROOT_PASSWORD".into(), "MYSQL_PWD".into()]).unwrap();
+    }
+
+    #[test]
     fn workload_cost_options_validate_individually_and_together() {
         for key in ["workload_high_cost_limit", "workload_normal_cost_limit"] {
             let spec = OPTION_SPECS.iter().find(|spec| spec.name == key).unwrap();
@@ -1993,12 +1977,9 @@ mod tests {
             ("101", "100", false),
         ] {
             let values = BTreeMap::from([
+                ("WB_WORKLOAD_HIGH_COST_LIMIT".to_string(), high.to_string()),
                 (
-                    "MYDB_WORKLOAD_HIGH_COST_LIMIT".to_string(),
-                    high.to_string(),
-                ),
-                (
-                    "MYDB_WORKLOAD_NORMAL_COST_LIMIT".to_string(),
+                    "WB_WORKLOAD_NORMAL_COST_LIMIT".to_string(),
                     normal.to_string(),
                 ),
             ]);
@@ -2011,15 +1992,14 @@ mod tests {
 
     #[test]
     fn release_audit_20261203_tcp_port_rejects_zero_in_config_and_environment() {
-        let entries = parse(b"[mydb]\nport=0\n").unwrap();
+        let entries = parse(b"[wodenbase]\nport=0\n").unwrap();
         assert!(resolve_fixed_entries(&entries, &BTreeMap::new()).is_err());
         assert!(
-            resolve_fixed_entries(&[], &BTreeMap::from([("MYDB_PORT".into(), "0".into())]))
-                .is_err()
+            resolve_fixed_entries(&[], &BTreeMap::from([("WB_PORT".into(), "0".into())])).is_err()
         );
         for port in ["1", "65535"] {
             assert!(resolve_fixed_entries(
-                &parse(format!("[mydb]\nport={port}\n").as_bytes()).unwrap(),
+                &parse(format!("[wodenbase]\nport={port}\n").as_bytes()).unwrap(),
                 &BTreeMap::new()
             )
             .is_ok());
@@ -2040,7 +2020,7 @@ mod tests {
                 log-error = "logs/my # error.log"
                 [client]
                 password=ignored
-                [mydb]
+                [wodenbase]
                 data-dir = 'var\sdata'
             "#,
         )
@@ -2056,25 +2036,24 @@ mod tests {
 
     #[test]
     fn wal_write_buffer_config_accepts_alias_and_validates_size() {
-        for name in ["wal_write_buffer_bytes", "mydb_wal_write_buffer_bytes"] {
-            let entries = parse(format!("[mydb]\n{name}=2M\n").as_bytes()).unwrap();
+        for name in ["wal_write_buffer_bytes", "wb_wal_write_buffer_bytes"] {
+            let entries = parse(format!("[wodenbase]\n{name}=2M\n").as_bytes()).unwrap();
             let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
             assert_eq!(
                 resolved
-                    .get("MYDB_WAL_WRITE_BUFFER_BYTES")
+                    .get("WB_WAL_WRITE_BUFFER_BYTES")
                     .map(String::as_str),
                 Some("2097152")
             );
-            let env =
-                BTreeMap::from([("MYDB_WAL_WRITE_BUFFER_BYTES".to_owned(), "4096".to_owned())]);
+            let env = BTreeMap::from([("WB_WAL_WRITE_BUFFER_BYTES".to_owned(), "4096".to_owned())]);
             assert_eq!(
-                resolve_fixed_entries(&entries, &env).unwrap()["MYDB_WAL_WRITE_BUFFER_BYTES"],
+                resolve_fixed_entries(&entries, &env).unwrap()["WB_WAL_WRITE_BUFFER_BYTES"],
                 "4096"
             );
         }
         for raw in ["-1", "2G", "abc"] {
             let entries =
-                parse(format!("[mydb]\nwal_write_buffer_bytes={raw}\n").as_bytes()).unwrap();
+                parse(format!("[wodenbase]\nwal_write_buffer_bytes={raw}\n").as_bytes()).unwrap();
             assert!(resolve_fixed_entries(&entries, &BTreeMap::new()).is_err());
         }
     }
@@ -2082,23 +2061,23 @@ mod tests {
     #[test]
     fn rejects_invalid_utf8_and_include() {
         assert!(parse(&[0xff]).unwrap_err().to_string().contains("UTF-8"));
-        let err = parse(b"[mydb]\n!include other.cnf\n").unwrap_err();
+        let err = parse(b"[wodenbase]\n!include other.cnf\n").unwrap_err();
         assert!(err.to_string().contains("include directives"));
     }
 
     #[test]
-    fn mydb_group_wins_regardless_of_textual_order() {
-        let entries = parse(b"[mydb]\nport=4406\n[mysqld]\nport=3307\n").unwrap();
+    fn wb_group_wins_regardless_of_textual_order() {
+        let entries = parse(b"[wodenbase]\nport=4406\n[mysqld]\nport=3307\n").unwrap();
         let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
-        assert_eq!(resolved.get("MYDB_PORT").map(String::as_str), Some("4406"));
+        assert_eq!(resolved.get("WB_PORT").map(String::as_str), Some("4406"));
     }
 
     #[test]
     fn environment_wins_over_file() {
-        let entries = parse(b"[mydb]\nport=4406\n").unwrap();
-        let env = BTreeMap::from([("MYDB_PORT".to_string(), "5506".to_string())]);
+        let entries = parse(b"[wodenbase]\nport=4406\n").unwrap();
+        let env = BTreeMap::from([("WB_PORT".to_string(), "5506".to_string())]);
         let resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        assert_eq!(resolved["MYDB_PORT"], "5506");
+        assert_eq!(resolved["WB_PORT"], "5506");
     }
 
     #[test]
@@ -2106,77 +2085,75 @@ mod tests {
         use std::ffi::{OsStr, OsString};
         let snapshot = startup_environment(
             [
-                (OsString::from("MYDB_PORT"), OsString::from("5506")),
-                (OsString::from("MYDB_INLJ_BATCH"), OsString::from("off")),
+                (OsString::from("WB_PORT"), OsString::from("5506")),
+                (OsString::from("WB_INLJ_BATCH"), OsString::from("off")),
                 (OsString::from("PATH"), OsString::from("unrelated")),
             ],
-            &BTreeMap::from([("MYDB_PORT".into(), "6606".into())]),
+            &BTreeMap::from([("WB_PORT".into(), "6606".into())]),
         );
         assert_eq!(
-            snapshot.get(OsStr::new("MYDB_PORT")),
+            snapshot.get(OsStr::new("WB_PORT")),
             Some(&OsString::from("6606"))
         );
         assert_eq!(
-            snapshot.get(OsStr::new("MYDB_INLJ_BATCH")),
+            snapshot.get(OsStr::new("WB_INLJ_BATCH")),
             Some(&OsString::from("off"))
         );
-        assert!(!snapshot.contains_key(OsStr::new("MYDB_UNSET_OPTION")));
+        assert!(!snapshot.contains_key(OsStr::new("WB_UNSET_OPTION")));
         assert!(!snapshot.contains_key(OsStr::new("PATH")));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
             let raw = OsString::from_vec(vec![0xff]);
             let snapshot = startup_environment(
-                [(OsString::from("MYDB_OPAQUE_PATH"), raw.clone())],
+                [(OsString::from("WB_OPAQUE_PATH"), raw.clone())],
                 &BTreeMap::new(),
             );
-            assert_eq!(snapshot.get(OsStr::new("MYDB_OPAQUE_PATH")), Some(&raw));
+            assert_eq!(snapshot.get(OsStr::new("WB_OPAQUE_PATH")), Some(&raw));
         }
     }
 
     #[test]
     fn spill_governance_options_validate_and_environment_wins() {
         let entries = parse(
-            b"[mydb]\ntemp_disk_limit_bytes=1048576\ntemp_file_limit_per_query_bytes=65536\ntemp_disk_reserve_pct=25\nwork_area_oversubscribe_pct=150\n",
+            b"[wodenbase]\ntemp_disk_limit_bytes=1048576\ntemp_file_limit_per_query_bytes=65536\ntemp_disk_reserve_pct=25\nwork_area_oversubscribe_pct=150\n",
         )
         .unwrap();
         let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
         assert_eq!(
-            resolved.get("MYDB_TEMP_DISK_LIMIT").map(String::as_str),
+            resolved.get("WB_TEMP_DISK_LIMIT").map(String::as_str),
             Some("1048576")
         );
         assert_eq!(
             resolved
-                .get("MYDB_TEMP_FILE_LIMIT_PER_QUERY")
+                .get("WB_TEMP_FILE_LIMIT_PER_QUERY")
                 .map(String::as_str),
             Some("65536")
         );
         assert_eq!(
-            resolved
-                .get("MYDB_TEMP_DISK_RESERVE_PCT")
-                .map(String::as_str),
+            resolved.get("WB_TEMP_DISK_RESERVE_PCT").map(String::as_str),
             Some("25")
         );
         assert_eq!(
             resolved
-                .get("MYDB_WORK_AREA_OVERSUBSCRIBE_PCT")
+                .get("WB_WORK_AREA_OVERSUBSCRIBE_PCT")
                 .map(String::as_str),
             Some("150")
         );
 
-        let env = BTreeMap::from([("MYDB_TEMP_DISK_LIMIT".to_string(), "2048".to_string())]);
+        let env = BTreeMap::from([("WB_TEMP_DISK_LIMIT".to_string(), "2048".to_string())]);
         let resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        assert_eq!(resolved["MYDB_TEMP_DISK_LIMIT"], "2048");
+        assert_eq!(resolved["WB_TEMP_DISK_LIMIT"], "2048");
 
-        let bad = parse(b"[mydb]\ntemp_disk_reserve_pct=91\n").unwrap();
+        let bad = parse(b"[wodenbase]\ntemp_disk_reserve_pct=91\n").unwrap();
         assert!(resolve_fixed_entries(&bad, &BTreeMap::new()).is_err());
     }
 
     #[test]
     fn cli_wins_and_missing_values_are_rejected() {
-        let mut resolved = BTreeMap::from([("MYDB_PORT".to_string(), "3307".to_string())]);
+        let mut resolved = BTreeMap::from([("WB_PORT".to_string(), "3307".to_string())]);
         apply_cli(&["--port=4406".to_string()], &mut resolved).unwrap();
-        assert_eq!(resolved.get("MYDB_PORT").map(String::as_str), Some("4406"));
+        assert_eq!(resolved.get("WB_PORT").map(String::as_str), Some("4406"));
 
         let err = apply_cli(
             &["--port".to_string(), "--host".to_string()],
@@ -2190,17 +2167,18 @@ mod tests {
     #[test]
     fn zone_map_global_switch_configuration() {
         let entries =
-            parse(b"[mydb]\nmydb_zone_map_enabled=off\n[mysqld]\nzone_map_enabled=on\n").unwrap();
+            parse(b"[wodenbase]\nwb_zone_map_enabled=off\n[mysqld]\nzone_map_enabled=on\n")
+                .unwrap();
         let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
-        assert_eq!(resolved["MYDB_ZONE_MAP_ENABLED"], "OFF");
-        let env = BTreeMap::from([("MYDB_ZONE_MAP_ENABLED".into(), "yes".into())]);
+        assert_eq!(resolved["WB_ZONE_MAP_ENABLED"], "OFF");
+        let env = BTreeMap::from([("WB_ZONE_MAP_ENABLED".into(), "yes".into())]);
         assert_eq!(
-            resolve_fixed_entries(&entries, &env).unwrap()["MYDB_ZONE_MAP_ENABLED"],
+            resolve_fixed_entries(&entries, &env).unwrap()["WB_ZONE_MAP_ENABLED"],
             "ON"
         );
-        let env = BTreeMap::from([("MYDB_ZONE_MAP_ENABLED".into(), "invalid".into())]);
+        let env = BTreeMap::from([("WB_ZONE_MAP_ENABLED".into(), "invalid".into())]);
         assert!(resolve_fixed_entries(&entries, &env).is_err());
-        let invalid = parse(b"[mydb]\nzone_map_enabled=invalid\n").unwrap();
+        let invalid = parse(b"[wodenbase]\nzone_map_enabled=invalid\n").unwrap();
         assert!(resolve_fixed_entries(&invalid, &BTreeMap::new()).is_err());
     }
 
@@ -2219,7 +2197,7 @@ mod tests {
         assert_eq!(invert_bool("yes").as_deref(), Some("OFF"));
 
         let redo = find_spec("redo_enabled").unwrap().0;
-        assert_eq!(redo.env, "MYDB_REDO_ENABLED");
+        assert_eq!(redo.env, "WB_REDO_ENABLED");
         assert_eq!(validate_spec(redo, "off").unwrap(), "OFF");
         assert!(validate_spec(redo, "unsafe").is_err());
     }
@@ -2230,13 +2208,13 @@ mod tests {
             "buffer_pool_decoded_cache=auto",
             "buffer_pool_decoded_cache_max_pct=25",
         ] {
-            let entries = parse(format!("[mydb]\n{option}\n").as_bytes()).unwrap();
+            let entries = parse(format!("[wodenbase]\n{option}\n").as_bytes()).unwrap();
             let err = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap_err();
             assert!(err.to_string().contains("decoded cache has been removed"));
         }
         for env_name in [
-            "MYDB_BUFFER_POOL_DECODED_CACHE",
-            "MYDB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
+            "WB_BUFFER_POOL_DECODED_CACHE",
+            "WB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
         ] {
             let env = BTreeMap::from([(env_name.to_string(), "1".to_string())]);
             let err = resolve_fixed_entries(&[], &env).unwrap_err();
@@ -2249,16 +2227,17 @@ mod tests {
         for pct in [0, 2, 100] {
             let expected = pct.to_string();
             let entries =
-                parse(format!("[mydb]\nbuffer_pool_small_scan_pct={pct}\n").as_bytes()).unwrap();
+                parse(format!("[wodenbase]\nbuffer_pool_small_scan_pct={pct}\n").as_bytes())
+                    .unwrap();
             let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
             assert_eq!(
                 resolved
-                    .get("MYDB_BUFFER_POOL_SMALL_SCAN_PCT")
+                    .get("WB_BUFFER_POOL_SMALL_SCAN_PCT")
                     .map(String::as_str),
                 Some(expected.as_str())
             );
         }
-        let entries = parse(b"[mydb]\nbuffer_pool_small_scan_pct=101\n").unwrap();
+        let entries = parse(b"[wodenbase]\nbuffer_pool_small_scan_pct=101\n").unwrap();
         assert!(resolve_fixed_entries(&entries, &BTreeMap::new()).is_err());
     }
 
@@ -2267,11 +2246,12 @@ mod tests {
         for limit in [0, 1024] {
             let expected = limit.to_string();
             let entries =
-                parse(format!("[mydb]\nbuffer_pool_file_cache_max={limit}\n").as_bytes()).unwrap();
+                parse(format!("[wodenbase]\nbuffer_pool_file_cache_max={limit}\n").as_bytes())
+                    .unwrap();
             let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
             assert_eq!(
                 resolved
-                    .get("MYDB_BUFFER_POOL_FILE_CACHE_MAX")
+                    .get("WB_BUFFER_POOL_FILE_CACHE_MAX")
                     .map(String::as_str),
                 Some(expected.as_str())
             );
@@ -2281,7 +2261,7 @@ mod tests {
     #[test]
     fn hash_join_startup_options_validate_low_memory_bounds() {
         let entries = parse(
-            b"[mydb]\n\
+            b"[wodenbase]\n\
               hash_join_mem_limit_mb=0\n\
               hash_join_grace_partitions=256\n\
               hash_join_grace_max_depth=8\n\
@@ -2291,11 +2271,11 @@ mod tests {
         )
         .unwrap();
         let resolved = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap();
-        assert_eq!(resolved["MYDB_HASH_JOIN_MEM_LIMIT_MB"], "0");
-        assert_eq!(resolved["MYDB_HASH_JOIN_GRACE_PARTITIONS"], "256");
-        assert_eq!(resolved["MYDB_HASH_JOIN_GRACE_MAX_DEPTH"], "8");
-        assert_eq!(resolved["MYDB_HASH_JOIN_PARALLELISM"], "64");
-        assert_eq!(resolved["MYDB_HASH_JOIN_WORK_AREA"], "ON");
+        assert_eq!(resolved["WB_HASH_JOIN_MEM_LIMIT_MB"], "0");
+        assert_eq!(resolved["WB_HASH_JOIN_GRACE_PARTITIONS"], "256");
+        assert_eq!(resolved["WB_HASH_JOIN_GRACE_MAX_DEPTH"], "8");
+        assert_eq!(resolved["WB_HASH_JOIN_PARALLELISM"], "64");
+        assert_eq!(resolved["WB_HASH_JOIN_WORK_AREA"], "ON");
 
         for invalid in [
             "hash_join_grace_partitions=1",
@@ -2305,7 +2285,7 @@ mod tests {
             "hash_join_parallelism=0",
             "hash_join_parallelism=65",
         ] {
-            let text = format!("[mydb]\n{invalid}\n");
+            let text = format!("[wodenbase]\n{invalid}\n");
             let entries = parse(text.as_bytes()).unwrap();
             assert!(
                 resolve_fixed_entries(&entries, &BTreeMap::new()).is_err(),
@@ -2316,14 +2296,14 @@ mod tests {
 
     #[test]
     fn errors_include_source_line() {
-        let entries = parse(b"[mydb]\nport=70000\n").unwrap();
+        let entries = parse(b"[wodenbase]\nport=70000\n").unwrap();
         let err = resolve_fixed_entries(&entries, &BTreeMap::new()).unwrap_err();
         assert!(err.to_string().contains("line 2"), "{err}");
     }
 
     #[test]
-    fn mydb_unknown_is_fatal_but_mysqld_unknown_warns() {
-        let strict = parse(b"[mydb]\ndebug_magic=1\n").unwrap();
+    fn wb_unknown_is_fatal_but_mysqld_unknown_warns() {
+        let strict = parse(b"[wodenbase]\ndebug_magic=1\n").unwrap();
         let err = resolve_sysvar_entries(
             &strict,
             &BTreeMap::new(),
@@ -2349,10 +2329,10 @@ mod tests {
     fn deadlock_detect_option_file_aliases_share_one_setting() {
         for name in [
             "innodb_deadlock_detect",
-            "mydb_deadlock_detect",
+            "wb_deadlock_detect",
             "deadlock-detect",
         ] {
-            let entries = parse(format!("[mydb]\n{name}=OFF\n").as_bytes()).unwrap();
+            let entries = parse(format!("[wodenbase]\n{name}=OFF\n").as_bytes()).unwrap();
             let (assignments, warnings) = resolve_sysvar_entries(
                 &entries,
                 &BTreeMap::new(),
@@ -2366,7 +2346,7 @@ mod tests {
             assert_eq!(assignments[0].value.to_display_string(), "OFF");
         }
         let entries =
-            parse(b"[mydb]\nmydb_deadlock_detect=ON\n[mysqld]\ninnodb_deadlock_detect=OFF\n")
+            parse(b"[wodenbase]\nwb_deadlock_detect=ON\n[mysqld]\ninnodb_deadlock_detect=OFF\n")
                 .unwrap();
         let (assignments, warnings) = resolve_sysvar_entries(
             &entries,
@@ -2378,7 +2358,7 @@ mod tests {
         assert!(warnings.is_empty());
         assert_eq!(assignments.len(), 1);
         assert_eq!(assignments[0].value.to_display_string(), "ON");
-        let entries = parse(b"[mydb]\nmydb_deadlock_detect=invalid\n").unwrap();
+        let entries = parse(b"[wodenbase]\nwb_deadlock_detect=invalid\n").unwrap();
         assert!(
             resolve_sysvar_entries(&entries, &BTreeMap::new(), &BTreeMap::new(), None).is_err()
         );
@@ -2386,7 +2366,7 @@ mod tests {
 
     #[test]
     fn accepts_registered_global_sysvar() {
-        let entries = parse(b"[mydb]\nread_only=ON\n").unwrap();
+        let entries = parse(b"[wodenbase]\nread_only=ON\n").unwrap();
         let (assignments, warnings) = resolve_sysvar_entries(
             &entries,
             &BTreeMap::new(),
@@ -2402,22 +2382,22 @@ mod tests {
 
     #[test]
     fn init_connect_startup_file_env_and_cli_precedence() {
-        let entries = parse(b"[mysqld]\ninit-connect=\"SET @a='x;y'; SELECT @a\"\n[mydb]\ninit_connect='SET @a=2'\n").unwrap();
+        let entries = parse(b"[mysqld]\ninit-connect=\"SET @a='x;y'; SELECT @a\"\n[wodenbase]\ninit_connect='SET @a=2'\n").unwrap();
         let mut env = BTreeMap::new();
         let mut resolved = resolve_fixed_entries(&entries, &env).unwrap();
-        assert_eq!(resolved["MYDB_INIT_CONNECT"], "SET @a=2");
-        env.insert("MYDB_INIT_CONNECT".into(), "SET @a=3".into());
+        assert_eq!(resolved["WB_INIT_CONNECT"], "SET @a=2");
+        env.insert("WB_INIT_CONNECT".into(), "SET @a=3".into());
         resolved = resolve_fixed_entries(&entries, &env).unwrap();
         // Environment values override the file in the normalized overlay.
-        assert_eq!(resolved["MYDB_INIT_CONNECT"], "SET @a=3");
+        assert_eq!(resolved["WB_INIT_CONNECT"], "SET @a=3");
         apply_cli(
             &["--init-connect=SET @a=4; SELECT @a".into()],
             &mut resolved,
         )
         .unwrap();
-        assert_eq!(resolved["MYDB_INIT_CONNECT"], "SET @a=4; SELECT @a");
+        assert_eq!(resolved["WB_INIT_CONNECT"], "SET @a=4; SELECT @a");
         apply_cli(&["--init_connect".into(), String::new()], &mut resolved).unwrap();
-        assert_eq!(resolved["MYDB_INIT_CONNECT"], "");
+        assert_eq!(resolved["WB_INIT_CONNECT"], "");
         assert!(apply_cli(&["--init-connect".into()], &mut resolved).is_err());
     }
 
@@ -2425,7 +2405,7 @@ mod tests {
     fn accepts_show_gipk_metadata_visibility_sysvar() {
         let name = "show_gipk_in_create_table_and_information_schema";
         for spelling in [name.to_string(), name.replace('_', "-")] {
-            let entries = parse(format!("[mydb]\n{spelling}=OFF\n").as_bytes()).unwrap();
+            let entries = parse(format!("[wodenbase]\n{spelling}=OFF\n").as_bytes()).unwrap();
             let (assignments, warnings) = resolve_sysvar_entries(
                 &entries,
                 &BTreeMap::new(),
@@ -2452,7 +2432,7 @@ mod tests {
 
     #[test]
     fn tls_pair_is_validated_before_startup() {
-        let resolved = BTreeMap::from([("MYDB_SSL_CERT".to_string(), "server.pem".to_string())]);
+        let resolved = BTreeMap::from([("WB_SSL_CERT".to_string(), "server.pem".to_string())]);
         let err = validate_cross_options(&resolved, &BTreeMap::new()).unwrap_err();
         assert!(err.to_string().contains("configured together"));
         assert!(!err.to_string().contains("server.pem"));
@@ -2465,7 +2445,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        writeln!(file, "[mydb]\nport=3307").unwrap();
+        writeln!(file, "[wodenbase]\nport=3307").unwrap();
         fs::set_permissions(file.path(), fs::Permissions::from_mode(0o660)).unwrap();
         let err = read_option_file(file.path()).unwrap_err();
         assert!(err.to_string().contains("writable by group or others"));
@@ -2478,17 +2458,17 @@ mod release1202_tests {
     #[test]
     fn release1202_environment_overlay_retains_normalized_values() {
         let env = BTreeMap::from([
-            ("MYDB_HOST".into(), " 127.0.0.1 ".into()),
-            ("MYDB_PORT".into(), " 55347 ".into()),
-            ("MYDB_MAX_ALLOWED_PACKET".into(), "32M".into()),
-            ("MYDB_REST_ENABLED".into(), "yes".into()),
-            ("MYDB_REST_TLS_MODE".into(), "DISABLED".into()),
+            ("WB_HOST".into(), " 127.0.0.1 ".into()),
+            ("WB_PORT".into(), " 55347 ".into()),
+            ("WB_MAX_ALLOWED_PACKET".into(), "32M".into()),
+            ("WB_REST_ENABLED".into(), "yes".into()),
+            ("WB_REST_TLS_MODE".into(), "DISABLED".into()),
         ]);
         let values = resolve_fixed_entries(&[], &env).unwrap();
-        assert_eq!(values["MYDB_HOST"], "127.0.0.1");
-        assert_eq!(values["MYDB_PORT"], "55347");
-        assert_eq!(values["MYDB_MAX_ALLOWED_PACKET"], "33554432");
-        assert_eq!(values["MYDB_REST_ENABLED"], "ON");
-        assert_eq!(values["MYDB_REST_TLS_MODE"], "disabled");
+        assert_eq!(values["WB_HOST"], "127.0.0.1");
+        assert_eq!(values["WB_PORT"], "55347");
+        assert_eq!(values["WB_MAX_ALLOWED_PACKET"], "33554432");
+        assert_eq!(values["WB_REST_ENABLED"], "ON");
+        assert_eq!(values["WB_REST_TLS_MODE"], "disabled");
     }
 }

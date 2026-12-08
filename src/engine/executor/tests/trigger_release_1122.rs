@@ -400,7 +400,7 @@ fn trigger_release_1122_indirect_subject_write_rolls_back() {
 
 #[test]
 fn trigger_release_1122_depth_limit_rolls_back_and_restores_context() {
-    with_test_env(&[("MYDB_TRIGGER_MAX_DEPTH", Some("32"))], || {
+    with_test_env(&[("WB_TRIGGER_MAX_DEPTH", Some("32"))], || {
         let (_dir, e, mut s) = setup();
         for index in 0..34 {
             exec(&e, &mut s, &format!("CREATE TABLE c{index}(id INT)")).unwrap();

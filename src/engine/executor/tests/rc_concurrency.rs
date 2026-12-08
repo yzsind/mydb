@@ -202,7 +202,7 @@ fn deadlock_detect_reenable_breaks_existing_wait_cycle() {
     }
     sql(&e, &mut a, "UPDATE t SET v=10 WHERE id=1");
     sql(&e, &mut b, "UPDATE t SET v=20 WHERE id=2");
-    sql(&e, &mut admin, "SET GLOBAL mydb_deadlock_detect=OFF");
+    sql(&e, &mut admin, "SET GLOBAL wb_deadlock_detect=OFF");
     let start = |mut s: SessionContext, query: &'static str| {
         let engine = Arc::clone(&e);
         std::thread::spawn(move || {
@@ -426,7 +426,7 @@ fn check_mdl_deadlock_releases_lazy_read_transaction(detect: bool) {
     sql(
         &e,
         &mut a,
-        &format!("SET GLOBAL mydb_deadlock_detect={}", u8::from(detect)),
+        &format!("SET GLOBAL wb_deadlock_detect={}", u8::from(detect)),
     );
     sql(&e, &mut a, "SET SESSION lock_wait_timeout=2");
     sql(&e, &mut b, "SET SESSION lock_wait_timeout=2");

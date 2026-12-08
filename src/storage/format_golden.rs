@@ -1,6 +1,6 @@
 //! Release-format fixtures are embedded, including in archived test binaries.
 pub(crate) fn check(name: &str, actual: &[u8], expected: &[u8]) {
-    if let Some(directory) = std::env::var_os("MYDB_FORMAT_GOLDEN_OUTPUT") {
+    if let Some(directory) = std::env::var_os("WB_FORMAT_GOLDEN_OUTPUT") {
         let directory = std::path::PathBuf::from(directory);
         assert!(directory.starts_with("/tmp/mydb"));
         std::fs::create_dir_all(&directory).unwrap();

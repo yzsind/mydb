@@ -1,11 +1,11 @@
 //! hashmap_container_bench: Compare std HashMap (SipHash-1-3) with hashbrown + ahash
-//! using container-level throughput for representative mydb keys.
+//! using container-level throughput for representative wodenbase keys.
 //!
 //! Usage:
 //!   cargo run --release --features tools --bin hashmap_container_bench
 //!   cargo run --release --features tools --bin hashmap_container_bench -- --n 1000000
 //!
-//! Scenarios corresponding to actual mydb usage:
+//! Scenarios corresponding to actual wodenbase usage:
 //!   - u64-key:           buffer pool / session registry / heap_cache
 //!                        active_snapshots / wait_events / prepared statements
 //!   - u32-key:           session id (mysql connection id)
@@ -622,7 +622,9 @@ fn bench_set_distinct(n: usize, key_len: usize, distinct_card: usize) {
 fn main() {
     let args = parse_args();
 
-    println!("hashmap_container_bench (actual mydb key types, std HashMap versus ahash+hashbrown)");
+    println!(
+        "hashmap_container_bench (actual wodenbase key types, std HashMap versus ahash+hashbrown)"
+    );
     println!("N={} per case", args.n);
     println!("Note: build/cache scenarios (buffer pool/session/index_cache) preallocate capacity;");
     println!(

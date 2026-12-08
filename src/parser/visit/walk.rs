@@ -140,9 +140,9 @@ macro_rules! define_walk {
                 | Statement::ShowDiagnostics { .. }
                 | Statement::ShowCountDiagnostics { .. }
                 | Statement::ShowEngines
-                | Statement::ShowEngineMydbStatus
-                | Statement::ShowMydbMemory
-                | Statement::ShowMydbMemorySessions
+                | Statement::ShowEngineWbStatus
+                | Statement::ShowWbMemory
+                | Statement::ShowWbMemorySessions
                 | Statement::ShowEngine { .. }
                 | Statement::ShowPlugins
                 | Statement::ShowProcesslist { .. }
@@ -190,7 +190,7 @@ macro_rules! define_walk {
                 | Statement::InstallComponent { .. }
                 | Statement::UninstallComponent { .. }
                 | Statement::ReplicationAdmin { .. }
-                | Statement::MydbReplicationAdmin { .. }
+                | Statement::WbReplicationAdmin { .. }
                 | Statement::BinlogAdmin { .. }
                 | Statement::Noop { .. }
                 | Statement::Unsupported { .. }

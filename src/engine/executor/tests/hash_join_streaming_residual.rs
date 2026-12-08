@@ -7,7 +7,7 @@
 //! JoinedResidualPre::compile_streaming now compiles residuals into
 //! a dual-source evaluator over build PlanRow and probe &[Value], running
 //! after equality matching and before emit in the hot loop. Unsupported expressions
-//! or subqueries still fall back. MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE=on
+//! or subqueries still fall back. WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE=on
 //! forces the previous behavior.
 //!
 //! Compare result multisets with the switch on/off across residual forms.
@@ -68,11 +68,11 @@ fn setup(engine: &StorageQueryEngine) {
 }
 
 fn diff_run(engine: &StorageQueryEngine, sql: &str) {
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE", "on");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE", "on");
     let expected = sorted(rows_of(engine, sql));
     drop(_g_off);
 
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE", "off");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE", "off");
     let got = sorted(rows_of(engine, sql));
     assert_eq!(
         got, expected,

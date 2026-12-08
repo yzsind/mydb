@@ -19,7 +19,7 @@ use crate::engine::executor::mem_budget;
 const MIN_OP_FLOOR_BYTES: usize = 64 * 1024;
 static OVERSUBSCRIBE_PCT_CONFIG: AtomicUsize = AtomicUsize::new(0);
 
-/// `MYDB_WORK_AREA_OVERSUBSCRIBE_PCT` — how much of the executor pool a
+/// `WB_WORK_AREA_OVERSUBSCRIBE_PCT` — how much of the executor pool a
 /// single work area may grow into, expressed as a percentage of its
 /// concurrency-fair share (`target / demanding_handles`). 100 = strict
 /// fair share (the sum of all shares equals the pool); >100 lets a lone
@@ -32,7 +32,7 @@ fn oversubscribe_pct() -> u32 {
     if cur != 0 {
         return cur as u32;
     }
-    let value = crate::util::env::var("MYDB_WORK_AREA_OVERSUBSCRIBE_PCT")
+    let value = crate::util::env::var("WB_WORK_AREA_OVERSUBSCRIBE_PCT")
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|v| *v >= 100 && *v <= 100_000)
@@ -54,7 +54,7 @@ pub fn set_work_area_oversubscribe_pct(value: u32) -> Result<(), crate::types::Q
     if !(100..=100_000).contains(&value) {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_work_area_oversubscribe_pct' must be between 100 and 100000",
+            "variable 'wb_work_area_oversubscribe_pct' must be between 100 and 100000",
         ));
     }
     OVERSUBSCRIBE_PCT_CONFIG.store(value as usize, Ordering::Release);
@@ -325,7 +325,7 @@ fn atomic_saturating_add(counter: &AtomicUsize, delta: usize) -> usize {
 }
 
 /// Snapshot of manager state, suitable for emitting through
-/// `SHOW ENGINE MYDB STATUS` and `information_schema.MYDB_MEMORY_ADVISOR`.
+/// `SHOW ENGINE WB STATUS` and `information_schema.WB_MEMORY_ADVISOR`.
 #[derive(Clone, Debug, Default)]
 pub struct WorkAreaSnapshot {
     pub target_bytes: usize,
@@ -356,7 +356,7 @@ pub fn global_manager() -> &'static Arc<WorkAreaManager> {
 }
 
 /// Re-sync the manager's target from `mem_budget::executor_memory_target_bytes()`.
-/// Called after `SET GLOBAL mydb_executor_memory_target_mb = ...`.
+/// Called after `SET GLOBAL wb_executor_memory_target_mb = ...`.
 pub fn refresh_target_from_env() {
     let m = global_manager();
     m.set_target_bytes(mem_budget::executor_memory_target_bytes());

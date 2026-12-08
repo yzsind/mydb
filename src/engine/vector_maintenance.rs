@@ -66,31 +66,32 @@ impl VectorMaintenanceHandle {
         if db.is_snapshot_read_only() {
             return Self::disabled();
         }
-        let worker = BackgroundWorker::spawn("mydb-vector-maintenance", move |worker_shutdown| {
-            let _active = ActiveWorker::enter(db.clone());
-            let _reclaim = super::executor::mem_budget::ReclaimDatabaseScope::enter(&db);
-            while !worker_shutdown.is_requested() {
-                if worker_shutdown.wait_timeout(Duration::from_secs(1)) {
-                    break;
-                }
-                let Some(_write) = crate::repl::background_write_permit() else {
-                    continue;
-                };
-                let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    db.maintain_vector_indexes(|| worker_shutdown.is_requested())
-                }));
-                match round {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => crate::util::logging::log_message(format!(
-                        "vector index maintenance failed: {err:?}"
-                    )),
-                    Err(_) => {
-                        db.fail_vector_maintenance_worker();
+        let worker =
+            BackgroundWorker::spawn("wodenbase-vector-maintenance", move |worker_shutdown| {
+                let _active = ActiveWorker::enter(db.clone());
+                let _reclaim = super::executor::mem_budget::ReclaimDatabaseScope::enter(&db);
+                while !worker_shutdown.is_requested() {
+                    if worker_shutdown.wait_timeout(Duration::from_secs(1)) {
                         break;
                     }
+                    let Some(_write) = crate::repl::background_write_permit() else {
+                        continue;
+                    };
+                    let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        db.maintain_vector_indexes(|| worker_shutdown.is_requested())
+                    }));
+                    match round {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => crate::util::logging::log_message(format!(
+                            "vector index maintenance failed: {err:?}"
+                        )),
+                        Err(_) => {
+                            db.fail_vector_maintenance_worker();
+                            break;
+                        }
+                    }
                 }
-            }
-        });
+            });
         Self { worker }
     }
 
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn online_graph_publication_inherits_actual_worker_policy() {
-        crate::util::env::with_vars(&[("MYDB_VECTOR_STORAGE", Some("memory"))], || {
+        crate::util::env::with_vars(&[("WB_VECTOR_STORAGE", Some("memory"))], || {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = crate::engine::StorageQueryEngine::open_with_storage_config_without_background_workers(
                 dir.path(), crate::storage::StorageConfig::from_env(),

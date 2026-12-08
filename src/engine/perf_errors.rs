@@ -38,7 +38,7 @@ impl ErrorStat {
             name: sample
                 .error
                 .symbol()
-                .unwrap_or("MYDB_ER_USER_DEFINED_CONDITION"),
+                .unwrap_or("WB_ER_USER_DEFINED_CONDITION"),
             sql_state: sample.error.sql_state().to_string(),
             raised: u64::from(sample.raised),
             handled: u64::from(sample.handled),

@@ -14,7 +14,7 @@ Lists the sequence objects in a database.
 
 ## Behavior, Privileges, and Results
 
-- This is a mydb sequence extension; the current database is used when the database is omitted.
+- This is a wodenbase sequence extension; the current database is used when the database is omitted.
 - The result is filtered by object visibility and does not advance sequence values.
 
 ## Result and Visibility Details

@@ -1,4 +1,4 @@
-//! ORDER BY NULLS FIRST/LAST regressions: this is a mydb extension rejected by MySQL 8.0
+//! ORDER BY NULLS FIRST/LAST regressions: this is a wodenbase extension rejected by MySQL 8.0
 //! with 1064. Defaults match MySQL (ASC NULL first, DESC NULL last); explicit clauses
 //! override them. Cover row Sort/TopK, vector TopN, disabling incompatible index ordering,
 //! windows, internal GROUP_CONCAT sorting, UPDATE/DELETE ORDER BY LIMIT,
@@ -273,12 +273,12 @@ fn derived_table_flatten_preserves_placement() {
     assert_eq!(ids(&rows), vec![3, 5, 1, 2, 4]);
 }
 
-/// MYDB_ORDER_BY_NULLS=last selects PostgreSQL-style process defaults, treating NULL as greatest.
+/// WB_ORDER_BY_NULLS=last selects PostgreSQL-style process defaults, treating NULL as greatest.
 /// Without explicit clauses, ASC puts NULL last and DESC first; explicit clauses still override.
 /// Index columns also require actual sorting rather than native B-tree order reuse.
 #[test]
 fn pg_style_default_places_nulls_high() {
-    crate::util::env::with_vars(&[("MYDB_ORDER_BY_NULLS", Some("last"))], || {
+    crate::util::env::with_vars(&[("WB_ORDER_BY_NULLS", Some("last"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         setup_t(&engine);
@@ -314,7 +314,7 @@ fn pg_style_default_places_nulls_high() {
 /// Vector TopN and row execution agree under PostgreSQL-style defaults.
 #[test]
 fn pg_style_default_vec_and_row_agree() {
-    crate::util::env::with_vars(&[("MYDB_ORDER_BY_NULLS", Some("last"))], || {
+    crate::util::env::with_vars(&[("WB_ORDER_BY_NULLS", Some("last"))], || {
         for mode in [VecMode::Off, VecMode::On] {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());

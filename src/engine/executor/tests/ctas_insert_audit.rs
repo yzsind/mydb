@@ -25,8 +25,8 @@ fn check(setup: &[&str], sql: &str, expected_error: Option<u16>) {
 #[test]
 fn audit_ctas_marker_literals_are_inert() {
     for suffix in [
-        "WHERE '__MYDB_CTAS_REPLACE__' IS NOT NULL",
-        "/* __MYDB_CTAS_IGNORE__ */",
+        "WHERE '__WB_CTAS_REPLACE__' IS NOT NULL",
+        "/* __WB_CTAS_IGNORE__ */",
     ] {
         check(
             &["CREATE TABLE s(k INT)", "INSERT INTO s VALUES (1),(1)"],
@@ -283,8 +283,11 @@ fn audit_ctas_self_join_nullability() {
 
 #[test]
 fn audit_ctas_injected_head_comment_is_inert() {
-    check(&["CREATE TABLE s(k INT)","INSERT INTO s VALUES(1),(1)"],
-        "/*__MYDB_CTAS_IGNORE__*/ CREATE TABLE t(k INT PRIMARY KEY) -- REPLACE\n AS SELECT k FROM s",Some(1062));
+    check(
+        &["CREATE TABLE s(k INT)", "INSERT INTO s VALUES(1),(1)"],
+        "/*__WB_CTAS_IGNORE__*/ CREATE TABLE t(k INT PRIMARY KEY) -- REPLACE\n AS SELECT k FROM s",
+        Some(1062),
+    );
 }
 
 #[test]

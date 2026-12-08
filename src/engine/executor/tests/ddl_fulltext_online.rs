@@ -114,7 +114,7 @@ fn mixed_copy_adds_fulltext_and_spatial_in_one_private_generation() {
 
 #[test]
 fn partition_fulltext_recovery_process_child() {
-    let Ok(path) = std::env::var("MYDB_FT_DDL_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_FT_DDL_CHILD_DIR") else {
         return;
     };
     let e = open_strict_test_engine(std::path::Path::new(&path));
@@ -134,7 +134,7 @@ fn partition_fulltext_rebuild_recovers_before_and_after_publication() {
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
         let status=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact","engine::executor::tests::ddl_fulltext_online::partition_fulltext_recovery_process_child","--nocapture"])
-            .env("MYDB_FT_DDL_CHILD_DIR",dir.path()).env("MYDB_PARTITION_REORG_CRASH_POINT",point)
+            .env("WB_FT_DDL_CHILD_DIR",dir.path()).env("WB_PARTITION_REORG_CRASH_POINT",point)
             .stdout(log.try_clone().unwrap()).stderr(log).status().unwrap();
         assert_eq!(
             status.code(),
@@ -255,7 +255,7 @@ fn fulltext_exchange_lock_scaling_probe() {
 
 #[test]
 fn fulltext_exchange_crash_process_child() {
-    let Ok(path) = std::env::var("MYDB_FT_EXCHANGE_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_FT_EXCHANGE_CHILD_DIR") else {
         return;
     };
     let e = open_strict_test_engine(std::path::Path::new(&path));
@@ -278,7 +278,7 @@ fn fulltext_exchange_corpora_share_the_catalog_recovery_decision() {
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
         let status=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact","engine::executor::tests::ddl_fulltext_online::fulltext_exchange_crash_process_child","--nocapture"])
-            .env("MYDB_FT_EXCHANGE_CHILD_DIR",dir.path()).env("MYDB_EXCHANGE_CRASH_STAGE",phase.to_string())
+            .env("WB_FT_EXCHANGE_CHILD_DIR",dir.path()).env("WB_EXCHANGE_CRASH_STAGE",phase.to_string())
             .stdout(log.try_clone().unwrap()).stderr(log).status().unwrap();
         assert_eq!(
             status.code(),

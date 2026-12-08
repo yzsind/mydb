@@ -177,7 +177,7 @@ pub(crate) fn register(reg: &mut Registry) {
             DataType::String { max_len: None },
         )
         .with_access(Access::SuperReadWrite)
-        .with_doc("mydb always writes FULL table metadata."),
+        .with_doc("wodenbase always writes FULL table metadata."),
         |_| snapshot_value("binlog_row_metadata"),
         |_, value| crate::binlog::validate_binlog_row_metadata(&value.to_display_string()),
     ));
@@ -195,7 +195,7 @@ pub(crate) fn register(reg: &mut Registry) {
         .with_access(Access::SuperReadWrite)
         .with_doc(
             "How often the binary log is synced to disk (0 = rely on OS, N = every N \
-             commit groups). Runtime-writable; env MYDB_SYNC_BINLOG is the startup default.",
+             commit groups). Runtime-writable; env WB_SYNC_BINLOG is the startup default.",
         ),
         move |_ctx| snapshot_value("sync_binlog"),
         move |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {

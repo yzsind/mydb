@@ -1,6 +1,6 @@
-# mydb SQL Statement Reference
+# wodenbase SQL Statement Reference
 
-This directory is a continuously maintained manual of the SQL statements currently visible to mydb users. Documentation is organized by canonical statement; aliases and
+This directory is a continuously maintained manual of the SQL statements currently visible to wodenbase users. Documentation is organized by canonical statement; aliases and
 deprecated spellings are folded into the recommended syntax, and internal parser wrapper
 nodes do not form part of the user interface. For syntax notation, see
 [syntax conventions](syntax-conventions.md), [shared grammar terms](grammar.md),
@@ -16,9 +16,9 @@ nodes do not form part of the user interface. For syntax notation, see
 | [Transactions and Sessions](transaction/README.md) | Transaction control, savepoints, table locks, XA, variables, and session character sets |
 | [Stored Programs](programmatic/README.md) | procedure/function, trigger, event, CALL, dynamic SQL, and program control flow |
 | [Accounts and Privileges](account/README.md) | user, role, GRANT/REVOKE, passwords, and role activation |
-| [Metadata and Diagnostics](metadata/README.md) | USE, SHOW, DESCRIBE, the diagnostics area, and mydb status views |
+| [Metadata and Diagnostics](metadata/README.md) | USE, SHOW, DESCRIBE, the diagnostics area, and wodenbase status views |
 | [Maintenance and Server Administration](admin/README.md) | Table maintenance, FLUSH, KILL, checkpoint, components, and process control |
-| [Replication and Binlog](replication/README.md) | MySQL replication, binlog management, and mydb native replication |
+| [Replication and Binlog](replication/README.md) | MySQL replication, binlog management, and wodenbase native replication |
 | [Backup](backup/README.md) | Online backup, jobs, repository listings, and cancellation |
 | [Row Security](security/README.md) | Policies, enforcement and trusted RLS context |
 | [AI and HTTP Administration](integration/README.md) | AI objects, external-call policy reload, encryption and HTTP status |
@@ -97,7 +97,7 @@ The table lists canonical statement entry points; slash-separated names share a 
 | SHOW CREATE | [DATABASE](metadata/show-create-database.md), [TABLE/VIEW](metadata/show-create-table.md), [SEQUENCE](metadata/show-create-sequence.md), [PROCEDURE/FUNCTION](metadata/show-create-routine.md), [TRIGGER](metadata/show-create-trigger.md), [EVENT](metadata/show-create-event.md) |
 | Object listings | [SHOW SEQUENCES](metadata/show-sequences.md), [PROCEDURE/FUNCTION STATUS](metadata/show-routine-status.md), [SHOW TRIGGERS](metadata/show-triggers.md), [SHOW EVENTS](metadata/show-events.md) |
 | Character sets/variables | [SHOW CHARACTER SET/CHARSET](metadata/show-character-set.md), [SHOW COLLATION](metadata/show-collation.md), [SHOW VARIABLES](metadata/show-variables.md), [SHOW STATUS](metadata/show-status.md) |
-| Diagnostics/status | [SHOW WARNINGS/ERRORS/COUNT](metadata/show-diagnostics.md), [SHOW ENGINES](metadata/show-engines.md), [SHOW ENGINE](metadata/show-engine.md), [SHOW MYDB MEMORY](metadata/show-mydb-memory.md), [SHOW MYDB MEMORY SESSIONS](metadata/show-mydb-memory-sessions.md), [SHOW PLUGINS](metadata/show-plugins.md), [SHOW OPEN TABLES](metadata/show-open-tables.md), [SHOW PROCESSLIST](metadata/show-processlist.md) |
+| Diagnostics/status | [SHOW WARNINGS/ERRORS/COUNT](metadata/show-diagnostics.md), [SHOW ENGINES](metadata/show-engines.md), [SHOW ENGINE](metadata/show-engine.md), [SHOW WB MEMORY](metadata/show-wb-memory.md), [SHOW WB MEMORY SESSIONS](metadata/show-wb-memory-sessions.md), [SHOW PLUGINS](metadata/show-plugins.md), [SHOW OPEN TABLES](metadata/show-open-tables.md), [SHOW PROCESSLIST](metadata/show-processlist.md) |
 
 ### Maintenance, Replication, and Backup
 
@@ -108,11 +108,11 @@ The table lists canonical statement entry points; slash-separated names share a 
 | Server administration | [KILL](admin/kill.md), [SHUTDOWN](admin/shutdown.md), [RESTART](admin/restart.md), [CHECKPOINT](admin/alter-system-checkpoint.md), [FLUSH DATA_CACHE](admin/alter-system-flush-data-cache.md), [FLUSH SQL_CACHE](admin/alter-system-flush-sql-cache.md), [CANCEL DDL JOB](admin/cancel-ddl-job.md) |
 | Resource group (unsupported: 1235) / built-in component | [CREATE](admin/create-resource-group.md), [ALTER](admin/alter-resource-group.md), [DROP RESOURCE GROUP](admin/drop-resource-group.md), [INSTALL COMPONENT](admin/install-component.md), [UNINSTALL COMPONENT](admin/uninstall-component.md) |
 | Binlog source | [SHOW BINARY LOG STATUS](replication/show-binary-log-status.md), [SHOW BINARY LOGS](replication/show-binary-logs.md), [SHOW REPLICAS](replication/show-replicas.md), [FLUSH BINARY LOGS](replication/flush-binary-logs.md), [RESET BINARY LOGS AND GTIDS](replication/reset-binary-logs.md), [SHOW BINLOG EVENTS](replication/show-binlog-events.md), [PURGE BINARY LOGS](replication/purge-binary-logs.md), [legacy profiler](replication/show-profiles.md) |
-| MySQL→mydb | [CHANGE REPLICATION SOURCE TO](replication/change-replication-source.md), [START REPLICA](replication/start-replica.md), [STOP REPLICA](replication/stop-replica.md), [RESET REPLICA](replication/reset-replica.md), [SHOW REPLICA STATUS](replication/show-replica-status.md), [SHOW RELAYLOG EVENTS](replication/show-relaylog-events.md); the receiver is included in every build |
-| mydb→mydb | [MASTER STATUS](replication/show-mydb-master-status.md), [REPLICA STATUS](replication/show-mydb-replica-status.md), [REPLICAS](replication/show-mydb-replicas.md), [CHANGE MASTER](replication/change-mydb-master.md), [CHANGE SEQUENCE SYNC](replication/change-mydb-sequence-sync.md), [START](replication/start-mydb-replication.md), [STOP](replication/stop-mydb-replication.md), [RESET](replication/reset-mydb-replication.md), [STOP WRITES](replication/stop-master-writes.md), [RESUME WRITES](replication/resume-master-writes.md), [PROMOTE](replication/promote-to-master.md), [DEMOTE](replication/demote-to-replica.md), [DROP REPLICA](replication/drop-mydb-replica.md) |
-| Backup | [BACKUP DATABASE](backup/backup-database.md), [BACKUP WAL](backup/backup-wal.md), [ALTER MYDB BACKUP](backup/alter-backup.md), [SHOW MYDB BACKUP JOBS](backup/show-backup-jobs.md), [SHOW MYDB BACKUP STATUS](backup/show-backup-status.md), [SHOW MYDB BACKUPS](backup/show-backups.md), [CANCEL MYDB BACKUP](backup/cancel-backup.md) |
+| MySQL→wodenbase | [CHANGE REPLICATION SOURCE TO](replication/change-replication-source.md), [START REPLICA](replication/start-replica.md), [STOP REPLICA](replication/stop-replica.md), [RESET REPLICA](replication/reset-replica.md), [SHOW REPLICA STATUS](replication/show-replica-status.md), [SHOW RELAYLOG EVENTS](replication/show-relaylog-events.md); the receiver is included in every build |
+| wodenbase→wodenbase | [MASTER STATUS](replication/show-wb-master-status.md), [REPLICA STATUS](replication/show-wb-replica-status.md), [REPLICAS](replication/show-wb-replicas.md), [CHANGE MASTER](replication/change-wb-master.md), [CHANGE SEQUENCE SYNC](replication/change-wb-sequence-sync.md), [START](replication/start-wb-replication.md), [STOP](replication/stop-wb-replication.md), [RESET](replication/reset-wb-replication.md), [STOP WRITES](replication/stop-master-writes.md), [RESUME WRITES](replication/resume-master-writes.md), [PROMOTE](replication/promote-to-master.md), [DEMOTE](replication/demote-to-replica.md), [DROP REPLICA](replication/drop-wb-replica.md) |
+| Backup | [BACKUP DATABASE](backup/backup-database.md), [BACKUP WAL](backup/backup-wal.md), [ALTER WB BACKUP](backup/alter-backup.md), [SHOW WB BACKUP JOBS](backup/show-backup-jobs.md), [SHOW WB BACKUP STATUS](backup/show-backup-status.md), [SHOW WB BACKUPS](backup/show-backups.md), [CANCEL WB BACKUP](backup/cancel-backup.md) |
 
-### mydb Extension Statements
+### wodenbase Extension Statements
 
 | Family | Statements |
 | --- | --- |

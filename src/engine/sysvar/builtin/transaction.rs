@@ -58,7 +58,7 @@ pub(crate) fn register(reg: &mut Registry) {
         },
     ));
 
-    // unique_checks — SESSION/Both. mydb honours it on the DML path.
+    // unique_checks — SESSION/Both. wodenbase honours it on the DML path.
     reg.register(SysVar::session_backed(
         SysVarDef::new("unique_checks", Scope::Both, DataType::Bool)
             .with_doc("Enforce UNIQUE constraints during DML in this session."),
@@ -153,7 +153,7 @@ pub(crate) fn register(reg: &mut Registry) {
 
     reg.register(SysVar::settable(
         SysVarDef::new("innodb_deadlock_detect", Scope::Global, DataType::Bool)
-            .with_aliases(&["mydb_deadlock_detect"])
+            .with_aliases(&["wb_deadlock_detect"])
             .with_access(Access::SuperReadWrite)
             .with_doc("Detect transaction row, table, and unique-key lock deadlocks."),
         |ctx| SysVarValue::Bool(ctx.db.is_none_or(|db| db.deadlock_detection_enabled())),

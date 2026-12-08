@@ -1,4 +1,4 @@
--- TPC-DS Query 48 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 48 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select sum(ss_quantity)
  from store_sales, store, customer_demographics, customer_address, date_dim
  where s_store_sk = ss_store_sk

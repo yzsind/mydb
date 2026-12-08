@@ -551,21 +551,21 @@
     ],
     "kind": "statement"
   },
-  "ShowEngineMydbStatus": {
+  "ShowEngineWbStatus": {
     "references": [
       "docs/statement/metadata/show-engine.md"
     ],
     "kind": "statement-family"
   },
-  "ShowMydbMemory": {
+  "ShowWbMemory": {
     "references": [
-      "docs/statement/metadata/show-mydb-memory.md"
+      "docs/statement/metadata/show-wb-memory.md"
     ],
     "kind": "statement"
   },
-  "ShowMydbMemorySessions": {
+  "ShowWbMemorySessions": {
     "references": [
-      "docs/statement/metadata/show-mydb-memory-sessions.md"
+      "docs/statement/metadata/show-wb-memory-sessions.md"
     ],
     "kind": "statement"
   },
@@ -858,7 +858,7 @@
     ],
     "kind": "statement-family"
   },
-  "MydbReplicationAdmin": {
+  "WbReplicationAdmin": {
     "references": [
       "docs/native-replication.md",
       "docs/statement/replication/README.md"

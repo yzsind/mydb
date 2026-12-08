@@ -68,11 +68,11 @@ impl VectorError {
     pub(crate) fn into_query_error(self) -> QueryError {
         match self {
             Self::InvalidValue(message) => crate::mysql::errors::error(
-                crate::mysql::errors::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::mysql::errors::WB_ER_INVALID_VECTOR_VALUE,
                 message,
             ),
             Self::DimensionMismatch { actual, declared } => crate::mysql::errors::error(
-                crate::mysql::errors::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                crate::mysql::errors::WB_ER_VECTOR_DIMENSION_MISMATCH,
                 format!(
                     "VECTOR dimension mismatch: value has {actual} dimensions but the column is VECTOR({declared})"
                 ),

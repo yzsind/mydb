@@ -526,7 +526,7 @@ fn statement_skips_mdl(statement: &Statement) -> bool {
             | Statement::ResetPersist { .. }
             | Statement::BinlogAdmin { .. }
             | Statement::ReplicationAdmin { .. }
-            | Statement::MydbReplicationAdmin { .. }
+            | Statement::WbReplicationAdmin { .. }
             | Statement::BackupAdmin { .. }
             | Statement::XaStart { .. }
             | Statement::XaEnd { .. }

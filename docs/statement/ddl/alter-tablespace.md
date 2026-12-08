@@ -2,7 +2,7 @@
 
 ## Description
 
-mydb does not currently support TABLESPACE; valid statements return error 1235. The syntax below exists to recognize the statement and return an explicit error.
+wodenbase does not currently support TABLESPACE; valid statements return error 1235. The syntax below exists to recognize the statement and return an explicit error.
 
 ## Syntax
 

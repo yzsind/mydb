@@ -326,10 +326,10 @@ fn select_audit_grace_mixed_lanes() {
     let _guard = test_env_lock();
     with_test_env(
         &[
-            ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("25")),
-            ("MYDB_VECTORIZED", Some("on")),
-            ("MYDB_VEC_HASH_JOIN", Some("1")),
-            ("MYDB_HASH_JOIN_PARALLELISM", Some("1")),
+            ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("25")),
+            ("WB_VECTORIZED", Some("on")),
+            ("WB_VEC_HASH_JOIN", Some("1")),
+            ("WB_HASH_JOIN_PARALLELISM", Some("1")),
         ],
         || {
             for ty in ["BIGINT UNSIGNED", "DOUBLE", "DECIMAL(12,2)"] {
@@ -349,12 +349,12 @@ fn select_audit_grace_mixed_lanes() {
                 let before = crate::engine::executor::select::vec_bridge::VEC_HASH_JOIN_SPILL_BYTES
                     .load(std::sync::atomic::Ordering::Relaxed);
                 let filtered =
-                    with_test_env(&[("MYDB_VEC_GRACE_BLOOM", Some("on"))], || rows(&e, sql));
+                    with_test_env(&[("WB_VEC_GRACE_BLOOM", Some("on"))], || rows(&e, sql));
                 let after = crate::engine::executor::select::vec_bridge::VEC_HASH_JOIN_SPILL_BYTES
                     .load(std::sync::atomic::Ordering::Relaxed);
                 assert!(after > before, "must exercise Grace spill for {ty}");
                 let unfiltered =
-                    with_test_env(&[("MYDB_VEC_GRACE_BLOOM", Some("off"))], || rows(&e, sql));
+                    with_test_env(&[("WB_VEC_GRACE_BLOOM", Some("off"))], || rows(&e, sql));
                 assert_eq!(filtered, unfiltered, "{ty}");
                 assert_eq!(filtered, vec![vec![Value::Int(100)]], "{ty}");
             }

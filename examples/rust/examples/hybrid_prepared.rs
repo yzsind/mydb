@@ -10,18 +10,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut conn = Conn::new(
         OptsBuilder::new()
             .ip_or_hostname(Some(
-                env::var("MYDB_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+                env::var("WB_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
             ))
             .tcp_port(
-                env::var("MYDB_PORT")
+                env::var("WB_PORT")
                     .unwrap_or_else(|_| "8738".into())
                     .parse()?,
             )
             .user(Some(
-                env::var("MYDB_USER").unwrap_or_else(|_| "root".into()),
+                env::var("WB_USER").unwrap_or_else(|_| "root".into()),
             ))
             .pass(Some(
-                env::var("MYDB_PASSWORD").unwrap_or_else(|_| "root".into()),
+                env::var("WB_PASSWORD").unwrap_or_else(|_| "root".into()),
             ))
             .prefer_socket(false)
             .read_timeout(Some(Duration::from_secs(30))),

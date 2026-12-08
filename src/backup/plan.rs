@@ -347,7 +347,7 @@ pub(super) fn preflight_at(
     #[cfg(not(windows))]
     let scratch_root = PathBuf::from("/tmp/mydb");
     #[cfg(windows)]
-    let scratch_root = std::env::temp_dir().join("mydb");
+    let scratch_root = std::env::temp_dir().join("wodenbase");
     fs::create_dir_all(&scratch_root).map_err(|e| io_err("create planning scratch root", e))?;
     let scratch = ScratchDirectory::new(&scratch_root, "recovery-plan")?;
     if selection.fixed_lsn > selection.base.source_end_lsn {

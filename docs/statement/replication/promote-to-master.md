@@ -22,8 +22,8 @@ Promotes a standalone node, or a native replica that has caught up and is safely
 - FORCE FENCED is the last-resort path for an isolated old master; it may lose data beyond durable_applied_lsn and is intended only when the old master's isolation has been externally confirmed.
 - Active snapshots or pending replication transactions block the role switch.
 - The epoch suffix must be the final token, written `SEQUENCE_SYNC_EPOCH=N` without spaces around `=`.
-- When sequence synchronization uses `remote_apply`, append the operator-confirmed current `SEQUENCE_SYNC_EPOCH=N` after the other parameters. Missing or mismatched epochs return 50030 (`MYDB_ER_ROLE_CHANGE_BLOCKED`). The supplied epoch must be a positive integer and match the persisted configuration even if the local policy does not require remote_apply.
-- A promoted replica may have no eligible remote candidate left; new strict reservation windows then fail until a replacement candidate is configured and caught up. External fencing and retained configuration epochs remain operational requirements. See [CHANGE MYDB SEQUENCE SYNC TO](change-mydb-sequence-sync.md).
+- When sequence synchronization uses `remote_apply`, append the operator-confirmed current `SEQUENCE_SYNC_EPOCH=N` after the other parameters. Missing or mismatched epochs return 50030 (`WB_ER_ROLE_CHANGE_BLOCKED`). The supplied epoch must be a positive integer and match the persisted configuration even if the local policy does not require remote_apply.
+- A promoted replica may have no eligible remote candidate left; new strict reservation windows then fail until a replacement candidate is configured and caught up. External fencing and retained configuration epochs remain operational requirements. See [CHANGE WB SEQUENCE SYNC TO](change-wb-sequence-sync.md).
 
 ## Privileges, Results, and Operational Details
 

@@ -1,4 +1,4 @@
--- TPC-DS Query 73 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 73 (adapted for DuckDB from the wodenbase suite)
 select c_last_name
        ,c_first_name
        ,c_salutation

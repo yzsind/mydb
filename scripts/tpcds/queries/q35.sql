@@ -1,4 +1,4 @@
--- TPC-DS Query 35 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 35 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
   ca_state,
   cd_gender,

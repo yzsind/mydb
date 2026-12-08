@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Benchmark pagination on isolated local mydb and MySQL 8.0 instances.
+"""Benchmark pagination on isolated local wodenbase and MySQL 8.0 instances.
 
 Requires PyMySQL and cryptography. All generated data, logs, and raw results stay under /tmp/mydb.
-Existing servers are never used. Run with a freshly built release mydb binary.
+Existing servers are never used. Run with a freshly built release wodenbase binary.
 """
 
 import argparse
@@ -180,7 +180,7 @@ def measure(case, connections, samples, warmups, seed):
             metrics.update(row_count=len(rows), sha256=fingerprint(rows), preview=normalized(rows[:2]))
         except pymysql.MySQLError as error:
             metrics["error"] = str(error)
-    case["correct"] = len(outputs) == 2 and outputs["mysql"] == outputs["mydb"]
+    case["correct"] = len(outputs) == 2 and outputs["mysql"] == outputs["wodenbase"]
     if not case["correct"]:
         return
     for _ in range(warmups):
@@ -201,17 +201,17 @@ def measure(case, connections, samples, warmups, seed):
         times = metrics["samples_ms"]
         metrics.update(median_ms=statistics.median(times), min_ms=min(times), max_ms=max(times),
                        p95_ms=sorted(times)[math.ceil(.95 * len(times)) - 1])
-    case["mysql_over_mydb"] = case["engines"]["mysql"]["median_ms"] / case["engines"]["mydb"]["median_ms"]
+    case["mysql_over_wodenbase"] = case["engines"]["mysql"]["median_ms"] / case["engines"]["wodenbase"]["median_ms"]
 
 
 def write_csv(directory, cases):
     with (directory / "summary.csv").open("w") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["case", "family", "correct", "mysql_median_ms", "mydb_median_ms", "mysql_over_mydb"])
+        writer.writerow(["case", "family", "correct", "mysql_median_ms", "wb_median_ms", "mysql_over_wodenbase"])
         for case in cases:
             writer.writerow([case["name"], case["family"], case.get("correct"),
                              case.get("engines", {}).get("mysql", {}).get("median_ms"),
-                             case.get("engines", {}).get("mydb", {}).get("median_ms"), case.get("mysql_over_mydb")])
+                             case.get("engines", {}).get("wodenbase", {}).get("median_ms"), case.get("mysql_over_wodenbase")])
 
 
 def main():
@@ -221,18 +221,18 @@ def main():
     parser.add_argument("--samples", type=int, default=9)
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--mysql-home", type=Path, default=Path.home() / ".local/opt/mysql-8.0.46")
-    parser.add_argument("--mydb-binary", type=Path, default=ROOT / "target/release/mydb")
+    parser.add_argument("--wb-binary", type=Path, default=ROOT / "target/release/wodenbase")
     parser.add_argument("--mysql-port", type=int, default=33465)
-    parser.add_argument("--mydb-port", type=int, default=48465)
+    parser.add_argument("--wb-port", type=int, default=48465)
     args = parser.parse_args()
     directory = args.directory.resolve()
     if not directory.is_relative_to(Path("/tmp/mydb").resolve()):
         parser.error("--directory must be under /tmp/mydb")
     if args.rows < 10_000 or math.gcd(args.rows, 104729) != 1 or args.samples < 3 or args.warmups < 1:
         parser.error("require rows >= 10000 coprime to 104729, samples >= 3, warmups >= 1")
-    if args.mysql_port == args.mydb_port:
-        parser.error("MySQL and mydb ports must differ")
-    for port in [args.mysql_port, args.mydb_port]:
+    if args.mysql_port == args.wb_port:
+        parser.error("MySQL and wodenbase ports must differ")
+    for port in [args.mysql_port, args.wb_port]:
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", port))
@@ -241,9 +241,9 @@ def main():
     result = dict(arguments=vars(args), started=datetime.datetime.now().astimezone().isoformat(),
                   platform=platform.platform(), git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                   git_status=subprocess.check_output(["git", "status", "--short"], cwd=ROOT, text=True),
-                  binary_sha256=hashlib.sha256(args.mydb_binary.read_bytes()).hexdigest(),
+                  binary_sha256=hashlib.sha256(args.wb_binary.read_bytes()).hexdigest(),
                   dataset_sha256=generate(data, args.rows), ddl=DDL, indexes=INDEXES,
-                  configuration=dict(buffer_pool_bytes_each=1073741824, mydb_memory_target="2G",
+                  configuration=dict(buffer_pool_bytes_each=1073741824, wb_memory_target="2G",
                                      concurrency=1, protocol="PyMySQL text protocol/TCP, persistent, complete fetch",
                                      cache="warm data and plan caches; no result cache", isolation="READ-COMMITTED",
                                      parallelism="engine defaults", query_timeout_ms=120000), servers={}, cases=[])
@@ -258,20 +258,20 @@ def main():
                   f"--socket={directory / 'mysql.sock'}", f"--pid-file={directory / 'mysql.pid'}",
                   "--mysqlx=OFF", "--local-infile=ON", "--innodb-buffer-pool-size=1G",
                   "--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin", "--skip-log-bin", "--skip-ssl"],
-        "mydb": [str(args.mydb_binary), "--host", "127.0.0.1", "--port", str(args.mydb_port),
-                 "--data-dir", str(directory / "mydb-data"), "--ssl-mode", "disabled"],
+        "wodenbase": [str(args.wb_binary), "--host", "127.0.0.1", "--port", str(args.wb_port),
+                 "--data-dir", str(directory / "wodenbase-data"), "--ssl-mode", "disabled"],
     }
     result["commands"] = commands
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-    environment.update(MYDB_BUFFER_POOL_PAGES="65536", MYDB_MEMORY_TARGET="2G", MYDB_SLOW_QUERY_LOG="OFF")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+    environment.update(WB_BUFFER_POOL_PAGES="65536", WB_MEMORY_TARGET="2G", WB_SLOW_QUERY_LOG="OFF")
     processes, logs, connections = [], [], {}
     try:
-        for name, port, password in [("mysql", args.mysql_port, ""), ("mydb", args.mydb_port, "root")]:
+        for name, port, password in [("mysql", args.mysql_port, ""), ("wodenbase", args.wb_port, "root")]:
             log_path = directory / f"{name}.log"
             log = log_path.open("w")
             logs.append(log)
             process = subprocess.Popen(commands[name], stdout=log, stderr=subprocess.STDOUT,
-                                       env=environment if name == "mydb" else os.environ)
+                                       env=environment if name == "wodenbase" else os.environ)
             processes.append(process)
             wait_ready(process, port, password, log_path)
             connection = connect(port, password)
@@ -301,7 +301,7 @@ def main():
                                            table_status=execute(connection, "SHOW TABLE STATUS LIKE 'items'"),
                                            status_before=execute(connection, "SHOW GLOBAL STATUS"))
             dump(directory / "results.json", result)
-        if normalized(result["servers"]["mysql"]["fingerprint"]) != normalized(result["servers"]["mydb"]["fingerprint"]):
+        if normalized(result["servers"]["mysql"]["fingerprint"]) != normalized(result["servers"]["wodenbase"]["fingerprint"]):
             raise RuntimeError("dataset aggregate mismatch")
         result["cases"] = make_cases(args.rows, connections["mysql"])
         dump(directory / "results.json", result)
@@ -311,7 +311,7 @@ def main():
             start = time.perf_counter()
             measure(case, connections, args.samples, args.warmups, 20261115 + number)
             if case["correct"]:
-                print(f"[{number + 1}/{len(order)}] {case['name']}: mysql={case['engines']['mysql']['median_ms']:.3f}ms mydb={case['engines']['mydb']['median_ms']:.3f}ms mysql/mydb={case['mysql_over_mydb']:.3f} ({time.perf_counter() - start:.1f}s)", flush=True)
+                print(f"[{number + 1}/{len(order)}] {case['name']}: mysql={case['engines']['mysql']['median_ms']:.3f}ms wodenbase={case['engines']['wodenbase']['median_ms']:.3f}ms mysql/wodenbase={case['mysql_over_wodenbase']:.3f} ({time.perf_counter() - start:.1f}s)", flush=True)
             else:
                 print(f"[{number + 1}/{len(order)}] {case['name']}: MISMATCH/ERROR {case['engines']}", flush=True)
             dump(directory / "results.json", result)

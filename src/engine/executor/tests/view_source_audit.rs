@@ -52,7 +52,7 @@ fn aggregate_view_reused_in_scalar_subquery() {
 #[test]
 fn scalar_subquery_projection_aliases_preserve_local_scope() {
     for cache in [None, Some("off")] {
-        with_test_env(&[("MYDB_SUBQUERY_PLAN_CACHE", cache)], || {
+        with_test_env(&[("WB_SUBQUERY_PLAN_CACHE", cache)], || {
             let (_dir, engine, mut session) = setup();
             for sql in [
                 "CREATE TABLE outer_values (k INT, total INT)",

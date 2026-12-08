@@ -1806,7 +1806,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mydb"
+name = "wodenbase"
 version = "1.0.8"
 dependencies = [
  "aes",
@@ -1839,7 +1839,7 @@ dependencies = [
  "lz4_flex",
  "md-5",
  "memchr",
- "mydb-prime",
+ "wodenbase-prime",
  "mysql",
  "mysql_common",
  "num-bigint",
@@ -1882,15 +1882,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "mydb-fuzz"
+name = "wodenbase-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
- "mydb",
+ "wodenbase",
 ]
 
 [[package]]
-name = "mydb-prime"
+name = "wodenbase-prime"
 version = "0.1.0"
 dependencies = [
  "crypto-bigint",

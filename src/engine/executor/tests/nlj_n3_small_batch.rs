@@ -2,7 +2,7 @@
 //!
 //! New admission allows right>=256 and left>=8, replacing the previous
 //! left>=64/right>=1000 requirement. Test left=10/right=500,
-//! comparing batching on/off with MYDB_INLJ_BATCH_MIN_LEFT_ROWS
+//! comparing batching on/off with WB_INLJ_BATCH_MIN_LEFT_ROWS
 //! forcing per-row ground truth. Results must agree; per-row counters
 //! increase only with batching off.
 
@@ -52,7 +52,7 @@ fn small_batch_inlj_matches_per_row_baseline() {
                FROM smallinl_l JOIN smallinl_r ON smallinl_l.k = smallinl_r.k";
 
     // Raise batching thresholds beyond reach to force the per-row oracle.
-    let per_row = with_test_env(&[("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("100000"))], || {
+    let per_row = with_test_env(&[("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("100000"))], || {
         sorted_rows(&engine, sql)
     });
 
@@ -81,9 +81,9 @@ fn small_batch_inlj_per_row_fallback_counter_advances_when_disabled() {
         crate::engine::executor::select::plan::INLJ_PER_ROW_EXECUTIONS.load(Ordering::Relaxed);
     with_test_env(
         &[
-            ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("100000")),
-            ("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("1000000000")),
+            ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("100000")),
+            ("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("1000000000")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -119,9 +119,9 @@ fn high_fanout_single_key_uses_mrr_and_preserves_outer_semantics() {
     for join in ["JOIN", "LEFT JOIN"] {
         let sql = format!("SELECT /*+ INDEX_NLJ(fan_l,fan_r) NO_HASH_JOIN(fan_l,fan_r) */ fan_l.k,fan_r.v FROM fan_l {join} fan_r ON fan_l.k=fan_r.k");
         // One outer key per morsel exercises the fan-out admission boundary.
-        with_test_env(&[("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("1"))], || {
+        with_test_env(&[("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("1"))], || {
             let reference = with_test_env(
-                &[("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295"))],
+                &[("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295"))],
                 || sorted_rows(&engine, &sql),
             );
             let before = INLJ_PER_ROW_EXECUTIONS.load(Ordering::Relaxed);

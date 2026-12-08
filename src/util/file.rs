@@ -128,19 +128,19 @@ pub(crate) fn visit_tree_postorder(
 /// All test artifacts stay in a dedicated, platform-explicit root.
 #[cfg(test)]
 pub(crate) fn test_temp_dir() -> std::path::PathBuf {
-    let root = std::env::var_os("MYDB_TEST_TMP_DIR")
+    let root = std::env::var_os("WB_TEST_TMP_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             #[cfg(windows)]
             {
-                std::path::PathBuf::from(r"C:\tmp\mydb")
+                std::path::PathBuf::from(r"C:\tmp\wodenbase")
             }
             #[cfg(not(windows))]
             {
                 std::path::PathBuf::from("/tmp/mydb")
             }
         });
-    fs::create_dir_all(&root).expect("create mydb test root");
+    fs::create_dir_all(&root).expect("create wodenbase test root");
     root
 }
 
@@ -169,17 +169,17 @@ pub(crate) fn sql_path(path: impl AsRef<Path>) -> String {
 pub(crate) fn test_wait_timeout(base: std::time::Duration) -> std::time::Duration {
     static SCALE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     base.saturating_mul(*SCALE.get_or_init(|| {
-        std::env::var("MYDB_TEST_WAIT_MULTIPLIER")
+        std::env::var("WB_TEST_WAIT_MULTIPLIER")
             .ok()
             .map(|value| {
                 value
                     .parse::<u32>()
-                    .expect("MYDB_TEST_WAIT_MULTIPLIER must be an integer")
+                    .expect("WB_TEST_WAIT_MULTIPLIER must be an integer")
             })
             .map(|scale| {
                 assert!(
                     (1..=60).contains(&scale),
-                    "MYDB_TEST_WAIT_MULTIPLIER must be between 1 and 60"
+                    "WB_TEST_WAIT_MULTIPLIER must be between 1 and 60"
                 );
                 scale
             })
@@ -438,7 +438,7 @@ pub(crate) fn copy_fixture_tree(source: &Path, destination: &Path) -> io::Result
     #[cfg(target_os = "macos")]
     if fs::read_dir(destination)?.next().is_none() {
         let staging = tempfile::Builder::new()
-            .prefix("mydb-fixture-stage-")
+            .prefix("wodenbase-fixture-stage-")
             .tempdir_in(destination.parent().unwrap_or_else(|| Path::new(".")))?;
         let cloned = staging.path().join("clone");
         // A single clonefile call also copies nested directories on APFS.

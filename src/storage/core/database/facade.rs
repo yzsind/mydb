@@ -166,7 +166,7 @@ fn reject_incomplete_alter_copy_jobs(data_dir: &Path) -> Result<(), QueryError> 
     Err(error(crate::error::catalog::ER_UNKNOWN_ERROR,
         format!(
             "incomplete ALTER TABLE COPY job detected at startup ({markers}); \
-             table files may be inconsistent, so mydb refuses to open this data directory until it is manually repaired"
+             table files may be inconsistent, so wodenbase refuses to open this data directory until it is manually repaired"
         ),
     ))
 }
@@ -180,7 +180,7 @@ impl Database {
         self.visibility_cache_id
     }
 
-    /// Shared handle to the WAL log manager. Used by the mydb-native
+    /// Shared handle to the WAL log manager. Used by the wodenbase-native
     /// physical replication module (`src/repl/`) so the master-side
     /// sender can stream raw frames and the replica-side applier can
     /// append received frames via the standard `LogManager` API.
@@ -202,7 +202,7 @@ impl Database {
         let data_dir = data_dir.into();
         if !crate::storage::image::is_snapshot(&data_dir)? {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "direct image open requires a completed read-only image",
             ));
         }
@@ -222,7 +222,7 @@ impl Database {
     ) -> Result<Self, QueryError> {
         if context.mode != DatabaseOpenMode::SealBaseline {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "baseline preparation requires a SealBaseline recovery context",
             ));
         }
@@ -240,7 +240,7 @@ impl Database {
     ) -> Result<Self, QueryError> {
         if context.mode != DatabaseOpenMode::RestoreWorkspace {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "archive restoration requires a RestoreWorkspace recovery context",
             ));
         }
@@ -279,7 +279,7 @@ impl Database {
         let native_snapshot = crate::storage::image::inspect(&data_dir)?;
         if let Some(image) = &native_snapshot {
             if image.state != crate::storage::image::State::Writable
-                || crate::startup_config::var("MYDB_UNDO_RETENTION_MS").is_err()
+                || crate::startup_config::var("WB_UNDO_RETENTION_MS").is_err()
             {
                 config.undo_retention = Duration::from_millis(image.manifest.history_retention_ms);
             }
@@ -306,12 +306,12 @@ impl Database {
         let image_repository_lease = if snapshot_read_only {
             if let Some(repository) = crate::storage::image_io::repository_ancestor(&data_dir) {
                 if context.mode != DatabaseOpenMode::ReadOnlyImage {
-                    return Err(error(crate::error::catalog::MYDB_ER_BACKUP_FAILED,"repository bases require --backup-repository, --base and an external --runtime-dir"));
+                    return Err(error(crate::error::catalog::WB_ER_BACKUP_FAILED,"repository bases require --backup-repository, --base and an external --runtime-dir"));
                 }
                 let file = std::fs::File::open(repository.join("gc.lock")).map_err(io_err)?;
                 file.try_lock_shared().map_err(|e| {
                     error(
-                        crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                        crate::error::catalog::WB_ER_BACKUP_FAILED,
                         format!("repository GC is busy: {e}"),
                     )
                 })?;
@@ -342,8 +342,8 @@ impl Database {
         let seeded_test_directory = seed_empty_test_data_dir(&data_dir, config.durability)?;
         #[cfg(test)]
         let lazy_fixture_heaps = if seeded_test_directory && config.durability == DurabilityMode::Memory {
-            crate::util::env::var_os("MYDB_TEST_MEMORY_SEED_DIR")
-                .or_else(|| crate::util::env::var_os("MYDB_TEST_SEED_DIR"))
+            crate::util::env::var_os("WB_TEST_MEMORY_SEED_DIR")
+                .or_else(|| crate::util::env::var_os("WB_TEST_SEED_DIR"))
                 .map(PathBuf::from)
                 .map(|seed| crate::util::file::LazyFixtureHeaps::new(crate::test_seed_setup::empty_heap_templates_dir(&seed)))
                 .transpose()
@@ -457,13 +457,13 @@ impl Database {
         }
         if capture.floor().is_some() && config.durability == DurabilityMode::Memory {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "a WAL-protected source cannot open in memory durability mode",
             ));
         }
         if let Some(retention) = capture.protected_history_retention_ms()? {
             if config.undo_retention != Duration::from_millis(retention) {
-                log_message(format_args!("mydb: restoring protected temporal history retention {retention}ms before WAL recovery"));
+                log_message(format_args!("wodenbase: restoring protected temporal history retention {retention}ms before WAL recovery"));
             }
             config.undo_retention = Duration::from_millis(retention);
         }
@@ -474,7 +474,7 @@ impl Database {
             let source = crate::storage::snapshot::SourceVisibility::from_wal(&scan.records)?;
             let image = crate::storage::image::inspect(&data_dir)?.ok_or_else(|| {
                 error(
-                    crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                    crate::error::catalog::WB_ER_BACKUP_FAILED,
                     "missing image",
                 )
             })?;
@@ -483,12 +483,12 @@ impl Database {
                     .seal
                     .as_ref()
                     .ok_or_else(|| {
-                        error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, "missing seal")
+                        error(crate::error::catalog::WB_ER_BACKUP_FAILED, "missing seal")
                     })?
                     .visibility_state
             {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                    crate::error::catalog::WB_ER_BACKUP_FAILED,
                     "image transaction state mismatch",
                 ));
             }
@@ -638,7 +638,7 @@ impl Database {
         undo.set_retention_guarantee(runtime_config.undo_retention_guarantee);
         // Pin the WAL flush method before the first sync. macOS defaults to
         // fsync; true power-loss durability requires explicit fullfsync via
-        // MYDB_WAL_SYNC_METHOD / the mydb_wal_sync_method sysvar.
+        // WB_WAL_SYNC_METHOD / the wb_wal_sync_method sysvar.
         crate::wal::configure_wal_sync_method(config.durability == DurabilityMode::Strict);
         let (log, log_state_atomics) = {
             let mut log = LogManager::open_from_replay(&data_dir, &scan)?;
@@ -960,14 +960,14 @@ impl Database {
             row_lock_waiters: AtomicU64::new(0),
             commit_gc_counter: AtomicU64::new(0),
             background_txn_gc_workers: AtomicUsize::new(0),
-            // `MYDB_DDL_ASYNC=1` opts ADD INDEX into background-thread
+            // `WB_DDL_ASYNC=1` opts ADD INDEX into background-thread
             // backfill (see field doc in core.rs). Default false keeps
             // every existing CREATE INDEX → SELECT test working
             // unchanged. Tests that opt in flip the per-engine atomic
             // via `Database::set_async_ddl` instead of the env var so
             // they don't pollute parallel test runs.
             async_ddl: AtomicBool::new(
-                std::env::var("MYDB_DDL_ASYNC")
+                std::env::var("WB_DDL_ASYNC")
                     .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
                     .unwrap_or(false),
             ),
@@ -1087,13 +1087,13 @@ impl Database {
             let cached_path = if !seeded_test_directory {
                 None
             } else if db.config.durability == DurabilityMode::Memory {
-                crate::util::env::var_os("MYDB_TEST_MEMORY_CATALOG")
+                crate::util::env::var_os("WB_TEST_MEMORY_CATALOG")
             } else if clean_checkpoint_startup
-                && crate::util::env::var_os("MYDB_TEST_SEED_CATALOG_SOURCE").is_some_and(|source| {
-                    Some(source) == crate::util::env::var_os("MYDB_TEST_SEED_DIR")
+                && crate::util::env::var_os("WB_TEST_SEED_CATALOG_SOURCE").is_some_and(|source| {
+                    Some(source) == crate::util::env::var_os("WB_TEST_SEED_DIR")
                 })
             {
-                crate::util::env::var_os("MYDB_TEST_SEED_CATALOG")
+                crate::util::env::var_os("WB_TEST_SEED_CATALOG")
             } else {
                 None
             };
@@ -1224,7 +1224,7 @@ impl Database {
         }
         if startup_progress_logging_enabled() {
             log_startup_debug(format_args!(
-                "mydb recovery: zone summaries {} records in {}ms",
+                "wodenbase recovery: zone summaries {} records in {}ms",
                 zone_replay.len(),
                 zone_replay_started.elapsed().as_millis()
             ));
@@ -1282,7 +1282,7 @@ impl Database {
         // Arm the time-based checkpoint trigger. The atomic starts at 0
         // ("never checkpointed") and `should_checkpoint` requires it to
         // be non-zero, so without this seed the documented
-        // `MYDB_CHECKPOINT_INTERVAL_MS` cadence would stay dead until a
+        // `WB_CHECKPOINT_INTERVAL_MS` cadence would stay dead until a
         // first size-triggered or manual checkpoint.
         let armed_ms = current_unix_ms();
         db.last_checkpoint_unix_ms_atomic
@@ -1316,7 +1316,7 @@ impl Database {
         {
             if let Err(err) = db.checkpoint() {
                 log_message(format_args!(
-                    "mydb startup: post-recovery checkpoint failed: {} ({})",
+                    "wodenbase startup: post-recovery checkpoint failed: {} ({})",
                     err.message(),
                     err.sql_state()
                 ));
@@ -1351,7 +1351,7 @@ impl Database {
                 let mut suffix = 0u32;
                 let short_name = name.chars().take(23).collect::<String>();
                 let target = loop {
-                    let candidate = format!("mysql.mydb_rec_{short_name}_{id}_{suffix}");
+                    let candidate = format!("mysql.wb_rec_{short_name}_{id}_{suffix}");
                     if !db.relation_name_exists(&candidate) {
                         break candidate;
                     }
@@ -1359,11 +1359,11 @@ impl Database {
                 };
                 db.rename_table(&format!("mysql.{name}"), &target)?;
                 log_message(format_args!(
-                    "mydb startup: renamed legacy shadow table mysql.{name} to {target}"
+                    "wodenbase startup: renamed legacy shadow table mysql.{name} to {target}"
                 ));
             }
         }
-        // Eager preload (`MYDB_HNSW_PRELOAD=eager`; default is lazy) warms
+        // Eager preload (`WB_HNSW_PRELOAD=eager`; default is lazy) warms
         // every Public vector graph and synchronously prepares the optional
         // paged HNSW query image so the first KNN after restart / failover
         // cannot race a background cache build.
@@ -1388,14 +1388,14 @@ impl Database {
         if startup_progress_logging_enabled() {
             let recovery = &db.last_recovery;
             log_message(format_args!(
-                "mydb recovery completed: wal_records={}, redo={}, undo={}, prepared_xa={}",
+                "wodenbase recovery completed: wal_records={}, redo={}, undo={}, prepared_xa={}",
                 recovery.scanned_records,
                 recovery.redone_records,
                 recovery.undone_transactions,
                 recovery.prepared_recovered,
             ));
             log_startup_debug(format_args!(
-                "mydb startup: engine_init={}ms, wal_recovery={}ms, catalog={}ms, validation={}ms, runtime_init={}ms (undo_open={}ms)",
+                "wodenbase startup: engine_init={}ms, wal_recovery={}ms, catalog={}ms, validation={}ms, runtime_init={}ms (undo_open={}ms)",
                 recovery.total_startup_us / 1000,
                 recovery.wal_recovery_us / 1000,
                 catalog_load_us / 1000,
@@ -1467,18 +1467,18 @@ fn seed_empty_test_data_dir(
     data_dir: &Path,
     durability: DurabilityMode,
 ) -> Result<bool, QueryError> {
-    const OPT_OUT_MARKER: &str = ".mydb-test-fresh-data-dir";
+    const OPT_OUT_MARKER: &str = ".wodenbase-test-fresh-data-dir";
 
     let seed = if durability == DurabilityMode::Memory {
-        crate::util::env::var_os("MYDB_TEST_MEMORY_SEED_DIR")
-            .or_else(|| crate::util::env::var_os("MYDB_TEST_SEED_DIR"))
+        crate::util::env::var_os("WB_TEST_MEMORY_SEED_DIR")
+            .or_else(|| crate::util::env::var_os("WB_TEST_SEED_DIR"))
     } else {
-        crate::util::env::var_os("MYDB_TEST_SEED_DIR")
+        crate::util::env::var_os("WB_TEST_SEED_DIR")
     };
     let Some(seed_dir) = seed.map(PathBuf::from) else {
         return Ok(false);
     };
-    if crate::util::env::var_os("MYDB_TEST_DISABLE_SEED").is_some() {
+    if crate::util::env::var_os("WB_TEST_DISABLE_SEED").is_some() {
         return Ok(false);
     }
 
@@ -1536,7 +1536,7 @@ fn clone_test_seed_tree(source: &Path, destination: &Path) -> Result<bool, Query
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let staging = tempfile::Builder::new()
-        .prefix("mydb-seed-stage-")
+        .prefix("wodenbase-seed-stage-")
         .tempdir_in(parent)
         .map_err(io_err)?;
     let cloned_path = staging.path().join("clone");

@@ -61,7 +61,7 @@ const OVFL_FLAG_CONTIGUOUS: u16 = 1 << 2;
 fn lob_extent_scan_pages() -> u64 {
     static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
-        std::env::var("MYDB_LOB_EXTENT_SCAN_PAGES")
+        std::env::var("WB_LOB_EXTENT_SCAN_PAGES")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)
@@ -96,8 +96,8 @@ const LOB_DESCRIPTOR_LEN: usize = 20; // first u32 + last u32 + total_len u32 + 
 
 /// VarString/VarBytes values longer than this many bytes are stored
 /// off-page in the overflow file instead of inline in the heap row.
-/// M7 — now a **runtime-tunable** sysvar `mydb_lob_inline_max` (takes effect
-/// immediately via `SET GLOBAL`); the `MYDB_LOB_INLINE_MAX` env var is the startup default (4096). Delegates to
+/// M7 — now a **runtime-tunable** sysvar `wb_lob_inline_max` (takes effect
+/// immediately via `SET GLOBAL`); the `WB_LOB_INLINE_MAX` env var is the startup default (4096). Delegates to
 /// the runtime knob in `dml.rs` (same `core` module, `include!`d into the same namespace).
 /// The write path still externalizes a variable-length column additionally when the row cannot fit in a single page.
 fn lob_inline_max() -> usize {
@@ -702,8 +702,8 @@ impl OverflowFile {
     }
 
     /// M5 (LOB compression) — writes a new chain; `total_len` is always `data`'s **original logical
-    /// length**. When `compressible` and `MYDB_LOB_COMPRESSION=lz4`, the original length is >=
-    /// `MYDB_LOB_COMPRESS_MIN_BYTES`, **and lz4 compression really is smaller**, the chain stores
+    /// length**. When `compressible` and `WB_LOB_COMPRESSION=lz4`, the original length is >=
+    /// `WB_LOB_COMPRESS_MIN_BYTES`, **and lz4 compression really is smaller**, the chain stores
     /// compressed bytes and the head is flagged `OVFL_FLAG_COMPRESSED`; otherwise it is stored as-is (avoiding a net loss).
     /// The chain's page count follows the **actually written (possibly compressed) bytes**, so compressed chains use fewer pages
     /// (consistent with M3 shrink / M4 extent thresholds — both look at actual page counts).
@@ -1364,7 +1364,7 @@ impl OverflowFile {
     /// `prefetch_range` is reused directly (internally it skips lookups of resident pages and throttles under scan pressure,
     /// so it does not pollute the OLTP working set). For a fragmented chain the range may contain pages outside this chain
     /// — but they are all valid overflow pages, merely warming the cache, **not affecting correctness** (the actual read
-    /// still follows the next pointers). `MYDB_LOB_PREFETCH_DISABLE` / Memory mode /
+    /// still follows the next pointers). `WB_LOB_PREFETCH_DISABLE` / Memory mode /
     /// a zero prefetch window make the whole thing a no-op.
     fn prefetch_chain(&self, lob: LobRef, flags: u16) {
         if lob.first_page_id == 0 || lob.total_len == 0 || lob_prefetch_disabled() {

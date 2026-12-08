@@ -2,7 +2,7 @@
 //!
 //! Holds the in-memory shadow of `<data_dir>/system/mysqld-auto.cnf` and
 //! writes the file back on every mutation. The on-disk JSON format mirrors
-//! MySQL 8.0's so an operator can copy the file between MySQL and mydb for
+//! MySQL 8.0's so an operator can copy the file between MySQL and wodenbase for
 //! migration testing.
 //!
 //! Startup applies the persisted entries as GLOBAL values before the server
@@ -80,7 +80,7 @@ impl PersistedVariables {
             Ok(v) => v,
             Err(err) => {
                 eprintln!(
-                    "mydb: persisted-variables file at {:?} unreadable; persisted writes disabled until the file is repaired and the server restarted: {}",
+                    "wodenbase: persisted-variables file at {:?} unreadable; persisted writes disabled until the file is repaired and the server restarted: {}",
                     system_dir.join(FILE_NAME),
                     err
                 );

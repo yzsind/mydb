@@ -1,4 +1,4 @@
--- TPC-DS Query 63 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 63 (adapted for PostgreSQL from the wodenbase suite)
 select  *
 from (select i_manager_id
              ,sum(ss_sales_price) sum_sales

@@ -1,4 +1,4 @@
--- TPC-DS Query 5 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 5 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with ssr as
  (select s_store_id,
         sum(sales_price) as sales,

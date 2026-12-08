@@ -194,7 +194,7 @@ impl ParallelProjection {
             let key = self.key;
             let charge = self._charge.clone();
             let handle = crate::util::thread_spawn::Builder::new()
-                .name("mydb-projection".into())
+                .name("wodenbase-projection".into())
                 .stack_size(4 * 1024 * 1024)
                 .spawn(move || {
                     let _charge = charge;

@@ -280,7 +280,7 @@ fn time_zone_transition_type_matches_parsed_dst_zone() {
 
 #[test]
 fn time_zone_leap_second_is_empty() {
-    // mydb reads leap-free TZif variants (Use_leap_seconds = 'N'), so the leap
+    // wodenbase reads leap-free TZif variants (Use_leap_seconds = 'N'), so the leap
     // table is honestly empty rather than stubbed.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -445,7 +445,7 @@ fn innodb_tables_and_tablespaces_map_user_tables() {
          WHERE NAME = 'test/child'",
     );
     assert_eq!(ts.len(), 1);
-    assert_eq!(i64_of(&ts[0][2]), 16384, "mydb page size is 16 KiB");
+    assert_eq!(i64_of(&ts[0][2]), 16384, "wodenbase page size is 16 KiB");
 
     let df = rows(
         &engine,
@@ -741,7 +741,7 @@ fn temporal_history_no_index_row_keeps_columns_aligned() {
     let result = rows(
         &engine,
         "SELECT INDEX_NAME, SYSTEM_TIME_EPOCH_UNIX_US, LAST_COMPACTION_UNIX_US \
-         FROM information_schema.MYDB_TEMPORAL_HISTORY \
+         FROM information_schema.WB_TEMPORAL_HISTORY \
          WHERE TABLE_SCHEMA='test' AND TABLE_NAME='temporal_plain'",
     );
     assert_eq!(result.len(), 1);

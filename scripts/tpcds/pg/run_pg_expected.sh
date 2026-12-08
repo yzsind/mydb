@@ -6,9 +6,9 @@
 #
 #   golden : parallelism OFF (deterministic, reproducible output) -> writes
 #            scripts/tpcds/expected/sf-<SF>/qNN.tsv  (tab-separated, no header,
-#            NULL printed as the literal "NULL" to match mydb's mysql --batch).
+#            NULL printed as the literal "NULL" to match wodenbase's mysql --batch).
 #   perf   : work_mem=64MB, max_parallel_workers_per_gather=2 (the documented
-#            mydb-comparison config), warm runs, output discarded -> per-query
+#            wodenbase-comparison config), warm runs, output discarded -> per-query
 #            server-side "Time: N ms" captured into pg_query_times.csv.
 #
 # Env: PGHOST/PGPORT/PGUSER/PGDB override the connection; SF overrides scale tag.

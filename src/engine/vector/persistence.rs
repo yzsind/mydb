@@ -12,7 +12,7 @@ pub(crate) fn corrupt() -> QueryError {
     )
 }
 
-const MAINTENANCE_PENDING: &str = "MYDB-DIAG-VECTOR-MAINTENANCE-PENDING";
+const MAINTENANCE_PENDING: &str = "WB-DIAG-VECTOR-MAINTENANCE-PENDING";
 
 pub(crate) fn is_maintenance_pending(err: &QueryError) -> bool {
     err.is(crate::error::catalog::ER_INDEX_CORRUPT)
@@ -45,7 +45,7 @@ impl<W: Write> Writer<W> {
             out,
             crc: crc32fast::Hasher::new(),
         };
-        writer.put(b"MYDBVEC2")?;
+        writer.put(b"WBVEC2\0\0")?;
         writer.put(&crate::storage::format_versions::VECTOR_STATE_VERSION.to_le_bytes())?;
         writer.u8(kind)?;
         Ok(writer)
@@ -95,7 +95,7 @@ impl<'a> Reader<'a> {
             return Err(corrupt());
         }
         let (data, crc) = bytes.split_at(bytes.len() - 4);
-        if &data[..8] != b"MYDBVEC2"
+        if &data[..8] != b"WBVEC2\0\0"
             || u16::from_le_bytes(data[8..10].try_into().map_err(|_| corrupt())?)
                 != crate::storage::format_versions::VECTOR_STATE_VERSION
             || data[10] != kind

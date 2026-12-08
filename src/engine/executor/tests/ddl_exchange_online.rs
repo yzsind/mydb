@@ -415,7 +415,7 @@ fn exchange_memory_identity_and_unsupported_transfer_contracts() {
 
 #[test]
 fn exchange_publication_process_child() {
-    let Ok(path) = std::env::var("MYDB_EXCHANGE_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_EXCHANGE_CHILD_DIR") else {
         return;
     };
     let e = open_strict_test_engine(std::path::Path::new(&path));
@@ -429,7 +429,7 @@ fn exchange_publication_process_child() {
     e.execute("ANALYZE TABLE t,o").unwrap();
     let result = e.execute("ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE o,LOCK=NONE");
     assert!(
-        std::env::var("MYDB_EXCHANGE_FAIL_STAGE").is_ok(),
+        std::env::var("WB_EXCHANGE_FAIL_STAGE").is_ok(),
         "crash point missed: {result:?}"
     );
     assert_eq!(result.unwrap_err().code(), 1030);
@@ -448,8 +448,8 @@ fn exchange_recovers_all_publication_failures_and_abrupt_exits() {
             let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","engine::executor::tests::ddl_exchange_online::exchange_publication_process_child","--nocapture"])
-                .env("MYDB_EXCHANGE_CHILD_DIR",dir.path())
-                .env(if crash {"MYDB_EXCHANGE_CRASH_STAGE"} else {"MYDB_EXCHANGE_FAIL_STAGE"},phase.to_string())
+                .env("WB_EXCHANGE_CHILD_DIR",dir.path())
+                .env(if crash {"WB_EXCHANGE_CRASH_STAGE"} else {"WB_EXCHANGE_FAIL_STAGE"},phase.to_string())
                 .stdout(log.try_clone().unwrap()).stderr(log).status().unwrap();
             assert_eq!(
                 status.code(),

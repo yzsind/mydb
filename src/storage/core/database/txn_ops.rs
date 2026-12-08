@@ -1,6 +1,6 @@
 use crate::engine::process_diagnostics::{WaitEvent as ProcessWait, WaitTarget};
 
-/// Transaction-local WAL buffering (`MYDB_WAL_TXN_BUFFER`, default ON).
+/// Transaction-local WAL buffering (`WB_WAL_TXN_BUFFER`, default ON).
 ///
 /// When active, a write transaction's per-row WAL records (heap page updates)
 /// are pre-encoded and parked here instead of being appended under the global
@@ -90,7 +90,7 @@ impl Drop for DeferredCommit {
             if reason.is_none() {
                 *reason = Some(message.clone());
             }
-            crate::util::logging::log_message(format_args!("mydb MVCC fail-stop: {message}"));
+            crate::util::logging::log_message(format_args!("wodenbase MVCC fail-stop: {message}"));
         }
     }
 }
@@ -98,7 +98,7 @@ impl Drop for DeferredCommit {
 /// Approximate percentile of the realized group-commit batch size from the
 /// coarse histogram buckets `[1, 2, 3-4, 5-8, 9-16, 17+]`. Returns the
 /// representative value of the bucket the `p`-th percentile falls into — a
-/// cheap p50/p99 for `SHOW ENGINE MYDB STATUS` without keeping a full
+/// cheap p50/p99 for `SHOW ENGINE WB STATUS` without keeping a full
 /// histogram. Empty history → 0.
 fn batch_size_percentile(buckets: &[u64; 6], p: u64) -> u64 {
     const REPRESENTATIVE: [u64; 6] = [1, 2, 4, 8, 16, 32];
@@ -342,7 +342,7 @@ fn txn_wal_buffer_feature_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_WAL_TXN_BUFFER")
+            std::env::var("WB_WAL_TXN_BUFFER")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -353,14 +353,14 @@ fn txn_wal_buffer_feature_enabled() -> bool {
 
 /// Whether the index-batch WAL record participates in transaction WAL
 /// buffering (park + deferred-pin the leaf, batched append at commit). Default
-/// ON when buffering is active; `MYDB_WAL_TXN_BUFFER_INDEX=0` keeps the index
+/// ON when buffering is active; `WB_WAL_TXN_BUFFER_INDEX=0` keeps the index
 /// record on the eager path so the index deferral can be A/B'd against
 /// heap-only buffering as a differential oracle.
 pub(crate) fn txn_wal_buffer_index_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_WAL_TXN_BUFFER_INDEX")
+            std::env::var("WB_WAL_TXN_BUFFER_INDEX")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -372,7 +372,7 @@ pub(crate) fn txn_wal_buffer_index_enabled() -> bool {
 /// P4 — directed row-lock waiter wakeup. When enabled (default), a lock
 /// release wakes only the released row's front waiter (`thread::unpark`)
 /// instead of the 256-shard `notify_all` thundering herd. Set
-/// `MYDB_ROW_LOCK_DIRECT_WAKE=0` to fall back to the legacy condvar broadcast
+/// `WB_ROW_LOCK_DIRECT_WAKE=0` to fall back to the legacy condvar broadcast
 /// (A/B + safety escape hatch). Correctness is independent of the choice: the
 /// bounded `park_timeout`/`wait_timeout` re-poll in `wait_for_specific_row`
 /// self-heals any missed wake within one slice.
@@ -380,7 +380,7 @@ pub(crate) fn row_lock_direct_wake_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_ROW_LOCK_DIRECT_WAKE")
+            std::env::var("WB_ROW_LOCK_DIRECT_WAKE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -590,10 +590,10 @@ enum UndoCompactionMode {
 }
 
 /// Phase 5 — read the compaction policy from the environment.
-/// `MYDB_UNDO_COMPACTION = off | auto | on` (default `auto`); the legacy
-/// `MYDB_UNDO_COMPACTION_ENABLED=1` still maps to `on` for compatibility.
+/// `WB_UNDO_COMPACTION = off | auto | on` (default `auto`); the legacy
+/// `WB_UNDO_COMPACTION_ENABLED=1` still maps to `on` for compatibility.
 fn compaction_mode() -> UndoCompactionMode {
-    if let Ok(v) = std::env::var("MYDB_UNDO_COMPACTION") {
+    if let Ok(v) = std::env::var("WB_UNDO_COMPACTION") {
         let t = v.trim();
         if t.eq_ignore_ascii_case("off") || t == "0" {
             return UndoCompactionMode::Off;
@@ -605,7 +605,7 @@ fn compaction_mode() -> UndoCompactionMode {
             return UndoCompactionMode::Auto;
         }
     }
-    if let Ok(v) = std::env::var("MYDB_UNDO_COMPACTION_ENABLED") {
+    if let Ok(v) = std::env::var("WB_UNDO_COMPACTION_ENABLED") {
         let t = v.trim();
         if t == "1" || t.eq_ignore_ascii_case("true") {
             return UndoCompactionMode::On;
@@ -619,10 +619,10 @@ fn compaction_mode() -> UndoCompactionMode {
 
 /// P1/10 — pick the compaction execution strategy. `true` (default) uses
 /// build-then-swap (rewrite off-lock, swap under a microsecond write-lock
-/// hold); `MYDB_UNDO_COMPACTION_BUILD_SWAP=0` reverts to the legacy
+/// hold); `WB_UNDO_COMPACTION_BUILD_SWAP=0` reverts to the legacy
 /// in-lock rewrite as a differential oracle.
 fn undo_compaction_build_swap() -> bool {
-    match std::env::var("MYDB_UNDO_COMPACTION_BUILD_SWAP") {
+    match std::env::var("WB_UNDO_COMPACTION_BUILD_SWAP") {
         Ok(v) => {
             let t = v.trim();
             !(t == "0" || t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("false"))
@@ -833,14 +833,14 @@ impl Database {
             {
                 let xid = slot.xa_xid.as_ref().ok_or_else(|| {
                     error(
-                        crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                        crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                         "promotion refused: prepared XA slot has no XID",
                     )
                 })?;
                 if let Some(branch) = prepared.get(xid) {
                     if branch.txn_id != slot.txn_id {
                         return Err(error(
-                            crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                            crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                             "promotion refused: prepared XA registry owner mismatch",
                         ));
                     }
@@ -869,7 +869,7 @@ impl Database {
         }
         if snapshots.len() != missing.len() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "promotion refused: prepared XA branch is missing its PREPARE WAL snapshot",
             ));
         }
@@ -981,7 +981,7 @@ impl Database {
             if let Ok(mut stored) = self.mvcc_quarantine_reason.write() {
                 *stored = Some(reason.clone());
             }
-            crate::util::logging::log_message(format_args!("mydb MVCC fail-stop: {reason}"));
+            crate::util::logging::log_message(format_args!("wodenbase MVCC fail-stop: {reason}"));
         }
     }
 
@@ -1093,7 +1093,7 @@ impl Database {
         {
             return Err(error(
                 crate::error::catalog::ER_INNODB_REDO_DISABLED,
-                "mydb_redo_enabled=OFF is incompatible with physical replication",
+                "wb_redo_enabled=OFF is incompatible with physical replication",
             ));
         }
         // M1.4 - Lock-free txn ID/SCN allocation using atomic counters.
@@ -1238,7 +1238,7 @@ impl Database {
         {
             return Err(error(
                 crate::error::catalog::ER_INNODB_REDO_DISABLED,
-                "mydb_redo_enabled=OFF is incompatible with physical replication",
+                "wb_redo_enabled=OFF is incompatible with physical replication",
             ));
         }
         let txn_id = self.next_txn_id_atomic.fetch_add(1, Ordering::AcqRel);
@@ -1633,7 +1633,7 @@ impl Database {
                 let active = self.txns.read().active_txn_count();
                 let mut lm = self.lock_manager();
                 lm.record_lock_wait_duration(elapsed_ms);
-                if std::env::var_os("MYDB_LOCK_DIAGNOSTICS").is_some() {
+                if std::env::var_os("WB_LOCK_DIAGNOSTICS").is_some() {
                     log_message(format_args!(
                         "[lock-timeout] elapsed_ms={} {}",
                         elapsed_ms,
@@ -2484,7 +2484,7 @@ impl Database {
             let active = self.txns.read().active_txn_count();
             let mut lm = self.lock_manager();
             lm.record_lock_wait_duration(elapsed_ms);
-            if std::env::var_os("MYDB_LOCK_DIAGNOSTICS").is_some() {
+            if std::env::var_os("WB_LOCK_DIAGNOSTICS").is_some() {
                 log_message(format_args!(
                     "[lock-timeout] elapsed_ms={} {}",
                     elapsed_ms,
@@ -2609,9 +2609,9 @@ impl Database {
         if retention_us == 0 || target_unix_us < earliest_allowed {
             self.snapshot_too_old_total.fetch_add(1, Ordering::Relaxed);
             return Err(error(
-                crate::error::catalog::MYDB_ER_SYSTEM_TIME_TOO_OLD,
+                crate::error::catalog::WB_ER_SYSTEM_TIME_TOO_OLD,
                 format!(
-                    "FOR SYSTEM_TIME AS OF target {target_unix_us}us is older than the available history window (earliest {earliest_allowed}us, mydb_undo_retention_ms={})",
+                    "FOR SYSTEM_TIME AS OF target {target_unix_us}us is older than the available history window (earliest {earliest_allowed}us, wb_undo_retention_ms={})",
                     self.undo_retention_ms(),
                 ),
             ));
@@ -2622,7 +2622,7 @@ impl Database {
             .ok_or_else(|| {
                 self.snapshot_too_old_total.fetch_add(1, Ordering::Relaxed);
                 error(
-                    crate::error::catalog::MYDB_ER_SYSTEM_TIME_TOO_OLD,
+                    crate::error::catalog::WB_ER_SYSTEM_TIME_TOO_OLD,
                     format!(
                         "FOR SYSTEM_TIME AS OF target {target_unix_us}us is older than the available commit timeline"
                     ),
@@ -2636,7 +2636,7 @@ impl Database {
     }
 
     /// P1/9 — runtime read of the undo write-buffer threshold (sysvar
-    /// `mydb_undo_buffer_bytes`). Lives in the UndoManager since it is
+    /// `wb_undo_buffer_bytes`). Lives in the UndoManager since it is
     /// applied to its `buffer_limit` field directly.
     pub fn undo_buffer_bytes(&self) -> u64 {
         self.undo_append_shards
@@ -2645,7 +2645,7 @@ impl Database {
     }
 
     /// P2/12 — disk-cap soft-fail warning toggle (sysvar
-    /// `mydb_undo_disk_cap_softfail_warn`).
+    /// `wb_undo_disk_cap_softfail_warn`).
     pub fn undo_disk_cap_softfail_warn(&self) -> bool {
         self.undo.disk_softfail_warn.load(Ordering::Acquire)
     }
@@ -2657,7 +2657,7 @@ impl Database {
     }
 
     /// P2/12 — cumulative count of warnings emitted by the soft-fail
-    /// path. Used by SHOW ENGINE MYDB STATUS.
+    /// path. Used by SHOW ENGINE WB STATUS.
     pub fn undo_disk_cap_softfail_warns_emitted(&self) -> u64 {
         self.undo
             .try_read()
@@ -2666,14 +2666,14 @@ impl Database {
     }
 
     /// P1/6 — number of rollback-segment write shards. Surfaced via
-    /// `SHOW ENGINE MYDB STATUS` so operators can confirm
-    /// `MYDB_UNDO_WRITE_SHARDS` took effect.
+    /// `SHOW ENGINE WB STATUS` so operators can confirm
+    /// `WB_UNDO_WRITE_SHARDS` took effect.
     pub fn undo_shard_count(&self) -> u64 {
         self.undo_append_shards.len() as u64
     }
 
     /// P2/13 — surface the live undo mirror as a flat record list for
-    /// `information_schema.MYDB_UNDO_HISTORY`. Each entry exposes the
+    /// `information_schema.WB_UNDO_HISTORY`. Each entry exposes the
     /// fields the view aggregates by `(txn_id, table_id)`. Returns
     /// `None` if the undo lock is unavailable (avoid blocking the
     /// catalog query when a writer is mid-append).
@@ -2693,7 +2693,7 @@ impl Database {
     }
 
     /// P2/14 — snapshot of the undo I/O latency counters surfaced via
-    /// `SHOW ENGINE MYDB STATUS`. Returns
+    /// `SHOW ENGINE WB STATUS`. Returns
     /// `(write_frame_samples, write_frame_ns_total, write_frame_p50_ns,
     ///   write_frame_p99_ns, flush_samples, flush_ns_total, flush_p50_ns,
     ///   flush_p99_ns, scan_total_ns)`. All values are monotonic since
@@ -2740,7 +2740,7 @@ impl Database {
         if pages == 0 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "variable 'mydb_buffer_pool_pages' cannot be set to 0",
+                "variable 'wb_buffer_pool_pages' cannot be set to 0",
             ));
         }
         let _resize_guard = RESIZE_LOCK
@@ -2829,7 +2829,7 @@ impl Database {
         if bytes == 0 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "variable 'mydb_checkpoint_wal_bytes' cannot be set to 0",
+                "variable 'wb_checkpoint_wal_bytes' cannot be set to 0",
             ));
         }
         self.runtime_config_write()?.checkpoint_wal_bytes = bytes;
@@ -2845,7 +2845,7 @@ impl Database {
         let old_ms = runtime.undo_retention.as_millis().min(u128::from(u64::MAX)) as u64;
         if old_ms != ms && self.capture.redo_required() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "stop WAL protection before changing temporal history retention",
             ));
         }
@@ -2862,7 +2862,7 @@ impl Database {
             if txns.active_write_count != 0 {
                 return Err(error(
                     crate::error::catalog::ER_LOCK_WAIT_TIMEOUT,
-                    "cannot enable mydb_undo_retention_ms while write transactions are active; retry after they finish",
+                    "cannot enable wb_undo_retention_ms while write transactions are active; retry after they finish",
                 ));
             }
             let snapshot_scn = txns.commit_frontier;
@@ -2964,7 +2964,7 @@ impl Database {
         if records == 0 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "variable 'mydb_undo_purge_batch_records' cannot be set to 0",
+                "variable 'wb_undo_purge_batch_records' cannot be set to 0",
             ));
         }
         self.runtime_config_write()?.undo_purge_batch_records = records as usize;
@@ -3139,7 +3139,7 @@ impl Database {
                 }
                 let record = self.load_undo_owned(id)?.ok_or_else(|| {
                     error(
-                        crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                        crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                         format!(
                             "promotion refused: transaction {txn_id} is missing logical undo {id}"
                         ),
@@ -3186,12 +3186,12 @@ impl Database {
                         // INSERT rows have no historical predecessor. Their
                         // exact RowId must still be owned by a received undo.
                         if inserted.contains(&(txn_id,storage_id,row.row_id)) { break; }
-                        return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                        return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                             format!("promotion refused: storage {storage_id} has an uncovered row from transaction {txn_id}")));
                     };
                     let canonical = self.undo.read().canonical_ptr(id);
                     if !reachable.contains(&(txn_id,canonical)) {
-                        return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                        return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                             format!("promotion refused: storage {storage_id} transaction {txn_id} row references unreceived logical undo {id}")));
                     }
                     hops += 1;
@@ -3945,7 +3945,7 @@ impl Database {
         // profiling `oltp_update_index` originally showed the realized batch
         // converging around 4; after zero-window yield coalescing, a target of
         // 8 is worth testing because it can reduce strict fsync count without
-        // adding timer sleep. `MYDB_GROUP_COMMIT_TARGET_MAX` is the oracle.
+        // adding timer sleep. `WB_GROUP_COMMIT_TARGET_MAX` is the oracle.
         //
         // Lower bound is 1 (not 2): with a single active writer (e.g.
         // sysbench single-thread oltp_read_write) there is never a
@@ -3972,8 +3972,8 @@ impl Database {
     }
 
     /// Current group-commit leader wait window and adaptive flag. Read from
-    /// the runtime config (settable via `SET GLOBAL mydb_group_commit_us` /
-    /// `mydb_group_commit_adaptive`) so operators can tune batching without a
+    /// the runtime config (settable via `SET GLOBAL wb_group_commit_us` /
+    /// `wb_group_commit_adaptive`) so operators can tune batching without a
     /// restart. One RwLock read per *batch* (not per row), negligible next to
     /// the fsync it gates.
     fn group_commit_window_and_adaptive(&self) -> (std::time::Duration, bool) {
@@ -4339,7 +4339,7 @@ impl Database {
     /// redirty) remain dirty and force that checkpoint to retain their old
     /// redo floor. Under a long OLTP run this can leave tens of gigabytes of
     /// WAL behind an otherwise clean shutdown, and startup's recovery scan
-    /// then exceeds `MYDB_MEMORY_TARGET` before it can reach CheckpointEnd.
+    /// then exceeds `WB_MEMORY_TARGET` before it can reach CheckpointEnd.
     ///
     /// Normal/manual checkpoints remain one-pass and writer-safe. Shutdown is
     /// already quiesced, so retry a bounded number of sharp passes until the
@@ -5869,7 +5869,7 @@ impl Database {
     }
 
     /// Snapshot the DML counters. Test-only / engine-internal: SHOW
-    /// ENGINE MYDB STATUS exposes the same numbers via `storage_status`.
+    /// ENGINE WB STATUS exposes the same numbers via `storage_status`.
     pub fn dml_stats_snapshot(&self) -> DmlStatsSnapshot {
         DmlStatsSnapshot {
             insert_rows: self.dml_stats.insert_rows.load(Ordering::Relaxed),
@@ -6474,7 +6474,7 @@ impl Database {
 
     /// Legacy in-lock compaction — the whole segment rewrite runs under
     /// the undo write lock. Kept as a differential oracle behind
-    /// `MYDB_UNDO_COMPACTION_BUILD_SWAP=0`.
+    /// `WB_UNDO_COMPACTION_BUILD_SWAP=0`.
     fn compact_undo_segments_in_lock(
         &self,
         min_live_ratio_pct: u32,
@@ -7171,7 +7171,7 @@ impl Database {
             // locks acquired after the savepoint — they are held until the
             // transaction ends. Inserted tuple versions are removed by
             // compensation, but explicit lock-log entries are retained too.
-            // The early-release path is kept behind `MYDB_SAVEPOINT_RELEASE_LOCKS` as a
+            // The early-release path is kept behind `WB_SAVEPOINT_RELEASE_LOCKS` as a
             // differential oracle.
             if savepoint_release_locks_on_rollback() {
                 let mut released = self
@@ -7451,7 +7451,7 @@ impl Database {
         if txn_reduced_redo_active(&self.log, txn_id) {
             return Err(error(
                 crate::error::catalog::ER_INNODB_REDO_DISABLED,
-                "XA PREPARE requires full redo; rollback this branch and enable mydb_redo_enabled",
+                "XA PREPARE requires full redo; rollback this branch and enable wb_redo_enabled",
             ));
         }
         if self.prepared_xa.read().contains_key(&xid) {
@@ -7712,7 +7712,7 @@ impl Database {
         all
     }
 
-    /// Counters for `SHOW ENGINE MYDB STATUS`.
+    /// Counters for `SHOW ENGINE WB STATUS`.
     pub fn xa_status_counters(&self) -> (usize, u64, u64) {
         (
             self.xa_prepared_active.load(Ordering::Relaxed),
@@ -7722,7 +7722,7 @@ impl Database {
     }
 
     /// rowid-6bytes M2 — slot-reclaim counters surfaced via
-    /// `SHOW ENGINE MYDB STATUS`. Returns
+    /// `SHOW ENGINE WB STATUS`. Returns
     /// `(slot_reclaim_total, slot_reclaim_runs, slot_reclaim_errors)`.
     pub fn slot_reclaim_status_counters(&self) -> (u64, u64, u64) {
         (
@@ -7733,7 +7733,7 @@ impl Database {
     }
 
     /// P0/4 — extended slot-reclaim counters: `(quarantine_size,
-    /// permanent_failures)`. Surfaced via `SHOW ENGINE MYDB STATUS`
+    /// permanent_failures)`. Surfaced via `SHOW ENGINE WB STATUS`
     /// next to the legacy triple so operators can tell "retry queue
     /// has work to do" from "retries have been giving up".
     pub fn slot_reclaim_quarantine_counters(&self) -> (u64, u64) {
@@ -7850,10 +7850,10 @@ impl Database {
 
 /// Differential-oracle switch for `ROLLBACK TO SAVEPOINT` lock handling.
 /// Default `false` = MySQL/InnoDB semantics (keep row locks acquired after the
-/// savepoint until the transaction ends). Set `MYDB_SAVEPOINT_RELEASE_LOCKS=1`
+/// savepoint until the transaction ends). Set `WB_SAVEPOINT_RELEASE_LOCKS=1`
 /// to restore the legacy early-release behaviour for A/B comparison.
 fn savepoint_release_locks_on_rollback() -> bool {
-    match std::env::var("MYDB_SAVEPOINT_RELEASE_LOCKS") {
+    match std::env::var("WB_SAVEPOINT_RELEASE_LOCKS") {
         Ok(v) => {
             let t = v.trim().to_ascii_lowercase();
             !(t.is_empty() || t == "0" || t == "off" || t == "false" || t == "no")

@@ -20,7 +20,7 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 SELECT LCASE('MyDB');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Related Functions
 

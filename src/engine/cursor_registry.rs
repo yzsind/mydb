@@ -4,13 +4,13 @@
 //! The registry is the source of truth for cursor-related admin views and
 //! protections:
 //!
-//!   * `information_schema.MYDB_CURSORS` reads `snapshot()` to list every
+//!   * `information_schema.WB_CURSORS` reads `snapshot()` to list every
 //!     live cursor with its statement id, owning connection, rows
 //!     fetched, and idle time.
-//!   * `SHOW ENGINE MYDB STATUS` reads the lifetime counters in
+//!   * `SHOW ENGINE WB STATUS` reads the lifetime counters in
 //!     [`CursorStats`] to surface aggregate open/close/eviction rates.
-//!   * `try_register` enforces the `mydb_cursor_per_session_max` and
-//!     `mydb_cursor_global_max` caps so a misbehaving client can no
+//!   * `try_register` enforces the `wb_cursor_per_session_max` and
+//!     `wb_cursor_global_max` caps so a misbehaving client can no
 //!     longer leak unbounded server-side cursors.
 //!   * `evict_idle` marks stale entries before each new registration.
 //!     The owning session checks its cursors before dispatching commands
@@ -67,15 +67,15 @@ fn read_env_u64(name: &str, default: u64) -> u64 {
 
 fn ensure_initialized() {
     if PER_SESSION_MAX.load(Ordering::Relaxed) == 0 {
-        let v = read_env_usize("MYDB_CURSOR_PER_SESSION_MAX", DEFAULT_PER_SESSION_MAX);
+        let v = read_env_usize("WB_CURSOR_PER_SESSION_MAX", DEFAULT_PER_SESSION_MAX);
         PER_SESSION_MAX.store(v, Ordering::Relaxed);
     }
     if GLOBAL_MAX.load(Ordering::Relaxed) == 0 {
-        let v = read_env_usize("MYDB_CURSOR_GLOBAL_MAX", DEFAULT_GLOBAL_MAX);
+        let v = read_env_usize("WB_CURSOR_GLOBAL_MAX", DEFAULT_GLOBAL_MAX);
         GLOBAL_MAX.store(v, Ordering::Relaxed);
     }
     if MAX_IDLE_MS.load(Ordering::Relaxed) == 0 {
-        let v = read_env_u64("MYDB_CURSOR_MAX_IDLE_MS", DEFAULT_MAX_IDLE_MS);
+        let v = read_env_u64("WB_CURSOR_MAX_IDLE_MS", DEFAULT_MAX_IDLE_MS);
         MAX_IDLE_MS.store(v, Ordering::Relaxed);
     }
 }
@@ -97,7 +97,7 @@ pub fn max_idle_ms() -> u64 {
 
 pub fn set_per_session_max(value: usize) -> Result<(), QueryError> {
     if value == 0 {
-        return Err(invalid_value("mydb_cursor_per_session_max", value as u64));
+        return Err(invalid_value("wb_cursor_per_session_max", value as u64));
     }
     ensure_initialized();
     PER_SESSION_MAX.store(value, Ordering::Relaxed);
@@ -106,7 +106,7 @@ pub fn set_per_session_max(value: usize) -> Result<(), QueryError> {
 
 pub fn set_global_max(value: usize) -> Result<(), QueryError> {
     if value == 0 {
-        return Err(invalid_value("mydb_cursor_global_max", value as u64));
+        return Err(invalid_value("wb_cursor_global_max", value as u64));
     }
     ensure_initialized();
     GLOBAL_MAX.store(value, Ordering::Relaxed);
@@ -115,7 +115,7 @@ pub fn set_global_max(value: usize) -> Result<(), QueryError> {
 
 pub fn set_max_idle_ms(value: u64) -> Result<(), QueryError> {
     if value == 0 {
-        return Err(invalid_value("mydb_cursor_max_idle_ms", value));
+        return Err(invalid_value("wb_cursor_max_idle_ms", value));
     }
     ensure_initialized();
     MAX_IDLE_MS.store(value, Ordering::Relaxed);
@@ -235,14 +235,14 @@ impl RegisterError {
                 crate::error::catalog::ER_MAX_PREPARED_STMT_COUNT_REACHED,
                 format!(
                     "Cannot open a server-side cursor: connection already holds {current} \
-                     (mydb_cursor_per_session_max={limit})"
+                     (wb_cursor_per_session_max={limit})"
                 ),
             ),
             RegisterError::GlobalCapExceeded { current, limit } => error(
                 crate::error::catalog::ER_MAX_PREPARED_STMT_COUNT_REACHED,
                 format!(
                     "Cannot open a server-side cursor: server already holds {current} \
-                     (mydb_cursor_global_max={limit})"
+                     (wb_cursor_global_max={limit})"
                 ),
             ),
         }
@@ -808,10 +808,10 @@ mod tests {
 //   * The protocol surface is different — DECLARE/FETCH/CLOSE flow as
 //     plain `COM_QUERY` results, not `COM_STMT_FETCH` binary rows.
 //
-// Both registries share the same `mydb_cursor_*` GUCs (per-session cap,
+// Both registries share the same `wb_cursor_*` GUCs (per-session cap,
 // global cap, idle timeout) so a misbehaving client cannot leak named
 // cursors any more than it can leak prepared cursors. The
-// `information_schema.MYDB_CURSORS` view unions the two sources so
+// `information_schema.WB_CURSORS` view unions the two sources so
 // admins see every server-side cursor in one place.
 // ----------------------------------------------------------------------
 
@@ -952,7 +952,7 @@ pub fn named_open(
             crate::error::catalog::ER_MAX_PREPARED_STMT_COUNT_REACHED,
             format!(
                 "Cannot DECLARE CURSOR '{name}': connection already holds {session_count} \
-                 (mydb_cursor_per_session_max={session_max})"
+                 (wb_cursor_per_session_max={session_max})"
             ),
         ));
     }
@@ -964,7 +964,7 @@ pub fn named_open(
             crate::error::catalog::ER_MAX_PREPARED_STMT_COUNT_REACHED,
             format!(
                 "Cannot DECLARE CURSOR '{name}': server already holds {} \
-                 (mydb_cursor_global_max={global_max})",
+                 (wb_cursor_global_max={global_max})",
                 storage.cursors.len()
             ),
         ));

@@ -956,7 +956,7 @@ pub struct TableSchema {
     /// Oracle-style `PCTFREE` per-table override: percentage of each
     /// heap page reserved for in-place UPDATE growth. `0` (the default
     /// here, not 10 — we keep the historical default opt-in via
-    /// `MYDB_HEAP_UPDATE_RESERVE_BYTES`/`MYDB_PCTFREE`) means "follow the
+    /// `WB_HEAP_UPDATE_RESERVE_BYTES`/`WB_PCTFREE`) means "follow the
     /// global setting". When set via `CREATE TABLE … PCTFREE=N` /
     /// `ALTER TABLE … PCTFREE=N`, it pins the per-page reserve to
     /// `N% × PAGE_SIZE`, clamped to `[0, 50]`.
@@ -1027,8 +1027,8 @@ fn default_object_generation() -> u64 {
 pub struct TableOptions {
     #[serde(default = "crate::engine::rls::RowSecurity::empty")]
     pub row_security: Arc<crate::engine::rls::RowSecurity>,
-    /// `PCTFREE = N` percentage. `0` means "follow `MYDB_PCTFREE` or
-    /// `MYDB_HEAP_UPDATE_RESERVE_BYTES`".
+    /// `PCTFREE = N` percentage. `0` means "follow `WB_PCTFREE` or
+    /// `WB_HEAP_UPDATE_RESERVE_BYTES`".
     #[serde(default)]
     pub pctfree: u8,
     /// `PCTUSED = N` percentage. `0` means "follow global".
@@ -2487,7 +2487,7 @@ pub struct IndexSchema {
 /// Persisted metadata for a FULLTEXT index.
 ///
 /// **Tokenizer-rule consistency guard**: the tokenizer config (ngram_size / min/max token size /
-/// stopword toggle) is snapshotted at index build time from the global `MYDB_FT_*` env vars into
+/// stopword toggle) is snapshotted at index build time from the global `WB_FT_*` env vars into
 /// this on-disk structure; queries read the index's own config first — otherwise env changes
 /// across a restart fork the build/query rules into **silent false negatives** (e.g. ngram_size
 /// 2->3: historical two-character postings cannot match a three-character single-token
@@ -2750,7 +2750,7 @@ impl CheckConstraintSchema {
 }
 
 /// Referential action for a foreign key's `ON DELETE` / `ON UPDATE`
-/// clause. `SET DEFAULT` is intentionally absent: like InnoDB, mydb
+/// clause. `SET DEFAULT` is intentionally absent: like InnoDB, wodenbase
 /// parses it but rejects it at DDL time (error 1215), so it is never
 /// persisted. `NO ACTION` is stored distinctly from `RESTRICT` so
 /// `SHOW CREATE TABLE` / `information_schema` round-trip the user's
@@ -2777,7 +2777,7 @@ impl ReferentialAction {
     }
 
     /// `NO ACTION` and `RESTRICT` both forbid the parent change when a
-    /// child row references it (mydb enforces them immediately, never
+    /// child row references it (wodenbase enforces them immediately, never
     /// deferred — matching InnoDB).
     pub fn is_blocking(self) -> bool {
         matches!(
@@ -6377,7 +6377,7 @@ fn default_collation() -> String {
 }
 
 fn default_engine() -> String {
-    "mydb".to_string()
+    "wodenbase".to_string()
 }
 
 fn default_table_type() -> String {
@@ -7017,7 +7017,7 @@ mod tests {
             active_generation: 1,
             database: "test".into(),
             name: "t".into(),
-            engine: "mydb".into(),
+            engine: "wodenbase".into(),
             charset: "utf8mb4".into(),
             collation: crate::charset::DEFAULT_COLLATION.into(),
             comment: String::new(),

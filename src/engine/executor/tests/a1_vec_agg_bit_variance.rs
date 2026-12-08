@@ -8,7 +8,7 @@
 //! oracle. Each query runs twice — the oracle with
 //! `with_vec_mode(VecMode::Off, …)` (forced row path) and the comparison
 //! with `with_vec_mode(VecMode::On, …)` (forced columnar path). Forcing
-//! both sides is required: `MYDB_VECTORIZED` is cached in a `OnceLock`
+//! both sides is required: `WB_VECTORIZED` is cached in a `OnceLock`
 //! so the env var does NOT take effect per-test, and `Auto` would route
 //! by row-count, making the comparison fixture-size dependent. The
 //! non-floating result rows must be byte-identical (this caught a real divergence

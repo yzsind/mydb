@@ -6,9 +6,9 @@
 //! callers explicitly `charge` bytes when allocating large structures
 //! and `release` on drop.
 //!
-//! The per-query limit is derived from `MYDB_MEMORY_TARGET` × executor
+//! The per-query limit is derived from `WB_MEMORY_TARGET` × executor
 //! pct × query quota pct (see the "Layered memory targets" block
-//! below); the legacy `MYDB_QUERY_MEM_LIMIT_MB` env is a direct
+//! below); the legacy `WB_QUERY_MEM_LIMIT_MB` env is a direct
 //! override. The limit is checked best-effort: it does not account
 //! for every Rust allocation, only the headline operator state
 //! explicitly tracked by the executor.
@@ -27,19 +27,19 @@ use crate::types::QueryError;
 //
 // Host/cgroup effective memory is the hard-limit base: ordinary governed SQL
 // may use 80%, rollback/compensation may use up to 90%, and the final 10% is
-// left to stacks/runtime/allocator. MYDB_MEMORY_TARGET is independent advisory
+// left to stacks/runtime/allocator. WB_MEMORY_TARGET is independent advisory
 // working-set input for buffer/cache sizing and executor spill watermarks.
 //
-//   MYDB_BUFFER_POOL_PCT      (adaptive 20-60%, max 60) → long-lived page cache
-//   MYDB_EXECUTOR_MEMORY_PCT  (default 30) → executor work areas
+//   WB_BUFFER_POOL_PCT      (adaptive 20-60%, max 60) → long-lived page cache
+//   WB_EXECUTOR_MEMORY_PCT  (default 30) → executor work areas
 //
 // Of the unassigned portion, 10% is a managed rollback reserve and 10% remains
 // outside the managed ceiling for stacks/runtime/allocator. The split is
-// advisory: explicit MYDB_BUFFER_POOL_PAGES / MYDB_EXECUTOR_MEMORY_TARGET win,
+// advisory: explicit WB_BUFFER_POOL_PAGES / WB_EXECUTOR_MEMORY_TARGET win,
 // but buffer pages still cannot consume the rollback reserve.
 //
 // Per-query defaults are *also* derived from the executor target via
-// MYDB_QUERY_MEM_QUOTA_PCT (default 42, i.e. a single query starts spilling
+// WB_QUERY_MEM_QUOTA_PCT (default 42, i.e. a single query starts spilling
 // after using 42% of the executor budget; the process-wide cap and
 // per-operator spill paths additionally bound aggregate memory). A handful
 // of operators (Sort, vec
@@ -82,7 +82,7 @@ const ADMISSION_RECLAIM_HEADROOM_BYTES: usize = 64 * 1024 * 1024;
 const ADMISSION_RECLAIM_MAX_PASSES: usize = 8;
 const MIN_EXECUTOR_TARGET_BYTES: usize = 16 * 1024 * 1024; // 16 MiB floor
 const MIN_QUERY_LIMIT_BYTES: usize = 8 * 1024 * 1024; //  8 MiB floor
-                                                      // MYDB_BUFFER_POOL_PCT default lives next to its only consumer in
+                                                      // WB_BUFFER_POOL_PCT default lives next to its only consumer in
                                                       // storage/core/config.rs::resolve_buffer_pool_pages.
 
 static MEMORY_TARGET_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -128,7 +128,7 @@ pub enum ControlledMemoryCategory {
     /// before execution; retained prepared/plan ASTs are charged by their
     /// owning caches separately.
     ParserTransient,
-    /// Native mydb WAL replication wire/TLS/base-backup/apply buffers.
+    /// Native wodenbase WAL replication wire/TLS/base-backup/apply buffers.
     NativeReplicationTransient,
     /// Process-resident Performance Schema setup state, event rings, digest
     /// buckets and sparse summary data. Optional PFS buffers may shrink or
@@ -282,7 +282,7 @@ fn storage_latch_admission_active() -> bool {
 }
 
 /// Run transaction compensation with access to the managed emergency slice.
-/// The slice is still below `MYDB_MEMORY_TARGET`; this only crosses the
+/// The slice is still below `WB_MEMORY_TARGET`; this only crosses the
 /// ordinary operational ceiling, never the managed or process ceiling.
 pub(crate) fn with_critical_memory_reservations<R>(f: impl FnOnce() -> R) -> R {
     struct Reset(u32);
@@ -943,58 +943,63 @@ fn advisory_cache_reclaim_bytes(raw: usize, floor: usize, deficit: usize) -> usi
 pub(crate) fn spawn_memory_pressure_worker(
     database: Arc<crate::storage::Database>,
 ) -> crate::engine::background::BackgroundWorker {
-    crate::engine::background::BackgroundWorker::spawn("mydb-memory-pressure", move |shutdown| {
-        let mut next_owned_reclaim = std::time::Instant::now();
-        let interval = if cfg!(target_os = "linux") { 10 } else { 50 };
-        while !shutdown.wait_timeout(std::time::Duration::from_millis(interval)) {
-            if !crate::engine::memory_reclaimer::enabled() {
-                continue;
+    crate::engine::background::BackgroundWorker::spawn(
+        "wodenbase-memory-pressure",
+        move |shutdown| {
+            let mut next_owned_reclaim = std::time::Instant::now();
+            let interval = if cfg!(target_os = "linux") { 10 } else { 50 };
+            while !shutdown.wait_timeout(std::time::Duration::from_millis(interval)) {
+                if !crate::engine::memory_reclaimer::enabled() {
+                    continue;
+                }
+                // Kernel residency and governed cache ownership are distinct
+                // signals. Do not turn a kernel-cache hint into another CLOCK
+                // sweep of reusable engine frames. Preserve the existing cadence
+                // for logical/hard reclamation while covering I/O-free growth.
+                if crate::engine::memory_reclaimer::kernel_cache_headroom_reclaim_bytes(0) != 0
+                    && crate::engine::memory_reclaimer::kernel_cache_pressure_observed()
+                {
+                    // This single worker owns kernel relief; VFS reclaim does not
+                    // need the engine cache-admission mutex. Holding it here would
+                    // stall independent work-area/cache admission behind kernel IO.
+                    reclaim_kernel_cache_headroom(&database, 0);
+                }
+                if std::time::Instant::now() < next_owned_reclaim {
+                    continue;
+                }
+                next_owned_reclaim =
+                    std::time::Instant::now() + std::time::Duration::from_millis(50);
+                let hard_deficit = crate::engine::memory_reclaimer::process_headroom_reclaim_bytes(
+                    0,
+                    operational_memory_limit_bytes(),
+                );
+                let cache_deficit =
+                    crate::engine::memory_reclaimer::cache_headroom_reclaim_bytes(0);
+                if hard_deficit == 0 && cache_deficit == 0 {
+                    continue;
+                }
+                let admission = RECLAIM_ADMISSION.get_or_init(|| Mutex::new(()));
+                let Ok(_guard) = admission.try_lock() else {
+                    continue;
+                };
+                if hard_deficit == 0 {
+                    reclaim_clean_cache_headroom(&database, cache_deficit);
+                    continue;
+                }
+                // Aim below the trigger to leave room for concurrent growth and
+                // avoid trimming on every sample. This is a reclaim target, never
+                // a change to configured limits or buffer-pool capacity.
+                let headroom = effective_memory_limit_bytes() / 5;
+                RECLAIM_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                let _ = reclaim_controlled_admission_once(
+                    ControlledMemoryCategory::ProtocolTransient,
+                    headroom,
+                    true,
+                    Some(&database),
+                );
             }
-            // Kernel residency and governed cache ownership are distinct
-            // signals. Do not turn a kernel-cache hint into another CLOCK
-            // sweep of reusable engine frames. Preserve the existing cadence
-            // for logical/hard reclamation while covering I/O-free growth.
-            if crate::engine::memory_reclaimer::kernel_cache_headroom_reclaim_bytes(0) != 0
-                && crate::engine::memory_reclaimer::kernel_cache_pressure_observed()
-            {
-                // This single worker owns kernel relief; VFS reclaim does not
-                // need the engine cache-admission mutex. Holding it here would
-                // stall independent work-area/cache admission behind kernel IO.
-                reclaim_kernel_cache_headroom(&database, 0);
-            }
-            if std::time::Instant::now() < next_owned_reclaim {
-                continue;
-            }
-            next_owned_reclaim = std::time::Instant::now() + std::time::Duration::from_millis(50);
-            let hard_deficit = crate::engine::memory_reclaimer::process_headroom_reclaim_bytes(
-                0,
-                operational_memory_limit_bytes(),
-            );
-            let cache_deficit = crate::engine::memory_reclaimer::cache_headroom_reclaim_bytes(0);
-            if hard_deficit == 0 && cache_deficit == 0 {
-                continue;
-            }
-            let admission = RECLAIM_ADMISSION.get_or_init(|| Mutex::new(()));
-            let Ok(_guard) = admission.try_lock() else {
-                continue;
-            };
-            if hard_deficit == 0 {
-                reclaim_clean_cache_headroom(&database, cache_deficit);
-                continue;
-            }
-            // Aim below the trigger to leave room for concurrent growth and
-            // avoid trimming on every sample. This is a reclaim target, never
-            // a change to configured limits or buffer-pool capacity.
-            let headroom = effective_memory_limit_bytes() / 5;
-            RECLAIM_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-            let _ = reclaim_controlled_admission_once(
-                ControlledMemoryCategory::ProtocolTransient,
-                headroom,
-                true,
-                Some(&database),
-            );
-        }
-    })
+        },
+    )
 }
 
 fn reset_pressure_allowance_after_reclaim() {
@@ -1272,7 +1277,7 @@ pub(crate) fn controlled_buffer_raw_limit_bytes() -> usize {
         configured
     } else {
         let target = memory_target_bytes();
-        let explicit_pct = parse_pct_env("MYDB_BUFFER_POOL_PCT", 0) as usize;
+        let explicit_pct = parse_pct_env("WB_BUFFER_POOL_PCT", 0) as usize;
         if explicit_pct == 0 {
             crate::storage::default_buffer_pool_bytes(target as u64).min(usize::MAX as u64) as usize
         } else {
@@ -1321,8 +1326,8 @@ fn validate_controlled_memory_values(
 }
 
 fn executor_target_for_memory_target(target_bytes: usize) -> usize {
-    parse_mb_env("MYDB_EXECUTOR_MEMORY_TARGET").unwrap_or_else(|| {
-        let pct = parse_pct_env("MYDB_EXECUTOR_MEMORY_PCT", DEFAULT_EXECUTOR_MEMORY_PCT) as usize;
+    parse_mb_env("WB_EXECUTOR_MEMORY_TARGET").unwrap_or_else(|| {
+        let pct = parse_pct_env("WB_EXECUTOR_MEMORY_PCT", DEFAULT_EXECUTOR_MEMORY_PCT) as usize;
         target_bytes
             .saturating_mul(pct)
             .saturating_div(100)
@@ -1410,7 +1415,7 @@ pub(crate) fn refresh_effective_memory_limit_bytes() -> usize {
     detected
 }
 
-/// Advisory working-set target. Explicit MYDB_MEMORY_TARGET controls cache
+/// Advisory working-set target. Explicit WB_MEMORY_TARGET controls cache
 /// sizing and spill watermarks only; hard SQL/process ceilings always derive
 /// from [`effective_memory_limit_bytes`]. When unset the advisory target is
 /// half the effective host/cgroup limit.
@@ -1419,7 +1424,7 @@ pub fn memory_target_bytes() -> usize {
     if cur != 0 {
         return cur.min(effective_memory_limit_bytes());
     }
-    let explicit = parse_mb_env("MYDB_MEMORY_TARGET");
+    let explicit = parse_mb_env("WB_MEMORY_TARGET");
     let init = explicit.unwrap_or_else(|| {
         crate::util::system_memory::default_memory_target_mb().saturating_mul(1024 * 1024) as usize
     });
@@ -1470,10 +1475,10 @@ pub(crate) fn performance_schema_memory_limit_bytes() -> usize {
 /// Executor work-area memory target. Drives [`WorkAreaManager`].
 /// Lazy-initialised from (in priority order):
 ///
-///   1. `MYDB_EXECUTOR_MEMORY_TARGET` (MiB)
-///   2. `MYDB_MEMORY_TARGET × MYDB_EXECUTOR_MEMORY_PCT / 100`,
+///   1. `WB_EXECUTOR_MEMORY_TARGET` (MiB)
+///   2. `WB_MEMORY_TARGET × WB_EXECUTOR_MEMORY_PCT / 100`,
 ///      floored at `MIN_EXECUTOR_TARGET_BYTES` (16 MiB)
-/// Tiny `MYDB_MEMORY_TARGET` values clamp up to 16 MiB.
+/// Tiny `WB_MEMORY_TARGET` values clamp up to 16 MiB.
 pub fn executor_memory_target_bytes() -> usize {
     let explicit = EXECUTOR_TARGET_RUNTIME.load(Ordering::Acquire);
     if explicit != 0 {
@@ -1495,7 +1500,7 @@ pub fn set_executor_memory_target_mb(mb: usize) -> Result<(), QueryError> {
     if mb == 0 {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_executor_memory_target_mb' cannot be set to 0",
+            "variable 'wb_executor_memory_target_mb' cannot be set to 0",
         ));
     }
     let bytes = mb
@@ -1522,7 +1527,7 @@ pub fn set_memory_target_mb(mb: usize) -> Result<(), QueryError> {
     if mb == 0 {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_memory_target_mb' cannot be set to 0",
+            "variable 'wb_memory_target_mb' cannot be set to 0",
         ));
     }
     let bytes = mb.saturating_mul(1024 * 1024);
@@ -1540,12 +1545,12 @@ pub fn set_memory_target_mb(mb: usize) -> Result<(), QueryError> {
 
 /// Per-query memory budget in bytes. Resolved on first access:
 ///
-///   1. `MYDB_QUERY_MEM_LIMIT_MB` env (legacy direct override) if set
-///   2. `executor_memory_target_bytes() × MYDB_QUERY_MEM_QUOTA_PCT / 100`,
+///   1. `WB_QUERY_MEM_LIMIT_MB` env (legacy direct override) if set
+///   2. `executor_memory_target_bytes() × WB_QUERY_MEM_QUOTA_PCT / 100`,
 ///      floored at `MIN_QUERY_LIMIT_BYTES` (8 MiB)
 ///
 /// Default `quota_pct = 42` → a single query receives 42% of the executor
-/// budget. At an explicit 1 GiB `MYDB_MEMORY_TARGET` this resolves to ~129 MiB.
+/// budget. At an explicit 1 GiB `WB_MEMORY_TARGET` this resolves to ~129 MiB.
 /// Planning uses a stable baseline instead; this value is enforced by the
 /// executor and controls runtime spill/1037 behavior.
 pub fn query_mem_limit_bytes() -> usize {
@@ -1557,8 +1562,8 @@ pub fn query_mem_limit_bytes() -> usize {
     if cur != 0 {
         return cur;
     }
-    let init = parse_mb_env("MYDB_QUERY_MEM_LIMIT_MB").unwrap_or_else(|| {
-        let pct = parse_pct_env("MYDB_QUERY_MEM_QUOTA_PCT", DEFAULT_QUERY_MEM_QUOTA_PCT) as usize;
+    let init = parse_mb_env("WB_QUERY_MEM_LIMIT_MB").unwrap_or_else(|| {
+        let pct = parse_pct_env("WB_QUERY_MEM_QUOTA_PCT", DEFAULT_QUERY_MEM_QUOTA_PCT) as usize;
         derived_query_mem_limit_bytes(executor_memory_target_bytes(), pct)
     });
     QUERY_MEM_LIMIT_BYTES
@@ -1579,7 +1584,7 @@ pub fn set_query_mem_limit_mb(mb: usize) -> Result<(), QueryError> {
     if mb == 0 {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_query_mem_limit_mb' cannot be set to 0",
+            "variable 'wb_query_mem_limit_mb' cannot be set to 0",
         ));
     }
     let bytes = mb.saturating_mul(1024 * 1024);
@@ -1594,7 +1599,7 @@ pub fn set_query_mem_limit_mb(mb: usize) -> Result<(), QueryError> {
 ///
 /// Resolved on first access from:
 ///
-///   1. `MYDB_PROCESS_MEM_LIMIT_MB` env (legacy override) if set
+///   1. `WB_PROCESS_MEM_LIMIT_MB` env (legacy override) if set
 ///   2. `executor_memory_target_bytes()`.
 ///
 /// Runtime-mutable through `set_process_mem_limit_mb`.
@@ -1607,8 +1612,7 @@ pub fn process_mem_limit_bytes() -> usize {
     if cur != 0 {
         return cur;
     }
-    let init =
-        parse_mb_env("MYDB_PROCESS_MEM_LIMIT_MB").unwrap_or_else(executor_memory_target_bytes);
+    let init = parse_mb_env("WB_PROCESS_MEM_LIMIT_MB").unwrap_or_else(executor_memory_target_bytes);
     PROCESS_MEM_LIMIT_BYTES
         .compare_exchange(0, init, Ordering::Relaxed, Ordering::Relaxed)
         .ok();
@@ -1620,7 +1624,7 @@ pub fn set_process_mem_limit_mb(mb: usize) -> Result<(), QueryError> {
     if mb == 0 {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_process_mem_limit_mb' cannot be set to 0",
+            "variable 'wb_process_mem_limit_mb' cannot be set to 0",
         ));
     }
     let bytes = mb.saturating_mul(1024 * 1024);
@@ -1642,7 +1646,7 @@ pub fn process_query_mem_used() -> usize {
 }
 
 /// Highest value `process_query_mem_used()` has reached since process
-/// start. Useful for `SHOW ENGINE MYDB STATUS` to expose peak memory.
+/// start. Useful for `SHOW ENGINE WB STATUS` to expose peak memory.
 pub fn process_query_mem_high_water() -> usize {
     PROCESS_QUERY_MEM_HIGH_WATER.load(Ordering::Relaxed)
 }
@@ -1759,7 +1763,7 @@ impl MemBudget {
 
     /// Construct a per-query budget from `query_mem_limit_bytes()`
     /// (derived default from the executor target; the legacy
-    /// `MYDB_QUERY_MEM_LIMIT_MB` env is a direct override).
+    /// `WB_QUERY_MEM_LIMIT_MB` env is a direct override).
     /// Charges/releases on this budget also update the process-wide
     /// counter so concurrent queries can be capped collectively.
     pub fn from_env() -> Self {
@@ -2075,7 +2079,7 @@ impl Drop for MemBudget {
 }
 
 fn memory_limit_error(want: usize, used: usize, limit: usize) -> QueryError {
-    if crate::util::env::var("MYDB_DEBUG_OOM_BT").is_ok() {
+    if crate::util::env::var("WB_DEBUG_OOM_BT").is_ok() {
         eprintln!(
             "[OOM-BT query] want={} used={} limit={}\n{}",
             want,

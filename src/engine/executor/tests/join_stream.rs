@@ -1,6 +1,6 @@
 //! WS-S1 chained streaming hash join tests.
 //!
-//! Differential baseline MYDB_HASH_JOIN_STREAM=off uses materialized cascading joins
+//! Differential baseline WB_HASH_JOIN_STREAM=off uses materialized cascading joins
 //! as the oracle. Normalize with ORDER BY because hash joins do not preserve order.
 
 use super::support::query_rows as rows_of;
@@ -76,7 +76,7 @@ fn three_table_chain_matches_materialized_baseline() {
     let engine = open_test_engine(dir.path());
     setup_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
     assert!(!baseline.is_empty(), "chain query must produce rows");
@@ -97,11 +97,11 @@ fn pipeline_off_serial_chain_matches() {
     let engine = open_test_engine(dir.path());
     setup_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
     let before = stream_chained();
-    let serial = with_test_env(&[("MYDB_HASH_JOIN_STREAM_PIPELINE", Some("off"))], || {
+    let serial = with_test_env(&[("WB_HASH_JOIN_STREAM_PIPELINE", Some("off"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
     assert_eq!(serial, baseline);
@@ -158,7 +158,7 @@ fn left_join_mixed_chain_matches() {
          JOIN t2 ON t1.k1 = t2.k1 \
          LEFT JOIN t3 ON t2.k2 = t3.k2 \
          ORDER BY t1.id, t2.id, t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(
@@ -180,7 +180,7 @@ fn residual_chain_matches() {
          JOIN t2 ON t1.k1 = t2.k1 AND t1.v1 < t2.v2 \
          JOIN t3 ON t2.k2 = t3.k2 AND t3.v3 <> 'name-2' \
          ORDER BY t1.id, t2.id, t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(!baseline.is_empty());
@@ -196,7 +196,7 @@ fn empty_build_short_circuits_inner_chain() {
     setup_chain_tables(&engine);
     engine.execute("DELETE FROM t3").unwrap();
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
     assert!(baseline.is_empty());
@@ -215,7 +215,7 @@ fn aggregate_over_chain_matches() {
          JOIN t2 ON t1.k1 = t2.k1 \
          JOIN t3 ON t2.k2 = t3.k2 \
          GROUP BY t3.v3 ORDER BY t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(!baseline.is_empty());
@@ -279,15 +279,15 @@ fn join_output_pruning_matches_and_marks_explain() {
     );
 
     let pruned = rows_of(&engine, sql);
-    let unpruned = with_test_env(&[("MYDB_JOIN_OUTPUT_PRUNE", Some("off"))], || {
+    let unpruned = with_test_env(&[("WB_JOIN_OUTPUT_PRUNE", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(pruned, unpruned, "pruning must not change results");
     // Also compare with both pruning and streaming disabled.
     let baseline = with_test_env(
         &[
-            ("MYDB_JOIN_OUTPUT_PRUNE", Some("off")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_JOIN_OUTPUT_PRUNE", Some("off")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -309,8 +309,8 @@ fn join_output_pruning_keeps_ambiguous_named_columns() {
     let pruned = rows_of(&engine, sql);
     let baseline = with_test_env(
         &[
-            ("MYDB_JOIN_OUTPUT_PRUNE", Some("off")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_JOIN_OUTPUT_PRUNE", Some("off")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -368,8 +368,8 @@ fn four_table_chain_with_string_keys_and_nulls_matches() {
          ORDER BY a.id, b.id, c.id, d.w";
     let baseline = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
-            ("MYDB_JOIN_OUTPUT_PRUNE", Some("off")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_JOIN_OUTPUT_PRUNE", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -396,7 +396,7 @@ fn semi_join_over_chain_matches() {
          JOIN t2 ON t1.k1 = t2.k1 \
          WHERE EXISTS (SELECT 1 FROM marks m WHERE m.k1 = t1.k1) \
          ORDER BY t1.id, t2.id";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(!baseline.is_empty());
@@ -453,8 +453,8 @@ fn parallel_prebuild_engages_and_matches() {
          ORDER BY f.id";
     let baseline = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
-            ("MYDB_JOIN_OUTPUT_PRUNE", Some("off")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_JOIN_OUTPUT_PRUNE", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -470,7 +470,7 @@ fn parallel_prebuild_engages_and_matches() {
     );
 
     // Disabling parallel prebuild must preserve results.
-    let serial_build = with_test_env(&[("MYDB_JOIN_BUILD_PARALLEL", Some("off"))], || {
+    let serial_build = with_test_env(&[("WB_JOIN_BUILD_PARALLEL", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(serial_build, baseline);
@@ -487,10 +487,10 @@ fn oversized_build_falls_back_to_materialized() {
     // instead of this test's chain-to-materialized fallback contract.
     setup_chain_tables_with_sizes(&engine, 30, 18, 18);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
-    let constrained = with_test_env(&[("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("16"))], || {
+    let constrained = with_test_env(&[("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("16"))], || {
         rows_of(&engine, CHAIN_SQL)
     });
     assert_eq!(baseline.len(), 72);
@@ -559,7 +559,7 @@ fn inlj_tail_chain_matches_materialized_baseline() {
     let engine = open_test_engine(dir.path());
     setup_inlj_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, S5_SQL)
     });
     assert!(!baseline.is_empty(), "S5 fixture must produce rows");
@@ -575,7 +575,7 @@ fn inlj_tail_chain_matches_materialized_baseline() {
     assert!(stream_chained() > before_chained, "chain must engage");
 
     // Disabling only S5 restores the old depth-one gate; both that and full disable preserve results.
-    let s5_off = with_test_env(&[("MYDB_HASH_JOIN_STREAM_INLJ", Some("off"))], || {
+    let s5_off = with_test_env(&[("WB_HASH_JOIN_STREAM_INLJ", Some("off"))], || {
         rows_of(&engine, S5_SQL)
     });
     assert_eq!(s5_off, baseline);
@@ -633,10 +633,10 @@ fn inlj_tail_chain_tiny_chunks_match() {
     let engine = open_test_engine(dir.path());
     setup_inlj_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, S5_SQL)
     });
-    let tiny = with_test_env(&[("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("7"))], || {
+    let tiny = with_test_env(&[("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("7"))], || {
         rows_of(&engine, S5_SQL)
     });
     assert_eq!(tiny, baseline);
@@ -655,7 +655,7 @@ fn inlj_tail_chain_left_inlj_matches() {
          LEFT JOIN s5_t3 ON s5_t1.fk3 = s5_t3.id \
          JOIN s5_t2 ON s5_t1.k1 = s5_t2.k1 \
          ORDER BY s5_t1.id, s5_t2.v2, s5_t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(
@@ -679,7 +679,7 @@ fn inlj_tail_chain_top_left_matches() {
          JOIN s5_t3 ON s5_t1.fk3 = s5_t3.id \
          LEFT JOIN s5_t2 ON s5_t1.k1 = s5_t2.k1 \
          ORDER BY s5_t1.id, s5_t2.v2, s5_t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(
@@ -733,7 +733,7 @@ fn inlj_tail_under_two_hash_levels_matches() {
          JOIN s5_t2 ON s5_t1.k1 = s5_t2.k1 \
          JOIN s5_t4 ON s5_t2.v2 = s5_t4.v2 \
          GROUP BY s5_t3.v3 ORDER BY s5_t3.v3";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert!(!baseline.is_empty());
@@ -762,7 +762,7 @@ fn system_metadata_join_inherits_statement_registry() {
         WHERE B.CONSTRAINT_TYPE='FOREIGN KEY' AND A.TABLE_SCHEMA='test' AND A.TABLE_NAME='fk_child' \
         AND A.REFERENCED_TABLE_SCHEMA IS NOT NULL \
         ORDER BY A.REFERENCED_TABLE_NAME,A.ORDINAL_POSITION";
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(baseline.len(), 2);
@@ -791,10 +791,10 @@ fn system_metadata_join_inherits_statement_registry() {
         for (pipeline, prebuild) in [("off", "on"), ("on", "off"), ("on", "on")] {
             with_test_env(
                 &[
-                    ("MYDB_VECTORIZED", Some(mode)),
-                    ("MYDB_HASH_JOIN_STREAM", Some("on")),
-                    ("MYDB_HASH_JOIN_STREAM_PIPELINE", Some(pipeline)),
-                    ("MYDB_JOIN_BUILD_PARALLEL", Some(prebuild)),
+                    ("WB_VECTORIZED", Some(mode)),
+                    ("WB_HASH_JOIN_STREAM", Some("on")),
+                    ("WB_HASH_JOIN_STREAM_PIPELINE", Some(pipeline)),
+                    ("WB_JOIN_BUILD_PARALLEL", Some(prebuild)),
                 ],
                 || {
                     for _ in 0..2 {
@@ -870,7 +870,7 @@ fn system_set_operations_and_ctes_inherit_statement_registry() {
         .registry()
         .register(77, "root".into(), "localhost".into(), "test".into());
     for mode in ["off", "on", "auto"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(mode))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
             for sql in [
                 "SELECT ID FROM information_schema.PROCESSLIST UNION SELECT ID FROM information_schema.PROCESSLIST",
                 "SELECT ID FROM information_schema.PROCESSLIST UNION ALL SELECT ID FROM information_schema.PROCESSLIST WHERE ID=78",

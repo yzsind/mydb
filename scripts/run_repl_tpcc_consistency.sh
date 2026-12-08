@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # TPC-C master→replica physical-replication consistency check.
 #
-# Starts a fresh mydb master + mydb replica pair (native physical
-# replication over MYDB_REPL_PORT), runs BenchmarkSQL TPC-C against the
+# Starts a fresh wodenbase master + wodenbase replica pair (native physical
+# replication over WB_REPL_PORT), runs BenchmarkSQL TPC-C against the
 # master, waits for the replica to catch up, then compares per-table
 # row counts and column checksums between the two instances.
 #
@@ -27,13 +27,13 @@ WAREHOUSES="${WAREHOUSES:-2}"
 LOAD_WORKERS="${LOAD_WORKERS:-4}"
 TERMINALS="${TERMINALS:-10}"
 RUN_MINS="${RUN_MINS:-1}"
-PASSWORD="${MYDB_PASSWORD:-root}"
-BUILD_PROFILE="${MYDB_BUILD_PROFILE:-release}"
+PASSWORD="${WB_PASSWORD:-root}"
+BUILD_PROFILE="${WB_BUILD_PROFILE:-release}"
 export MYSQL_PWD="$PASSWORD"
-export MYDB_REPL_AUTH_TOKEN="${MYDB_REPL_AUTH_TOKEN:-$(python3 -c 'import secrets; print(secrets.token_hex(24))')}"
-BIN="${MYDB_BINARY:-$ROOT_DIR/target/${BUILD_PROFILE}/mydb}"
+export WB_REPL_AUTH_TOKEN="${WB_REPL_AUTH_TOKEN:-$(python3 -c 'import secrets; print(secrets.token_hex(24))')}"
+BIN="${WB_BINARY:-$ROOT_DIR/target/${BUILD_PROFILE}/wodenbase}"
 
-mydb_assert_ports_free "$MASTER_PORT" "$REPLICA_PORT" "$REPL_PORT"
+wb_assert_ports_free "$MASTER_PORT" "$REPLICA_PORT" "$REPL_PORT"
 mkdir -p "$MASTER_DIR" "$REPLICA_DIR"
 if [[ -n "$(find "$MASTER_DIR" -mindepth 1 -maxdepth 1 -print -quit)" || \
       -n "$(find "$REPLICA_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
@@ -70,17 +70,17 @@ wait_for_port() {
 }
 
 echo "=== starting master (port $MASTER_PORT, repl port $REPL_PORT) ==="
-MYDB_DURABILITY=strict MYDB_DATA_DIR="$MASTER_DIR" MYDB_ROOT_PASSWORD="$PASSWORD" \
-  MYDB_ROLE=master MYDB_REPL_PORT="$REPL_PORT" MYDB_REPL_BIND_HOST="$HOST" \
-  MYDB_SLOW_SQL_MS=5000 \
+WB_DURABILITY=strict WB_DATA_DIR="$MASTER_DIR" WB_ROOT_PASSWORD="$PASSWORD" \
+  WB_ROLE=master WB_REPL_PORT="$REPL_PORT" WB_REPL_BIND_HOST="$HOST" \
+  WB_SLOW_SQL_MS=5000 \
   "$BIN" --host "$HOST" --port "$MASTER_PORT" >"$MASTER_DIR/server.log" 2>&1 &
 MASTER_PID=$!
 wait_for_port "$MASTER_PORT" "$MASTER_PID" "$MASTER_DIR/server.log"
 
 echo "=== starting replica (port $REPLICA_PORT) ==="
-MYDB_DURABILITY=strict MYDB_DATA_DIR="$REPLICA_DIR" MYDB_ROOT_PASSWORD="$PASSWORD" \
-  MYDB_ROLE=replica MYDB_REPL_MASTER_HOST="$HOST" MYDB_REPL_MASTER_PORT="$REPL_PORT" \
-  MYDB_SLOW_SQL_MS=5000 \
+WB_DURABILITY=strict WB_DATA_DIR="$REPLICA_DIR" WB_ROOT_PASSWORD="$PASSWORD" \
+  WB_ROLE=replica WB_REPL_MASTER_HOST="$HOST" WB_REPL_MASTER_PORT="$REPL_PORT" \
+  WB_SLOW_SQL_MS=5000 \
   "$BIN" --host "$HOST" --port "$REPLICA_PORT" >"$REPLICA_DIR/server.log" 2>&1 &
 REPLICA_PID=$!
 wait_for_port "$REPLICA_PORT" "$REPLICA_PID" "$REPLICA_DIR/server.log"

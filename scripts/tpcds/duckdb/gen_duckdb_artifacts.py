@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Generate DuckDB-dialect TPC-DS artifacts from the checked-in mydb suite.
+"""Generate DuckDB-dialect TPC-DS artifacts from the checked-in wodenbase suite.
 
-Mirror of scripts/tpcds/pg/gen_pg_artifacts.py, but for DuckDB. The mydb suite
+Mirror of scripts/tpcds/pg/gen_pg_artifacts.py, but for DuckDB. The wodenbase suite
 (scripts/tpcds/{schema.sql,queries/qNN.sql}) is the single source of truth for
 *which* queries and *which* substitution parameters the reference set must match
 (dsqgen -rngseed 1 -scale 1). This derives the DuckDB equivalents with only the
 minimal dialect transforms so the DuckDB reference answers correspond to exactly
-the SQL mydb runs:
+the SQL wodenbase runs:
 
   schema   : drop `CREATE DATABASE`/`USE` (DuckDB has neither); column order and
              types (char/varchar/decimal/integer/date/time) are DuckDB-compatible
              and kept verbatim so the .dat column order matches. DuckDB treats
              CHAR(n) as VARCHAR (no padding).
-  queries  : `group by ... with rollup`  -> `group by rollup(...)` (reverse mydb's
+  queries  : `group by ... with rollup`  -> `group by rollup(...)` (reverse wodenbase's
                                             MySQL-only form; DuckDB uses ROLLUP()).
              `having count(*) > 0`        -> suppress DuckDB's grand total over empty
                                             input, matching MySQL's WITH ROLLUP.
@@ -80,7 +80,7 @@ def gen_schema() -> None:
         s = ln.strip().lower()
         if s.startswith("create database") or s.startswith("use "):
             continue
-        if ln.startswith("-- TPC-DS schema for mydb"):
+        if ln.startswith("-- TPC-DS schema for wodenbase"):
             continue
         out.append(ln)
     (DUCK / "schema_duckdb.sql").write_text("\n".join(out).strip() + "\n")
@@ -116,8 +116,8 @@ def gen_queries() -> None:
     for f in files:
         text = f.read_text()
         new = transform_query(text, f.name)
-        new = new.replace("(adapted for mydb / MySQL 8.0 from tpcds-kit)",
-                          "(adapted for DuckDB from the mydb suite)")
+        new = new.replace("(adapted for wodenbase / MySQL 8.0 from tpcds-kit)",
+                          "(adapted for DuckDB from the wodenbase suite)")
         (qdst / f.name).write_text(new)
     print(f"wrote {len(files)} queries to duckdb/queries/")
 

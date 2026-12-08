@@ -32,31 +32,22 @@ impl Limits {
             .unwrap_or(1)
             .div_ceil(2)
             .min(64);
-        let open_files = number("MYDB_BACKUP_OPEN_FILES", 64, 16, 4096)? as usize;
-        let copy_threads = (number("MYDB_BACKUP_COPY_THREADS", cpus as u64, 1, 64)? as usize)
+        let open_files = number("WB_BACKUP_OPEN_FILES", 64, 16, 4096)? as usize;
+        let copy_threads = (number("WB_BACKUP_COPY_THREADS", cpus as u64, 1, 64)? as usize)
             .min(open_files / 4)
             .max(1);
         Ok(Self {
-            workers: number("MYDB_BACKUP_WORKERS", 2, 1, 8)? as usize,
-            queue_capacity: number("MYDB_BACKUP_QUEUE_CAPACITY", 64, 1, 256)? as usize,
+            workers: number("WB_BACKUP_WORKERS", 2, 1, 8)? as usize,
+            queue_capacity: number("WB_BACKUP_QUEUE_CAPACITY", 64, 1, 256)? as usize,
             copy_threads,
             open_files,
-            bandwidth_bytes_per_sec: number("MYDB_BACKUP_BANDWIDTH_BYTES_PER_SEC", 0, 0, u64::MAX)?,
-            chunk_memory_bytes: number(
-                "MYDB_BACKUP_CHUNK_MEMORY_BYTES",
-                128 << 20,
-                8 << 20,
-                1 << 30,
-            )? as usize,
-            spool_limit_bytes: number(
-                "MYDB_BACKUP_SPOOL_LIMIT_BYTES",
-                16 << 30,
-                4 << 20,
-                u64::MAX,
-            )?,
-            freeze_budget_ms: number("MYDB_BACKUP_FREEZE_BUDGET_MS", 1000, 1, 30000)?,
+            bandwidth_bytes_per_sec: number("WB_BACKUP_BANDWIDTH_BYTES_PER_SEC", 0, 0, u64::MAX)?,
+            chunk_memory_bytes: number("WB_BACKUP_CHUNK_MEMORY_BYTES", 128 << 20, 8 << 20, 1 << 30)?
+                as usize,
+            spool_limit_bytes: number("WB_BACKUP_SPOOL_LIMIT_BYTES", 16 << 30, 4 << 20, u64::MAX)?,
+            freeze_budget_ms: number("WB_BACKUP_FREEZE_BUDGET_MS", 1000, 1, 30000)?,
             foreground_commit_target_us: number(
-                "MYDB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
+                "WB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
                 0,
                 0,
                 60_000_000,

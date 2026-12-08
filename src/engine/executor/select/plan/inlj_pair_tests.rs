@@ -135,7 +135,7 @@ fn inlj_pair_paths_match_nested_loop_for_join_kinds_nulls_and_fallbacks() {
             for covering in [false, true] {
                 let before = INLJ_PER_ROW_EXECUTIONS.load(Ordering::Relaxed);
                 let actual = crate::util::env::with_vars(
-                    &[("MYDB_INLJ_BATCH_MAX_RIGHT_ROWS", Some("1"))],
+                    &[("WB_INLJ_BATCH_MAX_RIGHT_ROWS", Some("1"))],
                     || {
                         execute_index_nested_loop_join_from_left_rows_inner(
                             db,
@@ -246,7 +246,7 @@ fn noncovering_inlj_applies_residual_with_runtime_key_filter() {
             let actual = with_inlj_secondary_intersect_mode(mode, || {
                 crate::util::env::with_vars(
                     &[(
-                        "MYDB_INLJ_PREDICATE_FIRST_DISABLE",
+                        "WB_INLJ_PREDICATE_FIRST_DISABLE",
                         (!predicate_first).then_some("1"),
                     )],
                     || {

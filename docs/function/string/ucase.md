@@ -20,7 +20,7 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 SELECT UCASE('mydb');
 ```
 
-Result: MYDB
+Result: WB
 
 ## Related Functions
 

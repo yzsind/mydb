@@ -30,7 +30,7 @@ def collect_third_party(root, payload, metadata, *, extra_metadata=(), extra_loc
         if package["id"] not in resolved:
             continue
         source = Path(package["manifest_path"]).parent.resolve()
-        if source in (root, root / 'clients/mydb-cli'):
+        if source in (root, root / 'clients/wodenbase-cli'):
             continue
         if (package['id'] in workspace_members and source.is_relative_to(root)
                 and not source.is_relative_to(root / 'vendor')):

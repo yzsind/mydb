@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MySQL 8.0.46 vs mydb expression-semantics differential runner.
+"""MySQL 8.0.46 vs wodenbase expression-semantics differential runner.
 
 The fixed in-repository Rust/MTR tests remain the CI oracle. This optional
 tool is for refreshing/reviewing that oracle against a locally available
@@ -9,7 +9,7 @@ column type names, and SHOW WARNINGS output without modifying server data.
 Example:
   scripts/mysql80_expression_diff.py \
     --mysql "mysql -h127.0.0.1 -P3306 -uroot -proot --ssl-mode=DISABLED" \
-    --mydb "mysql -h127.0.0.1 -P3307 -uroot -proot --ssl-mode=DISABLED"
+    --wb "mysql -h127.0.0.1 -P3307 -uroot -proot --ssl-mode=DISABLED"
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ CASES = (
         "HIGH_NOT_PRECEDENCE",
         "SELECT NOT 0 = 2, NOT 1 BETWEEN 0 AND 2",
     ),
-    Case("assignment_scope", "", "SELECT @mydb_expr_diff := 0 OR 2"),
+    Case("assignment_scope", "", "SELECT @wb_expr_diff := 0 OR 2"),
     Case("deprecated_tokens", "", "SELECT !1, !!1, !!!1, 1 && 1, 1 || 0"),
     Case("invalid_like_between", "", "SELECT 1 LIKE 1 BETWEEN 0 AND 1"),
     Case("invalid_in_between", "", "SELECT 1 IN (1) BETWEEN 0 AND 1"),
@@ -222,7 +222,7 @@ def run_case(endpoint: Endpoint, case: Case, *, materialize: bool) -> Outcome:
         ]
     materialized: list[str] = []
     if materialize and case.sql.lstrip().upper().startswith("SELECT "):
-        table = "__mydb_expr_diff_" + re.sub(r"[^a-z0-9_]", "_", case.name.lower())[:40]
+        table = "__wb_expr_diff_" + re.sub(r"[^a-z0-9_]", "_", case.name.lower())[:40]
         ddl = invoke(
             endpoint,
             f"{prefix} DROP TEMPORARY TABLE IF EXISTS `{table}`; "
@@ -246,7 +246,7 @@ def mysql_version(endpoint: Endpoint) -> str:
 def main(argv: Iterable[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mysql", required=True, help="mysql CLI command for MySQL 8.0.46")
-    parser.add_argument("--mydb", required=True, help="mysql CLI command for mydb")
+    parser.add_argument("--wb", required=True, help="mysql CLI command for wodenbase")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results")
     parser.add_argument(
         "--materialize",
@@ -261,7 +261,7 @@ def main(argv: Iterable[str]) -> int:
     args = parser.parse_args(list(argv))
 
     mysql = endpoint_arg("mysql", args.mysql)
-    mydb = endpoint_arg("mydb", args.mydb)
+    wodenbase = endpoint_arg("wodenbase", args.wb)
     version = mysql_version(mysql)
     baseline = version.startswith("8.0.46")
     if not baseline and not args.allow_nonbaseline_oracle:
@@ -276,7 +276,7 @@ def main(argv: Iterable[str]) -> int:
     failed = 0
     for case in CASES:
         expected = run_case(mysql, case, materialize=args.materialize)
-        actual = run_case(mydb, case, materialize=args.materialize)
+        actual = run_case(wodenbase, case, materialize=args.materialize)
         equal = expected == actual
         failed += not equal
         report.append(
@@ -286,14 +286,14 @@ def main(argv: Iterable[str]) -> int:
                 "sql": case.sql,
                 "equal": equal,
                 "mysql": asdict(expected),
-                "mydb": asdict(actual),
+                "wodenbase": asdict(actual),
             }
         )
         if not args.json:
             print(f"{'PASS' if equal else 'FAIL'} {case.name}")
             if not equal:
                 print(f"  mysql: {expected}")
-                print(f"  mydb:  {actual}")
+                print(f"  wodenbase:  {actual}")
 
     if args.json:
         json.dump(

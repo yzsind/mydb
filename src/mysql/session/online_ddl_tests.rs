@@ -16,7 +16,7 @@ fn prepared_read_fallback_releases_catalog_admission_before_mdl_wait() {
 
 fn read_fallback_releases_catalog_admission(prepared: bool) {
     for parameterize in ["off", "select"] {
-        crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some(parameterize))], || {
+        crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some(parameterize))], || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

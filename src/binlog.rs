@@ -41,7 +41,7 @@ mod value_encoding_tests;
 const BINLOG_MAGIC: &[u8; 4] = b"\xfe\x62\x69\x6e";
 const BINLOG_VERSION: u16 = 4;
 const EVENT_HEADER_LEN: u8 = 19;
-const DEFAULT_BASE_NAME: &str = "mydb-bin";
+const DEFAULT_BASE_NAME: &str = "wodenbase-bin";
 const DEFAULT_SERVER_ID: u32 = 1;
 const MYSQL_SERVER_VERSION: &str = crate::server_version::MYSQL_COMPAT_VERSION;
 
@@ -91,7 +91,7 @@ const DEFAULT_BINLOG_ROW_EVENT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const BINLOG_FILE_POSITION_LIMIT: u64 = u32::MAX as u64;
 
 fn binlog_row_event_max_bytes() -> usize {
-    crate::util::env::var("MYDB_BINLOG_ROW_EVENT_MAX_BYTES")
+    crate::util::env::var("WB_BINLOG_ROW_EVENT_MAX_BYTES")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(DEFAULT_BINLOG_ROW_EVENT_MAX_BYTES)
@@ -111,7 +111,7 @@ impl BinlogChecksum {
             "NONE" | "OFF" => Ok(Self::None),
             other => Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                format!("unsupported MYDB_BINLOG_CHECKSUM value '{other}'; use CRC32 or NONE"),
+                format!("unsupported WB_BINLOG_CHECKSUM value '{other}'; use CRC32 or NONE"),
             )),
         }
     }
@@ -1340,7 +1340,7 @@ struct BinlogColumn {
     // while binlog is enabled.
     enum_set_values: Option<Arc<Vec<String>>>,
     /// Native VECTOR dimension when this column is exposed on the MySQL 8.0
-    /// wire as LONG BLOB + `MYDBVEC2` envelope.
+    /// wire as LONG BLOB + `WBVEC2` envelope.
     vector_dim: Option<u32>,
     /// None for binary/numeric columns; storage text is UTF-8 and must be
     /// transcoded when the declared column uses another wire character set.
@@ -1399,46 +1399,46 @@ static GLOBAL_READ_LOCK_OWNERS: std::sync::LazyLock<
 
 pub fn config_from_env_defaults() -> BinlogConfig {
     let mut config = BinlogConfig::default();
-    config.enabled = env_truthy("MYDB_LOG_BIN");
-    config.server_id = crate::util::env::var("MYDB_SERVER_ID")
+    config.enabled = env_truthy("WB_LOG_BIN");
+    config.server_id = crate::util::env::var("WB_SERVER_ID")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(DEFAULT_SERVER_ID);
     config.server_uuid =
-        crate::util::env::var("MYDB_SERVER_UUID").unwrap_or_else(|_| generate_server_uuid());
-    config.base_name = crate::util::env::var("MYDB_BINLOG_BASE_NAME")
+        crate::util::env::var("WB_SERVER_UUID").unwrap_or_else(|_| generate_server_uuid());
+    config.base_name = crate::util::env::var("WB_BINLOG_BASE_NAME")
         .unwrap_or_else(|_| DEFAULT_BASE_NAME.to_string());
-    config.checksum = crate::util::env::var("MYDB_BINLOG_CHECKSUM")
+    config.checksum = crate::util::env::var("WB_BINLOG_CHECKSUM")
         .ok()
         .and_then(|raw| match BinlogChecksum::from_env_value(&raw) {
             Ok(c) => Some(c),
             Err(err) => {
                 eprintln!(
-                    "[binlog] ignoring MYDB_BINLOG_CHECKSUM={raw:?}: {} — falling back to CRC32",
+                    "[binlog] ignoring WB_BINLOG_CHECKSUM={raw:?}: {} — falling back to CRC32",
                     err.message()
                 );
                 None
             }
         })
         .unwrap_or(BinlogChecksum::Crc32);
-    config.retention_seconds = crate::util::env::var("MYDB_BINLOG_RETENTION_HOURS")
+    config.retention_seconds = crate::util::env::var("WB_BINLOG_RETENTION_HOURS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .map_or(DEFAULT_RETENTION_SECONDS, |hours| {
             hours.saturating_mul(3600).min(u64::from(u32::MAX))
         });
-    config.retention_bytes = crate::util::env::var("MYDB_BINLOG_RETENTION_BYTES")
+    config.retention_bytes = crate::util::env::var("WB_BINLOG_RETENTION_BYTES")
         .ok()
         .and_then(|raw| raw.parse().ok());
-    config.log_replica_updates = crate::util::env::var("MYDB_LOG_REPLICA_UPDATES")
+    config.log_replica_updates = crate::util::env::var("WB_LOG_REPLICA_UPDATES")
         .ok()
         .map(|raw| env_value_truthy(&raw))
         .unwrap_or(true);
-    config.sync_binlog = crate::util::env::var("MYDB_SYNC_BINLOG")
+    config.sync_binlog = crate::util::env::var("WB_SYNC_BINLOG")
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or_else(default_sync_binlog);
-    config.rotate_bytes = crate::util::env::var("MYDB_BINLOG_ROTATE_BYTES")
+    config.rotate_bytes = crate::util::env::var("WB_BINLOG_ROTATE_BYTES")
         .ok()
         .and_then(|raw| raw.parse().ok());
     config.normalize()
@@ -1681,7 +1681,7 @@ pub fn semi_sync_status_pairs() -> Vec<(String, String)> {
     }
 }
 
-/// Validate a `SET GLOBAL binlog_format = <v>` write. mydb only ever emits
+/// Validate a `SET GLOBAL binlog_format = <v>` write. wodenbase only ever emits
 /// row-based events, so `ROW` is an idempotent no-op and anything else is a
 /// hard error (aligns with the design boundary; MySQL errno 1231 for a bad
 /// system-variable value).
@@ -1693,7 +1693,7 @@ pub fn validate_binlog_format(value: &str) -> Result<(), QueryError> {
             crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
             format!(
                 "Variable 'binlog_format' can't be set to the value of '{value}': \
-                 mydb only supports ROW-based binary logging"
+                 wodenbase only supports ROW-based binary logging"
             ),
         ))
     }
@@ -1709,13 +1709,13 @@ pub fn validate_binlog_row_image(value: &str) -> Result<(), QueryError> {
             crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
             format!(
                 "Variable 'binlog_row_image' can't be set to the value of '{value}': \
-                 mydb only supports FULL row images"
+                 wodenbase only supports FULL row images"
             ),
         ))
     }
 }
 
-/// Validate `SET GLOBAL binlog_row_metadata = <v>`. mydb always writes FULL
+/// Validate `SET GLOBAL binlog_row_metadata = <v>`. wodenbase always writes FULL
 /// column metadata into TABLE_MAP events.
 pub fn validate_binlog_row_metadata(value: &str) -> Result<(), QueryError> {
     if value.eq_ignore_ascii_case("FULL") {
@@ -1725,7 +1725,7 @@ pub fn validate_binlog_row_metadata(value: &str) -> Result<(), QueryError> {
             crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
             format!(
                 "Variable 'binlog_row_metadata' can't be set to the value of '{value}': \
-                 mydb always writes FULL table metadata"
+                 wodenbase always writes FULL table metadata"
             ),
         ))
     }
@@ -1759,7 +1759,7 @@ pub fn validate_binlog_transaction_compression(value: &str) -> Result<(), QueryE
             crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
             format!(
                 "Variable 'binlog_transaction_compression' can't be set to the value of '{value}': \
-                 mydb does not yet generate compressed transaction payloads"
+                 wodenbase does not yet generate compressed transaction payloads"
             ),
         ))
     }
@@ -3039,7 +3039,7 @@ impl BinlogSourceManager {
                 "binlog checksum differs from the existing manifest; restart with the stored checksum algorithm",
             ));
         }
-        if crate::util::env::var("MYDB_SERVER_UUID").is_err() {
+        if crate::util::env::var("WB_SERVER_UUID").is_err() {
             if let Some(stored) = manifest
                 .as_ref()
                 .map(|m| m.config.server_uuid.trim())
@@ -3429,23 +3429,17 @@ impl BinlogSourceManager {
             let state = self.state.lock();
             (state.events.len(), state.live_event_bytes)
         };
+        out.push(("Wb_binlog_cached_events".into(), cached_events.to_string()));
         out.push((
-            "Mydb_binlog_cached_events".into(),
-            cached_events.to_string(),
-        ));
-        out.push((
-            "Mydb_binlog_cached_payload_bytes".into(),
+            "Wb_binlog_cached_payload_bytes".into(),
             cached_bytes.to_string(),
         ));
         let requests = self.group_sync.requests.load(Ordering::Relaxed);
         let batches = self.group_sync.batches.load(Ordering::Relaxed);
+        out.push(("Wb_binlog_group_sync_requests".into(), requests.to_string()));
+        out.push(("Wb_binlog_group_sync_batches".into(), batches.to_string()));
         out.push((
-            "Mydb_binlog_group_sync_requests".into(),
-            requests.to_string(),
-        ));
-        out.push(("Mydb_binlog_group_sync_batches".into(), batches.to_string()));
-        out.push((
-            "Mydb_binlog_group_sync_avg_batch_size".into(),
+            "Wb_binlog_group_sync_avg_batch_size".into(),
             format!(
                 "{:.2}",
                 if batches == 0 {
@@ -3456,42 +3450,42 @@ impl BinlogSourceManager {
             ),
         ));
         out.push((
-            "Mydb_binlog_group_sync_batch_max".into(),
+            "Wb_binlog_group_sync_batch_max".into(),
             self.group_sync
                 .batch_max
                 .load(Ordering::Relaxed)
                 .to_string(),
         ));
         out.push((
-            "Mydb_binlog_write_calls".into(),
+            "Wb_binlog_write_calls".into(),
             self.group_sync
                 .write_calls
                 .load(Ordering::Relaxed)
                 .to_string(),
         ));
         out.push((
-            "Mydb_binlog_file_opens".into(),
+            "Wb_binlog_file_opens".into(),
             self.group_sync
                 .file_opens
                 .load(Ordering::Relaxed)
                 .to_string(),
         ));
         out.push((
-            "Mydb_binlog_write_bytes".into(),
+            "Wb_binlog_write_bytes".into(),
             self.group_sync
                 .write_bytes
                 .load(Ordering::Relaxed)
                 .to_string(),
         ));
         out.push((
-            "Mydb_binlog_sync_total_us".into(),
+            "Wb_binlog_sync_total_us".into(),
             self.group_sync
                 .sync_total_us
                 .load(Ordering::Relaxed)
                 .to_string(),
         ));
         out.push((
-            "Mydb_binlog_sync_max_us".into(),
+            "Wb_binlog_sync_max_us".into(),
             self.group_sync
                 .sync_max_us
                 .load(Ordering::Relaxed)
@@ -4118,15 +4112,12 @@ impl BinlogSourceManager {
         Ok(())
     }
 
-    /// P2-B2 phase 1: `PURGE BINARY LOGS BEFORE 'YYYY-MM-DD HH:MM:SS'`.
+    /// `PURGE BINARY LOGS BEFORE 'YYYY-MM-DD HH:MM:SS'`.
     ///
     /// Removes the oldest contiguous prefix whose file-system modification
     /// time is strictly older than the supplied cut-off. The active
     /// file is preserved regardless — purging it would orphan the
-    /// in-flight write position. Used by PITR runbooks (see
-    /// `scripts/pitr_restore.sh`) to trim the binlog retention window
-    /// down to "what we still need to replay from", and by
-    /// retention-driven housekeeping.
+    /// in-flight write position. Used by retention-driven housekeeping.
     pub fn purge_before(&self, cut_off: &str) -> Result<(), QueryError> {
         let _retention = RETENTION_GATE.lock();
         self.check_cleanup_rotation_resolved()?;
@@ -6153,7 +6144,7 @@ fn encode_gtid_payload(
     // 8.0.1+: immediate_commit_timestamp (7 bytes, low 56 bits micros).
     // Setting the MSB (bit 55) means original_commit_timestamp differs and
     // follows; clearing it means "originated on this server, no original
-    // follows". We always clear it (mydb is the origin) — 7 bytes total.
+    // follows". We always clear it (wodenbase is the origin) — 7 bytes total.
     let now_micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_micros() as u64)
@@ -6169,8 +6160,8 @@ fn encode_gtid_payload(
     // 8.0.14+: immediate_server_version (4 bytes LE). MSB set signals
     // original_server_version follows; keep it aligned with the advertised
     // compatibility version used by handshake and executable comments.
-    let mydb_as_mysql_version = crate::server_version::MYSQL_COMPAT_VERSION_ID;
-    payload.extend_from_slice(&mydb_as_mysql_version.to_le_bytes());
+    let wb_as_mysql_version = crate::server_version::MYSQL_COMPAT_VERSION_ID;
+    payload.extend_from_slice(&wb_as_mysql_version.to_le_bytes());
     payload
 }
 
@@ -7229,7 +7220,7 @@ fn encode_timestamp2_value(
     let secs = u32::try_from(secs_i64).map_err(|_| {
         error(
             crate::error::catalog::ER_WARN_DATA_OUT_OF_RANGE,
-            "TIMESTAMP exceeds the MySQL TIMESTAMP2 binlog limit (2106-02-07 06:28:15 UTC); use mydb native WAL replication or disable sql_log_bin for this write",
+            "TIMESTAMP exceeds the MySQL TIMESTAMP2 binlog limit (2106-02-07 06:28:15 UTC); use wodenbase native WAL replication or disable sql_log_bin for this write",
         )
     })?;
     let frac = micros.rem_euclid(1_000_000) as u32;
@@ -7869,7 +7860,7 @@ fn encode_manifest(
 fn io_error(err: std::io::Error) -> QueryError {
     // ENOSPC surfaces as 3675 ER_DISK_FULL_NOWAIT so operators can wire
     // dedicated alerts; every other I/O failure keeps the historical
-    // 1105 ER_UNKNOWN_ERROR that mydb's binlog writer has always used.
+    // 1105 ER_UNKNOWN_ERROR that wodenbase's binlog writer has always used.
     crate::util::io_error::map_io_error_with_default(
         "binlog I/O",
         err,
@@ -8040,7 +8031,7 @@ fn current_unix_seconds() -> u32 {
 }
 
 fn generate_server_uuid() -> String {
-    if let Ok(raw) = crate::util::env::var("MYDB_SERVER_UUID") {
+    if let Ok(raw) = crate::util::env::var("WB_SERVER_UUID") {
         if !raw.trim().is_empty() {
             return raw;
         }
@@ -8211,7 +8202,7 @@ mod tests {
 
     fn raw_test_chunk(bytes: &[u8]) -> BinlogEventChunk {
         BinlogEventChunk {
-            file: "mydb-bin.000001".to_string(),
+            file: "wodenbase-bin.000001".to_string(),
             start_pos: 0,
             end_pos: bytes.len() as u64,
             event_type: QUERY_EVENT,
@@ -8354,7 +8345,7 @@ mod tests {
             base_name: dir
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("mydb-bin-test")
+                .unwrap_or("wodenbase-bin-test")
                 .to_string(),
             checksum: BinlogChecksum::Crc32,
             retention_seconds: 0,
@@ -8486,7 +8477,7 @@ mod tests {
         encode_value(column, &Value::Vector(raw.clone()), &mut encoded).unwrap();
         let len = u32::from_le_bytes(encoded[..4].try_into().unwrap()) as usize;
         assert_eq!(len, 8 + 12 + raw.len());
-        assert_eq!(&encoded[4..12], b"MYDBVEC2");
+        assert_eq!(&encoded[4..12], b"WBVEC3\0\0");
         assert_eq!(&encoded[12..16], &[1, 0, 0, 0]);
         assert_eq!(u32::from_le_bytes(encoded[16..20].try_into().unwrap()), 3);
         assert_eq!(&encoded[24..], &raw.payload);
@@ -8502,7 +8493,7 @@ mod tests {
             enabled: true,
             server_id: 7,
             server_uuid: "u".to_string(),
-            base_name: "mydb-bin".to_string(),
+            base_name: "wodenbase-bin".to_string(),
             checksum: BinlogChecksum::Crc32,
             retention_seconds: 0,
             retention_bytes: None,
@@ -9674,7 +9665,7 @@ mod tests {
             let mut payload = 4u32.to_le_bytes().to_vec();
             payload.extend_from_slice(&flags.to_le_bytes());
             payload.extend_from_slice(&77u32.to_le_bytes());
-            payload.extend_from_slice(b"mydb-bin.000001");
+            payload.extend_from_slice(b"wodenbase-bin.000001");
             let request = parse_binlog_dump_request(&payload).unwrap();
             assert_eq!(request.non_blocking(), flags & 1 != 0);
         }
@@ -9686,12 +9677,12 @@ mod tests {
         payload.extend_from_slice(&1234u32.to_le_bytes());
         payload.extend_from_slice(&BINLOG_DUMP_NON_BLOCK.to_le_bytes());
         payload.extend_from_slice(&77u32.to_le_bytes());
-        payload.extend_from_slice(b"mydb-bin.000001");
+        payload.extend_from_slice(b"wodenbase-bin.000001");
         let request = parse_binlog_dump_request(&payload).unwrap();
         assert_eq!(request.position, 1234);
         assert!(request.non_blocking());
         assert_eq!(request.slave_server_id, 77);
-        assert_eq!(request.file, "mydb-bin.000001");
+        assert_eq!(request.file, "wodenbase-bin.000001");
     }
 
     #[test]
@@ -9870,10 +9861,10 @@ mod tests {
         assert!(req.limit.is_none());
 
         let req = parse_show_binlog_events_clause(
-            "SHOW BINLOG EVENTS IN 'mydb-bin.000003' FROM 120 LIMIT 5, 20",
+            "SHOW BINLOG EVENTS IN 'wodenbase-bin.000003' FROM 120 LIMIT 5, 20",
         )
         .unwrap();
-        assert_eq!(req.file, "mydb-bin.000003");
+        assert_eq!(req.file, "wodenbase-bin.000003");
         assert_eq!(req.from, 120);
         assert_eq!(req.offset, 5);
         assert_eq!(req.limit, Some(20));
@@ -9921,7 +9912,7 @@ mod tests {
 
     #[test]
     fn explicit_crc32_check_rejects_corrupted_event() {
-        // We assert mydb's slave verifier (`verify_binlog_event_crc32`)
+        // We assert wodenbase's slave verifier (`verify_binlog_event_crc32`)
         // rejects an event whose trailing CRC32 has been flipped. Asserts
         // CRC integrity even though mysql_common itself doesn't validate it.
         let tmp = tempfile::tempdir().unwrap();
@@ -11018,7 +11009,7 @@ mod tests {
             .unwrap();
         let dt_micros = dt.and_utc().timestamp_micros();
         // TIMESTAMP 2024-03-15 14:25:36.789 → micros since unix epoch.
-        // A separate test verifies that post-2038 mydb values are rejected
+        // A separate test verifies that post-2038 wodenbase values are rejected
         // explicitly at this MySQL-compatible signed-32-bit wire boundary.
         let ts = chrono::NaiveDate::from_ymd_opt(2024, 3, 15)
             .unwrap()

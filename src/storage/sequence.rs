@@ -24,12 +24,12 @@ pub(crate) fn is_sequence_function(name: &str) -> bool {
 }
 
 pub fn sequence_wal_batch() -> Result<i64, QueryError> {
-    match crate::util::env::var("MYDB_SEQUENCE_WAL_BATCH") {
+    match crate::util::env::var("WB_SEQUENCE_WAL_BATCH") {
         Ok(value) => value.parse::<i64>().ok().filter(|v| *v > 0).ok_or_else(|| {
-            err_invalid("MYDB_SEQUENCE_WAL_BATCH must be an integer in 1..=9223372036854775807")
+            err_invalid("WB_SEQUENCE_WAL_BATCH must be an integer in 1..=9223372036854775807")
         }),
         Err(std::env::VarError::NotPresent) => Ok(32),
-        Err(_) => Err(err_invalid("MYDB_SEQUENCE_WAL_BATCH is not valid UTF-8")),
+        Err(_) => Err(err_invalid("WB_SEQUENCE_WAL_BATCH is not valid UTF-8")),
     }
 }
 
@@ -353,8 +353,8 @@ impl Default for SequenceSyncConfig {
 
 impl SequenceSyncConfig {
     pub(crate) fn from_env() -> Result<Option<Self>, QueryError> {
-        let policy = crate::util::env::var("MYDB_SEQUENCE_SYNC_POLICY").ok();
-        let members = crate::util::env::var("MYDB_SEQUENCE_SYNC_REPLICAS").ok();
+        let policy = crate::util::env::var("WB_SEQUENCE_SYNC_POLICY").ok();
+        let members = crate::util::env::var("WB_SEQUENCE_SYNC_REPLICAS").ok();
         if policy.is_none() && members.is_none() {
             return Ok(None);
         }
@@ -363,7 +363,7 @@ impl SequenceSyncConfig {
             "remote_apply" => true,
             _ => {
                 return Err(err_invalid(
-                    "MYDB_SEQUENCE_SYNC_POLICY must be local or remote_apply",
+                    "WB_SEQUENCE_SYNC_POLICY must be local or remote_apply",
                 ))
             }
         };
@@ -888,7 +888,7 @@ pub fn err_unknown_seq(name: &str) -> QueryError {
 fn err_reached(def: &SequenceSchema, ascending: bool) -> QueryError {
     if ascending {
         error(
-            crate::error::catalog::MYDB_ER_SEQUENCE_LIMIT_REACHED,
+            crate::error::catalog::WB_ER_SEQUENCE_LIMIT_REACHED,
             format!(
                 "nextval: reached maximum value of sequence \"{}\" ({})",
                 def.name, def.max_value
@@ -896,7 +896,7 @@ fn err_reached(def: &SequenceSchema, ascending: bool) -> QueryError {
         )
     } else {
         error(
-            crate::error::catalog::MYDB_ER_SEQUENCE_LIMIT_REACHED,
+            crate::error::catalog::WB_ER_SEQUENCE_LIMIT_REACHED,
             format!(
                 "nextval: reached minimum value of sequence \"{}\" ({})",
                 def.name, def.min_value
@@ -907,20 +907,20 @@ fn err_reached(def: &SequenceSchema, ascending: bool) -> QueryError {
 
 pub fn err_currval_undefined(name: &str) -> QueryError {
     error(
-        crate::error::catalog::MYDB_ER_SEQUENCE_VALUE_UNDEFINED,
+        crate::error::catalog::WB_ER_SEQUENCE_VALUE_UNDEFINED,
         format!("currval of sequence \"{name}\" is not yet defined in this session"),
     )
 }
 
 pub fn err_lastval_undefined() -> QueryError {
     error(
-        crate::error::catalog::MYDB_ER_SEQUENCE_VALUE_UNDEFINED,
+        crate::error::catalog::WB_ER_SEQUENCE_VALUE_UNDEFINED,
         "lastval is not yet defined in this session".to_string(),
     )
 }
 
 fn err_invalid(msg: impl Into<String>) -> QueryError {
-    error(crate::error::catalog::MYDB_ER_INVALID_SEQUENCE, msg)
+    error(crate::error::catalog::WB_ER_INVALID_SEQUENCE, msg)
 }
 
 #[cfg(test)]

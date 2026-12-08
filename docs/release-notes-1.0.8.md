@@ -160,7 +160,7 @@ complete session and query restrictions.
   See [startup logging](configuration.md#startup-log).
 - `mydb-cli` normalizes CRLF from scripts and standard input, including inside
   SQL string literals. Direct `-e` arguments retain their line endings. See
-  [client input](mydb-cli.md).
+  [client input](wodenbase-cli.md).
 
 ## Native prime factorization
 

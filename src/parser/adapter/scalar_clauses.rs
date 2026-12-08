@@ -117,7 +117,7 @@ fn parse_extract(parser: &mut Parser) -> Result<Expr, ParserError> {
     let expr = parser.parse_expr()?;
     parser.expect_token(&Token::RParen)?;
     // The upstream Extract node drops the function's source span. A scalar
-    // call keeps the original name span and lowers to the same mydb EXTRACT
+    // call keeps the original name span and lowers to the same wodenbase EXTRACT
     // expression, without a synthetic EXTRACT_COMPOUND spelling.
     Ok(scalar_function(name, vec![string(unit.value), expr]))
 }

@@ -41,8 +41,8 @@ def result_identity(binary):
 def start(servers, extra=None):
     port = free_port()
     process, connection = servers.start('server', port, {
-        'MYDB_CHECKPOINT_INTERVAL_MS': '3600000',
-        'MYDB_UNDO_RETENTION_MS': '3600000',
+        'WB_CHECKPOINT_INTERVAL_MS': '3600000',
+        'WB_UNDO_RETENTION_MS': '3600000',
         **(extra or {}),
     })
     assert Path(query(connection, 'SELECT @@datadir')[0][0]).resolve() == (servers.root / 'server').resolve()
@@ -107,7 +107,7 @@ def crash_recovery(binary, root, prepared=False):
     servers = StorageServers(binary, root)
     result = {**result_identity(binary), 'prepared': prepared, 'rows': 5000, 'wal_txn_buffer': False}
     try:
-        process, admin, port = start(servers, {'MYDB_WAL_TXN_BUFFER': '0'})
+        process, admin, port = start(servers, {'WB_WAL_TXN_BUFFER': '0'})
         query(admin, 'CREATE TABLE durable_rows(id INT PRIMARY KEY,v BIGINT,amount DECIMAL(20,4),payload LONGBLOB,day DATE,UNIQUE KEY uv(v),KEY kad(amount,day))')
         expected = tuple((i, i, Decimal(f'{i}.1250'), bytes([i % 256]) * 20000 if i % 257 == 0 else None,
                           date(2024, 1, 1) + timedelta(days=i % 31)) for i in range(5000))
@@ -144,7 +144,7 @@ def crash_recovery(binary, root, prepared=False):
             result['sigkills'].append(process.pid)
             process.kill()
             process.wait(timeout=30)
-            process, admin, port = start(servers, {'MYDB_WAL_TXN_BUFFER': '0'})
+            process, admin, port = start(servers, {'WB_WAL_TXN_BUFFER': '0'})
             assert query(admin, 'SELECT * FROM durable_rows ORDER BY id') == expected
             assert query(admin, 'SELECT id,v FROM durable_rows FORCE INDEX(uv) ORDER BY v') == tuple((i, i + 100000) for i in range(5000))
             assert query(admin, "SELECT id FROM durable_rows FORCE INDEX(kad) WHERE amount=123.1250 AND day='2024-01-31'") == ((123,),)
@@ -170,9 +170,9 @@ def io_failures(binary, root, library):
     servers = StorageServers(binary, root)
     marker = root / 'armed-fault'
     extra = {'DYLD_INSERT_LIBRARIES': str(library),
-             'MYDB_STORAGE_GATE_ROOT': str((root / 'server/system/undo').resolve()),
-             'MYDB_STORAGE_GATE_MARKER': str(marker),
-             'MYDB_UNDO_PURGE_INTERVAL_MS': '3600000'}
+             'WB_STORAGE_GATE_ROOT': str((root / 'server/system/undo').resolve()),
+             'WB_STORAGE_GATE_MARKER': str(marker),
+             'WB_UNDO_PURGE_INTERVAL_MS': '3600000'}
     result = {**result_identity(binary),
               'fault_library_sha256': binary_sha256(library), 'cases': []}
     try:

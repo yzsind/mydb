@@ -139,10 +139,10 @@ def key_configuration_matrix(servers, root, results):
     pkcs1 = write("rsa-pkcs1.pem", key, serialization.PrivateFormat.TraditionalOpenSSL)
     wide = write("rsa-4096.pem", rsa.generate_private_key(public_exponent=65537, key_size=4096))
     cases = results.setdefault("rsa_key_configuration", [])
-    configurations = [("pkcs8", {"MYDB_AUTH_RSA_PRIVATE_KEY": str(pkcs8)}),
-                      ("pkcs1", {"MYDB_AUTH_RSA_PRIVATE_KEY": str(pkcs1)}),
-                      ("inline", {"MYDB_AUTH_RSA_PRIVATE_KEY_INLINE": pkcs1.read_text()}),
-                      ("rsa4096", {"MYDB_AUTH_RSA_PRIVATE_KEY": str(wide)})]
+    configurations = [("pkcs8", {"WB_AUTH_RSA_PRIVATE_KEY": str(pkcs8)}),
+                      ("pkcs1", {"WB_AUTH_RSA_PRIVATE_KEY": str(pkcs1)}),
+                      ("inline", {"WB_AUTH_RSA_PRIVATE_KEY_INLINE": pkcs1.read_text()}),
+                      ("rsa4096", {"WB_AUTH_RSA_PRIVATE_KEY": str(wide)})]
     for name, extra in configurations:
         port = free_port()
         process, admin = servers.start("key-" + name, port, extra)
@@ -169,9 +169,9 @@ def key_configuration_matrix(servers, root, results):
                 ("weak-rsa", write("weak.pem", rsa.generate_private_key(public_exponent=65537, key_size=1024))),
                 ("encrypted", write("encrypted.pem", key, encryption=serialization.BestAvailableEncryption(b"fixture-secret")))]
     for name, path in bad_keys:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MYDB_")}
-        env.update(MYDB_DATA_DIR=str(root / ("invalid-" + name)),
-                   MYDB_AUTH_RSA_PRIVATE_KEY=str(path), TMPDIR="/tmp/mydb")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("WB_")}
+        env.update(WB_DATA_DIR=str(root / ("invalid-" + name)),
+                   WB_AUTH_RSA_PRIVATE_KEY=str(path), TMPDIR="/tmp/mydb")
         log = root / ("invalid-" + name + ".log")
         with log.open("wb") as output:
             completed = subprocess.run([servers.binary, "--host", "127.0.0.1", "--port", str(free_port())],
@@ -219,7 +219,7 @@ def main():
             "CREATE USER forbidden_user IDENTIFIED BY 'forbidden'",
             "SET GLOBAL secure_file_priv=''",
             "SHUTDOWN",
-            "STOP MYDB REPLICATION",
+            "STOP WB REPLICATION",
             "PROMOTE TO MASTER",
         ]
         results["privilege_denials"] = {

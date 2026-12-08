@@ -79,7 +79,7 @@ pub(crate) const INSERT_UNDO_PAYLOAD_BASE: u64 = 53;
 pub(crate) const INSERT_UNDO_PER_ROW_BYTES: u64 = 6;
 /// Default undo segment write-buffer threshold. Buffered frames replace
 /// the per-row seek+write+flush syscalls under the global undo lock; the
-/// WAL `UndoRecord` twin covers the crash window. `MYDB_UNDO_BUFFER_BYTES=0`
+/// WAL `UndoRecord` twin covers the crash window. `WB_UNDO_BUFFER_BYTES=0`
 /// restores write-through. Bumped 256 KiB → 1 MiB at P1/9 — OLTP write
 /// bursts past 256 KiB used to flush per ~5 K Insert undos and re-enter
 /// the seek+write loop; 1 MiB matches the buffered append patterns of
@@ -97,19 +97,19 @@ const UNDO_WRITEBACK_AFTER_BYTES: u64 = 1024 * 1024;
 const UNDO_WRITEBACK_ALIGN: u64 = 4096;
 
 fn default_undo_buffer_bytes() -> u64 {
-    std::env::var("MYDB_UNDO_BUFFER_BYTES")
+    std::env::var("WB_UNDO_BUFFER_BYTES")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(DEFAULT_UNDO_BUFFER_BYTES)
 }
 
 /// Phase 3 — recovery-time resident cap, read from the same env var the
-/// runtime config uses (`MYDB_UNDO_MEM_CACHE_BYTES`). Known here so
+/// runtime config uses (`WB_UNDO_MEM_CACHE_BYTES`). Known here so
 /// `scan_segments` can bound peak memory *while* it loads, rather than
 /// blowing up on a larger-than-RAM undo tablespace and only trimming
 /// afterwards. `0` explicitly restores the historical full-load behavior.
 pub(crate) fn default_undo_mem_cache_bytes() -> u64 {
-    std::env::var("MYDB_UNDO_MEM_CACHE_BYTES")
+    std::env::var("WB_UNDO_MEM_CACHE_BYTES")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(DEFAULT_UNDO_MEM_CACHE_BYTES)
@@ -218,7 +218,7 @@ fn validate_undo_payload_len(len: usize) -> Result<(), QueryError> {
 /// 4 fits typical 4-8-core OLTP without fragmenting the per-shard tail
 /// buffer too thinly — each shard sees 1/N of pushes, so smaller N
 /// keeps buffers denser and per-shard fsync trips fewer. Bump via
-/// `MYDB_UNDO_WRITE_SHARDS` (clamped to 1..=16); set to 1 to restore
+/// `WB_UNDO_WRITE_SHARDS` (clamped to 1..=16); set to 1 to restore
 /// pre-sharding single-segment behaviour for diagnosis.
 const SHARD_BITS: u32 = 4;
 const SHARD_MASK: u32 = (1u32 << SHARD_BITS) - 1;
@@ -236,7 +236,7 @@ const MAX_UNDO_WRITE_SHARDS: usize = SHARD_MASK as usize;
 const COMPACTION_SHARD_LANE: u32 = SHARD_MASK;
 
 fn default_undo_write_shards() -> usize {
-    let parsed = std::env::var("MYDB_UNDO_WRITE_SHARDS")
+    let parsed = std::env::var("WB_UNDO_WRITE_SHARDS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(DEFAULT_UNDO_WRITE_SHARDS);
@@ -365,7 +365,7 @@ pub(crate) enum UndoCreatorState {
 }
 
 /// P2/13 — one row's worth of in-memory undo history for the
-/// `information_schema.MYDB_UNDO_HISTORY` view. Flat shape so the
+/// `information_schema.WB_UNDO_HISTORY` view. Flat shape so the
 /// view aggregator can group by `(txn_id, table_id)` without holding
 /// the undo lock across the catalog query.
 #[derive(Debug, Clone, Copy)]
@@ -993,7 +993,7 @@ impl UndoSegmentPins {
             {
                 return Err(error(
                     crate::error::catalog::ER_OUT_OF_RESOURCES,
-                    "undo segment pin registry cannot reserve memory within MYDB_MEMORY_TARGET",
+                    "undo segment pin registry cannot reserve memory within WB_MEMORY_TARGET",
                 ));
             }
             self.pins.try_reserve(1).map_err(|_| {
@@ -2071,7 +2071,7 @@ fn decode_segment_file_filtered(
             format!("corrupt undo segment header in {}: version {version}, segment {stored_id:#x}; expected version {UNDO_TABLESPACE_VERSION}, segment {segment_id:#x}", path.display()),
         ));
     }
-    // Phase 6 — under MYDB_UNDO_FORCE_RECOVER, a *mid-stream* corrupt frame
+    // Phase 6 — under WB_UNDO_FORCE_RECOVER, a *mid-stream* corrupt frame
     // is treated like a torn tail: stop at the corrupt offset, drop
     // everything from there on (frames are append-order, so the suffix is
     // unrecoverable anyway), warn, and keep the CRC-clean prefix. The
@@ -2082,8 +2082,8 @@ fn decode_segment_file_filtered(
     let bail = |what: &str, offset: u64| -> Result<Option<u64>, QueryError> {
         if force_recover {
             eprintln!(
-                "[mydb][undo] WARNING: {what} at segment {segment_id:#x} offset {offset}; \
-                 MYDB_UNDO_FORCE_RECOVER set — truncating segment tail and continuing \
+                "[wodenbase][undo] WARNING: {what} at segment {segment_id:#x} offset {offset}; \
+                 WB_UNDO_FORCE_RECOVER set — truncating segment tail and continuing \
                  (undo versions in the dropped tail are lost)"
             );
             Ok(Some(offset))
@@ -2092,7 +2092,7 @@ fn decode_segment_file_filtered(
                 crate::error::catalog::ER_GET_ERRNO,
                 format!(
                     "{what} at undo segment {segment_id:#x} offset {offset}; \
-                     set MYDB_UNDO_FORCE_RECOVER=1 to truncate the corrupt tail and continue"
+                     set WB_UNDO_FORCE_RECOVER=1 to truncate the corrupt tail and continue"
                 ),
             ))
         }
@@ -2228,7 +2228,7 @@ fn decode_segment_file_filtered(
 /// Phase 6 — escape hatch: when set, recovery truncates a corrupt undo
 /// segment tail and continues instead of refusing to start.
 fn undo_force_recover() -> bool {
-    std::env::var("MYDB_UNDO_FORCE_RECOVER")
+    std::env::var("WB_UNDO_FORCE_RECOVER")
         .map(|v| {
             let t = v.trim();
             t == "1" || t.eq_ignore_ascii_case("true")
@@ -2559,7 +2559,7 @@ impl UndoManager {
         // every contiguous frame above is on disk. Omitting this call kept all
         // decoded before-images resident forever and could consume the entire
         // process memory target during a fast catch-up even though
-        // `MYDB_UNDO_MEM_CACHE_LIMIT` was 64 MiB.
+        // `WB_UNDO_MEM_CACHE_LIMIT` was 64 MiB.
         self.evict_to_cache_budget();
         Ok(())
     }
@@ -2677,7 +2677,7 @@ impl UndoManager {
         if segment_bytes > u32::MAX as u64 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "mydb_undo_segment_bytes exceeds the 32-bit undo offset limit",
+                "wb_undo_segment_bytes exceeds the 32-bit undo offset limit",
             ));
         }
         let segment_bytes = segment_bytes.max(UNDO_SEGMENT_HEADER_LEN * 2);
@@ -3043,11 +3043,11 @@ impl UndoManager {
             let projected = self.txn_undo_bytes(record.txn_id).saturating_add(new_bytes);
             if projected > self.txn_max_bytes {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_UNDO_TXN_LIMIT,
+                    crate::error::catalog::WB_ER_UNDO_TXN_LIMIT,
                     format!(
                         "transaction undo exceeds per-transaction cap \
                          (txn={}, would use {} bytes, limit={} bytes); \
-                         commit or roll back, or raise mydb_undo_txn_max_bytes",
+                         commit or roll back, or raise wb_undo_txn_max_bytes",
                         record.txn_id, projected, self.txn_max_bytes
                     ),
                 ));
@@ -3393,7 +3393,7 @@ impl UndoManager {
         if manifest.segment_bytes > u32::MAX as u64 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "persisted mydb_undo_segment_bytes exceeds the 32-bit undo offset limit",
+                "persisted wb_undo_segment_bytes exceeds the 32-bit undo offset limit",
             ));
         }
         if manifest.segment_bytes < UNDO_SEGMENT_HEADER_LEN * 2 {
@@ -4012,7 +4012,7 @@ impl UndoManager {
         if bytes < UNDO_SEGMENT_HEADER_LEN * 2 || bytes > u32::MAX as u64 {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "variable 'mydb_undo_segment_bytes' must fit the 32-bit undo offset",
+                "variable 'wb_undo_segment_bytes' must fit the 32-bit undo offset",
             ));
         }
         self.segment_bytes = bytes;
@@ -4166,7 +4166,7 @@ impl UndoManager {
             self.retention_pressure_count = self.retention_pressure_count.saturating_add(1);
             if self.retention_guarantee {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_UNDO_RETENTION_EXHAUSTED,
+                    crate::error::catalog::WB_ER_UNDO_RETENTION_EXHAUSTED,
                     format!(
                         "undo tablespace exhausted under RETENTION GUARANTEE (limit={} bytes); \
                          reduce concurrent DML or wait for active queries to finish",
@@ -4709,7 +4709,7 @@ impl UndoManager {
     /// Phase 4 — the transaction holding the most undo bytes right now,
     /// as `(txn_id, bytes)` (`(0, 0)` when there is no undo). This is the
     /// "who is hogging undo / blocking purge" diagnostic surfaced through
-    /// SHOW ENGINE MYDB STATUS so an operator can pinpoint a runaway or
+    /// SHOW ENGINE WB STATUS so an operator can pinpoint a runaway or
     /// long-running transaction instead of guessing.
     pub(crate) fn largest_txn(&self) -> (u64, u64) {
         self.txn_bytes
@@ -6698,9 +6698,9 @@ mod purge_tests {
 
         // Reopen with a tiny cap (via the same env the runtime config uses)
         // so recovery page-bounds itself as it scans.
-        std::env::set_var("MYDB_UNDO_MEM_CACHE_BYTES", "8192");
+        std::env::set_var("WB_UNDO_MEM_CACHE_BYTES", "8192");
         let reopened = UndoTablespace::open_with_segments(&[], dir.path(), 4096).unwrap();
-        std::env::remove_var("MYDB_UNDO_MEM_CACHE_BYTES");
+        std::env::remove_var("WB_UNDO_MEM_CACHE_BYTES");
 
         // Full directory present, but resident payload bounded near the cap.
         assert_eq!(reopened.len(), 400);
@@ -6866,7 +6866,7 @@ mod purge_tests {
     }
 
     // Phase 6 — a mid-stream corrupt undo frame hard-fails startup by
-    // default, but MYDB_UNDO_FORCE_RECOVER truncates the corrupt tail and
+    // default, but WB_UNDO_FORCE_RECOVER truncates the corrupt tail and
     // recovers the CRC-clean prefix. (nextest isolates the env mutation.)
     #[test]
     fn force_recover_truncates_corrupt_undo_tail() {
@@ -6916,14 +6916,14 @@ mod purge_tests {
         }
 
         // Default: refuse to start on corruption.
-        std::env::remove_var("MYDB_UNDO_FORCE_RECOVER");
+        std::env::remove_var("WB_UNDO_FORCE_RECOVER");
         let err = UndoTablespace::open_with_segments(&[], dir.path(), big_seg).unwrap_err();
         assert_eq!(err.code(), 1030, "corruption must hard-fail by default");
 
         // Force-recover: truncate the corrupt tail, keep the clean prefix.
-        std::env::set_var("MYDB_UNDO_FORCE_RECOVER", "1");
+        std::env::set_var("WB_UNDO_FORCE_RECOVER", "1");
         let recovered = UndoTablespace::open_with_segments(&[], dir.path(), big_seg).unwrap();
-        std::env::remove_var("MYDB_UNDO_FORCE_RECOVER");
+        std::env::remove_var("WB_UNDO_FORCE_RECOVER");
         assert_eq!(
             recovered.len(),
             3,
@@ -9876,7 +9876,7 @@ mod buffer_tests {
     fn write_through_mode_persists_every_frame() {
         let dir = tempfile::tempdir().unwrap();
         let mut undo = open(dir.path());
-        undo.set_buffer_limit(0).unwrap(); // MYDB_UNDO_BUFFER_BYTES=0 behaviour
+        undo.set_buffer_limit(0).unwrap(); // WB_UNDO_BUFFER_BYTES=0 behaviour
         undo.append_record(record(1), true).unwrap();
         assert!(active_segment_len(&undo) > UNDO_SEGMENT_HEADER_LEN);
         assert_eq!(undo.buffer_flushes_total(), 0);

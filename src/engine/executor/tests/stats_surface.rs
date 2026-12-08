@@ -216,11 +216,11 @@ fn analyze_drop_histogram_clears_named_column() {
     }
     engine.execute("ANALYZE TABLE hd").unwrap();
 
-    // mydb_stats_health should report HAS_HISTOGRAM = 1 after full analyze.
+    // wb_stats_health should report HAS_HISTOGRAM = 1 after full analyze.
     let before = rows_of(
         engine
             .execute(
-                "SELECT HAS_HISTOGRAM FROM information_schema.MYDB_STATS_HEALTH \
+                "SELECT HAS_HISTOGRAM FROM information_schema.WB_STATS_HEALTH \
                  WHERE TABLE_NAME='hd'",
             )
             .unwrap(),
@@ -245,7 +245,7 @@ fn analyze_drop_histogram_clears_named_column() {
     let after = rows_of(
         engine
             .execute(
-                "SELECT HAS_HISTOGRAM FROM information_schema.MYDB_STATS_HEALTH \
+                "SELECT HAS_HISTOGRAM FROM information_schema.WB_STATS_HEALTH \
                  WHERE TABLE_NAME='hd'",
             )
             .unwrap(),
@@ -299,7 +299,7 @@ fn histogram_bucket_count_guc_changes_bucket_count() {
     // test in its own process, so setting the env var here is isolated.
     // SAFETY: single-threaded test entry, before any stats call.
     unsafe {
-        std::env::set_var("MYDB_HISTOGRAM_BUCKETS", "8");
+        std::env::set_var("WB_HISTOGRAM_BUCKETS", "8");
     }
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

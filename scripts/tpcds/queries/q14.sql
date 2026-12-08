@@ -1,4 +1,4 @@
--- TPC-DS Query 14 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 14 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with  cross_items as
  (select i_item_sk ss_item_sk
  from item,

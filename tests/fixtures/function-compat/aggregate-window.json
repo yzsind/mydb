@@ -59,7 +59,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -85,7 +85,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -116,7 +116,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -146,7 +146,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -205,7 +205,7 @@
               "Decimal*"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -230,7 +230,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'NEWDECIMAL', 'length': 25, 'decimals': 4, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'NEWDECIMAL', 'length': 26, 'decimals': 4, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'NEWDECIMAL', 'length': 25, 'decimals': 4, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'NEWDECIMAL', 'length': 26, 'decimals': 4, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -261,7 +261,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -291,7 +291,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -350,7 +350,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -375,7 +375,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -406,7 +406,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -436,7 +436,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -495,7 +495,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -520,7 +520,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -551,7 +551,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -581,7 +581,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -640,7 +640,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -665,7 +665,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -696,7 +696,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -726,7 +726,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -784,7 +784,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -809,7 +809,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -840,7 +840,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -870,7 +870,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -949,7 +949,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -990,7 +990,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1021,7 +1021,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1051,7 +1051,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1131,7 +1131,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1172,7 +1172,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1203,7 +1203,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1233,7 +1233,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1311,7 +1311,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1352,7 +1352,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1383,7 +1383,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1413,7 +1413,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1467,7 +1467,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1493,7 +1493,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 16384, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'BLOB', 'length': 65535, 'decimals': 0, 'flags': ['BINARY', 'BLOB'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 16384, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'BLOB', 'length': 65535, 'decimals': 0, 'flags': ['BINARY', 'BLOB'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1524,7 +1524,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1554,7 +1554,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1633,7 +1633,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1679,7 +1679,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG', 'length': 11, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG', 'length': 11, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1720,7 +1720,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1755,7 +1755,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1811,7 +1811,7 @@
               "Json"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1834,7 +1834,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'JSON', 'length': 4294967292, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'JSON', 'length': 4294967292, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1865,7 +1865,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1895,7 +1895,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -1951,7 +1951,7 @@
               "Json"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1974,7 +1974,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'JSON', 'length': 4294967292, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'JSON', 'length': 4294967292, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1996,7 +1996,7 @@
             "errno": 3158,
             "sqlstate": "22032"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 3158,
             "sqlstate": "22032"
@@ -2021,7 +2021,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2099,7 +2099,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2140,7 +2140,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2171,7 +2171,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2201,7 +2201,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2279,7 +2279,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2320,7 +2320,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2351,7 +2351,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2381,7 +2381,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2459,7 +2459,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2500,7 +2500,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2531,7 +2531,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2561,7 +2561,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2618,7 +2618,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2645,7 +2645,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2676,7 +2676,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2706,7 +2706,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2763,7 +2763,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2790,7 +2790,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2821,7 +2821,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2851,7 +2851,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -2929,7 +2929,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2970,7 +2970,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3001,7 +3001,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3031,7 +3031,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3111,7 +3111,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3152,7 +3152,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3183,7 +3183,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3213,7 +3213,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3292,7 +3292,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3333,7 +3333,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3364,7 +3364,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3394,7 +3394,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3474,7 +3474,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3515,7 +3515,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3546,7 +3546,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3576,7 +3576,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3656,7 +3656,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3697,7 +3697,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 3, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}, {'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3728,7 +3728,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3758,7 +3758,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3812,7 +3812,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3838,7 +3838,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 268435456, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'BLOB', 'length': 65535, 'decimals': 0, 'flags': ['BINARY', 'BLOB'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 268435456, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'BLOB', 'length': 65535, 'decimals': 0, 'flags': ['BINARY', 'BLOB'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3869,7 +3869,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3899,7 +3899,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -3957,7 +3957,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3982,7 +3982,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4013,7 +4013,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4043,7 +4043,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4101,7 +4101,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4126,7 +4126,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4157,7 +4157,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4187,7 +4187,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4244,7 +4244,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4269,7 +4269,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4300,7 +4300,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4330,7 +4330,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4387,7 +4387,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4412,7 +4412,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4443,7 +4443,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4473,7 +4473,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4530,7 +4530,7 @@
               "Decimal*"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4555,7 +4555,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'NEWDECIMAL', 'length': 42, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'NEWDECIMAL', 'length': 43, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'NEWDECIMAL', 'length': 42, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'NEWDECIMAL', 'length': 43, 'decimals': 0, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4586,7 +4586,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4616,7 +4616,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4673,7 +4673,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4698,7 +4698,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4729,7 +4729,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4759,7 +4759,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4816,7 +4816,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4841,7 +4841,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4872,7 +4872,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4902,7 +4902,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"
@@ -4960,7 +4960,7 @@
               "Double"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4985,7 +4985,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'DOUBLE', 'length': 23, 'decimals': 31, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'DOUBLE', 'length': 22, 'decimals': 31, 'flags': ['NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5016,7 +5016,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5046,7 +5046,7 @@
             "errno": 1064,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1064,
             "sqlstate": "42000"

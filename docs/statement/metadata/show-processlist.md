@@ -14,7 +14,7 @@ Lists current connections, commands, run time, state, and SQL summary.
 
 - Without `PROCESS`, the current connection and foreground connections with the same login user name are visible. With `PROCESS`, all registered connections are visible. Non-FULL `Info` is truncated to 100 Unicode characters. FULL keeps the complete available SQL text.
 - Connection IDs identify sessions for `KILL` and `EXPLAIN FOR CONNECTION`. Each result is a live snapshot. A statement can finish or change phases immediately after it is observed.
-- The first eight columns match the MySQL result layout. Both SQL forms then return fixed mydb diagnostics columns. `COM_PROCESS_INFO` and the MySQL-compatible system views retain their own result layouts.
+- The first eight columns match the MySQL result layout. Both SQL forms then return fixed wodenbase diagnostics columns. `COM_PROCESS_INFO` and the MySQL-compatible system views retain their own result layouts.
 
 ## Live statement diagnostics
 

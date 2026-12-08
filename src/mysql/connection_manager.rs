@@ -15,7 +15,7 @@ static ACTIVE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 static ORDINARY_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 /// Extra operational connections reserved for accounts holding
 /// CONNECTION_ADMIN (SUPER implies it). MySQL guarantees at least one such
-/// slot; mydb keeps ten so monitoring and recovery access remain available
+/// slot; wodenbase keeps ten so monitoring and recovery access remain available
 /// during a large client fan-out. Privilege is checked after authentication.
 static ADMIN_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 static ACCEPTED_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
@@ -37,14 +37,14 @@ static CONNECTION_ERRORS_MAX_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 static MAX_USED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 /// Client statements executed by the server — the MySQL `Questions` /
 /// `Queries` status counter. Incremented once per top-level `COM_QUERY` /
-/// `COM_STMT_EXECUTE`. mydb does not separately count sub-statements run
+/// `COM_STMT_EXECUTE`. wodenbase does not separately count sub-statements run
 /// inside stored programs, so `Queries` mirrors `Questions`.
 static QUERIES_EXECUTED: crate::util::striped_counter::StripedCounter =
     crate::util::striped_counter::StripedCounter::new();
 
 /// Per-process upper bound on simultaneously open MySQL connections.
 ///
-/// Initialised from `MYDB_MAX_CONNECTIONS` (default 1000) but read
+/// Initialised from `WB_MAX_CONNECTIONS` (default 1000) but read
 /// **live** from the `max_connections` system variable so
 /// `SET GLOBAL max_connections = N` takes effect for the next accepted
 /// connection instead of being silently ignored. When the cap is
@@ -63,11 +63,11 @@ pub fn max_connections() -> usize {
 
 /// File descriptors reserved for storage files, logs, the listener, and
 /// short-lived rejected sockets. The connection accept cap is reduced when the
-/// process nofile limit cannot safely cover `MYDB_MAX_CONNECTIONS + reserve`.
+/// process nofile limit cannot safely cover `WB_MAX_CONNECTIONS + reserve`.
 pub fn open_files_reserve() -> u64 {
     static RESERVE: OnceLock<u64> = OnceLock::new();
     *RESERVE.get_or_init(|| {
-        std::env::var("MYDB_OPEN_FILES_RESERVE")
+        std::env::var("WB_OPEN_FILES_RESERVE")
             .ok()
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|n| *n > 0)
@@ -78,7 +78,7 @@ pub fn open_files_reserve() -> u64 {
 fn requested_open_files_limit() -> u64 {
     static REQUESTED: OnceLock<u64> = OnceLock::new();
     *REQUESTED.get_or_init(|| {
-        crate::util::env::var("MYDB_OPEN_FILES_LIMIT")
+        crate::util::env::var("WB_OPEN_FILES_LIMIT")
             .ok()
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|n| *n > 0)
@@ -142,7 +142,7 @@ pub fn effective_max_connections() -> usize {
 pub fn listen_backlog() -> u32 {
     static BACKLOG: OnceLock<u32> = OnceLock::new();
     *BACKLOG.get_or_init(|| {
-        crate::util::env::var("MYDB_LISTEN_BACKLOG")
+        crate::util::env::var("WB_LISTEN_BACKLOG")
             .ok()
             .and_then(|raw| raw.parse::<u32>().ok())
             .filter(|n| *n > 0)
@@ -163,7 +163,7 @@ pub fn active_connection_count() -> usize {
 /// `FLUSH STATUS` — reset the process-global status counters that MySQL
 /// 8.0 actually resets. MySQL leaves `Connections` and most `Innodb_*`
 /// counters intact; the historically reset set is `Aborted_*` plus the
-/// `max_used_connections` peak. mydb has no peak gauge to reset (active
+/// `max_used_connections` peak. wodenbase has no peak gauge to reset (active
 /// is read live), so we zero the abort counters only — matching MySQL's
 /// observable behaviour for the resettable subset.
 pub fn reset_status_peaks() {

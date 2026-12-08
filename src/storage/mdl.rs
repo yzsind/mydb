@@ -399,12 +399,12 @@ impl Drop for MdlFastGrant {
     }
 }
 
-/// `MYDB_MDL_FAST=0` disables the lock-free reader path (differential
+/// `WB_MDL_FAST=0` disables the lock-free reader path (differential
 /// oracle: every statement then takes the ticketed slow path).
 fn mdl_fast_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_MDL_FAST")
+        std::env::var("WB_MDL_FAST")
             .map(|v| v != "0")
             .unwrap_or(true)
     })

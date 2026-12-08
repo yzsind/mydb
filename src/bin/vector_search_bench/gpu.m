@@ -8,7 +8,7 @@
 #include <string.h>
 #include <time.h>
 
-@interface MydbVectorGPU : NSObject
+@interface WbVectorGPU : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) NSArray<id<MTLComputePipelineState>> *pipelines;
@@ -22,7 +22,7 @@
 @property(nonatomic) BOOL autoKernel;
 @property(nonatomic) BOOL forceFilter;
 @end
-@implementation MydbVectorGPU
+@implementation WbVectorGPU
 @end
 
 static double now(void) {
@@ -34,7 +34,7 @@ static void failure(char *error, size_t capacity, NSString *message) {
     if (capacity) snprintf(error, capacity, "%s", message.UTF8String ?: "unknown Metal error");
 }
 
-int mydb_vector_gpu_available(void) {
+int wb_vector_gpu_available(void) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         return device != nil && device.hasUnifiedMemory && MPSSupportsMTLDevice(device);
@@ -46,7 +46,7 @@ int mydb_vector_gpu_available(void) {
 static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, const char *source,
                                            NSError **error) {
     static NSArray<id<MTLComputePipelineState>> *cached;
-    @synchronized([MydbVectorGPU class]) {
+    @synchronized([WbVectorGPU class]) {
         if (cached && cached[0].device.registryID == device.registryID) return cached;
         if (![device supportsFamily:MTLGPUFamilyApple7]) return nil;
         MTLCompileOptions *options = [MTLCompileOptions new];
@@ -84,13 +84,13 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, con
     }
 }
 
-void *mydb_vector_gpu_create(const float *db, size_t rows, size_t dim,
+void *wb_vector_gpu_create(const float *db, size_t rows, size_t dim,
                              const char *source, uint32_t use_mps,
                              char *name, size_t name_capacity, size_t *bytes, size_t *filter_bytes,
                              char *error, size_t error_capacity) {
     @autoreleasepool {
         @try {
-            MydbVectorGPU *context = [MydbVectorGPU new];
+            WbVectorGPU *context = [WbVectorGPU new];
             context.device = MTLCreateSystemDefaultDevice();
             if (!context.device || !context.device.hasUnifiedMemory || !MPSSupportsMTLDevice(context.device)) {
                 failure(error, error_capacity, @"a unified-memory Metal/MPS device is unavailable");
@@ -176,7 +176,7 @@ void *mydb_vector_gpu_create(const float *db, size_t rows, size_t dim,
     }
 }
 
-void mydb_vector_gpu_release(void *opaque) {
+void wb_vector_gpu_release(void *opaque) {
     @autoreleasepool {
         id object = (__bridge_transfer id)opaque;
         (void)object;
@@ -185,13 +185,13 @@ void mydb_vector_gpu_release(void *opaque) {
 
 // On success the caller owns a retained Metal buffer. Its shared-memory result
 // remains valid until release; no CPU copy and no second result allocation.
-void *mydb_vector_gpu_dots(void *opaque, const float *queries, size_t count,
+void *wb_vector_gpu_dots(void *opaque, const float *queries, size_t count,
                            const float **dots, size_t *row_stride, double *stats,
                            char *error, size_t error_capacity) {
     @autoreleasepool {
         @try {
             double begin = now();
-            MydbVectorGPU *context = (__bridge MydbVectorGPU *)opaque;
+            WbVectorGPU *context = (__bridge WbVectorGPU *)opaque;
             BOOL useFilter = context.filterData && (context.forceFilter || (context.autoKernel && count <= 16));
             if (useFilter) {
                 for (NSUInteger i = 0; i < count * context.dim; ++i) {

@@ -1,6 +1,6 @@
 # AI and HTTP Administration
 
-These mydb extensions manage external-call policy and AI catalog objects. HTTP/AI SQL functions are in the [function reference](../../function/README.md). External calls can have side effects outside the database; SQL rollback cannot undo an upstream operation.
+These wodenbase extensions manage external-call policy and AI catalog objects. HTTP/AI SQL functions are in the [function reference](../../function/README.md). External calls can have side effects outside the database; SQL rollback cannot undo an upstream operation.
 
 | Object or action | Statements |
 | --- | --- |

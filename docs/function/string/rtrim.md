@@ -29,7 +29,7 @@ SELECT CONCAT('[',RTRIM('  mydb  '),']');
 Result:
 
 ```text
-[  mydb]
+[  wodenbase]
 ```
 
 ## Notes

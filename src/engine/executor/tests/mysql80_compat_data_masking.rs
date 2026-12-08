@@ -1,6 +1,6 @@
 //! P2-B1: phase 1 core MySQL 8.0 Enterprise data-masking functions.
 //!
-//! mydb provides mask_inner, mask_outer, mask_pan, mask_pan_relaxed,
+//! wodenbase provides mask_inner, mask_outer, mask_pan, mask_pan_relaxed,
 //! and mask_ssn for common PAN/SSN PII masking. Remaining generators,
 //! including gen_rnd_*, gen_dictionary, and gen_blacklist, are deferred to phase 2.
 //!

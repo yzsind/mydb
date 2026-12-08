@@ -25,15 +25,15 @@
       "sql_mode_bits": 0
     },
     {
-      "sql": "INSERT INTO t VALUES (__MYDB_EMPTY_ROW__)",
+      "sql": "INSERT INTO t VALUES (__WB_EMPTY_ROW__)",
       "sql_mode_bits": 0
     },
     {
-      "sql": "INSERT INTO t VALUES (`__MYDB_EMPTY_ROW__`)",
+      "sql": "INSERT INTO t VALUES (`__WB_EMPTY_ROW__`)",
       "sql_mode_bits": 0
     },
     {
-      "sql": "INSERT INTO t VALUES (1) RETURNING 5 AS __mydb_returning_old_78, 6 AS keep",
+      "sql": "INSERT INTO t VALUES (1) RETURNING 5 AS __wb_returning_old_78, 6 AS keep",
       "sql_mode_bits": 0
     },
     {

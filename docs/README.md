@@ -1,4 +1,6 @@
-# mydb Documentation
+# wodenbase Documentation
+
+See [the wodenbase namespace and storage boundary](wodenbase-renaming.md) before using pre-rename configurations or data.
 
 Public product, SQL, deployment, and operations documentation. Start with the
 [project README](../README.md) for downloads and a first query.
@@ -15,20 +17,20 @@ retain their original scope and measurements.
 | Document | Contents |
 | --- | --- |
 | [Project README](../README.md) | Downloads, quick start, building, and client examples |
-| [MyDB 1.0.8 Release Notes](release-notes-1.0.8.md) | Cost-based workload priority, online DDL concurrency, lossy heap export, hybrid TLS, systemd installation, prime performance, and correctness fixes |
-| [MyDB 1.0.7 Release Notes](release-notes-1.0.7.md) | Global partition indexes, object storage backups, prime functions, AI SQL, diagnostics, correctness fixes, and required logical migration |
-| [MyDB 1.0.6 Release Notes](release-notes-1.0.6.md) | Graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
-| [MyDB 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |
-| [MyDB 1.0.4 Release Notes](release-notes-1.0.4.md) | Property graphs, image embeddings, online DDL, query and replication fixes, and required logical migration |
-| [MyDB 1.0.3 Release Notes](release-notes-1.0.3.md) | Partial indexes, transactional full-text statistics, SQL and recovery fixes, and required logical migration |
-| [MyDB 1.0.2 Release Notes](release-notes-1.0.2.md) | Public preview, changes since 1.0.1, and the required logical migration |
-| [MyDB 1.0.1 Release Notes](release-notes-1.0.1.md) | Public preview, changes since 1.0.0, and migration requirements |
-| [MyDB 1.0.0 Release Notes](release-notes-1.0.0.md) | Public-preview scope, features, packages, and compatibility boundaries |
-| [Why MyDB](why-mydb.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
+| [wodenbase 1.0.8 Release Notes](release-notes-1.0.8.md) | Cost-based workload priority, online DDL concurrency, lossy heap export, hybrid TLS, systemd installation, prime performance, and correctness fixes |
+| [wodenbase 1.0.7 Release Notes](release-notes-1.0.7.md) | Global partition indexes, object storage backups, prime functions, AI SQL, diagnostics, correctness fixes, and required logical migration |
+| [wodenbase 1.0.6 Release Notes](release-notes-1.0.6.md) | Graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
+| [wodenbase 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |
+| [wodenbase 1.0.4 Release Notes](release-notes-1.0.4.md) | Property graphs, image embeddings, online DDL, query and replication fixes, and required logical migration |
+| [wodenbase 1.0.3 Release Notes](release-notes-1.0.3.md) | Partial indexes, transactional full-text statistics, SQL and recovery fixes, and required logical migration |
+| [wodenbase 1.0.2 Release Notes](release-notes-1.0.2.md) | Public preview, changes since 1.0.1, and the required logical migration |
+| [wodenbase 1.0.1 Release Notes](release-notes-1.0.1.md) | Public preview, changes since 1.0.0, and migration requirements |
+| [wodenbase 1.0.0 Release Notes](release-notes-1.0.0.md) | Public-preview scope, features, packages, and compatibility boundaries |
+| [Why wodenbase](why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
 | [Feature Overview](feature-overview.md) | Capabilities, limitations, and release maturity |
 | [Current Source Changes](current-source.md) | Current SQL behavior, credentials, and physical compatibility |
 | [MySQL 8.0 Compatibility](mysql80-compatibility.md) | Supported behavior, intentional differences, and migration boundaries |
-| [MyDB CLI](mydb-cli.md) | Interactive SQL, scripts, output, TLS, and client settings |
+| [wodenbase CLI](wodenbase-cli.md) | Interactive SQL, scripts, output, TLS, and client settings |
 | [Startup Configuration](configuration.md) | Configuration files, CLI, environment variables, system variables, and precedence |
 | [Linux systemd Installation](systemd.md) | Install a downloaded binary as a service and manage startup, shutdown, and logs |
 | [Hardware and OS Requirements](hardware-and-os-requirements.md) | Platforms, toolchains, memory, storage, and sizing |

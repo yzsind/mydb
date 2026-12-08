@@ -1,4 +1,4 @@
--- Run against a local mydb instance without an existing graph_rrf_demo database.
+-- Run against a local wodenbase instance without an existing graph_rrf_demo database.
 CREATE DATABASE graph_rrf_demo;
 USE graph_rrf_demo;
 

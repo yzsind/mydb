@@ -1,4 +1,4 @@
--- TPC-DS Query 8 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 8 (adapted for DuckDB from the wodenbase suite)
 select  s_store_name
       ,sum(ss_net_profit)
  from store_sales

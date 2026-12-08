@@ -18,12 +18,12 @@ class SystemdInstallerTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.bin_dir = self.root / 'usr/local/bin'
-        self.config_dir = self.root / 'etc/mydb'
-        self.data_dir = self.root / 'var/lib/mydb'
+        self.config_dir = self.root / 'etc/wodenbase'
+        self.data_dir = self.root / 'var/lib/wodenbase'
         self.unit_dir = self.root / 'etc/systemd/system'
-        self.config = self.config_dir / 'mydb.cnf'
-        self.unit = self.unit_dir / 'mydb.service'
-        self.dest_binary = self.bin_dir / 'mydb'
+        self.config = self.config_dir / 'wodenbase.cnf'
+        self.unit = self.unit_dir / 'wodenbase.service'
+        self.dest_binary = self.bin_dir / 'wodenbase'
         # Only redirect the four install destinations. Execute the actual shell
         # control flow and real file operations without needing root or systemd.
         source = Path(__file__).with_name('install-systemd.sh').read_text()
@@ -33,9 +33,9 @@ class SystemdInstallerTests(unittest.TestCase):
             self.assertEqual(count, 1)
         self.script = self.root / 'install-systemd.sh'
         self.script.write_text(source)
-        self.binary = self.root / 'download with spaces/mydb'
+        self.binary = self.root / 'download with spaces/wodenbase'
         self.binary.parent.mkdir()
-        self.binary.write_text('#!/bin/sh\nprintf "mydb fixture\\n"\nexit "${BINARY_EXIT:-0}"\n')
+        self.binary.write_text('#!/bin/sh\nprintf "wodenbase fixture\\n"\nexit "${BINARY_EXIT:-0}"\n')
         self.binary.chmod(0o755)
         mocks = self.root / 'mock-bin'
         mocks.mkdir()
@@ -124,14 +124,14 @@ elif name != 'chown':
         self.assertEqual(data.read_bytes(), b'keep this database')
         self.assertTrue((self.root / 'account').exists())
         calls = self.calls()[call_count:]
-        self.assertLess(calls.index(['systemctl', 'disable', '--now', 'mydb.service']),
+        self.assertLess(calls.index(['systemctl', 'disable', '--now', 'wodenbase.service']),
                         calls.index(['systemctl', 'daemon-reload']))
         # Uninstall does not require the downloaded release executable.
-        self.binary.rename(self.binary.with_name('saved-mydb'))
+        self.binary.rename(self.binary.with_name('saved-wodenbase'))
         result = self.uninstall()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.config.read_bytes(), config)
-        self.binary.with_name('saved-mydb').rename(self.binary)
+        self.binary.with_name('saved-wodenbase').rename(self.binary)
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.unit.exists())
@@ -155,9 +155,9 @@ elif name != 'chown':
         result = self.uninstall()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('existing unit differs', result.stderr)
-        self.assertNotIn(['systemctl', 'disable', '--now', 'mydb.service'], self.calls())
+        self.assertNotIn(['systemctl', 'disable', '--now', 'wodenbase.service'], self.calls())
         self.unit.write_bytes(unit)
-        result = self.uninstall(FRAGMENT_PATH='/usr/lib/systemd/system/mydb.service')
+        result = self.uninstall(FRAGMENT_PATH='/usr/lib/systemd/system/wodenbase.service')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('another unit directory', result.stderr)
         self.assertTrue(self.dest_binary.exists())
@@ -187,21 +187,21 @@ elif name != 'chown':
         self.assertEqual(self.data_dir.stat().st_mode & 0o777, 0o700)
         self.assertIn(f'ExecStart={self.dest_binary} --config {self.config}', self.unit.read_text())
         self.assertIn('TimeoutStopSec=infinity', self.unit.read_text())
-        self.assertNotIn(['systemctl', 'enable', '--now', 'mydb.service'], self.calls())
+        self.assertNotIn(['systemctl', 'enable', '--now', 'wodenbase.service'], self.calls())
         self.assertNotIn(password, result.stdout + result.stderr)
-        self.assertFalse(list(self.root.rglob('.mydb-install.*')))
+        self.assertFalse(list(self.root.rglob('.wodenbase-install.*')))
 
     def test_default_adjacent_binary_installs_without_activation(self):
-        shutil.copy2(self.binary, self.root / 'mydb')
+        shutil.copy2(self.binary, self.root / 'wodenbase')
         result = subprocess.run(['bash', str(self.script)], cwd=self.root,
                                 env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.unit.is_file())
         self.assertIn(['systemctl', 'daemon-reload'], self.calls())
-        self.assertNotIn(['systemctl', 'enable', '--now', 'mydb.service'], self.calls())
+        self.assertNotIn(['systemctl', 'enable', '--now', 'wodenbase.service'], self.calls())
 
     def test_relative_binary_without_slash(self):
-        result = subprocess.run(['bash', str(self.script), '--binary', 'mydb'],
+        result = subprocess.run(['bash', str(self.script), '--binary', 'wodenbase'],
                                 cwd=self.binary.parent, env=self.env, capture_output=True,
                                 text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -266,7 +266,7 @@ elif name != 'chown':
             if call[0] == 'systemctl':
                 self.assertFalse(set(call[1:]) & {'start', 'restart', 'enable', 'disable', 'stop', '--now'}, call)
         self.assertTrue(self.config.exists())
-        self.assertFalse(list(self.root.rglob('.mydb-install.*')))
+        self.assertFalse(list(self.root.rglob('.wodenbase-install.*')))
 
     def test_bad_arguments_do_not_install(self):
         for args in [('--binary',), ('--binary', '--no-start'), ('--no-start',), ('--unknown',)]:

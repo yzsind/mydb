@@ -191,10 +191,10 @@ fn ddl_leaf_retirement_handles_subpartitions_and_shared_corpora() {
 
 #[test]
 fn ddl_leaf_retirement_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_LEAF_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_LEAF_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_LEAF_CRASH_DIR").unwrap();
+    let directory = std::env::var("WB_LEAF_CRASH_DIR").unwrap();
     let engine = open_strict_test_engine(std::path::Path::new(&directory));
     leaf_fixture(&engine, 800);
     engine.checkpoint().unwrap();
@@ -234,8 +234,8 @@ fn ddl_leaf_retirement_recovers_ddl_and_partial_batches() {
                 "engine::executor::tests::ddl_remaining::ddl_leaf_retirement_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_LEAF_CRASH_PHASE", phase)
-            .env("MYDB_LEAF_CRASH_DIR", dir.path())
+            .env("WB_LEAF_CRASH_PHASE", phase)
+            .env("WB_LEAF_CRASH_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(
@@ -389,10 +389,10 @@ fn ddl_primary_copy_failure_keeps_source_and_contracts() {
 
 #[test]
 fn ddl_primary_copy_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_PRIMARY_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_PRIMARY_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_PRIMARY_CRASH_DIR").unwrap();
+    let directory = std::env::var("WB_PRIMARY_CRASH_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,k INT NOT NULL)")
@@ -432,8 +432,8 @@ fn ddl_primary_copy_recovers_atomic_publication() {
                 "engine::executor::tests::ddl_remaining::ddl_primary_copy_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_PRIMARY_CRASH_PHASE", phase)
-            .env("MYDB_PRIMARY_CRASH_DIR", dir.path())
+            .env("WB_PRIMARY_CRASH_PHASE", phase)
+            .env("WB_PRIMARY_CRASH_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(
@@ -529,11 +529,11 @@ fn ddl_special_index_builds_allow_dml_and_capture_rollback_and_final_tail() {
 
 #[test]
 fn ddl_special_index_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_SPECIAL_INDEX_PHASE") else {
+    let Ok(phase) = std::env::var("WB_SPECIAL_INDEX_PHASE") else {
         return;
     };
-    let kind = std::env::var("MYDB_SPECIAL_INDEX_KIND").unwrap();
-    let directory = std::env::var("MYDB_SPECIAL_INDEX_DIR").unwrap();
+    let kind = std::env::var("WB_SPECIAL_INDEX_KIND").unwrap();
+    let directory = std::env::var("WB_SPECIAL_INDEX_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,body TEXT,g GEOMETRY NOT NULL)")
@@ -589,9 +589,9 @@ fn ddl_special_index_recovers_unpublished_and_committed_builds() {
                     "engine::executor::tests::ddl_remaining::ddl_special_index_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_SPECIAL_INDEX_KIND", kind)
-                .env("MYDB_SPECIAL_INDEX_PHASE", phase)
-                .env("MYDB_SPECIAL_INDEX_DIR", dir.path())
+                .env("WB_SPECIAL_INDEX_KIND", kind)
+                .env("WB_SPECIAL_INDEX_PHASE", phase)
+                .env("WB_SPECIAL_INDEX_DIR", dir.path())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -972,10 +972,10 @@ fn ddl_auto_copy_exhaustion_preserves_source() {
 
 #[test]
 fn ddl_auto_copy_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_AUTO_COPY_PHASE") else {
+    let Ok(phase) = std::env::var("WB_AUTO_COPY_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_AUTO_COPY_DIR").unwrap();
+    let directory = std::env::var("WB_AUTO_COPY_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
@@ -1015,8 +1015,8 @@ fn ddl_auto_copy_recovers_assignment_and_allocator() {
                 "engine::executor::tests::ddl_remaining::ddl_auto_copy_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_AUTO_COPY_PHASE", phase)
-            .env("MYDB_AUTO_COPY_DIR", dir.path())
+            .env("WB_AUTO_COPY_PHASE", phase)
+            .env("WB_AUTO_COPY_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(
@@ -1252,7 +1252,7 @@ fn ddl_leaf_retirement_does_not_delete_reexchanged_storage_statistics() {
     let engine = Arc::new(open_strict_test_engine(dir.path()));
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     leaf_fixture(&engine, 800);
     engine.execute("CREATE TABLE stage(id INT PRIMARY KEY,body TEXT,FULLTEXT ft(body),FULLTEXT fp(body) WHERE id>0)").unwrap();
@@ -1312,7 +1312,7 @@ fn ddl_leaf_retirement_does_not_delete_reexchanged_storage_statistics() {
     let engine = open_strict_test_engine(dir.path());
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     assert_current(&engine);
     engine.execute("DROP TABLE t,stage").unwrap();

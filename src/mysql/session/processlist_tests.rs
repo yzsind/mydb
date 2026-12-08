@@ -103,8 +103,8 @@ fn queued_peer_fin_is_detected_with_unread_bytes_without_consuming_commands() {
 #[tokio::test(flavor = "current_thread")]
 async fn processlist_protocol_routes_bypass_catalog_writer_and_blocking_worker() {
     let _limits = crate::util::env::scoped_vars(&[
-        ("MYDB_BLOCKING_POOL_SIZE", Some("1")),
-        ("MYDB_BLOCKING_POOL_MAX", Some("1")),
+        ("WB_BLOCKING_POOL_SIZE", Some("1")),
+        ("WB_BLOCKING_POOL_MAX", Some("1")),
     ]);
     let engine = Arc::new(ProcesslistEngine::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

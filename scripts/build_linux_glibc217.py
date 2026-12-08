@@ -47,7 +47,7 @@ def source_hash(root):
             relative = Path(parent).relative_to(root)
             directories[:] = [name for name in directories if name not in ('target', '__pycache__')
                               and not (relative == Path('tests/fuzz') and name in ('corpus', 'artifacts', 'coverage'))
-                              and not (relative == Path('tests/mydb-test') and name == 'triage')]
+                              and not (relative in (Path('tests/wodenbase-test'), Path('tests/mydb-test')) and name == 'triage')]
             files.extend(Path(parent) / name for name in names if name != '.DS_Store')
     for path in sorted(files, key=lambda path: tuple(path.relative_to(root).parts)):
         if path.name.startswith('._'):
@@ -83,7 +83,7 @@ def runtime_nextest_config(config, seed_binary, *, test_harness=False):
     error = 'nextest setup configuration changed; update the runtime adapter'
     try:
         expected = tomllib.loads(config)
-        setup = expected['scripts']['setup']['mydb-test-seed']
+        setup = expected['scripts']['setup']['wodenbase-test-seed']
         command = shlex.split(setup['command'])
     except (tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as exc:
         raise SystemExit(error) from exc
@@ -92,7 +92,7 @@ def runtime_nextest_config(config, seed_binary, *, test_harness=False):
         raise SystemExit(error)
     if not seed_binary.is_absolute():
         raise SystemExit('runtime seed executable must have an absolute path')
-    section = re.search(r'(?ms)^\[scripts\.setup\.mydb-test-seed\][ \t]*(?:#[^\n]*)?\n(.*?)(?=^\[|\Z)', config)
+    section = re.search(r'(?ms)^\[scripts\.setup\.wodenbase-test-seed\][ \t]*(?:#[^\n]*)?\n(.*?)(?=^\[|\Z)', config)
     if section is None:
         raise SystemExit(error)
     runtime_args = [str(seed_binary)]
@@ -175,11 +175,11 @@ def build_release_notices(source, artifacts):
         '--filter-platform', 'x86_64-unknown-linux-gnu', '--format-version', '1',
     ], cwd=source, text=True))
     client_metadata = json.loads(subprocess.check_output([
-        'cargo', 'metadata', '--manifest-path', 'clients/mydb-cli/Cargo.toml', '--locked',
+        'cargo', 'metadata', '--manifest-path', 'clients/wodenbase-cli/Cargo.toml', '--locked',
         '--filter-platform', 'x86_64-unknown-linux-gnu', '--format-version', '1',
     ], cwd=source, text=True))
     collect_third_party(source, artifacts, metadata, extra_metadata=[client_metadata],
-                        extra_lockfiles=[source / 'clients/mydb-cli/Cargo.lock'])
+                        extra_lockfiles=[source / 'clients/wodenbase-cli/Cargo.lock'])
 
 
 def inside(args):
@@ -208,14 +208,14 @@ def inside(args):
             raise SystemExit('compiler overrides in Cargo configuration: ' + str(config))
     fingerprint = source_hash(args.source)
     common = ['--locked', '--features', 'tools'] + (['--offline'] if args.offline else [])
-    binaries = ['mydb', 'mydb-backup', 'mydb-test-seed']
+    binaries = ['wodenbase', 'wodenbase-backup', 'wodenbase-test-seed']
     command = ['cargo', 'build', '--release', *common]
     for binary in binaries:
         command.extend(['--bin', binary])
     call(command, cwd=args.source)
-    call(['cargo', 'build', '--manifest-path', 'clients/mydb-cli/Cargo.toml', '--release',
+    call(['cargo', 'build', '--manifest-path', 'clients/wodenbase-cli/Cargo.toml', '--release',
           '--locked', *(['--offline'] if args.offline else [])], cwd=args.source)
-    binaries.append('mydb-cli')
+    binaries.append('wodenbase-cli')
     artifacts = args.output / 'bin'
     artifacts.mkdir(exist_ok=True)
     for binary in binaries:
@@ -240,7 +240,7 @@ def inside(args):
         # Replace only the setup executable; preserve the project's scheduling
         # and persistence limits when running archived tests in runtime images.
         config = runtime_nextest_config((args.source / '.config/nextest.toml').read_text(),
-                                        artifacts / 'mydb-test-seed')
+                                        artifacts / 'wodenbase-test-seed')
         (args.output / 'nextest-runtime.toml').write_text(config)
         runner = Path(shutil.which('cargo-nextest'))
         test_artifacts = {name: file_sha256(args.output / name)
@@ -251,9 +251,9 @@ def inside(args):
     manifest = {'schema_version': 2, 'version': version, 'host': 'x86_64-unknown-linux-gnu',
                 'image': args.image, 'rust': rust, 'perl': perl, 'gcc': subprocess.check_output(['gcc', '--version'], text=True),
                 'source_sha256': fingerprint, 'cargo_lock_sha256': hashlib.sha256((args.source / 'Cargo.lock').read_bytes()).hexdigest(),
-                'client_cargo_lock_sha256': file_sha256(args.source / 'clients/mydb-cli/Cargo.lock'),
+                'client_cargo_lock_sha256': file_sha256(args.source / 'clients/wodenbase-cli/Cargo.lock'),
                 'features': ['default', 'tools'], 'profile': 'release', 'build_timezone': 'UTC',
-                'release_binaries': ['mydb', 'mydb-backup', 'mydb-cli'],
+                'release_binaries': ['wodenbase', 'wodenbase-backup', 'wodenbase-cli'],
                 'executable_sizes_bytes': executable_sizes,
                 'test_artifacts': test_artifacts,
                 'test_build': test_build,
@@ -270,8 +270,8 @@ def inside(args):
     write_archive(package, prefix, contents)
     evidence = [(args.output / f'{prefix}.build-manifest.json', args.output / 'build-manifest.json'),
                 (args.output / f'{prefix}.abi.json', args.output / 'abi.json'),
-                (args.output / f'mydb-{version}.Cargo.lock', args.source / 'Cargo.lock'),
-                (args.output / f'mydb-{version}-cli.Cargo.lock', args.source / 'clients/mydb-cli/Cargo.lock')]
+                (args.output / f'wodenbase-{version}.Cargo.lock', args.source / 'Cargo.lock'),
+                (args.output / f'wodenbase-{version}-cli.Cargo.lock', args.source / 'clients/wodenbase-cli/Cargo.lock')]
     for destination, source in evidence:
         shutil.copy2(source, destination)
     (args.output / 'SHA256SUMS').write_text(''.join(f'{file_sha256(p)}  {p.name}\n'

@@ -19,7 +19,7 @@ WEEKOFYEAR(date [, mode])
 
 ## Return Value
 
-Returns the mode-3 week number (Monday first, range 1..53, first week has at least four days). SQL NULL input returns NULL; invalid temporal values follow the SQL-mode diagnostic rules. The ordinary MySQL spelling takes one argument; mydb also accepts a second argument but does not use it to select another mode. Use WEEK(date, mode) for selectable modes.
+Returns the mode-3 week number (Monday first, range 1..53, first week has at least four days). SQL NULL input returns NULL; invalid temporal values follow the SQL-mode diagnostic rules. The ordinary MySQL spelling takes one argument; wodenbase also accepts a second argument but does not use it to select another mode. Use WEEK(date, mode) for selectable modes.
 
 ## Examples
 

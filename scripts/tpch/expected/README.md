@@ -8,7 +8,7 @@ checkouts.
 These directories contain PostgreSQL-generated canonical result sets for the
 standard TPC-H Q1-Q22 SQL files in `scripts/tpch/queries`. They use data from
 the official TPC-H `dbgen` binary and are selected by `scripts-internal/run_tpch.sh`
-only when `TPCH_DATA_GENERATOR=dbgen` is active. Q23-Q26 are mydb workload
+only when `TPCH_DATA_GENERATOR=dbgen` is active. Q23-Q26 are wodenbase workload
 extensions with canonical fixtures at SF=10. At other scale factors, automatic
 correctness mode reports missing fixtures as skipped, while
 `TPCH_CHECK_CORRECTNESS=1` keeps missing fixtures as a hard failure. DuckDB's generator produces

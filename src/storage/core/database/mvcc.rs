@@ -91,14 +91,14 @@ fn undo_corruption(undo_ptr: u64, detail: impl std::fmt::Display) -> QueryError 
     )
 }
 
-/// Whether to time the hot-path undo publish lock (`MYDB_UNDO_PUBLISH_LOCK_PROBE`).
+/// Whether to time the hot-path undo publish lock (`WB_UNDO_PUBLISH_LOCK_PROBE`).
 /// Off by default so production pays no `Instant::now()` per undo record; the
 /// concurrent-write probe sets it to attribute write serialization.
 fn undo_publish_lock_probe_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         matches!(
-            std::env::var("MYDB_UNDO_PUBLISH_LOCK_PROBE")
+            std::env::var("WB_UNDO_PUBLISH_LOCK_PROBE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -109,13 +109,13 @@ fn undo_publish_lock_probe_enabled() -> bool {
 
 /// Whether to compute the undo record size estimate off-lock in `push_undo`
 /// (default) vs. leaving it inside the locked mirror publish. Differential
-/// oracle: `MYDB_UNDO_HOIST_SIZE=0` restores the in-lock computation so the
+/// oracle: `WB_UNDO_HOIST_SIZE=0` restores the in-lock computation so the
 /// critical-section reduction can be A/B'd against the old path.
 fn undo_hoist_size_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_UNDO_HOIST_SIZE")
+            std::env::var("WB_UNDO_HOIST_SIZE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -585,11 +585,11 @@ impl Database {
                         .undo_retention
                         .as_millis()
                         .min(u128::from(u64::MAX)) as u64;
-                    return Err(error(crate::error::catalog::MYDB_ER_SNAPSHOT_TOO_OLD,
+                    return Err(error(crate::error::catalog::WB_ER_SNAPSHOT_TOO_OLD,
                         format!(
                             "snapshot too old: undo record {} required for consistent read has been purged \
                              (snapshot_scn={}, last_txn_id={}). \
-                             Hint: increase mydb_undo_retention_ms (current={}ms) or shorten the long-running query.",
+                             Hint: increase wb_undo_retention_ms (current={}ms) or shorten the long-running query.",
                             undo_ptr, txn.snapshot_scn, current_header.last_txn_id, retention_ms
                         ),
                     ));
@@ -725,7 +725,7 @@ impl Database {
                 }
                 self.snapshot_too_old_total.fetch_add(1, Ordering::Relaxed);
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_SYSTEM_TIME_TOO_OLD,
+                    crate::error::catalog::WB_ER_SYSTEM_TIME_TOO_OLD,
                     format!(
                         "historical visibility for transaction {} is no longer available in the commit ledger",
                         header.last_txn_id,
@@ -1283,7 +1283,7 @@ impl Database {
         if disk_cap_crossed && warn_enabled {
             crate::engine::api::push_statement_warning(
                 crate::error::ConditionLevel::Warning,
-                crate::error::catalog::MYDB_WARN_UNDO_CAPACITY,
+                crate::error::catalog::WB_WARN_UNDO_CAPACITY,
                 format!(
                     "undo tablespace approaching cap; \
                      admission triggered soft-fail purge (table_id={table_id}, rows={row_count})"
@@ -1298,7 +1298,7 @@ impl Database {
 
     /// Phase-A probe: accumulate the wall time (wait + hold) of one
     /// hot-path undo publish lock acquisition. `started` is `Some` only when
-    /// `MYDB_UNDO_PUBLISH_LOCK_PROBE` is set (captured immediately before
+    /// `WB_UNDO_PUBLISH_LOCK_PROBE` is set (captured immediately before
     /// `undo_lock()`); the caller drops the guard before calling this, so the
     /// sample spans contention wait + critical section. A no-op otherwise.
     #[inline]
@@ -2383,7 +2383,7 @@ mod undo_audit_tests {
             .with_exclusive_insert_locks(txn.txn_id, 42, || Ok(()))
             .is_err());
         db.acquire_table_exclusive(txn.txn_id, 42).unwrap();
-        crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("1"))], || {
             db.with_exclusive_insert_locks(txn.txn_id, 42, || {
                 for page_id in 0..4096 {
                     db.lock_rows_nonblocking(

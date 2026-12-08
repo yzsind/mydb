@@ -1,4 +1,4 @@
--- TPC-DS Query 38 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 38 (adapted for PostgreSQL from the wodenbase suite)
 select  count(*) from (
     select distinct c_last_name, c_first_name, d_date
     from store_sales, date_dim, customer

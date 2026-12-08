@@ -7,7 +7,7 @@ use crate::types::QueryError;
 
 use super::core::error;
 
-/// Relative path of the obsolete single-file JSON catalog. mydb now stores
+/// Relative path of the obsolete single-file JSON catalog. wodenbase now stores
 /// the catalog exclusively in the data-dictionary heap tables
 /// (`tables/<id>.heap`); a data dir still carrying this file was written by
 /// an older format and is rejected at startup.
@@ -19,7 +19,7 @@ pub(crate) const LEGACY_DATA_DICTIONARY_JSON: &str = "catalog/data_dictionary.js
 /// tables/1.heap" invariant is preserved.
 pub(crate) const FIRST_USER_TABLE_ID: u64 = 1;
 
-/// Reject data directories written by an older catalog format. mydb does not
+/// Reject data directories written by an older catalog format. wodenbase does not
 /// preserve compatibility with old development storage; the catalog now lives
 /// solely in the data-dictionary heap tables, so both the very old
 /// `catalog.json` and the JSON `catalog/data_dictionary.json` are refused with
@@ -29,7 +29,7 @@ pub(crate) fn reject_legacy_catalog_json(data_dir: &Path) -> Result<(), QueryErr
         if data_dir.join(legacy).exists() {
             return Err(error(crate::error::catalog::ER_UNKNOWN_ERROR,
                 format!(
-                    "legacy JSON catalog '{legacy}' is incompatible with mydb development storage format version {CATALOG_VERSION}; the catalog now lives in the data-dictionary heap tables — use a new data directory or rebuild data"
+                    "legacy JSON catalog '{legacy}' is incompatible with wodenbase development storage format version {CATALOG_VERSION}; the catalog now lives in the data-dictionary heap tables — use a new data directory or rebuild data"
                 ),
             ));
         }

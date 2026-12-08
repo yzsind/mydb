@@ -166,7 +166,7 @@ impl BinlogFixture {
             binlog_dir.clone(),
             BinlogConfig {
                 enabled: true,
-                base_name: "mydb-bin".into(),
+                base_name: "wodenbase-bin".into(),
                 ..BinlogConfig::default()
             },
         )
@@ -187,7 +187,7 @@ impl BinlogFixture {
             binlog_dir.clone(),
             BinlogConfig {
                 enabled: true,
-                base_name: "mydb-bin".into(),
+                base_name: "wodenbase-bin".into(),
                 ..BinlogConfig::default()
             },
         )

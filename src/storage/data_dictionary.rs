@@ -1,6 +1,6 @@
 //! Compiled-in data-dictionary (system catalog) table definitions.
 //!
-//! mydb stores its catalog the way MySQL 8.0 does: as rows in regular
+//! wodenbase stores its catalog the way MySQL 8.0 does: as rows in regular
 //! transactional heap tables (`mysql.tables`, `mysql.columns`, ...).
 //! Decoding any heap row requires a [`RowCodec`], which is derived from a
 //! [`TableSchema`] — so the schemas of the dictionary tables themselves
@@ -1811,7 +1811,7 @@ fn catalog_from_dd_rows_with_auth(
             let persisted = r_str(row, 1);
             if persisted.parse::<u32>().ok() != Some(CATALOG_VERSION) {
                 return Err(crate::storage::error(crate::error::catalog::ER_GET_ERRNO,
-                    format!("catalog version '{persisted}' is incompatible with mydb development storage format version {CATALOG_VERSION}; use a new data directory or rebuild data")));
+                    format!("catalog version '{persisted}' is incompatible with wodenbase development storage format version {CATALOG_VERSION}; use a new data directory or rebuild data")));
             }
         }
     }
@@ -3036,7 +3036,7 @@ mod tests {
                     .is_some();
             match table.name.as_str() {
                 // MySQL 8.0 exposes mysql.role_edges as a compatibility system
-                // table. mydb also persists auth role edges in an internal DD
+                // table. wodenbase also persists auth role edges in an internal DD
                 // heap with the same logical name, so direct SELECTs must route
                 // to the public projection, not the raw DD rows.
                 "role_edges" => assert!(
@@ -3066,7 +3066,7 @@ mod tests {
             active_generation: 1,
             database: "test".to_string(),
             name: "t".to_string(),
-            engine: "mydb".to_string(),
+            engine: "wodenbase".to_string(),
             charset: crate::charset::DEFAULT_CHARSET.to_string(),
             collation: crate::charset::DEFAULT_COLLATION.to_string(),
             comment: "hi".to_string(),
@@ -3227,8 +3227,7 @@ mod tests {
         let root = catalog.auth.accounts.get(&root_id).expect("bootstrap root");
         let expected = defaults.accounts.get(&root_id).unwrap();
         assert_eq!(root.plugin, expected.plugin);
-        let password =
-            crate::util::env::var("MYDB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into());
+        let password = crate::util::env::var("WB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into());
         assert!(crate::engine::auth::verify_plaintext_auth_string(
             &root.plugin,
             &root.authentication_string,

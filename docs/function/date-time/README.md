@@ -115,7 +115,7 @@ extended year-9999 bounds.
 
 WEEK(date) reads default_week_format. YEARWEEK(date) defaults to mode 0 but returns
 the matching week-year, which can be the preceding/following calendar year.
-WEEKOFYEAR always uses mode 3. Its accepted second mydb compatibility argument
+WEEKOFYEAR always uses mode 3. Its accepted second wodenbase compatibility argument
 does not select a different mode; use WEEK for that purpose.
 DAYOFWEEK uses Sunday=1; WEEKDAY uses Monday=0.
 

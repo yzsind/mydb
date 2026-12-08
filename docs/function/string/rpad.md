@@ -31,7 +31,7 @@ SELECT RPAD('mydb', 6, '0');
 Result:
 
 ```text
-mydb00
+wodenbase00
 ```
 
 ## Notes

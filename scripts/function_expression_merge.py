@@ -17,7 +17,7 @@ def merge(sources, destination):
         "manifest_sha256",
         "rows",
         "worker_sha256",
-        "mydb_binary_sha256",
+        "wb_binary_sha256",
         "modes",
         "prepared",
         "warmup",

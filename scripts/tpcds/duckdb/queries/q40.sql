@@ -1,4 +1,4 @@
--- TPC-DS Query 40 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 40 (adapted for DuckDB from the wodenbase suite)
 select
    w_state
   ,i_item_id

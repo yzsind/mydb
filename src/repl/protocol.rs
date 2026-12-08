@@ -1,4 +1,4 @@
-//! Binary wire protocol for mydb-native physical WAL replication.
+//! Binary wire protocol for wodenbase-native physical WAL replication.
 //!
 //! Frame on the wire (little-endian throughout):
 //!
@@ -9,8 +9,8 @@
 //! The CRC32 covers `msg_type || payload_len || payload`. Maximum payload
 //! size is 64 MiB to bound memory at decode time.
 //!
-//! Independent from the MySQL binlog protocol: this carries raw mydb WAL
-//! frame bytes between mydb instances, with handshake / ack / heartbeat
+//! Independent from the MySQL binlog protocol: this carries raw wodenbase WAL
+//! frame bytes between wodenbase instances, with handshake / ack / heartbeat
 //! envelope messages around it.
 
 #[cfg(any(test, feature = "fuzzing"))]
@@ -976,7 +976,7 @@ mod tests {
             last_known_epoch: 7,
             cluster_uuid: [3; 16],
             last_known_timeline_uuid: [4; 16],
-            client_version: "mydb-0.1.0".to_string(),
+            client_version: "wodenbase-0.1.0".to_string(),
             request_base_backup: true,
             max_chunk_bytes: 256 * 1024,
             format_compatibility: "formats-v2".into(),
@@ -1045,7 +1045,7 @@ mod tests {
             durable_lsn: 99_990,
             min_available_lsn: 12,
             epoch: 3,
-            server_version: "mydb-server-0.1".to_string(),
+            server_version: "wodenbase-server-0.1".to_string(),
             accepted: false,
             reason: "WAL truncated past requested LSN".to_string(),
             format_compatibility: "formats-v2".into(),

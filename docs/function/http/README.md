@@ -16,7 +16,7 @@ See [HTTP SQL Functions](../../http.md) for configuration and shared contracts.
 
 ## Local example setup
 
-The function-page examples use an isolated local HTTP server. The default mydb
+The function-page examples use an isolated local HTTP server. The default wodenbase
 policy denies loopback, so prepare both a test service and a node policy. The
 following files and database state are temporary and do not use external endpoints.
 
@@ -60,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
 ```
 
-Start an isolated mydb with the policy:
+Start an isolated wodenbase with the policy:
 
 ```bash
 mkdir -p /tmp/mydb/function-docs

@@ -198,7 +198,7 @@ fn prime_sql_table_projection_filter_and_parallel_agree() {
     engine.execute("INSERT INTO prime_inputs VALUES (1,'1'),(2,'2'),(12,'12'),(23,'23'),(18446744073709551557,'18446744073709551557'),(NULL,NULL)").unwrap();
     let sql =
         "SELECT n,IS_PRIME(n),IS_PRIME(s),PRIME(n),PRIME_FACTORS(n+1) FROM prime_inputs ORDER BY n";
-    let serial = with_test_env(&[("MYDB_PARALLEL_DISABLE", Some("1"))], || {
+    let serial = with_test_env(&[("WB_PARALLEL_DISABLE", Some("1"))], || {
         result(&engine, sql)
     });
     assert!(engine
@@ -206,10 +206,10 @@ fn prime_sql_table_projection_filter_and_parallel_agree() {
         .is_err());
     let parallel = with_test_env(
         &[
-            ("MYDB_PARALLEL_DISABLE", None),
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1")),
-            ("MYDB_PARALLEL_MIN_PAGES", Some("1")),
+            ("WB_PARALLEL_DISABLE", None),
+            ("WB_PARALLEL_DEGREE", Some("4")),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("1")),
+            ("WB_PARALLEL_MIN_PAGES", Some("1")),
         ],
         || result(&engine, sql),
     );

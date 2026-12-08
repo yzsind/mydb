@@ -310,7 +310,7 @@ impl Coordinator {
         {
             static DISABLED: OnceLock<bool> = OnceLock::new();
             if *DISABLED.get_or_init(|| {
-                std::env::var_os("MYDB_TEST_DISABLE_RECENT_DEVICE_SYNC_COHORT").is_some()
+                std::env::var_os("WB_TEST_DISABLE_RECENT_DEVICE_SYNC_COHORT").is_some()
             }) {
                 return false;
             }
@@ -331,7 +331,7 @@ fn coalescing_window_ns(last_sync_ns: u64) -> u64 {
     {
         static DIVISOR: OnceLock<u64> = OnceLock::new();
         let divisor = *DIVISOR.get_or_init(|| {
-            std::env::var("MYDB_TEST_DEVICE_SYNC_WINDOW_DIVISOR")
+            std::env::var("WB_TEST_DEVICE_SYNC_WINDOW_DIVISOR")
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .filter(|value| (1..=16).contains(value))
@@ -354,7 +354,7 @@ fn coalescing_window_enabled() -> bool {
     {
         static DISABLED: OnceLock<bool> = OnceLock::new();
         return !*DISABLED
-            .get_or_init(|| std::env::var_os("MYDB_TEST_DISABLE_DEVICE_SYNC_WINDOW").is_some());
+            .get_or_init(|| std::env::var_os("WB_TEST_DISABLE_DEVICE_SYNC_WINDOW").is_some());
     }
     #[cfg(not(test))]
     true
@@ -415,7 +415,7 @@ fn cache_path(device: Device) -> io::Result<PathBuf> {
                 let parent = PathBuf::from("/tmp/mydb");
                 #[cfg(not(test))]
                 let parent = std::env::temp_dir();
-                let root = parent.join(format!("mydb-device-sync-v1-{}", unsafe {
+                let root = parent.join(format!("wodenbase-device-sync-v1-{}", unsafe {
                     libc::geteuid()
                 }));
                 DirBuilder::new()
@@ -445,8 +445,7 @@ pub(super) fn sync(file: &File) -> io::Result<()> {
     #[cfg(test)]
     {
         static DISABLED: OnceLock<bool> = OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("MYDB_TEST_DISABLE_DEVICE_SYNC_GROUP").is_some())
+        if *DISABLED.get_or_init(|| std::env::var_os("WB_TEST_DISABLE_DEVICE_SYNC_GROUP").is_some())
         {
             return file.sync_all();
         }

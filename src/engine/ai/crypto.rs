@@ -22,7 +22,7 @@ struct KeyFile {
 }
 fn key_id(key: &[u8]) -> String {
     let mut h = Sha256::new();
-    h.update(b"mydb.ai.kek.v1\0");
+    h.update(b"wodenbase.ai.kek.v1\0");
     h.update(key);
     h.finalize().iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -53,7 +53,7 @@ fn decode_key(s: &str) -> Result<Zeroizing<Vec<u8>>, QueryError> {
 }
 fn read_keyfile(path: &Path) -> Result<Keys, QueryError> {
     #[cfg(not(unix))]
-    return Err(error("ER_AI_ENCRYPTION_KEY_INVALID","filesystem AI keyrings require Unix permission enforcement on this build; use MYDB_AI_ENCRYPT_KEY"));
+    return Err(error("ER_AI_ENCRYPTION_KEY_INVALID","filesystem AI keyrings require Unix permission enforcement on this build; use WB_AI_ENCRYPT_KEY"));
     use std::io::Read;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -120,7 +120,7 @@ fn read_keyfile(path: &Path) -> Result<Keys, QueryError> {
     })
 }
 pub(crate) fn load_keys(dir: &Path, state: &AiCatalog, create: bool) -> Result<Keys, QueryError> {
-    match crate::util::env::var("MYDB_AI_ENCRYPT_KEY") {
+    match crate::util::env::var("WB_AI_ENCRYPT_KEY") {
         Ok(encoded) => {
             let key = decode_key(&encoded)?;
             let id = key_id(&key);
@@ -147,9 +147,9 @@ pub(crate) fn load_keys(dir: &Path, state: &AiCatalog, create: bool) -> Result<K
     #[cfg(not(unix))]
     return Err(error(
         "ER_AI_ENCRYPTION_KEY_INVALID",
-        "filesystem keyrings require Unix permission enforcement; configure MYDB_AI_ENCRYPT_KEY",
+        "filesystem keyrings require Unix permission enforcement; configure WB_AI_ENCRYPT_KEY",
     ));
-    let path = dir.join("apikey.mydb");
+    let path = dir.join("apikey.wodenbase");
     if !path.exists() {
         if !create || !state.encryption_id.is_empty() || !state.secrets.is_empty() {
             return Err(error(
@@ -225,7 +225,7 @@ fn wrap(key: &[u8], input: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>, Q
         })
 }
 fn aad(state: &AiCatalog, id: u64, generation: u64) -> Vec<u8> {
-    let mut a = b"mydb.ai.secret.payload.v1\0".to_vec();
+    let mut a = b"wodenbase.ai.secret.payload.v1\0".to_vec();
     a.extend_from_slice(state.encryption_id.as_bytes());
     a.push(0);
     a.extend_from_slice(&id.to_be_bytes());

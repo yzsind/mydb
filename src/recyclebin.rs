@@ -6,7 +6,7 @@ use sqlparser::{
     tokenizer::{Token, Tokenizer},
 };
 
-pub const DATABASE: &str = "__mydb_recyclebin__";
+pub const DATABASE: &str = "__wb_recyclebin__";
 
 thread_local! {
     static SESSION_POLICY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -121,7 +121,7 @@ impl Entry {
 }
 
 pub(crate) fn failure(message: impl Into<String>) -> QueryError {
-    crate::storage::error(crate::error::catalog::MYDB_ER_RECYCLEBIN, message)
+    crate::storage::error(crate::error::catalog::WB_ER_RECYCLEBIN, message)
 }
 
 pub(crate) fn require_current_admin(db: &crate::storage::Database) -> Result<(), QueryError> {

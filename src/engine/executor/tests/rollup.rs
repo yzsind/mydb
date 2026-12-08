@@ -1213,7 +1213,7 @@ fn rollup_approximate_prefixes_preserve_finest_addition_order() {
     engine
         .execute("INSERT INTO approx_rollup VALUES (0,1,1,1e16),(0,2,1,-1e16),(0,2,2,1)")
         .unwrap();
-    crate::util::env::with_vars(&[("MYDB_AGG_STRATEGY", Some("hash"))], || {
+    crate::util::env::with_vars(&[("WB_AGG_STRATEGY", Some("hash"))], || {
         let rows = query_rows(
             &engine,
             "SELECT a,b,c,SUM(v),GROUPING(a,b,c) FROM approx_rollup GROUP BY a,b,c WITH ROLLUP",

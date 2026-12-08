@@ -1,4 +1,4 @@
-//! Regression oracles for doc_old/planner-bugs-audit.md.
+//! Query planner correctness regression oracles.
 use super::*;
 
 fn setup(sql: &str) -> (tempfile::TempDir, StorageQueryEngine) {

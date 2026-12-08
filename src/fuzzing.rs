@@ -413,7 +413,7 @@ mod parser_smoke {
             "CREATE VIEW a视图 AS SELECT 1",
             "SELECT (",
             "SELECT 1 FOR JSON AUTO",
-            "INSERT INTO t VALUES(__MYDB_EMPTY_ROW__)",
+            "INSERT INTO t VALUES(__WB_EMPTY_ROW__)",
         ];
         for bits in [
             0u16,

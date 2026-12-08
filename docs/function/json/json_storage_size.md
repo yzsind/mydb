@@ -18,7 +18,7 @@ JSON_STORAGE_SIZE(json_doc)
 
 ## Return Value
 
-Returns the MySQL binary-JSON encoded byte count, or SQL NULL for SQL NULL input. It does not report mydb's internal JSONB size, row overhead, LOB allocation, or reusable storage.
+Returns the MySQL binary-JSON encoded byte count, or SQL NULL for SQL NULL input. It does not report wodenbase's internal JSONB size, row overhead, LOB allocation, or reusable storage.
 
 ## Examples
 

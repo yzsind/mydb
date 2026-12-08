@@ -1,4 +1,4 @@
--- TPC-DS Query 52 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 52 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  dt.d_year
      ,item.i_brand_id brand_id
      ,item.i_brand brand

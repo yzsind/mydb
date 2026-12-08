@@ -128,7 +128,7 @@ fn pctfree_out_of_range_rejected_at_parse_time() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
-    // MySQL caps PCTFREE at 99, mydb at 50 (a single growing row can
+    // MySQL caps PCTFREE at 99, wodenbase at 50 (a single growing row can
     // never benefit from >50% reserve).
     let err = engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY) PCTFREE=51")

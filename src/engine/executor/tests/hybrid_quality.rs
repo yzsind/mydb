@@ -223,9 +223,9 @@ fn native_vector_rank_matrix(backend: &str) {
     use crate::engine::executor::tests::vector_type::HnswEnv;
     use std::collections::{BTreeMap, BTreeSet};
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8", "BINARY"] {
         let binary = datatype == "BINARY";

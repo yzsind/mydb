@@ -258,7 +258,7 @@ fn dense_group_worker_count(
         return requested;
     };
     if requested < 2
-        || !crate::util::env::flag("MYDB_AGG_MEMORY_DEGREE", true)
+        || !crate::util::env::flag("WB_AGG_MEMORY_DEGREE", true)
         || first.visible_rows() < 1024
         || aggs.is_empty()
         || aggs.iter().any(|spec| {
@@ -657,7 +657,7 @@ pub(crate) fn run_rollup_finest_compact_parallel(
         metrics.spill_partitions = shared.written_partition_count() as u64;
         metrics.did_spill |= metrics.spill_partitions > 0;
     }
-    if crate::util::env::var_os("MYDB_DEBUG_COMPACT_ROLLUP").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
         eprintln!(
             "compact ROLLUP handoff: enabled={allow_compact}, spilled={}",
             metrics.did_spill
@@ -1719,7 +1719,7 @@ mod tests {
     #[test]
     fn dense_group_degree_bounds_replication_and_preserves_aggregation() {
         use vec_hash_agg::AggregateKind;
-        crate::util::env::with_vars(&[("MYDB_AGG_MEMORY_DEGREE", Some("on"))], || {
+        crate::util::env::with_vars(&[("WB_AGG_MEMORY_DEGREE", Some("on"))], || {
             let schema = schema_kv();
             let pairs = (0..2048i64)
                 .map(|row| ((row * 7919) % 16000, row % 17 - 8))

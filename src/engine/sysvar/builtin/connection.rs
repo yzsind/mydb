@@ -13,7 +13,7 @@ use crate::types::QueryError;
 
 // ---------------------------------------------------------------------------
 // Atomics backing the per-process globals. Each is initialised from its
-// MYDB_*-named env var on first read so the values stay in sync with the
+// WB_*-named env var on first read so the values stay in sync with the
 // process configuration.
 // ---------------------------------------------------------------------------
 
@@ -34,9 +34,9 @@ static MAX_USER_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 static SESSION_TRACK_SCHEMA: AtomicBool = AtomicBool::new(true);
 static SESSION_TRACK_STATE_CHANGE: AtomicBool = AtomicBool::new(false);
 
-/// Seed the per-process global atomics from their `MYDB_*` env vars
+/// Seed the per-process global atomics from their `WB_*` env vars
 /// exactly once, before any layer reads them. Historically each
-/// connection layer read its own `MYDB_*` env via a private `OnceLock`,
+/// connection layer read its own `WB_*` env via a private `OnceLock`,
 /// so the sysvar atomics (and therefore `SHOW GLOBAL VARIABLES` /
 /// `@@global.x`) drifted from the values the server actually enforced.
 /// Routing both the enforcement layers and the registry through these
@@ -46,28 +46,28 @@ static SESSION_TRACK_STATE_CHANGE: AtomicBool = AtomicBool::new(false);
 fn ensure_env_seeded() {
     static SEEDED: OnceLock<()> = OnceLock::new();
     SEEDED.get_or_init(|| {
-        seed_atomic_from_env(&CONNECT_TIMEOUT, "MYDB_HANDSHAKE_TIMEOUT", 0, 31_536_000);
-        seed_atomic_from_env(&WAIT_TIMEOUT, "MYDB_WAIT_TIMEOUT", 1, 31_536_000);
+        seed_atomic_from_env(&CONNECT_TIMEOUT, "WB_HANDSHAKE_TIMEOUT", 0, 31_536_000);
+        seed_atomic_from_env(&WAIT_TIMEOUT, "WB_WAIT_TIMEOUT", 1, 31_536_000);
         seed_atomic_from_env(
             &INTERACTIVE_TIMEOUT,
-            "MYDB_INTERACTIVE_TIMEOUT",
+            "WB_INTERACTIVE_TIMEOUT",
             1,
             31_536_000,
         );
-        seed_atomic_from_env(&NET_READ_TIMEOUT, "MYDB_NET_READ_TIMEOUT", 1, 31_536_000);
-        seed_atomic_from_env(&NET_WRITE_TIMEOUT, "MYDB_NET_WRITE_TIMEOUT", 0, 31_536_000);
-        seed_atomic_from_env(&MAX_CONNECTIONS, "MYDB_MAX_CONNECTIONS", 1, 1_000_000);
+        seed_atomic_from_env(&NET_READ_TIMEOUT, "WB_NET_READ_TIMEOUT", 1, 31_536_000);
+        seed_atomic_from_env(&NET_WRITE_TIMEOUT, "WB_NET_WRITE_TIMEOUT", 0, 31_536_000);
+        seed_atomic_from_env(&MAX_CONNECTIONS, "WB_MAX_CONNECTIONS", 1, 1_000_000);
         // The wire codec (`mysql::packet`) enforces this exact atomic, so
-        // seeding it from `MYDB_MAX_ALLOWED_PACKET` here is what keeps the
+        // seeding it from `WB_MAX_ALLOWED_PACKET` here is what keeps the
         // startup env, `SHOW VARIABLES`, and the enforced inbound limit in
         // agreement. Clamp bounds match the registered sysvar [1 KiB, 1 GiB].
         seed_atomic_from_env(
             &MAX_ALLOWED_PACKET,
-            "MYDB_MAX_ALLOWED_PACKET",
+            "WB_MAX_ALLOWED_PACKET",
             1024,
             1024 * 1024 * 1024,
         );
-        if let Ok(sql) = crate::util::env::var("MYDB_INIT_CONNECT") {
+        if let Ok(sql) = crate::util::env::var("WB_INIT_CONNECT") {
             init_connect_set(sql);
         }
     });
@@ -87,7 +87,7 @@ fn seed_atomic_from_env(cell: &AtomicU64, var: &str, min: u64, max: u64) {
 
 /// Public accessors so the connection-handling layers can honour these
 /// settings without going through the registry every request. Each
-/// triggers the one-time env seed so the value reflects `MYDB_*` config
+/// triggers the one-time env seed so the value reflects `WB_*` config
 /// regardless of which layer reads first at startup.
 pub fn connect_timeout_secs() -> u64 {
     ensure_env_seeded();
@@ -126,7 +126,7 @@ pub fn max_connections() -> u64 {
 }
 
 pub(crate) fn register(reg: &mut Registry) {
-    // Seed the globals from `MYDB_*` env before the first read so
+    // Seed the globals from `WB_*` env before the first read so
     // `SHOW GLOBAL VARIABLES` and the enforcement layers agree.
     ensure_env_seeded();
     // `wait_timeout` / `interactive_timeout` are genuinely session-scoped:
@@ -162,7 +162,7 @@ pub(crate) fn register(reg: &mut Registry) {
     // no longer clobbers the global the way the old shared-atomic
     // backend did), but on-wire enforcement currently honours the
     // GLOBAL value — per-session packet timeouts are advisory, in line
-    // with mydb's other advisory connection knobs. `SET GLOBAL` is live.
+    // with wodenbase's other advisory connection knobs. `SET GLOBAL` is live.
     register_session_atomic_uint(
         reg,
         "net_read_timeout",
@@ -262,7 +262,7 @@ pub(crate) fn register(reg: &mut Registry) {
         &THREAD_STACK,
         131_072,
         1_073_741_824,
-        "Stack size per server thread (advisory in mydb).",
+        "Stack size per server thread (advisory in wodenbase).",
     );
     register_atomic_uint(
         reg,
@@ -292,7 +292,7 @@ pub(crate) fn register(reg: &mut Registry) {
         &TABLE_OPEN_CACHE,
         1,
         524_288,
-        "Open table-handle cache (advisory in mydb).",
+        "Open table-handle cache (advisory in wodenbase).",
     );
     register_atomic_uint(
         reg,
@@ -301,7 +301,7 @@ pub(crate) fn register(reg: &mut Registry) {
         &TABLE_DEFINITION_CACHE,
         400,
         524_288,
-        "Table definition cache (advisory in mydb).",
+        "Table definition cache (advisory in wodenbase).",
     );
     register_atomic_uint(
         reg,

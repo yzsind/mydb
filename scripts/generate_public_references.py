@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def generated():
     source = (ROOT / "src/error/catalog.rs").read_text()
     definitions = re.findall(
-        r'pub const (\w+): ErrorSpec =\s*ErrorSpec::new\(\s*ErrorDomain::MyDb,\s*(\d+),\s*\*b"([A-Z0-9]{5})",\s*"([A-Z0-9_]+)"\s*,?\s*\);',
+        r'pub const (\w+): ErrorSpec =\s*ErrorSpec::new\(\s*ErrorDomain::Wb,\s*(\d+),\s*\*b"([A-Z0-9]{5})",\s*"([A-Z0-9_]+)"\s*,?\s*\);',
         source,
     )
-    registry = source.split("pub const MYDB_ERROR_SPECS:", 1)[1].split("];", 1)[0]
+    registry = source.split("pub const WB_ERROR_SPECS:", 1)[1].split("];", 1)[0]
     names = set(re.findall(r"^\s+(\w+),", registry, re.MULTILINE))
     entries = sorted(
         (int(code), symbol, state)
@@ -30,7 +30,7 @@ def generated():
     path = ROOT / "docs/error-codes.md"
     text = path.read_text()
     text = re.sub(
-        r"(?<=<!-- BEGIN GENERATED MYDB ERRORS -->\n).*?(?=<!-- END GENERATED MYDB ERRORS -->)",
+        r"(?<=<!-- BEGIN GENERATED WB ERRORS -->\n).*?(?=<!-- END GENERATED WB ERRORS -->)",
         table,
         text,
         flags=re.DOTALL,
@@ -73,7 +73,7 @@ This table follows the explicit option-file registry in this source checkout.
 Registered writable GLOBAL system variables are an additional surface; inspect
 `SHOW GLOBAL VARIABLES` and the [scope and persistence rules](configuration.md#system-variable-scope-and-persistence-protection).
 Aliases apply to option files. CLI availability below follows the registry; use
-`mydb --help` for CLI spelling and argument conventions.
+`wodenbase --help` for CLI spelling and argument conventions.
 
 All entries configure startup. A matching SQL variable may also support dynamic
 SET; a startup entry alone does not establish that capability. Defaults, coupled

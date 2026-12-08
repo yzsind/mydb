@@ -31,7 +31,7 @@ SELECT LPAD('mydb', 6, '0');
 Result:
 
 ```text
-00mydb
+00wodenbase
 ```
 
 ## Notes

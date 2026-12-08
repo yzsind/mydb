@@ -7,12 +7,12 @@ replace a backup.
 
 ## Enable retention and query
 
-The history window, `mydb_undo_retention_ms`, defaults to `0`; configure it
+The history window, `wb_undo_retention_ms`, defaults to `0`; configure it
 before the changes whose history you need. This administrative example uses
 a disposable table in `test` and changes the node's global retention policy:
 
 ```sql
-SET GLOBAL mydb_undo_retention_ms = 3600000;
+SET GLOBAL wb_undo_retention_ms = 3600000;
 SET time_zone = '+00:00';
 DROP TABLE IF EXISTS test.history_demo;
 CREATE TABLE test.history_demo(id INT PRIMARY KEY, value INT);
@@ -95,9 +95,9 @@ transaction writes are not retroactively committed into an earlier historical re
 ## Diagnostics
 
 ```sql
-SELECT @@GLOBAL.mydb_undo_retention_ms;
-SELECT * FROM information_schema.MYDB_TEMPORAL_HISTORY;
-SELECT * FROM information_schema.MYDB_UNDO_HISTORY;
+SELECT @@GLOBAL.wb_undo_retention_ms;
+SELECT * FROM information_schema.WB_TEMPORAL_HISTORY;
+SELECT * FROM information_schema.WB_UNDO_HISTORY;
 ```
 
 Error `50040` means the target is outside available history; `50041` identifies

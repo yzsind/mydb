@@ -284,7 +284,7 @@ fn large_json_document_externalises_and_round_trips() {
     engine
         .execute("CREATE TABLE jt (id INT PRIMARY KEY, doc JSON)")
         .unwrap();
-    // ~5 KB of payload — well over MYDB_LOB_INLINE_MAX (4096), so the row
+    // ~5 KB of payload — well over WB_LOB_INLINE_MAX (4096), so the row
     // stores a 24-byte LobRef and the bytes live off-page.
     engine
         .execute("INSERT INTO jt VALUES (1, CONCAT('{\"s\":\"', REPEAT('x', 5000), '\"}'))")

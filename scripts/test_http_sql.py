@@ -249,7 +249,7 @@ def run(binary, root, results):
         policy = {"version": 1, "ca_bindings": {tls_url: str(ca), tls.url: str(ca), expired_url: str(ca),h2.url:str(ca)}}
         policy_path.write_text(json.dumps(policy))
         port = free_port()
-        process, admin = servers.start("primary", port, {"MYDB_HTTP_LOCAL_CONFIG": str(policy_path)})
+        process, admin = servers.start("primary", port, {"WB_HTTP_LOCAL_CONFIG": str(policy_path)})
         print("HTTP protocol gate: TLS and payload boundaries", flush=True)
         results["ipv6"] = response(admin, ipv6.url + "/echo")["status"] == 200
         results["tls_private_ca"] = response(admin, tls_url + "/echo")["status"] == 200
@@ -420,7 +420,7 @@ def run(binary, root, results):
         before = endpoint.count()
         future = pool.submit(lambda: response(victim, endpoint.url+"/hold"))
         wait_for(lambda: endpoint.count() == before+1)
-        started = time.monotonic();q(admin, "SET GLOBAL mydb_http_enabled=OFF")
+        started = time.monotonic();q(admin, "SET GLOBAL wb_http_enabled=OFF")
         try:
             future.result(2)
             raise AssertionError("disable did not cancel")
@@ -428,7 +428,7 @@ def run(binary, root, results):
             assert (error.args[0] & 0xffff) == 50102, error.args
         wait_for(lambda: metrics(admin)["inflight"] == 0, 2)
         results["disable_release_ms"] = (time.monotonic()-started)*1000
-        q(admin, "SET GLOBAL mydb_http_enabled=ON")
+        q(admin, "SET GLOBAL wb_http_enabled=ON")
 
         # Failed reload must preserve the current configuration.
         policy_path.write_text("invalid")
@@ -526,17 +526,17 @@ def run(binary, root, results):
         saved = q(admin, "SELECT response FROM copied")
         q(admin, "ALTER SYSTEM CHECKPOINT")
         process.terminate();process.wait(20)
-        process, admin = servers.start("primary", port, {"MYDB_HTTP_LOCAL_CONFIG":str(policy_path)})
+        process, admin = servers.start("primary", port, {"WB_HTTP_LOCAL_CONFIG":str(policy_path)})
         assert q(admin, "SELECT response FROM copied") == saved
         assert endpoint.count() == before+1
         results["ctas_restart_without_http"] = True
 
         # A separate native primary/replica pair verifies row replay isolation.
         source_port, replica_port, repl_port, repl_target = [free_port() for _ in range(4)]
-        _, source = servers.start("source", source_port, {"MYDB_ROLE":"master","MYDB_REPL_PORT":str(repl_port)})
+        _, source = servers.start("source", source_port, {"WB_ROLE":"master","WB_REPL_PORT":str(repl_port)})
         q(source, "CREATE TABLE replicated(id INT PRIMARY KEY,r JSON)")
         q(source, "CREATE TRIGGER replicated_http BEFORE INSERT ON replicated FOR EACH ROW SET NEW.r=HTTP_GET(%s)", (endpoint.url+"/echo",))
-        _, replica = servers.start("replica", replica_port, {"MYDB_ROLE":"replica","MYDB_REPL_PORT":str(repl_target),"MYDB_REPL_MASTER_HOST":"127.0.0.1","MYDB_REPL_MASTER_PORT":str(repl_port)})
+        _, replica = servers.start("replica", replica_port, {"WB_ROLE":"replica","WB_REPL_PORT":str(repl_target),"WB_REPL_MASTER_HOST":"127.0.0.1","WB_REPL_MASTER_PORT":str(repl_port)})
         before = endpoint.count();q(source, "INSERT INTO replicated(id) VALUES(1)")
         catch_up(source, replica)
         assert q(source,"SELECT * FROM replicated") == q(replica,"SELECT * FROM replicated")
@@ -545,7 +545,7 @@ def run(binary, root, results):
 
         # CTAS binlog must contain concrete DDL and rows, never the HTTP query.
         binlog_port = free_port()
-        _, logging = servers.start("binlog", binlog_port, {"MYDB_LOG_BIN":"1"})
+        _, logging = servers.start("binlog", binlog_port, {"WB_LOG_BIN":"1"})
         before=endpoint.count();q(logging,"CREATE TABLE binlogged AS SELECT HTTP_GET(%s) AS r",(endpoint.url+"/echo",))
         events=q(logging,"SHOW BINLOG EVENTS")
         assert not any("HTTP_GET" in str(row) for row in events), events

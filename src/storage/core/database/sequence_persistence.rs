@@ -248,31 +248,31 @@ impl Database {
     pub(crate) fn sequence_status_pairs(&self) -> [(&'static str, u64); 6] {
         [
             (
-                "Mydb_sequence_wal_records",
+                "Wb_sequence_wal_records",
                 self.sequence_metrics.wal_records.load(Ordering::Relaxed),
             ),
             (
-                "Mydb_sequence_checkpoint_rows",
+                "Wb_sequence_checkpoint_rows",
                 self.sequence_metrics
                     .checkpoint_rows
                     .load(Ordering::Relaxed),
             ),
             (
-                "Mydb_sequence_local_sync_us",
+                "Wb_sequence_local_sync_us",
                 self.sequence_metrics.local_sync_us.load(Ordering::Relaxed),
             ),
             (
-                "Mydb_sequence_remote_sync_us",
+                "Wb_sequence_remote_sync_us",
                 self.sequence_metrics.remote_sync_us.load(Ordering::Relaxed),
             ),
             (
-                "Mydb_sequence_remote_failures",
+                "Wb_sequence_remote_failures",
                 self.sequence_metrics
                     .remote_failures
                     .load(Ordering::Relaxed),
             ),
             (
-                "Mydb_sequence_dirty_generations",
+                "Wb_sequence_dirty_generations",
                 self.sequence_dirty.lock().entries.len() as u64,
             ),
         ]
@@ -624,7 +624,7 @@ impl Database {
                 .map_err(io_err)?
                 .map(|s| s.role)
                 .or_else(|| {
-                    crate::util::env::var("MYDB_ROLE")
+                    crate::util::env::var("WB_ROLE")
                         .ok()
                         .and_then(|s| crate::repl::role::Role::parse(&s))
                 });

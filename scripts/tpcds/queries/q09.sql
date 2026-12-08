@@ -1,4 +1,4 @@
--- TPC-DS Query 9 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 9 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select case when (select count(*)
                   from store_sales
                   where ss_quantity between 1 and 20) > 6780

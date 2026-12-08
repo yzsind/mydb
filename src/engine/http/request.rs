@@ -327,7 +327,7 @@ pub(crate) fn prepare(
         let mut random = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut random);
         let boundary = format!(
-            "mydb{}",
+            "wodenbase{}",
             BASE64.encode(random).replace(['+', '/', '='], "x")
         );
         content_type = Some(format!("multipart/form-data; boundary={boundary}"));

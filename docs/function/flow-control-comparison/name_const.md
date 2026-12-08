@@ -14,12 +14,12 @@ NAME_CONST(name, value)
 
 | Parameter | Required | Accepted Types | Description |
 | --- | --- | --- | --- |
-| `name` | Yes | String | Literal name string; use AS for the output column label in mydb. |
+| `name` | Yes | String | Literal name string; use AS for the output column label in wodenbase. |
 | `value` | Yes | Literal scalar | The value to return; arbitrary expressions are rejected |
 
 ## Return Value
 
-Returns the second argument with its derived type. Unlike MySQL, mydb does not currently use the first argument as the result column label; use an explicit AS alias when applications require that label.
+Returns the second argument with its derived type. Unlike MySQL, wodenbase does not currently use the first argument as the result column label; use an explicit AS alias when applications require that label.
 
 ## Examples
 

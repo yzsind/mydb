@@ -9,10 +9,10 @@ from hybrid import EvidenceUnavailable, HybridRetriever, Principal, schema_sql
 
 
 def main():
-    connection = pymysql.connect(host=os.getenv("MYDB_HOST", "127.0.0.1"),
-                                 port=int(os.getenv("MYDB_PORT", "8738")),
-                                 user=os.getenv("MYDB_USER", "root"),
-                                 password=os.getenv("MYDB_PASSWORD", "root"),
+    connection = pymysql.connect(host=os.getenv("WB_HOST", "127.0.0.1"),
+                                 port=int(os.getenv("WB_PORT", "8738")),
+                                 user=os.getenv("WB_USER", "root"),
+                                 password=os.getenv("WB_PASSWORD", "root"),
                                  autocommit=True, charset="utf8mb4",
                                  ssl={"check_hostname": False, "verify_mode": ssl.CERT_NONE})
     database = "hybrid_demo_" + uuid.uuid4().hex
@@ -100,7 +100,7 @@ def main():
         with connection.cursor() as cursor:
             cursor.execute("DELETE FROM rag_acl WHERE tenant_id=1 AND document_id=10 AND principal_id=7")
         assert {c.chunk_id for c in retriever.retrieve("database", [1, 0, 0], "v1").candidates} == {6}
-        if os.getenv("MYDB_TEST_LANGCHAIN"):
+        if os.getenv("WB_TEST_LANGCHAIN"):
             from hybrid_langchain import as_runnable
             documents = as_runnable(retriever, lambda _: [1, 0, 0], "v1", limit=1).invoke("database")
             assert documents[0].metadata["chunk_id"] == 6

@@ -1,4 +1,4 @@
--- TPC-DS Query 21 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 21 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  *
  from(select w_warehouse_name
             ,i_item_id

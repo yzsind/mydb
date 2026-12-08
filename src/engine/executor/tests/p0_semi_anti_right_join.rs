@@ -19,7 +19,7 @@
 use super::*;
 
 fn rows(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {
@@ -34,7 +34,7 @@ fn rows(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
 
 fn rows_vec_forced(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
     with_test_env(
-        &[("MYDB_DECORRELATE", None), ("MYDB_VECTORIZED", Some("on"))],
+        &[("WB_DECORRELATE", None), ("WB_VECTORIZED", Some("on"))],
         || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
@@ -180,7 +180,7 @@ fn semi_with_multi_column_key_round_trip() {
     // Composite key (a,b) via EXISTS — exercises the multi-byte key
     // encoder used by both the row hash join (plan.rs:14359) and
     // `VecSemiAntiJoinStream`. Row constructor `(a, b) IN (subq)` is
-    // explicitly rejected by mydb (1235), so we use EXISTS with a
+    // explicitly rejected by wodenbase (1235), so we use EXISTS with a
     // correlated multi-column equality, which the planner lifts to a
     // SEMI join on the composite key (planner.rs:17880).
     let setup = [

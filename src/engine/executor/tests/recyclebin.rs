@@ -32,7 +32,7 @@ fn recyclebin_drop_query_restore_and_new_identity() {
     assert_eq!(
         rows(
             &engine,
-            &format!("SELECT * FROM __mydb_recyclebin__.{name} ORDER BY id")
+            &format!("SELECT * FROM __wb_recyclebin__.{name} ORDER BY id")
         ),
         vec![
             vec![Value::Int(1), Value::String("one".into())],
@@ -41,22 +41,22 @@ fn recyclebin_drop_query_restore_and_new_identity() {
     );
     assert_eq!(rows(&engine, "SHOW RECYCLEBIN FROM test LIKE 't'").len(), 1);
     assert_eq!(
-        rows(&engine, "SELECT * FROM information_schema.MYDB_RECYCLEBIN").len(),
+        rows(&engine, "SELECT * FROM information_schema.WB_RECYCLEBIN").len(),
         1
     );
     assert!(engine
         .execute(&format!(
-            "INSERT INTO __mydb_recyclebin__.{name} VALUES (3,'bad')"
+            "INSERT INTO __wb_recyclebin__.{name} VALUES (3,'bad')"
         ))
         .is_err());
     assert!(engine
         .execute(&format!(
-            "SELECT * FROM __mydb_recyclebin__.{name} FOR UPDATE"
+            "SELECT * FROM __wb_recyclebin__.{name} FOR UPDATE"
         ))
         .is_err());
     assert!(engine
         .execute(&format!(
-            "CREATE VIEW v AS SELECT * FROM __mydb_recyclebin__.{name}"
+            "CREATE VIEW v AS SELECT * FROM __wb_recyclebin__.{name}"
         ))
         .is_err());
     engine.execute(&format!("RESTORE TABLE {name}")).unwrap();
@@ -155,7 +155,7 @@ fn recyclebin_purge_and_session_policy() {
     assert!(engine.db.recyclebin_entries().unwrap().is_empty());
     let mut session = SessionContext::default();
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_recyclebin=OFF")
+        .execute_with_session(&mut session, "SET SESSION wb_recyclebin=OFF")
         .unwrap();
     engine
         .execute_with_session(&mut session, "CREATE TABLE t(id INT)")
@@ -274,7 +274,7 @@ fn recyclebin_restart_retains_lob_and_index_data() {
     assert_eq!(
         rows(
             &engine,
-            &format!("SELECT LENGTH(v) FROM __mydb_recyclebin__.{name} WHERE id=1")
+            &format!("SELECT LENGTH(v) FROM __wb_recyclebin__.{name} WHERE id=1")
         ),
         vec![vec![Value::Int(30000)]]
     );
@@ -350,7 +350,7 @@ fn recyclebin_permissions_rechecked_after_revoke() {
         .pop()
         .unwrap()
         .name();
-    let sql = format!("SELECT * FROM __mydb_recyclebin__.{name}");
+    let sql = format!("SELECT * FROM __wb_recyclebin__.{name}");
     let mut alice = SessionContext {
         user: "alice".into(),
         login_user: "alice".into(),
@@ -361,7 +361,7 @@ fn recyclebin_permissions_rechecked_after_revoke() {
     for query in [
         sql.as_str(),
         "SHOW RECYCLEBIN",
-        "SELECT * FROM information_schema.MYDB_RECYCLEBIN",
+        "SELECT * FROM information_schema.WB_RECYCLEBIN",
     ] {
         assert!(
             engine.execute_with_session(&mut alice, query).is_err(),
@@ -634,16 +634,16 @@ fn recyclebin_pressure_and_retention_do_not_require_new_recycling() {
     assert_eq!(engine.db.recyclebin_entries().unwrap().len(), 1);
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin_min_free_pct", 0)
+        .set_recyclebin_variable("wb_recyclebin_min_free_pct", 0)
         .unwrap();
     assert_eq!(engine.db.maintain_recyclebin().unwrap(), 0);
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin_min_free_pct", 10)
+        .set_recyclebin_variable("wb_recyclebin_min_free_pct", 10)
         .unwrap();
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     for _ in 0..3 {
         engine.db.maintain_recyclebin().unwrap();
@@ -652,7 +652,7 @@ fn recyclebin_pressure_and_retention_do_not_require_new_recycling() {
     assert_eq!(engine.db.recyclebin_status()[1], 1);
     assert!(engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin_target_free_pct", 5)
+        .set_recyclebin_variable("wb_recyclebin_target_free_pct", 5)
         .is_err());
 }
 
@@ -663,14 +663,14 @@ fn recyclebin_pressure_prioritizes_expiration_then_original_age() {
         let engine = open_relaxed_test_engine(dir.path());
         engine
             .db
-            .set_recyclebin_variable("mydb_recyclebin_retention_seconds", 7200)
+            .set_recyclebin_variable("wb_recyclebin_retention_seconds", 7200)
             .unwrap();
         engine.execute("CREATE TABLE older(id INT)").unwrap();
         engine.execute("DROP TABLE older").unwrap();
         engine
             .db
             .set_recyclebin_variable(
-                "mydb_recyclebin_retention_seconds",
+                "wb_recyclebin_retention_seconds",
                 if expired { 1 } else { 3600 },
             )
             .unwrap();
@@ -750,7 +750,7 @@ fn recyclebin_failed_publication_preserves_live_objects_and_bindings() {
 fn recyclebin_retirement_cleanup_respects_backup_capture() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_relaxed_test_engine(dir.path());
-    engine.execute("SET GLOBAL mydb_recyclebin=OFF").unwrap();
+    engine.execute("SET GLOBAL wb_recyclebin=OFF").unwrap();
     engine
         .execute("CREATE TABLE retired(id INT PRIMARY KEY)")
         .unwrap();
@@ -809,11 +809,11 @@ fn recyclebin_expiration_busy_reader_and_failed_cleanup_retry() {
     let engine = open_relaxed_test_engine(dir.path());
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin_retention_seconds", 1)
+        .set_recyclebin_variable("wb_recyclebin_retention_seconds", 1)
         .unwrap();
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin_min_free_pct", 0)
+        .set_recyclebin_variable("wb_recyclebin_min_free_pct", 0)
         .unwrap();
     engine.execute("CREATE TABLE t(id INT)").unwrap();
     engine.execute("DROP TABLE t").unwrap();
@@ -886,14 +886,14 @@ fn recyclebin_undo_purge_preserves_current_lob_and_count() {
     assert_eq!(
         rows(
             &engine,
-            &format!("SELECT COUNT(*) FROM __mydb_recyclebin__.{name}")
+            &format!("SELECT COUNT(*) FROM __wb_recyclebin__.{name}")
         ),
         vec![vec![Value::Int(1)]]
     );
     assert_eq!(
         rows(
             &engine,
-            &format!("SELECT LENGTH(v) FROM __mydb_recyclebin__.{name}")
+            &format!("SELECT LENGTH(v) FROM __wb_recyclebin__.{name}")
         ),
         vec![vec![Value::Int(22000)]]
     );
@@ -936,7 +936,15 @@ fn recyclebin_special_indexes_retain_physical_contents() {
         .pop()
         .unwrap()
         .name();
-    assert_eq!(rows(&engine, &format!("SELECT id FROM __mydb_recyclebin__.{name} ORDER BY DISTANCE(emb,'[1,0,0]') LIMIT 1")), before);
+    assert_eq!(
+        rows(
+            &engine,
+            &format!(
+                "SELECT id FROM __wb_recyclebin__.{name} ORDER BY DISTANCE(emb,'[1,0,0]') LIMIT 1"
+            )
+        ),
+        before
+    );
     engine
         .execute(&format!("RESTORE TABLE {name} TO saved"))
         .unwrap();
@@ -973,7 +981,7 @@ fn recyclebin_purge_covers_vector_publications_after_recycling() {
         rows(
             &engine,
             &format!(
-                "SELECT id FROM __mydb_recyclebin__.{} ORDER BY DISTANCE(v,'[1,2,3]') LIMIT 1",
+                "SELECT id FROM __wb_recyclebin__.{} ORDER BY DISTANCE(v,'[1,2,3]') LIMIT 1",
                 entry.name()
             )
         ),
@@ -1032,7 +1040,7 @@ fn recyclebin_old_snapshot_cannot_cross_publication() {
     let error = engine
         .execute_with_session(
             &mut session,
-            &format!("SELECT * FROM __mydb_recyclebin__.{name}"),
+            &format!("SELECT * FROM __wb_recyclebin__.{name}"),
         )
         .unwrap_err();
     assert_eq!(error.code(), 1412);
@@ -1135,13 +1143,13 @@ fn recyclebin_binlog_restore_spools_atomic_create_and_rows() {
         .unwrap()
         .name();
     engine
-        .execute("SET GLOBAL mydb_temp_file_limit_per_query_bytes=1024")
+        .execute("SET GLOBAL wb_temp_file_limit_per_query_bytes=1024")
         .unwrap();
     assert!(engine.execute(&format!("RESTORE TABLE {name}")).is_err());
     assert!(engine.db.recyclebin_entry(&name).is_ok());
     assert!(engine.db.table("t").is_err());
     engine
-        .execute("SET GLOBAL mydb_temp_file_limit_per_query_bytes=0")
+        .execute("SET GLOBAL wb_temp_file_limit_per_query_bytes=0")
         .unwrap();
     let before = binlog::current_position().unwrap();
     engine.execute(&format!("RESTORE TABLE {name}")).unwrap();
@@ -1244,10 +1252,10 @@ fn recyclebin_crash_matrix_recovers_atomic_ownership() {
                 "--exact",
                 "engine::executor::tests::recyclebin::recyclebin_crash_child",
             ])
-            .env("MYDB_RECYCLEBIN_TEST_DIR", dir.path())
-            .env("MYDB_RECYCLEBIN_TEST_OPERATION", operation)
-            .env("MYDB_RECYCLEBIN_TEST_NAME", &name)
-            .env("MYDB_RECYCLEBIN_TEST_CRASH", point)
+            .env("WB_RECYCLEBIN_TEST_DIR", dir.path())
+            .env("WB_RECYCLEBIN_TEST_OPERATION", operation)
+            .env("WB_RECYCLEBIN_TEST_NAME", &name)
+            .env("WB_RECYCLEBIN_TEST_CRASH", point)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -1266,7 +1274,7 @@ fn recyclebin_crash_matrix_recovers_atomic_ownership() {
                     rows(
                         &engine,
                         &format!(
-                            "SELECT id,LENGTH(v) FROM __mydb_recyclebin__.{}",
+                            "SELECT id,LENGTH(v) FROM __wb_recyclebin__.{}",
                             entries[0].name()
                         )
                     ),
@@ -1297,9 +1305,9 @@ fn recyclebin_crash_matrix_recovers_atomic_ownership() {
 #[test]
 #[ignore = "subprocess crash fixture invoked by recyclebin_crash_matrix_recovers_atomic_ownership"]
 fn recyclebin_crash_child() {
-    let directory = std::env::var("MYDB_RECYCLEBIN_TEST_DIR").unwrap();
-    let operation = std::env::var("MYDB_RECYCLEBIN_TEST_OPERATION").unwrap();
-    let name = std::env::var("MYDB_RECYCLEBIN_TEST_NAME").unwrap();
+    let directory = std::env::var("WB_RECYCLEBIN_TEST_DIR").unwrap();
+    let operation = std::env::var("WB_RECYCLEBIN_TEST_OPERATION").unwrap();
+    let name = std::env::var("WB_RECYCLEBIN_TEST_NAME").unwrap();
     let engine = open_strict_test_engine(std::path::Path::new(&directory));
     match operation.as_str() {
         "drop" => {
@@ -1367,7 +1375,7 @@ fn recyclebin_performance_probe() {
         for enabled in [0, 1] {
             engine
                 .db
-                .set_recyclebin_variable("mydb_recyclebin", enabled)
+                .set_recyclebin_variable("wb_recyclebin", enabled)
                 .unwrap();
             let (ops, p95) = run();
             trials.push(json!({"round":round,"mode":if enabled==0 {"off"} else {"on"},"ops_per_second":ops,"p95_ns":p95}));
@@ -1375,7 +1383,7 @@ fn recyclebin_performance_probe() {
     }
     engine
         .db
-        .set_recyclebin_variable("mydb_recyclebin", 1)
+        .set_recyclebin_variable("wb_recyclebin", 1)
         .unwrap();
     for i in 0..1000 {
         engine

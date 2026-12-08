@@ -27,7 +27,7 @@ Has the server write query results directly to a file. `OUTFILE` exports with ro
 - `secure_file_priv`, parent-directory normalization, and symlink checks restrict writable paths. `character_set_filesystem` affects filename interpretation.
 - The exporter consumes ordinary or streaming query output without adding a full-result export buffer. Query operators themselves can still materialize or spill. After success, affected rows and `ROW_COUNT()` report the number of rows written.
 - `DUMPFILE` accepts multiple columns in one row and writes one NUL byte for a SQL NULL field. More than one row returns 1172; a failure may leave a partially written file.
-- The writer buffer is billed by capacity to StorageScratch under unified hard memory admission. `MYDB_MEMORY_TARGET` is an advisory sizing target.
+- The writer buffer is billed by capacity to StorageScratch under unified hard memory admission. `WB_MEMORY_TARGET` is an advisory sizing target.
 
 ## Privileges, Results, and Boundaries
 
@@ -41,12 +41,12 @@ DUMPFILE writes one row with no separators; zero rows creates an empty file, SQL
 SELECT id, name
 FROM customer
 ORDER BY id
-INTO OUTFILE '/var/lib/mydb-files/customer.tsv'
+INTO OUTFILE '/var/lib/wodenbase-files/customer.tsv'
 FIELDS TERMINATED BY '\t' ESCAPED BY '\\'
 LINES TERMINATED BY '\n';
 
 SELECT payload
-INTO DUMPFILE '/var/lib/mydb-files/object.bin'
+INTO DUMPFILE '/var/lib/wodenbase-files/object.bin'
 FROM blobs WHERE id = 7;
 ```
 

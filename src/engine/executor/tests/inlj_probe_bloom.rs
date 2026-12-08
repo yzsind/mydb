@@ -1,7 +1,7 @@
 //! INLJ probe-side Bloom filter (P0-B).
 //!
 //! Verify three properties:
-//! 1. Correctness: identical queries with MYDB_INLJ_PROBE_BLOOM forced on
+//! 1. Correctness: identical queries with WB_INLJ_PROBE_BLOOM forced on
 //!    and off have exactly identical results. Bloom has no false negatives;
 //!    a rejected outer key is absent from the inner index, equivalent to a batched lookup
 //!    returning no entries.
@@ -23,14 +23,14 @@ use std::sync::atomic::Ordering;
 /// also reduce the Bloom threshold to eight distinct keys.
 fn small_env() -> Vec<(&'static str, Option<&'static str>)> {
     vec![
-        ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("8")),
+        ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("8")),
         // This suite isolates the single batched-probe bloom. The production
         // default now parallelizes actual outers at 128 rows, which would split
         // this synthetic 200-key input into independent probe chunks and make
         // the process-global bloom-count assertion describe a different path.
-        ("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
-        ("MYDB_INLJ_PROBE_BLOOM_MIN_KEYS", Some("8")),
-        ("MYDB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES", Some("4096")),
+        ("WB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
+        ("WB_INLJ_PROBE_BLOOM_MIN_KEYS", Some("8")),
+        ("WB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES", Some("4096")),
     ]
 }
 
@@ -39,7 +39,7 @@ fn env_with(
     extra: &[(&'static str, Option<&'static str>)],
 ) -> Vec<(&'static str, Option<&'static str>)> {
     let mut v = small_env();
-    v.push(("MYDB_INLJ_PROBE_BLOOM", mode));
+    v.push(("WB_INLJ_PROBE_BLOOM", mode));
     v.extend_from_slice(extra);
     v
 }
@@ -343,13 +343,13 @@ fn bloom_composite_index_equivalence() {
 
 #[test]
 fn bloom_below_min_keys_not_built() {
-    // MYDB_INLJ_PROBE_BLOOM_MIN_KEYS=200 with about 50 distinct outer keys skips construction.
+    // WB_INLJ_PROBE_BLOOM_MIN_KEYS=200 with about 50 distinct outer keys skips construction.
     let setup_owned = setup_inner_outer();
     let setup = as_strs(&setup_owned);
     let sql = "SELECT outer_t.k FROM outer_t INNER JOIN inner_t ON outer_t.k = inner_t.id";
 
     let extra: Vec<(&'static str, Option<&'static str>)> =
-        vec![("MYDB_INLJ_PROBE_BLOOM_MIN_KEYS", Some("10000"))];
+        vec![("WB_INLJ_PROBE_BLOOM_MIN_KEYS", Some("10000"))];
     let (r, metrics) = run_with_metrics(&setup, sql, &env_with(Some("on"), &extra));
     let r_off = run(&setup, sql, &env_with(Some("off"), &[]));
     assert_results_equal(&r_off, &r);
@@ -361,13 +361,13 @@ fn bloom_below_min_keys_not_built() {
 
 #[test]
 fn bloom_max_build_pages_zero_disables() {
-    // MYDB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES=0 disables the filter.
+    // WB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES=0 disables the filter.
     let setup_owned = setup_inner_outer();
     let setup = as_strs(&setup_owned);
     let sql = "SELECT outer_t.k FROM outer_t INNER JOIN inner_t ON outer_t.k = inner_t.id";
 
     let extra: Vec<(&'static str, Option<&'static str>)> =
-        vec![("MYDB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES", Some("0"))];
+        vec![("WB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES", Some("0"))];
     let (r, metrics) = run_with_metrics(&setup, sql, &env_with(Some("on"), &extra));
     let r_off = run(&setup, sql, &env_with(Some("off"), &[]));
     assert_results_equal(&r_off, &r);

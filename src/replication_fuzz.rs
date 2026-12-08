@@ -44,7 +44,7 @@ pub(crate) fn fuzz_binlog_events(bytes: &[u8]) {
                     let Ok((before, after)) = row else { break };
                     for image in [before, after].into_iter().flatten() {
                         if let Some(value) = image.as_ref(0) {
-                            let _ = binlog_value_to_mydb(value, &target, tag & 0x80 != 0, Some("utf8mb4"), None);
+                            let _ = binlog_value_to_wodenbase(value, &target, tag & 0x80 != 0, Some("utf8mb4"), None);
                         }
                     }
                 }

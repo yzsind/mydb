@@ -2917,7 +2917,7 @@ fn walk_one_expr_for_outer_qualifier(
 /// - non-deterministic body (`RAND()`, user-variable assignment, etc.) →
 ///   `UNCACHEABLE SUBQUERY` (its result can't be cached and is recomputed).
 /// - correlated body → `DEPENDENT SUBQUERY`.
-/// - non-correlated `IN (...)` subquery → `MATERIALIZED` (mydb materialises it
+/// - non-correlated `IN (...)` subquery → `MATERIALIZED` (wodenbase materialises it
 ///   into a hash set, matching MySQL's semijoin/materialization label).
 /// - otherwise → `SUBQUERY`.
 fn subquery_select_type(tag: &str, subquery: &Select, dependent: bool) -> &'static str {
@@ -5695,11 +5695,11 @@ fn display_stats(
 }
 
 /// D1 (explain-mysql80-compat): emit a MySQL 8.0-shaped `cost_info` object for
-/// a table/operator node. mydb's cost model gives `total = io + cpu`, so
+/// a table/operator node. wodenbase's cost model gives `total = io + cpu`, so
 /// `eval_cost` is the CPU/evaluation portion (`cpu_units`), `read_cost` is the
 /// I/O remainder, `prefix_cost` is the node's cumulative cost (== `total`), and
 /// `data_read_per_join` estimates the bytes produced (`width * rows`). Values
-/// are in mydb cost units (its cost model differs from InnoDB's); the field
+/// are in wodenbase cost units (its cost model differs from InnoDB's); the field
 /// *shape* is what tools consuming `FORMAT=JSON` rely on. Emitted WITHOUT a
 /// trailing newline so `json_close_node` can slot `actual` after it.
 fn json_cost_info(out: &mut String, indent: &str, plan: &planner::PhysicalPlan, total: f64) {
@@ -5718,16 +5718,16 @@ fn json_cost_info(out: &mut String, indent: &str, plan: &planner::PhysicalPlan, 
         "{indent}  \"cost_info\": {{ \"read_cost\": \"{read:.2}\", \
          \"eval_cost\": \"{eval:.2}\", \"prefix_cost\": \"{total:.2}\", \
          \"data_read_per_join\": \"{data:.0}\", \
-         \"mydb_startup_cost\": \"{:.2}\", \
-         \"mydb_local_total_cost\": \"{:.2}\", \"mydb_local_cpu_units\": \"{:.2}\", \
-         \"mydb_local_seq_pages\": \"{:.2}\", \"mydb_local_random_pages\": \"{:.2}\", \
-         \"mydb_cumulative_seq_pages\": \"{:.2}\", \"mydb_cumulative_random_pages\": \"{:.2}\", \
-         \"mydb_cumulative_cpu_units\": \"{:.2}\", \
-         \"mydb_peak_memory_bytes\": \"{:.0}\", \"mydb_spill_bytes\": \"{:.0}\", \
-         \"mydb_estimate_source\": \"{}\", \"mydb_estimate_confidence\": \"{:.3}\", \
-         \"mydb_execution_mode\": \"{:?}\", \"mydb_parallel_degree\": {}, \
-         \"mydb_output_ordering\": {:?}, \"mydb_cost_valid\": {}, \
-         \"mydb_cbo_model\": \"{}\", \"mydb_cbo_epoch\": {} }}",
+         \"wb_startup_cost\": \"{:.2}\", \
+         \"wb_local_total_cost\": \"{:.2}\", \"wb_local_cpu_units\": \"{:.2}\", \
+         \"wb_local_seq_pages\": \"{:.2}\", \"wb_local_random_pages\": \"{:.2}\", \
+         \"wb_cumulative_seq_pages\": \"{:.2}\", \"wb_cumulative_random_pages\": \"{:.2}\", \
+         \"wb_cumulative_cpu_units\": \"{:.2}\", \
+         \"wb_peak_memory_bytes\": \"{:.0}\", \"wb_spill_bytes\": \"{:.0}\", \
+         \"wb_estimate_source\": \"{}\", \"wb_estimate_confidence\": \"{:.3}\", \
+         \"wb_execution_mode\": \"{:?}\", \"wb_parallel_degree\": {}, \
+         \"wb_output_ordering\": {:?}, \"wb_cost_valid\": {}, \
+         \"wb_cbo_model\": \"{}\", \"wb_cbo_epoch\": {} }}",
         components.startup,
         local.total,
         local.cpu_units,

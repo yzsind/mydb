@@ -28,7 +28,7 @@ Returns text/binary content after removing repeated whole remstr sequences at th
 SELECT TRIM(BOTH 'x' FROM 'xmydbx');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

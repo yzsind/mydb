@@ -1,33 +1,36 @@
 //! Generic time-travel benchmark for the persistent old-key sidecar.
 //!
 //! Environment knobs:
-//!   MYDB_TIME_TRAVEL_ROWS   initial rows (default 100_000; use 1_000_000 for acceptance)
-//!   MYDB_TIME_TRAVEL_OPS    point lookups per round (default 20_000)
-//!   MYDB_TIME_TRAVEL_ROUNDS measured rounds (default 5)
-//!   MYDB_TIME_TRAVEL_DIR    fresh data-directory path
+//!   WB_TIME_TRAVEL_ROWS   initial rows (default 100_000; use 1_000_000 for acceptance)
+//!   WB_TIME_TRAVEL_OPS    point lookups per round (default 20_000)
+//!   WB_TIME_TRAVEL_ROUNDS measured rounds (default 5)
+//!   WB_TIME_TRAVEL_DIR    fresh data-directory path
 
 use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mydb::parser::{ColumnDef, DataType, IndexDef};
-use mydb::storage::{
+use wodenbase::parser::{ColumnDef, DataType, IndexDef};
+use wodenbase::storage::{
     Database, DurabilityMode, IndexBound, IndexKey, IsolationLevel, KeyPart, StartupValidationMode,
     StorageConfig, TxnView,
 };
-use mydb::types::{QueryError, Value};
+use wodenbase::types::{QueryError, Value};
 
 fn main() -> Result<(), QueryError> {
-    let rows = env_usize("MYDB_TIME_TRAVEL_ROWS", 100_000).max(1);
-    let ops = env_usize("MYDB_TIME_TRAVEL_OPS", 20_000).max(1);
-    let rounds = env_usize("MYDB_TIME_TRAVEL_ROUNDS", 5).max(1);
+    let rows = env_usize("WB_TIME_TRAVEL_ROWS", 100_000).max(1);
+    let ops = env_usize("WB_TIME_TRAVEL_OPS", 20_000).max(1);
+    let rounds = env_usize("WB_TIME_TRAVEL_ROUNDS", 5).max(1);
     let updated = (rows / 10).max(1);
-    let range_width = env_usize("MYDB_TIME_TRAVEL_RANGE_WIDTH", 32).clamp(1, updated.max(1));
+    let range_width = env_usize("WB_TIME_TRAVEL_RANGE_WIDTH", 32).clamp(1, updated.max(1));
     let range_ops = (ops / 4).max(1_000);
-    let dir = env::var_os("MYDB_TIME_TRAVEL_DIR")
+    let dir = env::var_os("WB_TIME_TRAVEL_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            env::temp_dir().join(format!("mydb-time-travel-bench-{}", std::process::id()))
+            env::temp_dir().join(format!(
+                "wodenbase-time-travel-bench-{}",
+                std::process::id()
+            ))
         });
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(io_err)?;
@@ -198,8 +201,8 @@ fn main() -> Result<(), QueryError> {
 #[allow(clippy::too_many_arguments)]
 fn range_round(
     db: &Database,
-    table: &mydb::storage::TableSchema,
-    index: &mydb::storage::IndexSchema,
+    table: &wodenbase::storage::TableSchema,
+    index: &wodenbase::storage::IndexSchema,
     view: TxnView,
     ops: usize,
     key_space: usize,
@@ -253,8 +256,8 @@ struct RoundResult {
 
 fn point_round(
     db: &Database,
-    table: &mydb::storage::TableSchema,
-    index: &mydb::storage::IndexSchema,
+    table: &wodenbase::storage::TableSchema,
+    index: &wodenbase::storage::IndexSchema,
     view: TxnView,
     ops: usize,
     key_space: usize,
@@ -372,5 +375,5 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn io_err(err: std::io::Error) -> QueryError {
-    mydb::storage::error(mydb::error::catalog::ER_GET_ERRNO, err.to_string())
+    wodenbase::storage::error(wodenbase::error::catalog::ER_GET_ERRNO, err.to_string())
 }

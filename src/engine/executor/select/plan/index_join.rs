@@ -173,11 +173,11 @@ pub(super) fn expr_is_constant(expr: &Expr) -> bool {
     }
 }
 
-/// `MYDB_INLJ_BATCH_RANGE_PROMOTE` kill switch. Default on: constant ranges are promoted to a right-only
+/// `WB_INLJ_BATCH_RANGE_PROMOTE` kill switch. Default on: constant ranges are promoted to a right-only
 /// residual to trigger batched; off goes legacy (the range stays in the plan, batched refuses).
 pub(super) fn inlj_batch_range_promote_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_INLJ_BATCH_RANGE_PROMOTE")
+        crate::util::env::var("WB_INLJ_BATCH_RANGE_PROMOTE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -436,7 +436,7 @@ pub(in crate::engine::executor::select) fn compile_index_lookup_plan(
             // `try_execute_batched_index_nested_loop_join` (which rejects plan.range)
             // admits the batched path. Cost: losing the range's "stop the scan at
             // the upper bound" fast path on the index, in exchange for multi-key
-            // lookup amortization + outer parallelism + bloom + narrow-column filter pass (a net win for typical Q3/Q19 shapes). Fall back via `MYDB_INLJ_BATCH_RANGE_PROMOTE=off`.
+            // lookup amortization + outer parallelism + bloom + narrow-column filter pass (a net win for typical Q3/Q19 shapes). Fall back via `WB_INLJ_BATCH_RANGE_PROMOTE=off`.
             if all_bounds_constant && !eq_exprs.is_empty() && inlj_batch_range_promote_enabled() {
                 for idx in &range_consumed_idx {
                     consumed[*idx] = false;
@@ -821,7 +821,7 @@ pub(in crate::engine::executor::select) fn execute_index_nested_loop_join(
 }
 
 /// S5 (WS-4): whether an INLJ can run chunk-streamed as the probe source of a
-/// chained streaming join. Pure shape check; the GUC gate (`MYDB_HASH_JOIN_STREAM_INLJ`) sits on the join_stream side.
+/// chained streaming join. Pure shape check; the GUC gate (`WB_HASH_JOIN_STREAM_INLJ`) sits on the join_stream side.
 ///
 /// Supports INNER/LEFT/SEMI/ANTI. SEMI/ANTI share the same chunked MRR source
 /// with the other types; existence semantics are handled by the generic INLJ
@@ -1197,12 +1197,12 @@ pub(in crate::engine::executor::select) fn new_inlj_mrr_shared_caches(
     if !inlj_mrr_chunk_shared_enabled() {
         return None;
     }
-    let cap = crate::util::env::var("MYDB_INLJ_MRR_CACHE_MAX")
+    let cap = crate::util::env::var("WB_INLJ_MRR_CACHE_MAX")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(8192);
     let use_lru = !matches!(
-        crate::util::env::var("MYDB_INLJ_MRR_LRU")
+        crate::util::env::var("WB_INLJ_MRR_LRU")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -1211,11 +1211,11 @@ pub(in crate::engine::executor::select) fn new_inlj_mrr_shared_caches(
     Some(InljMrrSharedCaches::new(cap, use_lru))
 }
 
-/// `MYDB_HASH_JOIN_STREAM_INLJ_CHUNK` (default 16384). The chunk is large enough to
+/// `WB_HASH_JOIN_STREAM_INLJ_CHUNK` (default 16384). The chunk is large enough to
 /// trigger the INLJ's internal outer parallelism (threshold 4096) and batched lookup
 /// amortization, while bounding in-flight memory to chunk × row width.
 pub(in crate::engine::executor::select) fn inlj_chunk_stream_rows() -> usize {
-    if let Some(configured) = crate::util::env::var("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK")
+    if let Some(configured) = crate::util::env::var("WB_HASH_JOIN_STREAM_INLJ_CHUNK")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n > 0)
@@ -1324,8 +1324,8 @@ pub(in crate::engine::executor::select) fn inlj_runtime_chunk_rows(max_rows: usi
 
 /// WS-N5 MRR LRU shared across chunks: hoist the entries / ids caches to the
 /// InljChunkStream level so lookups with identical bounds are reused across chunks.
-/// Capacity follows `MYDB_INLJ_MRR_CACHE_MAX` (default 8192); with
-/// `MYDB_INLJ_MRR_CHUNK_SHARED=off` it falls back to a per-call local cache (legacy).
+/// Capacity follows `WB_INLJ_MRR_CACHE_MAX` (default 8192); with
+/// `WB_INLJ_MRR_CHUNK_SHARED=off` it falls back to a per-call local cache (legacy).
 pub(in crate::engine::executor::select) struct InljMrrSharedCaches {
     pub(super) entries: MrrBoundsCache<Arc<Vec<(IndexKey, RowId)>>>,
     pub(super) ids: MrrBoundsCache<Arc<Vec<RowId>>>,
@@ -1350,7 +1350,7 @@ impl InljMrrSharedCaches {
 
 pub(super) fn inlj_mrr_chunk_shared_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_INLJ_MRR_CHUNK_SHARED")
+        crate::util::env::var("WB_INLJ_MRR_CHUNK_SHARED")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -1639,16 +1639,16 @@ pub(super) fn execute_index_nested_loop_join_from_left_rows_inner(
     //
     // P2-A: the cache is a real LRU (see `mrr_lru::MrrLru`). The
     // historical implementation dropped new entries past
-    // `MYDB_INLJ_MRR_CACHE_MAX` (8192), which made the cache cold on
-    // tall outers with rotating keys. `MYDB_INLJ_MRR_LRU=off` (kill
+    // `WB_INLJ_MRR_CACHE_MAX` (8192), which made the cache cold on
+    // tall outers with rotating keys. `WB_INLJ_MRR_LRU=off` (kill
     // switch) restores the original "first 8192 wins" semantics for
     // differential diagnostics.
-    let mrr_cache_cap = crate::util::env::var("MYDB_INLJ_MRR_CACHE_MAX")
+    let mrr_cache_cap = crate::util::env::var("WB_INLJ_MRR_CACHE_MAX")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(8192);
     let use_lru = !matches!(
-        crate::util::env::var("MYDB_INLJ_MRR_LRU")
+        crate::util::env::var("WB_INLJ_MRR_LRU")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -2000,7 +2000,7 @@ pub(super) struct InljProbeBloomConfig {
 }
 
 pub(super) fn inlj_probe_bloom_config() -> InljProbeBloomConfig {
-    let mode = match crate::util::env::var("MYDB_INLJ_PROBE_BLOOM")
+    let mode = match crate::util::env::var("WB_INLJ_PROBE_BLOOM")
         .unwrap_or_default()
         .to_ascii_lowercase()
         .as_str()
@@ -2010,11 +2010,11 @@ pub(super) fn inlj_probe_bloom_config() -> InljProbeBloomConfig {
         // Any other value (including unset and `auto`) takes the heuristic path
         _ => InljProbeBloomMode::Auto,
     };
-    let min_outer_distinct_keys = crate::util::env::var("MYDB_INLJ_PROBE_BLOOM_MIN_KEYS")
+    let min_outer_distinct_keys = crate::util::env::var("WB_INLJ_PROBE_BLOOM_MIN_KEYS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(4096);
-    let max_build_pages = crate::util::env::var("MYDB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES")
+    let max_build_pages = crate::util::env::var("WB_INLJ_PROBE_BLOOM_MAX_BUILD_PAGES")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(1024);
@@ -2118,7 +2118,7 @@ pub(super) fn try_build_inlj_probe_bloom(
     Ok(Some(bloom))
 }
 
-/// Global metrics for the INLJ probe bloom (exposed via SHOW ENGINE MYDB STATUS).
+/// Global metrics for the INLJ probe bloom (exposed via SHOW ENGINE WB STATUS).
 /// - `INLJ_PROBE_BLOOM_BUILDS`: number of successful bloom builds (each batched path may +1)
 /// - `INLJ_PROBE_BLOOM_KEYS_FILTERED`: cumulative outer distinct keys rejected by the bloom
 ///   (each rejection saves one B-tree descent ≈ 3-4 page reads)
@@ -2128,7 +2128,7 @@ pub(crate) static INLJ_PROBE_BLOOM_BUILDS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static INLJ_PROBE_BLOOM_KEYS_FILTERED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static INLJ_PROBE_BLOOM_KEYS_PROBED: AtomicU64 = AtomicU64::new(0);
 
-/// Global metrics for the INLJ MRR LRU (exposed via SHOW ENGINE MYDB STATUS).
+/// Global metrics for the INLJ MRR LRU (exposed via SHOW ENGINE WB STATUS).
 /// - `INLJ_MRR_LRU_HITS`: cumulative LRU hits (each hit saves one B-tree descent)
 /// - `INLJ_MRR_LRU_MISSES`: cumulative LRU misses (filled into the cache after a real lookup)
 /// - `INLJ_MRR_LRU_EVICTIONS`: cumulative evictions of the least recently used entry
@@ -2139,11 +2139,11 @@ pub(crate) static INLJ_MRR_LRU_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// MRR bounds cache used by `execute_index_nested_loop_join_from_left_rows`.
 /// Wraps either the new LRU (default) or a "first cap wins" `HashMap` (the
-/// historical behaviour, kept as a kill switch via `MYDB_INLJ_MRR_LRU=off`).
+/// historical behaviour, kept as a kill switch via `WB_INLJ_MRR_LRU=off`).
 ///
 /// `K = (Option<IndexBound>, Option<IndexBound>)` in practice; parameterised
 /// here for testability. Counters are bumped on every get/insert so SHOW
-/// ENGINE MYDB STATUS can report hit / miss / eviction totals.
+/// ENGINE WB STATUS can report hit / miss / eviction totals.
 pub(super) struct MrrBoundsCache<V> {
     storage: MrrBoundsStorage<V>,
     charge: crate::engine::executor::mem_budget::ScopedCharge,
@@ -2877,7 +2877,7 @@ pub(super) fn try_execute_batched_index_nested_loop_join(
     {
         return Ok(None);
     }
-    let mut min_left_rows = crate::util::env::var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS")
+    let mut min_left_rows = crate::util::env::var("WB_INLJ_BATCH_MIN_LEFT_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(8192);
@@ -2892,7 +2892,7 @@ pub(super) fn try_execute_batched_index_nested_loop_join(
     // post dimension join) do one full B-tree descent per row on the per-row path, while
     // batched does one shared upper-node scan + multi-key leaf seek, already winning at right_rows ≥ 256 in measurements.
     // Tiny left inputs below the threshold "4" still go per-row (sort+dedup overhead outweighs the amortization).
-    let min_right_rows_for_small_batch = crate::util::env::var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS")
+    let min_right_rows_for_small_batch = crate::util::env::var("WB_INLJ_BATCH_MIN_RIGHT_ROWS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(256);
@@ -2913,15 +2913,15 @@ pub(super) fn try_execute_batched_index_nested_loop_join(
     if left_rows.len() < min_left_rows {
         return Ok(None);
     }
-    // `MYDB_INLJ_BATCH_MAX_RIGHT_ROWS` is an escape hatch only; the batched
+    // `WB_INLJ_BATCH_MAX_RIGHT_ROWS` is an escape hatch only; the batched
     // path's memory is `O(left_rows + matched_entries + filtered_row_ids)`,
     // not `O(right_table_rows)`, so capping on right-table cardinality just
     // disabled the optimization on TPC-H-scale fact tables. The cooperative
     // `query_mem_limit_bytes()` / `process_mem_limit_bytes()` budgets
-    // (derived from `MYDB_MEMORY_TARGET`; `MYDB_QUERY_MEM_LIMIT_MB` /
-    // `MYDB_PROCESS_MEM_LIMIT_MB` env vars override) remain the real
+    // (derived from `WB_MEMORY_TARGET`; `WB_QUERY_MEM_LIMIT_MB` /
+    // `WB_PROCESS_MEM_LIMIT_MB` env vars override) remain the real
     // ceilings.
-    let max_right_rows = crate::util::env::var("MYDB_INLJ_BATCH_MAX_RIGHT_ROWS")
+    let max_right_rows = crate::util::env::var("WB_INLJ_BATCH_MAX_RIGHT_ROWS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
@@ -3032,7 +3032,7 @@ pub(super) fn try_execute_batched_index_nested_loop_join(
 
 pub(super) fn inlj_fuse_semi_anti_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_INLJ_FUSE_SEMI_ANTI")
+        crate::util::env::var("WB_INLJ_FUSE_SEMI_ANTI")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -4969,7 +4969,7 @@ pub(super) fn unmatched_batched_inlj_rows(
 /// Fixed-granularity parallel read for the post-probe side of a batched INLJ.
 ///
 /// This deliberately does not consult planner estimates, table statistics, or
-/// a cost model. `MYDB_INLJ_OUTER_PARALLELISM` is an explicit operator policy:
+/// a cost model. `WB_INLJ_OUTER_PARALLELISM` is an explicit operator policy:
 /// once the real probe has produced at least two bounded row tasks, workers claim
 /// those concrete tasks from an atomic cursor. Smaller batches stay serial to
 /// avoid creating empty workers; that is a mechanical batching constraint,
@@ -4982,7 +4982,7 @@ pub(super) fn unmatched_batched_inlj_rows(
 pub(super) const DEFAULT_INLJ_PROBE_TASK_ROWS: usize = 16_384;
 
 pub(super) fn inlj_probe_task_rows() -> usize {
-    crate::util::env::var("MYDB_INLJ_PROBE_TASK_ROWS")
+    crate::util::env::var("WB_INLJ_PROBE_TASK_ROWS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|rows| *rows > 0)
@@ -5006,9 +5006,9 @@ pub(super) fn inlj_index_probe_parallel_degree(key_count: usize) -> usize {
     if task_count < 2 {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_INLJ_INDEX_PROBE_PARALLELISM")
-        .or_else(|_| crate::util::env::var("MYDB_INLJ_PROBE_PARALLELISM"))
-        .or_else(|_| crate::util::env::var("MYDB_INLJ_OUTER_PARALLELISM"))
+    let requested = crate::util::env::var("WB_INLJ_INDEX_PROBE_PARALLELISM")
+        .or_else(|_| crate::util::env::var("WB_INLJ_PROBE_PARALLELISM"))
+        .or_else(|_| crate::util::env::var("WB_INLJ_OUTER_PARALLELISM"))
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(default_inlj_outer_parallel_degree);
@@ -5231,12 +5231,12 @@ mod inlj_entry_memory_tests {
 
 pub(in crate::engine::executor::select) fn inlj_parallel_policy_for_explain(
 ) -> (usize, usize, usize) {
-    let requested = crate::util::env::var("MYDB_INLJ_OUTER_PARALLELISM")
+    let requested = crate::util::env::var("WB_INLJ_OUTER_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(default_inlj_outer_parallel_degree)
         .clamp(1, 8);
-    let outer_threshold = crate::util::env::var("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD")
+    let outer_threshold = crate::util::env::var("WB_INLJ_OUTER_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(128);
@@ -5251,8 +5251,8 @@ pub(super) fn inlj_probe_parallel_degree(row_count: usize) -> usize {
     if task_count < 2 {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_INLJ_PROBE_PARALLELISM")
-        .or_else(|_| crate::util::env::var("MYDB_INLJ_OUTER_PARALLELISM"))
+    let requested = crate::util::env::var("WB_INLJ_PROBE_PARALLELISM")
+        .or_else(|_| crate::util::env::var("WB_INLJ_OUTER_PARALLELISM"))
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(default_inlj_outer_parallel_degree);
@@ -5338,7 +5338,7 @@ pub(super) enum InljSecondaryIntersectMode {
 
 #[inline]
 pub(super) fn inlj_predicate_first_enabled() -> bool {
-    !crate::util::env::var("MYDB_INLJ_PREDICATE_FIRST_DISABLE")
+    !crate::util::env::var("WB_INLJ_PREDICATE_FIRST_DISABLE")
         .map(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -5348,7 +5348,7 @@ pub(super) fn inlj_predicate_first_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Cross-thread mode override hatch. `-1` defers to the `MYDB_INLJ_
+/// Cross-thread mode override hatch. `-1` defers to the `WB_INLJ_
 /// SECONDARY_INTERSECT` env var resolved once on first read; `0`/`1`/`2`
 /// pin to `Off`/`Auto`/`On`. Used by tests via [`with_inlj_secondary_
 /// intersect_mode`] to flip modes without restarting the process — the
@@ -5366,7 +5366,7 @@ pub(super) fn inlj_secondary_intersect_mode() -> InljSecondaryIntersectMode {
     }
     static MODE: std::sync::OnceLock<InljSecondaryIntersectMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        match crate::util::env::var("MYDB_INLJ_SECONDARY_INTERSECT")
+        match crate::util::env::var("WB_INLJ_SECONDARY_INTERSECT")
             .ok()
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase())
@@ -6475,14 +6475,14 @@ pub(super) fn coerce_filter_constant(value: Value, data_type: &DataTypeKind) -> 
 }
 
 pub(super) fn inlj_batch_parallelism(row_count: usize) -> usize {
-    let threshold = crate::util::env::var("MYDB_INLJ_BATCH_PARALLEL_THRESHOLD")
+    let threshold = crate::util::env::var("WB_INLJ_BATCH_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(32_768);
     if row_count < threshold {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_INLJ_BATCH_PARALLELISM")
+    let requested = crate::util::env::var("WB_INLJ_BATCH_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| crate::planner::default_parallel_degree() as usize);
@@ -6497,7 +6497,7 @@ pub(super) fn inlj_batch_parallelism(row_count: usize) -> usize {
 /// runs concurrently. Mirrors
 /// PostgreSQL's `Exchange` over its `Nested Loop` subtree.
 pub(super) fn inlj_outer_parallelism(left_rows: usize) -> usize {
-    let threshold = crate::util::env::var("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD")
+    let threshold = crate::util::env::var("WB_INLJ_OUTER_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         // Deterministic executor policy over the *actual materialized outer*.
@@ -6506,7 +6506,7 @@ pub(super) fn inlj_outer_parallelism(left_rows: usize) -> usize {
     if left_rows < threshold {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_INLJ_OUTER_PARALLELISM")
+    let requested = crate::util::env::var("WB_INLJ_OUTER_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(default_inlj_outer_parallel_degree);
@@ -6539,7 +6539,7 @@ pub(super) fn inlj_outer_parallelism_for_working_set(
         return degree;
     }
     if matches!(
-        crate::util::env::var("MYDB_INLJ_GLOBAL_MRR")
+        crate::util::env::var("WB_INLJ_GLOBAL_MRR")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -6596,7 +6596,7 @@ pub(super) fn should_use_global_mrr(
 
 pub(super) fn default_inlj_outer_parallel_degree() -> usize {
     // Query-side parallel operators share one resource contract: absent an
-    // operator-specific override, `MYDB_PARALLEL_DEGREE` is the requested
+    // operator-specific override, `WB_PARALLEL_DEGREE` is the requested
     // degree.  Capping this hidden INLJ fan-out at two made a degree-four
     // plan spend most of its wall time in two probe workers while two query
     // lanes stayed idle.  The actual-row threshold above still protects
@@ -6715,14 +6715,14 @@ pub(super) fn collect_inlj_residual_right_columns(
 }
 
 /// Kill-switch for the SEMI/ANTI INLJ minimum-column-read optimization.
-/// `MYDB_INLJ_SEMI_MIN_COLS=0` (or `false`, `off`, `no`) disables it and
+/// `WB_INLJ_SEMI_MIN_COLS=0` (or `false`, `off`, `no`) disables it and
 /// falls back to reading the full upstream-requested projection. The
 /// default (unset / anything else) keeps the optimization on. Intended
 /// for differential A/B benchmarking and quick rollback if a regression
 /// is suspected.
 pub(super) fn inlj_semi_min_cols_enabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| match crate::util::env::var("MYDB_INLJ_SEMI_MIN_COLS") {
+    *CACHED.get_or_init(|| match crate::util::env::var("WB_INLJ_SEMI_MIN_COLS") {
         Ok(s) => {
             let v = s.trim().to_ascii_lowercase();
             !matches!(v.as_str(), "0" | "false" | "off" | "no")

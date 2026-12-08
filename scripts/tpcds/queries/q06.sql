@@ -1,4 +1,4 @@
--- TPC-DS Query 6 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 6 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  a.ca_state state, count(*) cnt
  from customer_address a
      ,customer c

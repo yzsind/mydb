@@ -208,16 +208,16 @@ impl VectorIndexConfig {
                     .transpose()?,
             }
         } else {
-            let nlist = number("nlist", env_default("MYDB_IVF_NLIST", 0)?, 0, 1_048_576)?;
+            let nlist = number("nlist", env_default("WB_IVF_NLIST", 0)?, 0, 1_048_576)?;
             let kmeans_iters = number(
                 "kmeans_iters",
-                env_default("MYDB_IVF_KMEANS_ITERS", 15)?,
+                env_default("WB_IVF_KMEANS_ITERS", 15)?,
                 1,
                 1000,
             )?;
             let train_sample = number(
                 "train_sample",
-                env_default("MYDB_IVF_TRAIN_SAMPLE", 256)?,
+                env_default("WB_IVF_TRAIN_SAMPLE", 256)?,
                 1,
                 65536,
             )?;
@@ -245,9 +245,9 @@ impl VectorIndexConfig {
                 "rerank_mult",
                 env_default(
                     if hnsw {
-                        "MYDB_HNSW_RERANK_MULT"
+                        "WB_HNSW_RERANK_MULT"
                     } else {
-                        "MYDB_IVF_RERANK_MULT"
+                        "WB_IVF_RERANK_MULT"
                     },
                     4,
                 )?,

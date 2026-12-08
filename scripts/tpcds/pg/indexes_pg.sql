@@ -1,5 +1,5 @@
 -- AUTO-GENERATED from scripts/tpcds/indexes.sql by gen_pg_artifacts.py.
--- mydb `ALTER TABLE ... ADD INDEX` -> PostgreSQL `CREATE INDEX`.
+-- wodenbase `ALTER TABLE ... ADD INDEX` -> PostgreSQL `CREATE INDEX`.
 
 CREATE INDEX idx_date_dim_date ON date_dim (d_date);
 CREATE INDEX idx_date_dim_year ON date_dim (d_year);

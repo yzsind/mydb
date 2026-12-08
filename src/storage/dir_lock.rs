@@ -1,6 +1,6 @@
 //! Exclusive per-data-directory lock.
 //!
-//! Prevents two `mydb` processes from opening the same `MYDB_DATA_DIR`
+//! Prevents two `wodenbase` processes from opening the same `WB_DATA_DIR`
 //! concurrently. Without it, restarting the server immediately after a
 //! `SHUTDOWN` (the ordinary "stop then start" cycle) can race the tail of
 //! the previous process's graceful shutdown: the accept listener is
@@ -20,7 +20,7 @@
 //! is to make the second open *wait for, then refuse* the directory —
 //! never to corrupt it.
 //!
-//! Mechanism: `flock(LOCK_EX | LOCK_NB)` on `<data_dir>/system/mydb.lock`.
+//! Mechanism: `flock(LOCK_EX | LOCK_NB)` on `<data_dir>/system/wodenbase.lock`.
 //! The advisory lock is tied to the open file description and released by
 //! the kernel when the fd closes — on clean `Drop`, on `abort`/crash, and
 //! (because Rust opens files `O_CLOEXEC`) across the `RESTART` in-place
@@ -64,9 +64,9 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, LockEntry>> {
 /// release the lock before giving up. A restart racing the previous
 /// process's final checkpoint only needs to wait out that checkpoint
 /// (sub-second to a few seconds for a large WAL collapse), so the default
-/// is generous; `MYDB_DATA_DIR_LOCK_WAIT_MS=0` fails fast instead.
+/// is generous; `WB_DATA_DIR_LOCK_WAIT_MS=0` fails fast instead.
 fn lock_wait() -> Duration {
-    let ms = std::env::var("MYDB_DATA_DIR_LOCK_WAIT_MS")
+    let ms = std::env::var("WB_DATA_DIR_LOCK_WAIT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(10_000);
@@ -102,12 +102,14 @@ impl DataDirLock {
     /// tests can exercise the "held by another process" timeout path
     /// deterministically without racing the process-global env var.
     pub(crate) fn acquire_with_wait(data_dir: &Path, wait: Duration) -> Result<Self, QueryError> {
+        // Reject foreign formats before creating the renamed lock file.
+        crate::storage::control::Control::validate_existing(data_dir)?;
         // Canonicalize so two spellings / symlinks of one directory map to
         // the same registry key. Falls back to the literal path if the
         // directory somehow can't be resolved (it was just created, so this
         // is defensive).
         let canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-        let lock_path = crate::storage::naming::system_dir(data_dir).join("mydb.lock");
+        let lock_path = crate::storage::naming::system_dir(data_dir).join("wodenbase.lock");
         let deadline = Instant::now() + wait;
         loop {
             {
@@ -147,7 +149,7 @@ impl DataDirLock {
                 return Err(crate::storage::error(
                     crate::error::catalog::ER_GET_ERRNO,
                     format!(
-                        "data directory {} is locked by another mydb process{holder}; \
+                        "data directory {} is locked by another wodenbase process{holder}; \
                          only one server may use a data directory at a time",
                         data_dir.display()
                     ),
@@ -276,16 +278,16 @@ mod process_tests {
 
     #[test]
     fn lock_child() {
-        let Some(root) = std::env::var_os("MYDB_LOCK_CHILD_ROOT") else {
+        let Some(root) = std::env::var_os("WB_LOCK_CHILD_ROOT") else {
             return;
         };
         let root = PathBuf::from(root);
         let lock = DataDirLock::acquire_with_wait(&root, Duration::ZERO);
-        if std::env::var_os("MYDB_LOCK_CHILD_CONTEND").is_some() {
+        if std::env::var_os("WB_LOCK_CHILD_CONTEND").is_some() {
             assert!(lock
                 .unwrap_err()
                 .message()
-                .contains("locked by another mydb process"));
+                .contains("locked by another wodenbase process"));
             return;
         }
         let _lock = lock.unwrap();
@@ -308,7 +310,7 @@ mod process_tests {
                     "storage::dir_lock::process_tests::lock_child",
                     "--nocapture",
                 ])
-                .env("MYDB_LOCK_CHILD_ROOT", root)
+                .env("WB_LOCK_CHILD_ROOT", root)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             command
@@ -317,7 +319,7 @@ mod process_tests {
         let same_process = DataDirLock::acquire_with_wait(root, Duration::ZERO).unwrap();
         let mut contender = child_command();
         assert!(contender
-            .env("MYDB_LOCK_CHILD_CONTEND", "1")
+            .env("WB_LOCK_CHILD_CONTEND", "1")
             .status()
             .unwrap()
             .success());
@@ -381,12 +383,12 @@ mod tests {
 
     #[test]
     fn foreign_holder_blocks_then_release_unblocks() {
-        // Simulate a *separate* mydb process holding the lock: a raw fd the
+        // Simulate a *separate* wodenbase process holding the lock: a raw fd the
         // in-process registry knows nothing about. This is exactly the
         // restart-races-shutdown-collapse scenario the lock exists to stop.
         let dir = tempfile::tempdir().unwrap();
         make_system_dir(dir.path());
-        let lock_path = crate::storage::naming::system_dir(dir.path()).join("mydb.lock");
+        let lock_path = crate::storage::naming::system_dir(dir.path()).join("wodenbase.lock");
         let foreign = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -404,7 +406,8 @@ mod tests {
         let err =
             DataDirLock::acquire_with_wait(dir.path(), Duration::from_millis(150)).unwrap_err();
         assert!(
-            err.message().contains("locked by another mydb process"),
+            err.message()
+                .contains("locked by another wodenbase process"),
             "unexpected error: {}",
             err.message()
         );

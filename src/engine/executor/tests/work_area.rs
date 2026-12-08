@@ -145,7 +145,7 @@ fn memory_advisor_view_is_populated() {
     let rows = rows_of(
         &engine,
         "SELECT METRIC_NAME, METRIC_VALUE, UNIT \
-         FROM information_schema.MYDB_MEMORY_ADVISOR \
+         FROM information_schema.WB_MEMORY_ADVISOR \
          WHERE METRIC_NAME IN ('memory_target_bytes', 'executor_memory_target_bytes', \
                           'work_area_utilization_pct', 'optimal_grants', \
                           'query_memory_reservation_rejections', \
@@ -171,14 +171,14 @@ fn memory_advisor_view_is_populated() {
     assert!(*value > 0, "memory_target_bytes must be positive");
 }
 
-/// information_schema.MYDB_ENGINE_STATUS exposes the work-area summary fields.
+/// information_schema.WB_ENGINE_STATUS exposes the work-area summary fields.
 #[test]
 fn show_engine_status_has_work_area_summary() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
-        panic!("information_schema.MYDB_ENGINE_STATUS did not return a result set");
+        panic!("information_schema.WB_ENGINE_STATUS did not return a result set");
     };
     let names: Vec<String> = result
         .rows
@@ -218,7 +218,7 @@ fn show_engine_status_has_work_area_summary() {
     ] {
         assert!(
             names.iter().any(|n| n == want),
-            "information_schema.MYDB_ENGINE_STATUS missing field `{want}`"
+            "information_schema.WB_ENGINE_STATUS missing field `{want}`"
         );
     }
 }
@@ -228,7 +228,7 @@ fn show_status_exposes_setop_spill_counters() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let QueryResponse::ResultSet(result) = engine
-        .execute("SHOW GLOBAL STATUS LIKE 'Mydb_setop_spill_%'")
+        .execute("SHOW GLOBAL STATUS LIKE 'Wb_setop_spill_%'")
         .unwrap()
     else {
         panic!("SHOW GLOBAL STATUS did not return a result set");

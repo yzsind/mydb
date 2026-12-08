@@ -365,8 +365,9 @@ fn execute_adaptive_hash_join(
 
     if build_too_big && limits.fallback_error {
         record_hash_join_mem_exceeded();
-        return Err(error(crate::error::catalog::ER_UNKNOWN_ERROR,
-            "hash join build side exceeds MYDB_HASH_JOIN_MEM_LIMIT_MB / MYDB_HASH_JOIN_MAX_BUILD_ROWS",
+        return Err(error(
+            crate::error::catalog::ER_UNKNOWN_ERROR,
+            "hash join build side exceeds WB_HASH_JOIN_MEM_LIMIT_MB / WB_HASH_JOIN_MAX_BUILD_ROWS",
         ));
     }
 
@@ -444,28 +445,28 @@ fn inlj_fallback_right_seq_scan(
 }
 
 fn adaptive_inlj_max_left_rows() -> usize {
-    crate::util::env::var("MYDB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS")
+    crate::util::env::var("WB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(8192)
 }
 
 fn adaptive_small_build_rows() -> usize {
-    crate::util::env::var("MYDB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS")
+    crate::util::env::var("WB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(64)
 }
 
 pub(super) fn adaptive_nlj_max_comparisons() -> u64 {
-    crate::util::env::var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS")
+    crate::util::env::var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(1_000_000)
 }
 
 fn adaptive_build_overshoot_factor() -> f64 {
-    crate::util::env::var("MYDB_ADAPTIVE_JOIN_BUILD_OVERSHOOT_FACTOR")
+    crate::util::env::var("WB_ADAPTIVE_JOIN_BUILD_OVERSHOOT_FACTOR")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 1.0)

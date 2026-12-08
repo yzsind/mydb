@@ -413,7 +413,7 @@ impl GraceRangePartitioning {
         {
             return None;
         }
-        if crate::util::env::var("MYDB_HASH_JOIN_RANGE_PARTITION").is_ok_and(|value| {
+        if crate::util::env::var("WB_HASH_JOIN_RANGE_PARTITION").is_ok_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "0" | "off" | "false" | "no"
@@ -886,7 +886,7 @@ pub(super) fn vec_grace_probe_bloom_safe(
 ) -> bool {
     super::hash_join::can_filter_hash_probe(join_type, build_is_left, null_safe)
         && !matches!(
-            crate::util::env::var("MYDB_VEC_GRACE_BLOOM")
+            crate::util::env::var("WB_VEC_GRACE_BLOOM")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -902,7 +902,7 @@ pub(super) fn push_vec_grace_probe_bloom(
     null_safe: &[bool],
 ) -> Vec<std::sync::Arc<std::sync::atomic::AtomicU64>> {
     if matches!(
-        crate::util::env::var("MYDB_VEC_GRACE_BLOOM_PUSH")
+        crate::util::env::var("WB_VEC_GRACE_BLOOM_PUSH")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),

@@ -644,7 +644,7 @@ fn build_setop_batch<'a>(
         return Ok(None);
     };
     #[cfg(test)]
-    if crate::util::env::var_os("MYDB_DEBUG_SETOP_BATCH").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_SETOP_BATCH").is_some() {
         eprintln!(
             "setop runtime left={:?} right={:?}",
             left_input

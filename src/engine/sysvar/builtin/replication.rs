@@ -282,10 +282,10 @@ pub(crate) fn register(reg: &mut Registry) {
         },
     ));
 
-    // mydb_replica_read_only — a mydb-specific flag wired into the
+    // wb_replica_read_only — a wodenbase-specific flag wired into the
     // replication module.
     reg.register(SysVar::settable(
-        SysVarDef::new("mydb_replica_read_only", Scope::Global, DataType::Bool)
+        SysVarDef::new("wb_replica_read_only", Scope::Global, DataType::Bool)
             .with_access(Access::SuperReadWrite)
             .with_doc("Reject local DDL/DML while acting as a MySQL replica."),
         |_ctx| SysVarValue::Bool(crate::replication::replica_read_only()),

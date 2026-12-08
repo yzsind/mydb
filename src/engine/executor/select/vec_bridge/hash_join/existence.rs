@@ -191,7 +191,7 @@ impl<'a> HashJoinBatchOperator<'a> {
             || !self.probe_keys.iter().all(|&column| {
                 vec_hash_join::schema_column_uses_i64_lane(self.probe.schema(), column)
             })
-            || !crate::util::env::flag("MYDB_NATIVE_PAIR_EXISTENCE", true)
+            || !crate::util::env::flag("WB_NATIVE_PAIR_EXISTENCE", true)
         {
             return Ok(false);
         }

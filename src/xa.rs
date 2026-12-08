@@ -1,6 +1,6 @@
 //! XA / distributed-transaction primitives shared across parser, executor,
 //! storage and WAL. The `Xid` type carries the MySQL XA branch identifier:
-//! `(format_id, gtrid, bqual)`. mydb only acts as the resource manager — an
+//! `(format_id, gtrid, bqual)`. wodenbase only acts as the resource manager — an
 //! external coordinator (JTA, XA driver, etc.) issues the `XA …` SQL.
 
 use serde::{Deserialize, Serialize};

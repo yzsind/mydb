@@ -6,7 +6,7 @@
 //!
 //! Each worker now maintains matched_local: Vec<bool>; the main thread OR-merges
 //! them and serially emits NULL extensions for unmatched build rows.
-//! MYDB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE=1 forces serial fallback.
+//! WB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE=1 forces serial fallback.
 //!
 //! Compare result multisets with the switch on/off for INNER, LEFT, RIGHT, and residual joins.
 
@@ -45,7 +45,7 @@ impl Drop for ScopedEnv {
 /// Smaller build and larger probe make ANALYZE select build-left for LEFT JOIN.
 /// Build has 100 rows, with each k appearing every three rows; some build rows remain unmatched.
 /// Probe has 400 rows, k=id%30, exceeding build size and the lowered test threshold.
-/// MYDB_HASH_JOIN_PARALLELISM_THRESHOLD=100 lowers the admission gate.
+/// WB_HASH_JOIN_PARALLELISM_THRESHOLD=100 lowers the admission gate.
 fn setup(engine: &StorageQueryEngine) {
     engine
         .execute("CREATE TABLE b (id INT PRIMARY KEY, k INT, v INT)")
@@ -69,13 +69,13 @@ fn setup(engine: &StorageQueryEngine) {
 
 fn diff_run(engine: &StorageQueryEngine, sql: &str) {
     // Set parallelism_threshold=100 so 100+400=500 triggers parallel probing.
-    let _g_th = ScopedEnv::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
+    let _g_th = ScopedEnv::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
 
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE", "1");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE", "1");
     let expected = sorted(rows_of(engine, sql));
     drop(_g_off);
 
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE", "0");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE", "0");
     let got = sorted(rows_of(engine, sql));
     assert_eq!(
         got, expected,

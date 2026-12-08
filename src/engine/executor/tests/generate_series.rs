@@ -93,7 +93,7 @@ fn series_exists_and_in_use_hash_keys() {
 fn series_existence_join_semantics_match_apply() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
 
-    with_test_env(&[("MYDB_PLAN_CACHE", Some("off"))], || {
+    with_test_env(&[("WB_PLAN_CACHE", Some("off"))], || {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let engine = open_test_engine(dir.path());
         engine
@@ -124,7 +124,7 @@ fn series_existence_join_semantics_match_apply() {
         "SELECT n FROM generate_series(1,4) WITH ORDINALITY a(n,pos) WHERE EXISTS (SELECT 1 FROM generate_series(1,4) WITH ORDINALITY b(m,ord) WHERE a.n=b.m AND a.pos=b.ord AND b.m>2) ORDER BY n",
         "SELECT d FROM generate_series('2026-01-01','2026-01-04',INTERVAL '1' DAY) a(d) WHERE EXISTS (SELECT 1 FROM generate_series('2026-01-01','2026-01-04',INTERVAL '2' DAY) b(d) WHERE a.d=b.d) ORDER BY d",
     ] {
-        let expected = with_test_env(&[("MYDB_DECORRELATE", Some("off"))], || {
+        let expected = with_test_env(&[("WB_DECORRELATE", Some("off"))], || {
             with_vec_mode(VecMode::Off, || rows(&engine, sql))
         });
         for mode in [VecMode::Off, VecMode::On] {

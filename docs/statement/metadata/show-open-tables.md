@@ -19,7 +19,7 @@ Shows a compatibility view of the table cache/open state.
 
 ## Result and Visibility Details
 
-This is currently a catalog-based listing of visible persistent base tables. In_use and Name_locked are both 0 because mydb does not maintain MySQL table-cache use/name-lock counters. They are not live lock counts. Inspect performance_schema.metadata_locks for actual MDL. LIKE matches Table.
+This is currently a catalog-based listing of visible persistent base tables. In_use and Name_locked are both 0 because wodenbase does not maintain MySQL table-cache use/name-lock counters. They are not live lock counts. Inspect performance_schema.metadata_locks for actual MDL. LIKE matches Table.
 
 See [ordered columns and wire types](result-columns.md#show-open-tables). Reading this metadata does not itself commit user DML.
 

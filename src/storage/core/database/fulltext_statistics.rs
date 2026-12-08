@@ -79,7 +79,7 @@ fn fulltext_document_statistics(
 }
 
 fn fulltext_temp_counter_key(owner: u64) -> String {
-    table_key("__mydb_temp", &format!("ft_counters_{owner}"))
+    table_key("__wb_temp", &format!("ft_counters_{owner}"))
 }
 
 impl Database {
@@ -112,7 +112,7 @@ impl Database {
         let mut schema = schema.as_ref().clone();
         schema.id = id;
         schema.object_id = id;
-        schema.database = "__mydb_temp".into();
+        schema.database = "__wb_temp".into();
         schema.name = format!("ft_counters_{owner}");
         let schema = Arc::new(schema);
         // Temporary paths depend only on the physical id; initialize before
@@ -791,7 +791,7 @@ impl Database {
             }
             self.commit_txn(txn.txn_id)?;
             #[cfg(test)]
-            if std::env::var_os("MYDB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
+            if std::env::var_os("WB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
                 std::process::exit(87);
             }
             Ok(())
@@ -887,7 +887,7 @@ impl Database {
             }
             self.commit_txn(txn.txn_id)?;
             #[cfg(test)]
-            if std::env::var_os("MYDB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
+            if std::env::var_os("WB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
                 std::process::exit(87);
             }
             Ok(())

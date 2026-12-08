@@ -6,8 +6,8 @@ fn audit(queries: &[(&str, &[&[&str]])]) {
         for decorrelate in [None, Some("off")] {
             with_test_env(
                 &[
-                    ("MYDB_SUBQUERY_PLAN_CACHE", cache),
-                    ("MYDB_DECORRELATE", decorrelate),
+                    ("WB_SUBQUERY_PLAN_CACHE", cache),
+                    ("WB_DECORRELATE", decorrelate),
                 ],
                 || {
                     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();

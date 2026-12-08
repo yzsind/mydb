@@ -2,7 +2,7 @@
 """Scenario-based INFORMATION_SCHEMA data differential for MySQL 8.0.46.
 
 The static fixture checks column shapes. This tool creates the same isolated
-catalog objects on Oracle MySQL and mydb, compares deterministic metadata
+catalog objects on Oracle MySQL and wodenbase, compares deterministic metadata
 projections, and then removes only its dedicated schema.
 """
 
@@ -147,13 +147,13 @@ def queries(schema: str) -> dict[str, str]:
 def main(argv: Iterable[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mysql", required=True)
-    parser.add_argument("--mydb", required=True)
+    parser.add_argument("--wb", required=True)
     parser.add_argument("--schema", default="is_compat_probe")
     parser.add_argument("--output")
     args = parser.parse_args(list(argv))
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", args.schema):
         raise SystemExit("--schema must be a simple MySQL identifier")
-    endpoints = [Endpoint("mysql", shlex.split(args.mysql)), Endpoint("mydb", shlex.split(args.mydb))]
+    endpoints = [Endpoint("mysql", shlex.split(args.mysql)), Endpoint("wodenbase", shlex.split(args.wb))]
     if not run(endpoints[0], "SELECT VERSION()")[0][0].startswith("8.0.46"):
         raise SystemExit("reference endpoint must be Oracle MySQL 8.0.46")
     report: dict[str, object] = {"schema": args.schema, "objects": {}}
@@ -162,11 +162,11 @@ def main(argv: Iterable[str]) -> int:
             setup(endpoint, args.schema)
         for name, sql in queries(args.schema).items():
             mysql_rows = run(endpoints[0], sql)
-            mydb_rows = run(endpoints[1], sql)
+            wb_rows = run(endpoints[1], sql)
             report["objects"][name] = {
-                "equal": mysql_rows == mydb_rows,
+                "equal": mysql_rows == wb_rows,
                 "mysql": mysql_rows,
-                "mydb": mydb_rows,
+                "wodenbase": wb_rows,
             }
     finally:
         for endpoint in endpoints:

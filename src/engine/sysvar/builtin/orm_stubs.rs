@@ -1,5 +1,5 @@
 //! ORM / client probe variables — `innodb_*`, `myisam_*`, `audit_*`,
-//! `keyring_*`. mydb has its own storage engine so these are not really
+//! `keyring_*`. wodenbase has its own storage engine so these are not really
 //! configurable; we return MySQL-default values so clients accept us as
 //! MySQL 8.0.
 
@@ -180,7 +180,7 @@ fn register_validate_password(reg: &mut Registry) {
         },
     ));
 
-    // authentication_policy (8.0.27+) — validated + round-trips. mydb is
+    // authentication_policy (8.0.27+) — validated + round-trips. wodenbase is
     // single-factor, so the multi-factor constraint isn't enforced; setting it
     // raises warning 1287 (accept-not-enforce) rather than silently ignoring.
     reg.register(SysVar::settable(
@@ -190,7 +190,7 @@ fn register_validate_password(reg: &mut Registry) {
             DataType::String { max_len: None },
         )
         .with_doc(
-            "Multi-factor authentication policy (validated; not enforced — mydb is single-factor).",
+            "Multi-factor authentication policy (validated; not enforced — wodenbase is single-factor).",
         ),
         |_ctx| SysVarValue::String(pol::authentication_policy()),
         |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
@@ -199,7 +199,7 @@ fn register_validate_password(reg: &mut Registry) {
                 crate::error::ConditionLevel::Warning,
                 crate::error::catalog::ER_WARN_DEPRECATED_SYNTAX,
                 "'authentication_policy' is accepted and validated but its \
-                 multi-factor constraints are not enforced (mydb authenticates \
+                 multi-factor constraints are not enforced (wodenbase authenticates \
                  with a single factor)",
             );
             Ok(())
@@ -209,11 +209,11 @@ fn register_validate_password(reg: &mut Registry) {
 
 fn register_innodb_stubs(reg: &mut Registry) {
     // MySQL exposes innodb_strict_mode as a dynamic SESSION/GLOBAL boolean.
-    // mydb does not use InnoDB, so retain and echo the value for client
+    // wodenbase does not use InnoDB, so retain and echo the value for client
     // compatibility while warning that it has no storage-engine effect.
     reg.register(SysVar::settable(
         SysVarDef::new("innodb_strict_mode", Scope::Both, DataType::Bool)
-            .with_doc("InnoDB strict-mode compatibility value (not enforced by mydb)."),
+            .with_doc("InnoDB strict-mode compatibility value (not enforced by wodenbase)."),
         |ctx| match (ctx.session, ctx.scope) {
             (Some(session), Scope::Session) => {
                 SysVarValue::Bool(session.sysvars.innodb_strict_mode)
@@ -230,7 +230,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
             crate::engine::api::push_statement_warning(
                 crate::error::ConditionLevel::Warning,
                  crate::error::catalog::ER_WARN_DEPRECATED_SYNTAX,
-                "'innodb_strict_mode' is accepted for compatibility but has no effect because mydb does not use InnoDB",
+                "'innodb_strict_mode' is accepted for compatibility but has no effect because wodenbase does not use InnoDB",
             );
             Ok(())
         },
@@ -253,7 +253,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
         let v = value.to_string();
         reg.register(SysVar::const_read_only(
             SysVarDef::new(name, Scope::Global, DataType::String { max_len: None })
-                .with_doc("InnoDB compat stub (mydb does not use InnoDB)."),
+                .with_doc("InnoDB compat stub (wodenbase does not use InnoDB)."),
             SysVarValue::String(v),
         ));
     }
@@ -272,7 +272,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
     ] {
         reg.register(SysVar::const_read_only(
             SysVarDef::new(name, Scope::Global, DataType::Bool)
-                .with_doc("InnoDB compat stub (mydb does not use InnoDB)."),
+                .with_doc("InnoDB compat stub (wodenbase does not use InnoDB)."),
             SysVarValue::Bool(value),
         ));
     }
@@ -290,7 +290,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
                     max: u64::MAX,
                 },
             )
-            .with_doc("InnoDB compat stub (mydb does not use InnoDB)."),
+            .with_doc("InnoDB compat stub (wodenbase does not use InnoDB)."),
             SysVarValue::UInt(value),
         ));
     }
@@ -348,7 +348,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
         reg.register(SysVar::settable(
             SysVarDef::new(name, Scope::Global, DataType::UInt { min: 0, max })
                 .with_select_type(select_type)
-                .with_doc("InnoDB compat stub (mydb does not use InnoDB)."),
+                .with_doc("InnoDB compat stub (wodenbase does not use InnoDB)."),
             move |_ctx| SysVarValue::UInt(cell.load(Ordering::Relaxed)),
             move |_ctx: &mut WriteCtx<'_>, v: SysVarValue| -> Result<(), QueryError> {
                 cell.store(v.as_u64().unwrap_or(0), Ordering::Relaxed);
@@ -370,7 +370,7 @@ fn register_innodb_stubs(reg: &mut Registry) {
                     max: u64::MAX as f64,
                 },
             )
-            .with_doc("InnoDB compat stub (mydb does not use InnoDB)."),
+            .with_doc("InnoDB compat stub (wodenbase does not use InnoDB)."),
             move |_ctx| SysVarValue::Double(f64::from_bits(cell.load(Ordering::Relaxed))),
             move |_ctx, value| {
                 cell.store(value.as_f64().unwrap().to_bits(), Ordering::Relaxed);
@@ -454,7 +454,7 @@ fn register_misc_stubs(reg: &mut Registry) {
         SysVarValue::String("OFF".to_string()),
     ));
 
-    // mydb does not implement encrypted tables. Expose MySQL's default as
+    // wodenbase does not implement encrypted tables. Expose MySQL's default as
     // disabled for compatibility probes, but keep the variable read-only so
     // enabling an unsupported feature cannot succeed as a silent no-op.
     reg.register(SysVar::const_read_only(
@@ -535,7 +535,7 @@ fn register_misc_stubs(reg: &mut Registry) {
     ];
     reg.register(SysVar::const_read_only(
         SysVarDef::new("schema_definition_cache", Scope::Global, DataType::UInt { min: 0, max: u64::MAX })
-            .with_doc("MySQL schema-definition cache is not used; mydb governs catalog descriptors automatically."),
+            .with_doc("MySQL schema-definition cache is not used; wodenbase governs catalog descriptors automatically."),
         SysVarValue::UInt(0),
     ));
     for &(name, default) in bool_stubs {

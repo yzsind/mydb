@@ -15,7 +15,7 @@ fn audit1128_timestamp2_decoder_preserves_unsigned_seconds() {
                 &mut ParseBuf(&bytes),
             )
             .unwrap();
-            let value = binlog_value_to_mydb(
+            let value = binlog_value_to_wodenbase(
                 &decoded,
                 &DataTypeKind::Timestamp { fsp },
                 false,
@@ -73,11 +73,11 @@ fn audit1128_enum_zero_remains_distinct_from_empty_member() {
         values: vec![String::new(), "a".into()],
     };
     assert_eq!(
-        mysql_value_to_mydb(&mysql::Value::UInt(0), &target, false, None).unwrap(),
+        mysql_value_to_wodenbase(&mysql::Value::UInt(0), &target, false, None).unwrap(),
         Value::Bytes(Vec::new())
     );
     assert_eq!(
-        mysql_value_to_mydb(&mysql::Value::UInt(1), &target, false, None).unwrap(),
+        mysql_value_to_wodenbase(&mysql::Value::UInt(1), &target, false, None).unwrap(),
         Value::String(String::new())
     );
 }
@@ -306,7 +306,7 @@ fn audit1128_enum_zero_survives_strict_storage_apply_and_keyless_identity() {
     };
     let rows = [mysql::Value::Int(0), mysql::Value::Int(1)]
         .iter()
-        .map(|v| vec![mysql_value_to_mydb(v, &target, false, None).unwrap()])
+        .map(|v| vec![mysql_value_to_wodenbase(v, &target, false, None).unwrap()])
         .collect::<Vec<_>>();
     let txn = db.begin_txn().unwrap();
     with_replication_applier(|| apply_write_rows(db, txn, "test", "t", &rows)).unwrap();

@@ -42,7 +42,7 @@ fn clock() -> &'static CoarseClock {
         // still monotone, still valid, just stale; acceptable for the
         // second-resolution consumers.
         let _ = crate::util::thread_spawn::Builder::new()
-            .name("mydb-coarse-clock".into())
+            .name("wodenbase-coarse-clock".into())
             .spawn(|| loop {
                 std::thread::sleep(TICK);
                 let c = clock();

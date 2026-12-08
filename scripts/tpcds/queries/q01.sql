@@ -1,4 +1,4 @@
--- TPC-DS Query 1 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 1 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with customer_total_return as
 (select sr_customer_sk as ctr_customer_sk
 ,sr_store_sk as ctr_store_sk

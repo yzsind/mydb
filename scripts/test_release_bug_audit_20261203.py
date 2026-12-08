@@ -99,7 +99,7 @@ def server(binary, root):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    env = dict(os.environ, MYDB_AUDIT_LOG=str(data), TMPDIR=str(root))
+    env = dict(os.environ, WB_AUDIT_LOG=str(data), TMPDIR=str(root))
     with (root / "server.log").open("wb") as log:
         process = subprocess.Popen([binary, "--host", "127.0.0.1", "--port", str(port), "--data-dir", str(data)], env=env, stdout=log, stderr=log)
         try:
@@ -136,25 +136,25 @@ def main():
     root = Path(tempfile.mkdtemp(dir=base))
     print("Artifacts:", root, flush=True)
     config = root / "zero-port.cnf"
-    config.write_text("[mydb]\nport=0\n")
+    config.write_text("[wodenbase]\nport=0\n")
     common = [binary, "--host", "127.0.0.1", "--data-dir", str(root / "invalid-startup")]
     for label, extra, env_extra in [
         ("cli", ["--port", "0"], {}),
         ("config", ["--config", str(config)], {}),
-        ("environment", [], {"MYDB_PORT": "0"}),
+        ("environment", [], {"WB_PORT": "0"}),
     ]:
         process = subprocess.run(common + extra, env=dict(os.environ, **env_extra), capture_output=True, timeout=10)
         output = process.stdout + process.stderr
         assert process.returncode != 0 and b"port" in output.lower(), (label, process.returncode, output)
     with server(binary, root) as port:
         actual = probe(port, "root")
-        # Keep mydb's direct target-FSP rounding. MySQL first rounds this
+        # Keep wodenbase's direct target-FSP rounding. MySQL first rounds this
         # source to six digits and then rounds again to whole seconds.
         assert actual["direct_rounding"] == [[
             {"type": "timedelta", "value": "0:00:00"},
             {"type": "timedelta", "value": "0:00:00"},
         ]], actual["direct_rounding"]
-        (root / "mydb-results.json").write_text(json.dumps(actual, indent=2))
+        (root / "wodenbase-results.json").write_text(json.dumps(actual, indent=2))
         connection = pymysql.connect(host="127.0.0.1", port=port, user="root", password="root")
         try:
             with connection.cursor() as cursor:
@@ -174,7 +174,7 @@ def main():
             ]], expected["direct_rounding"]
             compared_actual = {key: value for key, value in actual.items() if key != "direct_rounding"}
             compared_expected = {key: value for key, value in expected.items() if key != "direct_rounding"}
-            assert compared_actual == compared_expected, json.dumps({"mydb": actual, "mysql": expected}, indent=2)
+            assert compared_actual == compared_expected, json.dumps({"wodenbase": actual, "mysql": expected}, indent=2)
     print("PASS: startup port validation, audit status, text/prepared results, JSON syntax errors, optional MySQL differential", flush=True)
 
 

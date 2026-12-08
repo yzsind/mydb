@@ -178,7 +178,7 @@ def buffer_status(settings):
     connection = rrf.connect(settings)
     try:
         return {key: value for key, value in rrf.execute(connection, "SHOW GLOBAL STATUS")
-                if key.startswith(("Mydb_buffer_pool", "Innodb_buffer_pool", "Innodb_data_"))}
+                if key.startswith(("Wb_buffer_pool", "Innodb_buffer_pool", "Innodb_data_"))}
     finally:
         connection.close()
 
@@ -283,7 +283,7 @@ def main():
     config = json.loads(args.config.read_text())
     selected = groups(config)
     settings = dict(host="127.0.0.1", port=args.port, user="root",
-                    password=os.getenv("MYDB_PASSWORD", "root"))
+                    password=os.getenv("WB_PASSWORD", "root"))
     if args.phase == "reference":
         make_references(config, selected, settings, args.output, args.port)
         return
@@ -298,9 +298,9 @@ def main():
                     host_environment=dict(platform=platform.platform(), python=platform.python_version(),
                                           machine=platform.machine(), client_cpus=os.cpu_count()),
                     performance_environment={key: os.environ[key] for key in (
-                        "MYDB_MEMORY_TARGET", "MYDB_EXECUTOR_MEMORY_TARGET", "MYDB_BUFFER_POOL_PAGES",
-                        "MYDB_BUFFER_POOL_PREFETCH_PAGES", "MYDB_BUFFER_POOL_IO_THREADS",
-                        "MYDB_HNSW_MAPPED_NAVIGATION", "MYDB_VECTOR_BRUTE_SME") if key in os.environ},
+                        "WB_MEMORY_TARGET", "WB_EXECUTOR_MEMORY_TARGET", "WB_BUFFER_POOL_PAGES",
+                        "WB_BUFFER_POOL_PREFETCH_PAGES", "WB_BUFFER_POOL_IO_THREADS",
+                        "WB_HNSW_MAPPED_NAVIGATION", "WB_VECTOR_BRUTE_SME") if key in os.environ},
                     binaries={side: file_hash(path) for side, path in config["versions"].items()},
                     cold_mode=args.cold_mode,
                     cold_definition="fresh process; first target-query wave; " +

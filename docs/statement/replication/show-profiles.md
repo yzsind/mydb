@@ -15,7 +15,7 @@ The deprecated MySQL statement profiler syntax is recognized, but legacy profili
 
 ## Behavior, Prerequisites, and Limitations
 
-- mydb does not collect legacy statement profiles.
+- wodenbase does not collect legacy statement profiles.
 - Execution and prepared-statement metadata binding return error 1235 (`ER_NOT_SUPPORTED_YET`). Use performance_schema and EXPLAIN ANALYZE for measured execution.
 
 ## Privileges, Results, and Operational Details

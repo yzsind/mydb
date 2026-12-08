@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/logo/mydb-whale.png" alt="MyDB whale logo with layered database storage" width="256" height="256">
+<img src="assets/logo/wodenbase-whale.png" alt="wodenbase whale logo with layered database storage" width="256" height="256">
 
-# MyDB
+# wodenbase
 
 **A high-performance MySQL-compatible database for HTAP and AI agents**
 
@@ -11,18 +11,18 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 [English](README.md) · [简体中文](readme_cn.md)
 
 <p>
-  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="Join MyDB on Discord" width="224" height="40"></a>
+  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="Join wodenbase on Discord" width="224" height="40"></a>
   &nbsp;
-  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat.svg" alt="Join the MyDB WeChat group via QR code" width="224" height="40"></a>
+  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat.svg" alt="Join the wodenbase WeChat group via QR code" width="224" height="40"></a>
 </p>
 
-[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
+[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [Fast download in China](#quick-start) · [Why wodenbase](docs/why-wodenbase.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
 </div>
 
 ---
 
-MyDB is a general-purpose database built in Rust for **HTAP (hybrid
+wodenbase is a general-purpose database built in Rust for **HTAP (hybrid
 transactional/analytical processing), AI agents, and MySQL compatibility**.
 It is designed for mixed workloads that combine transactional reads and writes
 with analytical queries over the same business data. Native full-text and
@@ -34,7 +34,7 @@ interfaces give services and agents direct access to the same engine. Automatic
 Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
-This source checkout builds MyDB 1.0.8, a public preview for feature validation and controlled-environment evaluation.
+This source checkout builds wodenbase 1.0.8, a public preview for feature validation and controlled-environment evaluation.
 See the [1.0.8 release notes](docs/release-notes-1.0.8.md) for changes and upgrade requirements from 1.0.7 or earlier.
 
 | Core advantage | What it gives you |
@@ -43,11 +43,14 @@ See the [1.0.8 release notes](docs/release-notes-1.0.8.md) for changes and upgra
 | **High-performance HTAP** | Transactional reads and writes alongside analytical queries on one dataset, with parallel execution, vectorization, and automatic Zone Maps. |
 | **MySQL compatible** | Reuse MySQL clients, JDBC drivers, common SQL, and ROW/FULL binlog integration. |
 
-Read [Why MyDB](docs/why-mydb.md) for the application benefits, design choices,
+Read [Why wodenbase](docs/why-wodenbase.md) for the application benefits, design choices,
 and published evidence behind these advantages. The linked references describe
 each capability's supported scope.
 
 ## Performance evaluation
+The following measurements and CI records describe historical MyDB builds; they have not been rerun under the wodenbase name.
+
+
 
 **Over 1 million QPS on 16 CPU cores** — sysbench, November 16, 2026:
 
@@ -143,7 +146,9 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download a prebuilt package from the [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8).
+The links below point to historical MyDB 1.0.8 packages with their original binary names and formats. They do not contain this wodenbase checkout. Build wodenbase from source using [Build and connect](#build-and-connect), or package it locally with `scripts/package_release.py`.
+
+Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8).
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
@@ -153,24 +158,24 @@ Download a prebuilt package from the [MyDB 1.0.8 release page](https://github.co
 | Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
 | SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
-### Run a downloaded binary
+### Run a locally built wodenbase binary
 
-Download the package for your platform, extract it, and open a terminal in the
+Build this checkout or extract a newly built wodenbase package, then open a terminal in the
 directory containing the executable. On macOS or Linux, start it with:
 
 ```bash
-chmod +x ./mydb
-./mydb --data-dir ./data
+chmod +x ./wodenbase
+./wodenbase --data-dir ./data
 ```
 
 On WSL, prefer a data directory in the distribution's Linux filesystem, such
-as `--data-dir "$HOME/mydb-data"`. Windows-mounted drives such as `/mnt/c`
+as `--data-dir "$HOME/wodenbase-data"`. Windows-mounted drives such as `/mnt/c`
 require enforceable Linux permissions; see the [WSL guide](docs/wsl.md).
 
 On Windows, run the equivalent command in PowerShell:
 
 ```powershell
-.\mydb.exe --data-dir ./data
+.\wodenbase.exe --data-dir ./data
 ```
 
 The server listens on all IPv4 interfaces (`0.0.0.0:8738`) and stores data in `./data`. No Rust
@@ -197,8 +202,8 @@ sudo bash ./install-systemd.sh
 
 It creates a dedicated service account, a private configuration with a random
 initial root password, and the service unit. Start the service manually with
-`sudo systemctl start mydb`; optionally enable startup at boot with
-`sudo systemctl enable mydb`. See the
+`sudo systemctl start wodenbase`; optionally enable startup at boot with
+`sudo systemctl enable wodenbase`. See the
 [systemd installation guide](docs/systemd.md) for earlier packages without the
 script, existing data, installation paths, and service management.
 
@@ -210,12 +215,12 @@ database files, and the service account are preserved for a later reinstall.
 Build the independent client from a source checkout:
 
 ```bash
-cargo build --release --locked --manifest-path clients/mydb-cli/Cargo.toml
-./clients/mydb-cli/target/release/mydb-cli -h127.0.0.1 -P8738 -uroot -p test
+cargo build --release --locked --manifest-path clients/wodenbase-cli/Cargo.toml
+./clients/wodenbase-cli/target/release/wodenbase-cli -h127.0.0.1 -P8738 -uroot -p test
 ```
 
 The client provides interactive editing and completion, SQL scripts, table/TSV/
-vertical output, TLS, and query cancellation. See the [client manual](docs/mydb-cli.md).
+vertical output, TLS, and query cancellation. See the [client manual](docs/wodenbase-cli.md).
 
 ### Build and connect
 
@@ -223,12 +228,12 @@ Install Rust 1.95 or newer, a native C toolchain, Perl, and a MySQL 8.0 client;
 the shell commands below target macOS and Linux.
 
 ```bash
-git clone https://github.com/yzsind/mydb.git
-cd mydb
-cargo build --release --locked --bin mydb
+git clone https://github.com/yzsind/mydb.git wodenbase
+cd wodenbase
+cargo build --release --locked --bin wodenbase
 
-MYDB_DATA_DIR=/tmp/mydb/data \
-  ./target/release/mydb --port 8738
+WB_DATA_DIR=/tmp/mydb/data \
+  ./target/release/wodenbase --port 8738
 ```
 
 When the server is ready, connect from another terminal:
@@ -238,7 +243,7 @@ mysql -h127.0.0.1 -P8738 -uroot -proot test
 ```
 
 A fresh data directory creates `root@localhost` with password `root` and a `test`
-database. This account accepts only loopback connections. `MYDB_ROOT_PASSWORD`
+database. This account accepts only loopback connections. `WB_ROOT_PASSWORD`
 sets the initial password on first start; it does not change existing accounts.
 The default protocol port is `8738`; override it with `--port`.
 
@@ -266,24 +271,23 @@ ORDER BY revenue_rank, region;
 
 ### Docker
 
-Pull the prebuilt image from Docker Hub and run a container (stop any local
-instance using port `8738` first):
+Build the image from this checkout before using the renamed configuration. The existing Docker Hub coordinate is retained; this change does not publish a new image. Stop any local instance using port `8738` first:
 
 ```bash
-docker pull ninedata/mydb:latest
-docker volume create mydb-data
+docker build -t ninedata/mydb:latest .
+docker volume create wodenbase-data
 
-docker run -d --name mydb \
+docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
-  -v mydb-data:/var/lib/mydb \
-  -e MYDB_ROOT_PASSWORD='change-me' \
+  -v wodenbase-data:/var/lib/wodenbase \
+  -e WB_ROOT_PASSWORD='change-me' \
   ninedata/mydb:latest
 
-docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl
+docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```
 
 Enter `change-me` for the password on a fresh volume. Stop with `docker stop
-mydb` and restart with `docker start mydb`; the named volume retains the data.
+wodenbase` and restart with `docker start wodenbase`; the named volume retains the data.
 Bridge/NAT connections through the published port do not match `root@localhost` —
 create a dedicated account in that SQL session for host connections. The image
 enables TLS, `fast-alloc`, and the MySQL replication receiver by default.
@@ -299,7 +303,7 @@ verification details, Windows limitations, and distribution scope.
 
 ## Architecture
 
-![MyDB product architecture: MySQL, optional REST SQL and MCP access; shared SQL and GQL engine with online DDL, hybrid retrieval, external AI model calls, property graphs and transactional GraphRAG; native heap storage, graph adjacency indexes, Zone Maps, HNSW and IVF; MVCC transactions and time travel; unified memory, sessions, security and metadata; queryable backups, native WAL replication and MySQL ROW/FULL binlog integration](assets/mydb-architecture.svg)
+![wodenbase product architecture: MySQL, optional REST SQL and MCP access; shared SQL and GQL engine with online DDL, hybrid retrieval, external AI model calls, property graphs and transactional GraphRAG; native heap storage, graph adjacency indexes, Zone Maps, HNSW and IVF; MVCC transactions and time travel; unified memory, sessions, security and metadata; queryable backups, native WAL replication and MySQL ROW/FULL binlog integration](assets/wodenbase-architecture.svg)
 
 ## REST SQL
 
@@ -318,14 +322,14 @@ or MCP adapter. Both interfaces are enabled explicitly; HTTPS is the default.
 
 ## Built for AI Agents
 
-An agent's data needs change with every task: add a column, build an index, write embeddings, then join retrieval results back to business data. MyDB combines transactional data, retrieval, and SQL access to external models for retrieval-augmented generation (RAG), knowledge bases, and persistent agent memory.
+An agent's data needs change with every task: add a column, build an index, write embeddings, then join retrieval results back to business data. wodenbase combines transactional data, retrieval, and SQL access to external models for retrieval-augmented generation (RAG), knowledge bases, and persistent agent memory.
 
 ### Model calls in SQL: generate text and embeddings
 
 - **Text generation**: `AI_GENERATE` accepts a prompt or text message history for summarization, classification, extraction, and answer generation over selected data.
 - **Native embeddings**: `AI_EMBED` returns a FLOAT32 `VECTOR` with validated dimensions. Text and explicit image URL/BLOB inputs are supported through configured adapters; `AI_EMBED_DETAIL` also accepts batches of texts or image URLs.
-- **Local and remote services**: configure SQL connection and model objects for Ollama, OpenAI Responses, Chat Completions-compatible services, Embeddings-compatible services, DashScope multimodal embeddings, and vLLM Chat Embeddings. Model weights and inference run outside MyDB.
-- **Structured results**: generation can request JSON Schema output when the configured deployment supports it; MyDB parses and validates the result locally. `_DETAIL` functions expose model revision, provider-reported token usage, timings, and explicit call errors.
+- **Local and remote services**: configure SQL connection and model objects for Ollama, OpenAI Responses, Chat Completions-compatible services, Embeddings-compatible services, DashScope multimodal embeddings, and vLLM Chat Embeddings. Model weights and inference run outside wodenbase.
+- **Structured results**: generation can request JSON Schema output when the configured deployment supports it; wodenbase parses and validates the result locally. `_DETAIL` functions expose model revision, provider-reported token usage, timings, and explicit call errors.
 
 Ordinary filtering, joins, sorting, and `LIMIT` run before calls in the final
 SELECT projection, so applications can select the rows to enrich before
@@ -335,7 +339,7 @@ assignment. See [LLM and embedding calls](docs/ai.md) and the
 
 ### Online DDL: schemas that evolve with the task
 
-MyDB's heap tables keep row storage separate from indexes, so adding a primary
+wodenbase's heap tables keep row storage separate from indexes, so adding a primary
 key does not reorganize the heap into a clustered table. Schema versions,
 online builds, and concurrent change capture reduce interruption during
 supported schema changes:
@@ -371,7 +375,7 @@ Combined with JSONB, full-text, and structured queries, this supports semantic s
 
 ### Hybrid retrieval: keyword relevance and semantic similarity
 
-MyDB combines [BM25 full-text search](docs/fulltext-search.md), boolean search,
+wodenbase combines [BM25 full-text search](docs/fulltext-search.md), boolean search,
 and an `ngram` parser with native vector retrieval. The SQL `RRF` expression
 fuses two to eight independently ranked lists using reciprocal rank fusion,
 with configurable weights and optional per-branch score explanations. Its
@@ -390,7 +394,7 @@ depends on the data, models, and candidate windows.
 - **Model privileges**: `AI_ADMIN` manages AI objects; `AI_USE` can be granted per model independently of table read privileges.
 - **Encrypted credentials**: API keys are stored as encrypted Secrets. SQL metadata views do not expose decrypted keys; Secret DDL requires TLS.
 - **Bounded execution**: concurrency, queue, memory, request-rate, and output budgets govern model calls. Deadlines and `KILL` cancel local waits, and optional node policies restrict outbound destinations.
-- **Visibility**: `SHOW AI MODELS`, `information_schema.MYDB_AI_RUNTIME_STATUS`, and `_DETAIL` results expose configuration and execution information. `EXPLAIN` shows the external stage without calling a provider; `EXPLAIN ANALYZE` executes it.
+- **Visibility**: `SHOW AI MODELS`, `information_schema.WB_AI_RUNTIME_STATUS`, and `_DETAIL` results expose configuration and execution information. `EXPLAIN` shows the external stage without calling a provider; `EXPLAIN ANALYZE` executes it.
 
 Model calls are volatile SQL functions. They can be used in queries and DML
 inside or outside an explicit transaction. Rollback or cancellation cannot
@@ -450,7 +454,7 @@ above are illustrative values and do not share the configured model's embedding 
 
 ## High-performance HTAP
 
-MyDB is designed for HTAP mixed workloads: transactional point lookups,
+wodenbase is designed for HTAP mixed workloads: transactional point lookups,
 inserts, and updates run alongside joins, aggregation, and window queries on
 the same data. MVCC and locking provide transaction semantics, while the
 optimizer selects execution paths for different query shapes. Parallel
@@ -474,7 +478,7 @@ Query capabilities include CTEs, recursive CTEs, subquery decorrelation, set ope
 
 - **Clients and drivers**: MySQL classic protocol is supported, so the MySQL CLI, Connector/J, and other clients work; prepared statements, binary result sets, and read-only server-side cursors are included.
 - **Core SQL**: common DDL, DML, transactions, queries, functions, and privilege management are covered. Whether a given application needs no changes should be verified against your actual SQL and transaction semantics.
-- **binlog ecosystem**: MyDB can act as a MySQL binlog source or replication receiver, and downstream sync tools built on supported binlog events can ingest from it. Only **ROW/FULL** images are supported; SBR/MIXED and MINIMAL are not.
+- **binlog ecosystem**: wodenbase can act as a MySQL binlog source or replication receiver, and downstream sync tools built on supported binlog events can ingest from it. Only **ROW/FULL** images are supported; SBR/MIXED and MINIMAL are not.
 
 The full coverage map, transactional differences, and unsupported features are listed in the [MySQL 8.0 compatibility matrix](docs/mysql80-compatibility.md).
 
@@ -501,7 +505,7 @@ See the [SQL capability map](docs/mysql80-compatibility.md#select-capabilities),
 
 ## Data protection and native replication
 
-MyDB combines recovery with direct SQL inspection, giving operators and agents
+wodenbase combines recovery with direct SQL inspection, giving operators and agents
 more ways to investigate earlier data before restoring an entire instance.
 
 | Capability | What it gives you |
@@ -510,7 +514,7 @@ more ways to investigate earlier data before restoring an entire instance.
 | [Time travel](docs/mysql80-compatibility.md#time-travel-queries) | Query and join historical data with `FOR SYSTEM_TIME AS OF` within the retained history window. |
 | [Direct backup queries](docs/backup-and-recovery.md) | Open a sealed physical base read-only without copying the whole database or replaying WAL. |
 | [Online backup and PITR](docs/backup-and-recovery.md) | Capture a full instance baseline, archive subsequent WAL, verify recovery inputs, and restore by time or LSN. |
-| [Native WAL replication](docs/native-replication.md) | Maintain a MyDB standby independently of MySQL binlog, with asynchronous or semi-synchronous replication and controlled role changes. |
+| [Native WAL replication](docs/native-replication.md) | Maintain a wodenbase standby independently of MySQL binlog, with asynchronous or semi-synchronous replication and controlled role changes. |
 
 The recycle bin defaults to a seven-day retention target, subject to expiration
 and disk-pressure reclamation; triggers, foreign keys, row policies, and grants
@@ -518,8 +522,8 @@ are not restored with the table. WAL archiving is enabled separately from a full
 backup. Native role changes require external fencing of the former primary.
 
 Unified memory accounting, query budgets, cache reclamation, and spill-capable
-operators help manage resource use across these workloads. `SHOW MYDB MEMORY`,
-`SHOW MYDB MEMORY SESSIONS`, and `SHOW ENGINE MYDB STATUS` expose memory and
+operators help manage resource use across these workloads. `SHOW WB MEMORY`,
+`SHOW WB MEMORY SESSIONS`, and `SHOW ENGINE WB STATUS` expose memory and
 engine diagnostics. See [memory configuration](docs/configuration-resources.md)
 and [MVCC and locking](docs/mvcc-and-locking.md) for resource and concurrency
 behavior.
@@ -528,7 +532,7 @@ behavior.
 
 - **MySQL compatibility has explicit scope**: the classic protocol is supported, X Protocol is not; the native storage engine is not file- or plugin-ABI-compatible with InnoDB.
 - **Transaction semantics differ**: the default isolation level is `READ COMMITTED`; `REPEATABLE READ` intentionally uses MVCC snapshot isolation without InnoDB gap/next-key locks to avoid range-lock contention, insert blocking, and the associated deadlock patterns. `SERIALIZABLE` range-insert prevention uses table-level shared locks. See [MVCC and locking](docs/mvcc-and-locking.md#snapshot-lifecycle-and-isolation-levels) for the design and semantic boundaries.
-- **Replication has prerequisites**: MySQL → MyDB replication is built into every server build and requires ROW/FULL binlog on the source; native physical replication uses controlled, manual role switching with no automatic leader election.
+- **Replication has prerequisites**: MySQL → wodenbase replication is built into every server build and requires ROW/FULL binlog on the source; native physical replication uses controlled, manual role switching with no automatic leader election.
 - **Time travel has a window**: table-level `FOR SYSTEM_TIME AS OF` depends on undo retention settings, and the default retention window is `0`; queries across schema DDL boundaries are explicitly rejected.
 
 Unimplemented SQL or protocol capabilities return clear errors rather than failing silently. The detailed scope is defined by the [compatibility matrix](docs/mysql80-compatibility.md), the source, and the tests.
@@ -542,14 +546,14 @@ the matching Git tag when running a downloaded release.
 
 | Entry point | Contents |
 | --- | --- |
-| [Why MyDB](docs/why-mydb.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
+| [Why wodenbase](docs/why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
 | [Documentation index](docs/README.md) | Product, SQL, operations, and implementation docs |
 | [Feature overview](docs/feature-overview.md) | Capability map and implementation boundaries |
 | [AI model calls](docs/ai.md) / [Hybrid search](docs/hybrid-search.md) | Model setup, embeddings, generation, permissions, and retrieval fusion |
 | [SQL statements](docs/statement/README.md) / [Functions](docs/function/README.md) | Syntax, semantics, and usage examples |
 | [Partial indexes](docs/partial-indexes.md) / [Zone Maps](docs/zone-maps.md) | Predicate-qualified indexes and automatic scan pruning |
 | [Time travel](docs/time-travel.md) | Historical reads, retention, and schema boundaries |
-| [Configuration guide](docs/configuration.md) / [Config template](mydb.cnf.example) | Startup options, environment variables, and runtime settings |
+| [Configuration guide](docs/configuration.md) / [Config template](wodenbase.cnf.example) | Startup options, environment variables, and runtime settings |
 | [Data directory and recovery](docs/storage-format.md) | File roles, format compatibility, durability, and crash recovery |
 
 Product documentation under `docs/` is written in English. When documentation
@@ -560,6 +564,6 @@ compatibility matrices describe the documented scope.
 
 Submit bug reports through [GitHub Issues](https://github.com/yzsind/mydb/issues).
 Follow the [issue reporting guide](docs/reporting-issues.md) and include the exact
-MyDB version, operating system, relevant logs, and reproducible steps and scripts.
+wodenbase version, operating system, relevant logs, and reproducible steps and scripts.
 
-MyDB is licensed under the [Apache License 2.0](LICENSE).
+wodenbase is licensed under the [Apache License 2.0](LICENSE).

@@ -31,11 +31,11 @@ pub(crate) fn sampled(txn: u64) -> bool {
 #[inline]
 fn enabled() -> bool {
     #[cfg(test)]
-    return crate::util::env::var_os("MYDB_LOCK_DIAGNOSTICS").is_some();
+    return crate::util::env::var_os("WB_LOCK_DIAGNOSTICS").is_some();
     #[cfg(not(test))]
     {
         static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| crate::util::env::var_os("MYDB_LOCK_DIAGNOSTICS").is_some())
+        *ENABLED.get_or_init(|| crate::util::env::var_os("WB_LOCK_DIAGNOSTICS").is_some())
     }
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn tracing(txn: u64) -> bool {
 /// connection id in `object`. A zero scope is resolved through that connection.
 #[no_mangle]
 #[inline(never)]
-pub(crate) extern "C" fn mydb_lock_diagnostic_event(
+pub(crate) extern "C" fn wb_lock_diagnostic_event(
     kind: u64,
     scope: u64,
     txn: u64,
@@ -69,13 +69,13 @@ pub(crate) extern "C" fn mydb_lock_diagnostic_event(
 #[inline]
 pub(crate) fn event(kind: u64, scope: u64, txn: u64, object: u64, row: u64, detail: u64) {
     if tracing(txn) {
-        mydb_lock_diagnostic_event(kind, scope, txn, object, row, detail);
+        wb_lock_diagnostic_event(kind, scope, txn, object, row, detail);
     }
 }
 
 pub(crate) fn attach(txn: u64, connection: u64) {
     if enabled() {
-        mydb_lock_diagnostic_event(ATTACH, 0, txn, connection, 0, 0);
+        wb_lock_diagnostic_event(ATTACH, 0, txn, connection, 0, 0);
     }
 }
 
@@ -116,7 +116,7 @@ fn unique_event(
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let index = crate::storage::naming::normalize_name_cow(index);
         (index.as_ref(), key).hash(&mut hash);
-        mydb_lock_diagnostic_event(kind, 0, txn, table, owner, hash.finish());
+        wb_lock_diagnostic_event(kind, 0, txn, table, owner, hash.finish());
     }
 }
 
@@ -127,13 +127,13 @@ pub(crate) fn statement_begin(scope: u64, txn: u64, connection: u64, sql: &str) 
             .iter()
             .position(|candidate| word.eq_ignore_ascii_case(candidate))
             .map_or(0, |index| index as u64 + 1);
-        mydb_lock_diagnostic_event(STATEMENT_BEGIN, scope, txn, connection, 0, class);
+        wb_lock_diagnostic_event(STATEMENT_BEGIN, scope, txn, connection, 0, class);
     }
 }
 
 pub(crate) fn statement_end(scope: u64, txn: u64, connection: u64) {
     if (txn == 0 || sampled(txn)) && enabled() {
-        mydb_lock_diagnostic_event(STATEMENT_END, scope, txn, connection, 0, 0);
+        wb_lock_diagnostic_event(STATEMENT_END, scope, txn, connection, 0, 0);
     }
 }
 
@@ -150,7 +150,7 @@ impl Span {
         if !sampled(txn) || !enabled() {
             return None;
         }
-        mydb_lock_diagnostic_event(begin, scope, txn, object, 0, 0);
+        wb_lock_diagnostic_event(begin, scope, txn, object, 0, 0);
         Some(Self {
             end,
             scope,
@@ -162,7 +162,7 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
-        mydb_lock_diagnostic_event(self.end, self.scope, self.txn, self.object, 0, 0);
+        wb_lock_diagnostic_event(self.end, self.scope, self.txn, self.object, 0, 0);
     }
 }
 
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn unique_events_join_normalized_keys_and_include_uncontended_checks() {
-        let _enabled = crate::util::env::scoped_vars(&[("MYDB_LOCK_DIAGNOSTICS", Some("1"))]);
+        let _enabled = crate::util::env::scoped_vars(&[("WB_LOCK_DIAGNOSTICS", Some("1"))]);
         let txn = (1..1024).find(|txn| sampled(*txn)).unwrap();
         EVENTS.with(|events| events.borrow_mut().clear());
         unique_blocker(txn, 42, 9, "PRIMARY", &vec![1u8, 2]);
@@ -198,10 +198,10 @@ mod tests {
     #[test]
     fn diagnostic_span_closes_on_unwind_and_disabled_path_records_nothing() {
         let txn = (1..1024).find(|txn| sampled(*txn)).unwrap();
-        let _disabled = crate::util::env::scoped_vars(&[("MYDB_LOCK_DIAGNOSTICS", None)]);
+        let _disabled = crate::util::env::scoped_vars(&[("WB_LOCK_DIAGNOSTICS", None)]);
         assert!(Span::enter(READ_BEGIN, READ_END, 0, txn, 7).is_none());
         assert!(EVENTS.with(|events| events.borrow().is_empty()));
-        let _enabled = crate::util::env::scoped_vars(&[("MYDB_LOCK_DIAGNOSTICS", Some("1"))]);
+        let _enabled = crate::util::env::scoped_vars(&[("WB_LOCK_DIAGNOSTICS", Some("1"))]);
         let result = std::panic::catch_unwind(|| {
             let _span = Span::enter(READ_BEGIN, READ_END, 0, txn, 7).unwrap();
             panic!("cancel probe scope");

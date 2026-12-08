@@ -1,6 +1,6 @@
 //! MySQL 8.0-compatible `mysql` system-schema registry.
 //!
-//! These definitions are intentionally virtual. The real mydb catalog still
+//! These definitions are intentionally virtual. The real wodenbase catalog still
 //! lives in the data-dictionary heaps under reserved table ids; this module is
 //! the SQL-facing compatibility surface clients expect when introspecting
 //! `mysql.*`.
@@ -1206,7 +1206,7 @@ pub(crate) fn rows(db: &Database, table: &str) -> Result<Vec<Vec<Value>>, QueryE
         "time_zone_name" => Ok(time_zone_name_rows()),
         "time_zone_transition" => Ok(time_zone_transition_rows()),
         "time_zone_transition_type" => Ok(time_zone_transition_type_rows()),
-        // `time_zone_leap_second` stays empty: mydb tracks UTC without leap
+        // `time_zone_leap_second` stays empty: wodenbase tracks UTC without leap
         // insertion (Use_leap_seconds = 'N' for every zone), so there are no
         // corrections to report. Honest empty, not a stub.
         _ => Ok(Vec::new()),
@@ -1259,7 +1259,7 @@ fn parse_gtid_set_intervals(set: &str) -> Vec<Vec<Value>> {
 }
 
 /// `mysql.time_zone` — one row per named zone the host zoneinfo database
-/// exposes, with a stable id. `Use_leap_seconds` is always `N`: mydb reads
+/// exposes, with a stable id. `Use_leap_seconds` is always `N`: wodenbase reads
 /// the leap-free (non-`right/`) TZif variants and does no leap insertion.
 fn time_zone_rows() -> Vec<Vec<Value>> {
     crate::engine::tz::zone_catalog()
@@ -2143,9 +2143,9 @@ fn timestamp_zero() -> Value {
 
 /// `mysql.server_cost` — the optimizer's tunable per-row/temptable cost
 /// constants. The `cost_value` column is NULL unless a DBA has overridden
-/// the compiled-in default (mydb does not persist overrides here, so it is
+/// the compiled-in default (wodenbase does not persist overrides here, so it is
 /// always NULL); `default_value` carries the MySQL 8.0 compiled default so
-/// optimizer-tuning tools see the same baseline. mydb's own CBO uses its
+/// optimizer-tuning tools see the same baseline. wodenbase's own CBO uses its
 /// internal cost model (`engine/cbo/`); these rows are the MySQL-compatible
 /// surface, not a live mirror of that model.
 fn server_cost_rows() -> Vec<Vec<Value>> {
@@ -2173,7 +2173,7 @@ fn server_cost_rows() -> Vec<Vec<Value>> {
 
 /// `mysql.engine_cost` — per-engine I/O cost constants. Same NULL-override /
 /// default-baseline contract as [`server_cost_rows`]. MySQL ships the
-/// `default` engine (device_type 0) rows; mydb reports its single engine the
+/// `default` engine (device_type 0) rows; wodenbase reports its single engine the
 /// same way.
 fn engine_cost_rows() -> Vec<Vec<Value>> {
     const COSTS: &[(&str, f64)] = &[

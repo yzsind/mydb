@@ -1,9 +1,9 @@
-# `ALTER MYDB BACKUP`
+# `ALTER WB BACKUP`
 
 ## Syntax
 
 ```ebnf
-<alter-backup> ::= 'ALTER MYDB BACKUP TO' <string-literal>
+<alter-backup> ::= 'ALTER WB BACKUP TO' <string-literal>
                    'SET' <backup-option> { ',' <backup-option> }
 <backup-option> ::= 'WAL_ARCHIVE' '=' ( 'DISABLED' | 'MANUAL' | 'CONTINUOUS' )
                     | 'MAX_PENDING_WAL_BYTES' '=' <unsigned-integer>
@@ -13,7 +13,7 @@
 ## Behavior
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=MANUAL, MAX_PENDING_WAL_BYTES=17179869184;
 ```
 
@@ -28,7 +28,7 @@ and closed before retention is released. Failure preserves protection. To
 explicitly abandon the pending tail, including an unavailable repository:
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=DISABLED, DISCARD_PENDING=TRUE;
 ```
 

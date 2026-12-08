@@ -1,11 +1,11 @@
 {
   "counts": {
-    "mydb_native": 21,
+    "wb_native": 21,
     "mysql80_community": 76,
     "mysql_legacy_compat": 3,
     "mysql_optional_plugin_compat": 7
   },
-  "description": "Per-object information_schema compatibility matrix. Extra legacy, optional-plugin and mydb-native views do not weaken the 76-table supported core gate.",
+  "description": "Per-object information_schema compatibility matrix. Extra legacy, optional-plugin and wodenbase-native views do not weaken the 76-table supported core gate.",
   "oracle_mysql_baseline": "8.0.46 Community",
   "reviewed_at": "2026-11-17",
   "surfaces": [
@@ -726,9 +726,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "row_security_catalog",
-      "object": "MYDB_ROW_SECURITY_POLICIES",
+      "object": "WB_ROW_SECURITY_POLICIES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "replicated_catalog",
@@ -741,9 +741,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "ai_catalog",
-      "object": "MYDB_AI_MODELS",
+      "object": "WB_AI_MODELS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "replicated_catalog_with_node_local_key_availability",
@@ -756,9 +756,9 @@
       "visibility": "ai_use_or_model_use_or_ai_admin"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "ai_catalog",
-      "object": "MYDB_AI_CONNECTIONS",
+      "object": "WB_AI_CONNECTIONS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "replicated_catalog_with_node_local_key_availability",
@@ -771,9 +771,9 @@
       "visibility": "ai_admin"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "ai_catalog",
-      "object": "MYDB_AI_SECRETS",
+      "object": "WB_AI_SECRETS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "replicated_catalog_with_node_local_key_availability",
@@ -786,9 +786,9 @@
       "visibility": "ai_admin"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "ai_runtime",
-      "object": "MYDB_AI_RUNTIME_STATUS",
+      "object": "WB_AI_RUNTIME_STATUS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -801,9 +801,9 @@
       "visibility": "ai_admin"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_SEQUENCES",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_SEQUENCES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -816,9 +816,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "transactional_recycle_bin_catalog",
-      "object": "MYDB_RECYCLEBIN",
+      "object": "WB_RECYCLEBIN",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "source_owned_physical_replication",
@@ -831,9 +831,9 @@
       "visibility": "recyclebin_admin"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_DDL_JOBS",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_DDL_JOBS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -846,9 +846,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_INDEXES",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_INDEXES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -861,9 +861,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "prepared_xa_transactions",
-      "object": "MYDB_PREPARED_XA_TRANSACTIONS",
+      "object": "WB_PREPARED_XA_TRANSACTIONS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local_recoverable_state",
@@ -876,9 +876,9 @@
       "visibility": "xa_recover_admin"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_CURSORS",
+      "object": "WB_CURSORS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -891,9 +891,9 @@
       "visibility": "self_or_process"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_CACHES",
+      "object": "WB_CACHES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -906,9 +906,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_ENGINE_STATUS",
+      "object": "WB_ENGINE_STATUS",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -921,9 +921,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_PLAN_CACHE_ENTRIES",
+      "object": "WB_PLAN_CACHE_ENTRIES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -936,9 +936,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_MEMORY_ADVISOR",
+      "object": "WB_MEMORY_ADVISOR",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -951,9 +951,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_VECTOR_INDEXES",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_VECTOR_INDEXES",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -966,9 +966,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
+      "compatibility_class": "wb_native",
       "data_source": "node_runtime",
-      "object": "MYDB_UNDO_HISTORY",
+      "object": "WB_UNDO_HISTORY",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "node_local",
@@ -981,9 +981,9 @@
       "visibility": "process"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_TEMPORAL_HISTORY",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_TEMPORAL_HISTORY",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -996,9 +996,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_STATS_HEALTH",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_STATS_HEALTH",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -1011,9 +1011,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_ZONE_MAPS",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_ZONE_MAPS",
       "producer": "real_producer",
       "pushdown": [
         "TABLE_SCHEMA",
@@ -1030,9 +1030,9 @@
       "visibility": "object_policy"
     },
     {
-      "compatibility_class": "mydb_native",
-      "data_source": "mydb_catalog_or_runtime",
-      "object": "MYDB_ZONE_MAP_STORAGE",
+      "compatibility_class": "wb_native",
+      "data_source": "wb_catalog_or_runtime",
+      "object": "WB_ZONE_MAP_STORAGE",
       "producer": "real_producer",
       "pushdown": [],
       "replication_semantics": "classified_by_row",
@@ -1050,7 +1050,7 @@
       "object": "ndb_transid_mysql_connection_map",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the NDB engine",
+      "reason": "wodenbase does not implement the NDB engine",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1126,7 +1126,7 @@
       "object": "INNODB_CMP",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1142,7 +1142,7 @@
       "object": "INNODB_CMP_RESET",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1158,7 +1158,7 @@
       "object": "INNODB_CMPMEM",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1174,7 +1174,7 @@
       "object": "INNODB_CMPMEM_RESET",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1190,7 +1190,7 @@
       "object": "INNODB_CMP_PER_INDEX",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1206,7 +1206,7 @@
       "object": "INNODB_CMP_PER_INDEX_RESET",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement InnoDB page compression",
+      "reason": "wodenbase does not implement InnoDB page compression",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1359,7 +1359,7 @@
       "object": "INNODB_FT_INDEX_CACHE",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb has no separate InnoDB full-text cache",
+      "reason": "wodenbase has no separate InnoDB full-text cache",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1420,7 +1420,7 @@
       "object": "INNODB_SESSION_TEMP_TABLESPACES",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb has no physical per-session temporary tablespace",
+      "reason": "wodenbase has no physical per-session temporary tablespace",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "mysql80_46_exact",
@@ -1556,7 +1556,7 @@
       "object": "tp_thread_group_state",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+      "reason": "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1572,7 +1572,7 @@
       "object": "tp_thread_group_stats",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+      "reason": "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1588,7 +1588,7 @@
       "object": "tp_thread_state",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+      "reason": "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1604,7 +1604,7 @@
       "object": "connection_control_failed_login_attempts",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the Connection Control plugin",
+      "reason": "wodenbase does not implement the Connection Control plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1620,7 +1620,7 @@
       "object": "mysql_firewall_users",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the MySQL Enterprise Firewall plugin",
+      "reason": "wodenbase does not implement the MySQL Enterprise Firewall plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",
@@ -1636,7 +1636,7 @@
       "object": "mysql_firewall_whitelist",
       "producer": "honest_empty",
       "pushdown": [],
-      "reason": "mydb does not implement the MySQL Enterprise Firewall plugin",
+      "reason": "wodenbase does not implement the MySQL Enterprise Firewall plugin",
       "replication_semantics": "not_applicable",
       "schema": "information_schema",
       "shape": "extension_stable",

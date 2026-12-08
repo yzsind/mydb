@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse selected complete public examples on fresh local MyDB instances."""
+"""Rehearse selected complete public examples on fresh local wodenbase instances."""
 
 import argparse
 import json
@@ -32,7 +32,7 @@ def port():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--binary", type=Path, default=ROOT / "target/debug/mydb")
+    p.add_argument("--binary", type=Path, default=ROOT / "target/debug/wodenbase")
     p.add_argument("--output", type=Path)
     args = p.parse_args()
     import pymysql
@@ -54,12 +54,12 @@ def main():
     def start(name, sqlport, **extra):
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith("MYDB_"):
+            if key.startswith("WB_"):
                 del env[key]
         env.update(
-            MYDB_MEMORY_TARGET="512M",
-            MYDB_ROOT_PASSWORD=secret,
-            MYDB_REPL_AUTH_TOKEN="docs-local-replication-token",
+            WB_MEMORY_TARGET="512M",
+            WB_ROOT_PASSWORD=secret,
+            WB_REPL_AUTH_TOKEN="docs-local-replication-token",
             **extra,
         )
         log = (out / (name + ".log")).open("w")
@@ -123,11 +123,11 @@ def main():
         c = start(
             "a",
             sql_port,
-            MYDB_ROLE="master",
-            MYDB_REPL_PORT=str(repl_a),
-            MYDB_REST_ENABLED="ON",
-            MYDB_REST_TLS_MODE="disabled",
-            MYDB_REST_PORT=str(rest_port),
+            WB_ROLE="master",
+            WB_REPL_PORT=str(repl_a),
+            WB_REST_ENABLED="ON",
+            WB_REST_TLS_MODE="disabled",
+            WB_REST_PORT=str(rest_port),
         )
         assert "default 0.0.0.0" in subprocess.check_output(
             [str(args.binary.resolve()), "--help"], text=True
@@ -267,7 +267,7 @@ def main():
                 sys.executable,
                 str(ROOT / "scripts/vector_query_bench.py"),
                 "--engine",
-                "mydb",
+                "wodenbase",
                 "--port",
                 str(sql_port),
                 "--user",
@@ -317,14 +317,14 @@ def main():
         query(c, "DROP TABLE test.retained")
         name = query(
             c,
-            "SELECT RECYCLE_NAME FROM information_schema.MYDB_RECYCLEBIN WHERE ORIGIN_SCHEMA='test' AND ORIGIN_TABLE='retained'",
+            "SELECT RECYCLE_NAME FROM information_schema.WB_RECYCLEBIN WHERE ORIGIN_SCHEMA='test' AND ORIGIN_TABLE='retained'",
         )[0][0]
         query(c, f"RESTORE TABLE `{name}` TO test.restored")
         assert query(c, "SELECT * FROM test.restored") == ((7,),)
         query(c, "DROP TABLE test.restored")
         name = query(
             c,
-            "SELECT RECYCLE_NAME FROM information_schema.MYDB_RECYCLEBIN WHERE ORIGIN_TABLE='restored'",
+            "SELECT RECYCLE_NAME FROM information_schema.WB_RECYCLEBIN WHERE ORIGIN_TABLE='restored'",
         )[0][0]
         query(c, f"PURGE RECYCLEBIN `{name}`")
         checks.append("recycle-show-restore-purge")
@@ -333,7 +333,7 @@ def main():
             v
             for row in keyrow
             for v in row
-            if isinstance(v, str) and v.startswith("mydb_ak_")
+            if isinstance(v, str) and v.startswith("wb_ak_")
         )
         spec = json.loads((ROOT / "docs/rest-openapi.json").read_text())
 
@@ -411,19 +411,19 @@ def main():
             validate("Session" if "/sessions/" in path else "Status", json.loads(data))
         http("/api/v1/sessions/" + session["id"], method="DELETE")
         checks.append("openapi-live-json-ndjson-requests-session-status")
-        d = start("persist", port(), MYDB_MAX_CONNECTIONS="321")
+        d = start("persist", port(), WB_MAX_CONNECTIONS="321")
         assert int(query(d, "SELECT @@GLOBAL.max_connections")[0][0]) == 321
         query(d, "SET PERSIST max_connections=123")
         d.close()
         processes[-1].terminate()
         processes[-1].wait(timeout=20)
-        d = start("persist", port(), MYDB_MAX_CONNECTIONS="321")
+        d = start("persist", port(), WB_MAX_CONNECTIONS="321")
         assert int(query(d, "SELECT @@GLOBAL.max_connections")[0][0]) == 123
         query(d, "RESET PERSIST max_connections")
         d.close()
         processes[-1].terminate()
         processes[-1].wait(timeout=20)
-        d = start("persist", port(), MYDB_MAX_CONNECTIONS="321")
+        d = start("persist", port(), WB_MAX_CONNECTIONS="321")
         assert int(query(d, "SELECT @@GLOBAL.max_connections")[0][0]) == 321
         checks.append("persisted-global-overrides-environment-until-reset")
         query(c, "CREATE TABLE test.repl_check(id INT PRIMARY KEY,value INT)")
@@ -431,10 +431,10 @@ def main():
         b = start(
             "b",
             replica_port,
-            MYDB_ROLE="replica",
-            MYDB_REPL_PORT=str(repl_b),
-            MYDB_REPL_MASTER_HOST="127.0.0.1",
-            MYDB_REPL_MASTER_PORT=str(repl_a),
+            WB_ROLE="replica",
+            WB_REPL_PORT=str(repl_b),
+            WB_REPL_MASTER_HOST="127.0.0.1",
+            WB_REPL_MASTER_PORT=str(repl_a),
         )
         query(c, "INSERT INTO test.repl_check VALUES(2,20)")
 
@@ -443,10 +443,10 @@ def main():
                 cur.execute(sql)
                 return cur.fetchone()
 
-        target = int(status(c, "SHOW MYDB MASTER STATUS")["Durable_LSN"])
+        target = int(status(c, "SHOW WB MASTER STATUS")["Durable_LSN"])
         wait(
             lambda: (
-                int(status(b, "SHOW MYDB REPLICA STATUS")["Durable_Applied_LSN"])
+                int(status(b, "SHOW WB REPLICA STATUS")["Durable_Applied_LSN"])
                 >= target
             )
         )
@@ -461,10 +461,10 @@ def main():
         )
         query(c, f"DEMOTE TO REPLICA WITH MASTER='127.0.0.1:{repl_b}'")
         query(b, "INSERT INTO test.repl_check VALUES(3,30)")
-        target = int(status(b, "SHOW MYDB MASTER STATUS")["Durable_LSN"])
+        target = int(status(b, "SHOW WB MASTER STATUS")["Durable_LSN"])
         wait(
             lambda: (
-                int(status(c, "SHOW MYDB REPLICA STATUS")["Durable_Applied_LSN"])
+                int(status(c, "SHOW WB REPLICA STATUS")["Durable_Applied_LSN"])
                 >= target
             )
         )

@@ -68,7 +68,7 @@ impl TableSchema {
                         let volatile = crate::engine::expr_type::builtin_spec(&upper)
                             .is_some_and(|spec| spec.volatility == crate::engine::expr_type::Volatility::Volatile);
                         if volatile || upper.starts_with("AI_") || upper.starts_with("KEYRING_")
-                            || upper.starts_with("__MYDB_RLS_")
+                            || upper.starts_with("__WB_RLS_")
                             || matches!(upper.as_str(), "RLS_CONTEXT" | "ICU_VERSION" | "__MATCH_AGAINST") {
                             return Err(error(crate::error::catalog::ER_FUNCTIONAL_INDEX_FUNCTION_IS_NOT_ALLOWED,
                                 format!("Partial index predicate uses non-deterministic function {name}()")));

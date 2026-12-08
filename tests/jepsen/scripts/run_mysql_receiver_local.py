@@ -70,7 +70,7 @@ def main():
             options.append('--semi-sync')
         with (args.output/'receiver.log').open('w') as log:
             subprocess.run([sys.executable,str(ROOT/'scripts/test_mysql_receiver_regressions.py'),
-                            '--mydb-bin',str(args.binary),'--source-port',str(port),
+                            '--wb-bin',str(args.binary),'--source-port',str(port),
                             '--replica-port',str(replica),'--bench-rows','64','--bench-rounds','1',
                             '--output',str(args.output/'replica-evidence'), *options],
                            cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=900)

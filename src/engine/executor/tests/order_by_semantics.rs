@@ -231,7 +231,7 @@ fn union_order_by_unknown_column_rejected_1054() {
         .unwrap_err();
     assert_eq!(err.code(), 1054, "expected 1054, got {err:?}");
     // Unknown columns inside expressions may yield NULL keys or errors; MySQL reports
-    // 1054 on failed evaluation-time binding, while mydb's permissive key evaluation uses NULL.
+    // 1054 on failed evaluation-time binding, while wodenbase's permissive key evaluation uses NULL.
     // The requirement here is that legal expressions actually affect sorting, as tested above.
 }
 
@@ -324,14 +324,14 @@ fn key_encode_on_off_full_order_identical() {
 
 #[test]
 fn forced_spill_matches_in_memory_order() {
-    // MYDB_SORT_RUN_BYTES has a 1MB minimum, so 500 rows do not actually spill;
+    // WB_SORT_RUN_BYTES has a 1MB minimum, so 500 rows do not actually spill;
     // this checks configuration stability. Large spill differential tests are ignored benchmarks.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     setup_diff_table(&engine, 500);
     let sql = "SELECT id, s FROM d ORDER BY s DESC, id";
     let baseline = rows_of(engine.execute(sql).unwrap());
-    let spill = with_test_env(&[("MYDB_SORT_RUN_BYTES", Some("1048576"))], || {
+    let spill = with_test_env(&[("WB_SORT_RUN_BYTES", Some("1048576"))], || {
         rows_of(engine.execute(sql).unwrap())
     });
     assert_eq!(baseline, spill);
@@ -346,8 +346,8 @@ fn parallel_and_serial_sort_agree() {
     let serial = rows_of(engine.execute(sql).unwrap());
     let parallel = with_test_env(
         &[
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1")),
+            ("WB_PARALLEL_DEGREE", Some("4")),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("1")),
         ],
         || rows_of(engine.execute(sql).unwrap()),
     );

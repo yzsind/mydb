@@ -44,7 +44,7 @@ fn closed_window_derived_membership_filters_dimension_before_join() {
 }
 
 fn run(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {
@@ -60,10 +60,7 @@ fn run(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
 fn run_with_existence_keyset(setup: &[&str], sql: &str, enabled: bool) -> Vec<Vec<Value>> {
     let gate = if enabled { None } else { Some("off") };
     with_test_env(
-        &[
-            ("MYDB_DECORRELATE", None),
-            ("MYDB_CTE_EXISTENCE_KEYSET", gate),
-        ],
+        &[("WB_DECORRELATE", None), ("WB_CTE_EXISTENCE_KEYSET", gate)],
         || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
@@ -79,7 +76,7 @@ fn run_with_existence_keyset(setup: &[&str], sql: &str, enabled: bool) -> Vec<Ve
 }
 
 fn explain_tree(setup: &[&str], sql: &str) -> String {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {
@@ -99,7 +96,7 @@ fn explain_tree(setup: &[&str], sql: &str) -> String {
 }
 
 fn explain_analyze_tree(setup: &[&str], sql: &str) -> String {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {
@@ -570,7 +567,7 @@ fn volatile_uncorrelated_scalar_materializes_once_and_seeks_ordered_index() {
                  AND r.status='accept' \
                ORDER BY r.id LIMIT 1";
 
-    // mydb deliberately treats an uncorrelated scalar query block as one
+    // wodenbase deliberately treats an uncorrelated scalar query block as one
     // statement-scoped value even when its body contains RAND(). RAND(0)'s
     // first threshold is 1552, which is itself an accepted row and therefore
     // must become the physical PRIMARY lower bound.
@@ -583,7 +580,7 @@ fn volatile_uncorrelated_scalar_materializes_once_and_seeks_ordered_index() {
     };
     assert_eq!(result.rows, vec![vec![Value::Int(1552)]]);
     let row_oracle = with_test_env(
-        &[("MYDB_DECORRELATE", None), ("MYDB_VECTORIZED", Some("off"))],
+        &[("WB_DECORRELATE", None), ("WB_VECTORIZED", Some("off"))],
         || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
@@ -945,9 +942,9 @@ fn grouped_count_witness_matches_full_aggregation_and_observable_counts() {
         let rows = |mode| {
             with_test_env(
                 &[
-                    ("MYDB_GROUP_COUNT_WITNESS", Some(mode)),
-                    ("MYDB_VECTORIZED", Some("on")),
-                    ("MYDB_CTE_PARALLEL_MATERIALIZE", Some("off")),
+                    ("WB_GROUP_COUNT_WITNESS", Some(mode)),
+                    ("WB_VECTORIZED", Some("on")),
+                    ("WB_CTE_PARALLEL_MATERIALIZE", Some("off")),
                 ],
                 || {
                     let QueryResponse::ResultSet(rs) = engine.execute(&sql).unwrap() else {
@@ -975,7 +972,7 @@ fn grouped_count_witness_matches_full_aggregation_and_observable_counts() {
     let sql="WITH g AS (SELECT DISTINCT k FROM witnesses GROUP BY k,d HAVING COUNT(*)>4 ORDER BY COUNT(*)) SELECT a.k FROM g a JOIN g b ON a.k<=>b.k";
     let before = HITS.load(Relaxed);
     for mode in ["off", "on"] {
-        let error = with_test_env(&[("MYDB_GROUP_COUNT_WITNESS", Some(mode))], || {
+        let error = with_test_env(&[("WB_GROUP_COUNT_WITNESS", Some(mode))], || {
             engine.execute(sql)
         })
         .unwrap_err();
@@ -996,9 +993,9 @@ fn grouped_count_witness_matches_full_aggregation_and_observable_counts() {
         let run = |mode| {
             with_test_env(
                 &[
-                    ("MYDB_GROUP_COUNT_WITNESS", Some(mode)),
-                    ("MYDB_VECTORIZED", Some("on")),
-                    ("MYDB_CTE_PARALLEL_MATERIALIZE", Some("off")),
+                    ("WB_GROUP_COUNT_WITNESS", Some(mode)),
+                    ("WB_VECTORIZED", Some("on")),
+                    ("WB_CTE_PARALLEL_MATERIALIZE", Some("off")),
                 ],
                 || {
                     let QueryResponse::ResultSet(rs) = engine.execute(&sql).unwrap() else {

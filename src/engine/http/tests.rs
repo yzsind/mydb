@@ -89,7 +89,7 @@ fn http_limits_are_strict_and_call_limits_only_tighten() {
     ] {
         assert!(request(v).is_err());
     }
-    crate::util::env::with_vars(&[("MYDB_HTTP_MAX_INFLIGHT", Some("garbage"))], || {
+    crate::util::env::with_vars(&[("WB_HTTP_MAX_INFLIGHT", Some("garbage"))], || {
         assert!(config::Limits::load().is_err())
     });
 }
@@ -124,7 +124,7 @@ fn http_policy_failed_reload_keeps_the_published_generation() {
     let p = dir.path().join("policy.json");
     std::fs::write(&p, r#"{"version":1,"egress":{"allowed_origins":[]}}"#).unwrap();
     crate::util::env::with_vars(
-        &[("MYDB_HTTP_LOCAL_CONFIG", Some(p.to_str().unwrap()))],
+        &[("WB_HTTP_LOCAL_CONFIG", Some(p.to_str().unwrap()))],
         || {
             let first = config::reload().unwrap();
             assert!(first.current());
@@ -154,7 +154,7 @@ fn http_tls_errors_survive_io_wrappers_without_message_matching() {
 #[test]
 fn http_text_detection_keeps_node_controls_outside_request_admission() {
     for sql in [
-        "SET GLOBAL mydb_http_enabled=OFF",
+        "SET GLOBAL wb_http_enabled=OFF",
         "SHOW HTTP STATUS",
         "SELECT http_get FROM t",
     ] {
@@ -187,7 +187,7 @@ fn prepared_process_redaction_uses_the_cached_verdict() {
 
 #[test]
 fn http_null_inputs_need_no_runtime_or_network_admission() {
-    crate::util::env::with_vars(&[("MYDB_HTTP_MAX_INFLIGHT", Some("invalid"))], || {
+    crate::util::env::with_vars(&[("WB_HTTP_MAX_INFLIGHT", Some("invalid"))], || {
         assert_eq!(call("HTTP_GET", &[Value::Null]).unwrap(), Value::Null);
         assert_eq!(
             call(

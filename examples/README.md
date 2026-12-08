@@ -18,13 +18,13 @@ failure.
 
 ## Running Python, Go, C++, and Rust
 
-Start a local mydb instance from the repository root. The Java example can use
+Start a local wodenbase instance from the repository root. The Java example can use
 the same server:
 
 ```bash
 cargo build
-MYDB_DATA_DIR=/tmp/mydb/client-example-data \
-  ./target/debug/mydb --host 127.0.0.1 --port 4837
+WB_DATA_DIR=/tmp/mydb/client-example-data \
+  ./target/debug/wodenbase --host 127.0.0.1 --port 4837
 ```
 
 In another terminal, install the Python dependencies and run all four languages:
@@ -33,7 +33,7 @@ In another terminal, install the Python dependencies and run all four languages:
 python3 -m venv /tmp/mydb/client-example-venv
 /tmp/mydb/client-example-venv/bin/python -m pip install -r examples/python/requirements.txt
 export PYTHON=/tmp/mydb/client-example-venv/bin/python
-export MYDB_PORT=4837
+export WB_PORT=4837
 bash examples/run_client_demo.sh all
 ```
 
@@ -46,15 +46,15 @@ compiler and linker flags from `pkg-config mysqlclient`, falling back to
 installation. Missing tools, missing dependencies, and failed checks cause the
 script to report an error and exit.
 
-All four languages read `MYDB_HOST` (default `127.0.0.1`), `MYDB_PORT` (default
-`8738`), `MYDB_USER` (default `root`), `MYDB_PASSWORD` (default `root`; an empty
-password is allowed), and `MYDB_DB` (default `test`). The initial database must
+All four languages read `WB_HOST` (default `127.0.0.1`), `WB_PORT` (default
+`8738`), `WB_USER` (default `root`), `WB_PASSWORD` (default `root`; an empty
+password is allowed), and `WB_DB` (default `test`). The initial database must
 exist. The account needs privileges to create/drop databases, perform table and
 index DDL, read/write data, and create/execute/drop stored procedures. Defaults
-require TLS and accept mydb's temporary self-signed certificate for local use.
+require TLS and accept wodenbase's temporary self-signed certificate for local use.
 They do not verify server identity. For remote use, configure a trusted CA and
 hostname verification in the respective client. Java-specific
-`MYDB_JDBC_*` variables do not affect the other languages.
+`WB_JDBC_*` variables do not affect the other languages.
 
 Rust enables the mysql crate's `native-tls` feature, using the platform TLS
 backend. On Linux, install the OpenSSL development libraries and `pkg-config`.
@@ -94,14 +94,14 @@ To include these four complete examples in the compatibility matrix, prepare all
 dependencies first and enable them explicitly:
 
 ```bash
-MYDB_PORT=4837 MYDB_CLIENT_DEMOS=1 bash scripts/run_client_compat_matrix.sh
+WB_PORT=4837 WB_CLIENT_DEMOS=1 bash scripts/run_client_compat_matrix.sh
 ```
 
 ## Java JDBC Examples
 
 [java/JdbcDemo.java](java/JdbcDemo.java) is a complete runnable example with result
 checks. [java/JdbcSelectOne.java](java/JdbcSelectOne.java) is a minimal connection
-probe that executes only `SELECT 1`. When `MYDB_CONNECTOR_J_JAR` is set,
+probe that executes only `SELECT 1`. When `WB_CONNECTOR_J_JAR` is set,
 `scripts/run_client_compat_matrix.sh` compiles and runs both programs.
 
 ### Coverage
@@ -129,19 +129,19 @@ use the printed database name to clean it up manually.
 Requires JDK 8+ and a MySQL Connector/J 8.x or 9.x jar. Supply the jar yourself;
 the example does not download dependencies automatically.
 
-Start mydb from the repository root:
+Start wodenbase from the repository root:
 
 ```bash
 cargo build
-MYDB_DATA_DIR=/tmp/mydb/jdbc-example-data \
-  ./target/debug/mydb --host 127.0.0.1 --port 4837
+WB_DATA_DIR=/tmp/mydb/jdbc-example-data \
+  ./target/debug/wodenbase --host 127.0.0.1 --port 4837
 ```
 
 Run the example in another terminal:
 
 ```bash
-export MYDB_CONNECTOR_J_JAR=/absolute/path/mysql-connector-j-8.4.0.jar
-MYDB_PORT=4837 bash examples/run_java_demo.sh
+export WB_CONNECTOR_J_JAR=/absolute/path/mysql-connector-j-8.4.0.jar
+WB_PORT=4837 bash examples/run_java_demo.sh
 ```
 
 The script compiles the source with UTF-8 encoding, places class files in an
@@ -152,12 +152,12 @@ exit status.
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
-| `MYDB_CONNECTOR_J_JAR` | Required | Path to the Connector/J jar; needed only by the runner script |
-| `MYDB_HOST` / `MYDB_PORT` | `127.0.0.1` / `8738` | Server address |
-| `MYDB_USER` / `MYDB_PASSWORD` | `root` / `root` | Credentials; an empty password is allowed |
-| `MYDB_DB` | `test` | Database used for the initial connection |
-| `MYDB_JDBC_SERVER_PREPARED` | `true` | Sets `useServerPrepStmts`; accepts only `true` / `false`. Silent client-preparation fallback for unsupported statements is disabled |
-| `MYDB_JDBC_URL` | Constructed from the address and database above | Optional complete JDBC URL; can add or override connection properties |
+| `WB_CONNECTOR_J_JAR` | Required | Path to the Connector/J jar; needed only by the runner script |
+| `WB_HOST` / `WB_PORT` | `127.0.0.1` / `8738` | Server address |
+| `WB_USER` / `WB_PASSWORD` | `root` / `root` | Credentials; an empty password is allowed |
+| `WB_DB` | `test` | Database used for the initial connection |
+| `WB_JDBC_SERVER_PREPARED` | `true` | Sets `useServerPrepStmts`; accepts only `true` / `false`. Silent client-preparation fallback for unsupported statements is disabled |
+| `WB_JDBC_URL` | Constructed from the address and database above | Optional complete JDBC URL; can add or override connection properties |
 
 The password is read from an environment variable, so it need not appear in
 source code or command-line arguments. The examples leave `sslMode` and
@@ -177,15 +177,15 @@ encryption during negotiation. Do not add `useSSL=false` or `sslMode=DISABLED`.
 Both JDBC examples check the session's `Ssl_cipher` and reject unencrypted
 sessions.
 
-For remote connections, use `MYDB_JDBC_URL` to configure
+For remote connections, use `WB_JDBC_URL` to configure
 `sslMode=VERIFY_IDENTITY`, trusted certificates, and other properties; see
 [TLS configuration](../docs/configuration.md#tls).
 
 Verify server-side and client-side preparation separately:
 
 ```bash
-MYDB_PORT=4837 MYDB_JDBC_SERVER_PREPARED=true bash examples/run_java_demo.sh
-MYDB_PORT=4837 MYDB_JDBC_SERVER_PREPARED=false bash examples/run_java_demo.sh
+WB_PORT=4837 WB_JDBC_SERVER_PREPARED=true bash examples/run_java_demo.sh
+WB_PORT=4837 WB_JDBC_SERVER_PREPARED=false bash examples/run_java_demo.sh
 ```
 
 The transaction example keeps DDL outside business transactions, explicitly calls

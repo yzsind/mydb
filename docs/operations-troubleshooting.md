@@ -10,15 +10,15 @@ disabled collector does not prove absence of a problem.
 | Slow SQL | EXPLAIN ANALYZE, mysql.slow_log | Inspect actual rows, estimates, access paths and spill; ANALYZE TABLE if statistics are stale |
 | Data-lock wait | information_schema.INNODB_TRX / INNODB_LOCK_WAITS | Identify blocker transaction and its owner; finish or cancel deliberately |
 | DDL wait | performance_schema.metadata_locks | Check long transactions, explicit table locks and pending MDL |
-| Memory admission 1037 | SHOW MYDB MEMORY, SHOW MYDB MEMORY SESSIONS | Reduce concurrent work or per-query footprint; inspect OS/container capacity |
-| Spill / temporary I/O | SHOW GLOBAL STATUS LIKE 'Mydb_setop_spill%' | Compare counter deltas and plans, verify temporary-disk headroom |
-| WAL growth | SHOW ENGINE MYDB STATUS; replication and backup status | Find retaining transactions, replicas or archive obligations before cleanup |
-| Replica behind | SHOW MYDB REPLICA STATUS / SHOW REPLICA STATUS | Inspect error and progress watermarks; do not compare a native LSN to a binlog position |
-| Backup failed | SHOW MYDB BACKUP JOBS; SHOW MYDB BACKUP STATUS | Inspect Error/Phase and archive health, then rehearse recovery |
-| Recycle-bin pressure | SHOW RECYCLEBIN; Mydb_recyclebin counters | Inspect expiration, pressure and cleanup failures; retention is not a backup guarantee |
-| Historical read fails | MYDB_TEMPORAL_HISTORY; mydb_undo_retention_ms | Check the earliest available time and structural epoch; retention increases cannot restore purged versions. See [time travel](time-travel.md) |
-| Zone Map pruning absent | EXPLAIN; MYDB_ZONE_MAP_STORAGE | Check coverage, LAST_ERROR, switches and selectivity; conservative fallback preserves results. See [Zone Maps](zone-maps.md) |
-| Local writes rejected after receiver setup | @@GLOBAL.mydb_replica_read_only; SHOW REPLICA STATUS | Configuring a channel enables the guard before START; STOP alone can leave it enabled. Finish [cutover checks](mysql-migration.md#validate-and-switch) before allowing independent writes |
+| Memory admission 1037 | SHOW WB MEMORY, SHOW WB MEMORY SESSIONS | Reduce concurrent work or per-query footprint; inspect OS/container capacity |
+| Spill / temporary I/O | SHOW GLOBAL STATUS LIKE 'Wb_setop_spill%' | Compare counter deltas and plans, verify temporary-disk headroom |
+| WAL growth | SHOW ENGINE WB STATUS; replication and backup status | Find retaining transactions, replicas or archive obligations before cleanup |
+| Replica behind | SHOW WB REPLICA STATUS / SHOW REPLICA STATUS | Inspect error and progress watermarks; do not compare a native LSN to a binlog position |
+| Backup failed | SHOW WB BACKUP JOBS; SHOW WB BACKUP STATUS | Inspect Error/Phase and archive health, then rehearse recovery |
+| Recycle-bin pressure | SHOW RECYCLEBIN; Wb_recyclebin counters | Inspect expiration, pressure and cleanup failures; retention is not a backup guarantee |
+| Historical read fails | WB_TEMPORAL_HISTORY; wb_undo_retention_ms | Check the earliest available time and structural epoch; retention increases cannot restore purged versions. See [time travel](time-travel.md) |
+| Zone Map pruning absent | EXPLAIN; WB_ZONE_MAP_STORAGE | Check coverage, LAST_ERROR, switches and selectivity; conservative fallback preserves results. See [Zone Maps](zone-maps.md) |
+| Local writes rejected after receiver setup | @@GLOBAL.wb_replica_read_only; SHOW REPLICA STATUS | Configuring a channel enables the guard before START; STOP alone can leave it enabled. Finish [cutover checks](mysql-migration.md#validate-and-switch) before allowing independent writes |
 | Source-build startup rejects a released directory | Exact binary identity and storage-format registry | Current source and released 1.0.2 differ in catalog format despite sharing a version string; use [logical migration](changing-versions.md) |
 
 ## Ready-to-run snapshots
@@ -30,10 +30,10 @@ SELECT * FROM information_schema.INNODB_LOCK_WAITS;
 SELECT object_schema, object_name, lock_type, lock_status, owner_thread_id
 FROM performance_schema.metadata_locks
 WHERE lock_status IN ('GRANTED','PENDING');
-SHOW MYDB MEMORY;
-SHOW GLOBAL STATUS LIKE 'Mydb_setop_spill%';
-SHOW GLOBAL STATUS LIKE 'Mydb_recyclebin%';
-SHOW ENGINE MYDB STATUS;
+SHOW WB MEMORY;
+SHOW GLOBAL STATUS LIKE 'Wb_setop_spill%';
+SHOW GLOBAL STATUS LIKE 'Wb_recyclebin%';
+SHOW ENGINE WB STATUS;
 ```
 
 Sample cumulative counters twice and compute deltas over a known time interval.

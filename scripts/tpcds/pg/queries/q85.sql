@@ -1,4 +1,4 @@
--- TPC-DS Query 85 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 85 (adapted for PostgreSQL from the wodenbase suite)
 select  substr(r_reason_desc,1,20)
        ,avg(ws_quantity)
        ,avg(wr_refunded_cash)

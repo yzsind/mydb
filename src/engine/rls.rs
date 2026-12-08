@@ -1420,7 +1420,7 @@ pub fn predicate(
             .filter(|settings| !settings.matches_current())
         {
             expression = Expr::Function {
-                name: "__MYDB_RLS_SETTINGS".into(),
+                name: "__WB_RLS_SETTINGS".into(),
                 args: vec![
                     Expr::Literal(Literal::String(
                         serde_json::to_string(settings)
@@ -1643,7 +1643,7 @@ pub fn scan_filter(
                 if original.eq_ignore_ascii_case(self.alias) {
                     let replacement = loop {
                         self.next_alias += 1;
-                        let candidate = format!("__mydb_rls_inner_{}", self.next_alias);
+                        let candidate = format!("__wb_rls_inner_{}", self.next_alias);
                         if !self.reserved.contains(&candidate) {
                             break candidate;
                         }
@@ -1756,7 +1756,7 @@ pub fn scan_filter(
     );
     if guarded {
         policy = Expr::Function {
-            name: "__MYDB_RLS_GUARD".into(),
+            name: "__WB_RLS_GUARD".into(),
             args: vec![Expr::Literal(Literal::UInt(table.id)), policy],
             distinct: false,
         };

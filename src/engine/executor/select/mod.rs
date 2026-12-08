@@ -1559,7 +1559,7 @@ fn source_to_plan_rows(
 ) -> Result<Vec<self::plan::PlanRow>, QueryError> {
     // Strip a leading database qualifier so the in-memory join can resolve
     // both `t.col` (user-written) and `test.t.col` if needed; PlanField.table
-    // for real tables in mydb stores the bare table name.
+    // for real tables in wodenbase stores the bare table name.
     let bare_table = source
         .table_name
         .rsplit_once('.')
@@ -5219,17 +5219,17 @@ pub(super) fn describe_statement_columns<'q>(
         crate::parser::QueryRef::Other(Statement::ShowEngines) => {
             Ok(show_engines_result().columns())
         }
-        crate::parser::QueryRef::Other(Statement::ShowEngineMydbStatus) => {
-            Ok(show_engine_mydb_status_columns())
+        crate::parser::QueryRef::Other(Statement::ShowEngineWbStatus) => {
+            Ok(show_engine_wb_status_columns())
         }
-        crate::parser::QueryRef::Other(Statement::ShowMydbMemory) => {
+        crate::parser::QueryRef::Other(Statement::ShowWbMemory) => {
             Ok(crate::engine::memory_status::summary_columns())
         }
-        crate::parser::QueryRef::Other(Statement::ShowMydbMemorySessions) => {
+        crate::parser::QueryRef::Other(Statement::ShowWbMemorySessions) => {
             Ok(crate::engine::memory_status::session_columns())
         }
         crate::parser::QueryRef::Other(Statement::ShowEngine { .. }) => {
-            Ok(show_engine_mydb_status_columns())
+            Ok(show_engine_wb_status_columns())
         }
         crate::parser::QueryRef::Other(Statement::ShowPlugins) => {
             Ok(show_plugins_result().columns())
@@ -6346,7 +6346,7 @@ fn try_bridge_scalar_derived_parallel(
         return Ok(None);
     }
     fn enabled() -> bool {
-        crate::util::env::var("MYDB_SCALAR_DERIVED_PARALLEL")
+        crate::util::env::var("WB_SCALAR_DERIVED_PARALLEL")
             .map(|value| {
                 !matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -6455,7 +6455,7 @@ fn try_bridge_scalar_derived_parallel(
 
     // The outer pool already consumes the statement's full parallel budget.
     // Force each independent scalar job to one inner scheduler worker so the
-    // two levels never multiply MYDB_PARALLEL_DEGREE.
+    // two levels never multiply WB_PARALLEL_DEGREE.
     let context =
         self::execution_context::ExecutionContext::capture(txn).with_scheduler_parallelism(1);
     let queue = std::sync::Mutex::new(jobs.into_iter().collect::<std::collections::VecDeque<_>>());
@@ -6599,7 +6599,7 @@ pub(super) fn extract_window_topk_filter(filter: &Expr) -> Option<(String, usize
         match e {
             Expr::Literal(Literal::Int(v)) => Some(*v),
             Expr::Literal(Literal::UInt(v)) => i64::try_from(*v).ok(),
-            // Auto-parameterization (MYDB_AUTO_PARAMETERIZE) folds the WHERE
+            // Auto-parameterization (WB_AUTO_PARAMETERIZE) folds the WHERE
             // literal into a placeholder; resolve it against the params bound
             // for this execution.
             Expr::Placeholder(idx) => crate::engine::params::current_param(*idx)
@@ -7176,7 +7176,7 @@ pub(super) fn refresh_stale_stats_for_select(
 pub(super) fn refresh_stats_on_select() -> bool {
     static REFRESH: OnceLock<bool> = OnceLock::new();
     *REFRESH.get_or_init(|| {
-        crate::util::env::var("MYDB_REFRESH_STATS_ON_SELECT")
+        crate::util::env::var("WB_REFRESH_STATS_ON_SELECT")
             .map(|value| {
                 matches!(
                     value.to_ascii_lowercase().as_str(),

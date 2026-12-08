@@ -1,4 +1,4 @@
--- TPC-DS Query 78 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 78 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with ws as
   (select d_year AS ws_sold_year, ws_item_sk,
     ws_bill_customer_sk ws_customer_sk,

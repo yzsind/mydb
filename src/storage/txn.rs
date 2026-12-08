@@ -2459,14 +2459,14 @@ impl DurabilityWorker {
         shared
             .durable_lsn
             .store(log.lock().durable_lsn(), Ordering::Release);
-        let writer = std::env::var("MYDB_WAL_WRITER")
+        let writer = std::env::var("WB_WAL_WRITER")
             .is_ok_and(|v| matches!(v.as_str(), "1" | "on" | "true"))
             .then(|| crate::wal::WalWriter::start(Arc::clone(&log)));
         let worker = Arc::clone(&shared);
         let worker_log = Arc::clone(&log);
         let log_state = log.lock().state_atomics();
         let handle = thread::Builder::new()
-            .name("mydb-wal-durable".to_string())
+            .name("wodenbase-wal-durable".to_string())
             .spawn(move || loop {
                 let mut state = worker.state.lock();
                 while state.syncing || (state.pending.is_empty() && !state.stopping) {
@@ -2620,7 +2620,7 @@ impl Drop for DurabilityWorker {
 pub(crate) fn durability_worker_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_DURABILITY_WORKER")
+        std::env::var("WB_DURABILITY_WORKER")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
     })
@@ -2633,13 +2633,13 @@ pub(crate) fn durability_worker_enabled() -> bool {
 /// as a net throughput *loss* when the sysbench driver shares the host. On a
 /// dedicated server (driver on a separate machine, spare cores) a small budget
 /// can avoid the futex round trip for a ~30µs fsync — set
-/// `MYDB_GROUP_COMMIT_SPIN=<iterations>` to opt in. The lock-free durable-LSN
+/// `WB_GROUP_COMMIT_SPIN=<iterations>` to opt in. The lock-free durable-LSN
 /// fast path (a single atomic read before the `state` mutex) is always on and
 /// independent of this budget.
 fn group_commit_spin_budget() -> u32 {
     static BUDGET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
-        std::env::var("MYDB_GROUP_COMMIT_SPIN")
+        std::env::var("WB_GROUP_COMMIT_SPIN")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0)
@@ -2649,7 +2649,7 @@ fn group_commit_spin_budget() -> u32 {
 pub(crate) fn group_commit_target_max() -> u64 {
     static TARGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *TARGET.get_or_init(|| {
-        std::env::var("MYDB_GROUP_COMMIT_TARGET_MAX")
+        std::env::var("WB_GROUP_COMMIT_TARGET_MAX")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|v| *v > 0)
@@ -2765,7 +2765,7 @@ pub struct GroupCommitStats {
     pub follower_wait_max_us: u64,
     pub sync_op_max_us: u64,
     /// Snapshot of the EMA the adaptive window reads. Exposed via
-    /// `SHOW ENGINE MYDB STATUS` for the perf-debug case where the
+    /// `SHOW ENGINE WB STATUS` for the perf-debug case where the
     /// raw `avg_group_commit_size` rounds to 1 but the EMA can be
     /// 0.5 / 0.75 / 1.4 etc. and the adaptive policy depends on the
     /// exact bucket.
@@ -2853,10 +2853,10 @@ fn adaptive_window_for_state_enabled(
 
 /// Startup default for the adaptive-window policy. Runtime state lives in
 /// `RuntimeStorageConfig::group_commit_adaptive` (settable via
-/// `SET GLOBAL mydb_group_commit_adaptive`); this only seeds it from the
+/// `SET GLOBAL wb_group_commit_adaptive`); this only seeds it from the
 /// environment at open time.
 pub(crate) fn adaptive_group_commit_env_default() -> bool {
-    crate::util::env::var("MYDB_GROUP_COMMIT_ADAPTIVE")
+    crate::util::env::var("WB_GROUP_COMMIT_ADAPTIVE")
         .map(|value| {
             !matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -2867,14 +2867,14 @@ pub(crate) fn adaptive_group_commit_env_default() -> bool {
 }
 
 /// Differential-oracle switch for the M1 high-water release. Default ON.
-/// `MYDB_GC_HIGH_WATER=0` (or `off`/`false`/`no`) makes the coordinator advance
+/// `WB_GC_HIGH_WATER=0` (or `off`/`false`/`no`) makes the coordinator advance
 /// `durable_lsn` only to the batch snapshot LSN — the pre-M1 behavior — so a
 /// benchmark can A/B the fsync savings. Process-level (cached), test/bench aid.
 fn high_water_release_enabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
         !matches!(
-            crate::util::env::var("MYDB_GC_HIGH_WATER")
+            crate::util::env::var("WB_GC_HIGH_WATER")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -2886,31 +2886,28 @@ fn high_water_release_enabled() -> bool {
 fn group_commit_stall_attribution_enabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        [
-            "MYDB_GROUP_COMMIT_STALL_ATTRIBUTION",
-            "MYDB_STALL_ATTRIBUTION",
-        ]
-        .iter()
-        .any(|name| {
-            crate::util::env::var(name)
-                .map(|value| {
-                    matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "1" | "on" | "true" | "yes"
-                    )
-                })
-                .unwrap_or(false)
-        })
+        ["WB_GROUP_COMMIT_STALL_ATTRIBUTION", "WB_STALL_ATTRIBUTION"]
+            .iter()
+            .any(|name| {
+                crate::util::env::var(name)
+                    .map(|value| {
+                        matches!(
+                            value.to_ascii_lowercase().as_str(),
+                            "1" | "on" | "true" | "yes"
+                        )
+                    })
+                    .unwrap_or(false)
+            })
     })
 }
 
 /// Maximum number of row + unique-key locks the manager will hold across all
 /// transactions before refusing further bulk acquisitions. `0` (the default)
 /// means unlimited. Read fresh per batch — not cached in a `OnceLock` — so it
-/// honours runtime `MYDB_MAX_LOCKS` changes and test overrides; the lookup is
+/// honours runtime `WB_MAX_LOCKS` changes and test overrides; the lookup is
 /// one env read per *batch* (never per row), negligible next to locking N rows.
 fn max_locks() -> usize {
-    crate::util::env::var("MYDB_MAX_LOCKS")
+    crate::util::env::var("WB_MAX_LOCKS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0)
@@ -4921,7 +4918,7 @@ impl LockManager {
         self.acquire_row_lock(txn_id, table_id, row_id, false)
     }
 
-    /// Lock-table capacity guard. `MYDB_MAX_LOCKS` caps the total number of
+    /// Lock-table capacity guard. `WB_MAX_LOCKS` caps the total number of
     /// row + unique-key locks held across all transactions; `0` (the default)
     /// means unlimited. A bulk acquisition that would exceed the cap fails with
     /// MySQL 1206 rather than growing the in-memory lock table until the
@@ -7576,7 +7573,7 @@ mod group_commit_tests {
     #[test]
     fn unique_integer_range_overlap_falls_back_before_capacity_check() {
         let mut manager = LockManager::default();
-        crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("10"))], || {
+        crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("10"))], || {
             assert!(manager
                 .try_lock_integer_range(1, 9, "uk", false, 1, 10)
                 .unwrap());

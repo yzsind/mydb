@@ -16,8 +16,8 @@
 //! The replacement here uses:
 //!
 //! * a `crossbeam_deque::Injector` MPMC queue (lockless push + steal)
-//! * `MYDB_BLOCKING_POOL_SIZE` baseline capacity (default CPU-scaled) and
-//!   `MYDB_BLOCKING_POOL_MAX` funded ceiling (default 2× that baseline).
+//! * `WB_BLOCKING_POOL_SIZE` baseline capacity (default CPU-scaled) and
+//!   `WB_BLOCKING_POOL_MAX` funded ceiling (default 2× that baseline).
 //!   Threads are created only when a submission cannot claim a parked
 //!   worker, and remain available for reuse afterward. Neither the configured
 //!   capacity nor its complete stack reservation depends on physical thread
@@ -119,7 +119,7 @@ pub struct Affinity {
 
 impl Affinity {
     pub fn configured() -> Option<Self> {
-        let enabled = crate::util::env::var("MYDB_BLOCKING_AFFINITY")
+        let enabled = crate::util::env::var("WB_BLOCKING_AFFINITY")
             .map(|v| !matches!(v.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true);
         enabled.then(Self::default)
@@ -465,7 +465,7 @@ fn spawn_worker(
     let idle = Arc::clone(idle);
     let shutdown = Arc::clone(shutdown);
     thread::Builder::new()
-        .name(format!("mydb-blk-{idx}"))
+        .name(format!("wodenbase-blk-{idx}"))
         .stack_size(stack_size)
         .spawn(move || worker_loop(injector, sleepers, idle, shutdown))
         .expect("spawn blocking pool worker")
@@ -653,7 +653,7 @@ fn global_limits() -> &'static GlobalPoolLimits {
         // Explicit worker settings retain their existing meaning and clamp.
         // This is only an automatic scheduling policy, not an override of an
         // operator-requested concurrency or stack size.
-        let explicit_pool = ["MYDB_BLOCKING_POOL_SIZE", "MYDB_BLOCKING_POOL_MAX"]
+        let explicit_pool = ["WB_BLOCKING_POOL_SIZE", "WB_BLOCKING_POOL_MAX"]
             .iter()
             .any(|name| {
                 crate::util::env::var(name)
@@ -672,7 +672,7 @@ fn global_limits() -> &'static GlobalPoolLimits {
             .map(|n| n.get())
             .unwrap_or(4);
         let automatic = super::exec_permit::automatic_limit_for(cpus);
-        let admission = crate::util::env::var("MYDB_TXN_ADMISSION").ok();
+        let admission = crate::util::env::var("WB_TXN_ADMISSION").ok();
         let desired_txns = match admission.as_deref().map(str::trim) {
             Some("0" | "off" | "false" | "no") => 0,
             Some(value) => value
@@ -835,10 +835,10 @@ where
 /// default thread stack and abort the whole **process** with a stack overflow,
 /// not just fail the one query. Reserve a generous stack instead; it is lazily
 /// committed, so the resident cost is only the pages a query actually touches.
-/// `MYDB_BLOCKING_STACK_MB` overrides (clamped to [2, 512]).
+/// `WB_BLOCKING_STACK_MB` overrides (clamped to [2, 512]).
 fn configured_stack_size() -> usize {
     stack_size_from_raw(
-        crate::util::env::var("MYDB_BLOCKING_STACK_MB")
+        crate::util::env::var("WB_BLOCKING_STACK_MB")
             .ok()
             .as_deref(),
     )
@@ -862,7 +862,7 @@ fn stack_size_from_raw(raw: Option<&str>) -> usize {
 }
 
 fn configured_size() -> usize {
-    let requested = crate::util::env::var("MYDB_BLOCKING_POOL_SIZE")
+    let requested = crate::util::env::var("WB_BLOCKING_POOL_SIZE")
         .ok()
         .and_then(|raw| raw.parse::<usize>().ok())
         .filter(|n| *n > 0)
@@ -906,14 +906,14 @@ fn configured_stack_worker_limit() -> usize {
     )
 }
 
-/// Ceiling for on-demand growth (`MYDB_BLOCKING_POOL_MAX`). The ordinary
+/// Ceiling for on-demand growth (`WB_BLOCKING_POOL_MAX`). The ordinary
 /// default is twice the CPU-scaled baseline, leaving runnable headroom when
 /// baseline workers are parked in row-lock waits. Both the default and an
 /// explicit override are hard-clamped by the stack slice of effective
 /// OS/cgroup memory; a tuning knob cannot weaken the process hard limit.
 fn configured_max(baseline: usize) -> usize {
     const HARD_CEILING: usize = 8192;
-    let requested = crate::util::env::var("MYDB_BLOCKING_POOL_MAX")
+    let requested = crate::util::env::var("WB_BLOCKING_POOL_MAX")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)

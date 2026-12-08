@@ -1,17 +1,16 @@
 //! MTR-lite: a process-internal runner for MySQL-`mysqltest`-style `.test`
-//! files, diffed against mydb-owned `.result` golden files.
+//! files, diffed against wodenbase-owned `.result` golden files.
 //!
-//! Design & migration plan: `doc_old/design/mysql-mtr-port-plan.md`. The runner
-//! discovers every `tests/mydb-test/t/**/*.test`, executes each against a fresh
+//! The runner discovers every `tests/wodenbase-test/t/**/*.test`, executes each against a fresh
 //! in-memory engine (`open_test_engine`) through `execute_with_session`,
 //! renders the outcome to mysql `--batch` text (`render`), and either records
-//! or diffs the golden `tests/mydb-test/r/.../*.result`.
+//! or diffs the golden `tests/wodenbase-test/r/.../*.result`.
 //!
-//! Golden files are mydb's own recorded output, **not** MySQL's — see §2 of the
-//! design doc. Regenerate after adding/adapting a `.test`:
+//! Golden files are wodenbase's own recorded output, **not** MySQL's.
+//! Regenerate after adding/adapting a `.test`:
 //!
 //! ```bash
-//! MYDB_MTR_RECORD=1 cargo nextest run --run-ignored only mtr_suite
+//! WB_MTR_RECORD=1 cargo nextest run --run-ignored only mtr_suite
 //! ```
 //!
 //! ## Supported mysqltest subset (M1)
@@ -25,7 +24,7 @@
 //!   UTF-8 decoded; binary payloads remain represented as SQL hex literals);
 //! * `let $v = ...` (literal / `` `SQL` `` / `query_get_value(...)`), `--inc`,
 //!   `--dec`, `eval`, `if (cond) { ... }`, `while (cond) { ... }`;
-//! * `--source <file>` includes (resolved under `tests/mydb-test/`);
+//! * `--source <file>` includes (resolved under `tests/wodenbase-test/`);
 //! * multiple connections: `connect (name,host,user,pass[,db...])`,
 //!   `connection <name>`, `disconnect <name>` (synchronous), and
 //!   `send [stmt]` / `reap` (the sent statement runs on a background thread so
@@ -60,10 +59,10 @@ enum FileOutcome {
 #[ignore = "requires the local MySQL-derived corpus, which is excluded from the repository"]
 fn mtr_suite() {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let test_root = Path::new(manifest).join("tests/mydb-test");
+    let test_root = Path::new(manifest).join("tests/wodenbase-test");
     let t_root = test_root.join("t");
     let r_root = test_root.join("r");
-    let record = std::env::var_os("MYDB_MTR_RECORD").is_some();
+    let record = std::env::var_os("WB_MTR_RECORD").is_some();
 
     let test_files = required_corpus_files(&t_root, "test");
 
@@ -115,36 +114,36 @@ fn mtr_suite() {
 
 /// Triage scanner for un-adapted upstream MySQL tests (M3). Explicitly run
 /// with `--run-ignored only` after preparing the local corpus. It walks
-/// `tests/mydb-test/triage/t/**/*.test`, runs each through the harness, and writes a
-/// categorised `tests/mydb-test/triage/REPORT.md` — WITHOUT failing the build, so a
+/// `tests/wodenbase-test/triage/t/**/*.test`, runs each through the harness, and writes a
+/// categorised `tests/wodenbase-test/triage/REPORT.md` — WITHOUT failing the build, so a
 /// pile of not-yet-adapted files never breaks CI. Categories:
 ///
 /// * `SKIP`      — unsupported include / directive / `ER_` symbol (harness gap
 ///                 or MySQL-only dependency);
 /// * `VIOLATION` — ran but hit an unexpected error / `--error` mismatch (the
-///                 highest-signal mydb compatibility gaps);
+///                 highest-signal wodenbase compatibility gaps);
 /// * `MATCH`     — ran clean and byte-matches MySQL's upstream `.result`;
 /// * `DIFF`      — ran clean but differs from MySQL (intentional-difference vs
 ///                 bug triage needed).
 ///
 /// Fetch a corpus first with `scripts/mtr_import.sh`, then:
 /// `cargo nextest run --run-ignored only --no-capture mtr_triage`.
-/// Set `MYDB_MTR_TRIAGE_FILTER=<path-substring>` to isolate one file while
+/// Set `WB_MTR_TRIAGE_FILTER=<path-substring>` to isolate one file while
 /// diagnosing a panic or a noisy violation cascade.
 #[test]
 #[ignore = "requires the local upstream MySQL corpus; prepare it with scripts/mtr_import.sh"]
 fn mtr_triage() {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let test_root = Path::new(manifest).join("tests/mydb-test");
+    let test_root = Path::new(manifest).join("tests/wodenbase-test");
     let triage_root = test_root.join("triage");
     let t_root = triage_root.join("t");
     let upstream_root = triage_root.join("upstream");
-    let allowlist_path = std::env::var_os("MYDB_MTR_TRIAGE_ALLOWLIST")
+    let allowlist_path = std::env::var_os("WB_MTR_TRIAGE_ALLOWLIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| triage_root.join("diff_allowlist.json"));
     let allowlist = load_triage_diff_allowlist(&allowlist_path);
     let mut files = required_corpus_files(&t_root, "test");
-    let active_filter = std::env::var("MYDB_MTR_TRIAGE_FILTER").ok();
+    let active_filter = std::env::var("WB_MTR_TRIAGE_FILTER").ok();
     if let Some(filter) = active_filter.as_deref() {
         files.retain(|path| {
             path.strip_prefix(&t_root)
@@ -154,14 +153,14 @@ fn mtr_triage() {
         });
         assert!(
             !files.is_empty(),
-            "MYDB_MTR_TRIAGE_FILTER={filter:?} matched no test files"
+            "WB_MTR_TRIAGE_FILTER={filter:?} matched no test files"
         );
         eprintln!(
             "mtr-triage: filter {filter:?} selected {} file(s)",
             files.len()
         );
     }
-    if let Some(expected_files) = std::env::var("MYDB_MTR_TRIAGE_EXPECT_FILES")
+    if let Some(expected_files) = std::env::var("WB_MTR_TRIAGE_EXPECT_FILES")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
     {
@@ -581,7 +580,8 @@ fn mtr_triage() {
     let mut report = String::new();
     report.push_str("# MTR-lite triage report\n\n");
     report.push_str("Generated by `mtr_triage` (`--run-ignored only`). Corpus is un-adapted\n");
-    report.push_str("upstream MySQL tests under `tests/mydb-test/triage/t/` (git-ignored).\n\n");
+    report
+        .push_str("upstream MySQL tests under `tests/wodenbase-test/triage/t/` (git-ignored).\n\n");
     report.push_str(&format!(
         "**{total} files**: {n_match} MATCH · {n_diff} DIFF · {n_viol} VIOLATION · {n_skip} SKIP · {n_err} ERROR\n\n",
     ));
@@ -612,7 +612,7 @@ fn mtr_triage() {
         report.push('\n');
     }
 
-    let report_root = std::env::var_os("MYDB_MTR_TRIAGE_REPORT_DIR")
+    let report_root = std::env::var_os("WB_MTR_TRIAGE_REPORT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| triage_root.clone());
     std::fs::create_dir_all(&report_root).expect("create triage report directory");
@@ -638,7 +638,7 @@ fn mtr_triage() {
         "mtr-triage: structured events written to {}",
         events_path.display()
     );
-    if std::env::var_os("MYDB_MTR_TRIAGE_STRICT").is_some() {
+    if std::env::var_os("WB_MTR_TRIAGE_STRICT").is_some() {
         let blockers: Vec<&TriageEvent> = events
             .iter()
             .filter(|event| strict_event_is_blocking(event))
@@ -650,7 +650,7 @@ fn mtr_triage() {
             events_path.display()
         );
     }
-    if let Some(max_blockers) = std::env::var("MYDB_MTR_TRIAGE_MAX_BLOCKERS")
+    if let Some(max_blockers) = std::env::var("WB_MTR_TRIAGE_MAX_BLOCKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
     {
@@ -1054,13 +1054,13 @@ fn write_triage_normalization_debug(
     expected_matches: &[(usize, usize, usize)],
     actual_matches: &[(usize, usize, usize)],
 ) {
-    let Some(debug_dir) = std::env::var_os("MYDB_MTR_TRIAGE_DEBUG_DIR") else {
+    let Some(debug_dir) = std::env::var_os("WB_MTR_TRIAGE_DEBUG_DIR") else {
         return;
     };
     let debug_dir = std::path::PathBuf::from(debug_dir);
     if let Err(err) = std::fs::create_dir_all(&debug_dir) {
         eprintln!(
-            "warning: cannot create MYDB_MTR_TRIAGE_DEBUG_DIR {}: {err}",
+            "warning: cannot create WB_MTR_TRIAGE_DEBUG_DIR {}: {err}",
             debug_dir.display()
         );
         return;
@@ -1374,7 +1374,7 @@ fn normalize_triage_output(
 
         // `--echo` is test narration, not a server result. Record the exact
         // expanded strings while executing the source and remove only those
-        // strings, in order, from both the upstream and mydb streams. This is
+        // strings, in order, from both the upstream and wodenbase streams. This is
         // deliberately data-driven: an ordinary result row that merely looks
         // like a comment is never discarded unless the source emitted the
         // same `--echo` at this point.
@@ -1750,23 +1750,23 @@ fn classify_violation_root_cause(actual: &str) -> &'static str {
     }
 }
 /// Protocol conformance (M4): run curated SQL scripts through the *real* wire
-/// — a spawned `mydb` server + the `mysql` CLI — and diff the wire output
+/// — a spawned `wodenbase` server + the `mysql` CLI — and diff the wire output
 /// against the in-process engine oracle. This is the only path that exercises
 /// the handshake, auth, packet framing, and result-set encoding that the
 /// in-process runner bypasses.
 ///
-/// Requires the local protocol corpus, a built `target/{debug,release}/mydb`,
+/// Requires the local protocol corpus, a built `target/{debug,release}/wodenbase`,
 /// and a `mysql` client. Explicit runs fail if any prerequisite is missing.
 ///
 /// `cargo nextest run --run-ignored only --no-capture mtr_protocol`
 #[test]
-#[ignore = "requires the local protocol SQL corpus, a built mydb server, and the mysql CLI"]
+#[ignore = "requires the local protocol SQL corpus, a built wodenbase server, and the mysql CLI"]
 fn mtr_protocol() {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let test_root = Path::new(manifest).join("tests/mydb-test");
+    let test_root = Path::new(manifest).join("tests/wodenbase-test");
     let proto_dir = test_root.join("proto");
     let scripts = required_corpus_files(&proto_dir, "sql");
-    let server_bin = required_mydb_binary(manifest);
+    let server_bin = required_wb_binary(manifest);
     let mysql_cli = find_mysql_cli()
         .expect("mtr-protocol: no mysql client found; install the mysql CLI and add it to PATH");
 
@@ -1820,12 +1820,12 @@ fn mtr_protocol() {
 /// the Rust client driver's `prep`/`exec` API, guaranteeing COM_STMT_* rather
 /// than COM_QUERY.
 #[test]
-#[ignore = "requires a built mydb server for COM_STMT binary protocol acceptance"]
+#[ignore = "requires a built wodenbase server for COM_STMT binary protocol acceptance"]
 fn mtr_binary_prepared_protocol() {
     use ::mysql::prelude::Queryable;
 
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let server_bin = required_mydb_binary(manifest);
+    let server_bin = required_wb_binary(manifest);
     let port = free_port();
     let data_dir = tempfile::tempdir().expect("server data dir");
     let mut server = ServerProcess::start(&server_bin, port, data_dir.path());
@@ -1916,25 +1916,25 @@ fn mtr_binary_prepared_protocol() {
     server.stop();
 }
 
-/// Require a built `mydb` binary under the workspace target dir.
-fn required_mydb_binary(manifest: &str) -> PathBuf {
+/// Require a built `wodenbase` binary under the workspace target dir.
+fn required_wb_binary(manifest: &str) -> PathBuf {
     for profile in ["debug", "release"] {
         let p = Path::new(manifest)
             .join("target")
             .join(profile)
-            .join("mydb");
+            .join("wodenbase");
         if p.is_file() {
             return p;
         }
     }
-    panic!("no built mydb binary under {manifest}/target/{{debug,release}}; run cargo build");
+    panic!("no built wodenbase binary under {manifest}/target/{{debug,release}}; run cargo build");
 }
 
 #[test]
-#[should_panic(expected = "no built mydb binary under")]
-fn required_mydb_binary_rejects_missing_server() {
+#[should_panic(expected = "no built wodenbase binary under")]
+fn required_wb_binary_rejects_missing_server() {
     let dir = tempfile::tempdir().unwrap();
-    required_mydb_binary(dir.path().to_str().unwrap());
+    required_wb_binary(dir.path().to_str().unwrap());
 }
 
 /// Locate a `mysql` client — PATH, then the common Homebrew keg path.
@@ -2027,7 +2027,7 @@ fn required_corpus_collects_nested_files_in_order() {
     assert_eq!(required_corpus_files(dir.path(), "test"), [first, second]);
 }
 
-/// A spawned `mydb` server, killed on `stop`/drop.
+/// A spawned `wodenbase` server, killed on `stop`/drop.
 struct ServerProcess {
     child: std::process::Child,
     log_path: PathBuf,
@@ -2050,7 +2050,7 @@ impl ServerProcess {
             .stdout(std::process::Stdio::from(log))
             .stderr(std::process::Stdio::from(err))
             .spawn()
-            .expect("spawn mydb server");
+            .expect("spawn wodenbase server");
         ServerProcess { child, log_path }
     }
 
@@ -2346,7 +2346,7 @@ fn execute_test(test_path: &Path, test_root: &Path) -> Result<ExecOutcome, Strin
     let engine = Arc::new(open_test_engine(tmp.path()));
     // Match mysql-test-run's freshly initialized MySQL 8.0 grant catalog.
     // Several upstream main tests legitimately query mysql.user; a production
-    // mydb data directory starts with root only, but the upstream oracle has
+    // wodenbase data directory starts with root only, but the upstream oracle has
     // these three locked internal accounts in addition to root. Seed them for
     // every isolated MTR file rather than special-casing individual queries.
     for account in ["mysql.infoschema", "mysql.session", "mysql.sys"] {
@@ -2461,7 +2461,7 @@ fn run_one(test_path: &Path, golden: &Path, test_root: &Path, record: bool) -> F
         Ok(s) => s,
         Err(_) => {
             return FileOutcome::Failed(format!(
-                "missing golden {} — run with MYDB_MTR_RECORD=1 to create it",
+                "missing golden {} — run with WB_MTR_RECORD=1 to create it",
                 golden.display()
             ));
         }
@@ -2548,8 +2548,8 @@ impl Runner {
         let mut vars = HashMap::new();
         // Common mysqltest built-ins used by upstream main/ and JSON suites.
         // MYSQLTEST_VARDIR is per-test and writable; DEFAULT_ENGINE reflects
-        // the engine name exposed by mydb's default_storage_engine sysvar.
-        vars.insert("default_engine".to_string(), "mydb".to_string());
+        // the engine name exposed by wodenbase's default_storage_engine sysvar.
+        vars.insert("default_engine".to_string(), "wodenbase".to_string());
         vars.insert("ps_protocol".to_string(), "0".to_string());
         vars.insert(
             "explicit_defaults_for_timestamp".to_string(),
@@ -2624,11 +2624,11 @@ impl Runner {
             .get_mut(&self.current)
             .expect("active connection has a session");
         let prepare = format!(
-            "PREPARE __mydb_mtr_ps FROM '{}'",
+            "PREPARE __wb_mtr_ps FROM '{}'",
             escape_mysql_string(&execution_sql)
         );
         engine.execute_with_session(sess, &prepare)?;
-        engine.execute_with_session(sess, "EXECUTE __mydb_mtr_ps")
+        engine.execute_with_session(sess, "EXECUTE __wb_mtr_ps")
     }
 
     /// Run lines in `[start, end)`; stops early once `skip` is set.
@@ -3128,7 +3128,7 @@ impl Runner {
             // mysqltest replacement directives transform the server payload,
             // not the query-log echo. Applying them here rewrites SQL source
             // text (for example `$DEFAULT_ENGINE` masking turns the literal
-            // in `SELECT 'mydb'` into `SELECT 'ENGINE'`).
+            // in `SELECT 'wodenbase'` into `SELECT 'ENGINE'`).
             let echo = format!("{exec}{}", self.delimiter);
             self.out.push_str(&echo);
             self.out.push('\n');
@@ -3147,10 +3147,10 @@ impl Runner {
         let ps_protocol = self.ps_protocol && is_ps_eligible(&sql);
         let join = std::thread::spawn(move || {
             let res = if ps_protocol {
-                let prepare = format!("PREPARE __mydb_mtr_ps FROM '{}'", escape_mysql_string(&sql));
+                let prepare = format!("PREPARE __wb_mtr_ps FROM '{}'", escape_mysql_string(&sql));
                 engine
                     .execute_with_session(&mut sess, &prepare)
-                    .and_then(|_| engine.execute_with_session(&mut sess, "EXECUTE __mydb_mtr_ps"))
+                    .and_then(|_| engine.execute_with_session(&mut sess, "EXECUTE __wb_mtr_ps"))
             } else {
                 engine.execute_with_session(&mut sess, &sql)
             };
@@ -3258,29 +3258,29 @@ impl Runner {
         let rel = interp::substitute_vars(arg.trim(), &self.vars);
         let basename = Path::new(&rel).file_name().unwrap_or_default();
 
-        // Capability guards mydb genuinely cannot satisfy (debug-only server
+        // Capability guards wodenbase genuinely cannot satisfy (debug-only server
         // instrumentation and cursor-protocol requirement): honestly
         // skip the whole file rather than no-op past the guard and mis-run the
         // debug-only SQL that follows. Distinct from satisfiable guards
-        // (have_innodb_16k, …) which get a no-op stub in tests/mydb-test/inc/.
+        // (have_innodb_16k, …) which get a no-op stub in tests/wodenbase-test/inc/.
         const SKIP_GUARDS: &[&str] = &[
             "have_debug.inc",
             "have_debug_sync.inc",
-            // Honest capability/mode guards mydb's harness does not run.
+            // Honest capability/mode guards wodenbase's harness does not run.
             "big_test.inc",
         ];
         if let Some(name) = basename.to_str() {
             if SKIP_GUARDS.contains(&name) {
                 self.skip = Some(format!(
-                    "requires capability mydb lacks (guard include `{name}`)"
+                    "requires capability wodenbase lacks (guard include `{name}`)"
                 ));
                 return i + 1;
             }
         }
         // Shared committed stub dir: no-op / semantic stand-ins for common
         // upstream guard includes (no_valgrind, no_ps_protocol, …) so triaged
-        // files run instead of skipping. See tests/mydb-test/inc/.
-        let stub_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mydb-test/inc");
+        // files run instead of skipping. See tests/wodenbase-test/inc/.
+        let stub_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wodenbase-test/inc");
         let candidates = [
             self.test_root.join(&rel),
             self.test_root.join("include").join(basename),
@@ -3289,7 +3289,7 @@ impl Runner {
         ];
         let found = candidates.iter().find(|p| p.exists());
         let Some(path) = found else {
-            // A MySQL include mydb does not vendor (e.g. have_debug.inc) — skip
+            // A MySQL include wodenbase does not vendor (e.g. have_debug.inc) — skip
             // the whole file rather than mis-run it.
             self.skip = Some(format!("missing include `{rel}` (M1 does not vendor it)"));
             return i + 1;
@@ -3470,7 +3470,7 @@ impl Runner {
         }
 
         // MTR framework helper calls (`mtr.add_suppression`, `mtr.force_restart`,
-        // …) target a test-harness schema that mydb has no reason to implement.
+        // …) target a test-harness schema that wodenbase has no reason to implement.
         // Upstream just echoes them and produces no result output, so treat them
         // as a no-op here rather than a spurious "PROCEDURE mtr.* does not exist"
         // violation. The statement is still echoed above when query_log is on.

@@ -2327,7 +2327,7 @@ impl VectorIndexFile {
         let (dim, m, m0) = (self.dim_fixed, self.m_fixed, self.m0_fixed);
         if vector.len() != dim {
             return Err(error(
-                crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                 format!(
                     "vector index dimension mismatch: expected {dim}, got {}",
                     vector.len()
@@ -2683,7 +2683,7 @@ impl VectorIndexFile {
         let (dim, m, m0) = (self.dim_fixed, self.m_fixed, self.m0_fixed);
         if native_geometry(dim).is_none() || vector.len() + 8 != vector_record_lanes(dim) {
             return Err(error(
-                crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                 format!(
                     "vector index dimension mismatch: expected {dim}, got {}",
                     vector.len()
@@ -2877,7 +2877,7 @@ impl VectorIndexFile {
                 .set_capacity(target, Duration::from_millis(100))?;
         }
         crate::engine::memory_reclaimer::release_allocator_cached_memory();
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!(
                 "[paged] pressure reclaim: deficit={} target={} controlled={} private={:?}",
                 deficit,
@@ -3380,7 +3380,7 @@ impl VectorIndexFile {
         let dim = self.dim_fixed;
         if vector.len() != dim {
             return Err(error(
-                crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                 format!(
                     "vector index dimension mismatch: expected {dim}, got {}",
                     vector.len()
@@ -3555,18 +3555,18 @@ impl VectorIndexFile {
     /// meta page as the commit point. A crash before that meta record is
     /// durable leaves `finalized = false` and the index is rebuilt from the
     /// heap; after it is durable, the node pages have already reached the data
-    /// file. `MYDB_HNSW_BULK_WAL_FINALIZE=1` restores the older conservative
+    /// file. `WB_HNSW_BULK_WAL_FINALIZE=1` restores the older conservative
     /// "one PageUpdate WAL record per node page" path as a differential oracle.
     pub(crate) fn finalize_build(&self, txn_id: u64) -> Result<(), QueryError> {
         let _mapping_write = self.navigation_write();
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let started = Instant::now();
         self.build_mode.store(false, Ordering::Release);
         let next = self.meta_state.lock().meta.node_next_page_id;
         self.touched_pages.lock().clear();
 
         let wal_finalize = matches!(
-            std::env::var("MYDB_HNSW_BULK_WAL_FINALIZE").as_deref(),
+            std::env::var("WB_HNSW_BULK_WAL_FINALIZE").as_deref(),
             Ok("1") | Ok("true") | Ok("TRUE") | Ok("on") | Ok("ON")
         );
         if wal_finalize {
@@ -5306,7 +5306,7 @@ mod vector_page_tests {
         let epoch = frame.dirty_epoch.load(Ordering::Acquire);
         file.finalize_build(0).unwrap();
         if !matches!(
-            std::env::var("MYDB_HNSW_BULK_WAL_FINALIZE").as_deref(),
+            std::env::var("WB_HNSW_BULK_WAL_FINALIZE").as_deref(),
             Ok("1" | "true" | "TRUE" | "on" | "ON")
         ) {
             assert_eq!(frame.dirty_epoch.load(Ordering::Acquire), epoch);
@@ -5593,14 +5593,14 @@ mod vector_page_tests {
         impl Drop for Restore {
             fn drop(&mut self) {
                 if let Some(value) = self.0.take() {
-                    std::env::set_var("MYDB_HNSW_QUERY_CACHE_MB", value);
+                    std::env::set_var("WB_HNSW_QUERY_CACHE_MB", value);
                 } else {
-                    std::env::remove_var("MYDB_HNSW_QUERY_CACHE_MB");
+                    std::env::remove_var("WB_HNSW_QUERY_CACHE_MB");
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("MYDB_HNSW_QUERY_CACHE_MB"));
-        std::env::set_var("MYDB_HNSW_QUERY_CACHE_MB", "5");
+        let _restore = Restore(std::env::var_os("WB_HNSW_QUERY_CACHE_MB"));
+        std::env::set_var("WB_HNSW_QUERY_CACHE_MB", "5");
         let dir = tempfile::tempdir().unwrap();
         let vectors = gen_vectors(1024, 1024, 721);
         let (graph, _) = build_paged(dir.path(), "spilled-nav", 1024, 0, &[]);
@@ -5637,7 +5637,7 @@ mod vector_page_tests {
             .iter()
             .map(|query| graph.search(query, 10, 64).unwrap())
             .collect();
-        std::env::set_var("MYDB_HNSW_QUERY_CACHE_MB", "4");
+        std::env::set_var("WB_HNSW_QUERY_CACHE_MB", "4");
         graph.refresh_query_navigation().unwrap();
         assert!(graph.has_spilled_query_navigation_for_test());
         assert!(graph.has_reverse_seed_for_test());

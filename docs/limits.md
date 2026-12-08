@@ -1,6 +1,6 @@
 # Server Limits and Specifications
 
-mydb targets MySQL 8.0 semantics for common SQL limits. This page lists fixed,
+wodenbase targets MySQL 8.0 semantics for common SQL limits. This page lists fixed,
 configurable, and storage-derived limits, together with known differences.
 A missing explicit cap does not imply unlimited capacity: memory, disk space,
 packet size, and other resource budgets still apply.
@@ -112,7 +112,7 @@ Index-related caveats:
   rejected with `ER_WRONG_SUB_KEY`.
 - Indexing a BLOB/TEXT without a key length fails with `ER_BLOB_KEY_WITHOUT_LENGTH`
   unless the environment variable
-  `MYDB_LOB_FULL_COLUMN_INDEX` is enabled (`1`, `true`, or `on`). This rule
+  `WB_LOB_FULL_COLUMN_INDEX` is enabled (`1`, `true`, or `on`). This rule
   applies to B-tree indexes; FULLTEXT indexes accept whole text columns.
 - The 3072-byte DDL budget excludes functional key parts and full-column LOB
   keys enabled by that override. FULLTEXT, SPATIAL, and vector indexes use
@@ -166,7 +166,7 @@ A page has a 16-bit slot count.
   `ER_TOO_BIG_ROWSIZE`; DDL also checks fixed-size row footprints.
 - There is **no MySQL-style 65,535-byte column-sum check** at DDL time; wide
   rows fail at write time or get externalized (below) instead.
-- Variable-length columns larger than `mydb_lob_inline_max` (default **4096** bytes) are stored out-of-line
+- Variable-length columns larger than `wb_lob_inline_max` (default **4096** bytes) are stored out-of-line
   in the LOB overflow file. Smaller variable-length values may also be
   externalized when needed to fit the row in one page.
 - An UPDATE that no longer fits its page migrates the row to a piece chain;
@@ -186,7 +186,7 @@ A page has a 16-bit slot count.
 - JSON, GEOMETRY, and dimensionless VECTOR values are variable-length columns
   and are externalized like LOBs; fixed-dimension `VECTOR(n)` never
   externalizes.
-- LOB extent sizing: `mydb_lob_extent_min_pages` default 4; extent scan window 8192 pages.
+- LOB extent sizing: `wb_lob_extent_min_pages` default 4; extent scan window 8192 pages.
 
 ### Data type maxima
 
@@ -209,7 +209,7 @@ Index-side DECIMAL keys pack at most 28 signed bytes per value.
 
 | Item | Value |
 | --- | --- |
-| WAL segment size | 256 MiB default (`MYDB_WAL_SEGMENT_BYTES`) |
+| WAL segment size | 256 MiB default (`WB_WAL_SEGMENT_BYTES`) |
 | WAL LSN | u64 — no practical exhaustion |
 | Single WAL frame payload | u32 → 4 GiB − 1 |
 | WAL segments / total volume | No count cap (u64 ids, `wal-{:016x}.log`) |
@@ -217,8 +217,8 @@ Index-side DECIMAL keys pack at most 28 signed bytes per value.
 | Undo segment size | 64 MiB default |
 | Single undo frame payload | 64 MiB |
 | Undo write shards | 1..=15 (default 4) |
-| Undo bytes per transaction | 0 = unlimited (`MYDB_UNDO_TXN_MAX_BYTES`) |
-| Undo tablespace disk cap | 0 = unlimited (`MYDB_UNDO_TABLESPACE_MAX_BYTES`) |
+| Undo bytes per transaction | 0 = unlimited (`WB_UNDO_TXN_MAX_BYTES`) |
+| Undo tablespace disk cap | 0 = unlimited (`WB_UNDO_TABLESPACE_MAX_BYTES`) |
 | Undo resident payload cache | 64 MiB default (0 = fully resident); record-directory metadata remains resident and is charged separately |
 | Checkpoint interval / WAL trigger | 60 s / 4 GiB defaults |
 | Auto-checkpoint debounce | clamped to 5–15 s |
@@ -229,19 +229,19 @@ Index-side DECIMAL keys pack at most 28 signed bytes per value.
 | --- | --- | --- |
 | `max_connections` | 1000 | 1 – 1,000,000; excess connections return error 1040 |
 | Admin connection reserve | 10 extra slots for `CONNECTION_ADMIN` | fixed |
-| Effective fd-derived ordinary-connection cap | `min(config, max(1, nofile − reserve − 10))`; reserve defaults to 512 (`MYDB_OPEN_FILES_RESERVE`) | — |
+| Effective fd-derived ordinary-connection cap | `min(config, max(1, nofile − reserve − 10))`; reserve defaults to 512 (`WB_OPEN_FILES_RESERVE`) | — |
 | `max_user_connections` | 0 (unlimited) | 0 – 100,000 |
-| `back_log` | 4096 | 1 – 65,535; OS listen backlog uses MYDB_LISTEN_BACKLOG, default 4096 |
+| `back_log` | 4096 | 1 – 65,535; OS listen backlog uses WB_LISTEN_BACKLOG, default 4096 |
 | `wait_timeout` / `interactive_timeout` | 28,800 s | 1 – 31,536,000 |
-| `net_read_timeout` / `net_write_timeout` | 30 / 60 s | SQL: 1 – 31,536,000; GLOBAL values enforced on the wire; startup `MYDB_NET_WRITE_TIMEOUT=0` disables the write timeout |
-| `connect_timeout` | 10 s | SQL: 2 – 31,536,000; startup `MYDB_HANDSHAKE_TIMEOUT=0` disables the handshake timeout |
+| `net_read_timeout` / `net_write_timeout` | 30 / 60 s | SQL: 1 – 31,536,000; GLOBAL values enforced on the wire; startup `WB_NET_WRITE_TIMEOUT=0` disables the write timeout |
+| `connect_timeout` | 10 s | SQL: 2 – 31,536,000; startup `WB_HANDSHAKE_TIMEOUT=0` disables the handshake timeout |
 | `max_execution_time` | 0 (off) | 0 – 18,446,744,073,709,551,615 ms |
 | `max_prepared_stmt_count` | 16,382 | 0 – 1,048,576 |
 | Placeholders per prepared statement | 65,535 (u16 wire encoding) | Excess parameters return ER_PS_MANY_PARAM |
 | Result columns per prepared statement | 65,535 (u16 prepare-response field) | Excess columns return ER_TOO_MANY_FIELDS; no equivalent explicit text-query column cap |
-| Cursors per session / global | 64 / 4096 | 1 – platform address-size limit; controlled by MYDB_CURSOR_PER_SESSION_MAX and MYDB_CURSOR_GLOBAL_MAX |
+| Cursors per session / global | 64 / 4096 | 1 – platform address-size limit; controlled by WB_CURSOR_PER_SESSION_MAX and WB_CURSOR_GLOBAL_MAX |
 | Session temporary tables | 1024 tables / 1 GiB storage / 64 MiB undo | 0 = unlimited |
-| OS file-descriptor limit request (`MYDB_OPEN_FILES_LIMIT`) | 65,535 | Positive u64 startup request; constrained by the OS hard limit |
+| OS file-descriptor limit request (`WB_OPEN_FILES_LIMIT`) | 65,535 | Positive u64 startup request; constrained by the OS hard limit |
 | `open_files_limit` sysvar | 65,535 | 0 – 4,294,967,295; advisory, changing it does not change the OS limit |
 
 Account-level quotas (`GRANT ... WITH MAX_...`): `max_questions`,
@@ -250,27 +250,27 @@ with 0 = unlimited.
 
 `thread_cache_size`, `table_open_cache` (4000, 1–524,288), and
 `table_definition_cache` (2000, 400–524,288) are registered but **advisory** in
-mydb.
+wodenbase.
 
 ## Transactions, Locks, and Concurrency
 
-- **Transaction admission**: `MYDB_TXN_ADMISSION` gates concurrently executing
+- **Transaction admission**: `WB_TXN_ADMISSION` gates concurrently executing
   transactions. Default (unset) requests `cores × 4`, min 8; an explicit
   numeric value is capped at 4096. Both are reduced to
   `max(1, blocking-worker ceiling − 1)`; `0` disables admission control.
 - **Transaction count** has no fixed slot limit. Transaction IDs are 64-bit;
   GTIDs combine a server UUID and a 64-bit transaction number.
-- **Row/unique locks**: `MYDB_MAX_LOCKS` default **0 = unlimited**; when set,
+- **Row/unique locks**: `WB_MAX_LOCKS` default **0 = unlimited**; when set,
   exceeding it raises `ER_LOCK_TABLE_FULL`. No
   per-transaction lock count cap. Row-lock sharding default 64 shards.
 - **Metadata locks (MDL)**: no fixed count limit; memory budgets still apply.
 - **Lock wait**: `innodb_lock_wait_timeout` 50 s (1–1,073,741,824);
   `lock_wait_timeout` 31,536,000 s (1–31,536,000). Storage-side wait
-  default `MYDB_LOCK_WAIT_MS` 30,000 ms.
+  default `WB_LOCK_WAIT_MS` 30,000 ms.
 - **Savepoints**: unlimited, named per transaction.
 - **XA**: concurrent XA transaction count is unlimited; XID `gtrid` 1–64 bytes,
   `bqual` 0–64 bytes.
-- **FK cascade depth**: `mydb_fk_max_depth` default 64, range 1 – 4,294,967,295.
+- **FK cascade depth**: `wb_fk_max_depth` default 64, range 1 – 4,294,967,295.
 
 ## CPU, Threads, and Parallelism
 
@@ -279,15 +279,15 @@ available CPU cores (cgroup-aware where applicable):
 
 | Item | Default / formula | Bound |
 | --- | --- | --- |
-| Connection worker threads (`MYDB_TOKIO_WORKERS`) | cores × 4, min 16 | Positive `usize`, subject to OS/thread resources; connections are assigned to a fixed set of workers on Unix |
-| Blocking pool baseline | cores × 4, clamp(16, 128), further limited by stack memory | Explicit baseline up to 4096; ordinary growth ceiling up to **8192** (`MYDB_BLOCKING_POOL_MAX`), also limited by stack memory |
-| Parallel query degree (`MYDB_PARALLEL_DEGREE`) | 4 | sysvar `mydb_parallel_degree` 1 – **256**; startup degree and positive `/*+ PARALLEL(n) */` requests use u32 without that 256 clamp; hint 0 selects the default; actual DOP depends on operator/resource gates |
-| Parallel admission threshold | 100,000 rows (`MYDB_PARALLEL_MIN_PAGES` 64 pages) | — |
-| CPU-bound operator DOP | min(degree, `MYDB_PARALLEL_CPU_BOUND_WORKERS` or P-cores on macOS) | — |
+| Connection worker threads (`WB_TOKIO_WORKERS`) | cores × 4, min 16 | Positive `usize`, subject to OS/thread resources; connections are assigned to a fixed set of workers on Unix |
+| Blocking pool baseline | cores × 4, clamp(16, 128), further limited by stack memory | Explicit baseline up to 4096; ordinary growth ceiling up to **8192** (`WB_BLOCKING_POOL_MAX`), also limited by stack memory |
+| Parallel query degree (`WB_PARALLEL_DEGREE`) | 4 | sysvar `wb_parallel_degree` 1 – **256**; startup degree and positive `/*+ PARALLEL(n) */` requests use u32 without that 256 clamp; hint 0 selects the default; actual DOP depends on operator/resource gates |
+| Parallel admission threshold | 100,000 rows (`WB_PARALLEL_MIN_PAGES` 64 pages) | — |
+| CPU-bound operator DOP | min(degree, `WB_PARALLEL_CPU_BOUND_WORKERS` or P-cores on macOS) | — |
 | Parallel index build DOP | 2 | ≥ 1 |
 | LOAD DATA parallelism | 2 | ≥ 1 |
 | Bulk INSERT parse parallelism | cores (divided across active loads) | 1 – cores |
-| Hash join probe parallelism | min(DOP, 8) | 1 – 64 (`MYDB_HASH_JOIN_PARALLELISM`) |
+| Hash join probe parallelism | min(DOP, 8) | 1 – 64 (`WB_HASH_JOIN_PARALLELISM`) |
 | Hash join grace partitions / depth | 128 / 4 | 2 – 256 / 1 – 8 |
 | Buffer pool IO threads | max(cores/2, 1) | 1 – 16 |
 | Buffer pool shards | next_pow2(cores) | 4 – 64 |
@@ -304,14 +304,14 @@ reduce the admitted concurrency.
 Background work also includes checkpointing, undo purge, memory-pressure
 monitoring, auto-analyze, zone-map maintenance, archiving, and binlog retention.
 The parallel-read admission gate allows up to `max(1, ceil(cores / degree))`
-independent eligible analytical statements, using `MYDB_PARALLEL_DEGREE`
+independent eligible analytical statements, using `WB_PARALLEL_DEGREE`
 (fallback 2) for this gate. During parallel-read pressure, mixed-workload write
 shaping uses 1 slot on hosts with at most 2 cores, otherwise
 `clamp(cores − degree, 2, 16)`.
 
 ## Memory
 
-mydb has no fixed maximum-memory setting; memory is governed in layers:
+wodenbase has no fixed maximum-memory setting; memory is governed in layers:
 
 1. **Effective limit** = `min(physical memory, cgroup memory.max)`.
 2. **Operational limit** = 80% of effective — hard admission ceiling for
@@ -320,7 +320,7 @@ mydb has no fixed maximum-memory setting; memory is governed in layers:
    last 10% is reserved for stacks, runtime, and allocator.
 4. Performance Schema category: a separate cap of 5% of effective memory,
    within the managed limits above, not an extra allocation allowance.
-5. `MYDB_MEMORY_TARGET` (default = 50% of effective, fallback 1 GiB) is the
+5. `WB_MEMORY_TARGET` (default = 50% of effective, fallback 1 GiB) is the
    *advisory* sizing anchor for caches and budgets; explicit values are always
    truncated to the effective limit.
 
@@ -328,17 +328,17 @@ Key configurable ranges:
 
 | Setting | Default | Min / Max |
 | --- | --- | --- |
-| Buffer pool pages (`MYDB_BUFFER_POOL_PAGES`) | adaptive 20–60% of memory target | Automatic sizing floor **1024 pages (16 MiB)**; a positive direct page override bypasses this floor; startup/runtime memory validation still applies |
-| Buffer pool pct (`MYDB_BUFFER_POOL_PCT`) | adaptive | 1 – 100 |
+| Buffer pool pages (`WB_BUFFER_POOL_PAGES`) | adaptive 20–60% of memory target | Automatic sizing floor **1024 pages (16 MiB)**; a positive direct page override bypasses this floor; startup/runtime memory validation still applies |
+| Buffer pool pct (`WB_BUFFER_POOL_PCT`) | adaptive | 1 – 100 |
 | Executor work-area target | 30% of memory target | floor 16 MiB |
 | Per-query spill watermark | 42% of executor target | Derived default floor 8 MiB; explicit positive MiB settings can be smaller |
 | Process-wide query spill watermark | = executor target | Setter rejects 0; this is not the process hard memory ceiling |
 | Work-area oversubscription | 100% | 100 – 100,000% |
 | Temp (spill) disk total | derived from fs free − 2% of total filesystem capacity | 0 – 18,446,744,073,709,551,615 |
-| Temp disk reserve (`MYDB_TEMP_DISK_RESERVE_PCT`) | 2% of total filesystem capacity | 0 – 90% |
+| Temp disk reserve (`WB_TEMP_DISK_RESERVE_PCT`) | 2% of total filesystem capacity | 0 – 90% |
 | Spill per query | 0 = unlimited | 0 – 18,446,744,073,709,551,615 |
 | CTE resident threshold | = query budget (floor 256 KiB) | 0 = spill immediately |
-| Catalog cache (`MYDB_CATALOG_CACHE_MB`) | 5% of target (2% if target ≤ 1 GiB), capped 4 GiB | 0 = disabled |
+| Catalog cache (`WB_CATALOG_CACHE_MB`) | 5% of target (2% if target ≤ 1 GiB), capped 4 GiB | 0 = disabled |
 | Plan cache entries | 4096 per cache (the caches use the same configured capacity) | > 0 |
 | Parsed-statement / shared SELECT plan cache bytes | 1% of memory target per cache | 1 MiB – 4 GiB per cache |
 | Routine program cache | 1024 | ≥ 1 |
@@ -391,8 +391,8 @@ also reject a statement before a fixed complexity limit is reached.
 | AND / OR chains | No separate operand-count cap; homogeneous chains are balanced, so their depth does not grow linearly with operand count. Nested expressions still obey the depth guards |
 | MySQL right-nested JOIN rewrite | 128 loop iterations and a 4 MiB cumulative rewritten-text scan budget; applies only to this syntax adaptation, not to all SQL text (`ER_PARSE_ERROR` on overflow) |
 | Recursive CTE iterations | `cte_max_recursion_depth` default 1000, range 0 – 4,294,967,295; counts recursive iterations after the anchor. Zero permits no recursive iteration, and a nonempty anchor needing iteration raises `ER_CTE_MAX_RECURSION_DEPTH`; mutually recursive CTEs are unsupported |
-| Stored procedure recursion | `max_sp_recursion_depth` default 0, range 0 – 255; counts recursive calls to the same procedure, excluding its outer call. Zero disables recursion. A shared routine-call depth guard also applies, configured by `MYDB_ROUTINE_MAX_DEPTH` (default 255, capped at 255). Stored functions cannot recurse |
-| Trigger call-depth guard | `MYDB_TRIGGER_MAX_DEPTH` default 32; checked against the shared active routine/trigger depth, so enclosing stored-routine calls also consume depth. Zero rejects trigger execution |
+| Stored procedure recursion | `max_sp_recursion_depth` default 0, range 0 – 255; counts recursive calls to the same procedure, excluding its outer call. Zero disables recursion. A shared routine-call depth guard also applies, configured by `WB_ROUTINE_MAX_DEPTH` (default 255, capped at 255). Stored functions cannot recurse |
+| Trigger call-depth guard | `WB_TRIGGER_MAX_DEPTH` default 32; checked against the shared active routine/trigger depth, so enclosing stored-routine calls also consume depth. Zero rejects trigger execution |
 | `group_concat_max_len` | Default 1,024 bytes, registered range 4 – 18,446,744,073,709,551,615; over-limit results are truncated at a character boundary with warning 1260 |
 | `sql_select_limit` | Default 18,446,744,073,709,551,615 (u64::MAX) = no implicit limit; 0 yields no rows when an implicit limit applies; explicit LIMIT takes precedence |
 | LIMIT / OFFSET numeric literals | Non-negative integers fitting usize (0 – 18,446,744,073,709,551,615 on 64-bit builds); invalid or overflowing literals return `ER_PARSE_ERROR` |
@@ -432,7 +432,7 @@ Implementation references: [parser depth guards](../src/parser/budget.rs),
 | Native VECTOR payload | at most 65,532 bytes; large heap values use overflow storage |
 | HNSW WITH m | default 16; accepts 2 – 1,024, subject to paged-node capacity |
 | HNSW WITH ef_construction | default 200; accepts m – 65,535 |
-| HNSW WITH ef_search | optional index default, accepts 1 – 1,000,000; session default `mydb_hnsw_ef_search` is 64 |
+| HNSW WITH ef_search | optional index default, accepts 1 – 1,000,000; session default `wb_hnsw_ef_search` is 64 |
 | HNSW maximum layer index | 16 (layers 0 through 16, up to 17 layers) |
 | IVF WITH nlist | default 0 = auto (√N); accepts 0 – 1,048,576, build count clamped to 1 – N |
 | IVF WITH nprobe | optional index default, accepts 1 – 1,048,576; session default 8, execution clamps to 1 – nlist |
@@ -486,7 +486,7 @@ has its own bounded request limits, independent of the SQL engine.
 ### Full-text
 
 - Token length: `min_token_size` 3, `max_token_size` 84, `ngram_size` 2
-  (`MYDB_FT_{MIN,MAX}_TOKEN_SIZE`, `MYDB_FT_NGRAM_SIZE`); all ≥ 1, no upper clamp.
+  (`WB_FT_{MIN,MAX}_TOKEN_SIZE`, `WB_FT_NGRAM_SIZE`); all ≥ 1, no upper clamp.
 - Boolean-mode term count: unlimited.
 - BM25 parameters: k1 ≥ 0, b ∈ [0,1].
 
@@ -497,9 +497,9 @@ has its own bounded request limits, independent of the SQL engine.
 | Item | Default | Range |
 | --- | --- | --- |
 | Replication slots | **no count limit** (keyed by replica UUID) | — |
-| Concurrent replica connections | 16 (`MYDB_REPL_MAX_CONNECTIONS`) | 1 – 1,024 |
+| Concurrent replica connections | 16 (`WB_REPL_MAX_CONNECTIONS`) | 1 – 1,024 |
 | Concurrent base-backup slots | 1 | 1 – 16 |
-| Retained WAL | 16 GiB (`MYDB_REPL_MAX_RETAINED_BYTES`); overflow truncates and invalidates lagging slots | u64 |
+| Retained WAL | 16 GiB (`WB_REPL_MAX_RETAINED_BYTES`); overflow truncates and invalidates lagging slots | u64 |
 | Slot idle timeout | 300,000 ms | — |
 | Wire frame payload | 64 MiB absolute | — |
 | Chunk bytes | 1 MiB | 4,096 – (64 MiB − 1 KiB), additionally capped by the apply-queue byte budget |
@@ -516,10 +516,10 @@ has its own bounded request limits, independent of the SQL engine.
   `repl_relay_sync_interval_ms` 100 (1 – 60,000), `repl_progress_sync_txns` 64,
   `repl_apply_batch_txns` 16 (1 – 1,000,000), `repl_apply_batch_bytes` 4 MiB
   (1 – 1 TiB).
-- Binlog: single-file position limit 4,294,967,295; row events default 64 MiB clamped 1,024 – 4,294,967,295−64; rotation governed by `MYDB_BINLOG_ROTATE_BYTES`
+- Binlog: single-file position limit 4,294,967,295; row events default 64 MiB clamped 1,024 – 4,294,967,295−64; rotation governed by `WB_BINLOG_ROTATE_BYTES`
   (default: no size rotation) and retention by
-  `MYDB_BINLOG_RETENTION_HOURS` (default: 720 hours) and
-  `MYDB_BINLOG_RETENTION_BYTES` (default: unset).
+  `WB_BINLOG_RETENTION_HOURS` (default: 720 hours) and
+  `WB_BINLOG_RETENTION_BYTES` (default: unset).
   `max_binlog_size` is a real GLOBAL runtime control for transaction-boundary
   rotation, range 4,096–1,073,741,824 bytes; `SET GLOBAL` updates the live
   threshold without splitting transactions.
@@ -555,5 +555,5 @@ above):
 4. The 3072-byte B-tree DDL budget does not account for functional key parts
    or explicitly enabled full-column LOB keys.
 5. `max_relay_log_size` is a display-only compatibility setting. Binlog
-   rotation has real startup and runtime controls: `MYDB_BINLOG_ROTATE_BYTES`
+   rotation has real startup and runtime controls: `WB_BINLOG_ROTATE_BYTES`
    and `max_binlog_size`.

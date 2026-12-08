@@ -39,7 +39,7 @@ cat >"$tmp_file" <<EOF
 This table describes this source checkout; use the matching tag for release binaries.
 See [changing versions](changing-versions.md) before reusing existing data.
 
-The current development format is incompatible with earlier versions. If versions do not match, use a new \`MYDB_DATA_DIR\` or rebuild the data directory; mydb does not migrate it silently.
+The current development format is incompatible with earlier versions. If versions do not match, use a new \`WB_DATA_DIR\` or rebuild the data directory; wodenbase does not migrate it silently.
 
 | Format | Version |
 | --- | --- |

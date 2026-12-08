@@ -106,8 +106,8 @@ class Audit:
         return connection
 
     def start(self):
-        environment = {k: v for k, v in os.environ.items() if not k.startswith("MYDB_")}
-        environment.update(MYDB_RESTART_DISABLE="1", MYDB_DURABILITY="strict")
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("WB_")}
+        environment.update(WB_RESTART_DISABLE="1", WB_DURABILITY="strict")
         environment.update(getattr(self.args, "server_environment", {}))
         with (self.root / "server.log").open("ab") as log:
             self.process = subprocess.Popen(
@@ -123,7 +123,7 @@ class Audit:
                 with self.connect("test") as c:
                     query(c, "CREATE DATABASE IF NOT EXISTS ddl_audit")
                     if self.args.undo_retention_ms is not None:
-                        query(c, f"SET GLOBAL mydb_undo_retention_ms={self.args.undo_retention_ms}")
+                        query(c, f"SET GLOBAL wb_undo_retention_ms={self.args.undo_retention_ms}")
                 return
             except (OSError, pymysql.MySQLError):
                 time.sleep(.1)
@@ -173,7 +173,7 @@ class Audit:
 
     def metrics(self):
         with self.connect() as c:
-            rows = query(c, "SELECT METRIC_NAME,METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS")
+            rows = query(c, "SELECT METRIC_NAME,METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS")
         return {k: int(v) for k, v in rows if
                 (k.startswith(("ddl_", "online_index_", "online_constraint_"))) and str(v).isdigit()}
 
@@ -400,7 +400,7 @@ class Audit:
                 while not stop.is_set():
                     try:
                         jobs = query(c, "SELECT JOB_ID,STATE,PROGRESS_ROWS,TOTAL_ROWS,CAN_CANCEL "
-                                     "FROM information_schema.MYDB_DDL_JOBS WHERE TABLE_NAME=%s", (table,))
+                                     "FROM information_schema.WB_DDL_JOBS WHERE TABLE_NAME=%s", (table,))
                         mdl = query(c, "SELECT LOCK_TYPE,LOCK_DURATION,LOCK_STATUS,OWNER_THREAD_ID "
                                     "FROM performance_schema.metadata_locks WHERE OBJECT_SCHEMA='ddl_audit' AND OBJECT_NAME=%s", (table,))
                         observations.append({"at": time.monotonic(), "jobs": jobs, "mdl": mdl})
@@ -620,7 +620,7 @@ class Audit:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default="target/release/mydb")
+    parser.add_argument("--binary", default="target/release/wodenbase")
     parser.add_argument("--output", default="/tmp/mydb/online-ddl-audit")
     parser.add_argument("--rows", type=int, default=40000)
     parser.add_argument("--writers", type=int, default=8)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare LIKE queries on isolated local mydb and MySQL 8.0 instances.
+"""Compare LIKE queries on isolated local wodenbase and MySQL 8.0 instances.
 
 Requires PyMySQL and cryptography. Generated data and diagnostics stay under /tmp/mydb.
 The runner never connects to existing database instances.
@@ -134,9 +134,9 @@ def main(case_factory=None):
     parser.add_argument("--samples", type=int, default=9)
     parser.add_argument("--warmups", type=int, default=2)
     parser.add_argument("--mysql-home", type=Path, default=Path.home() / ".local/opt/mysql-8.0.46")
-    parser.add_argument("--mydb-binary", type=Path, default=ROOT / "target/release/mydb")
+    parser.add_argument("--wb-binary", type=Path, default=ROOT / "target/release/wodenbase")
     parser.add_argument("--mysql-port", type=int, default=33461)
-    parser.add_argument("--mydb-port", type=int, default=48461)
+    parser.add_argument("--wb-port", type=int, default=48461)
     args = parser.parse_args()
     directory = args.directory.resolve()
     if not directory.is_relative_to(Path("/tmp/mydb").resolve()):
@@ -149,9 +149,9 @@ def main(case_factory=None):
                   platform=platform.platform(), started=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                   git_status=subprocess.check_output(["git", "status", "--short"], cwd=ROOT, text=True),
-                  binary_sha256=hashlib.sha256(args.mydb_binary.read_bytes()).hexdigest(),
-                  configuration={"buffer_pool_bytes_each": 1073741824, "mydb_memory_target": "2G",
-                                 "mydb_parallel_degree": "unset (default)", "protocol": "text/TCP, persistent connections",
+                  binary_sha256=hashlib.sha256(args.wb_binary.read_bytes()).hexdigest(),
+                  configuration={"buffer_pool_bytes_each": 1073741824, "wb_memory_target": "2G",
+                                 "wb_parallel_degree": "unset (default)", "protocol": "text/TCP, persistent connections",
                                  "isolation": "READ-COMMITTED", "concurrency": 1},
                   servers={}, cases=(case_factory or cases)())
     dump(directory / "results.json", result)
@@ -169,18 +169,18 @@ def main(case_factory=None):
                       "--mysqlx=OFF", "--local-infile=ON", "--innodb-buffer-pool-size=1G",
                       "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
                       "--skip-log-bin", "--skip-ssl"],
-            "mydb": [str(args.mydb_binary), "--host", "127.0.0.1", "--port", str(args.mydb_port),
-                     "--data-dir", str(directory / "mydb-data"), "--ssl-mode", "disabled"],
+            "wodenbase": [str(args.wb_binary), "--host", "127.0.0.1", "--port", str(args.wb_port),
+                     "--data-dir", str(directory / "wodenbase-data"), "--ssl-mode", "disabled"],
         }
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-        environment.update(MYDB_BUFFER_POOL_PAGES="65536", MYDB_MEMORY_TARGET="2G", MYDB_SLOW_QUERY_LOG="OFF")
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+        environment.update(WB_BUFFER_POOL_PAGES="65536", WB_MEMORY_TARGET="2G", WB_SLOW_QUERY_LOG="OFF")
         result["commands"] = commands
-        for name, port, password in [("mysql", args.mysql_port, ""), ("mydb", args.mydb_port, "root")]:
+        for name, port, password in [("mysql", args.mysql_port, ""), ("wodenbase", args.wb_port, "root")]:
             log_path = directory / f"{name}.log"
             log = log_path.open("w")
             logs.append(log)
             process = subprocess.Popen(commands[name], stdout=log, stderr=subprocess.STDOUT,
-                                       env=environment if name == "mydb" else os.environ)
+                                       env=environment if name == "wodenbase" else os.environ)
             processes.append(process)
             wait_ready(process, port, password, log_path)
             connection = connect(port, password)
@@ -207,13 +207,13 @@ def main(case_factory=None):
             for name, connection in connections.items():
                 fingerprint = tuple(str(value) for value in execute(connection, case["fingerprint_sql"])[0])
                 case["engines"][name] = dict(fingerprint=fingerprint, explain=execute(connection, "EXPLAIN " + case["sql"]), samples_ms=[])
-            case["correct"] = case["engines"]["mysql"]["fingerprint"] == case["engines"]["mydb"]["fingerprint"]
-            print(f"verify {case['name']}: {case['correct']}, mysql={case['engines']['mysql']['fingerprint']}, mydb={case['engines']['mydb']['fingerprint']}", flush=True)
+            case["correct"] = case["engines"]["mysql"]["fingerprint"] == case["engines"]["wodenbase"]["fingerprint"]
+            print(f"verify {case['name']}: {case['correct']}, mysql={case['engines']['mysql']['fingerprint']}, wodenbase={case['engines']['wodenbase']['fingerprint']}", flush=True)
             for _ in range(args.warmups):
                 for connection in connections.values():
                     execute(connection, case["sql"])
             for repeat in range(args.samples):
-                order = ["mysql", "mydb"] if repeat % 2 == 0 else ["mydb", "mysql"]
+                order = ["mysql", "wodenbase"] if repeat % 2 == 0 else ["wodenbase", "mysql"]
                 for name in order:
                     start = time.perf_counter_ns()
                     rows = execute(connections[name], case["sql"])
@@ -225,8 +225,8 @@ def main(case_factory=None):
                 samples = metrics["samples_ms"]
                 metrics.update(median_ms=statistics.median(samples), min_ms=min(samples),
                                p95_ms=sorted(samples)[math.ceil(.95 * len(samples)) - 1])
-            case["mysql_over_mydb"] = case["engines"]["mysql"]["median_ms"] / case["engines"]["mydb"]["median_ms"] if case["correct"] else None
-            print(f"  mysql={case['engines']['mysql']['median_ms']:.3f}ms mydb={case['engines']['mydb']['median_ms']:.3f}ms ratio={case['mysql_over_mydb']}", flush=True)
+            case["mysql_over_wodenbase"] = case["engines"]["mysql"]["median_ms"] / case["engines"]["wodenbase"]["median_ms"] if case["correct"] else None
+            print(f"  mysql={case['engines']['mysql']['median_ms']:.3f}ms wodenbase={case['engines']['wodenbase']['median_ms']:.3f}ms ratio={case['mysql_over_wodenbase']}", flush=True)
             dump(directory / "results.json", result)
         for name, connection in connections.items():
             result["servers"][name]["status_after"] = execute(connection, "SHOW GLOBAL STATUS")

@@ -254,7 +254,7 @@ fn ddl_1027_drop_removes_empty_object_directories() {
     let engine = open_strict_test_engine(dir.path());
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine.execute("CREATE TABLE t(a INT PRIMARY KEY)").unwrap();
     engine.execute("INSERT INTO t VALUES(1)").unwrap();
@@ -278,7 +278,7 @@ fn ddl_1027_copy_and_drop_remove_empty_shadow_directories() {
         let engine = open_relaxed_test_engine(dir.path());
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         engine
             .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)")
@@ -334,7 +334,7 @@ fn ddl_1027_create_losing_drop_race_cleans_files_after_restart() {
             let engine = Arc::new(open_strict_test_engine(dir.path()));
             engine
                 .database()
-                .set_recyclebin_variable("mydb_recyclebin", 0)
+                .set_recyclebin_variable("wb_recyclebin", 0)
                 .unwrap();
             let hook = engine.database().install_create_finalize_test_hook();
             let worker = engine.clone();
@@ -403,7 +403,7 @@ fn ddl_1027_create_losing_drop_race_cleans_files_after_restart() {
         let engine = open_strict_test_engine(dir.path());
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         if replacement {
             assert_eq!(rows(&engine, "SELECT a FROM t"), vec![vec![Value::Int(91)]]);

@@ -16,7 +16,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use mydb::types::Value;
+use wodenbase::types::Value;
 
 const DEFAULT_ROWS: usize = 6_001_215;
 const DEFAULT_ITERS: usize = 7;

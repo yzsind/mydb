@@ -13,7 +13,7 @@ pub fn error(spec: MysqlErrorSpec, message: impl Into<String>) -> QueryError {
 
 pub fn unsupported(feature: impl AsRef<str>) -> QueryError {
     ER_NOT_SUPPORTED_YET.error(format!(
-        "This version of mydb doesn't yet support {}",
+        "This version of wodenbase doesn't yet support {}",
         feature.as_ref()
     ))
 }

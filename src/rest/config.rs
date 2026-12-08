@@ -27,7 +27,7 @@ pub struct RestConfig {
 impl RestConfig {
     pub fn from_startup() -> std::io::Result<Self> {
         let get = |name: &str, default: &str| {
-            crate::startup_config::var(&format!("MYDB_REST_{name}"))
+            crate::startup_config::var(&format!("WB_REST_{name}"))
                 .unwrap_or_else(|_| default.into())
         };
         let n = |name: &str, default: &str| -> std::io::Result<u64> {
@@ -58,7 +58,7 @@ impl RestConfig {
                 ))
             }
         };
-        let loopback_http_addr = crate::startup_config::var_os("MYDB_REST_LOOPBACK_HTTP_ADDR")
+        let loopback_http_addr = crate::startup_config::var_os("WB_REST_LOOPBACK_HTTP_ADDR")
             .map(|raw| {
                 raw.to_str()
                     .and_then(|s| s.parse::<SocketAddr>().ok())
@@ -75,8 +75,8 @@ impl RestConfig {
                 "rest_loopback_http_addr requires rest_tls_mode=required",
             ));
         }
-        let cert = crate::startup_config::var_os("MYDB_REST_SSL_CERT").map(PathBuf::from);
-        let key = crate::startup_config::var_os("MYDB_REST_SSL_KEY").map(PathBuf::from);
+        let cert = crate::startup_config::var_os("WB_REST_SSL_CERT").map(PathBuf::from);
+        let key = crate::startup_config::var_os("WB_REST_SSL_KEY").map(PathBuf::from);
         if cert.is_some() != key.is_some() || (!tls && (cert.is_some() || !host.is_loopback())) {
             return Err(std::io::Error::other(
                 "REST TLS requires a certificate/key pair; plaintext requires a loopback listener",

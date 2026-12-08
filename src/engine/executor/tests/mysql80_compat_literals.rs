@@ -110,7 +110,7 @@ fn b3_odd_x_prefixed_hex_literal_is_syntax_error() {
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
 
-    // 0xF is allowed and zero-pads to 0x0F (documented mydb behaviour).
+    // 0xF is allowed and zero-pads to 0x0F (documented wodenbase behaviour).
     let val = one_value(&engine, &mut session, "SELECT 0xF + 0");
     match val {
         Value::Int(n) => assert_eq!(n, 15),
@@ -118,7 +118,7 @@ fn b3_odd_x_prefixed_hex_literal_is_syntax_error() {
         other => panic!("expected 15, got {other:?}"),
     }
 
-    // X'F' is a MySQL 8.0 syntax error. mydb must reject it, not
+    // X'F' is a MySQL 8.0 syntax error. wodenbase must reject it, not
     // silently pad — this is a violation of "no silent no-op".
     let err = exec(&engine, &mut session, "SELECT X'F'").unwrap_err();
     assert_eq!(err.code(), 1064, "X'F' must be 1064, got {err:?}");

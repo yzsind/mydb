@@ -373,7 +373,7 @@ impl Coordinator {
         let weak = Arc::downgrade(self);
         *owner = Some(
             crate::util::thread_spawn::Builder::new()
-                .name("mydb-wal-archive".into())
+                .name("wodenbase-wal-archive".into())
                 .spawn(move || loop {
                     std::thread::park_timeout(Duration::from_secs(1));
                     let Some(this) = weak.upgrade() else { break };
@@ -1051,12 +1051,12 @@ impl Coordinator {
                     .unwrap();
                 let source_id = load_or_create_source_id(db.data_dir())?;
                 let scratch = if repo.remote.is_some() {
-                    let spool = crate::startup_config::var_os("MYDB_BACKUP_REMOTE_SPOOL_DIR")
+                    let spool = crate::startup_config::var_os("WB_BACKUP_REMOTE_SPOOL_DIR")
                         .map(PathBuf::from)
                         .filter(|p| p.is_absolute())
                         .ok_or_else(|| {
                             backup_err(
-                                "remote full backup requires absolute MYDB_BACKUP_REMOTE_SPOOL_DIR",
+                                "remote full backup requires absolute WB_BACKUP_REMOTE_SPOOL_DIR",
                             )
                         })?;
                     let spool = resolved_destination(&spool)?;
@@ -2410,7 +2410,7 @@ impl Coordinator {
                 for _ in 0..super::resources::limits()?.workers {
                     let receiver = receiver.clone();
                     let worker = crate::util::thread_spawn::Builder::new()
-                        .name("mydb-backup-worker".into())
+                        .name("wodenbase-backup-worker".into())
                         .spawn(move || loop {
                             let work = receiver.lock().unwrap_or_else(|e| e.into_inner()).recv();
                             match work {

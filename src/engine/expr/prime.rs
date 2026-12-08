@@ -1,14 +1,14 @@
-//! SQL adaptation for the independent mydb-prime arithmetic crate.
+//! SQL adaptation for the independent wodenbase-prime arithmetic crate.
 use super::expect_arg_range;
 use crate::engine::{cancel::check_cancelled, executor::mem_budget};
 use crate::types::{QueryError, Value};
-use mydb_prime::{Algorithm, FactorMethod, GenerateMode, PrimalityTest};
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 #[cfg(test)]
 use rand::SeedableRng;
+use wodenbase_prime::{Algorithm, FactorMethod, GenerateMode, PrimalityTest};
 
-const MAX_BITS: u64 = mydb_prime::MAX_BITS;
+const MAX_BITS: u64 = wodenbase_prime::MAX_BITS;
 const MAX_DIGITS: usize = 1234;
 // Each factor contributes at most log2(p) digits and one delimiter. The
 // maximum is attained by 2^4095: 4095 digits and 4094 commas.
@@ -25,17 +25,17 @@ impl SearchOptions {
         n: BigUint,
         method: FactorMethod,
         context: &mut SqlContext,
-    ) -> Result<std::collections::BTreeMap<BigUint, u32>, mydb_prime::Error<QueryError>> {
+    ) -> Result<std::collections::BTreeMap<BigUint, u32>, wodenbase_prime::Error<QueryError>> {
         #[cfg(test)]
         if let Some(seed) = self.seed {
-            return mydb_prime::factor(
+            return wodenbase_prime::factor(
                 n,
                 method,
                 context,
                 &mut rand::rngs::StdRng::seed_from_u64(seed),
             );
         }
-        mydb_prime::factor(n, method, context, &mut rand::thread_rng())
+        wodenbase_prime::factor(n, method, context, &mut rand::thread_rng())
     }
 }
 
@@ -224,13 +224,13 @@ struct SqlReservation {
     memory: Workspace,
     included: usize,
 }
-impl mydb_prime::MemoryReservation for SqlReservation {
+impl wodenbase_prime::MemoryReservation for SqlReservation {
     type Error = QueryError;
     fn grow_to(&mut self, bytes: usize) -> Result<(), QueryError> {
         self.memory.grow_to(bytes.saturating_sub(self.included))
     }
 }
-impl mydb_prime::Context for SqlContext {
+impl wodenbase_prime::Context for SqlContext {
     type Error = QueryError;
     type Memory = SqlReservation;
     fn checkpoint(&mut self) -> Result<(), QueryError> {
@@ -249,12 +249,12 @@ impl mydb_prime::Context for SqlContext {
         })
     }
 }
-fn core_error(name: &str, error: mydb_prime::Error<QueryError>) -> QueryError {
+fn core_error(name: &str, error: wodenbase_prime::Error<QueryError>) -> QueryError {
     match error {
-        mydb_prime::Error::InvalidInput(reason) => invalid(name, &reason),
-        mydb_prime::Error::OutOfRange(reason) => range(name, &reason),
-        mydb_prime::Error::Control(error) => error,
-        mydb_prime::Error::Annotated(error, detail) => {
+        wodenbase_prime::Error::InvalidInput(reason) => invalid(name, &reason),
+        wodenbase_prime::Error::OutOfRange(reason) => range(name, &reason),
+        wodenbase_prime::Error::Control(error) => error,
+        wodenbase_prime::Error::Annotated(error, detail) => {
             core_error(name, *error).map_message(|message| format!("{message}; {detail}"))
         }
     }
@@ -309,7 +309,7 @@ fn call_with_options(
                         "nth index must be positive and fit the platform index range",
                     )
                 })?;
-                return mydb_prime::nth_prime(n, &mut context)
+                return wodenbase_prime::nth_prime(n, &mut context)
                     .map(|n| Value::String(n.to_string()))
                     .map_err(|e| core_error(name, e));
             }
@@ -323,7 +323,7 @@ fn call_with_options(
             } else {
                 return Err(invalid(name, "mode must be next, prev, nth or random"));
             };
-            mydb_prime::generate(n, mode, test.core(), &mut context, &mut rand::thread_rng())
+            wodenbase_prime::generate(n, mode, test.core(), &mut context, &mut rand::thread_rng())
                 .map(|n| {
                     n.map(|n| Value::String(n.to_str_radix(10)))
                         .unwrap_or(Value::Null)
@@ -509,7 +509,7 @@ mod tests {
                 for factor in text.split(',').filter(|s| !s.is_empty()) {
                     let p = factor.parse::<BigUint>().unwrap();
                     assert!(p >= last);
-                    assert!(mydb_prime::is_prime64(p.to_u64().unwrap()));
+                    assert!(wodenbase_prime::is_prime64(p.to_u64().unwrap()));
                     product *= &p;
                     last = p;
                 }
@@ -546,7 +546,7 @@ mod tests {
     fn prime_adaptive_auto_handles_different_factor_shapes_at_the_same_width() {
         let near = BigUint::from(1_000_000_007u64) * 1_000_000_103u64;
         let mut far_prime = (near.to_u64().unwrap() / 1009) | 1;
-        while !mydb_prime::is_prime64(far_prime) {
+        while !wodenbase_prime::is_prime64(far_prime) {
             far_prime += 2;
         }
         let far = BigUint::from(1009u64) * far_prime;

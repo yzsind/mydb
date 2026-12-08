@@ -278,7 +278,7 @@ fn decode_mbr_key(key: &IndexKey) -> Option<crate::engine::geo::Mbr> {
     ))
 }
 
-/// `MYDB_INDEX_PAGE_MAX_TRX` env var. Default `on`: allow covering /
+/// `WB_INDEX_PAGE_MAX_TRX` env var. Default `on`: allow covering /
 /// index-only scans to short-circuit visibility filtering via a leaf's
 /// `page_max_trx_id` upper bound. Set to `off` / `0` / `false` to
 /// disable the shortcut and force the heap-header path on
@@ -288,7 +288,7 @@ pub(crate) fn index_page_max_trx_shortcut_enabled() -> bool {
     use std::sync::OnceLock;
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {
-        crate::util::env::var("MYDB_INDEX_PAGE_MAX_TRX")
+        crate::util::env::var("WB_INDEX_PAGE_MAX_TRX")
             .map(|v| {
                 !matches!(
                     v.trim().to_ascii_lowercase().as_str(),
@@ -711,12 +711,10 @@ impl Database {
     /// * `!has_pending_index_repairs()` is required by the caller:
     ///   without it, an entry that a visible-to-view later writer
     ///   marked-for-deletion could still be physically on the leaf
-    ///   (mydb defers index deletes through the compensation table).
+    ///   (wodenbase defers index deletes through the compensation table).
     ///   Callers combine both gates.
     /// * Falls back to `false` when the shortcut cannot fire, letting
     ///   the caller run the full heap-header path.
-    ///
-    /// See `doc_old/design/index-page-max-trx-2026-07.md`.
     #[inline]
     pub(crate) fn index_page_all_visible(&self, page_max_trx_id: u64, view: TxnView) -> bool {
         let page_max_trx_id = page_max_trx_id.max(self.recovered_index_writer_bound);

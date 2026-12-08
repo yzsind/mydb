@@ -1,6 +1,6 @@
 # MCP Server
 
-mydb provides an optional Model Context Protocol (MCP) endpoint for AI clients.
+wodenbase provides an optional Model Context Protocol (MCP) endpoint for AI clients.
 The endpoint executes SQL with the same accounts, roles, row security policies,
 transactions and resource limits as MySQL and the [REST SQL API](rest-api.md).
 It supports MCP `2026-07-28` and `2025-11-25` over Streamable HTTP.
@@ -8,14 +8,14 @@ It supports MCP `2026-07-28` and `2025-11-25` over Streamable HTTP.
 ## Enable MCP
 
 ```ini
-[mydb]
+[wodenbase]
 mcp_enabled = ON
 rest_enabled = OFF
 rest_host = 127.0.0.1
 rest_port = 8739
 rest_tls_mode = required
-rest_ssl_cert = /etc/mydb/server-cert.pem
-rest_ssl_key = /etc/mydb/server-key.pem
+rest_ssl_cert = /etc/wodenbase/server-cert.pem
+rest_ssl_key = /etc/wodenbase/server-key.pem
 ```
 
 Connect to `https://localhost:8739/mcp`. The listener starts when either REST
@@ -178,7 +178,7 @@ an unknown outcome. Cancellation cannot undo committed or external effects.
 
 ## MCP configuration
 
-All options support configuration files, `MYDB_MCP_*` environment variables
+All options support configuration files, `WB_MCP_*` environment variables
 and `--mcp-*` command-line arguments.
 
 | Option | Default and meaning |

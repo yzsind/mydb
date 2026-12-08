@@ -26,7 +26,7 @@ Returns lowercase text using Unicode case mapping. Binary input has no character
 SELECT LOWER('MyDB');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

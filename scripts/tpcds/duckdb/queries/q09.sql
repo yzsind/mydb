@@ -1,4 +1,4 @@
--- TPC-DS Query 9 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 9 (adapted for DuckDB from the wodenbase suite)
 select case when (select count(*)
                   from store_sales
                   where ss_quantity between 1 and 20) > 6780

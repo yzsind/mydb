@@ -2,7 +2,7 @@
 
 ## Description
 
-Starts the IO/SQL threads of a MySQL→mydb channel; START SLAVE is a deprecated alias.
+Starts the IO/SQL threads of a MySQL→wodenbase channel; START SLAVE is a deprecated alias.
 
 ## Syntax
 

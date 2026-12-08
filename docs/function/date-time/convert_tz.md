@@ -33,7 +33,7 @@ Result: 2026-08-30 20:00:00
 ## Notes
 
 - See [temporal inputs and precision](README.md#temporal-inputs-and-precision) for SQL mode, input conversion, fractional seconds, and range diagnostics.
-- Future conversions support mydb's extended UTC TIMESTAMP domain through
+- Future conversions support wodenbase's extended UTC TIMESTAMP domain through
   year 9999, including named-zone future DST rules. UTC or target-wall-clock
   overflow beyond year 9999 returns `NULL`. Pre-epoch conversions retain the
   existing behavior of returning the input unchanged.

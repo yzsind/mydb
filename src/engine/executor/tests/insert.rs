@@ -39,7 +39,7 @@ fn storage_engine_executes_ddl_dml_and_reopens() {
 
 #[test]
 fn large_text_blob_types_round_trip_via_sql() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
 
@@ -1405,7 +1405,7 @@ fn reduced_redo_bulk_append_skips_heap_payload_and_survives_crash_reopen() {
             )
             .unwrap();
         engine
-            .execute_with_session(&mut session, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut session, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         let values = (0..4_000)
             .map(|id| format!("({id},'payload-{id:04}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"))
@@ -1488,7 +1488,7 @@ fn reduced_redo_vector_bulk_forces_all_touched_heaps_before_commit() {
             .unwrap();
         let mut session = SessionContext::default();
         engine
-            .execute_with_session(&mut session, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut session, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         engine
             .execute_with_session(&mut session, "START TRANSACTION")
@@ -1563,7 +1563,7 @@ fn reduced_redo_crash_loser_truncates_uncommitted_extent() {
         engine.checkpoint().unwrap();
         let mut session = SessionContext::default();
         engine
-            .execute_with_session(&mut session, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut session, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         engine
             .execute_with_session(&mut session, "START TRANSACTION")
@@ -1608,7 +1608,7 @@ fn reduced_redo_keeps_in_place_update_recoverable() {
             .execute_with_session(&mut session, "INSERT INTO reduced_update VALUES (1,10)")
             .unwrap();
         engine
-            .execute_with_session(&mut session, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut session, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         let before = engine.database().storage_status().wal_bytes;
         engine
@@ -1640,7 +1640,7 @@ fn reduced_redo_loser_preserves_later_committed_extent() {
         engine.checkpoint().unwrap();
         let mut loser = SessionContext::default();
         engine
-            .execute_with_session(&mut loser, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut loser, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         engine.execute_with_session(&mut loser, "BEGIN").unwrap();
         let values = (0..100)
@@ -1692,7 +1692,7 @@ fn reduced_redo_recovery_preserves_shared_tail_rows_and_types() {
         engine.checkpoint().unwrap();
         let mut loser = SessionContext::default();
         engine
-            .execute_with_session(&mut loser, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut loser, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         engine.execute_with_session(&mut loser, "BEGIN").unwrap();
         let values = (0..32)
@@ -1747,7 +1747,7 @@ fn reduced_redo_shared_page_fpi_recovers_a_torn_base() {
         );
         let mut loser = SessionContext::default();
         engine
-            .execute_with_session(&mut loser, "SET SESSION mydb_redo_enabled=OFF")
+            .execute_with_session(&mut loser, "SET SESSION wb_redo_enabled=OFF")
             .unwrap();
         engine.execute_with_session(&mut loser, "BEGIN").unwrap();
         let values = (0..32)

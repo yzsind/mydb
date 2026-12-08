@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Read-only MySQL 8.0 metadata compatibility diff.
 
-The script compares a reference MySQL server with a mydb server through the
+The script compares a reference MySQL server with a wodenbase server through the
 `mysql` CLI. It intentionally performs only metadata reads: SHOW FULL TABLES,
 DESCRIBE, SHOW CREATE, and selected information_schema projections.
 
 Example:
   scripts/mysql80_metadata_diff.py \
     --mysql "mysql -h127.0.0.1 -P3306 -uroot -proot --batch --raw --skip-column-names" \
-    --mydb "mysql -h127.0.0.1 -P3307 -uroot -proot --batch --raw --skip-column-names"
+    --wb "mysql -h127.0.0.1 -P3307 -uroot -proot --batch --raw --skip-column-names"
 """
 
 from __future__ import annotations
@@ -147,27 +147,27 @@ def show_create(endpoint: Endpoint, schema: str, table: str) -> list[list[str]]:
     )
 
 
-def compare_rows(mysql_rows: list[list[str]], mydb_rows: list[list[str]]) -> dict[str, object]:
-    if mysql_rows == mydb_rows:
+def compare_rows(mysql_rows: list[list[str]], wb_rows: list[list[str]]) -> dict[str, object]:
+    if mysql_rows == wb_rows:
         return {"equal": True}
     mysql_counter = collections.Counter(tuple(row) for row in mysql_rows)
-    mydb_counter = collections.Counter(tuple(row) for row in mydb_rows)
-    mysql_only = list((mysql_counter - mydb_counter).elements())
-    mydb_only = list((mydb_counter - mysql_counter).elements())
+    wb_counter = collections.Counter(tuple(row) for row in wb_rows)
+    mysql_only = list((mysql_counter - wb_counter).elements())
+    wb_only = list((wb_counter - mysql_counter).elements())
     return {
         "equal": False,
         "mysql_count": len(mysql_rows),
-        "mydb_count": len(mydb_rows),
+        "wb_count": len(wb_rows),
         "mysql_only": [list(row) for row in mysql_only],
-        "mydb_only": [list(row) for row in mydb_only],
+        "wb_only": [list(row) for row in wb_only],
     }
 
 
-def compare_schema(mysql: Endpoint, mydb: Endpoint, schema: str) -> dict[str, object]:
+def compare_schema(mysql: Endpoint, wodenbase: Endpoint, schema: str) -> dict[str, object]:
     mysql_tables = table_names(mysql, schema)
-    mydb_tables = table_names(mydb, schema)
-    common = sorted(set(mysql_tables) & set(mydb_tables))
-    extra = sorted(set(mydb_tables) - set(mysql_tables))
+    wb_tables = table_names(wodenbase, schema)
+    common = sorted(set(mysql_tables) & set(wb_tables))
+    extra = sorted(set(wb_tables) - set(mysql_tables))
     unexpected_extra = extra
     if schema == "information_schema":
         unexpected_extra = [
@@ -182,31 +182,31 @@ def compare_schema(mysql: Endpoint, mydb: Endpoint, schema: str) -> dict[str, ob
     describe_diff = {}
     show_create_diff = {}
     for table in common:
-        diff = compare_rows(describe(mysql, schema, table), describe(mydb, schema, table))
+        diff = compare_rows(describe(mysql, schema, table), describe(wodenbase, schema, table))
         if not diff["equal"]:
             describe_diff[table] = diff
         create_diff = compare_rows(
-            show_create(mysql, schema, table), show_create(mydb, schema, table)
+            show_create(mysql, schema, table), show_create(wodenbase, schema, table)
         )
         if not create_diff["equal"]:
             show_create_diff[table] = create_diff
     return {
-        "missing_in_mydb": sorted(set(mysql_tables) - set(mydb_tables)),
-        "extra_in_mydb": extra,
-        "unexpected_extra_in_mydb": unexpected_extra,
+        "missing_in_wodenbase": sorted(set(mysql_tables) - set(wb_tables)),
+        "extra_in_wodenbase": extra,
+        "unexpected_extra_in_wodenbase": unexpected_extra,
         "describe_diff": describe_diff,
         "show_create_diff": show_create_diff,
         "information_schema_tables": compare_rows(
             information_schema_tables(mysql, schema, mysql_tables),
-            information_schema_tables(mydb, schema, mysql_tables),
+            information_schema_tables(wodenbase, schema, mysql_tables),
         ),
         "information_schema_columns": compare_rows(
             information_schema_columns(mysql, schema, mysql_tables),
-            information_schema_columns(mydb, schema, mysql_tables),
+            information_schema_columns(wodenbase, schema, mysql_tables),
         ),
         "information_schema_statistics": compare_rows(
             information_schema_statistics(mysql, schema, mysql_tables),
-            information_schema_statistics(mydb, schema, mysql_tables),
+            information_schema_statistics(wodenbase, schema, mysql_tables),
         ),
     }
 
@@ -221,7 +221,7 @@ def parse_endpoint(name: str, value: str) -> Endpoint:
 def main(argv: Iterable[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mysql", required=True, help="mysql CLI command for reference MySQL")
-    parser.add_argument("--mydb", required=True, help="mysql CLI command for mydb")
+    parser.add_argument("--wb", required=True, help="mysql CLI command for wodenbase")
     parser.add_argument(
         "--schema",
         action="append",
@@ -232,11 +232,11 @@ def main(argv: Iterable[str]) -> int:
     args = parser.parse_args(list(argv))
 
     mysql = parse_endpoint("mysql", args.mysql)
-    mydb = parse_endpoint("mydb", args.mydb)
+    wodenbase = parse_endpoint("wodenbase", args.wb)
     schemas = tuple(args.schema) if args.schema else SYSTEM_SCHEMAS
     result = {
         "schemas": {
-            schema: compare_schema(mysql, mydb, schema)
+            schema: compare_schema(mysql, wodenbase, schema)
             for schema in schemas
         }
     }
@@ -248,8 +248,8 @@ def main(argv: Iterable[str]) -> int:
         sys.stdout.write(rendered)
 
     failed = any(
-        report["missing_in_mydb"]
-        or report["unexpected_extra_in_mydb"]
+        report["missing_in_wodenbase"]
+        or report["unexpected_extra_in_wodenbase"]
         or report["describe_diff"]
         or report["show_create_diff"]
         or not report["information_schema_tables"]["equal"]

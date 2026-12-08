@@ -1081,10 +1081,10 @@ fn vector_cost_signatures_cover_nested_literals_and_output_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut first = crate::engine::api::SessionContext::default();
-    first.sysvars.mydb_hnsw_ef_search = 16;
-    first.sysvars.mydb_hnsw_ef_search_explicit = true;
+    first.sysvars.wb_hnsw_ef_search = 16;
+    first.sysvars.wb_hnsw_ef_search_explicit = true;
     let mut second = first.clone();
-    second.sysvars.mydb_hnsw_ef_search = 512;
+    second.sysvars.wb_hnsw_ef_search = 512;
     for sql in [
         "SELECT id,L2_DISTANCE(v,TO_VECTOR('[1,2,3]')) AS d FROM t ORDER BY d LIMIT 10",
         "SELECT (SELECT id FROM t ORDER BY COSINE_DISTANCE(v,TO_VECTOR('[1,2,3]')) LIMIT 1)",
@@ -2557,7 +2557,7 @@ fn outer_join_conversion_gate_off_keeps_left_join() {
     let engine = open_test_engine(dir.path());
     outer_join_tables(&engine);
     let db = engine.db_for_tests();
-    crate::util::env::with_vars(&[("MYDB_OUTER_JOIN_SIMPLIFY", Some("off"))], || {
+    crate::util::env::with_vars(&[("WB_OUTER_JOIN_SIMPLIFY", Some("off"))], || {
         let s = normalized_select(
             db,
             "SELECT a_val FROM oj_a LEFT JOIN oj_b ON oj_a.id = oj_b.id WHERE oj_b.b_val > 5",
@@ -2753,7 +2753,7 @@ fn sip_does_not_propagate_through_large_transit_table() {
         panic!("expected SELECT");
     };
 
-    crate::util::env::with_vars(&[("MYDB_SIP_MAX_TRANSIT_ROWS", Some("1"))], || {
+    crate::util::env::with_vars(&[("WB_SIP_MAX_TRANSIT_ROWS", Some("1"))], || {
         propagate_sideways_dimension_filters(db, &mut select);
     });
     let mut conjuncts = Vec::new();
@@ -5941,9 +5941,9 @@ mod parameter_ranges;
 fn serial_producer_parallel_reduction_preserves_producer_cost_and_small_plan_policy() {
     crate::util::env::with_vars(
         &[
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
-            ("MYDB_PARALLEL_DISABLE", Some("0")),
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("10000")),
+            ("WB_PARALLEL_DEGREE", Some("4")),
+            ("WB_PARALLEL_DISABLE", Some("0")),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("10000")),
         ],
         || {
             for (rows, producer, total, parallel) in [
@@ -6774,7 +6774,7 @@ fn audit1123_decorrelation_switch_gates_semi_join_lifting() {
     engine.execute("CREATE TABLE a(k INT)").unwrap();
     engine.execute("CREATE TABLE b(k INT)").unwrap();
     for (mode, joins) in [("off", 0), ("on", 1)] {
-        crate::util::env::with_vars(&[("MYDB_DECORRELATE", Some(mode))], || {
+        crate::util::env::with_vars(&[("WB_DECORRELATE", Some(mode))], || {
             let Statement::Select(mut select) =
                 crate::parser::parse_statement("SELECT k FROM a WHERE k IN(SELECT k FROM b)")
                     .unwrap()

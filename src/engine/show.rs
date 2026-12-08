@@ -504,7 +504,7 @@ pub(crate) fn show_tables(
     Ok(QueryResponse::ResultSet(ResultSet { columns, rows }))
 }
 
-// The extra metadata columns of SHOW FULL TABLES are an intentional mydb enhancement:
+// The extra metadata columns of SHOW FULL TABLES are an intentional wodenbase enhancement:
 // after MySQL's Tables_in_<db> and Table_type columns we append TABLE_ROWS, DATA_LENGTH,
 // INDEX_LENGTH, CREATE_TIME and TABLE_COMMENT. The design covers user and system
 // databases alike and must not be dropped as a MySQL compatibility gap; plain SHOW TABLES still returns only the table-name column.
@@ -2520,7 +2520,7 @@ pub(crate) fn create_table_sql_with_auto_increment(
                 index.comment.replace('\\', "\\\\").replace('\'', "''")
             )
         };
-        // Vector indexes (HNSW / IVF) are a mydb extension created with
+        // Vector indexes (HNSW / IVF) are a wodenbase extension created with
         // `USING <algo>`; echo that back so SHOW CREATE TABLE round-trips
         // through the parser instead of silently degrading to a plain B-tree
         // key on dump/restore. Non-vector B-tree keys omit USING (MySQL default).
@@ -2650,7 +2650,7 @@ pub(crate) fn create_table_sql_with_auto_increment(
         .collect();
     // MySQL SHOW CREATE always renders the resolved engine, including when
     // the CREATE statement omitted ENGINE. The compatible default is InnoDB;
-    // an explicit ENGINE=mydb remains visible as a mydb extension.
+    // an explicit ENGINE=wodenbase remains visible as a wodenbase extension.
     let engine = format!(
         " ENGINE={}",
         if table.engine.is_empty() {
@@ -2956,13 +2956,13 @@ pub(crate) fn show_engines_result() -> QueryResponse {
 
 /// Storage engines advertised through both `SHOW ENGINES` and
 /// `information_schema.ENGINES`. `InnoDB` is a compatibility alias: tables
-/// declared with `ENGINE=InnoDB` are physically served by mydb's MVCC engine.
+/// declared with `ENGINE=InnoDB` are physically served by wodenbase's MVCC engine.
 pub(crate) fn storage_engine_rows() -> Vec<Vec<Value>> {
     vec![
         vec![
-            Value::String("mydb".to_string()),
+            Value::String("wodenbase".to_string()),
             Value::String("DEFAULT".to_string()),
-            Value::String("mydb heap storage engine".to_string()),
+            Value::String("wodenbase heap storage engine".to_string()),
             Value::String("YES".to_string()),
             // XA two-phase commit is implemented for external coordinators;
             // an XA branch is durable across restart and joinable from any
@@ -2989,9 +2989,9 @@ struct BuiltinPlugin {
 
 const BUILTIN_PLUGINS: &[BuiltinPlugin] = &[
     BuiltinPlugin {
-        name: "mydb",
+        name: "wodenbase",
         plugin_type: "STORAGE ENGINE",
-        description: "mydb transactional heap storage engine",
+        description: "wodenbase transactional heap storage engine",
     },
     BuiltinPlugin {
         name: "mysql_native_password",
@@ -3022,7 +3022,7 @@ pub(crate) fn information_schema_plugin_rows() -> Vec<Vec<Value>> {
                 Value::String("1.0".to_string()),
                 Value::Null,
                 Value::Null,
-                Value::String("mydb contributors".to_string()),
+                Value::String("wodenbase contributors".to_string()),
                 Value::String(plugin.description.to_string()),
                 Value::String("GPL".to_string()),
                 Value::String("FORCE".to_string()),
@@ -3067,9 +3067,9 @@ pub(crate) fn show_open_tables(
         col("In_use", ColumnType::LongLong),
         col("Name_locked", ColumnType::LongLong),
     ];
-    // mydb has no MySQL-style table-definition cache; the honest analogue is
+    // wodenbase has no MySQL-style table-definition cache; the honest analogue is
     // the set of base tables in the catalog for the target database. In_use
-    // and Name_locked are 0 — mydb does not maintain the per-table
+    // and Name_locked are 0 — wodenbase does not maintain the per-table
     // cache-use / name-lock counters this statement would otherwise expose.
     let catalog = db.catalog();
     let mut names: Vec<String> = catalog
@@ -3109,7 +3109,12 @@ pub(crate) fn show_engine_result(
     engine: &str,
     kind: ShowEngineKind,
 ) -> Result<QueryResponse, QueryError> {
-    if !engine.eq_ignore_ascii_case("mydb") && !engine.eq_ignore_ascii_case("innodb") {
+    let engine = if engine.eq_ignore_ascii_case("WB") {
+        "wodenbase"
+    } else {
+        engine
+    };
+    if !engine.eq_ignore_ascii_case("wodenbase") && !engine.eq_ignore_ascii_case("innodb") {
         return Err(crate::storage::error(
             crate::error::catalog::ER_UNKNOWN_STORAGE_ENGINE,
             format!("Unknown storage engine '{engine}'"),
@@ -3119,17 +3124,17 @@ pub(crate) fn show_engine_result(
         ShowEngineKind::Status => Ok(crate::engine::engine_status::show(
             db, registry, session, engine,
         )),
-        // mydb does not surface per-latch spin/wait/call counters the way
+        // wodenbase does not surface per-latch spin/wait/call counters the way
         // InnoDB's MUTEX monitor does; emit the correct 3-column shape with
         // no rows rather than fabricate statistics.
         ShowEngineKind::Mutex => Ok(QueryResponse::ResultSet(ResultSet {
-            columns: show_engine_mydb_status_columns(),
+            columns: show_engine_wb_status_columns(),
             rows: Vec::new(),
         })),
     }
 }
 
-pub(crate) fn show_engine_mydb_status_columns() -> Vec<Column> {
+pub(crate) fn show_engine_wb_status_columns() -> Vec<Column> {
     vec![
         col("Type", ColumnType::VarString),
         col("Name", ColumnType::VarString),
@@ -3992,7 +3997,7 @@ fn sql_quote(value: &str) -> String {
 
 pub(crate) fn show_privileges_result() -> QueryResponse {
     // The full MySQL 8.0 catalog of static privileges plus the dynamic
-    // privileges mydb actually implements. Context strings are verbatim
+    // privileges wodenbase actually implements. Context strings are verbatim
     // from the reference manual so client tooling that grep-matches on
     // them keeps working. Capitalisation (`Alter routine`, `Show databases`,
     // …) is the manual's; protocol-visible casing matters for ORMs.
@@ -4113,7 +4118,7 @@ pub(crate) fn show_privileges_result() -> QueryResponse {
             "Server Admin",
             "No privileges - allow connect only",
         ),
-        // Dynamic privileges mydb recognises.  These mirror the MySQL 8.0
+        // Dynamic privileges wodenbase recognises.  These mirror the MySQL 8.0
         // dynamic-privilege catalogue and stay in lock-step with what
         // Privilege::parse() accepts.
         row(

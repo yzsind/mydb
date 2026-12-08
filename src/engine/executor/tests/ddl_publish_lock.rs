@@ -134,7 +134,7 @@ fn retired_table_cleanup_preserves_same_name_replacements_and_rejects_stale_writ
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = Arc::new(open_strict_test_engine(dir.path()));
             let db = engine.database();
-            db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+            db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
             engine.execute("CREATE DATABASE cleanup").unwrap();
             let create = format!(
                 "CREATE TABLE cleanup.t(id INT PRIMARY KEY,v LONGTEXT,KEY vi(v(12))) {partition}"
@@ -215,14 +215,14 @@ fn retired_table_cleanup_preserves_same_name_replacements_and_rejects_stale_writ
 
 #[test]
 fn ddl_publication_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_DDL_PUBLICATION_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_DDL_PUBLICATION_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_DDL_PUBLICATION_CRASH_DIR").unwrap();
+    let directory = std::env::var("WB_DDL_PUBLICATION_CRASH_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,body TEXT,FULLTEXT f(body))")
@@ -279,7 +279,7 @@ fn ddl_publication_crash_child() {
             .unwrap();
         if phase.ends_with("mid_cleanup") {
             // FileDelete is durable before this injected abrupt exit.
-            std::env::set_var("MYDB_RECYCLEBIN_TEST_CRASH", "after_file_delete");
+            std::env::set_var("WB_RECYCLEBIN_TEST_CRASH", "after_file_delete");
             engine
                 .database()
                 .maintain_catalog_retirements_until(|| false)
@@ -308,8 +308,8 @@ fn ddl_publication_recovers_unpublished_fulltext_and_deferred_retirements() {
                 "engine::executor::tests::ddl_publish_lock::ddl_publication_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_DDL_PUBLICATION_CRASH_PHASE", phase)
-            .env("MYDB_DDL_PUBLICATION_CRASH_DIR", dir.path())
+            .env("WB_DDL_PUBLICATION_CRASH_PHASE", phase)
+            .env("WB_DDL_PUBLICATION_CRASH_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(
@@ -354,7 +354,7 @@ fn retirement_worker_wakes_without_waiting_for_zone_map_maintenance() {
     let engine = StorageQueryEngine::open(dir.path()).unwrap();
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY)")
@@ -386,7 +386,7 @@ fn retired_special_index_caches_do_not_affect_replacement_vectors_or_lobs() {
         let engine = Arc::new(open_strict_test_engine(dir.path()));
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         engine.execute("CREATE TABLE t(id INT PRIMARY KEY,body LONGTEXT,g GEOMETRY NOT NULL,emb VECTOR(3) NOT NULL,FULLTEXT f(body),SPATIAL sp(g))").unwrap();
         engine
@@ -437,7 +437,7 @@ fn yielded_retirement_pass_resumes_after_the_last_visited_object() {
     let engine = open_strict_test_engine(dir.path());
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     for name in ["a", "b", "c"] {
         engine
@@ -571,7 +571,7 @@ fn truncate_returns_before_retired_file_cleanup() {
     let engine = Arc::new(open_strict_test_engine(dir.path()));
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,v TEXT,KEY vi(v(12)))")
@@ -620,7 +620,7 @@ fn fulltext_publication_lock_scaling_probe() {
         let engine = open_strict_test_engine(dir.path());
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         engine
             .execute("CREATE TABLE t(id INT PRIMARY KEY,body TEXT,FULLTEXT KEY ft(body))")

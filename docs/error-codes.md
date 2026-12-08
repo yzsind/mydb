@@ -1,6 +1,6 @@
 # Error Codes and Diagnostics
 
-mydb uses MySQL 8.0.46 as the compatibility baseline for client-visible errors,
+wodenbase uses MySQL 8.0.46 as the compatibility baseline for client-visible errors,
 warnings, and notes. The MySQL protocol, stored-routine diagnostics, and
 `performance_schema.events_errors_summary_*` use consistent error numbers and
 SQLSTATEs.
@@ -24,36 +24,36 @@ valid non-success SQLSTATE and, when supplied, a non-zero MySQL error number.
 Sequence creation and lookup use the standard relation errors 1050 and 1146;
 their messages identify the sequence by name.
 
-## MYDB Reserved Range
+## WB Reserved Range
 
-`50000..=50999` is reserved exclusively for mydb extensions and does not
+`50000..=50999` is reserved exclusively for wodenbase extensions and does not
 overlap the MySQL 8.0.46 catalog:
 
-<!-- BEGIN GENERATED MYDB ERRORS -->
+<!-- BEGIN GENERATED WB ERRORS -->
 | errno | symbol | SQLSTATE |
 | ---: | --- | --- |
-| 50001 | `MYDB_ER_INVALID_VECTOR_VALUE` | `22018` |
-| 50002 | `MYDB_ER_VECTOR_DIMENSION_MISMATCH` | `22023` |
-| 50003 | `MYDB_WARN_VECTOR_FALLBACK` | `01000` |
-| 50010 | `MYDB_ER_SEQUENCE_EXISTS` | `42S01` |
-| 50011 | `MYDB_ER_SEQUENCE_NOT_FOUND` | `42S02` |
-| 50012 | `MYDB_ER_SEQUENCE_LIMIT_REACHED` | `22003` |
-| 50013 | `MYDB_ER_SEQUENCE_VALUE_UNDEFINED` | `55000` |
-| 50014 | `MYDB_ER_INVALID_SEQUENCE` | `22023` |
-| 50015 | `MYDB_ER_SEQUENCE_CONTEXT_UNSUPPORTED` | `0A000` |
-| 50020 | `MYDB_ER_UNDO_RETENTION_EXHAUSTED` | `HY000` |
-| 50021 | `MYDB_ER_UNDO_TXN_LIMIT` | `HY000` |
-| 50022 | `MYDB_WARN_UNDO_CAPACITY` | `01000` |
-| 50030 | `MYDB_ER_ROLE_CHANGE_BLOCKED` | `55000` |
-| 50031 | `MYDB_ER_REPLICATION_STATE` | `HY000` |
-| 50032 | `MYDB_ER_REPLICATION_DIVERGED` | `HY000` |
-| 50033 | `MYDB_ER_REPLICATION_SECURITY` | `28000` |
-| 50034 | `MYDB_ER_BASE_BACKUP_FAILED` | `HY000` |
-| 50035 | `MYDB_ER_BACKUP_FAILED` | `HY000` |
-| 50040 | `MYDB_ER_SYSTEM_TIME_TOO_OLD` | `HY000` |
-| 50041 | `MYDB_ER_SYSTEM_TIME_SCHEMA_CHANGED` | `HY000` |
-| 50042 | `MYDB_ER_INVALID_SYSTEM_TIME` | `22007` |
-| 50043 | `MYDB_ER_SNAPSHOT_TOO_OLD` | `HY000` |
+| 50001 | `WB_ER_INVALID_VECTOR_VALUE` | `22018` |
+| 50002 | `WB_ER_VECTOR_DIMENSION_MISMATCH` | `22023` |
+| 50003 | `WB_WARN_VECTOR_FALLBACK` | `01000` |
+| 50010 | `WB_ER_SEQUENCE_EXISTS` | `42S01` |
+| 50011 | `WB_ER_SEQUENCE_NOT_FOUND` | `42S02` |
+| 50012 | `WB_ER_SEQUENCE_LIMIT_REACHED` | `22003` |
+| 50013 | `WB_ER_SEQUENCE_VALUE_UNDEFINED` | `55000` |
+| 50014 | `WB_ER_INVALID_SEQUENCE` | `22023` |
+| 50015 | `WB_ER_SEQUENCE_CONTEXT_UNSUPPORTED` | `0A000` |
+| 50020 | `WB_ER_UNDO_RETENTION_EXHAUSTED` | `HY000` |
+| 50021 | `WB_ER_UNDO_TXN_LIMIT` | `HY000` |
+| 50022 | `WB_WARN_UNDO_CAPACITY` | `01000` |
+| 50030 | `WB_ER_ROLE_CHANGE_BLOCKED` | `55000` |
+| 50031 | `WB_ER_REPLICATION_STATE` | `HY000` |
+| 50032 | `WB_ER_REPLICATION_DIVERGED` | `HY000` |
+| 50033 | `WB_ER_REPLICATION_SECURITY` | `28000` |
+| 50034 | `WB_ER_BASE_BACKUP_FAILED` | `HY000` |
+| 50035 | `WB_ER_BACKUP_FAILED` | `HY000` |
+| 50040 | `WB_ER_SYSTEM_TIME_TOO_OLD` | `HY000` |
+| 50041 | `WB_ER_SYSTEM_TIME_SCHEMA_CHANGED` | `HY000` |
+| 50042 | `WB_ER_INVALID_SYSTEM_TIME` | `22007` |
+| 50043 | `WB_ER_SNAPSHOT_TOO_OLD` | `HY000` |
 | 50050 | `ER_AI_ACCESS_DENIED` | `42000` |
 | 50051 | `ER_AI_BUDGET_EXCEEDED` | `HY000` |
 | 50052 | `ER_AI_CREDENTIAL_UNAVAILABLE` | `HY000` |
@@ -79,8 +79,8 @@ overlap the MySQL 8.0.46 catalog:
 | 50090 | `ER_AI_CIRCUIT_OPEN` | `HY000` |
 | 50091 | `ER_AI_KEY_ROTATION_INCOMPLETE` | `HY000` |
 | 50092 | `ER_AI_REPLAY_FORBIDDEN` | `HY000` |
-| 50140 | `MYDB_ER_RECYCLEBIN` | `HY000` |
-<!-- END GENERATED MYDB ERRORS -->
+| 50140 | `WB_ER_RECYCLEBIN` | `HY000` |
+<!-- END GENERATED WB ERRORS -->
 
 The legacy 4301, 4901–4908, and 30036–30037 entries do not get compatibility
 aliases.
@@ -88,12 +88,12 @@ aliases.
 ## Diagnostic Details
 
 OS failures, corruption details, and worker failures can be associated with
-stable `MYDB-DIAG-*` identifiers in server diagnostics. Clients receive the
+stable `WB-DIAG-*` identifiers in server diagnostics. Clients receive the
 corresponding MySQL condition and a message suitable for applications.
 Preserve the diagnostic identifier and relevant server logs when reporting a
 problem.
 
-Recycle-bin administration errors use `50140 / HY000` (`MYDB_ER_RECYCLEBIN`), with a specific diagnostic for an invalid entry, unavailable state, read-only operation, missing dependency or cleanup failure. Authorization and SQL syntax retain the existing MySQL error codes. See [Recycle Bin](recycle-bin.md).
+Recycle-bin administration errors use `50140 / HY000` (`WB_ER_RECYCLEBIN`), with a specific diagnostic for an invalid entry, unavailable state, read-only operation, missing dependency or cleanup failure. Authorization and SQL syntax retain the existing MySQL error codes. See [Recycle Bin](recycle-bin.md).
 
 ## Operational response
 

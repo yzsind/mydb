@@ -6,20 +6,20 @@ cd "$ROOT_DIR"
 
 
 IMAGE="${MYSQL80_IMAGE:-mysql:8.0.46}"
-MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-mydb}"
-mydb_container_init "mydb-charset" "${MYSQL80_CONTAINER:-}"
+MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-wodenbase}"
+wb_container_init "wodenbase-charset" "${MYSQL80_CONTAINER:-}"
 
 cleanup() {
-  mydb_container_cleanup
+  wb_container_cleanup
 }
 trap cleanup EXIT
 
-mydb_container_run \
+wb_container_run \
   -e MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
   -e MYSQL_DATABASE=test \
   -d "$IMAGE" >/dev/null
 
-mydb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
+wb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
 
 mysql80() {
   docker exec "$CONTAINER" mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" \

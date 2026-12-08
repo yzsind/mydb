@@ -42,7 +42,7 @@ pub(crate) struct TableStatsView {
     pub avg_row_length: u64,
     pub data_length: u64,
     /// MySQL semantics: `MAX_DATA_LENGTH` only has meaning for the
-    /// MyISAM family. mydb's heaps have no preconfigured upper bound,
+    /// MyISAM family. wodenbase's heaps have no preconfigured upper bound,
     /// so we report `0` (which is what InnoDB does too).
     pub max_data_length: u64,
     pub index_length: u64,
@@ -87,7 +87,7 @@ impl TableStatsView {
         }
         // G1: apportion the table's total row count across partitions
         // *by physical page count* rather than uniformly. Per-partition
-        // rows are still an estimate (mydb tracks stats at the table
+        // rows are still an estimate (wodenbase tracks stats at the table
         // level only), but scaling by real heap pages tracks skewed
         // RANGE/LIST distributions instead of the "always N/K" fake the
         // uniform split produced. Falls back to uniform split when we
@@ -160,7 +160,7 @@ impl TableStatsView {
             rows.saturating_mul(row_width)
         };
         let lob_length = lob_pages.saturating_mul(page_size);
-        // mydb is a heap-table engine: DATA_LENGTH is the heap plus off-page
+        // wodenbase is a heap-table engine: DATA_LENGTH is the heap plus off-page
         // LOB allocation. PRIMARY is a separate B-tree and therefore belongs
         // to INDEX_LENGTH together with every secondary index.
         let data_length = heap_length.saturating_add(lob_length);
@@ -194,7 +194,7 @@ struct PhysicalAllocation {
     lob_pages: u64,
     /// `.lob` free-list pages (reclaimable) — feeds `DATA_FREE`.
     lob_free_pages: u64,
-    /// All index files, including PRIMARY: mydb is a heap-table engine.
+    /// All index files, including PRIMARY: wodenbase is a heap-table engine.
     index_bytes: u64,
     /// Per-row estimates used only when a physical index does not exist in
     /// the selected durability backend (notably memory durability).

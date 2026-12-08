@@ -1,4 +1,4 @@
--- TPC-DS Query 22 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 22 (adapted for PostgreSQL from the wodenbase suite)
 select  i_product_name
              ,i_brand
              ,i_class

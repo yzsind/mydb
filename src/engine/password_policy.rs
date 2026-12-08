@@ -2,7 +2,7 @@
 //!
 //! Stock MySQL performs no password-strength checking unless the
 //! `validate_password` component is installed (`INSTALL COMPONENT
-//! 'file://component_validate_password'`). mydb mirrors that: enforcement is
+//! 'file://component_validate_password'`). wodenbase mirrors that: enforcement is
 //! **off by default** and turned on by installing the component. Once
 //! installed, the `validate_password.*` system variables drive a real policy
 //! that `CREATE USER` / `ALTER USER` / `SET PASSWORD` consult on the plaintext
@@ -113,7 +113,7 @@ pub fn set_check_user_name(v: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// authentication_policy (MySQL 8.0.27+). mydb authenticates with a single
+// authentication_policy (MySQL 8.0.27+). wodenbase authenticates with a single
 // factor, so the multi-factor *constraint* isn't enforced — but the variable
 // is validated and round-trips (SHOW/@@ reflect it), and setting it raises a
 // deprecation-style notice that the multi-factor policy is accepted-not-
@@ -210,7 +210,7 @@ pub(crate) fn validate_with_installation(
             return Err(too_weak());
         }
     }
-    // STRONG additionally checks a dictionary file; mydb ships no dictionary,
+    // STRONG additionally checks a dictionary file; wodenbase ships no dictionary,
     // so STRONG behaves as MEDIUM (documented limitation).
     Ok(())
 }

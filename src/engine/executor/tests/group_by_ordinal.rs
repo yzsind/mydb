@@ -88,7 +88,7 @@ fn group_by_constant_ordinal_prunes_redundant_key() {
         ]
     );
 
-    let explain = with_test_env(&[("MYDB_AGG_STRATEGY", Some("hash"))], || {
+    let explain = with_test_env(&[("WB_AGG_STRATEGY", Some("hash"))], || {
         format!(
             "{:?}",
             rows_of(engine.execute(&format!("EXPLAIN {sql}")).unwrap())

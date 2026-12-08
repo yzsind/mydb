@@ -12,7 +12,7 @@
 //! contention on the same handful of hot rows, not more useful parallelism.
 //!
 //! This gate bounds the number of concurrently *open, lock-holding* transactions
-//! to `MYDB_TXN_ADMISSION`. A session takes an admission permit when it runs its
+//! to `WB_TXN_ADMISSION`. A session takes an admission permit when it runs its
 //! first lock-taking statement and holds it until the transaction commits or
 //! rolls back; further transactions wait (async — without occupying a worker
 //! thread or holding any lock) for a permit to free. At any instant only ~N
@@ -27,9 +27,9 @@
 //! for the COMMIT/ROLLBACK operations that release locks. A one-worker pool
 //! admits exactly one transaction: it cannot contend with another admitted
 //! transaction, so the sole worker remains able to reach that transaction's
-//! commit. When `MYDB_TXN_ADMISSION` is unset the requested limit is CPU-scaled
+//! commit. When `WB_TXN_ADMISSION` is unset the requested limit is CPU-scaled
 //! (4× logical CPUs, with a minimum of 8).
-//! `MYDB_TXN_ADMISSION=0` remains an explicit diagnostic escape hatch; a
+//! `WB_TXN_ADMISSION=0` remains an explicit diagnostic escape hatch; a
 //! positive value supplies an operator-requested concurrency point subject to
 //! the same worker-safety clamp.
 
@@ -206,7 +206,7 @@ fn parallel_read_gate() -> &'static Arc<ParallelReadGate> {
         let cpus = crate::util::thread_spawn::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(4);
-        let degree = crate::util::env::var("MYDB_PARALLEL_DEGREE")
+        let degree = crate::util::env::var("WB_PARALLEL_DEGREE")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|value| *value > 0)
@@ -344,7 +344,7 @@ fn mixed_workload_limit() -> usize {
     let cpus = crate::util::thread_spawn::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4);
-    let parallel_degree = crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    let parallel_degree = crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
@@ -410,7 +410,7 @@ fn admission_gates() -> &'static AdmissionGates {
     static GATES: OnceLock<AdmissionGates> = OnceLock::new();
     GATES.get_or_init(|| {
         AdmissionGates::new(
-            crate::util::env::var("MYDB_TXN_ADMISSION").ok().as_deref(),
+            crate::util::env::var("WB_TXN_ADMISSION").ok().as_deref(),
             automatic_limit(),
             crate::util::blocking_pool::configured_max_workers(),
         )
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn analytical_pressure_shapes_starts_without_owning_transaction_lifetime() {
-        crate::util::env::with_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("0"))], || {
+        crate::util::env::with_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("0"))], || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
@@ -837,7 +837,7 @@ mod tests {
     }
     #[test]
     fn cost_priority_does_not_delay_new_writers_for_analytical_pressure() {
-        crate::util::env::with_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("1"))], || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()

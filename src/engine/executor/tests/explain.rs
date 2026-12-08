@@ -1431,12 +1431,12 @@ fn explain_table_statement_produces_plan() {
 /// decorrelated is labelled `DEPENDENT SUBQUERY` (re-evaluated per outer row),
 /// matching MySQL 8.0. Decorrelation (default-on) rewrites most correlated
 /// subqueries into joins, so this exercises the un-decorrelated placeholder
-/// path under `MYDB_DECORRELATE=off`, where the label logic lives.
+/// path under `WB_DECORRELATE=off`, where the label logic lives.
 #[test]
 fn explain_select_type_dependent_subquery() {
-    let prior = std::env::var("MYDB_DECORRELATE").ok();
-    std::env::set_var("MYDB_DECORRELATE", "off");
-    let _restore = restore_env("MYDB_DECORRELATE", prior);
+    let prior = std::env::var("WB_DECORRELATE").ok();
+    std::env::set_var("WB_DECORRELATE", "off");
+    let _restore = restore_env("WB_DECORRELATE", prior);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -1467,14 +1467,14 @@ fn explain_select_type_dependent_subquery() {
 
 /// B1: a subquery whose body is non-deterministic (`RAND()`) cannot be cached
 /// and is labelled `UNCACHEABLE SUBQUERY` by MySQL 8.0. Uses an `IN` subquery
-/// over a base table so a block row is emitted; runs with `MYDB_DECORRELATE=off`
+/// over a base table so a block row is emitted; runs with `WB_DECORRELATE=off`
 /// so the non-deterministic body stays a materialised block instead of being
 /// rewritten into a semijoin.
 #[test]
 fn explain_select_type_uncacheable_subquery() {
-    let prior = std::env::var("MYDB_DECORRELATE").ok();
-    std::env::set_var("MYDB_DECORRELATE", "off");
-    let _restore = restore_env("MYDB_DECORRELATE", prior);
+    let prior = std::env::var("WB_DECORRELATE").ok();
+    std::env::set_var("WB_DECORRELATE", "off");
+    let _restore = restore_env("WB_DECORRELATE", prior);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -1725,12 +1725,12 @@ fn explain_format_json_produces_valid_structure() {
             "\"eval_cost\"",
             "\"prefix_cost\"",
             "\"data_read_per_join\"",
-            "\"mydb_local_total_cost\"",
-            "\"mydb_cumulative_cpu_units\"",
-            "\"mydb_estimate_source\"",
-            "\"mydb_estimate_confidence\"",
-            "\"mydb_parallel_degree\"",
-            "\"mydb_cbo_model\"",
+            "\"wb_local_total_cost\"",
+            "\"wb_cumulative_cpu_units\"",
+            "\"wb_estimate_source\"",
+            "\"wb_estimate_confidence\"",
+            "\"wb_parallel_degree\"",
+            "\"wb_cbo_model\"",
         ] {
             assert!(
                 text.contains(field),
@@ -2282,9 +2282,9 @@ fn semi_join_allows_leading_inner_join_island_reorder() {
 #[test]
 fn grouped_in_subquery_drives_index_lookup() {
     let _guard = super::test_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::remove_var("MYDB_ADAPTIVE_JOIN");
-    let _restore_adaptive = restore_env("MYDB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::remove_var("WB_ADAPTIVE_JOIN");
+    let _restore_adaptive = restore_env("WB_ADAPTIVE_JOIN", prior_adaptive);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -3716,12 +3716,12 @@ fn explain_analyze_set_operation_uses_executed_plan_io_stats() {
 #[test]
 fn explain_analyze_tree_bloom_probe_scan_reports_actual_stats() {
     let _guard = super::test_env_lock();
-    let prior_bottom = std::env::var("MYDB_HASH_JOIN_STREAM_BOTTOM").ok();
-    let prior_bloom_min = std::env::var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS").ok();
-    let _restore_bottom = restore_env("MYDB_HASH_JOIN_STREAM_BOTTOM", prior_bottom);
-    let _restore_bloom_min = restore_env("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", prior_bloom_min);
-    std::env::set_var("MYDB_HASH_JOIN_STREAM_BOTTOM", "on");
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "1");
+    let prior_bottom = std::env::var("WB_HASH_JOIN_STREAM_BOTTOM").ok();
+    let prior_bloom_min = std::env::var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS").ok();
+    let _restore_bottom = restore_env("WB_HASH_JOIN_STREAM_BOTTOM", prior_bottom);
+    let _restore_bloom_min = restore_env("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", prior_bloom_min);
+    std::env::set_var("WB_HASH_JOIN_STREAM_BOTTOM", "on");
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "1");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4118,7 +4118,7 @@ fn index_in_lookup_keeps_outer_driven_inlj_alternative() {
 }
 
 fn enable_fused_stream_probe() -> EnvRestore {
-    let key = "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE";
+    let key = "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE";
     let restore = restore_env(key, std::env::var(key).ok());
     std::env::remove_var(key);
     restore
@@ -4212,12 +4212,12 @@ fn explain_analyze_filtered_fused_grouped_hash_join_reports_actual_stats() {
 #[test]
 fn explain_analyze_tpcds_q43_shape_reports_hash_join_inputs() {
     let _guard = super::test_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = restore_env(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4296,12 +4296,12 @@ fn explain_analyze_tpcds_q43_shape_reports_hash_join_inputs() {
 #[test]
 fn explain_analyze_tpcds_count_sip_hash_join_reports_executed() {
     let _guard = super::test_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = restore_env(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4808,9 +4808,9 @@ fn hint_hash_join_forces_hash_join() {
 #[test]
 fn hint_no_hash_join_avoids_hash_join() {
     let _guard = super::test_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = restore_env("MYDB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = restore_env("WB_ADAPTIVE_JOIN", prior_adaptive);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4864,9 +4864,9 @@ fn hint_no_hash_join_avoids_hash_join() {
 #[test]
 fn adaptive_join_explicit_enable_explain_lists_candidates() {
     let _guard = super::test_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = restore_env("MYDB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = restore_env("WB_ADAPTIVE_JOIN", prior_adaptive);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4913,9 +4913,9 @@ fn adaptive_join_explicit_enable_explain_lists_candidates() {
 #[test]
 fn adaptive_join_default_off_explain_uses_fixed_join() {
     let _guard = super::test_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::remove_var("MYDB_ADAPTIVE_JOIN");
-    let _restore_adaptive = restore_env("MYDB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::remove_var("WB_ADAPTIVE_JOIN");
+    let _restore_adaptive = restore_env("WB_ADAPTIVE_JOIN", prior_adaptive);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -5839,9 +5839,9 @@ fn explain_reports_no_index_missing_object() {
 #[test]
 fn explain_reports_parallel_disabled_env() {
     let _guard = super::test_env_lock();
-    let prior_disable = std::env::var("MYDB_PARALLEL_DISABLE").ok();
-    let _restore_disable = restore_env("MYDB_PARALLEL_DISABLE", prior_disable);
-    std::env::set_var("MYDB_PARALLEL_DISABLE", "1");
+    let prior_disable = std::env::var("WB_PARALLEL_DISABLE").ok();
+    let _restore_disable = restore_env("WB_PARALLEL_DISABLE", prior_disable);
+    std::env::set_var("WB_PARALLEL_DISABLE", "1");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -5852,7 +5852,7 @@ fn explain_reports_parallel_disabled_env() {
 
     let extra = explain_extra(&engine, "EXPLAIN SELECT /*+ PARALLEL(4) */ * FROM t");
     assert!(
-        extra.contains("PARALLEL ignored: MYDB_PARALLEL_DISABLE is set"),
+        extra.contains("PARALLEL ignored: WB_PARALLEL_DISABLE is set"),
         "Extra should flag PARALLEL disabled by env, got: {extra}"
     );
 }
@@ -7337,15 +7337,15 @@ fn explain_analyze_large_derived_count_spills_instead_of_oom() {
     use crate::engine::executor::spill_quota;
 
     let _spill_threshold = restore_env(
-        "MYDB_CTE_SPILL_THRESHOLD_MB",
-        std::env::var("MYDB_CTE_SPILL_THRESHOLD_MB").ok(),
+        "WB_CTE_SPILL_THRESHOLD_MB",
+        std::env::var("WB_CTE_SPILL_THRESHOLD_MB").ok(),
     );
     let _process_limit = restore_env(
-        "MYDB_PROCESS_MEM_LIMIT_MB",
-        std::env::var("MYDB_PROCESS_MEM_LIMIT_MB").ok(),
+        "WB_PROCESS_MEM_LIMIT_MB",
+        std::env::var("WB_PROCESS_MEM_LIMIT_MB").ok(),
     );
-    std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", "0");
-    std::env::set_var("MYDB_PROCESS_MEM_LIMIT_MB", "64");
+    std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", "0");
+    std::env::set_var("WB_PROCESS_MEM_LIMIT_MB", "64");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

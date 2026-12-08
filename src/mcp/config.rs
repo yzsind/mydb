@@ -35,7 +35,7 @@ impl McpConfig {
                     .ok_or_else(|| io::Error::other(format!("Invalid {name}"))),
             }
         };
-        let enabled = match get("MYDB_MCP_ENABLED")
+        let enabled = match get("WB_MCP_ENABLED")
             .as_deref()
             .unwrap_or("OFF")
             .to_ascii_lowercase()
@@ -45,17 +45,17 @@ impl McpConfig {
             "off" | "false" | "0" => false,
             _ => return Err(io::Error::other("Invalid mcp_enabled")),
         };
-        let max_result_bytes = positive("MYDB_MCP_MAX_RESULT_BYTES", 1048576)?;
+        let max_result_bytes = positive("WB_MCP_MAX_RESULT_BYTES", 1048576)?;
         if max_result_bytes < 8192 {
             return Err(io::Error::other(
                 "mcp_max_result_bytes must be at least 8192",
             ));
         }
         let allowed_origins: Vec<String> =
-            serde_json::from_str(&get("MYDB_MCP_ALLOWED_ORIGINS").unwrap_or_else(|| "[]".into()))
+            serde_json::from_str(&get("WB_MCP_ALLOWED_ORIGINS").unwrap_or_else(|| "[]".into()))
                 .map_err(|_| {
-                io::Error::other("mcp_allowed_origins must be a JSON array of HTTP origins")
-            })?;
+                    io::Error::other("mcp_allowed_origins must be a JSON array of HTTP origins")
+                })?;
         if allowed_origins
             .iter()
             .any(|origin| parse_origin(origin).is_none())
@@ -64,8 +64,8 @@ impl McpConfig {
         }
         Ok(Self {
             enabled,
-            max_inflight: positive("MYDB_MCP_MAX_INFLIGHT", 16)?,
-            max_result_rows: positive("MYDB_MCP_MAX_RESULT_ROWS", 1000)?,
+            max_inflight: positive("WB_MCP_MAX_INFLIGHT", 16)?,
+            max_result_rows: positive("WB_MCP_MAX_RESULT_ROWS", 1000)?,
             max_result_bytes,
             allowed_origins,
         })
@@ -126,11 +126,11 @@ mod tests {
     fn validate_configuration() {
         assert!(!McpConfig::read(|_| None).unwrap().enabled);
         for (name, value) in [
-            ("MYDB_MCP_ENABLED", "maybe"),
-            ("MYDB_MCP_MAX_RESULT_BYTES", "8191"),
-            ("MYDB_MCP_MAX_RESULT_ROWS", "0"),
-            ("MYDB_MCP_ALLOWED_ORIGINS", "[\"*\"]"),
-            ("MYDB_MCP_ALLOWED_ORIGINS", "[\"https://app.example/path\"]"),
+            ("WB_MCP_ENABLED", "maybe"),
+            ("WB_MCP_MAX_RESULT_BYTES", "8191"),
+            ("WB_MCP_MAX_RESULT_ROWS", "0"),
+            ("WB_MCP_ALLOWED_ORIGINS", "[\"*\"]"),
+            ("WB_MCP_ALLOWED_ORIGINS", "[\"https://app.example/path\"]"),
         ] {
             assert!(
                 McpConfig::read(|n| (n == name).then(|| value.into())).is_err(),
@@ -138,7 +138,7 @@ mod tests {
             );
         }
         assert!(McpConfig::read(
-            |n| (n == "MYDB_MCP_ALLOWED_ORIGINS").then(|| "[\"https://app.example:443\"]".into())
+            |n| (n == "WB_MCP_ALLOWED_ORIGINS").then(|| "[\"https://app.example:443\"]".into())
         )
         .is_ok());
     }

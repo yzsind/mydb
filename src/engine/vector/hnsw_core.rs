@@ -21,7 +21,7 @@ pub(super) fn quant_enabled_uncached() -> bool {
     // indexes select explicit per-index payloads and disable this legacy cache.
     #[cfg(test)]
     {
-        match std::env::var("MYDB_HNSW_QUANTIZE") {
+        match std::env::var("WB_HNSW_QUANTIZE") {
             Ok(v) => !matches!(v.as_str(), "0" | "off" | "OFF" | "false" | "FALSE"),
             Err(_) => true,
         }

@@ -1386,7 +1386,7 @@ fn open_corpus_fixture(
     if shards > 1 {
         if let (Some(run), Some(root)) = (
             std::env::var_os("NEXTEST_RUN_ID"),
-            std::env::var_os("MYDB_TEST_TMP_DIR"),
+            std::env::var_os("WB_TEST_TMP_DIR"),
         ) {
             // Every shard builds the same data and statistics. Build one
             // durable image for this run and give each process a private
@@ -1455,7 +1455,7 @@ fn run_suite(
     std::fs::create_dir_all("/tmp/mydb").unwrap();
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_corpus_fixture(dir.path(), suite, &queries, build, shards);
-    let filter = std::env::var("MYDB_DIFF_QUERIES").ok();
+    let filter = std::env::var("WB_DIFF_QUERIES").ok();
     let mut report = Report::default();
     for (index, (name, sql)) in queries.iter().enumerate() {
         if index % shards != shard {

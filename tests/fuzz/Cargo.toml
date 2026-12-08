@@ -1,5 +1,5 @@
 [package]
-name = "mydb-fuzz"
+name = "wodenbase-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-mydb = { path = "../..", default-features = false, features = ["fuzzing"] }
+wodenbase = { path = "../..", default-features = false, features = ["fuzzing"] }
 
 [patch.crates-io]
 openssl-src = { path = "../../vendor/openssl-src" }

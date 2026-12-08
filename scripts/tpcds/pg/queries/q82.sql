@@ -1,4 +1,4 @@
--- TPC-DS Query 82 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 82 (adapted for PostgreSQL from the wodenbase suite)
 select  i_item_id
        ,i_item_desc
        ,i_current_price

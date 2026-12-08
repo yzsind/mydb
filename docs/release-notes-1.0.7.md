@@ -193,7 +193,7 @@ See [AI execution boundaries](ai.md#execution-boundaries) and
   observable.
 
 See [SHOW PROCESSLIST](statement/metadata/show-processlist.md),
-[FULLTEXT](fulltext-search.md), [mydb-cli](mydb-cli.md), and
+[FULLTEXT](fulltext-search.md), [mydb-cli](wodenbase-cli.md), and
 [status counters](show-status.md).
 
 ## Correctness, security, and recovery fixes

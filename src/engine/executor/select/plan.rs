@@ -547,7 +547,7 @@ static COL_META_INTERN_FALLBACKS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn col_meta_intern_capacity() -> usize {
-    crate::util::env::var("MYDB_COL_META_INTERN_CAP")
+    crate::util::env::var("WB_COL_META_INTERN_CAP")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(16_384)
@@ -1347,7 +1347,7 @@ fn execute_physical_select_inner(
         // blocking pool. Some physical operators (notably IndexInLookup)
         // execute and materialize a child SELECT from inside that producer.
         // Scheduling the child as another channel-backed producer can starve
-        // forever when MYDB_MEMORY_TARGET is small enough to admit only one
+        // forever when WB_MEMORY_TARGET is small enough to admit only one
         // blocking stack. Consume nested results synchronously on the current
         // worker instead; the caller needs the complete child result anyway.
         let nested_stream_consumer = super::stream::on_stream_worker();
@@ -5846,7 +5846,7 @@ impl HashJoinLimits {
     /// small build the table is cache-resident and a miss is already as
     /// cheap as the bloom probe, so the bloom is pure overhead. Measured
     /// on TPC-H Q3 (build = 20k rows): the bloom cost ~160ms with zero
-    /// net benefit. The lower bound (`MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS`)
+    /// net benefit. The lower bound (`WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS`)
     /// keeps the bloom only for genuinely large builds; semi/anti keyset
     /// joins, which use the bloom differently, are gated separately.
     #[inline]
@@ -5870,7 +5870,7 @@ impl HashJoinLimits {
     /// `part(1k) ⋈ lineitem(30M)`) where the build hash table is
     /// cache-resident but rejecting 99% of probe rows at the scan
     /// still pays for itself many times over.
-    /// `MYDB_HASH_JOIN_BLOOM_SMALL_BUILD_PROBE_RATIO` (default 100)
+    /// `WB_HASH_JOIN_BLOOM_SMALL_BUILD_PROBE_RATIO` (default 100)
     /// controls how lopsided the ratio has to be; the probe must
     /// additionally exceed `bloom_max_build_rows` so the pressure is
     /// real and not just an estimate artefact on a small table.
@@ -5904,55 +5904,55 @@ struct HashJoinStaticConfig {
 
 fn load_hash_join_static_config() -> HashJoinStaticConfig {
     HashJoinStaticConfig {
-        mem_limit_bytes: crate::util::env::var("MYDB_HASH_JOIN_MEM_LIMIT_MB")
+        mem_limit_bytes: crate::util::env::var("WB_HASH_JOIN_MEM_LIMIT_MB")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .map(|mb| mb.saturating_mul(1024 * 1024)),
-        max_build_rows: crate::util::env::var("MYDB_HASH_JOIN_MAX_BUILD_ROWS")
+        max_build_rows: crate::util::env::var("WB_HASH_JOIN_MAX_BUILD_ROWS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             // The byte grant is the real memory bound.  A fixed default row
             // cap made narrow, budget-resident builds spill solely because
             // they crossed 5M rows (for example, one BIGINT join key), even
-            // when MYDB_MEMORY_TARGET had ample room.  Keep the explicit env
+            // when WB_MEMORY_TARGET had ample room.  Keep the explicit env
             // knob as an operator guard/forced-spill control, while the
             // default only protects the u32 row handles used by hash buckets.
             .map(|rows| rows.min(u64::from(u32::MAX - 1)))
             .unwrap_or(u64::from(u32::MAX - 1)),
-        fallback_error: crate::util::env::var("MYDB_HASH_JOIN_FALLBACK")
+        fallback_error: crate::util::env::var("WB_HASH_JOIN_FALLBACK")
             .map(|v| v.eq_ignore_ascii_case("error"))
             .unwrap_or(false),
-        bloom_max_build_rows: crate::util::env::var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS")
+        bloom_max_build_rows: crate::util::env::var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1_000_000),
-        bloom_min_build_rows: crate::util::env::var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS")
+        bloom_min_build_rows: crate::util::env::var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(128_000),
         bloom_small_build_probe_ratio: crate::util::env::var(
-            "MYDB_HASH_JOIN_BLOOM_SMALL_BUILD_PROBE_RATIO",
+            "WB_HASH_JOIN_BLOOM_SMALL_BUILD_PROBE_RATIO",
         )
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|&v| v >= 1.0)
         .unwrap_or(100.0),
-        grace_partitions: crate::util::env::var("MYDB_HASH_JOIN_GRACE_PARTITIONS")
+        grace_partitions: crate::util::env::var("WB_HASH_JOIN_GRACE_PARTITIONS")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|&v| (2..=256).contains(&v))
             .unwrap_or(128),
-        grace_max_depth: crate::util::env::var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH")
+        grace_max_depth: crate::util::env::var("WB_HASH_JOIN_GRACE_MAX_DEPTH")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|&v| (1..=8).contains(&v))
             .unwrap_or(4),
-        parallelism: crate::util::env::var("MYDB_HASH_JOIN_PARALLELISM")
+        parallelism: crate::util::env::var("WB_HASH_JOIN_PARALLELISM")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|&v| (1..=64).contains(&v))
             .unwrap_or_else(|| crate::planner::default_parallel_degree().min(8)),
-        parallelism_threshold: crate::util::env::var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD")
+        parallelism_threshold: crate::util::env::var("WB_HASH_JOIN_PARALLELISM_THRESHOLD")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(10_000),

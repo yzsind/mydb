@@ -1,4 +1,4 @@
--- TPC-DS Query 90 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 90 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  cast(amc as decimal(15,4))/cast(pmc as decimal(15,4)) am_pm_ratio
  from ( select count(*) amc
        from web_sales, household_demographics , time_dim, web_page

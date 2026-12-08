@@ -101,7 +101,7 @@ fn release1202_purge_before_only_removes_a_contiguous_prefix() {
 fn release1202_reset_master_clears_semi_sync_generation() {
     let tmp=tempfile::tempdir().unwrap();
     let manager=Arc::new(BinlogSourceManager::open(tmp.path().into(),test_config(tmp.path())).unwrap());
-    *manager.semi_sync.degraded_at.lock().unwrap()=Some(("mydb-bin.000002".into(),100));
+    *manager.semi_sync.degraded_at.lock().unwrap()=Some(("wodenbase-bin.000002".into(),100));
     manager.reset_master(|| test_reset_wal_boundary(&manager)).unwrap();
     assert!(manager.semi_sync.degraded_at.lock().unwrap().is_none());
 }

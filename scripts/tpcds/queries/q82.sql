@@ -1,4 +1,4 @@
--- TPC-DS Query 82 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 82 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_item_id
        ,i_item_desc
        ,i_current_price

@@ -8,7 +8,7 @@ fn audit_parser_rejections_have_no_write_effects() {
     for sql in [
         "INSERT INTO t VALUES(1),(2) LIMIT 1",
         "INSERT INTO t VALUES(DEFAULT(1+2))",
-        "INSERT INTO t VALUES(__MYDB_EMPTY_ROW__)",
+        "INSERT INTO t VALUES(__WB_EMPTY_ROW__)",
     ] {
         assert!(engine.execute(sql).is_err(), "{sql}");
     }

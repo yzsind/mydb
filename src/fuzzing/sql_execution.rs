@@ -164,8 +164,8 @@ pub fn sql_execution_differential(bytes: &[u8]) {
     // Fresh catalogs bound WAL/undo/cache growth across arbitrarily long runs.
     // One input is deliberately more expensive than decoder fuzz: keep it bounded.
     let _env = crate::util::env::scoped_vars(&[
-        ("MYDB_PLAN_CACHE", Some("off")),
-        ("MYDB_SORT_RUN_BYTES", Some("1048576")),
+        ("WB_PLAN_CACHE", Some("off")),
+        ("WB_SORT_RUN_BYTES", Some("1048576")),
     ]);
     // Spilling is governed by the per-query memory budget, not by the legacy
     // sort_buffer_size sysvar; pin it so the stress union provably spills
@@ -243,7 +243,7 @@ pub fn sql_execution_differential(bytes: &[u8]) {
             (VecMode::On, 4, 8 << 20),
         ] {
             let _mode = enter_mode(mode);
-            session.sysvars.mydb_parallel_degree = degree;
+            session.sysvars.wb_parallel_degree = degree;
             session.sysvars.sort_buffer_size = budget;
             let actual = query(engine, session, sql);
             let warnings = query(engine, session, "SHOW WARNINGS");
@@ -304,11 +304,11 @@ pub fn sql_execution_differential(bytes: &[u8]) {
     differential(&mut session, &sql);
     let expected = query(engine, &mut session, &sql);
     engine
-        .execute_with_session(&mut session, "SET GLOBAL mydb_zone_map_enabled=OFF")
+        .execute_with_session(&mut session, "SET GLOBAL wb_zone_map_enabled=OFF")
         .unwrap();
     let zonal = query(engine, &mut session, &sql);
     engine
-        .execute_with_session(&mut session, "SET GLOBAL mydb_zone_map_enabled=ON")
+        .execute_with_session(&mut session, "SET GLOBAL wb_zone_map_enabled=ON")
         .unwrap();
     assert_eq!(zonal, expected, "zone-map toggle changed results for {sql}");
     // Three-valued predicate partitioning detects dropped/duplicated rows even

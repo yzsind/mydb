@@ -40,8 +40,8 @@ jobs:
           path: |
             D:/tmp/mydb/release-build
             C:/Users/runneradmin/.cargo/registry
-          key: release-windows-rust195-${{ hashFiles('Cargo.lock', 'clients/mydb-cli/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: release-windows-rust195-${{ hashFiles('Cargo.lock', 'clients/mydb-cli/Cargo.lock') }}-
+          key: release-windows-rust195-${{ hashFiles('Cargo.lock', 'clients/wodenbase-cli/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: release-windows-rust195-${{ hashFiles('Cargo.lock', 'clients/wodenbase-cli/Cargo.lock') }}-
       - name: Build portable package
         run: |
           python -c "from pathlib import Path; Path('C:/tmp/mydb').mkdir(parents=True, exist_ok=True)"
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: /tmp/mydb/linux-glibc217
-          key: release-glibc217-rust195-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'clients/mydb-cli/Cargo.lock', 'scripts/build_linux_glibc217.py', 'scripts/nextest-release.env') }}
+          key: release-glibc217-rust195-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'clients/wodenbase-cli/Cargo.lock', 'scripts/build_linux_glibc217.py', 'scripts/nextest-release.env') }}
       - name: Build portable package against glibc 2.17
         run: |
           python3 scripts/build_linux_glibc217.py \

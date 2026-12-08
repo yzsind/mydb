@@ -263,7 +263,7 @@ fn session_audit_function_insert_id_does_not_override_outer_auto_increment() {
 
 #[test]
 fn session_audit_compiled_batch_keeps_each_update_info() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();

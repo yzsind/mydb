@@ -118,11 +118,11 @@ fn vector_filter_cost_fixture(
     engine.execute("ANALYZE TABLE vector_cost").unwrap();
     let mut session = SessionContext::default();
     for sql in [
-        "SET SESSION mydb_hnsw_ef_search=16",
-        "SET SESSION mydb_ivf_nprobe=4",
-        "SET SESSION mydb_hnsw_ef_dynamic_factor=0",
-        "SET SESSION mydb_hnsw_brute_threshold=1",
-        "SET SESSION mydb_hnsw_brute_filter_rows=0",
+        "SET SESSION wb_hnsw_ef_search=16",
+        "SET SESSION wb_ivf_nprobe=4",
+        "SET SESSION wb_hnsw_ef_dynamic_factor=0",
+        "SET SESSION wb_hnsw_brute_threshold=1",
+        "SET SESSION wb_hnsw_brute_filter_rows=0",
     ] {
         engine.execute_with_session(&mut session, sql).unwrap();
     }
@@ -238,7 +238,7 @@ fn vector_prepared_filter_cost_accounts_for_candidate_survival() {
         engine
             .execute_with_session(
                 &mut session,
-                &format!("SET SESSION mydb_{algorithm}_iterative_scan='off'"),
+                &format!("SET SESSION wb_{algorithm}_iterative_scan='off'"),
             )
             .unwrap();
         let params = vec![Value::Int(strong), Value::String("[17.1,2.1,3.1]".into())];
@@ -296,9 +296,9 @@ fn vector_prepared_cost_replans_when_session_effort_changes() {
         let mut plans = Vec::new();
         let mut costs = Vec::new();
         let (variable, low, high) = if algorithm == "ivf" {
-            ("mydb_ivf_nprobe", 4, 64)
+            ("wb_ivf_nprobe", 4, 64)
         } else {
-            ("mydb_hnsw_ef_search", 16, 4096)
+            ("wb_hnsw_ef_search", 16, 4096)
         };
         for effort in [low, high, low] {
             engine
@@ -341,9 +341,9 @@ fn vector_prepared_filter_selectivity_switches_between_ann_and_exact() {
     use crate::engine::api::{PreparedSelectMemoState, QueryEngine as _};
     use crate::planner::PhysicalPlan;
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "8"),
-        ("MYDB_HNSW_EF_SEARCH", "128"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "8"),
+        ("WB_HNSW_EF_SEARCH", "128"),
     ]);
     for algorithm in ["hnsw", "ivf"] {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -661,7 +661,7 @@ fn vector_datatypes_binary_subvectors_cover_unaligned_bit_ranges() {
 
 #[test]
 fn vector_datatypes_invalid_dml_is_atomic_and_keeps_indexes_consistent() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     for (datatype, invalid) in [
         ("FLOAT32", "[3.5e38,1]"),
         ("FLOAT16", "[65520,1]"),

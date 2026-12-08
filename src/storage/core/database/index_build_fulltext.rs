@@ -362,7 +362,7 @@ impl Database {
                         let predicate_columns = Arc::clone(&predicate_columns);
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
-                                .name(format!("mydb-fulltext-scan-{worker}"))
+                                .name(format!("wodenbase-fulltext-scan-{worker}"))
                                 .spawn_scoped(scope, move || -> Result<_, QueryError> {
                                     let _worker = enter_index_build_worker();
                                     let _cancel = cancel.enter();

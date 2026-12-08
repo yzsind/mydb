@@ -122,7 +122,7 @@ mod rotation_consistency {
             "{error:?}"
         );
         assert!(
-            error.message().contains("MYDB_WAL_FORCE_RECOVER=1"),
+            error.message().contains("WB_WAL_FORCE_RECOVER=1"),
             "{error:?}"
         );
         assert_eq!(fs::read(path).unwrap(), bytes, "refusal must preserve WAL");

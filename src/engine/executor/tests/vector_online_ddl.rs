@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn mixed_online_indexes_pin_fulltext_baseline_until_statistics_finish() {
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         for algo in ["HNSW", "IVF"] {
             for partition in ["", "PARTITION BY HASH(id) PARTITIONS 2"] {
                 let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -91,8 +91,8 @@ fn mixed_online_indexes_pin_fulltext_baseline_until_statistics_finish() {
 #[test]
 fn vector_online_ddl_accepts_none_and_persists() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     {
@@ -219,9 +219,9 @@ fn assert_knn(engine: &StorageQueryEngine) {
 fn vector_online_ddl_concurrent_tail_rollback_partitions_and_private_graph() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             for partition in [false, true] {
@@ -327,7 +327,7 @@ fn vector_online_ddl_concurrent_tail_rollback_partitions_and_private_graph() {
 #[test]
 fn vector_online_ddl_failed_capture_and_cancel_do_not_fail_business_commits() {
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         for cancel in [false, true] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = Arc::new(open_strict_test_engine(dir.path()));
@@ -384,12 +384,12 @@ fn vector_online_ddl_failed_capture_and_cancel_do_not_fail_business_commits() {
 
 #[test]
 fn vector_online_ddl_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_VECTOR_ONLINE_PHASE") else {
+    let Ok(phase) = std::env::var("WB_VECTOR_ONLINE_PHASE") else {
         return;
     };
     let phase = phase.parse::<u64>().unwrap();
-    let dir = std::env::var("MYDB_VECTOR_ONLINE_DIR").unwrap();
-    let algo = std::env::var("MYDB_VECTOR_ONLINE_ALGO").unwrap();
+    let dir = std::env::var("WB_VECTOR_ONLINE_DIR").unwrap();
+    let algo = std::env::var("WB_VECTOR_ONLINE_ALGO").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&dir)));
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(2) NOT NULL,active INT)")
@@ -437,10 +437,10 @@ fn vector_online_ddl_recovers_each_publication_boundary() {
                         "engine::executor::tests::vector_online_ddl::vector_online_ddl_crash_child",
                         "--nocapture",
                     ])
-                    .env("MYDB_VECTOR_STORAGE", backend)
-                    .env("MYDB_VECTOR_ONLINE_ALGO", algo)
-                    .env("MYDB_VECTOR_ONLINE_PHASE", phase.to_string())
-                    .env("MYDB_VECTOR_ONLINE_DIR", dir.path())
+                    .env("WB_VECTOR_STORAGE", backend)
+                    .env("WB_VECTOR_ONLINE_ALGO", algo)
+                    .env("WB_VECTOR_ONLINE_PHASE", phase.to_string())
+                    .env("WB_VECTOR_ONLINE_DIR", dir.path())
                     .output()
                     .unwrap();
                 assert_eq!(
@@ -450,8 +450,8 @@ fn vector_online_ddl_recovers_each_publication_boundary() {
                     String::from_utf8_lossy(&output.stderr)
                 );
                 let _env = HnswEnv::set(&[
-                    ("MYDB_VECTOR_STORAGE", backend),
-                    ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+                    ("WB_VECTOR_STORAGE", backend),
+                    ("WB_HNSW_BRUTE_THRESHOLD", "0"),
                 ]);
                 let engine = open_strict_test_engine(dir.path());
                 assert_eq!(
@@ -485,7 +485,7 @@ fn vector_online_ddl_recovers_each_publication_boundary() {
 
 #[test]
 fn vector_online_ddl_persistence_failure_is_candidate_local() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     for stage in [1, 2, 3, 4, 5] {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = open_strict_test_engine(dir.path());
@@ -511,8 +511,8 @@ fn vector_online_ddl_persistence_failure_is_candidate_local() {
 fn vector_online_ddl_memory_durability_empty_graph_and_shared_contract() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -560,9 +560,9 @@ fn vector_online_ddl_memory_durability_empty_graph_and_shared_contract() {
 fn vector_online_ddl_typed_quantized_builds_replay_and_reopen() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         for datatype in ["FLOAT16", "BFLOAT16", "INT8"] {
             for algo in ["HNSW", "IVF"] {
@@ -605,7 +605,7 @@ fn vector_online_ddl_typed_quantized_builds_replay_and_reopen() {
 
 #[test]
 fn vector_online_ddl_xa_crash_child() {
-    let Ok(dir) = std::env::var("MYDB_VECTOR_ONLINE_XA_DIR") else {
+    let Ok(dir) = std::env::var("WB_VECTOR_ONLINE_XA_DIR") else {
         return;
     };
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&dir)));
@@ -654,8 +654,8 @@ fn vector_online_ddl_prepared_xa_survives_scrub_and_decision() {
                     "engine::executor::tests::vector_online_ddl::vector_online_ddl_xa_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_VECTOR_STORAGE", backend)
-                .env("MYDB_VECTOR_ONLINE_XA_DIR", dir.path())
+                .env("WB_VECTOR_STORAGE", backend)
+                .env("WB_VECTOR_ONLINE_XA_DIR", dir.path())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -665,8 +665,8 @@ fn vector_online_ddl_prepared_xa_survives_scrub_and_decision() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
             ]);
             let engine = open_strict_test_engine(dir.path());
             assert!(!engine
@@ -696,12 +696,12 @@ fn vector_online_ddl_prepared_xa_survives_scrub_and_decision() {
 #[test]
 #[ignore = "local vector DDL exclusion and concurrent writer probe"]
 fn vector_online_ddl_lock_probe() {
-    let max = std::env::var("MYDB_VECTOR_PROBE_MAX")
+    let max = std::env::var("WB_VECTOR_PROBE_MAX")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(100000);
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         for algo in ["HNSW", "IVF"] {
             for count in [1000, 10000, 100000].into_iter().filter(|n| *n <= max) {
                 for mode in ["EXCLUSIVE", "NONE"] {
@@ -759,16 +759,16 @@ fn vector_online_ddl_lock_probe() {
 #[test]
 #[ignore = "local ordinary vector DML and KNN paired regression probe"]
 fn vector_online_ddl_dml_probe() {
-    let control_queries = std::env::var("MYDB_VECTOR_CONTROL_KNN_PROBE_ITERATIONS")
+    let control_queries = std::env::var("WB_VECTOR_CONTROL_KNN_PROBE_ITERATIONS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(200);
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         for kind in ["btree", "HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -836,7 +836,7 @@ fn vector_online_ddl_dml_probe() {
 #[test]
 fn vector_online_ddl_invalid_candidate_does_not_reject_committed_source_row() {
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
         engine
@@ -879,8 +879,8 @@ fn vector_online_ddl_invalid_candidate_does_not_reject_committed_source_row() {
 fn vector_online_ddl_binary_metrics_capture_tail() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             for metric in ["HAMMING", "JACCARD"] {
@@ -927,7 +927,7 @@ fn vector_online_ddl_binary_metrics_capture_tail() {
 
 #[test]
 fn vector_online_ddl_mixed_special_indexes_publish_or_abort_together() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "paged")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "paged")]);
     for fail in [false, true] {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
@@ -979,12 +979,12 @@ fn vector_online_ddl_mixed_special_indexes_publish_or_abort_together() {
 #[test]
 #[ignore = "local actual writer progress and latency during vector construction"]
 fn vector_online_ddl_writer_probe() {
-    let count = std::env::var("MYDB_VECTOR_WRITER_ROWS")
+    let count = std::env::var("WB_VECTOR_WRITER_ROWS")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(10000);
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         for algo in ["HNSW", "IVF"] {
             for mode in ["EXCLUSIVE", "NONE"] {
                 let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -1094,8 +1094,8 @@ fn vector_online_ddl_writer_probe() {
 fn vector_online_ddl_waits_for_decided_commit_maintenance_and_preserves_old_snapshot() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
@@ -1172,7 +1172,7 @@ fn vector_online_ddl_waits_for_decided_commit_maintenance_and_preserves_old_snap
 #[test]
 fn vector_online_ddl_cosine_validation_ignores_rolled_back_top_versions() {
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
         engine
@@ -1224,8 +1224,8 @@ fn vector_online_ddl_cosine_validation_ignores_rolled_back_top_versions() {
 fn vector_online_ddl_retries_late_tail_outside_publication_admission() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -1291,8 +1291,8 @@ fn vector_online_ddl_retries_late_tail_outside_publication_admission() {
 fn vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -1386,8 +1386,8 @@ fn vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers() {
 fn vector_online_ddl_first_quantization_model_trains_outside_publication_barrier() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for algo in ["HNSW", "IVF"] {
             for quant in ["sq8", "pq"] {
@@ -1434,15 +1434,15 @@ fn vector_online_ddl_first_quantization_model_trains_outside_publication_barrier
 
 #[test]
 fn vector_online_ddl_model_crash_child() {
-    let Ok(dir) = std::env::var("MYDB_VECTOR_MODEL_DIR") else {
+    let Ok(dir) = std::env::var("WB_VECTOR_MODEL_DIR") else {
         return;
     };
-    let phase = std::env::var("MYDB_VECTOR_ONLINE_PHASE")
+    let phase = std::env::var("WB_VECTOR_ONLINE_PHASE")
         .unwrap()
         .parse::<u64>()
         .unwrap();
-    let algo = std::env::var("MYDB_VECTOR_ONLINE_ALGO").unwrap();
-    let quant = std::env::var("MYDB_VECTOR_MODEL_QUANT").unwrap();
+    let algo = std::env::var("WB_VECTOR_ONLINE_ALGO").unwrap();
+    let quant = std::env::var("WB_VECTOR_MODEL_QUANT").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&dir)));
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(2,FLOAT16) NOT NULL,active INT)")
@@ -1489,7 +1489,7 @@ fn vector_online_ddl_recovers_first_model_with_catalog_decision() {
                 for phase in [23, 24] {
                     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
                     let output=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","engine::executor::tests::vector_online_ddl::vector_online_ddl_model_crash_child","--nocapture"])
-                        .env("MYDB_VECTOR_STORAGE",backend).env("MYDB_VECTOR_ONLINE_ALGO",algo).env("MYDB_VECTOR_ONLINE_PHASE",phase.to_string()).env("MYDB_VECTOR_MODEL_QUANT",quant).env("MYDB_VECTOR_MODEL_DIR",dir.path()).output().unwrap();
+                        .env("WB_VECTOR_STORAGE",backend).env("WB_VECTOR_ONLINE_ALGO",algo).env("WB_VECTOR_ONLINE_PHASE",phase.to_string()).env("WB_VECTOR_MODEL_QUANT",quant).env("WB_VECTOR_MODEL_DIR",dir.path()).output().unwrap();
                     assert_eq!(
                         output.status.code(),
                         Some(86),
@@ -1497,9 +1497,9 @@ fn vector_online_ddl_recovers_first_model_with_catalog_decision() {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     let _env = HnswEnv::set(&[
-                        ("MYDB_VECTOR_STORAGE", backend),
-                        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+                        ("WB_VECTOR_STORAGE", backend),
+                        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                        ("WB_HNSW_COMPACT_DISABLE", "1"),
                     ]);
                     let scans = crate::storage::Database::vector_build_heap_scans_for_test();
                     let engine = open_strict_test_engine(dir.path());

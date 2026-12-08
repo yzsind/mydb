@@ -1,4 +1,4 @@
-//! Conversion from sqlparser 0.61 AST into mydb public AST.
+//! Conversion from sqlparser 0.61 AST into wodenbase public AST.
 
 use super::entry::parse_error_with_spec_at_zero as numeric_spec_error;
 use super::function_names::{scalar_call_name, validate_clock_column_option, validate_identifier};
@@ -407,7 +407,7 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
             show_options,
         } => {
             // sqlparser exposes a handful of non-MySQL dialect flags here
-            // (Snowflake `TERSE` / `HISTORY` / `EXTERNAL`). mydb only speaks
+            // (Snowflake `TERSE` / `HISTORY` / `EXTERNAL`). wodenbase only speaks
             // MySQL — reject them outright rather than silently accepting,
             // matching the project rule against silent no-ops.
             if terse {
@@ -420,7 +420,7 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
                 return unsupported("SHOW EXTERNAL TABLES");
             }
             // EXTENDED is the MySQL flag that asks for hidden `#sql*` tables
-            // left over from a failed ALTER TABLE. mydb never leaves those
+            // left over from a failed ALTER TABLE. wodenbase never leaves those
             // around, so EXTENDED is a strict superset of the base output —
             // accepted and ignored, with the row shape unchanged.
             Ok(Statement::ShowTables {
@@ -438,7 +438,7 @@ pub(super) fn convert_statement(sql: &str, stmt: SqlStatement) -> Result<Stateme
                 return unsupported("SHOW COLUMNS without table");
             };
             // EXTENDED asks MySQL to also list columns reserved for internal
-            // use. mydb has no such hidden columns, so EXTENDED is accepted
+            // use. wodenbase has no such hidden columns, so EXTENDED is accepted
             // and treated identically to the base form.
             Ok(Statement::ShowColumns {
                 table,
@@ -723,7 +723,7 @@ fn convert_set_statement(sql: &str, set: sqlparser::ast::Set) -> Result<Statemen
         )),
         sqlparser::ast::Set::SetSessionParam(..) => Err(parse_error_full_span(
             sql,
-            "`SET SESSION ...` parameter form not recognised by mydb",
+            "`SET SESSION ...` parameter form not recognised by wodenbase",
         )),
         // SET ROLE has its own fast-path; reaching this arm is a bug.
         sqlparser::ast::Set::SetRole { .. } => Err(parse_error_full_span(
@@ -891,7 +891,7 @@ fn raw_view_body(sql: &str) -> Result<String, ParseError> {
 
 pub(super) fn convert_create_view(sql: &str, view: SqlCreateView) -> Result<Statement, ParseError> {
     // Full-field destructure (M5.18) + explicit guards (B6): reject view
-    // modifiers mydb doesn't implement instead of silently accepting and
+    // modifiers wodenbase doesn't implement instead of silently accepting and
     // dropping them. `or_alter` (MsSql), `secure` (Snowflake), `options`
     // (WITH/OPTIONS), `cluster_by` (BigQuery) and `comment` (Snowflake) are not
     // MySQL 8.0 view syntax; surfacing them as Unsupported (1235) upholds the
@@ -1031,7 +1031,7 @@ fn convert_create_table(
     // Full-field audit: MySQL-mode conversion must never silently discard a
     // modifier added by sqlparser. Supported fields are consumed below;
     // dialect-specific fields are rejected explicitly, while ON COMMIT is a
-    // retained mydb extension.
+    // retained wodenbase extension.
     let sqlparser::ast::CreateTable {
         or_replace,
         temporary: _,
@@ -2178,7 +2178,7 @@ pub(super) fn convert_insert(
                 let mut rows = Vec::with_capacity(values.rows.len());
                 let mut saw_empty_row = false;
                 for row in &values.rows {
-                    // `VALUES ()` was rewritten to the `(__MYDB_EMPTY_ROW__)`
+                    // `VALUES ()` was rewritten to the `(__WB_EMPTY_ROW__)`
                     // marker (see `rewrite_empty_insert_rows`): an empty
                     // all-defaults row. Represent it as an empty value list so
                     // the executor fills every column with its default.
@@ -2270,7 +2270,7 @@ fn convert_insert_alias(alias: sqlparser::ast::InsertAliases) -> Result<InsertAl
     })
 }
 
-/// Header conversion owns only mydb metadata. The upstream body may then be
+/// Header conversion owns only wodenbase metadata. The upstream body may then be
 /// moved (top-level DML) or borrowed (query-only nested positions).
 struct QueryTail {
     order_by: Vec<OrderBy>,
@@ -3347,7 +3347,7 @@ fn convert_update(sql: &str, update: sqlparser::ast::Update) -> Result<Statement
     // that adds an UPDATE field then fails to compile here instead of silently
     // dropping it — the `insert.priority` lesson. `optimizer_hint`
     // (`UPDATE /*+ ... */ ...`) is a pure performance hint in MySQL: it steers
-    // plan choice but never changes the result. mydb's UPDATE executor doesn't
+    // plan choice but never changes the result. wodenbase's UPDATE executor doesn't
     // act on it yet, so we parse it for validation and accept-and-ignore,
     // mirroring LOW_PRIORITY — no longer a silent bare-field skip (B4).
     let sqlparser::ast::Update {
@@ -4223,7 +4223,7 @@ fn convert_foreign_key_constraint(
     // Irrefutable destructure of every field: a future sqlparser upgrade that
     // adds a field to `ForeignKeyConstraint` becomes a compile error here
     // rather than a silent drop (the `insert.priority`-lost-for-a-year class
-    // of bug). Fields mydb does not model are bound and explicitly handled.
+    // of bug). Fields wodenbase does not model are bound and explicitly handled.
     let sqlparser::ast::ForeignKeyConstraint {
         name,
         index_name,
@@ -4382,7 +4382,7 @@ fn convert_data_type_with_unsigned(
             let name_str = name.to_string();
             if matches!(
                 name_str.as_str(),
-                "__MYDB_ENUM_LITERALS" | "__MYDB_SET_LITERALS"
+                "__WB_ENUM_LITERALS" | "__WB_SET_LITERALS"
             ) {
                 let members = modifiers
                     .iter()
@@ -4403,7 +4403,7 @@ fn convert_data_type_with_unsigned(
                     })
                     .collect::<Result<Vec<_>, ParseError>>()?;
                 DataType::EnumSetLiterals {
-                    is_set: name_str == "__MYDB_SET_LITERALS",
+                    is_set: name_str == "__WB_SET_LITERALS",
                     members,
                 }
             } else if let Some(extensions::Extension::TextLength(length)) =
@@ -5441,7 +5441,7 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
                                     order_pairs.push(order_expr);
                                     // Direction token: base ASC/DESC plus an
                                     // optional explicit NULLS placement suffix
-                                    // (mydb extension). Decoded by
+                                    // (wodenbase extension). Decoded by
                                     // `aggregate::unwrap_group_concat_ordered`.
                                     let dir = match (asc, item.options.nulls_first) {
                                         (true, None) => "ASC",
@@ -5675,7 +5675,7 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             // CLAUDE.md's "unsupported → error, never no-op" rule.
             let verb = if *negated { "NOT ILIKE" } else { "ILIKE" };
             Err(ParseError::at_zero(format!(
-                "You have an error in your SQL syntax; near '{verb}' — mydb targets \
+                "You have an error in your SQL syntax; near '{verb}' — wodenbase targets \
                  MySQL 8.0 which does not implement ILIKE; use LOWER()/UPPER() with \
                  LIKE, an explicit COLLATE clause, or a `_ci` column collation."
             )))
@@ -5916,7 +5916,7 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
         }
         // Typed string literal forms such as `DATE '1998-12-01'`,
         // `TIMESTAMP '1998-12-01 00:00:00'`, `TIME '12:34:56'`. These appear
-        // throughout the standard TPC-H queries. mydb stores DATE/TIMESTAMP
+        // throughout the standard TPC-H queries. wodenbase stores DATE/TIMESTAMP
         // values comparably to ISO-8601 strings and coerces strings on the
         // fly when compared against typed columns, so the simplest correct
         // mapping is to emit the underlying string literal.
@@ -8140,7 +8140,7 @@ fn convert_index_type_and_options(
         }
     }
     // InnoDB treats `USING HASH` as BTREE (documented, no warning);
-    // mydb does the same so mysqldump files with MEMORY-era hints load.
+    // wodenbase does the same so mysqldump files with MEMORY-era hints load.
     if index_type == "HASH" {
         index_type = "BTREE".to_string();
     }
@@ -8431,9 +8431,9 @@ struct ParsedCreateTableOptions {
     default_collation: Option<String>,
     comment: Option<String>,
     /// The requested storage engine name (`ENGINE=InnoDB` / `MyISAM` /
-    /// …). mydb is single-engine, so this is metadata only: recorded for
+    /// …). wodenbase is single-engine, so this is metadata only: recorded for
     /// SHOW CREATE TABLE / SHOW TABLE STATUS round-trip while every table
-    /// physically uses mydb's MVCC engine. `None` = no ENGINE clause
+    /// physically uses wodenbase's MVCC engine. `None` = no ENGINE clause
     /// (keeps SHOW CREATE byte-identical for the common case).
     engine: Option<String>,
     /// Accepted metadata-only options (ROW_FORMAT, MAX_ROWS, …) in
@@ -8441,7 +8441,7 @@ struct ParsedCreateTableOptions {
     generic: Vec<(String, String)>,
 }
 
-/// MySQL table options mydb accepts: validated,
+/// MySQL table options wodenbase accepts: validated,
 /// persisted on the catalog, echoed by SHOW CREATE TABLE and
 /// information_schema. Most have no physical behaviour — the same
 /// treatment InnoDB gives them; ZONE_MAP / ZONE_SIZE are physical exceptions.
@@ -8471,7 +8471,7 @@ pub(super) fn accept_generic_table_option(
     };
     let canonical = match key {
         "ENGINE" => match upper_value.as_str() {
-            // HEAP is MySQL's historical alias for MEMORY. mydb's storage
+            // HEAP is MySQL's historical alias for MEMORY. wodenbase's storage
             // implementation is shared, but preserving the canonical engine
             // name keeps SHOW/INFORMATION_SCHEMA metadata deterministic.
             "HEAP" | "MEMORY" => "MEMORY".to_string(),
@@ -8532,11 +8532,11 @@ pub(super) fn accept_generic_table_option(
         "COMPRESSION" => enum_value(&["ZLIB", "LZ4", "NONE"])?,
         "CONNECTION" => value.to_string(),
         // `CREATE TABLE ... TABLESPACE ts` — accept the declared name as
-        // metadata (mydb has no per-tablespace physical storage) so
+        // metadata (wodenbase has no per-tablespace physical storage) so
         // mysqldump / migration output round-trips instead of erroring.
         "TABLESPACE" => value.to_string(),
         "ENCRYPTION" => {
-            // mydb has no table-level encryption (TDE). Accept InnoDB's
+            // wodenbase has no table-level encryption (TDE). Accept InnoDB's
             // no-encryption default 'N'/'n' as a metadata-only no-op so
             // mysqldump / CREATE round-trips; 'Y' stays honestly
             // unsupported (Ok(None) -> Statement::Unsupported), since
@@ -8618,7 +8618,7 @@ fn create_table_options(
             }
             sqlparser::ast::SqlOption::TableSpace(ts) => {
                 // `CREATE TABLE ... TABLESPACE ts [STORAGE {DISK|MEMORY}]`
-                // — accept the declared name as metadata (mydb has no
+                // — accept the declared name as metadata (wodenbase has no
                 // per-tablespace physical storage) so mysqldump /
                 // migration output round-trips instead of erroring. The
                 // optional STORAGE clause is likewise accepted + ignored.
@@ -8641,9 +8641,9 @@ fn create_table_options(
                         sql: sql.to_string(),
                     }));
                 }
-                // mydb is single-engine. Accept ANY engine name (InnoDB,
+                // wodenbase is single-engine. Accept ANY engine name (InnoDB,
                 // MyISAM, MEMORY, …) as metadata: recorded for SHOW CREATE
-                // round-trip, physically served by mydb's MVCC engine —
+                // round-trip, physically served by wodenbase's MVCC engine —
                 // the same accept+ignore treatment metadata-only options
                 // get. Rejecting a specific engine name would cascade-fail
                 // every upstream test that declares e.g. ENGINE=MyISAM.
@@ -8751,7 +8751,7 @@ enum ConvertedAlterAction {
     Unsupported(Statement),
 }
 
-/// True when a VALUES row is exactly the `__MYDB_EMPTY_ROW__` sentinel emitted
+/// True when a VALUES row is exactly the `__WB_EMPTY_ROW__` sentinel emitted
 /// by [`rewrite_empty_insert_rows`] for an empty `VALUES ()` all-defaults row.
 fn row_is_empty_default_marker(row: &[SqlExpr]) -> bool {
     matches!(
@@ -8814,7 +8814,7 @@ fn parse_lock_clause(query: &Query) -> Result<Option<LockClause>, ParseError> {
 /// statement. Only the empty slot is filled: if the inner statement already
 /// carries its own tail modifiers, the two nesting levels cannot be flattened
 /// onto a single node, so we surface a clear "unsupported" error rather than
-/// silently dropping one level (mydb never silently no-ops unsupported SQL).
+/// silently dropping one level (wodenbase never silently no-ops unsupported SQL).
 fn apply_tail_modifiers(
     sql: &str,
     stmt: Statement,

@@ -3,7 +3,7 @@
 //!
 //! MySQL stores a geometry on disk as a 4-byte little-endian SRID followed by
 //! standard WKB, and only converts to text when a client calls `ST_AsText`.
-//! mydb follows the same model: on disk and inside
+//! wodenbase follows the same model: on disk and inside
 //! [`crate::types::Value::Geometry`] a value is the raw `SRID + WKB` byte
 //! string, so reading a geometry column off the heap costs zero parsing. The
 //! bytes are parsed into a [`Geom`] tree only when a spatial function needs to

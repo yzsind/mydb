@@ -1,4 +1,4 @@
-//! Shared mutable traversal for mydb's parser AST.
+//! Shared mutable traversal for wodenbase's parser AST.
 //!
 //! Traversal follows AST structure. Parameter identities are assigned before
 //! conversion, so semantic reordering does not change their source bindings.

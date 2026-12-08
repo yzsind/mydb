@@ -1,7 +1,7 @@
 //! MySQL 8.0-compatible `sys` schema registry.
 //!
 //! The sys schema is a compatibility/observability surface built on top of
-//! information_schema and performance_schema. mydb exposes the same object
+//! information_schema and performance_schema. wodenbase exposes the same object
 //! surface, but it does not fabricate missing performance instrumentation:
 //! views backed by unsupported PFS producers return empty rows.
 
@@ -1578,7 +1578,7 @@ fn sys_view_column(view: &str, column: &'static str) -> SystemColumn {
 
 /// Metadata captured from MySQL 8.0.46's sys 2.1.3 schema. The source file
 /// covers every registered sys view column, including views whose PFS producer
-/// mydb does not yet implement.
+/// wodenbase does not yet implement.
 fn mysql80_sys_view_columns() -> &'static HashMap<(&'static str, &'static str), SystemColumn> {
     static COLUMNS: LazyLock<HashMap<(&'static str, &'static str), SystemColumn>> =
         LazyLock::new(|| {
@@ -1782,7 +1782,7 @@ fn routine_schema(name: &str, kind: RoutineKindSchema) -> RoutineSchema {
         sql_data_access: reference.sql_access.clone(),
         comment: String::new(),
         sql_mode: SYS_ROUTINE_SQL_MODE.to_string(),
-        body_sql: "BEGIN SIGNAL SQLSTATE '0A000' SET MESSAGE_TEXT = 'Native mydb sys routine source is not portable'; END".to_string(),
+        body_sql: "BEGIN SIGNAL SQLSTATE '0A000' SET MESSAGE_TEXT = 'Native wodenbase sys routine source is not portable'; END".to_string(),
         schema_version: 1,
         created_ms: 0,
         updated_ms: 0,

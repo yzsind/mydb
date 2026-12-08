@@ -142,7 +142,7 @@ fn index_fixture_with_durability(
 }
 
 // Process-level A/B: run this exact ignored test with old/new binaries, and
-// with MYDB_INLJ_ENABLE_ROUTED_BATCH_LOOKUP=0 to isolate the environment cache.
+// with WB_INLJ_ENABLE_ROUTED_BATCH_LOOKUP=0 to isolate the environment cache.
 // Setup, key construction, warmup and thread creation are outside timing.
 #[test]
 #[ignore = "release microbenchmark; run explicitly with --nocapture"]

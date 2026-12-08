@@ -1,4 +1,4 @@
--- TPC-DS Query 59 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 59 (adapted for DuckDB from the wodenbase suite)
 with wss as
  (select d_week_seq,
         ss_store_sk,

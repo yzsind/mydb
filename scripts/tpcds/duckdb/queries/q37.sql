@@ -1,4 +1,4 @@
--- TPC-DS Query 37 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 37 (adapted for DuckDB from the wodenbase suite)
 select  i_item_id
        ,i_item_desc
        ,i_current_price

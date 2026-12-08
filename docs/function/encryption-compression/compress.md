@@ -26,7 +26,7 @@ Returns binary data containing a four-byte little-endian uncompressed byte lengt
 SELECT UNCOMPRESS(COMPRESS('mydb'));
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

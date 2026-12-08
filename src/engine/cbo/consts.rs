@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The only optimizer implementation shipped by mydb.
+/// The only optimizer implementation shipped by wodenbase.
 pub const CBO_MODEL: &str = "v2";
 
 /// Read-only optimizer implementation identifier used by system variables,
@@ -300,7 +300,7 @@ fn init_from_env() {
                     }) {
                     Ok(parsed) => atomic_fn().store(parsed),
                     Err(message) => {
-                        eprintln!("mydb: ignoring invalid {env_name}={val:?}: {message}")
+                        eprintln!("wodenbase: ignoring invalid {env_name}={val:?}: {message}")
                     }
                 }
             }
@@ -508,7 +508,7 @@ mod tests {
     fn is_cbo_variable_recognises_known() {
         assert!(is_cbo_variable("cbo_rnd_page_cost"));
         assert!(is_cbo_variable("CBO_RND_PAGE_COST"));
-        assert!(!is_cbo_variable("mydb_buffer_pool_pages"));
+        assert!(!is_cbo_variable("wb_buffer_pool_pages"));
     }
 
     #[test]

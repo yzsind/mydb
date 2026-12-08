@@ -455,7 +455,7 @@ fn scheduler_fires_recurring_event() {
 fn scheduler_runs_independent_due_events_concurrently() {
     use std::time::{Duration, Instant};
 
-    with_test_env(&[("MYDB_EVENT_WORKERS", Some("2"))], || {
+    with_test_env(&[("WB_EVENT_WORKERS", Some("2"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_background_test_engine(dir.path());
         let mut session = SessionContext::default();
@@ -771,26 +771,26 @@ fn create_event_honours_qualified_schema_name() {
 
 #[test]
 fn startup_env_configures_scheduler_state() {
-    // E3/G10: MYDB_EVENT_SCHEDULER sets the start-time state, and unlike
+    // E3/G10: WB_EVENT_SCHEDULER sets the start-time state, and unlike
     // the runtime sysvar it accepts DISABLED.
     use crate::engine::executor::events::{
         apply_startup_state_from_env, scheduler_state, set_scheduler_state, EventSchedulerState,
     };
     let saved = scheduler_state();
 
-    std::env::set_var("MYDB_EVENT_SCHEDULER", "off");
+    std::env::set_var("WB_EVENT_SCHEDULER", "off");
     apply_startup_state_from_env();
     assert_eq!(scheduler_state(), EventSchedulerState::Off);
 
-    std::env::set_var("MYDB_EVENT_SCHEDULER", "disabled");
+    std::env::set_var("WB_EVENT_SCHEDULER", "disabled");
     apply_startup_state_from_env();
     assert_eq!(scheduler_state(), EventSchedulerState::Disabled);
 
-    std::env::set_var("MYDB_EVENT_SCHEDULER", "on");
+    std::env::set_var("WB_EVENT_SCHEDULER", "on");
     apply_startup_state_from_env();
     assert_eq!(scheduler_state(), EventSchedulerState::On);
 
-    std::env::remove_var("MYDB_EVENT_SCHEDULER");
+    std::env::remove_var("WB_EVENT_SCHEDULER");
     // Restore so parallel/other tests see the default ON state.
     set_scheduler_state(saved);
 }

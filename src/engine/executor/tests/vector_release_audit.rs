@@ -57,7 +57,7 @@ fn vector_release_partition_deferred_rows_keep_storage_identity() {
 
 #[test]
 fn vector_release_like_initializes_indexes_and_temp_ddl_rejects() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "paged")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "paged")]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     {
         let engine = open_strict_test_engine(dir.path());
@@ -114,8 +114,8 @@ fn vector_release_assignment_and_diagnostics() {
     let err = engine
         .execute("SELECT L2_DISTANCE('[1,2]','[1]')")
         .unwrap_err();
-    assert!(err.is(crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH));
-    for var in ["mydb_hnsw_rerank_mult", "mydb_ivf_rerank_mult"] {
+    assert!(err.is(crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH));
+    for var in ["wb_hnsw_rerank_mult", "wb_ivf_rerank_mult"] {
         for value in ["0", "1025", "-1"] {
             assert!(engine
                 .execute(&format!("SET SESSION {var}={value}"))
@@ -134,27 +134,27 @@ fn vector_release_global_defaults_do_not_become_explicit_session_options() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
     for var in [
-        "mydb_hnsw_ef_search",
-        "mydb_hnsw_rerank_mult",
-        "mydb_ivf_nprobe",
-        "mydb_ivf_rerank_mult",
+        "wb_hnsw_ef_search",
+        "wb_hnsw_rerank_mult",
+        "wb_ivf_nprobe",
+        "wb_ivf_rerank_mult",
     ] {
         engine
             .execute(&format!("SET GLOBAL {var}=DEFAULT"))
             .unwrap();
     }
     let session = SessionContext::default();
-    assert!(!session.sysvars.mydb_hnsw_ef_search_explicit);
-    assert!(!session.sysvars.mydb_hnsw_rerank_mult_explicit);
-    assert!(!session.sysvars.mydb_ivf_nprobe_explicit);
-    assert!(!session.sysvars.mydb_ivf_rerank_mult_explicit);
+    assert!(!session.sysvars.wb_hnsw_ef_search_explicit);
+    assert!(!session.sysvars.wb_hnsw_rerank_mult_explicit);
+    assert!(!session.sysvars.wb_ivf_nprobe_explicit);
+    assert!(!session.sysvars.wb_ivf_rerank_mult_explicit);
 }
 
 #[test]
 fn vector_release_duplicate_cluster_survives_member_deletion() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -213,7 +213,7 @@ fn vector_release_duplicate_cluster_survives_member_deletion() {
 
 #[test]
 fn vector_release_relaxed_ann_orders_transaction_local_vectors() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BRUTE_THRESHOLD", "0")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BRUTE_THRESHOLD", "0")]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
     for sql in [
@@ -224,7 +224,7 @@ fn vector_release_relaxed_ann_orders_transaction_local_vectors() {
     }
     let mut session = SessionContext::default();
     for sql in [
-        "SET mydb_hnsw_iterative_scan='relaxed_order'",
+        "SET wb_hnsw_iterative_scan='relaxed_order'",
         "BEGIN",
         "INSERT INTO t VALUES(4,'[100,0]')",
     ] {
@@ -241,10 +241,10 @@ fn vector_release_relaxed_ann_orders_transaction_local_vectors() {
 #[test]
 fn vector_release_filtered_ann_falls_back_for_unfinished_index() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());

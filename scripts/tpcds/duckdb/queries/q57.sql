@@ -1,4 +1,4 @@
--- TPC-DS Query 57 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 57 (adapted for DuckDB from the wodenbase suite)
 with v1 as(
  select i_category, i_brand,
         cc_name,

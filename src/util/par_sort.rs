@@ -31,7 +31,7 @@ const PARALLEL_SORT_THRESHOLD: usize = 256 * 1024;
 /// equal-adjacent runs. `degree` caps the worker thread count; values
 /// `<= 1` and inputs below [`PARALLEL_SORT_THRESHOLD`] short-circuit
 /// to the serial path so callers can pass through their global
-/// `MYDB_PARALLEL_DEGREE` without special-casing tiny inputs.
+/// `WB_PARALLEL_DEGREE` without special-casing tiny inputs.
 pub fn parallel_sort_unstable_dedup<T>(data: &mut Vec<T>, degree: usize)
 where
     T: Ord + Send,

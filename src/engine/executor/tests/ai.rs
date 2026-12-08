@@ -226,16 +226,12 @@ fn ai_default_enabled_without_local_config() {
     let mock = Mock::new();
     let dir = temp();
     crate::util::env::with_vars(
-        &[("MYDB_AI_ENABLED", None), ("MYDB_AI_LOCAL_CONFIG", None)],
+        &[("WB_AI_ENABLED", None), ("WB_AI_LOCAL_CONFIG", None)],
         || {
             let engine = open_test_engine(&dir.path().join("data"));
             let mut session = SessionContext::default();
             session.current_database = "test".into();
-            let rows = materialize(exec(
-                &engine,
-                &mut session,
-                "SELECT @@GLOBAL.mydb_ai_enabled",
-            ));
+            let rows = materialize(exec(&engine, &mut session, "SELECT @@GLOBAL.wb_ai_enabled"));
             assert_eq!(rows.rows[0][0], Value::Int(1));
             for (index, url) in [
                 "http://10.1.2.3:11434",
@@ -280,7 +276,7 @@ fn ai_default_enabled_without_local_config() {
                 assert_eq!(rows.rows[0][0], Value::String("mock generated text".into()));
             }
             assert_eq!(mock.requests.lock().unwrap().len(), 2);
-            crate::util::env::with_vars(&[("MYDB_AI_ENABLED", Some("OFF"))], || {
+            crate::util::env::with_vars(&[("WB_AI_ENABLED", Some("OFF"))], || {
                 let error = engine
                     .execute_with_session(
                         &mut session,
@@ -320,10 +316,10 @@ fn ai_sql_projection_null_short_circuit_batch_and_contexts() {
     std::fs::write(&policy,json!({"version":1,"egress":{"allowed_origins":[origin],"private_destinations":["127.0.0.1/32"],"allow_plaintext_origins":[origin]}}).to_string()).unwrap();
     crate::util::env::with_vars(
         &[
-            ("MYDB_AI_ENABLED", Some("ON")),
-            ("MYDB_AI_LOCAL_CONFIG", policy.to_str()),
+            ("WB_AI_ENABLED", Some("ON")),
+            ("WB_AI_LOCAL_CONFIG", policy.to_str()),
             (
-                "MYDB_AI_ENCRYPT_KEY",
+                "WB_AI_ENCRYPT_KEY",
                 cfg!(windows).then_some(
                     "hex:1111111111111111111111111111111111111111111111111111111111111111",
                 ),
@@ -412,7 +408,10 @@ fn ai_sql_projection_null_short_circuit_batch_and_contexts() {
                 &mut session,
                 "CREATE AI SECRET cloud VALUE 'dummy-regression-key'",
             );
-            assert_eq!(dir.path().join("data/apikey.mydb").is_file(), cfg!(unix));
+            assert_eq!(
+                dir.path().join("data/apikey.wodenbase").is_file(),
+                cfg!(unix)
+            );
             let bytes = serde_json::to_vec(&*engine.db.ai_catalog().unwrap()).unwrap();
             assert!(!bytes
                 .windows(b"dummy-regression-key".len())
@@ -435,10 +434,10 @@ fn with_provider(
     std::fs::write(&policy,json!({"version":1,"egress":{"allowed_origins":[origin],"private_destinations":["127.0.0.1/32"],"allow_plaintext_origins":[origin]}}).to_string()).unwrap();
     crate::util::env::with_vars(
         &[
-            ("MYDB_AI_ENABLED", Some("ON")),
-            ("MYDB_AI_LOCAL_CONFIG", policy.to_str()),
+            ("WB_AI_ENABLED", Some("ON")),
+            ("WB_AI_LOCAL_CONFIG", policy.to_str()),
             (
-                "MYDB_AI_ENCRYPT_KEY",
+                "WB_AI_ENCRYPT_KEY",
                 cfg!(windows).then_some(
                     "hex:1111111111111111111111111111111111111111111111111111111111111111",
                 ),
@@ -582,7 +581,7 @@ fn ai_model_privileges_roles_and_prepared_recheck_revocation() {
         let visible = materialize(exec(
             engine,
             &mut reader,
-            "SELECT MODEL_NAME FROM information_schema.MYDB_AI_MODELS",
+            "SELECT MODEL_NAME FROM information_schema.WB_AI_MODELS",
         ));
         assert_eq!(visible.rows.len(), 1);
         exec(
@@ -651,9 +650,9 @@ fn ai_encrypted_catalog_reopens_and_master_rotation_only_rewraps() {
     .unwrap();
     crate::util::env::with_vars(
         &[
-            ("MYDB_AI_ENABLED", Some("ON")),
-            ("MYDB_AI_LOCAL_CONFIG", policy.to_str()),
-            ("MYDB_AI_ENCRYPT_KEY", None),
+            ("WB_AI_ENABLED", Some("ON")),
+            ("WB_AI_LOCAL_CONFIG", policy.to_str()),
+            ("WB_AI_ENCRYPT_KEY", None),
         ],
         || {
             let original;
@@ -678,11 +677,11 @@ fn ai_encrypted_catalog_reopens_and_master_rotation_only_rewraps() {
                     .unwrap(),
                 b"unique-dummy-secret-rotation-regression"
             );
-            let path = engine.db.data_dir().join("apikey.mydb");
+            let path = engine.db.data_dir().join("apikey.wodenbase");
             let mut file: Json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let candidate = [0x85; 32];
             let mut h = Sha256::new();
-            h.update(b"mydb.ai.kek.v1\0");
+            h.update(b"wodenbase.ai.kek.v1\0");
             h.update(candidate);
             let id = h
                 .finalize()
@@ -980,7 +979,7 @@ fn ai_model_grammar_preserves_sql_modes_quoted_names_and_unicode_schemas() {
             "SELECT AI_GENERATE('业务.db.if','中文与 UTF-8 😀')",
         ));
         assert_eq!(rows.rows.len(), 1);
-        let rows=materialize(exec(engine,session,"SELECT MODEL_SCHEMA,MODEL_NAME FROM information_schema.MYDB_AI_MODELS WHERE MODEL_SCHEMA='业务.db'"));
+        let rows=materialize(exec(engine,session,"SELECT MODEL_SCHEMA,MODEL_NAME FROM information_schema.WB_AI_MODELS WHERE MODEL_SCHEMA='业务.db'"));
         assert_eq!(
             rows.rows,
             vec![vec![
@@ -1003,7 +1002,7 @@ mod regression;
 fn ai_audit_projection_preserves_enum_set_and_rejects_invalid_ddl() {
     let mock = Mock::new();
     let dir = temp();
-    crate::util::env::with_vars(&[("MYDB_AI_LOCAL_CONFIG", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_LOCAL_CONFIG", None)], || {
         let engine = open_test_engine(dir.path());
         let mut session = SessionContext::default();
         exec(
@@ -1131,10 +1130,7 @@ fn five_audit_ai_sibling_budget_rejected_before_dispatch() {
     let mock = Mock::new();
     let dir = temp();
     crate::util::env::with_vars(
-        &[
-            ("MYDB_AI_ENABLED", Some("ON")),
-            ("MYDB_AI_LOCAL_CONFIG", None),
-        ],
+        &[("WB_AI_ENABLED", Some("ON")), ("WB_AI_LOCAL_CONFIG", None)],
         || {
             let e = open_test_engine(&dir.path().join("data"));
             let mut s = SessionContext::default();

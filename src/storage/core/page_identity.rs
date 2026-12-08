@@ -35,7 +35,7 @@ fn page_owner_result(path: &Path) -> Result<[u8; 16], QueryError> {
     let uuid =
         crate::storage::control::Control::load(&root)?.map_or([0; 16], |control| control.uuid);
     let mut hash = Sha256::new();
-    hash.update(b"mydb.page.owner.v1\0");
+    hash.update(b"wodenbase.page.owner.v1\0");
     hash.update(uuid);
     hash.update(relative.as_bytes());
     let canonical: [u8; 16] = hash.finalize()[..16].try_into().unwrap();
@@ -53,7 +53,7 @@ fn page_owner_result(path: &Path) -> Result<[u8; 16], QueryError> {
         Err(err) => return Err(io_err(err)),
     };
     if proof.len() != 84
-        || &proof[..8] != b"MYDBOWN1"
+        || &proof[..8] != b"WBOWN1\0\0"
         || read_u32(&proof, 8) != crate::storage::format_versions::PAGE_OWNER_PROOF_VERSION
         || proof[12..16] != [0; 4]
         || proof[16..32] != canonical
@@ -83,11 +83,11 @@ fn publish_page_owner(path: &Path, owner: &[u8; 16]) -> std::io::Result<()> {
         return Ok(());
     };
     let mut hash = Sha256::new();
-    hash.update(b"mydb.page.owner.v1\0");
+    hash.update(b"wodenbase.page.owner.v1\0");
     hash.update(control.uuid);
     hash.update(relative.as_bytes());
     let mut proof = [0; 84];
-    proof[..8].copy_from_slice(b"MYDBOWN1");
+    proof[..8].copy_from_slice(b"WBOWN1\0\0");
     write_u32(
         &mut proof,
         8,

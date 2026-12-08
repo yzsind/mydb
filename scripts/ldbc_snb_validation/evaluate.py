@@ -68,7 +68,7 @@ def run(path, plan_path, validation, follow_capture):
     model = IC9Model()
     catalog = load(path, model, {"HAS_CREATOR", "KNOWS"})
     loaded = time.monotonic()
-    print(f"mydb export loaded in {loaded - start:.3f}s", file=sys.stderr, flush=True)
+    print(f"wodenbase export loaded in {loaded - start:.3f}s", file=sys.stderr, flush=True)
     verified = Counter()
     diff = []
     writes = 0

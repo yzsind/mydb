@@ -1,15 +1,15 @@
-# `SHOW MYDB BACKUPS`
+# `SHOW WB BACKUPS`
 
 ## Syntax
 
 ```ebnf
-<show-backups> ::= 'SHOW MYDB BACKUPS FROM' <string-literal>
+<show-backups> ::= 'SHOW WB BACKUPS FROM' <string-literal>
 ```
 
 ## Behavior
 
 ```sql
-SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repository';
+SHOW WB BACKUPS FROM 'file:///tmp/mydb/repository';
 ```
 
 Lists live, published baselines in the unified repository catalog. Columns:

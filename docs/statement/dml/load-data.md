@@ -51,7 +51,7 @@ FIELDS and COLUMNS are synonyms. Defaults are field terminator tab, no enclosure
 ## Examples
 
 ```sql
-LOAD DATA INFILE '/var/lib/mydb-files/customer.csv'
+LOAD DATA INFILE '/var/lib/wodenbase-files/customer.csv'
 INTO TABLE customer
 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"'
 LINES TERMINATED BY '\n'

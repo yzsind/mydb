@@ -1,4 +1,4 @@
--- TPC-DS Query 71 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 71 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select i_brand_id brand_id, i_brand brand,t_hour,t_minute,
      sum(ext_price) ext_price
  from item, (select ws_ext_sales_price as ext_price,

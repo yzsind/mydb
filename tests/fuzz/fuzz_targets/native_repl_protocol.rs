@@ -2,4 +2,4 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|bytes: &[u8]| mydb::fuzzing::native_repl_protocol(bytes));
+fuzz_target!(|bytes: &[u8]| wodenbase::fuzzing::native_repl_protocol(bytes));

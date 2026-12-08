@@ -1,4 +1,4 @@
--- TPC-DS Query 72 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 72 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_item_desc
       ,w_warehouse_name
       ,d1.d_week_seq

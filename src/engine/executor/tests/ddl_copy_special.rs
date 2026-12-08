@@ -5,8 +5,8 @@ use super::*;
 fn mixed_copy_adds_ann_with_committed_tail_on_all_storage_shapes() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         for partition in ["", " PARTITION BY HASH(id) PARTITIONS 2"] {
             for algo in ["HNSW", "IVF WITH(nlist=1)"] {

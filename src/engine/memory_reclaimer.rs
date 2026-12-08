@@ -408,11 +408,11 @@ fn kernel_cache_lru_retains_protection_for_hot_dirty_unknown_and_small_cold_sets
 fn bulk_rss_prescreen_keeps_exact_checks_at_pressure_or_unknown_samples() {
     let mib = 1024 * 1024;
     assert_eq!(
-        bulk_resident_footprint("Name: mydb\nVmRSS: 1024 kB\nHugetlbPages: 2048 kB\n"),
+        bulk_resident_footprint("Name: wodenbase\nVmRSS: 1024 kB\nHugetlbPages: 2048 kB\n"),
         Some(3 * mib)
     );
     assert_eq!(bulk_resident_footprint("VmRSS: invalid kB\n"), None);
-    assert_eq!(bulk_resident_footprint("Name: mydb\n"), None);
+    assert_eq!(bulk_resident_footprint("Name: wodenbase\n"), None);
     assert!(!bulk_private_measurement_needed(
         Some(4 * 1024 * mib),
         8 * 1024 * mib
@@ -546,7 +546,7 @@ fn global() -> &'static Reclaimer {
 
 fn initialize_config() {
     CONFIG_INITIALIZED.get_or_init(|| {
-        let enabled = crate::util::env::var("MYDB_IDLE_MEMORY_RECLAIM")
+        let enabled = crate::util::env::var("WB_IDLE_MEMORY_RECLAIM")
             .ok()
             .map(|value| {
                 !matches!(
@@ -563,7 +563,7 @@ fn ensure_worker() {
     initialize_config();
     WORKER_STARTED.get_or_init(|| {
         let _ = crate::util::thread_spawn::Builder::new()
-            .name("mydb-memory-reclaimer".to_string())
+            .name("wodenbase-memory-reclaimer".to_string())
             .spawn(worker_loop);
     });
 }

@@ -1847,7 +1847,7 @@ fn release1106_temporary_internal_database_name_is_reserved() {
     let engine = open_test_engine(dir.path());
     assert_eq!(
         engine
-            .execute("CREATE DATABASE __mydb_temp")
+            .execute("CREATE DATABASE __wb_temp")
             .unwrap_err()
             .code(),
         1102

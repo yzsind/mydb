@@ -2,7 +2,7 @@
 
 ## Description
 
-mydb does not currently support RESOURCE GROUP; valid statements return error 1235. The syntax below is recognized in order to provide a clear error.
+wodenbase does not currently support RESOURCE GROUP; valid statements return error 1235. The syntax below is recognized in order to provide a clear error.
 
 ## Syntax
 

@@ -338,7 +338,7 @@ fn zone_candidate_generations(engine: &StorageQueryEngine) -> u64 {
 
 #[test]
 fn uncached_prepared_zone_map_costing_keeps_runtime_parameters_after_recompile() {
-    with_test_env(&[("MYDB_PLAN_CACHE", Some("off"))], || {
+    with_test_env(&[("WB_PLAN_CACHE", Some("off"))], || {
         prepared_zone_map_costing_keeps_runtime_parameters_after_recompile();
     });
 }

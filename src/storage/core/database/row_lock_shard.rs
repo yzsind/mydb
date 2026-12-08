@@ -38,12 +38,12 @@
 // SAFETY / CORRECTNESS. Behaviour is byte-for-byte the legacy algorithm
 // (`LockManager::acquire_row_lock_with_mode` + `try_acquire_waited_row` +
 // `record_resource_wait` + `unlock_txn` + `restore_savepoint_locks`), only
-// relocated. The whole subsystem is gated behind `MYDB_ROW_LOCK_SHARDS`
+// relocated. The whole subsystem is gated behind `WB_ROW_LOCK_SHARDS`
 // (default off => the legacy single-latch path is used unchanged); when off,
 // none of these structures are consulted.
 
 /// Number of row shards and txn shards. Power of two so the mask is cheap.
-/// Tunable via `MYDB_ROW_LOCK_SHARDS` (clamped to a power of two).
+/// Tunable via `WB_ROW_LOCK_SHARDS` (clamped to a power of two).
 #[cfg(not(test))]
 const ROW_LOCK_SHARD_DEFAULT: usize = 64;
 #[cfg(test)]
@@ -1032,11 +1032,11 @@ impl ShardedRowLocks {
     }
 }
 
-/// Parsed `MYDB_ROW_LOCK_SHARDS` shard count (power-of-two, >=1). 0/unset/"off"
+/// Parsed `WB_ROW_LOCK_SHARDS` shard count (power-of-two, >=1). 0/unset/"off"
 /// disables sharding entirely (legacy path). Default when enabled-without-count
 /// is `ROW_LOCK_SHARD_DEFAULT`.
 fn row_lock_shard_count() -> usize {
-    let raw = match std::env::var("MYDB_ROW_LOCK_SHARDS") {
+    let raw = match std::env::var("WB_ROW_LOCK_SHARDS") {
         Ok(v) => v,
         Err(_) => return ROW_LOCK_SHARD_DEFAULT,
     };
@@ -1137,7 +1137,7 @@ impl Database {
 
     /// Count the row locks currently held by `txn_id`, reading whichever store
     /// is active. Test/diagnostic helper (the row lock lives in the sharded
-    /// store under `MYDB_ROW_LOCK_SHARDS`, in `lock_manager` otherwise).
+    /// store under `WB_ROW_LOCK_SHARDS`, in `lock_manager` otherwise).
     #[cfg(test)]
     pub(crate) fn count_row_locks_held_by(&self, txn_id: u64) -> usize {
         if row_lock_sharding_enabled() {
@@ -1221,7 +1221,7 @@ impl Database {
         row_ids: &[RowId],
         mode: LockMode,
     ) -> Result<Vec<RowId>, QueryError> {
-        // Honour MYDB_MAX_LOCKS if set (default 0 = unlimited). Count row locks
+        // Honour WB_MAX_LOCKS if set (default 0 = unlimited). Count row locks
         // (sharded) plus unique-key locks (still global) to match the legacy
         // `self.locks.len() + self.unique_locks.len()` semantics. Release
         // builds cache the parse once per process — the env cannot change
@@ -1233,14 +1233,14 @@ impl Database {
         let max = {
             static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
             *MAX.get_or_init(|| {
-                crate::util::env::var("MYDB_MAX_LOCKS")
+                crate::util::env::var("WB_MAX_LOCKS")
                     .ok()
                     .and_then(|v| v.trim().parse::<usize>().ok())
                     .unwrap_or(0)
             })
         };
         #[cfg(test)]
-        let max = crate::util::env::var("MYDB_MAX_LOCKS")
+        let max = crate::util::env::var("WB_MAX_LOCKS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(0);
@@ -1271,11 +1271,11 @@ impl Database {
 /// Whether the sharded row-lock path is enabled. Default ON: high-concurrency
 /// OLTP workloads take millions of row locks per minute, and keeping all row
 /// locks behind the legacy single latch turns otherwise independent rows into
-/// a shared serialization point. `MYDB_ROW_LOCK_SHARDS=<n>` (n>=1) tunes the
+/// a shared serialization point. `WB_ROW_LOCK_SHARDS=<n>` (n>=1) tunes the
 /// shard count; `0`/`off`/`false`/`no` force the legacy single-latch path.
 pub(crate) fn row_lock_sharding_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("MYDB_ROW_LOCK_SHARDS") {
+    *ENABLED.get_or_init(|| match std::env::var("WB_ROW_LOCK_SHARDS") {
         Ok(v) => {
             let t = v.trim().to_ascii_lowercase();
             !(t.is_empty() || t == "0" || t == "off" || t == "false" || t == "no")

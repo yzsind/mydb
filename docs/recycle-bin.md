@@ -18,9 +18,9 @@ it has no MySQL 8.0 counterpart. Native WAL catalog replication is unaffected.
 GRANT RECYCLEBIN_ADMIN ON *.* TO recovery_admin;
 SHOW RECYCLEBIN;
 SHOW RECYCLEBIN FROM app LIKE 'orders%';
-SELECT * FROM information_schema.MYDB_RECYCLEBIN;
+SELECT * FROM information_schema.WB_RECYCLEBIN;
 
-SELECT id, payload FROM __mydb_recyclebin__.r_12345 WHERE id = 100;
+SELECT id, payload FROM __wb_recyclebin__.r_12345 WHERE id = 100;
 RESTORE TABLE r_12345 TO app.orders_recovered;
 
 PURGE RECYCLEBIN r_12346;
@@ -38,7 +38,7 @@ requires `TO` with a different name. Restore neither overwrites nor merges data.
 A successful restore consumes the entry. The destination receives a new logical
 identity while retaining its physical data and indexes.
 
-The protected `__mydb_recyclebin__` namespace supports ordinary read-only queries,
+The protected `__wb_recyclebin__` namespace supports ordinary read-only queries,
 including joins, CTEs and subqueries. A retained table can be the source of
 `INSERT ... SELECT` or CTAS. Direct writes, DDL, locking reads, historical AS OF
 queries, and persistent views referring to retained tables are rejected.
@@ -82,23 +82,23 @@ later DROP DATABASE.
 
 | System variable | Scope | Default | Meaning |
 | --- | --- | --- | --- |
-| `mydb_recyclebin` | GLOBAL, SESSION | ON | Recycle subsequent eligible DDL |
-| `mydb_recyclebin_retention_seconds` | GLOBAL | 604800 | Retention target for new entries; 1–31536000 seconds |
-| `mydb_recyclebin_min_free_pct` | GLOBAL | 10 | Start pressure reclamation below this free-volume percentage; 0 disables it |
-| `mydb_recyclebin_target_free_pct` | GLOBAL | 15 | Stop pressure reclamation at this percentage; greater than the minimum, at most 90 |
-| `mydb_recyclebin_gc_interval_ms` | GLOBAL | 10000 | Background interval; 1000–3600000 ms |
+| `wb_recyclebin` | GLOBAL, SESSION | ON | Recycle subsequent eligible DDL |
+| `wb_recyclebin_retention_seconds` | GLOBAL | 604800 | Retention target for new entries; 1–31536000 seconds |
+| `wb_recyclebin_min_free_pct` | GLOBAL | 10 | Start pressure reclamation below this free-volume percentage; 0 disables it |
+| `wb_recyclebin_target_free_pct` | GLOBAL | 15 | Stop pressure reclamation at this percentage; greater than the minimum, at most 90 |
+| `wb_recyclebin_gc_interval_ms` | GLOBAL | 10000 | Background interval; 1000–3600000 ms |
 
 The corresponding configuration-file keys (not command-line flags) are `recyclebin`,
 `recyclebin_retention_seconds`, `recyclebin_min_free_pct`,
 `recyclebin_target_free_pct` and `recyclebin_gc_interval_ms`; environment names
-use the `MYDB_` prefix and uppercase spelling. Normal SET PERSIST rules apply.
+use the `WB_` prefix and uppercase spelling. Normal SET PERSIST rules apply.
 Under disk write-headroom pressure, RESTORE and PURGE RECYCLEBIN ALL are
 rejected; purging a single entry remains available for recovery.
 
 ```sql
-SET SESSION mydb_recyclebin = OFF; -- subsequent DROP/TRUNCATE is permanent
-SET GLOBAL mydb_recyclebin_retention_seconds = 86400;
-SET GLOBAL mydb_recyclebin_min_free_pct = 0;
+SET SESSION wb_recyclebin = OFF; -- subsequent DROP/TRUNCATE is permanent
+SET GLOBAL wb_recyclebin_retention_seconds = 86400;
+SET GLOBAL wb_recyclebin_min_free_pct = 0;
 ```
 
 Unmodified sessions follow the current GLOBAL recycling policy; an explicit
@@ -109,7 +109,7 @@ An expired entry remains readable and restorable until reclamation wins the
 exclusive object lock. Pressure reclamation removes expired objects first and
 then the oldest retained objects, using monotonic recycle IDs as their creation
 order; a busy reader can delay a particular object.
-`SHOW RECYCLEBIN` and `information_schema.MYDB_RECYCLEBIN` expose committed
+`SHOW RECYCLEBIN` and `information_schema.WB_RECYCLEBIN` expose committed
 entries. An uncommitted restore or purge does not hide the previous committed entry.
 Background reclamation skips busy objects and catalog operations. Manual
 RESTORE and PURGE honor `lock_wait_timeout` and query cancellation while waiting
@@ -121,8 +121,8 @@ asynchronous and retryable, and RESTORE is rejected after that transition.
 Concurrent recycling can leave new entries for a subsequent PURGE ALL.
 `LAST_ERROR`, `PURGE_REASON`, and `STATE` expose pending cleanup. `DATA_BYTES` is
 the observed file length at recycling, not an exact allocated-space guarantee.
-SHOW STATUS exposes `Mydb_recyclebin_pressure`,
-`Mydb_recyclebin_pressure_purges`, and `Mydb_recyclebin_cleanup_failures`.
+SHOW STATUS exposes `Wb_recyclebin_pressure`,
+`Wb_recyclebin_pressure_purges`, and `Wb_recyclebin_cleanup_failures`.
 
 ## Durability, replication and recovery
 

@@ -1,4 +1,4 @@
--- TPC-DS Query 75 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 75 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 WITH all_sales AS (
  SELECT d_year
        ,i_brand_id

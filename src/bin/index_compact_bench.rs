@@ -8,27 +8,27 @@
 //
 // Run with:
 //   cargo run --release --bin index_compact_bench                 (single)
-//   MYDB_BENCH_PROFILE=lineitem cargo run --release --bin index_compact_bench
+//   WB_BENCH_PROFILE=lineitem cargo run --release --bin index_compact_bench
 //
 // Env vars (single profile):
-//   MYDB_BENCH_ROWS  — rows (default 200_000)
+//   WB_BENCH_ROWS  — rows (default 200_000)
 //
 // Env vars (lineitem profile):
-//   MYDB_BENCH_ORDERS  — order count (default 100_000; lineitem rows
+//   WB_BENCH_ORDERS  — order count (default 100_000; lineitem rows
 //                        ≈ orders × ~4 = ~400k for sf-equivalent test)
 
 use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mydb::parser::{ColumnDef, DataType, IndexDef};
-use mydb::storage::{
+use wodenbase::parser::{ColumnDef, DataType, IndexDef};
+use wodenbase::storage::{
     Database, DurabilityMode, IndexBound, IndexKey, KeyPart, StartupValidationMode, StorageConfig,
 };
-use mydb::types::{QueryError, Value};
+use wodenbase::types::{QueryError, Value};
 
 fn main() -> Result<(), QueryError> {
-    let profile = env::var("MYDB_BENCH_PROFILE").unwrap_or_else(|_| "single".into());
+    let profile = env::var("WB_BENCH_PROFILE").unwrap_or_else(|_| "single".into());
     match profile.as_str() {
         "lineitem" => run_lineitem(),
         _ => run_single(),
@@ -36,11 +36,11 @@ fn main() -> Result<(), QueryError> {
 }
 
 fn run_single() -> Result<(), QueryError> {
-    let rows: i64 = env::var("MYDB_BENCH_ROWS")
+    let rows: i64 = env::var("WB_BENCH_ROWS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200_000);
-    let data_dir = bench_dir("mydb-index-bench");
+    let data_dir = bench_dir("wodenbase-index-bench");
     if data_dir.exists() {
         std::fs::remove_dir_all(&data_dir).map_err(io_err)?;
     }
@@ -75,7 +75,7 @@ fn run_single() -> Result<(), QueryError> {
     db.flush_dirty_data()?;
     let insert_elapsed = insert_start.elapsed();
 
-    let idx_dir = mydb::storage::naming::schema_indexes_dir(&data_dir, "test");
+    let idx_dir = wodenbase::storage::naming::schema_indexes_dir(&data_dir, "test");
     let idx_size = total_size(&idx_dir)?;
 
     let table = db.table("test.tbl")?;
@@ -111,7 +111,7 @@ fn run_single() -> Result<(), QueryError> {
             key: IndexKey::from(vec![KeyPart::Int(rows - 1)]),
             inclusive: true,
         }),
-        db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None),
+        db.read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None),
     )?;
     let scan_elapsed = scan_start.elapsed();
     assert_eq!(scanned.len() as i64, rows);
@@ -148,14 +148,14 @@ fn run_single() -> Result<(), QueryError> {
 fn run_lineitem() -> Result<(), QueryError> {
     // sf=1 lineitem has ~6M rows over ~1.5M orders (4 lines/order avg).
     // Default to 100k orders × 4 lines = 400k rows for a fast bench.
-    let orders: i64 = env::var("MYDB_BENCH_ORDERS")
+    let orders: i64 = env::var("WB_BENCH_ORDERS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(100_000);
     let lines_per_order: i64 = 4;
     let rows = orders * lines_per_order;
 
-    let data_dir = bench_dir("mydb-index-bench-lineitem");
+    let data_dir = bench_dir("wodenbase-index-bench-lineitem");
     if data_dir.exists() {
         std::fs::remove_dir_all(&data_dir).map_err(io_err)?;
     }
@@ -257,7 +257,7 @@ fn run_lineitem() -> Result<(), QueryError> {
     db.flush_dirty_data()?;
     let insert_elapsed = insert_start.elapsed();
 
-    let idx_dir = mydb::storage::naming::schema_indexes_dir(&data_dir, "test");
+    let idx_dir = wodenbase::storage::naming::schema_indexes_dir(&data_dir, "test");
     let mut per_index_bytes: Vec<(String, u64)> = Vec::new();
     for entry in std::fs::read_dir(&idx_dir).map_err(io_err)? {
         let entry = entry.map_err(io_err)?;
@@ -326,7 +326,7 @@ fn run_lineitem() -> Result<(), QueryError> {
 }
 
 fn bench_dir(name: &str) -> PathBuf {
-    env::var_os("MYDB_BENCH_DIR")
+    env::var_os("WB_BENCH_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/{name}")))
 }
@@ -371,7 +371,10 @@ fn column(name: &str, data_type: DataType) -> ColumnDef {
 }
 
 fn io_err(err: std::io::Error) -> QueryError {
-    mydb::storage::error(mydb::error::catalog::ER_GET_ERRNO, format!("io: {err}"))
+    wodenbase::storage::error(
+        wodenbase::error::catalog::ER_GET_ERRNO,
+        format!("io: {err}"),
+    )
 }
 
 fn total_size(dir: &PathBuf) -> Result<u64, QueryError> {

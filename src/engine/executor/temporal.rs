@@ -144,7 +144,7 @@ fn preflight_bindings(
         let view = db.historical_view_as_of(target, statement_start_unix_us)?;
         if target < schema.system_time_epoch_us {
             return Err(error(
-                crate::error::catalog::MYDB_ER_SYSTEM_TIME_SCHEMA_CHANGED,
+                crate::error::catalog::WB_ER_SYSTEM_TIME_SCHEMA_CHANGED,
                 format!(
                     "FOR SYSTEM_TIME AS OF target {target}us predates the current structural epoch {}us of table '{}'",
                     schema.system_time_epoch_us,
@@ -201,5 +201,5 @@ fn eval_as_of(binding: &SystemTimeAsOf) -> Result<u64, QueryError> {
 }
 
 fn invalid_system_time(message: impl Into<String>) -> QueryError {
-    error(crate::error::catalog::MYDB_ER_INVALID_SYSTEM_TIME, message)
+    error(crate::error::catalog::WB_ER_INVALID_SYSTEM_TIME, message)
 }

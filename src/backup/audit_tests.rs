@@ -267,7 +267,7 @@ fn audit_b06_export_rejects_invalid_spans_without_panicking() {
 fn audit_b07_stop_applies_the_entire_budget_configuration() {
     // This case checks the byte-budget patch, not a one-second wall-clock
     // capture deadline while other nextest processes are synchronizing files.
-    std::env::set_var("MYDB_BACKUP_FREEZE_BUDGET_MS", "30000");
+    std::env::set_var("WB_BACKUP_FREEZE_BUDGET_MS", "30000");
     let f = Fixture::new(Policy::Manual);
     let limit = 268435456;
     let stop =
@@ -882,12 +882,12 @@ fn crash_at(point: &'static str, path: &Path) {
 #[test]
 #[cfg(unix)]
 fn audit_crash_worker() {
-    let Ok(root) = std::env::var("MYDB_AUDIT_CRASH_ROOT") else {
+    let Ok(root) = std::env::var("WB_AUDIT_CRASH_ROOT") else {
         return;
     };
     let root = PathBuf::from(root);
-    let mode = std::env::var("MYDB_AUDIT_CRASH_MODE").unwrap();
-    let point = std::env::var("MYDB_AUDIT_CRASH_POINT").unwrap();
+    let mode = std::env::var("WB_AUDIT_CRASH_MODE").unwrap();
+    let point = std::env::var("WB_AUDIT_CRASH_POINT").unwrap();
     let point = match point.as_str() {
         "repository_init_ready" => "repository_init_ready",
         "directory_installed" => "directory_installed",
@@ -924,7 +924,7 @@ fn audit_crash_worker() {
         }
         "restore" => {
             crash_at(point, &root.join("image"));
-            let base = std::env::var("MYDB_AUDIT_CRASH_BASE").unwrap();
+            let base = std::env::var("WB_AUDIT_CRASH_BASE").unwrap();
             super::restore::restore(
                 &root.join("repo"),
                 Some(&base),
@@ -937,7 +937,7 @@ fn audit_crash_worker() {
             .unwrap();
         }
         "gc" => {
-            let base = std::env::var("MYDB_AUDIT_CRASH_BASE").unwrap();
+            let base = std::env::var("WB_AUDIT_CRASH_BASE").unwrap();
             crash_at(point, &root.join("repo/bases").join(base));
             super::management::prune(&root.join("repo"), None, None, true, None).unwrap();
         }
@@ -973,10 +973,10 @@ fn run_crash(root: &Path, mode: &str, point: &str, base: &str) {
             "backup::audit_tests::audit_crash_worker",
             "--nocapture",
         ])
-        .env("MYDB_AUDIT_CRASH_ROOT", root)
-        .env("MYDB_AUDIT_CRASH_MODE", mode)
-        .env("MYDB_AUDIT_CRASH_POINT", point)
-        .env("MYDB_AUDIT_CRASH_BASE", base)
+        .env("WB_AUDIT_CRASH_ROOT", root)
+        .env("WB_AUDIT_CRASH_MODE", mode)
+        .env("WB_AUDIT_CRASH_POINT", point)
+        .env("WB_AUDIT_CRASH_BASE", base)
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .status()
@@ -1015,7 +1015,7 @@ fn audit_r03_sigkill_initialization_retries_without_manual_cleanup() {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".mydb-repository-init-")
+                    .starts_with(".wodenbase-repository-init-")
                     && entry.file_type().unwrap().is_dir()
             }));
         }
@@ -1253,7 +1253,7 @@ fn audit_workspace_journal_survives_reappearing_unlinks_and_torn_registration() 
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|e| e == "lock"))
         .unwrap();
-    fs::write(&journal, b"MYDBOP1\n{\"owner\":").unwrap();
+    fs::write(&journal, b"WBOP1\n\0\0{\"owner\":").unwrap();
     drop(DirectoryOperation::new(&destination, "audit-work").unwrap());
     fs::write(&journal, b"unrecognized user file").unwrap();
     assert!(DirectoryOperation::new(&destination, "audit-work").is_err());
@@ -1276,7 +1276,7 @@ fn audit_workspace_corrupt_journal_does_not_delete_unproven_payload() {
         .map(|e| e.unwrap().path())
         .find(|p| p.is_dir())
         .unwrap();
-    fs::write(&journal, b"MYDBOP1\n{broken").unwrap();
+    fs::write(&journal, b"WBOP1\n\0\0{broken").unwrap();
     assert!(DirectoryOperation::new(&path.join("workspace-target"), "audit-work").is_err());
     assert_eq!(
         fs::read(operation.join("data/payload")).unwrap(),

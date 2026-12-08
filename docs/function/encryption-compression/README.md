@@ -19,7 +19,7 @@
 ## AES modes and key derivation
 
 block_encryption_mode defaults to aes-128-ecb. AES widths 128, 192 and 256 accept
-ecb, cbc, cfb1, cfb8, cfb128, ofb and the mydb ctr extension. Match the mode, key
+ecb, cbc, cfb1, cfb8, cfb128, ofb and the wodenbase ctr extension. Match the mode, key
 material, IV and KDF options on decryption. ECB/CBC use block padding; stream-like
 modes do not imply ciphertext authentication. An AES round trip is not a password
 storage scheme or proof that corrupted plaintext will always be detected.

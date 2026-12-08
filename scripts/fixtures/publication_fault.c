@@ -1,4 +1,4 @@
-/* Explicitly loaded local-test instrumentation; never linked into mydb. */
+/* Explicitly loaded local-test instrumentation; never linked into wodenbase. */
 #if !defined(__APPLE__) || !defined(__arm64__)
 #error "publication_fault.c requires macOS arm64"
 #endif
@@ -26,12 +26,12 @@ static unsigned progress_count, recovery_renames;
 static _Atomic unsigned observed_rename, observed_links;
 
 static int selected_device(const struct stat *st) {
-    const char *device = getenv("MYDB_PUBLICATION_FAULT_DEVICE");
+    const char *device = getenv("WB_PUBLICATION_FAULT_DEVICE");
     return !device || (uint64_t)st->st_dev == strtoull(device, NULL, 10);
 }
 
 static int rule_load(struct rule *r) {
-    const char *marker = getenv("MYDB_PUBLICATION_MARKER");
+    const char *marker = getenv("WB_PUBLICATION_MARKER");
     if (!marker) return 0;
     int fd = open(marker, O_RDONLY);
     if (fd < 0) return 0;
@@ -44,7 +44,7 @@ static int rule_load(struct rule *r) {
 }
 
 static int scoped(const char *path) {
-    const char *root = getenv("MYDB_PUBLICATION_ROOT");
+    const char *root = getenv("WB_PUBLICATION_ROOT");
     if (!root || !*root) return 0;
     size_t n = strlen(root);
     return strncmp(path, root, n) == 0 && (path[n] == '/' || path[n] == 0);
@@ -89,7 +89,7 @@ static void json_string(int fd, const char *s) {
 }
 
 static void trace(const char *op, const char *path, int result) {
-    const char *output = getenv("MYDB_PUBLICATION_TRACE");
+    const char *output = getenv("WB_PUBLICATION_TRACE");
     if (!output || !scoped(path)) return;
     pthread_mutex_lock(&trace_lock);
     int fd = open(output, O_WRONLY | O_CREAT | O_APPEND, 0600);
@@ -104,8 +104,8 @@ static void trace(const char *op, const char *path, int result) {
 }
 
 static int event(const struct rule *r, const char *path, const char *stage, int pause) {
-    const char *marker = getenv("MYDB_PUBLICATION_MARKER");
-    const char *hit = getenv("MYDB_PUBLICATION_HIT");
+    const char *marker = getenv("WB_PUBLICATION_MARKER");
+    const char *hit = getenv("WB_PUBLICATION_HIT");
     if (!marker || !hit || unlink(marker) != 0) return 0;
     int fd = open(hit, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) _exit(122);

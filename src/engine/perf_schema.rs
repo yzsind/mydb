@@ -413,11 +413,11 @@ pub(crate) fn producer(table: &str) -> Option<PfsProducer> {
         Some(PfsProducer::Real)
     } else if compatibility(table) == Some(PfsCompatibility::OptionalExtension) {
         Some(PfsProducer::HonestEmpty(
-            "optional MySQL plugin/enterprise subsystem is not installed in mydb",
+            "optional MySQL plugin/enterprise subsystem is not installed in wodenbase",
         ))
     } else {
         Some(PfsProducer::HonestEmpty(
-            "mydb has no equivalent instrumented subsystem yet",
+            "wodenbase has no equivalent instrumented subsystem yet",
         ))
     }
 }
@@ -720,7 +720,7 @@ fn threads_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Value>> {
                 uval(p.query_peak_bytes.unwrap_or(p.session_peak_bytes)),
                 uval(p.exec_current_bytes.saturating_add(p.retained_cache_bytes)),
                 uval(p.session_peak_bytes.saturating_add(p.retained_cache_bytes)),
-                s("NO"), // TELEMETRY_ACTIVE: mydb has no telemetry trace consumer
+                s("NO"), // TELEMETRY_ACTIVE: wodenbase has no telemetry trace consumer
             ]
         })
         .collect()
@@ -852,9 +852,9 @@ fn users_rows(registry: &SessionRegistry) -> Vec<Vec<Value>> {
 }
 
 /// `performance_schema.performance_timers` — the available wall-clock timers.
-/// mydb measures wait events in microseconds (see `wait_event_summary`), so it
+/// wodenbase measures wait events in microseconds (see `wait_event_summary`), so it
 /// advertises the wall-clock timers whose frequency it can state honestly.
-/// CYCLE / THREAD_CPU are not exposed by mydb's instrumentation, so their
+/// CYCLE / THREAD_CPU are not exposed by wodenbase's instrumentation, so their
 /// frequency is NULL (MySQL reports NULL frequency for timers the platform
 /// cannot provide). TIMER_OVERHEAD is unknown and left NULL.
 fn performance_timers_rows() -> Vec<Vec<Value>> {
@@ -881,22 +881,22 @@ fn performance_timers_rows() -> Vec<Vec<Value>> {
 
 fn memory_summary_global_rows() -> Vec<Vec<Value>> {
     const NAMES: [&str; 16] = [
-        "memory/mydb/buffer_raw",
-        "memory/mydb/storage_scratch",
-        "memory/mydb/executor",
-        "memory/mydb/derived_cache",
-        "memory/mydb/partition_dml_batch",
-        "memory/mydb/partition_ddl",
-        "memory/mydb/partition_stats",
-        "memory/mydb/ddl_copy",
-        "memory/mydb/system_metadata",
-        "memory/mydb/temporal_history",
-        "memory/mydb/protocol_transient",
-        "memory/mydb/binlog_transient",
-        "memory/mydb/parser_transient",
-        "memory/mydb/native_replication_transient",
-        "memory/mydb/performance_schema",
-        "memory/mydb/ddl_online_log",
+        "memory/wodenbase/buffer_raw",
+        "memory/wodenbase/storage_scratch",
+        "memory/wodenbase/executor",
+        "memory/wodenbase/derived_cache",
+        "memory/wodenbase/partition_dml_batch",
+        "memory/wodenbase/partition_ddl",
+        "memory/wodenbase/partition_stats",
+        "memory/wodenbase/ddl_copy",
+        "memory/wodenbase/system_metadata",
+        "memory/wodenbase/temporal_history",
+        "memory/wodenbase/protocol_transient",
+        "memory/wodenbase/binlog_transient",
+        "memory/wodenbase/parser_transient",
+        "memory/wodenbase/native_replication_transient",
+        "memory/wodenbase/performance_schema",
+        "memory/wodenbase/ddl_online_log",
     ];
     crate::engine::executor::mem_budget::pfs_memory_category_snapshots()
         .into_iter()
@@ -923,14 +923,14 @@ fn memory_summary_global_rows() -> Vec<Vec<Value>> {
 fn keyring_keys_rows() -> Vec<Vec<Value>> {
     crate::engine::keyring::snapshot_ids()
         .into_iter()
-        .map(|key_id| vec![s(&key_id), s("mydb"), s(&key_id)])
+        .map(|key_id| vec![s(&key_id), s("wodenbase"), s(&key_id)])
         .collect()
 }
 
 fn keyring_component_status_rows() -> Vec<Vec<Value>> {
     vec![
-        vec![s("Component_name"), s("component_keyring_mydb")],
-        vec![s("Author"), s("mydb")],
+        vec![s("Component_name"), s("component_keyring_wodenbase")],
+        vec![s("Author"), s("wodenbase")],
         vec![s("Implementation_name"), s("in_memory")],
         vec![
             s("Keys"),
@@ -980,7 +980,7 @@ fn variables_info_rows() -> Vec<Vec<Value>> {
 /// `performance_schema.events_waits_summary_global_by_event_name` — aggregated
 /// wait-event counters from the storage engine's lock-wait instrumentation
 /// (`StorageStatus::wait_event_summary`: `(event, count, total_us, max_us)`).
-/// EVENT_NAME is mydb's own event string (not remapped onto MySQL's
+/// EVENT_NAME is wodenbase's own event string (not remapped onto MySQL's
 /// `wait/...` taxonomy — honest about provenance). Timer columns are converted
 /// from microseconds to picoseconds to match MySQL's `*_TIMER_WAIT` units.
 /// Only events that actually accumulated data are emitted; the rest of MySQL's
@@ -1109,7 +1109,7 @@ fn waits_summary_global_rows(db: &Database) -> Vec<Vec<Value>> {
 }
 
 /// Map each live connection's owned storage transaction id to its THREAD_ID
-/// (mydb reports a connection's THREAD_ID as its connection id). Built from the
+/// (wodenbase reports a connection's THREAD_ID as its connection id). Built from the
 /// session registry so `data_locks` / `data_lock_waits` can attribute a lock to
 /// the holding connection. A transaction with no live owner (e.g. an internal
 /// background transaction) is simply absent, yielding a NULL THREAD_ID.
@@ -1123,7 +1123,7 @@ fn txn_thread_map(registry: &SessionRegistry) -> std::collections::HashMap<u64, 
 
 /// `performance_schema.events_transactions_current` — one row per active
 /// transaction, produced live from [`Database::active_transaction_snapshot`]
-/// and joined to a THREAD_ID via the session registry (M6). Columns mydb does
+/// and joined to a THREAD_ID via the session registry (M6). Columns wodenbase does
 /// not yet track per transaction (GTID, XA state for non-XA txns, timers,
 /// savepoint counters) are reported as NULL / defaults rather than fabricated.
 fn events_transactions_current_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Value>> {
@@ -1307,7 +1307,7 @@ fn metadata_locks_rows(db: &Database) -> Vec<Vec<Value>> {
 
 /// `performance_schema.data_locks` — every lock the transaction manager
 /// currently holds or is waiting on, from [`Database::data_lock_snapshot`].
-/// ENGINE is `MYDB`; THREAD_ID is resolved from the session registry (NULL when
+/// ENGINE is `WB`; THREAD_ID is resolved from the session registry (NULL when
 /// the owning transaction has no live connection).
 fn data_locks_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Value>> {
     let txn_to_thread = txn_thread_map(registry);
@@ -1316,7 +1316,7 @@ fn data_locks_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Value>>
         .map(|lock| {
             let thread = txn_to_thread.get(&lock.transaction_id).copied();
             vec![
-                s("MYDB"),                               // ENGINE
+                s("WB"),                                 // ENGINE
                 s(&lock.engine_lock_id),                 // ENGINE_LOCK_ID
                 uval(lock.transaction_id),               // ENGINE_TRANSACTION_ID
                 thread.map(uval).unwrap_or(Value::Null), // THREAD_ID
@@ -1353,7 +1353,7 @@ fn data_lock_waits_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Va
         .into_iter()
         .map(|wait| {
             vec![
-                s("MYDB"),                              // ENGINE
+                s("WB"),                                // ENGINE
                 s(&wait.requesting_lock_id),            // REQUESTING_ENGINE_LOCK_ID
                 uval(wait.requesting_transaction_id),   // REQUESTING_ENGINE_TRANSACTION_ID
                 thread(wait.requesting_transaction_id), // REQUESTING_THREAD_ID
@@ -1371,9 +1371,9 @@ fn data_lock_waits_rows(db: &Database, registry: &SessionRegistry) -> Vec<Vec<Va
 
 /// Real server status variables, mapped from the storage engine's
 /// `StorageStatus`, the process-global connection metrics, and process uptime.
-/// Only variables with a genuine data source are emitted — mydb does not
+/// Only variables with a genuine data source are emitted — wodenbase does not
 /// fabricate zero-valued counters for instrumentation it lacks. Counters are
-/// process-global (mydb has no per-session status accounting), so
+/// process-global (wodenbase has no per-session status accounting), so
 /// `global_status` and `session_status` report the same set. Shared with
 /// `SHOW [GLOBAL] STATUS` via `global_status_pairs`.
 pub(crate) fn global_status_pairs(
@@ -1392,7 +1392,7 @@ pub(crate) fn global_status_pairs(
     push("Audit_log_dropped_events", audit_dropped);
     push("Audit_log_open_errors", audit_open_errors);
 
-    // InnoDB-style buffer pool / IO counters (mapped from the mydb buffer pool).
+    // InnoDB-style buffer pool / IO counters (mapped from the wodenbase buffer pool).
     push(
         "Innodb_buffer_pool_read_requests",
         st.buffer_hits.saturating_add(st.buffer_misses),
@@ -1424,140 +1424,134 @@ pub(crate) fn global_status_pairs(
     push("Innodb_row_lock_time_max", st.lock_wait_time_max_ms);
     push("Innodb_deadlocks", st.deadlocks);
 
-    // WAL / log counters (mapped from mydb's WAL stats — Innodb_log_*
+    // WAL / log counters (mapped from wodenbase's WAL stats — Innodb_log_*
     // names so wire-level monitoring stays MySQL-shaped).
     push("Innodb_log_writes", st.wal_physical_write_calls);
     push("Innodb_log_write_requests", st.wal_logical_records);
     push("Innodb_os_log_written", st.wal_physical_write_bytes);
     push("Innodb_os_log_fsyncs", st.wal_syncs);
 
-    // mydb-native counters surfaced via the same SHOW STATUS table so
+    // wodenbase-native counters surfaced via the same SHOW STATUS table so
     // dashboards can graph them alongside their MySQL counterparts.
     let recycle = db.recyclebin_status();
-    push("Mydb_recyclebin_pressure", recycle[0]);
-    push("Mydb_recyclebin_pressure_purges", recycle[1]);
-    push("Mydb_recyclebin_cleanup_failures", recycle[2]);
+    push("Wb_recyclebin_pressure", recycle[0]);
+    push("Wb_recyclebin_pressure_purges", recycle[1]);
+    push("Wb_recyclebin_cleanup_failures", recycle[2]);
     let disk = db.disk_pressure_status();
-    push("Mydb_disk_write_limited", disk[0]);
-    push("Mydb_disk_available_bytes", disk[1]);
-    push("Mydb_disk_recovery_reserve_armed", disk[2]);
-    push("Mydb_active_transactions", st.active_transactions as u64);
-    push("Mydb_undo_bytes", st.undo_bytes);
-    push("Mydb_undo_records", st.undo_records as u64);
+    push("Wb_disk_write_limited", disk[0]);
+    push("Wb_disk_available_bytes", disk[1]);
+    push("Wb_disk_recovery_reserve_armed", disk[2]);
+    push("Wb_active_transactions", st.active_transactions as u64);
+    push("Wb_undo_bytes", st.undo_bytes);
+    push("Wb_undo_records", st.undo_records as u64);
     for (name, value) in db.sequence_status_pairs() {
         push(name, value);
     }
-    push("Mydb_wal_bytes", st.wal_bytes);
-    push("Mydb_wal_syncs", st.wal_syncs);
-    push("Mydb_checkpoints_total", st.checkpoints_total);
-    push("Mydb_buffer_pool_evictions", st.buffer_pool_evictions);
-    push("Mydb_buffer_pool_prefetches", st.buffer_pool_prefetches);
+    push("Wb_wal_bytes", st.wal_bytes);
+    push("Wb_wal_syncs", st.wal_syncs);
+    push("Wb_checkpoints_total", st.checkpoints_total);
+    push("Wb_buffer_pool_evictions", st.buffer_pool_evictions);
+    push("Wb_buffer_pool_prefetches", st.buffer_pool_prefetches);
+    push("Wb_buffer_pool_prefetch_hits", st.buffer_pool_prefetch_hits);
+    push("Wb_plan_cache_hits", st.plan_cache_hits);
+    push("Wb_plan_cache_misses", st.plan_cache_misses);
+    push("Wb_select_parse_cache_hits", st.select_parse_cache_hits);
+    push("Wb_select_compiled_plan_hits", st.select_compiled_plan_hits);
+    push("Wb_select_operator_compiles", st.select_operator_compiles);
+    push("Wb_prepared_plan_reuses", st.prepared_plan_reuses);
+    push("Wb_prepared_plan_compiles", st.prepared_plan_compiles);
+    push("Wb_snapshot_too_old", st.snapshot_too_old_count);
+    push("Wb_undo_peak_bytes", st.undo_peak_bytes);
     push(
-        "Mydb_buffer_pool_prefetch_hits",
-        st.buffer_pool_prefetch_hits,
-    );
-    push("Mydb_plan_cache_hits", st.plan_cache_hits);
-    push("Mydb_plan_cache_misses", st.plan_cache_misses);
-    push("Mydb_select_parse_cache_hits", st.select_parse_cache_hits);
-    push(
-        "Mydb_select_compiled_plan_hits",
-        st.select_compiled_plan_hits,
-    );
-    push("Mydb_select_operator_compiles", st.select_operator_compiles);
-    push("Mydb_prepared_plan_reuses", st.prepared_plan_reuses);
-    push("Mydb_prepared_plan_compiles", st.prepared_plan_compiles);
-    push("Mydb_snapshot_too_old", st.snapshot_too_old_count);
-    push("Mydb_undo_peak_bytes", st.undo_peak_bytes);
-    push(
-        "Mydb_setop_spill_count",
+        "Wb_setop_spill_count",
         crate::engine::executor::SETOP_SPILL_COUNT.load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_bytes_written",
+        "Wb_setop_spill_bytes_written",
         crate::engine::executor::SETOP_SPILL_BYTES_WRITTEN
             .load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_bytes_read",
+        "Wb_setop_spill_bytes_read",
         crate::engine::executor::SETOP_SPILL_BYTES_READ.load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_partitions",
+        "Wb_setop_spill_partitions",
         crate::engine::executor::SETOP_SPILL_PARTITIONS.load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_repartitions",
+        "Wb_setop_spill_repartitions",
         crate::engine::executor::SETOP_SPILL_REPARTITIONS
             .load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_max_depth",
+        "Wb_setop_spill_max_depth",
         crate::engine::executor::SETOP_SPILL_MAX_DEPTH.load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_file_opens",
+        "Wb_setop_spill_file_opens",
         crate::engine::executor::SETOP_SPILL_FILE_OPENS.load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_setop_spill_merge_passes",
+        "Wb_setop_spill_merge_passes",
         crate::engine::executor::SETOP_SPILL_MERGE_PASSES
             .load(std::sync::atomic::Ordering::Relaxed),
     );
     push(
-        "Mydb_status_aggregation_dropped",
+        "Wb_status_aggregation_dropped",
         crate::engine::status_counters::status_aggregation_dropped(),
     );
     for (name, value) in crate::util::workload::metrics() {
-        let name = format!("Mydb_{name}");
+        let name = format!("Wb_{name}");
         push(&name, value.parse().unwrap_or(0));
     }
     let exec_permit = crate::util::exec_permit::status_snapshot();
-    push("Mydb_txn_admission_waits", exec_permit.txn_admission_waits);
+    push("Wb_txn_admission_waits", exec_permit.txn_admission_waits);
     push(
-        "Mydb_txn_admission_wait_us",
+        "Wb_txn_admission_wait_us",
         exec_permit.txn_admission_wait_us,
     );
     push(
-        "Mydb_mixed_admission_waits",
+        "Wb_mixed_admission_waits",
         exec_permit.mixed_admission_waits,
     );
     push(
-        "Mydb_mixed_admission_wait_us",
+        "Wb_mixed_admission_wait_us",
         exec_permit.mixed_admission_wait_us,
     );
     push(
-        "Mydb_parallel_read_pressure_entries",
+        "Wb_parallel_read_pressure_entries",
         exec_permit.parallel_read_pressure_entries,
     );
     push(
-        "Mydb_parallel_read_pressure_suppressed_rw_txn",
+        "Wb_parallel_read_pressure_suppressed_rw_txn",
         exec_permit.parallel_read_pressure_suppressed_rw_txn,
     );
     push(
-        "Mydb_parallel_read_pressure_active",
+        "Wb_parallel_read_pressure_active",
         exec_permit.parallel_read_pressure_active as u64,
     );
     push(
-        "Mydb_parallel_read_gate_waits",
+        "Wb_parallel_read_gate_waits",
         exec_permit.parallel_read_gate_waits,
     );
     push(
-        "Mydb_parallel_read_gate_wait_us",
+        "Wb_parallel_read_gate_wait_us",
         exec_permit.parallel_read_gate_wait_us,
     );
 
     // Connection counters (process-global accounting). Counter names
     // align with MySQL 8.0's `SHOW GLOBAL STATUS` output so DBAs can
-    // point their existing monitoring scripts at mydb without
+    // point their existing monitoring scripts at wodenbase without
     // remapping fields. Every value here has a genuine data source —
     // we do not fabricate zero-valued counters for instrumentation
-    // mydb hasn't built yet (`Connection_errors_*` family, etc.).
+    // wodenbase hasn't built yet (`Connection_errors_*` family, etc.).
     push("Threads_connected", conn.active);
     push("Connections", conn.accepted);
     push("Aborted_connects", conn.handshake_failures);
     push("Aborted_clients", conn.aborted_clients);
     push("Threads_created", conn.threads_created);
-    // mydb has no separate "running" vs "connected" distinction (every
+    // wodenbase has no separate "running" vs "connected" distinction (every
     // session is its own task), so they coincide. MySQL reports the
     // same when no query is in flight.
     push(
@@ -1566,24 +1560,24 @@ pub(crate) fn global_status_pairs(
             .map(SessionRegistry::running_foreground_count)
             .unwrap_or(conn.active),
     );
-    // mydb spawns a task per connection and never pools idle threads, so the
+    // wodenbase spawns a task per connection and never pools idle threads, so the
     // thread cache is genuinely empty (an accurate 0, not a stub).
     push("Threads_cached", 0);
     // Client statements executed — QPS graphs (`rate(mysql_global_status_
-    // queries[1m])`) are the single most-used exporter metric. mydb counts
+    // queries[1m])`) are the single most-used exporter metric. wodenbase counts
     // sub-statements the same as top-level ones, so Queries mirrors Questions.
     let aggregated_session = registry.map(SessionRegistry::global_session_status);
     for (name, counter) in [
         (
-            "Mydb_sequence_values",
+            "Wb_sequence_values",
             crate::engine::status_counters::SessionCounter::SequenceValues,
         ),
         (
-            "Mydb_sequence_cache_hits",
+            "Wb_sequence_cache_hits",
             crate::engine::status_counters::SessionCounter::SequenceCacheHits,
         ),
         (
-            "Mydb_sequence_refills",
+            "Wb_sequence_refills",
             crate::engine::status_counters::SessionCounter::SequenceRefills,
         ),
     ] {
@@ -1641,7 +1635,7 @@ pub(crate) fn global_status_pairs(
 
     // --- Handler / row-operation counters ------------------------------
     // `Handler_write/update/delete` and the `Innodb_rows_*` family map onto
-    // mydb's DML row counters; `Handler_read_rnd_next` counts sequential
+    // wodenbase's DML row counters; `Handler_read_rnd_next` counts sequential
     // scan rows while `Innodb_rows_read` includes index accesses. `Handler_commit` /
     // `Handler_rollback` come from the storage commit/rollback funnels.
     push("Handler_write", st.dml_insert_rows);
@@ -1673,14 +1667,14 @@ pub(crate) fn global_status_pairs(
         crate::engine::status_counters::slow_queries(),
     );
     // Sort_rows is intentionally not surfaced yet.
-    // mydb has no single sort funnel — sorts happen in the row-pipeline
+    // wodenbase has no single sort funnel — sorts happen in the row-pipeline
     // external sort, several in-memory `sort_plan_rows_by_order` call sites
     // (some invoked per parallel chunk / merge pass), and the default
     // vectorized executor's own operators — so no instrumentation point
     // counts each query's input rows exactly once. External/vector spill sorts
     // do share a run hook, so Sort_merge_passes and Created_tmp_files below
     // are real for that implemented path.
-    // Table-level lock acquisitions granted immediately (mydb takes no
+    // Table-level lock acquisitions granted immediately (wodenbase takes no
     // table-lock waits on the common path, so this mirrors the acquire
     // count; a dedicated waited counter is deferred until table-lock
     // contention accounting lands).
@@ -1715,7 +1709,7 @@ pub(crate) fn global_status_pairs(
         crate::engine::status_counters::sort_merge_passes(),
     );
 
-    // Replica health counters — surface whether mydb is replicating
+    // Replica health counters — surface whether wodenbase is replicating
     // and how the channel is doing without making the user open
     // SHOW REPLICA STATUS.
     let (mut running, mut total) = (0u64, 0u64);
@@ -1727,8 +1721,8 @@ pub(crate) fn global_status_pairs(
             }
         }
     }
-    push("Mydb_replica_channels_running", running);
-    push("Mydb_replica_channels_total", total);
+    push("Wb_replica_channels_running", running);
+    push("Wb_replica_channels_total", total);
 
     push("Uptime", uptime);
     push(
@@ -1737,7 +1731,7 @@ pub(crate) fn global_status_pairs(
     );
     // MySQL semi-sync status. Master side (Rpl_semi_sync_source_* and the
     // legacy _master_ aliases) is sourced from the binlog manager; the
-    // replica-side status is always OFF because mydb-as-replica connects to a
+    // replica-side status is always OFF because wodenbase-as-replica connects to a
     // MySQL source as an async replica (phase 3 boundary).
     let mut semi_sync = crate::binlog::semi_sync_status_pairs();
     if semi_sync.is_empty() {
@@ -1753,17 +1747,17 @@ pub(crate) fn global_status_pairs(
             }
         }
         for (name, value) in [
-            ("Mydb_binlog_group_sync_requests", "0"),
-            ("Mydb_binlog_group_sync_batches", "0"),
-            ("Mydb_binlog_group_sync_avg_batch_size", "0.00"),
-            ("Mydb_binlog_group_sync_batch_max", "0"),
-            ("Mydb_binlog_cached_events", "0"),
-            ("Mydb_binlog_cached_payload_bytes", "0"),
-            ("Mydb_binlog_file_opens", "0"),
-            ("Mydb_binlog_write_calls", "0"),
-            ("Mydb_binlog_write_bytes", "0"),
-            ("Mydb_binlog_sync_total_us", "0"),
-            ("Mydb_binlog_sync_max_us", "0"),
+            ("Wb_binlog_group_sync_requests", "0"),
+            ("Wb_binlog_group_sync_batches", "0"),
+            ("Wb_binlog_group_sync_avg_batch_size", "0.00"),
+            ("Wb_binlog_group_sync_batch_max", "0"),
+            ("Wb_binlog_cached_events", "0"),
+            ("Wb_binlog_cached_payload_bytes", "0"),
+            ("Wb_binlog_file_opens", "0"),
+            ("Wb_binlog_write_calls", "0"),
+            ("Wb_binlog_write_bytes", "0"),
+            ("Wb_binlog_sync_total_us", "0"),
+            ("Wb_binlog_sync_max_us", "0"),
         ] {
             semi_sync.push((name.to_string(), value.to_string()));
         }
@@ -1912,7 +1906,7 @@ fn persisted_variables_rows(db: &Database) -> Vec<Vec<Value>> {
 
 /// performance_schema.session_connect_attrs / session_account_connect_attrs —
 /// one row per (connection, attribute) pair from the CLIENT_CONNECT_ATTRS the
-/// client sent at handshake. mydb returns attributes for all live connections;
+/// client sent at handshake. wodenbase returns attributes for all live connections;
 /// it does not scope session_account_connect_attrs to the current account (the
 /// row path has no session handle), so the two tables share this producer.
 fn session_connect_attrs_rows(
@@ -2087,7 +2081,7 @@ fn format_unix_secs_as_timestamp6(unix_secs: u64) -> Value {
 }
 
 /// performance_schema.replication_applier_configuration: per-channel apply
-/// settings. mydb has no MTS workers, so DESIRED_DELAY reflects MASTER_DELAY.
+/// settings. wodenbase has no MTS workers, so DESIRED_DELAY reflects MASTER_DELAY.
 fn replication_applier_configuration_rows() -> Vec<Vec<Value>> {
     let Some(mgr) = crate::replication::global_manager() else {
         return Vec::new();

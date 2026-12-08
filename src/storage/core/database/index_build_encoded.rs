@@ -690,7 +690,7 @@ where
     crate::util::thread_spawn::scope(|scope| {
         let (sender, receiver) = std::sync::mpsc::sync_channel(QUEUED_BATCHES);
         let producer = crate::util::thread_spawn::Builder::new()
-            .name("mydb-index-merge-read".into())
+            .name("wodenbase-index-merge-read".into())
             .spawn_scoped(scope, move || {
                 let mut batch = Vec::with_capacity(BATCH_ROWS);
                 let mut merge_started = Instant::now();
@@ -4648,7 +4648,7 @@ impl BackgroundFixedSorter {
         let cancel_snapshot = crate::engine::cancel::CancellationSnapshot::capture();
         sorter.sort_degree = 1;
         let handle = crate::util::thread_spawn::Builder::new()
-            .name("mydb-index-run".into())
+            .name("wodenbase-index-run".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 let _worker = enter_index_build_worker();
@@ -5287,7 +5287,7 @@ impl Database {
                         let cancellation = cancellation.clone();
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
-                                .name(format!("mydb-encoded-index-scan-{worker}"))
+                                .name(format!("wodenbase-encoded-index-scan-{worker}"))
                                 .stack_size(4 * 1024 * 1024)
                                 .spawn_scoped(scope, move || -> Result<u64, QueryError> {
                                     let _context = cancellation.enter();
@@ -5452,7 +5452,7 @@ impl Database {
                         let cancellation = cancellation.clone();
                         handles.push(
                             crate::util::thread_spawn::Builder::new()
-                                .name(format!("mydb-encoded-variable-scan-{worker}"))
+                                .name(format!("wodenbase-encoded-variable-scan-{worker}"))
                                 .stack_size(4 * 1024 * 1024)
                                 .spawn_scoped(scope, move || -> Result<u64, QueryError> {
                                     let _context = cancellation.enter();

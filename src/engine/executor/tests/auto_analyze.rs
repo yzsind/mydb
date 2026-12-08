@@ -1,5 +1,5 @@
 //! Integration tests for background Auto-ANALYZE
-//! (`Database::auto_analyze_stale_tables`) and the `mydb_auto_analyze_*`
+//! (`Database::auto_analyze_stale_tables`) and the `wb_auto_analyze_*`
 //! system variables.
 
 use super::*;
@@ -108,10 +108,10 @@ fn auto_analyze_ratio_sysvar_roundtrip() {
     let engine = open_test_engine(dir.path());
 
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_ratio = 0.25")
+        .execute("SET GLOBAL wb_auto_analyze_ratio = 0.25")
         .unwrap();
     let QueryResponse::ResultSet(rs) = engine
-        .execute("SHOW VARIABLES LIKE 'mydb_auto_analyze_ratio'")
+        .execute("SHOW VARIABLES LIKE 'wb_auto_analyze_ratio'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -128,7 +128,7 @@ fn auto_analyze_ratio_sysvar_roundtrip() {
     // Restore default so the process-global atomic doesn't leak into
     // other tests sharing the same process.
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_ratio = 0.1")
+        .execute("SET GLOBAL wb_auto_analyze_ratio = 0.1")
         .unwrap();
 }
 
@@ -138,10 +138,10 @@ fn auto_analyze_interval_and_disable_sysvars() {
     let engine = open_test_engine(dir.path());
 
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_interval_s = 600")
+        .execute("SET GLOBAL wb_auto_analyze_interval_s = 600")
         .unwrap();
     let QueryResponse::ResultSet(rs) = engine
-        .execute("SHOW VARIABLES LIKE 'mydb_auto_analyze_interval_s'")
+        .execute("SHOW VARIABLES LIKE 'wb_auto_analyze_interval_s'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -153,10 +153,10 @@ fn auto_analyze_interval_and_disable_sysvars() {
     );
 
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_disable = 1")
+        .execute("SET GLOBAL wb_auto_analyze_disable = 1")
         .unwrap();
     let QueryResponse::ResultSet(rs) = engine
-        .execute("SHOW VARIABLES LIKE 'mydb_auto_analyze_disable'")
+        .execute("SHOW VARIABLES LIKE 'wb_auto_analyze_disable'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -172,10 +172,10 @@ fn auto_analyze_interval_and_disable_sysvars() {
 
     // Restore process-global defaults.
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_disable = 0")
+        .execute("SET GLOBAL wb_auto_analyze_disable = 0")
         .unwrap();
     engine
-        .execute("SET GLOBAL mydb_auto_analyze_interval_s = 60")
+        .execute("SET GLOBAL wb_auto_analyze_interval_s = 60")
         .unwrap();
 }
 
@@ -199,7 +199,7 @@ fn stats_health_view_reflects_analyze_and_staleness() {
     let QueryResponse::ResultSet(rs) = engine
         .execute(
             "SELECT TABLE_ROWS, MODIFIED_ROWS, IS_STALE, HAS_HISTOGRAM, ANALYZED_COLUMN_COUNT \
-             FROM information_schema.MYDB_STATS_HEALTH \
+             FROM information_schema.WB_STATS_HEALTH \
              WHERE TABLE_SCHEMA='test' AND TABLE_NAME='sh'",
         )
         .unwrap()
@@ -230,7 +230,7 @@ fn stats_health_view_reflects_analyze_and_staleness() {
     let QueryResponse::ResultSet(rs) = engine
         .execute(
             "SELECT MODIFIED_ROWS, IS_STALE \
-             FROM information_schema.MYDB_STATS_HEALTH \
+             FROM information_schema.WB_STATS_HEALTH \
              WHERE TABLE_SCHEMA='test' AND TABLE_NAME='sh'",
         )
         .unwrap()
@@ -255,7 +255,7 @@ fn stats_health_view_excludes_system_schemas() {
     let QueryResponse::ResultSet(rs) = engine
         .execute(
             "SELECT TABLE_SCHEMA, TABLE_NAME \
-             FROM information_schema.MYDB_STATS_HEALTH",
+             FROM information_schema.WB_STATS_HEALTH",
         )
         .unwrap()
     else {

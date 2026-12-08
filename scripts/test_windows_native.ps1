@@ -21,15 +21,15 @@ if($LASTEXITCODE -ne 0){throw 'Cannot create isolated W: test drive'}
 
 try {
     Set-Location 'W:\'
-    New-Item -ItemType Directory -Force -Path '\tmp\mydb' | Out-Null
-    $env:MYDB_TEST_TMP_DIR='W:\tmp\mydb'
-    $env:TEMP=$env:MYDB_TEST_TMP_DIR
+    New-Item -ItemType Directory -Force -Path '\tmp\wodenbase' | Out-Null
+    $env:WB_TEST_TMP_DIR='W:\tmp\wodenbase'
+    $env:TEMP=$env:WB_TEST_TMP_DIR
     $env:TMP=$env:TEMP
     $env:TMPDIR=$env:TEMP
     if($SeedBinary) {
         $env:NEXTEST_ENV=Join-Path $WorkDirectory 'seed.env'
         $env:NEXTEST_RUN_ID=[guid]::NewGuid().ToString()
-        $env:MYDB_TEST_SEED_ROOT='W:\tmp\mydb\seeds'
+        $env:WB_TEST_SEED_ROOT='W:\tmp\wodenbase\seeds'
         [IO.File]::WriteAllText($env:NEXTEST_ENV,'')
         & cmd.exe /d /c ('"'+$SeedBinary+'" > "'+$WorkDirectory+'\seed.log" 2>&1')
         if($LASTEXITCODE -ne 0){throw 'Test seed creation failed; inspect seed.log'}
@@ -46,7 +46,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-public static class MydbNativeTests {
+public static class WbNativeTests {
     static readonly object Gate = new object();
     public static int Run(string exe, string work, string filter, string testList, int jobs, int timeout) {
         var listing = new Process();
@@ -107,7 +107,7 @@ public static class MydbNativeTests {
     }
 }
 '@
-    $result=[MydbNativeTests]::Run($TestBinary,$WorkDirectory,$Filter,$TestList,$Jobs,$TimeoutSeconds)
+    $result=[WbNativeTests]::Run($TestBinary,$WorkDirectory,$Filter,$TestList,$Jobs,$TimeoutSeconds)
     exit $result
 } finally {
     Set-Location $env:SystemDrive\

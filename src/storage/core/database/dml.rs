@@ -340,7 +340,7 @@ impl Database {
     /// the column's new bytes equal the old chain's bytes byte for byte), reuse that chain
     /// directly — no re-allocation, no overflow-page rewrite — and record one reuse
     /// statistic; otherwise allocate a new chain as usual. `reuse` may be shorter than
-    /// `values` (missing slots count as no reuse); an empty slice degrades to the original rewrite behavior — the `MYDB_LOB_REUSE_UNCHANGED=off` differential-oracle path.
+    /// `values` (missing slots count as no reuse); an empty slice degrades to the original rewrite behavior — the `WB_LOB_REUSE_UNCHANGED=off` differential-oracle path.
     /// Returns `(mask, newly_allocated)`. `mask` is the per-column
     /// external descriptor for the heap write; `newly_allocated` lists
     /// **only the chains this call freshly allocated** — never the reused
@@ -590,7 +590,7 @@ impl Database {
     ///     reused columns — still owned by undo (freed at purge); the reused columns'
     ///     chains are owned by the new row version instead and must never go into undo, or
     ///     purge would wrongly free chains the current row still references. With GUC
-    /// `MYDB_LOB_REUSE_UNCHANGED=off`, returns empty reuse + the original `before_external` — fully equivalent to the old "always rewrite" path (differential oracle).
+    /// `WB_LOB_REUSE_UNCHANGED=off`, returns empty reuse + the original `before_external` — fully equivalent to the old "always rewrite" path (differential oracle).
     fn compute_lob_reuse(
         &self,
         storage_id: u64,
@@ -2364,7 +2364,7 @@ impl Database {
                 // patches on distinct rows can use the configured fixed worker
                 // topology; governor pressure never changes that topology.
                 // This status/result scratch is non-spillable and returns a
-                // clear HY001 instead of crossing MYDB_MEMORY_TARGET.
+                // clear HY001 instead of crossing WB_MEMORY_TARGET.
                 let status_bytes = patched_rows
                     .capacity()
                     .saturating_mul(std::mem::size_of::<bool>())
@@ -4826,7 +4826,7 @@ impl Database {
 
     /// M3(space shrink) — opportunistically shrink a table's `.lob` file: return
     /// trailing contiguous free pages to the OS. Called from the `OPTIMIZE TABLE` trigger
-    /// point. Controlled by GUCs `MYDB_LOB_SHRINK_DISABLE` / `MYDB_LOB_SHRINK_MIN_FREE_PAGES`.
+    /// point. Controlled by GUCs `WB_LOB_SHRINK_DISABLE` / `WB_LOB_SHRINK_MIN_FREE_PAGES`.
     /// Cheap no-op when the table has no `.lob` (never externalized). Returns the pages freed.
     /// Uses the synthetic DDL txn_id (like purge/rollback — a maintenance write).
     pub(crate) fn shrink_table_lobs(&self, table_id: u64) -> Result<u64, QueryError> {
@@ -4864,7 +4864,7 @@ impl Database {
                 let result = (|| {
                     let handle = self.index_handle(sid, &index.name)?;
                     #[cfg(test)]
-                    if crate::util::env::var("MYDB_CHECK_BLOCKING_ORACLE").as_deref() == Ok("1") {
+                    if crate::util::env::var("WB_CHECK_BLOCKING_ORACLE").as_deref() == Ok("1") {
                         return handle.write().validate_structure();
                     }
                     let file = handle.read();
@@ -4974,10 +4974,10 @@ fn table_has_externalizable_column(table: &TableSchema) -> bool {
 // M7 — LOB GUCs are runtime-tunable. They used to be `OnceLock`s (a runtime SET had no
 // effect); now they are "`AtomicU64` + one-time env seed at startup": getters
 // ensure-seed then read the atomic; setters just store. env stays the startup default
-// (legacy env-override semantics, matching existing mydb_* GUCs like
-// `mydb_buffer_pool_pages`); `SET GLOBAL mydb_lob_*` changes take effect immediately.
-// Booleans are stored as 0/1. These getters/setters are registered as `mydb_lob_*`
-// sysvars by `src/engine/sysvar/builtin/mydb_storage.rs`, supporting SET GLOBAL / SHOW VARIABLES / @@global.
+// (legacy env-override semantics, matching existing wb_* GUCs like
+// `wb_buffer_pool_pages`); `SET GLOBAL wb_lob_*` changes take effect immediately.
+// Booleans are stored as 0/1. These getters/setters are registered as `wb_lob_*`
+// sysvars by `src/engine/sysvar/builtin/wb_storage.rs`, supporting SET GLOBAL / SHOW VARIABLES / @@global.
 // ===========================================================================
 
 /// A runtime-tunable u64 GUC: atomic value + one-time env seed.
@@ -5090,58 +5090,58 @@ fn parse_compression_u64(s: &str) -> Option<u64> {
 }
 
 static LOB_INLINE_MAX_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_INLINE_MAX", 4096, parse_u64);
+    LobRuntimeKnob::new("WB_LOB_INLINE_MAX", 4096, parse_u64);
 static LOB_REUSE_UNCHANGED_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_REUSE_UNCHANGED", 1, parse_bool_u64);
+    LobRuntimeKnob::new("WB_LOB_REUSE_UNCHANGED", 1, parse_bool_u64);
 static LOB_SHRINK_DISABLE_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_SHRINK_DISABLE", 0, parse_bool_u64);
+    LobRuntimeKnob::new("WB_LOB_SHRINK_DISABLE", 0, parse_bool_u64);
 static LOB_SHRINK_MIN_FREE_PAGES_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_SHRINK_MIN_FREE_PAGES", 64, parse_u64);
+    LobRuntimeKnob::new("WB_LOB_SHRINK_MIN_FREE_PAGES", 64, parse_u64);
 static LOB_EXTENT_MIN_PAGES_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_EXTENT_MIN_PAGES", 4, parse_u64);
+    LobRuntimeKnob::new("WB_LOB_EXTENT_MIN_PAGES", 4, parse_u64);
 static LOB_PREFETCH_DISABLE_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_PREFETCH_DISABLE", 0, parse_bool_u64);
+    LobRuntimeKnob::new("WB_LOB_PREFETCH_DISABLE", 0, parse_bool_u64);
 static LOB_COMPRESSION_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_COMPRESSION", 0, parse_compression_u64);
+    LobRuntimeKnob::new("WB_LOB_COMPRESSION", 0, parse_compression_u64);
 static LOB_COMPRESS_MIN_BYTES_KNOB: LobRuntimeKnob =
-    LobRuntimeKnob::new("MYDB_LOB_COMPRESS_MIN_BYTES", 1024, parse_u64);
+    LobRuntimeKnob::new("WB_LOB_COMPRESS_MIN_BYTES", 1024, parse_u64);
 
 // ---- getters (runtime reads; called from storage-engine hot paths) ----
 
-/// M7 — `mydb_lob_inline_max`: inline vs overflow threshold (bytes). Runtime-tunable.
+/// M7 — `wb_lob_inline_max`: inline vs overflow threshold (bytes). Runtime-tunable.
 pub(crate) fn lob_inline_max_runtime() -> usize {
     LOB_INLINE_MAX_KNOB.get() as usize
 }
-/// M1 — `mydb_lob_reuse_unchanged`.
+/// M1 — `wb_lob_reuse_unchanged`.
 pub(crate) fn lob_reuse_unchanged_enabled() -> bool {
     LOB_REUSE_UNCHANGED_KNOB.get() != 0
 }
-/// M3 — `mydb_lob_shrink_disable`.
+/// M3 — `wb_lob_shrink_disable`.
 pub(crate) fn lob_shrink_disabled() -> bool {
     LOB_SHRINK_DISABLE_KNOB.get() != 0
 }
-/// M3 — `mydb_lob_shrink_min_free_pages` (floor 1).
+/// M3 — `wb_lob_shrink_min_free_pages` (floor 1).
 pub(crate) fn lob_shrink_min_free_pages() -> u64 {
     LOB_SHRINK_MIN_FREE_PAGES_KNOB.get().max(1)
 }
-/// M4 — `mydb_lob_extent_min_pages` (0 disables).
+/// M4 — `wb_lob_extent_min_pages` (0 disables).
 pub(crate) fn lob_extent_min_pages() -> u64 {
     LOB_EXTENT_MIN_PAGES_KNOB.get()
 }
-/// M4 — `mydb_lob_prefetch_disable`.
+/// M4 — `wb_lob_prefetch_disable`.
 pub(crate) fn lob_prefetch_disabled() -> bool {
     LOB_PREFETCH_DISABLE_KNOB.get() != 0
 }
-/// M5 — `mydb_lob_compression` (true when lz4).
+/// M5 — `wb_lob_compression` (true when lz4).
 pub(crate) fn lob_compression_lz4() -> bool {
     LOB_COMPRESSION_KNOB.get() != 0
 }
-/// M5 — `mydb_lob_compress_min_bytes`.
+/// M5 — `wb_lob_compress_min_bytes`.
 pub(crate) fn lob_compress_min_bytes() -> usize {
     LOB_COMPRESS_MIN_BYTES_KNOB.get() as usize
 }
 
-// ---- sysvar getter/setter adapters (registered by mydb_storage.rs) ----
+// ---- sysvar getter/setter adapters (registered by wb_storage.rs) ----
 // getters return u64 (booleans = 0/1, compression lz4 = 1); setters take u64.
 
 pub(crate) fn sysvar_lob_inline_max_get() -> u64 {

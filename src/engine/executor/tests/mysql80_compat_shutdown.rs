@@ -4,7 +4,7 @@
 //! Coverage:
 //! Accounts without SHUTDOWN privilege are denied for either command;
 //! global privilege denial uses privilege_denied and error 1142.
-//! With MYDB_RESTART_DISABLE, RESTART returns 3707 without initiating shutdown.
+//! With WB_RESTART_DISABLE, RESTART returns 3707 without initiating shutdown.
 //! Root SHUTDOWN/RESTART returns OK and sets the process-wide shutdown flag.
 //! Direct engine execution does not re-exec; only the server graceful path does.
 
@@ -50,7 +50,7 @@ fn restart_denied_without_privilege() {
         .unwrap();
     let mut alice = alice_session(&engine);
     // Denial happens in authorize_statement, before the capability gate,
-    // so this holds regardless of platform / MYDB_RESTART_DISABLE.
+    // so this holds regardless of platform / WB_RESTART_DISABLE.
     let err = engine
         .execute_with_session(&mut alice, "RESTART")
         .unwrap_err();
@@ -63,7 +63,7 @@ fn restart_denied_without_privilege() {
 
 #[test]
 fn restart_disabled_returns_3707_without_shutting_down() {
-    std::env::set_var("MYDB_RESTART_DISABLE", "1");
+    std::env::set_var("WB_RESTART_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut root = SessionContext::default();
@@ -71,7 +71,7 @@ fn restart_disabled_returns_3707_without_shutting_down() {
     let err = engine
         .execute_with_session(&mut root, "RESTART")
         .unwrap_err();
-    std::env::remove_var("MYDB_RESTART_DISABLE");
+    std::env::remove_var("WB_RESTART_DISABLE");
     assert_eq!(
         err.code(),
         3707,
@@ -126,7 +126,7 @@ fn shutdown_grant_allows_and_sets_coordinator() {
 #[test]
 fn restart_sets_restart_intent_when_supported() {
     shutdown::cache_launch_args();
-    std::env::remove_var("MYDB_RESTART_DISABLE");
+    std::env::remove_var("WB_RESTART_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut root = SessionContext::default();

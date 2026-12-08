@@ -16,8 +16,8 @@ This function takes no arguments.
 
 ## Return Value
 
-Returns a string containing the MySQL compatibility version, the mydb product version, and the compilation date, in the format
-`8.0.46-mydb-<product version>-<YYYYMMDD>`. The compilation date is the build machine's local date, embedded at compile time.
+Returns a string containing the MySQL compatibility version, the wodenbase product version, and the compilation date, in the format
+`8.0.46-wodenbase-<product version>-<YYYYMMDD>`. The compilation date is the build machine's local date, embedded at compile time.
 
 ## Examples
 
@@ -25,7 +25,7 @@ Returns a string containing the MySQL compatibility version, the mydb product ve
 SELECT VERSION();
 ```
 
-For example: `8.0.46-mydb-1.0.3-20261124`. `@@version` and the protocol handshake use the same string.
+For example: `8.0.46-wodenbase-1.0.3-20261124`. `@@version` and the protocol handshake use the same string.
 
 ## Notes
 

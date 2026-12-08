@@ -26,7 +26,7 @@ pub(super) const ROLLUP_MASK_AGG_KEY: u64 = u64::MAX;
 pub(super) struct AggregateOrderKey {
     pub expr: Expr,
     pub asc: bool,
-    /// Explicit NULLS FIRST/LAST from the SQL text (mydb extension);
+    /// Explicit NULLS FIRST/LAST from the SQL text (wodenbase extension);
     /// `None` keeps MySQL's direction-derived default.
     pub nulls_first: Option<bool>,
 }
@@ -1099,7 +1099,7 @@ pub(super) fn seed_rollup_accumulator_owned(
 
 /// MySQL 8.0 `group_concat_max_len` — the maximum byte length of a
 /// `GROUP_CONCAT` result before the executor truncates and surfaces a
-/// warning. MySQL's default is `1024`; mydb mirrors that default.
+/// warning. MySQL's default is `1024`; wodenbase mirrors that default.
 ///
 /// The active value is published per session through
 /// [`with_group_concat_max_len`] which runs the closure with the
@@ -1614,7 +1614,7 @@ pub(crate) fn numeric_state_heap_bytes(state: &NumericAggState) -> usize {
 /// over DECIMAL(10,2) = scale 6); approximate inputs stay DOUBLE. Shared
 /// by the row-wise `AvgAcc`, the vectorized hash aggregate and the window
 /// frame evaluator so all paths agree — when changing this, keep them in
-/// sync with the `MYDB_VECTORIZED` routing oracle.
+/// sync with the `WB_VECTORIZED` routing oracle.
 pub(crate) fn finalize_avg_value(state: &NumericAggState, n: u64) -> Value {
     if n == 0 {
         return Value::Null;

@@ -1,7 +1,7 @@
 # Migrating from MySQL 8.0
 
 Use the [compatibility reference](mysql80-compatibility.md) to preflight the actual
-application. MyDB has native heap storage; it cannot open an InnoDB data directory
+application. wodenbase has native heap storage; it cannot open an InnoDB data directory
 or restore a MySQL physical backup. RC is the default and RR does not provide
 InnoDB gap/next-key locking. Validate transaction behavior as well as SQL syntax.
 
@@ -23,7 +23,7 @@ must also use that format. Record SHOW MASTER STATUS and GTID state at the froze
 boundary. Retain all subsequent logs until the receiver has applied them.
 
 Export SHOW CREATE definitions and typed table data with a driver, then apply
-reviewed definitions and parameterized INSERTs on MyDB. Keep exact numerics and
+reviewed definitions and parameterized INSERTs on wodenbase. Keep exact numerics and
 binary values lossless. Load referenced tables before dependent ones. Import
 stored programs with whole-statement API requests (DELIMITER is a client command).
 Prevent trigger side effects from duplicating already-exported rows: install
@@ -37,7 +37,7 @@ ignore client errors during import.
 
 For an online snapshot, use tooling that establishes a consistent snapshot and
 matching binlog/GTID coordinate, including DDL coordination. Separate SELECTs
-under MyDB's RC or arbitrary source queries plus a later status read do not form
+under wodenbase's RC or arbitrary source queries plus a later status read do not form
 such a snapshot. If that coordination is unavailable, use the stopped-writer path.
 
 ## Continue from the captured coordinate
@@ -50,7 +50,7 @@ CHANGE REPLICATION SOURCE TO
   SOURCE_HOST='mysql.example', SOURCE_PORT=3306,
   SOURCE_USER='repl', SOURCE_PASSWORD='replace-with-protected-credential',
   SOURCE_LOG_FILE='binlog.000123', SOURCE_LOG_POS=456,
-  SOURCE_SSL_MODE='VERIFY_IDENTITY', SOURCE_SSL_CA='/etc/mydb/source-ca.pem'
+  SOURCE_SSL_MODE='VERIFY_IDENTITY', SOURCE_SSL_CA='/etc/wodenbase/source-ca.pem'
 FOR CHANNEL 'migration';
 START REPLICA FOR CHANNEL 'migration';
 SHOW REPLICA STATUS FOR CHANNEL 'migration';
@@ -60,7 +60,7 @@ The filename/position are illustrative; never use them or the first available lo
 as a substitute for the snapshot boundary. GTID auto-position also requires the
 correct imported executed state, not just SOURCE_AUTO_POSITION=1. See
 [receiver configuration](statement/replication/change-replication-source.md).
-Configuring the channel enables `mydb_replica_read_only` by default, before
+Configuring the channel enables `wb_replica_read_only` by default, before
 START; finish local snapshot loading before this step. This guard also affects
 root. Treat its saved source password as plaintext credential material: keep
 channel paths and backup copies private to the server account, as described in
@@ -72,19 +72,19 @@ SQL success alone does not mean data is caught up.
 ## Validate and switch
 
 Stop source writers again, capture the final source coordinate, and wait until
-MyDB applies it. Compare counts, key ranges and canonical ordered content digests
+wodenbase applies it. Compare counts, key ranges and canonical ordered content digests
 at this common boundary. Include multilingual text, bytes, exact DECIMAL, temporal
 precision, JSON, FK relationships and application transactions. After stopping the receiver at the validated boundary, exercise imported
 routines/triggers/events separately, with events running on only one writer.
 The receiver allows CALL while read-only protection is active when it can verify that the procedure is read-only. Writes and dynamic SQL inside routines are blocked.
 After confirming all relevant IO/SQL threads have stopped at the common boundary,
-inspect `@@GLOBAL.mydb_replica_read_only`; STOP alone can leave it ON. For the
+inspect `@@GLOBAL.wb_replica_read_only`; STOP alone can leave it ON. For the
 planned cutover, explicitly enable local execution:
 
 ```sql
 STOP REPLICA FOR CHANNEL 'migration';
 SHOW REPLICA STATUS FOR CHANNEL 'migration';
-SET GLOBAL mydb_replica_read_only = OFF;
+SET GLOBAL wb_replica_read_only = OFF;
 ```
 
 Disabling the guard requires all receiver IO and SQL threads to stop. START REPLICA enables it again by default. Finish or roll back local write transactions before resuming replication. Preserve the final

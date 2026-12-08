@@ -136,7 +136,7 @@ def outcome(conn, case):
 
 def differential(args):
     oracle=connection(args.mysql_port,args.mysql_password)
-    target=connection(args.mydb_port,args.mydb_password) if not args.capture_only else None
+    target=connection(args.wb_port,args.wb_password) if not args.capture_only else None
     entries=[];failures=[]
     for case in cases():
         expected=outcome(oracle,case)
@@ -172,7 +172,7 @@ class Worker:
 
 
 def prepared_differential(args):
-    workers=[Worker(args,args.mysql_port,args.mysql_password,None),Worker(args,args.mydb_port,args.mydb_password,None)]
+    workers=[Worker(args,args.mysql_port,args.mysql_password,None),Worker(args,args.wb_port,args.wb_password,None)]
     requests=[]
     for params in [['<a>x</a>','/a'],[None,None],[1,1],[None,None],['<b>next</b>','/b'],['<a/>','!'],['<a/>','count(//a)']]:
         requests.append(dict(sql='SELECT EXTRACTVALUE(?,?) AS v',params=params,prepared=True,capture_prepared_metadata=True))
@@ -197,7 +197,7 @@ def prepared_differential(args):
 
 def benchmark(args):
     args.directory.mkdir(parents=True,exist_ok=True)
-    connections=[connection(args.mysql_port,args.mysql_password),connection(args.mydb_port,args.mydb_password)]
+    connections=[connection(args.mysql_port,args.mysql_password),connection(args.wb_port,args.wb_password)]
     for conn in connections:
         with conn.cursor() as q:
             q.execute('CREATE DATABASE IF NOT EXISTS xml_function_bench');q.execute('USE xml_function_bench')
@@ -229,10 +229,10 @@ def benchmark(args):
                 if matches=='many' and shape in ['descendant','union']: update_path=path
                 specs.append((f'update-{size}-{shape}-{matches}',f"SELECT id,UPDATEXML(doc,{quote(update_path)},'<r/>') FROM {table}",rows))
         del records
-    workers=[Worker(args,args.mysql_port,args.mysql_password),Worker(args,args.mydb_port,args.mydb_password)]
+    workers=[Worker(args,args.mysql_port,args.mysql_password),Worker(args,args.wb_port,args.wb_password)]
     measurements=[]
     for label,sql,rows in specs:
-        captures=[args.directory/(label+'-'+engine+'.jsonl') for engine in ['mysql','mydb']]
+        captures=[args.directory/(label+'-'+engine+'.jsonl') for engine in ['mysql','wodenbase']]
         for worker,path in zip(workers,captures): worker.query(sql,path)
         hashes=[hashlib.sha256(path.read_bytes()).hexdigest() for path in captures]
         if hashes[0]!=hashes[1]: raise AssertionError(f'correctness mismatch: {label}')
@@ -242,7 +242,7 @@ def benchmark(args):
         for repeat in range(9):
             for engine in ([0,1] if repeat%2==0 else [1,0]): times[engine].append(workers[engine].query(sql))
         medians=[statistics.median(t) for t in times]
-        result=dict(case=label,rows=rows,mysql_ms=medians[0],mydb_ms=medians[1],speedup=medians[0]/medians[1],samples=times,sql=sql,sha256=hashes[0])
+        result=dict(case=label,rows=rows,mysql_ms=medians[0],wb_ms=medians[1],speedup=medians[0]/medians[1],samples=times,sql=sql,sha256=hashes[0])
         measurements.append(result);print(json.dumps(result),flush=True)
         for path in captures: path.unlink()
         (args.directory/'benchmark.json').write_text(json.dumps(measurements,indent=2)+'\n')
@@ -259,7 +259,7 @@ def benchmark(args):
     # Separate concurrent-client throughput, using the same serial query.
     sql=specs[0][1]
     concurrent_results={}
-    for label,port,password in [('mysql',args.mysql_port,args.mysql_password),('mydb',args.mydb_port,args.mydb_password)]:
+    for label,port,password in [('mysql',args.mysql_port,args.mysql_password),('wodenbase',args.wb_port,args.wb_password)]:
         group=[Worker(args,port,password) for _ in range(4)]
         start=time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -275,9 +275,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=['diff','bench'])
     parser.add_argument('--mysql-port',type=int,default=33926)
-    parser.add_argument('--mydb-port',type=int,default=34926)
+    parser.add_argument('--wb-port',type=int,default=34926)
     parser.add_argument('--mysql-password',default=os.environ.get('XML_MYSQL_PASSWORD',''))
-    parser.add_argument('--mydb-password',default=os.environ.get('XML_MYDB_PASSWORD','root'))
+    parser.add_argument('--wb-password',default=os.environ.get('XML_WB_PASSWORD','root'))
     parser.add_argument('--directory',type=Path,default=Path('/tmp/mydb/xml-comparison'))
     parser.add_argument('--capture-only',action='store_true')
     parser.add_argument('--worker',type=Path,default=ROOT/'target/release/function_expression_worker')

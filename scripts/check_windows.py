@@ -82,9 +82,9 @@ def main():
         run(cargo + ["check", "--all-targets"] + common + FEATURES[name],
             f"check-{name}", work, env)
     if not args.check_only:
-        run(cargo + ["build", "--features", "tools", "--bin", "mydb", "--bin", "mydb-backup"]
+        run(cargo + ["build", "--features", "tools", "--bin", "wodenbase", "--bin", "wodenbase-backup"]
             + common, "build-tools", work, env)
-        for name in ["mydb.exe", "mydb-backup.exe"]:
+        for name in ["wodenbase.exe", "wodenbase-backup.exe"]:
             executable = target_dir / TARGET / "debug" / name
             with executable.open("rb") as file:
                 header = file.read(64)

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # End-to-end: build a PostgreSQL TPC-DS reference database at a given scale
-# factor from the cached .dat files mydb uses, then generate the expected result
+# factor from the cached .dat files wodenbase uses, then generate the expected result
 # set + performance reference. One command per scale factor.
 #
 #   scripts/tpcds/pg/build_and_run_pg.sh [SF]      # SF default 1; e.g. 0.1
 #
 # Loads /tmp/mydb/tpcds-dbgen-cache/sf-<SF> into PG db tpcds_sf<tag> (tag = SF
-# with '.' -> '_'), builds the same indexes mydb uses, ANALYZEs, and runs both
+# with '.' -> '_'), builds the same indexes wodenbase uses, ANALYZEs, and runs both
 # passes via run_pg_expected.sh -> scripts/tpcds/expected/sf-<SF>/.
 #
 # Env passthrough: TPCDS_PERF_SKIP (perf-pass skip list), TPCDS_PG_PASS,

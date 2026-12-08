@@ -26,7 +26,7 @@ Returns text after decoding a JSON string value and its escapes. Non-string JSON
 SELECT JSON_UNQUOTE('"mydb"');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

@@ -1246,7 +1246,7 @@ impl Remote {
         }
         atomic_write_new(&root.join(crate::storage::image_io::REMOTE_MARKER), b"1")?;
         create_directory_durable(&root.join("system"))?;
-        atomic_write_new(&root.join("system/mydb.lock"), b"")?;
+        atomic_write_new(&root.join("system/wodenbase.lock"), b"")?;
         install_markers(&root, &base.id, &marker)?;
         let source = QuerySource {
             remote: self,
@@ -1287,7 +1287,7 @@ fn install_markers(root: &Path, base_id: &str, marker: &[u8]) -> Result<(), Quer
         atomic_replace(&root.join(name), bytes)?;
     }
     reject_symlink_path(root, Path::new(crate::storage::image_io::MODE_FILE))?;
-    reject_symlink_path(root, Path::new("mydb-image-mode.pending"))?;
+    reject_symlink_path(root, Path::new("wodenbase-image-mode.pending"))?;
     crate::storage::image_io::persist_mode(root, "read_only", "SealedBase", marker)
 }
 

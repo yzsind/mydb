@@ -93,7 +93,7 @@ fn reject_legacy_storage(data_dir: &Path) -> Result<(), QueryError> {
     ] {
         if legacy.exists() {
             return Err(error(crate::error::catalog::ER_UNKNOWN_ERROR,
-                "legacy storage files are incompatible with the current mydb development storage format; use a new data directory or rebuild data",
+                "legacy storage files are incompatible with the current wodenbase development storage format; use a new data directory or rebuild data",
             ));
         }
     }
@@ -150,14 +150,14 @@ fn recover_from_wal_with_options(
     // Detailed phase progress is available when startup diagnostics are enabled.
     let recovery_started = Instant::now();
     if startup_progress_logging_enabled() {
-        log_startup_debug("mydb recovery: scanning WAL...");
+        log_startup_debug("wodenbase recovery: scanning WAL...");
     }
     let mut scan = LogManager::scan_replay_with_mode(data_dir, context.wal_read_mode())?;
     context.validate_source_range(&scan.records)?;
     summary.scanned_records = scan.records.len();
     if startup_progress_logging_enabled() {
         log_startup_debug(format_args!(
-            "mydb recovery: WAL scan complete, {} records in {}ms",
+            "wodenbase recovery: WAL scan complete, {} records in {}ms",
             scan.records.len(),
             recovery_started.elapsed().as_millis()
         ));
@@ -242,7 +242,7 @@ fn recover_from_wal_with_options(
     if let Some(base) = context.continuation_base {
         redo_cutoff = base.checked_add(1).ok_or_else(|| {
             error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "source LSN overflow",
             )
         })?;
@@ -288,7 +288,7 @@ fn recover_from_wal_with_options(
     };
     if startup_progress_logging_enabled() {
         log_startup_debug(format_args!(
-            "mydb recovery: starting REDO phase ({} records, {} data files, parallelism={}, index_redo={})",
+            "wodenbase recovery: starting REDO phase ({} records, {} data files, parallelism={}, index_redo={})",
             total_records, partition_count, parallelism, has_index_redo
         ));
     }
@@ -377,7 +377,7 @@ fn recover_from_wal_with_options(
     let precheck_indexes = precheck_indexes
         && !physical_replica
         && prepared.len() == 0
-        && bool_env_enabled("MYDB_RECOVERY_INDEX_REBUILD", true);
+        && bool_env_enabled("WB_RECOVERY_INDEX_REBUILD", true);
     // --- Pass 2: index redo, ordered per file and parallel across files ---
     let mut recovery_log: Option<Arc<crate::wal::LogMutex>> = None;
     if has_index_redo {
@@ -532,7 +532,7 @@ fn recover_from_wal_with_options(
         // M4.4 - UNDO phase progress
         if startup_progress_logging_enabled() {
             log_startup_debug(format_args!(
-                "mydb recovery: starting UNDO phase ({} loser transactions)",
+                "wodenbase recovery: starting UNDO phase ({} loser transactions)",
                 losers.len()
             ));
         }
@@ -703,7 +703,7 @@ fn recover_from_wal_with_options(
                 return Err(error(
                     crate::error::catalog::ER_GET_ERRNO,
                     format!(
-                        "corrupt WAL undo chain: transaction {txn_id} references missing LSN {lsn}; restore a verified backup, or explicitly use MYDB_WAL_FORCE_RECOVER=1 for salvage (may lose data)"
+                        "corrupt WAL undo chain: transaction {txn_id} references missing LSN {lsn}; restore a verified backup, or explicitly use WB_WAL_FORCE_RECOVER=1 for salvage (may lose data)"
                     ),
                 ));
             };
@@ -1180,7 +1180,7 @@ fn precheck_recovery_index(
     IndexFile::persist_planned_rebuild_marker(&path)?;
     state.skipped_index_redo_paths.insert(relative.into_owned());
     log_message(format_args!(
-        "mydb recovery: planned index rebuild for {} (at least {} logical operations, {} pages)",
+        "wodenbase recovery: planned index rebuild for {} (at least {} logical operations, {} pages)",
         path.display(),
         operations,
         size.div_ceil(PAGE_SIZE as u64)
@@ -1596,7 +1596,7 @@ fn apply_redo_record_inner(
                     state.recovery_indexes.remove(path);
                     state.skipped_index_redo_records += 1;
                     log_message(format_args!(
-                        "mydb recovery: skipped index redo for {} at lsn {} ({}); startup validation will rebuild it",
+                        "wodenbase recovery: skipped index redo for {} at lsn {} ({}); startup validation will rebuild it",
                         path,
                         record.lsn,
                         err.message()
@@ -1690,11 +1690,11 @@ fn existing_file_generation_covers_lsn_with_context(
     Ok(recovery_page_valid(&page) && page_lsn(&page) >= record_lsn)
 }
 
-/// Whether parallel redo is enabled (`MYDB_RECOVERY_PARALLEL`, default
+/// Whether parallel redo is enabled (`WB_RECOVERY_PARALLEL`, default
 /// on). The serial path is always available as the kill switch and the
 /// differential-test oracle.
 fn recovery_parallel_enabled() -> bool {
-    std::env::var_os("MYDB_RECOVERY_PARALLEL")
+    std::env::var_os("WB_RECOVERY_PARALLEL")
         .map(|v| {
             !matches!(
                 v.to_string_lossy().to_ascii_lowercase().as_str(),
@@ -2481,13 +2481,13 @@ mod undo_audit_recovery_tests {
         drop(log);
         write_recovery_heap_page(dir.path(), relative, 0, lsn, page).unwrap();
         fs::remove_file(first_path).unwrap();
-        crate::util::env::with_vars(&[("MYDB_WAL_FORCE_RECOVER", None)], || {
+        crate::util::env::with_vars(&[("WB_WAL_FORCE_RECOVER", None)], || {
             let err = recover_from_wal(dir.path(), DurabilityMode::Strict)
                 .err()
                 .unwrap();
             assert!(err.message().contains("references missing LSN"));
         });
-        crate::util::env::with_vars(&[("MYDB_WAL_FORCE_RECOVER", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_WAL_FORCE_RECOVER", Some("1"))], || {
             recover_from_wal(dir.path(), DurabilityMode::Strict).unwrap();
         });
         let page = Page::decode(&fs::read(dir.path().join(relative)).unwrap()).unwrap();
@@ -2495,7 +2495,7 @@ mod undo_audit_recovery_tests {
             page.read(slot).is_none(),
             "the retained undo suffix must still be applied"
         );
-        crate::util::env::with_vars(&[("MYDB_WAL_FORCE_RECOVER", None)], || {
+        crate::util::env::with_vars(&[("WB_WAL_FORCE_RECOVER", None)], || {
             recover_from_wal(dir.path(), DurabilityMode::Strict).unwrap();
         });
     }
@@ -2520,7 +2520,7 @@ mod undo_audit_recovery_tests {
             checksum.update(&bytes[frame + 48..frame + 56]);
             bytes[frame + 44..frame + 48].copy_from_slice(&checksum.finalize().to_le_bytes());
             fs::write(path, bytes).unwrap();
-            crate::util::env::with_vars(&[("MYDB_WAL_FORCE_RECOVER", Some("1"))], || {
+            crate::util::env::with_vars(&[("WB_WAL_FORCE_RECOVER", Some("1"))], || {
                 let err = recover_from_wal(dir.path(), DurabilityMode::Strict)
                     .err()
                     .unwrap();

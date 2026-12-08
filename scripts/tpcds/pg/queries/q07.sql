@@ -1,4 +1,4 @@
--- TPC-DS Query 7 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 7 (adapted for PostgreSQL from the wodenbase suite)
 select  i_item_id,
         avg(ss_quantity) agg1,
         avg(ss_list_price) agg2,

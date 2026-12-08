@@ -12,7 +12,7 @@
 //!   [--output-format text|sql]
 //! ```
 //!
-//! The binary opens a private mydb database in `--data-dir`, runs
+//! The binary opens a private wodenbase database in `--data-dir`, runs
 //! microbenchmarks, and prints the resulting coefficients. Pass
 //! `--output-format sql` to get ready-to-paste `SET GLOBAL` statements.
 //!
@@ -40,8 +40,8 @@
 
 use std::time::Instant;
 
-use mydb::engine::api::{QueryResponse, SessionContext};
-use mydb::engine::StorageQueryEngine;
+use wodenbase::engine::api::{QueryResponse, SessionContext};
+use wodenbase::engine::StorageQueryEngine;
 
 const DEFAULT_ROWS: usize = 100_000;
 const DEFAULT_TRIALS: usize = 7;
@@ -89,7 +89,7 @@ fn main() {
     // specified — but always print where we wrote so cleanup is easy.
     let dir_path = match data_dir {
         Some(p) => std::path::PathBuf::from(p),
-        None => std::env::temp_dir().join(format!("mydb-cbo-calib-{}", std::process::id())),
+        None => std::env::temp_dir().join(format!("wodenbase-cbo-calib-{}", std::process::id())),
     };
     std::fs::create_dir_all(&dir_path).expect("failed to create data dir");
     eprintln!("cbo_calibrate: data_dir = {}", dir_path.display());
@@ -480,7 +480,7 @@ fn print_results(c: &Coefficients, format: &str) {
     );
     println!(
         "\nTo apply, re-run with --output-format sql and pipe into mysql, or set\n\
-         the corresponding `CBO_*` environment variables before launching mydb."
+         the corresponding `CBO_*` environment variables before launching wodenbase."
     );
 }
 

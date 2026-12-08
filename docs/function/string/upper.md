@@ -26,7 +26,7 @@ Returns uppercase text using Unicode case mapping. Binary input has no character
 SELECT UPPER('mydb');
 ```
 
-Result: MYDB
+Result: WB
 
 ## Notes
 

@@ -2,7 +2,7 @@
 
 SQL result columns are ordered as listed. LSNs and binlog positions are unsigned-valued counters carried in integer metadata; they are not interchangeable coordinates. A status read samples concurrently changing sources. Native SHOW requires SYSTEM_VARIABLES_ADMIN and an initialized native manager; MySQL channel SHOW requires REPLICATION CLIENT. A missing manager returns the documented empty channel schema, while native manager absence is 1235.
 
-## SHOW MYDB MASTER STATUS
+## SHOW WB MASTER STATUS
 
 | Column | Wire type | Meaning |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ SQL result columns are ordered as listed. LSNs and binlog positions are unsigned
 | `Semi_Sync_Degraded_Commits` | BIGINT | Cumulative commit outcome count for the named semi-sync outcome. |
 | `Writes_Frozen` | VARCHAR | yes/no write fence/capture freeze state. |
 
-## SHOW MYDB REPLICA STATUS
+## SHOW WB REPLICA STATUS
 
 | Column | Wire type | Meaning |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ SQL result columns are ordered as listed. LSNs and binlog positions are unsigned
 | `Resync_Required` | VARCHAR | Reseed marker reason, or NULL when none. |
 | `Last_Status` | VARCHAR | Receiver diagnostic or NULL; can identify replay blocked by an old snapshot. |
 
-## SHOW MYDB REPLICAS
+## SHOW WB REPLICAS
 
 | Column | Wire type | Meaning |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ SQL result columns are ordered as listed. LSNs and binlog positions are unsigned
 | `Last_Seen_Ms` | BIGINT | Last slot contact timestamp, Unix milliseconds. |
 | `First_Registered_Ms` | BIGINT | Initial slot registration timestamp, Unix milliseconds. |
 
-A disconnected `active` slot can still pin WAL; `invalidated`/`abandoned` slots do not. ACK is constrained by valid source/receiver bounds and is not a direct SQL read of the replica. Do not promote using Received_LSN, Local_Next_LSN or an old RR read snapshot as a catch-up proof. Wait for Durable_Applied_LSN, then start a fresh read. Sequence synchronization configuration is observable through information_schema.MYDB_SEQUENCES.SYNC_CONFIG_EPOCH; it is not the Role Epoch column.
+A disconnected `active` slot can still pin WAL; `invalidated`/`abandoned` slots do not. ACK is constrained by valid source/receiver bounds and is not a direct SQL read of the replica. Do not promote using Received_LSN, Local_Next_LSN or an old RR read snapshot as a catch-up proof. Wait for Durable_Applied_LSN, then start a fresh read. Sequence synchronization configuration is observable through information_schema.WB_SEQUENCES.SYNC_CONFIG_EPOCH; it is not the Role Epoch column.
 
 ## SHOW REPLICA STATUS
 

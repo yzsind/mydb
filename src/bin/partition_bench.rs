@@ -9,13 +9,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use mydb::engine::partition_bench_api::route_row;
-use mydb::engine::StorageQueryEngine;
-use mydb::storage::partitioning::{
+use serde::Serialize;
+use wodenbase::engine::partition_bench_api::route_row;
+use wodenbase::engine::StorageQueryEngine;
+use wodenbase::storage::partitioning::{
     Partition, PartitionBounds, PartitionLiteral, PartitionPhysicalOptions,
 };
-use mydb::types::Value;
-use serde::Serialize;
+use wodenbase::types::Value;
 
 const SEED: u64 = 0x4d59_4442_5041_5254;
 
@@ -63,7 +63,7 @@ fn main() {
     let json_path = arg_value::<PathBuf>("--json");
 
     let data_dir = env::temp_dir().join(format!(
-        "mydb-partition-bench-{}-{SEED:016x}",
+        "wodenbase-partition-bench-{}-{SEED:016x}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&data_dir);
@@ -226,8 +226,8 @@ fn benchmark_partitions(kind: CaseKind, leaves: usize) -> Vec<Partition> {
 }
 
 fn route_sample(
-    table: &mydb::storage::TableSchema,
-    partitioning: &mydb::storage::partitioning::PartitionInfo,
+    table: &wodenbase::storage::TableSchema,
+    partitioning: &wodenbase::storage::partitioning::PartitionInfo,
     rows: usize,
     seed: u64,
     leaves: usize,

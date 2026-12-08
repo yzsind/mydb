@@ -48,16 +48,16 @@ public:
                 mysql_options(get(), MYSQL_SET_CHARSET_NAME, "utf8mb4") == 0 &&
                 mysql_options(get(), MYSQL_OPT_SSL_MODE, &ssl_mode) == 0,
                 "Failed to set connection options");
-        const auto port_text = env("MYDB_PORT", "8738");
+        const auto port_text = env("WB_PORT", "8738");
         std::size_t end = 0;
         const auto port = std::stoul(port_text, &end);
-        require(end == port_text.size() && port > 0 && port <= 65535, "Invalid MYDB_PORT");
-        // Use TCP even when MYDB_HOST=localhost; do not silently select a Unix socket.
+        require(end == port_text.size() && port > 0 && port <= 65535, "Invalid WB_PORT");
+        // Use TCP even when WB_HOST=localhost; do not silently select a Unix socket.
         unsigned int protocol = MYSQL_PROTOCOL_TCP;
         require(mysql_options(get(), MYSQL_OPT_PROTOCOL, &protocol) == 0, "Failed to select TCP");
-        if (!mysql_real_connect(get(), env("MYDB_HOST", "127.0.0.1").c_str(),
-                env("MYDB_USER", "root").c_str(), env("MYDB_PASSWORD", "root").c_str(),
-                env("MYDB_DB", "test").c_str(), static_cast<unsigned int>(port), nullptr,
+        if (!mysql_real_connect(get(), env("WB_HOST", "127.0.0.1").c_str(),
+                env("WB_USER", "root").c_str(), env("WB_PASSWORD", "root").c_str(),
+                env("WB_DB", "test").c_str(), static_cast<unsigned int>(port), nullptr,
                 CLIENT_MULTI_RESULTS)) fail();
     }
     MYSQL* get() const { return handle_.get(); }

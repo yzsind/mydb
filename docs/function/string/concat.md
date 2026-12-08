@@ -27,7 +27,7 @@ Returns concatenated text, or binary bytes when binary input determines the resu
 SELECT CONCAT('my', 'db');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

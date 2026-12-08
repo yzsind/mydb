@@ -512,7 +512,7 @@ fn ddl_audit_temp_like_io_failure_removes_unpublished_table() {
             &source
         )
         .is_err());
-    assert!(db.table(&format!("__mydb_temp.333_{id}")).is_err());
+    assert!(db.table(&format!("__wb_temp.333_{id}")).is_err());
     std::fs::remove_dir(&heap).unwrap();
     db.create_temp_table_like(
         "test.failed_temp",

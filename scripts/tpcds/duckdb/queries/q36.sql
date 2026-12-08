@@ -1,4 +1,4 @@
--- TPC-DS Query 36 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 36 (adapted for DuckDB from the wodenbase suite)
 select
     sum(ss_net_profit)/sum(ss_ext_sales_price) as gross_margin
    ,i_category

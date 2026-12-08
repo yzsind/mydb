@@ -30,7 +30,7 @@ Shows the physical plan of a SELECT or DML statement. `EXPLAIN ANALYZE` actually
   `spill_max_depth`, and `spill_passes`. A derived set operation inside WITH/CTE shows
   the full physical boundary; when a guarded correctness re-plan replaces it, statistics are
   aggregated up to that visible boundary, and its child nodes are explicitly marked as fused.
-- The mydb-extended JSON provides `rows_total`, `active_time_total_ms`,
+- The wodenbase-extended JSON provides `rows_total`, `active_time_total_ms`,
   `self_time_total_ms`, and operator-self I/O per node; the query-level `execution`
   provides wall time, total I/O, and unassigned I/O.
 - TREE shows the query-level `physical_reads`, `cache_reads`, and
@@ -51,7 +51,7 @@ Shows the physical plan of a SELECT or DML statement. `EXPLAIN ANALYZE` actually
   DML likewise uses the query summary line and does not misattribute reads produced by
   triggers, constraints, or the write path to static candidate access nodes. JSON continues
   to provide complete query and node statistics.
-- The mydb-extended TRADITIONAL ANALYZE appends `actual_rows`, `actual_loops`,
+- The wodenbase-extended TRADITIONAL ANALYZE appends `actual_rows`, `actual_loops`,
   `actual_first_row_ms`, `actual_last_row_ms`, and `actual_rows_total` after the
   standard 12 columns.
 - Uses the same privileges, object resolution, session semantics, CBO, hints, and plan-cache rules as the real statement.

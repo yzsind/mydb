@@ -49,7 +49,7 @@ use super::show::{
     col, describe_show_columns, describe_show_create_table, describe_show_index, describe_table,
     show_charset_result, show_columns, show_create_database, show_create_event,
     show_create_routine, show_create_table, show_create_trigger, show_create_user_result,
-    show_databases, show_engine_mydb_status_columns, show_engine_result, show_engines_result,
+    show_databases, show_engine_result, show_engine_wb_status_columns, show_engines_result,
     show_events, show_grants_result, show_index, show_open_tables, show_plugins_result,
     show_privileges_result, show_processlist_result, show_routine_status, show_table_status,
     show_table_status_columns, show_tables, show_tables_columns, show_triggers,
@@ -1547,13 +1547,13 @@ fn should_use_shared_plan_cache(
         && !statement_is_temp_ddl(session, statement)
 }
 
-/// Process-start execution-plan cache switch (`MYDB_PLAN_CACHE`, default on).
+/// Process-start execution-plan cache switch (`WB_PLAN_CACHE`, default on).
 /// Keep this separate from the parsed-statement cache: disabling compiled
 /// plans is a correctness/differential-testing escape hatch and should not
 /// force repeated tokenization as an unrelated side effect.
 pub(crate) fn plan_cache_enabled_from_env() -> bool {
     let resolve = || {
-        crate::util::env::var("MYDB_PLAN_CACHE")
+        crate::util::env::var("WB_PLAN_CACHE")
             .map(|raw| {
                 !matches!(
                     raw.trim().to_ascii_lowercase().as_str(),
@@ -1839,7 +1839,7 @@ fn safe_large_literal_update(statement: &Statement) -> bool {
 /// values activates the stable expression/index kernels without erasing string,
 /// temporal, division-by-zero, hint, modifier, or strict-conversion provenance.
 /// Anything outside this syntactic + catalog-typed subset keeps the legacy
-/// literal AST unless the operator explicitly selects `MYDB_AUTO_PARAMETERIZE=all`.
+/// literal AST unless the operator explicitly selects `WB_AUTO_PARAMETERIZE=all`.
 fn safe_integer_counter_update(
     db: &Database,
     session: &SessionContext,
@@ -2126,7 +2126,7 @@ pub(super) fn plan_semantics(
     session: &SessionContext,
 ) -> crate::engine::cache::PlanSemantics {
     crate::engine::cache::PlanSemantics {
-        execution_parallelism: session.sysvars.mydb_parallel_degree,
+        execution_parallelism: session.sysvars.wb_parallel_degree,
         rls_authorization: Some(crate::engine::rls::shared_signature(db, session)),
         sql_mode_fingerprint: crate::binlog::sql_mode_str_to_bits(&session.sql_mode),
         optimizer_switch_fingerprint: crate::engine::cache::optimizer_switch_fingerprint(
@@ -2145,7 +2145,7 @@ pub(super) fn plan_semantics(
 }
 
 /// Kill switch for the compile-once prepared-DML fast path
-/// (`MYDB_PREPARED_DML_CACHE`, default on). Same shape as the read flag
+/// (`WB_PREPARED_DML_CACHE`, default on). Same shape as the read flag
 /// — off forces every INSERT/UPDATE/DELETE EXECUTE through the legacy
 /// clone + 8-wrapper dispatch path, used for differential testing of the
 /// cached vs uncached executor and as an escape hatch if the fast path
@@ -2154,7 +2154,7 @@ fn prepared_dml_cache_enabled() -> bool {
     use std::sync::OnceLock;
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {
-        crate::util::env::var("MYDB_PREPARED_DML_CACHE")
+        crate::util::env::var("WB_PREPARED_DML_CACHE")
             .map(|v| {
                 !matches!(
                     v.as_str(),
@@ -3017,7 +3017,7 @@ impl UndoPurgeHandle {
         }
         let gc_registration = db.register_background_txn_gc();
         let worker = crate::engine::background::BackgroundWorker::spawn(
-            "mydb-undo-purge",
+            "wodenbase-undo-purge",
             move |worker_shutdown| {
                 let _gc_registration = gc_registration;
                 // Drain-driven cadence. Each `purge_obsolete_undo()`
@@ -3126,7 +3126,7 @@ impl CheckpointerHandle {
             return Self::disabled();
         }
         let worker = crate::engine::background::BackgroundWorker::spawn(
-            "mydb-checkpointer",
+            "wodenbase-checkpointer",
             move |worker_shutdown| {
                 let wal = db.log_state_atomics();
                 let mut last_size = wal.wal_bytes();
@@ -3234,7 +3234,7 @@ impl StorageQueryEngine {
         let warning_scope = crate::engine::api::StatementWarningSinkScope::enter();
         let _executor_tuning = crate::engine::executor::tuning::enter(
             crate::engine::executor::tuning::ExecutorTuningSnapshot::capture_for_session(
-                session.sysvars.mydb_parallel_degree,
+                session.sysvars.wb_parallel_degree,
             ),
         );
         let started = Instant::now();
@@ -3343,7 +3343,7 @@ impl StorageQueryEngine {
     /// Internal replication fast path accessor. The binlog applier needs
     /// storage-level DML so row events do not get re-stringified into SQL
     /// or accidentally fire SQL-layer side effects twice. Also used by the
-    /// mydb-native physical-replication applier in `src/repl/replica/` to
+    /// wodenbase-native physical-replication applier in `src/repl/replica/` to
     /// drive `Database::apply_wal_record` once a frame has been written to
     /// the local WAL.
     pub fn database_for_replication(&self) -> &Arc<Database> {
@@ -3389,7 +3389,7 @@ fn field_list_like_match(pattern: &[u8], value: &[u8]) -> bool {
 // default.
 
 fn statement_cache_capacity_from_env() -> usize {
-    crate::util::env::var("MYDB_PLAN_CACHE_SIZE")
+    crate::util::env::var("WB_PLAN_CACHE_SIZE")
         .ok()
         .and_then(|raw| raw.parse::<usize>().ok())
         .filter(|n| *n > 0)
@@ -3399,7 +3399,7 @@ fn statement_cache_capacity_from_env() -> usize {
 fn require_secure_transport() -> bool {
     static REQUIRE: OnceLock<bool> = OnceLock::new();
     *REQUIRE.get_or_init(|| {
-        crate::util::env::var("MYDB_REQUIRE_SECURE_TRANSPORT")
+        crate::util::env::var("WB_REQUIRE_SECURE_TRANSPORT")
             .map(|raw| matches!(raw.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
             .unwrap_or(false)
     })
@@ -3483,7 +3483,7 @@ fn spawn_event_scheduler_if_enabled(
     db: &Arc<Database>,
     registry: &Arc<SessionRegistry>,
 ) -> Option<self::events::EventSchedulerHandle> {
-    // G10: honour the start-time MYDB_EVENT_SCHEDULER setting before
+    // G10: honour the start-time WB_EVENT_SCHEDULER setting before
     // deciding whether to run a worker (default remains ON).
     if db.is_snapshot_read_only() {
         return None;
@@ -3613,7 +3613,7 @@ impl StorageQueryEngine {
         // on-disk file as GLOBAL writes BEFORE we accept connections, so
         // every session born after this point sees the persisted globals.
         crate::engine::sysvar::apply_persisted_on_startup(db.as_ref());
-        // P0-A2 audit log: enable when MYDB_AUDIT_LOG is set. The path
+        // P0-A2 audit log: enable when WB_AUDIT_LOG is set. The path
         // defaults to <data_dir>/logs/audit.jsonl when the env var is
         // literally "on"; otherwise the value is treated as the audit
         // log file path.
@@ -4898,7 +4898,7 @@ impl QueryEngine for StorageQueryEngine {
             .then(crate::planner::force_serial_scope);
         let (result, metadata) = match statement.as_ref() {
             Statement::Select(select)
-                if !session.sysvars.mydb_skip_corrupt_pages
+                if !session.sysvars.wb_skip_corrupt_pages
                     && !crate::engine::ai::sql::sql_may_have_ai(sql)
                     && session.sysvars.sql_select_limit == u64::MAX
                     && crate::engine::executor::select::const_operator_supported(select)
@@ -5230,7 +5230,7 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Option<Result<QueryResponse, QueryError>> {
-        if session.sysvars.mydb_skip_corrupt_pages {
+        if session.sysvars.wb_skip_corrupt_pages {
             return None;
         }
         // Callers try this memo first for every prepared statement. Reject
@@ -5527,7 +5527,7 @@ impl QueryEngine for StorageQueryEngine {
         session: &SessionContext,
         sql: &str,
     ) -> Option<(Arc<Statement>, Vec<Value>, Arc<str>)> {
-        if session.sysvars.mydb_skip_corrupt_pages {
+        if session.sysvars.wb_skip_corrupt_pages {
             return None;
         }
         // Large DML cannot use the parameterized shape cache, and the
@@ -6971,7 +6971,7 @@ impl StorageQueryEngine {
         session: &mut SessionContext,
         sql: &str,
     ) -> (Result<QueryResponse, QueryError>, QueryLogMetadata) {
-        if session.sysvars.mydb_skip_corrupt_pages {
+        if session.sysvars.wb_skip_corrupt_pages {
             if crate::parser::sql_is_effectively_empty(sql) {
                 return (Ok(QueryResponse::Ok), QueryLogMetadata::default());
             }
@@ -7140,7 +7140,7 @@ impl StorageQueryEngine {
         // `Vec<Value>`, so two queries that differ only in literal values
         // collapse to a single cached plan. The fingerprint becomes the
         // plan-cache key so different literal values still hit the same
-        // entry. Behaviour is gated by `MYDB_AUTO_PARAMETERIZE`.
+        // entry. Behaviour is gated by `WB_AUTO_PARAMETERIZE`.
         let statement_auto_mode =
             auto_param_mode_for_statement(&self.db, session, &statement, auto_mode);
         let promoted_safe_counter = auto_mode
@@ -7968,7 +7968,7 @@ impl StorageQueryEngine {
         sql_log.record_slow(session, sql, elapsed, metadata, result);
 
         // P0-A2 audit log: structured per-statement entry. Off by
-        // default; activated by MYDB_AUDIT_LOG. The check is a single
+        // default; activated by WB_AUDIT_LOG. The check is a single
         // atomic load when off, so the cost on the hot path stays
         // imperceptible.
         if crate::engine::audit_log::is_active() {

@@ -326,10 +326,10 @@ fn object_stats_native_replay_preserves_signed_baseline_and_restart() {
 #[test]
 #[ignore]
 fn object_stats_crash_child() {
-    let Some(path) = std::env::var_os("MYDB_STATS_CRASH_DIR") else {
+    let Some(path) = std::env::var_os("WB_STATS_CRASH_DIR") else {
         return;
     };
-    let point = std::env::var("MYDB_STATS_CRASH_POINT")
+    let point = std::env::var("WB_STATS_CRASH_POINT")
         .unwrap()
         .parse::<u8>()
         .unwrap();
@@ -367,8 +367,8 @@ fn object_stats_crash_recovery_is_atomic_before_and_after_commit() {
                 "--exact",
                 "storage::core::tests::object_stats_crash_child",
             ])
-            .env("MYDB_STATS_CRASH_DIR", dir.path())
-            .env("MYDB_STATS_CRASH_POINT", point.to_string())
+            .env("WB_STATS_CRASH_DIR", dir.path())
+            .env("WB_STATS_CRASH_POINT", point.to_string())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())
             .status()
@@ -391,7 +391,7 @@ fn object_stats_publication_allows_reads_and_serializes_ddl(
     use std::sync::mpsc;
     let dir = stats_test_directory();
     let db = Arc::new(open_relaxed_test_db(dir.path()));
-    db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+    db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
     create_checkpoint_test_table(&db);
     let before = db.table("test.t").unwrap();
     if cold {

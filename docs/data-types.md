@@ -1,6 +1,6 @@
-# mydb Data Types
+# wodenbase Data Types
 
-This document describes the data types currently available for table definitions in mydb,
+This document describes the data types currently available for table definitions in wodenbase,
 their declaration boundaries, write-time conversion, and comparison and index semantics.
 For overall differences from MySQL 8.0.46, see
 [`mysql80-compatibility.md`](mysql80-compatibility.md). Physical format
@@ -93,7 +93,7 @@ the MySQL rules; integer-digit overflow raises an error or saturates depending o
 strict/non-strict mode. Exact conversion and scientific notation input never detour through
 `f64` first.
 
-mydb selects the internal coefficient representation by precision: `P <= 9`, `P <= 18`, and
+wodenbase selects the internal coefficient representation by precision: `P <= 9`, `P <= 18`, and
 `P <= 38` can enter the fixed-width `i32`/`i64`/`i128` paths respectively, while `P=39..65`
 uses a wide integer. Different physical paths carry the same SQL semantics; `1.0` and `1.00`
 compare equal and share the same canonical hash.
@@ -183,7 +183,7 @@ promotion.
 | `DATE` | calendar date | not applicable | supports the zero date and `sql_mode`-controlled invalid dates |
 | `TIME[(fsp)]` | signed duration/time of day | 0–6 digits | `-838:59:59` to `838:59:59` |
 | `DATETIME[(fsp)]` | wall-clock time without time zone | 0–6 digits | calendar years up to 9999; does not vary with the session time zone |
-| `TIMESTAMP[(fsp)]` | UTC instant | 0–6 digits | writes/reads pass through the session `time_zone`; mydb supports values after 2038 |
+| `TIMESTAMP[(fsp)]` | UTC instant | 0–6 digits | writes/reads pass through the session `time_zone`; wodenbase supports values after 2038 |
 | `YEAR` / `YEAR(4)` | year | not applicable | `0000` or 1901–2155 |
 
 When `fsp` is omitted it defaults to 0; values outside `0..=6` produce an explicit error at
@@ -202,7 +202,7 @@ CREATE TABLE events (
 
 `happened_at` is converted from `+08:00` wall-clock time to UTC on write and displays a
 different wall-clock time when read under another session time zone; `wall_clock` always
-retains the original date-time fields. mydb intentionally allows `TIMESTAMP` to store values
+retains the original date-time fields. wodenbase intentionally allows `TIMESTAMP` to store values
 beyond 2038, but replication toward MySQL is still limited by the MySQL `TIMESTAMP2` 32-bit
 second range. With both log_bin and sql_log_bin enabled, values outside that wire range
 are rejected with 1264 before row mutation. Native WAL replication preserves the full range;
@@ -302,7 +302,7 @@ explicit error. Text or plain BLOB is never implicitly treated as geometry on co
 applications should use constructors such as `ST_GeomFromText` and `ST_GeomFromWKB`.
 
 Spatial indexes require a single, non-unique, `NOT NULL` geometry column and do not support
-expression, prefix, or descending key parts. mydb uses a page-backed persistent R-tree
+expression, prefix, or descending key parts. wodenbase uses a page-backed persistent R-tree
 and rechecks the exact predicate against the row after candidate hits. Tree pages are read
 on demand through the buffer pool; startup and the first query do not rebuild the tree.
 Spatial range access requires an explicit column SRID and supports partition pruning.
@@ -312,7 +312,7 @@ still return explicit unsupported errors.
 
 ## 10. `VECTOR`
 
-`VECTOR(n, datatype)` is a mydb extension and is not part of MySQL 8.0.46
+`VECTOR(n, datatype)` is a wodenbase extension and is not part of MySQL 8.0.46
 Community Server. Omitting the datatype selects FLOAT32; bare `VECTOR` accepts
 variable-dimension FLOAT32 values. A fixed-dimension declaration requires every
 written value to have exactly `n` elements, or `n` bits for BINARY.

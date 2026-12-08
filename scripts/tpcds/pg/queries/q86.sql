@@ -1,4 +1,4 @@
--- TPC-DS Query 86 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 86 (adapted for PostgreSQL from the wodenbase suite)
 select
     sum(ws_net_paid) as total_sum
    ,i_category

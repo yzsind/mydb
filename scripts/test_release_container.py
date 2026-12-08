@@ -43,7 +43,7 @@ def local_runtime_build(context, image, base, names, log):
     Docker Desktop's BuildKit resolver can require an unavailable registry
     even when docker run already has the pinned base locally.
     """
-    builder = 'mydb-image-builder-' + uuid.uuid4().hex[:10]
+    builder = 'wodenbase-image-builder-' + uuid.uuid4().hex[:10]
     names.append(builder)
     command(['docker','run','-d','--name',builder,'--platform','linux/amd64',
              '--user','0:0','--entrypoint','sleep',base,'infinity'])
@@ -103,10 +103,10 @@ def main():
     root.mkdir(parents=True,exist_ok=False)
     result = {'passed':False,'base_image':args.base_image,'script_sha256':sha(Path(__file__).resolve())}
     names = []
-    containers = 'mydb-release-' + uuid.uuid4().hex[:10]
+    containers = 'wodenbase-release-' + uuid.uuid4().hex[:10]
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
-    client_version = tomllib.loads((ROOT / 'clients/mydb-cli/Cargo.toml').read_text())['package']['version']
-    image = f'mydb-candidate:{version}-' + containers[-10:]
+    client_version = tomllib.loads((ROOT / 'clients/wodenbase-cli/Cargo.toml').read_text())['package']['version']
+    image = f'wodenbase-candidate:{version}-' + containers[-10:]
     clients = []
     volume = containers + '-workspace' if args.native_volume else None
     volume_created = False
@@ -133,16 +133,16 @@ def main():
     def start(suffix, data, extra=None):
         name, port = containers + '-' + suffix, free_port()
         names.append(name)
-        mounts = ['-v',f'{data}:/var/lib/mydb','-v',f'{root / "backups"}:/backups',
+        mounts = ['-v',f'{data}:/var/lib/wodenbase','-v',f'{root / "backups"}:/backups',
                   '-v',f'{root / "restore"}:/restore']
         if volume:
             mounts = []
-            for source, destination in [(data.name,'/var/lib/mydb'),('backups','/backups'),('restore','/restore')]:
+            for source, destination in [(data.name,'/var/lib/wodenbase'),('backups','/backups'),('restore','/restore')]:
                 mounts += ['--mount',f'type=volume,src={volume},dst={destination},volume-subpath={source}']
         argv=['docker','run','-d','--name',name,'--platform','linux/amd64','--cpus','2','--memory','1g',
               '-p',f'127.0.0.1:{port}:8738',*mounts,
-              '-e','MYDB_ROOT_PASSWORD=container-root','-e','MYDB_DURABILITY=strict',
-              '-e','MYDB_MEMORY_TARGET=256M','-e','MYDB_TEMP_DISK_RESERVE_PCT=1',image]
+              '-e','WB_ROOT_PASSWORD=container-root','-e','WB_DURABILITY=strict',
+              '-e','WB_MEMORY_TARGET=256M','-e','WB_TEMP_DISK_RESERVE_PCT=1',image]
         command(argv+(extra or []))
         cli=['docker','exec','-i','-e','MYSQL_PWD=container-root',name,'mysql',
              '-h127.0.0.1','-P8738','-uroot','--ssl','--skip-ssl-verify-server-cert','--batch','--skip-column-names']
@@ -174,7 +174,7 @@ def main():
         result['source_sha256']=manifest['source_sha256']
         result['linux_artifacts']=manifest['artifacts']
         context=root/'context';context.mkdir()
-        for name in ('mydb','mydb-backup','mydb-cli'):shutil.copy2(build/'bin'/name,context/name)
+        for name in ('wodenbase','wodenbase-backup','wodenbase-cli'):shutil.copy2(build/'bin'/name,context/name)
         shutil.copytree(build/'bin/third-party',context/'third-party')
         shutil.copytree(ROOT/'docker',context/'docker')
         shutil.copy2(ROOT/'LICENSE',context/'LICENSE')
@@ -196,7 +196,7 @@ def main():
         config=json.loads(command(['docker','image','inspect',image]))[0]
         assert config['Architecture']=='amd64'
         assert config['Config']['User']=='10001:10001'
-        assert '/var/lib/mydb' in config['Config']['Volumes']
+        assert '/var/lib/wodenbase' in config['Config']['Volumes']
         result['image_id']=config['Id']
         for name in ('data','backups','restore'):(root/name).mkdir()
         if volume:
@@ -207,8 +207,8 @@ def main():
         name,port,conn=start('source',root/'data')
         assert command(['docker','exec',name,'id','-u'])=='10001'
         assert conn._sock.cipher()
-        command(['docker','exec',name,'sh','-ec','test -s /usr/share/licenses/mydb/third-party/packages.json; test -s /usr/local/bin/mydb-backup; test -s /usr/local/bin/mydb-cli'])
-        assert command(['docker','exec',name,'mydb-cli','--version']) == f'mydb-cli {client_version}'
+        command(['docker','exec',name,'sh','-ec','test -s /usr/share/licenses/wodenbase/third-party/packages.json; test -s /usr/local/bin/wodenbase-backup; test -s /usr/local/bin/wodenbase-cli'])
+        assert command(['docker','exec',name,'wodenbase-cli','--version']) == f'wodenbase-cli {client_version}'
         query(conn,'CREATE TABLE image_rows(id INT PRIMARY KEY,v DECIMAL(20,4),b LONGBLOB,KEY kv(v))')
         with conn.cursor() as cursor:cursor.executemany('INSERT INTO image_rows VALUES(%s,%s,%s)',expected)
         verify(conn)
@@ -228,17 +228,17 @@ def main():
         request=query(conn,"BACKUP DATABASE TO 'file:///backups/repository'")[0][0]
         deadline=time.monotonic()+180
         while time.monotonic()<deadline:
-            job=next(row for row in query(conn,'SHOW MYDB BACKUP JOBS') if row[0]==request)
+            job=next(row for row in query(conn,'SHOW WB BACKUP JOBS') if row[0]==request)
             if job[2]=='COMPLETED':break
             assert job[2]=='RUNNING',job
             time.sleep(.1)
         else:raise TimeoutError('container backup did not complete')
         base=job[4];assert base
-        cli=['docker','exec',name,'mydb-backup']
+        cli=['docker','exec',name,'wodenbase-backup']
         command(cli+['verify','--repository','/backups/repository','--base',base],timeout=180)
         command(cli+['restore','--repository','/backups/repository','--base',base,'--data-dir','/restore/data'],timeout=180)
         command(cli+['promote','--data-dir','/restore/data'],timeout=180)
-        clone,clone_port,clone_conn=start('restored',root/'restore',['--data-dir','/var/lib/mydb/data'])
+        clone,clone_port,clone_conn=start('restored',root/'restore',['--data-dir','/var/lib/wodenbase/data'])
         verify(clone_conn)
         query(clone_conn,"INSERT INTO image_rows VALUES(4,4.1250,X'00FF')")
         updated=expected+((4,Decimal('4.1250'),b'\x00\xff'),)

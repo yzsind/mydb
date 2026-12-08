@@ -4,7 +4,7 @@
 //! (b) the pure row pipeline.
 //!
 //! Two harness facts make this fiddly, hence the explicit setup:
-//!   * The vec mode (`MYDB_VECTORIZED`) is a cached `OnceLock` read from the real
+//!   * The vec mode (`WB_VECTORIZED`) is a cached `OnceLock` read from the real
 //!     process env, so `with_test_env` can't force it — tests use the
 //!     `with_vec_mode` thread-local override instead.
 //!   * A single-use CTE is inlined (no `CteScan`), so the queries reference the
@@ -190,7 +190,7 @@ fn spilled_cte_streams_typed_batches_and_matches_row_path() {
                SELECT g, SUM(amt), COUNT(*) FROM c WHERE v >= 113 GROUP BY g \
                UNION ALL \
                SELECT 999, SUM(amt), COUNT(*) FROM c WHERE v < 113";
-    let spill_env = [("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))];
+    let spill_env = [("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))];
     let before = cte_batch_scan_hits();
     let columnar = with_vec_mode(VecMode::On, || {
         with_test_env(&spill_env, || sorted(&engine, sql))
@@ -200,7 +200,7 @@ fn spilled_cte_streams_typed_batches_and_matches_row_path() {
         "spilled CTE must be consumed by the native batch source"
     );
     let row = with_vec_mode(VecMode::Off, || {
-        with_test_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
+        with_test_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
             sorted(&engine, sql)
         })
     });
@@ -399,8 +399,8 @@ fn cte_vec_hash_join_overflow_continues_with_grace_spill() {
     let vector = with_vec_mode(VecMode::On, || {
         with_test_env(
             &[
-                ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("2")),
-                ("MYDB_HASH_JOIN_GRACE_PARTITIONS", Some("4")),
+                ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("2")),
+                ("WB_HASH_JOIN_GRACE_PARTITIONS", Some("4")),
             ],
             || sorted(&engine, sql),
         )
@@ -588,8 +588,8 @@ fn cte_vec_q78_body_shape_left_join_filter_topn() {
     let spilled = with_vec_mode(VecMode::On, || {
         with_test_env(
             &[
-                ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("2")),
-                ("MYDB_HASH_JOIN_GRACE_PARTITIONS", Some("4")),
+                ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("2")),
+                ("WB_HASH_JOIN_GRACE_PARTITIONS", Some("4")),
             ],
             || sorted(&engine, sql),
         )

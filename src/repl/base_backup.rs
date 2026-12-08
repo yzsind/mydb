@@ -1,4 +1,4 @@
-//! Streaming base backup helpers for the mydb-native physical
+//! Streaming base backup helpers for the wodenbase-native physical
 //! replication path (Item 3).
 //!
 //! The master side ([`stream_base_backup`]) is invoked from the
@@ -79,7 +79,7 @@ async fn connect_backup_source(
     // Disable Nagle for the base-backup control frames (Pf2).
     if let Err(e) = stream.set_nodelay(true) {
         crate::util::logging::log_message(format_args!(
-            "mydb-repl replica: base backup set_nodelay failed: {e}"
+            "wodenbase-repl replica: base backup set_nodelay failed: {e}"
         ));
     }
     let stream = crate::repl::tls::connect(stream, config, master_host)
@@ -106,7 +106,7 @@ async fn connect_backup_source(
         last_known_epoch: 0,
         cluster_uuid: [0; 16],
         last_known_timeline_uuid: [0; 16],
-        client_version: format!("mydb-base-backup/{}", env!("CARGO_PKG_VERSION")),
+        client_version: format!("wodenbase-base-backup/{}", env!("CARGO_PKG_VERSION")),
         request_base_backup: true,
         max_chunk_bytes: config.chunk_bytes.min(u32::MAX as usize) as u32,
         format_compatibility: crate::storage::format_versions::native_replication_compatibility(),
@@ -128,7 +128,7 @@ async fn connect_backup_source(
         Ok(Message::Close(close)) => {
             return Err(QueryError::internal_control(
                 crate::error::InternalErrorKind::ReplicaHandshakeRejected,
-                crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+                crate::error::catalog::WB_ER_REPLICATION_SECURITY,
                 format!("base backup handshake rejected: {}", close.reason),
             ));
         }
@@ -146,7 +146,7 @@ async fn connect_backup_source(
     if !ack.accepted {
         if ack.reason == "base backup concurrency limit reached" {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 format!("base backup temporarily unavailable: {}", ack.reason),
             ));
         }
@@ -180,13 +180,13 @@ pub(crate) async fn check_backup_source(
 ) -> Result<(), QueryError> {
     let (host, port) = endpoint.rsplit_once(':').ok_or_else(|| {
         error(
-            crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+            crate::error::catalog::WB_ER_REPLICATION_STATE,
             "invalid master endpoint",
         )
     })?;
     let port = port.parse().map_err(|_| {
         error(
-            crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+            crate::error::catalog::WB_ER_REPLICATION_STATE,
             "invalid master port",
         )
     })?;
@@ -197,7 +197,7 @@ pub(crate) async fn check_backup_source(
     .await
     .map_err(|_| {
         error(
-            crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
             "FORCE_RESYNC source preflight timed out; replica remains available",
         )
     })??;
@@ -206,7 +206,7 @@ pub(crate) async fn check_backup_source(
 
 pub(crate) fn check_source_eligibility(db: &Database) -> Result<(), QueryError> {
     if db.xa_status_counters().0 > 0 {
-        return Err(error(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+        return Err(error(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
             "native base backup cannot capture XA PREPARED branches; resolve them with XA COMMIT or XA ROLLBACK before seeding"));
     }
     Ok(())
@@ -325,7 +325,7 @@ pub struct BaseBackupSnapshot {
 }
 
 struct BackupFreezeGuard<'a> {
-    manager: Option<std::sync::Arc<crate::repl::MydbReplManager>>,
+    manager: Option<std::sync::Arc<crate::repl::WbReplManager>>,
     capture_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     capture_draining: &'a std::sync::atomic::AtomicBool,
     capture_floor: &'a std::sync::atomic::AtomicU64,
@@ -461,7 +461,7 @@ where
         let data_dir = capture_dir.as_path();
         let check_capture = || {
             if cancelled.load(Ordering::Acquire) {
-                Err(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED
+                Err(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED
                     .error("base backup capture cancelled"))
             } else {
                 Ok(())
@@ -470,7 +470,7 @@ where
         let logical_gate = crate::storage::capture::logical_apply_gate(&db)?;
         let logical_capture = logical_gate.try_write_arc().ok_or_else(|| {
             error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 "base backup capture deferred: logical applier is completing a transaction",
             )
         })?;
@@ -479,7 +479,7 @@ where
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| {
                 error(
-                    crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                    crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                     "another physical backup is active",
                 )
             })?;
@@ -492,19 +492,19 @@ where
             capture_draining: &db.capture.draining,
             capture_floor: &db.capture.capture_floor,
         };
-        let drain_timeout = match crate::util::env::var("MYDB_REPL_BASE_BACKUP_DRAIN_MS") {
+        let drain_timeout = match crate::util::env::var("WB_REPL_BASE_BACKUP_DRAIN_MS") {
             Ok(value) => value
                 .parse::<u64>()
                 .ok()
                 .filter(|value| *value <= 3_600_000)
                 .ok_or_else(|| {
                     crate::error::catalog::ER_WRONG_VALUE_FOR_VAR
-                        .error("MYDB_REPL_BASE_BACKUP_DRAIN_MS must be between 0 and 3600000")
+                        .error("WB_REPL_BASE_BACKUP_DRAIN_MS must be between 0 and 3600000")
                 })?,
             Err(std::env::VarError::NotPresent) => 3000,
             Err(_) => {
                 return Err(crate::error::catalog::ER_WRONG_VALUE_FOR_VAR
-                    .error("Invalid MYDB_REPL_BASE_BACKUP_DRAIN_MS"))
+                    .error("Invalid WB_REPL_BASE_BACKUP_DRAIN_MS"))
             }
         };
         let drain_deadline = std::time::Instant::now() + Duration::from_millis(drain_timeout);
@@ -517,8 +517,8 @@ where
                 break;
             }
             if std::time::Instant::now() >= drain_deadline {
-                return Err(error(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
-                format!("base backup drain timed out after {drain_timeout}ms; active source writers remain; finish transactions or increase MYDB_REPL_BASE_BACKUP_DRAIN_MS")));
+                return Err(error(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
+                format!("base backup drain timed out after {drain_timeout}ms; active source writers remain; finish transactions or increase WB_REPL_BASE_BACKUP_DRAIN_MS")));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -528,7 +528,7 @@ where
         let admission_freeze = db.capture.freeze();
         if db.has_active_backup_conflicts() || db.capture.admissions.load(Ordering::SeqCst) != 0 {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 "base backup capture deferred: source writer raced admission; retry",
             ));
         }
@@ -592,7 +592,7 @@ where
                 check_capture()?;
                 let mut file = File::open(&path).map_err(|err| {
                     error(
-                        crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                        crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                         format!("base backup open {}: {err}", path.display()),
                     )
                 })?;
@@ -619,7 +619,7 @@ where
     let mut progress = tokio::time::interval(Duration::from_secs(5));
     let (backup_lsn, opened, _snapshots, _source_manifest_memory) = loop {
         tokio::select! {
-            result = &mut capture => break result.map_err(|err| crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED.error(format!("base backup capture task failed: {err}")))??,
+            result = &mut capture => break result.map_err(|err| crate::error::catalog::WB_ER_BASE_BACKUP_FAILED.error(format!("base backup capture task failed: {err}")))??,
             _ = progress.tick() => {
                 let heartbeat = Message::Heartbeat(protocol::Heartbeat {
                     master_lsn:0,durable_lsn:0,master_time_ms:0,timeline_uuid:[0;16],generation:0,source_frozen:false,fence_lsn:0,fence_token_hash:String::new(),
@@ -706,11 +706,11 @@ async fn write_backup_manifest<W: tokio::io::AsyncWriteExt + Unpin>(
     let mut bytes = 12usize;
     for file in files {
         let size = file.path.len().checked_add(12).ok_or_else(|| {
-            crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED
+            crate::error::catalog::WB_ER_BASE_BACKUP_FAILED
                 .error("base backup manifest size overflow")
         })?;
         if size > protocol::MAX_PAYLOAD_BYTES - 12 {
-            return Err(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED
+            return Err(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED
                 .error("base backup manifest path exceeds frame limit"));
         }
         if !chunk.is_empty() && bytes.saturating_add(size) > limit {
@@ -767,18 +767,18 @@ async fn read_backup_manifest<R: tokio::io::AsyncReadExt + Unpin>(
                 {
                     return Err(QueryError::internal_control(
                         crate::error::InternalErrorKind::ReplicaHandshakeRejected,
-                        crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                        crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                         format!(
                             "{}; use a unique node UUID for each data directory",
                             close.reason
                         ),
                     ));
                 }
-                return Err(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED.error(close.reason));
+                return Err(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED.error(close.reason));
             }
             other => {
                 return Err(
-                    crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED.error(format!(
+                    crate::error::catalog::WB_ER_BASE_BACKUP_FAILED.error(format!(
                         "base backup: expected manifest, got {:?}",
                         other.msg_type()
                     )),
@@ -786,7 +786,7 @@ async fn read_backup_manifest<R: tokio::io::AsyncReadExt + Unpin>(
             }
         };
         if expected_lsn.is_some_and(|lsn| lsn != chunk.backup_lsn) {
-            return Err(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED
+            return Err(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED
                 .error("base backup manifest LSN changed"));
         }
         expected_lsn = Some(chunk.backup_lsn);
@@ -1090,7 +1090,7 @@ pub(crate) async fn perform_base_backup_into_with_config(
     let total_bytes = start.files.iter().try_fold(0u64, |sum, file| {
         sum.checked_add(file.len).ok_or_else(|| {
             error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 "base backup manifest total length overflow",
             )
         })
@@ -1101,7 +1101,7 @@ pub(crate) async fn perform_base_backup_into_with_config(
         )) / 100;
         if total_bytes > usable {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 format!(
                     "base backup requires {total_bytes} bytes but only {usable} bytes are available after {}% reserve",
                     config.base_backup_disk_reserve_pct
@@ -1193,13 +1193,13 @@ pub(crate) async fn perform_base_backup_into_with_config(
                     let actual: [u8; 32] = hasher.clone().finalize().into();
                     if actual != chunk.sha256 {
                         return Err(error(
-                            crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                            crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                             format!("base backup SHA-256 mismatch for {}", chunk.path),
                         ));
                     }
                 } else if chunk.sha256 != [0u8; 32] {
                     return Err(error(
-                        crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                        crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                         format!("non-EOF backup chunk carried checksum for {}", chunk.path),
                     ));
                 }
@@ -1310,7 +1310,7 @@ pub(crate) async fn perform_base_backup_into_with_config(
     if !crate::storage::control::Control::load(&staging)?.is_some_and(|control| control.initialized)
     {
         return Err(error(
-            crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
             "base backup is missing an initialized storage control file",
         ));
     }
@@ -1937,7 +1937,7 @@ mod tests {
         ));
         assert_eq!(
             err.code(),
-            crate::error::catalog::MYDB_ER_REPLICATION_SECURITY.code()
+            crate::error::catalog::WB_ER_REPLICATION_SECURITY.code()
         );
         assert!(err.message().contains("UnknownIssuer"));
     }

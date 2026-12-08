@@ -61,7 +61,7 @@ pub enum PartitionBoundsDef {
 }
 
 /// Parsed per-(sub)partition physical placement options. Semantic validation
-/// rejects options mydb cannot honor before any storage mutation.
+/// rejects options wodenbase cannot honor before any storage mutation.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PartitionOptionsDef {
     pub data_directory: Option<String>,

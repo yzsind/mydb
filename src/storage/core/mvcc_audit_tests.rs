@@ -278,7 +278,7 @@ fn dml_cached_handle_does_not_cross_database_identity() {
 
 #[test]
 fn audit_mvcc_compaction_savepoint_boundary() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let (_dir, db) = audit_int_db();
     db.set_undo_segment_bytes(512).unwrap();
     let t = db.begin_txn().unwrap();
@@ -332,7 +332,7 @@ fn audit_mvcc_savepoint_wal_buffer_order() {
 }
 
 fn audit_db() -> (tempfile::TempDir, Arc<Database>) {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_lob_table(dir.path(), &test_storage_config(DurabilityMode::Memory, false));
     (dir, db)

@@ -1,6 +1,6 @@
-# Vector data and similarity search in mydb
+# Vector data and similarity search in wodenbase
 
-mydb stores vectors alongside ordinary relational data and searches them through
+wodenbase stores vectors alongside ordinary relational data and searches them through
 SQL. A row can contain an embedding, text, JSON, and business attributes, so an
 application can update its data transactionally and combine similarity search
 with SQL predicates. Typical uses include semantic retrieval, recommendations,
@@ -17,11 +17,11 @@ data before adopting a configuration.
 An embedding represents an object as a fixed-length list of numbers. Applications
 normally generate embeddings with a model and write them into a `VECTOR` column.
 Stored vectors and query vectors should use the same model, dimension, and
-preprocessing so that their distances have the intended meaning. mydb also
+preprocessing so that their distances have the intended meaning. wodenbase also
 provides [embedding calls](ai.md) for applications that want model invocation
 through SQL.
 
-mydb supports two retrieval approaches:
+wodenbase supports two retrieval approaches:
 
 | Approach | How it finds neighbors | Main tradeoff |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ re-ranking alone.
 
 ## 2. A complete first example
 
-Connect to mydb with a MySQL-compatible client and select a writable database,
+Connect to wodenbase with a MySQL-compatible client and select a writable database,
 such as `test`. The examples use distinct table names and can be run in order
 in a fresh database. Three-dimensional vectors keep the examples readable;
 use the dimension of your embedding model in an application.
@@ -348,8 +348,8 @@ Explicitly setting a session value to the built-in default still overrides the
 index. An explicit session re-ranking multiplier overrides index `rerank_mult`.
 
 ```sql
-SET SESSION mydb_hnsw_ef_search = 200;
-SET SESSION mydb_hnsw_rerank_mult = 8;
+SET SESSION wb_hnsw_ef_search = 200;
+SET SESSION wb_hnsw_rerank_mult = 8;
 
 EXPLAIN SELECT /*+ HNSW_EF(400) */ id
 FROM vector_documents
@@ -358,7 +358,7 @@ LIMIT 2;
 ```
 
 HNSW's initial effective breadth is
-`max(base_ef, mydb_hnsw_ef_dynamic_factor * k, k)`, where `k` includes OFFSET
+`max(base_ef, wb_hnsw_ef_dynamic_factor * k, k)`, where `k` includes OFFSET
 and the dynamic factor defaults to 2. Thus base ef 128 with LIMIT 100 normally
 starts at ef 200. Set the factor to 0 to disable dynamic scaling; iterative
 scanning can still widen the search. Ef is a frontier size, not a hard limit
@@ -471,7 +471,7 @@ SHOW CREATE TABLE vector_documents;
 
 SELECT INDEX_NAME, ALGORITHM, DISTANCE_METRIC, QUANTIZATION, QUANTIZATION_STATE,
        IS_LOADED, RERANK_MULTIPLIER, CANDIDATES_RETURNED, HEAP_RERANKS, EXACT_FALLBACKS
-FROM information_schema.MYDB_VECTOR_INDEXES
+FROM information_schema.WB_VECTOR_INDEXES
 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vector_documents';
 ```
 
@@ -484,7 +484,7 @@ an unquantized index do not imply that it has served no queries.
 
 ## 12. Storage, maintenance, and supported boundaries
 
-`MYDB_VECTOR_STORAGE=paged` is the default. HNSW and IVF payloads use the shared
+`WB_VECTOR_STORAGE=paged` is the default. HNSW and IVF payloads use the shared
 WAL-protected vector container and buffer pool, allowing index payloads to
 exceed memory capacity. `memory` keeps native or compressed payloads resident.
 Build buffers, graph structures, caches, and query work still require memory.

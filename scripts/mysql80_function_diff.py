@@ -17,10 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT / "tests/fixtures/function-compat"
 ERROR_RE = re.compile(r"ERROR\s+(\d+)\s+\(([0-9A-Z]{5})\)", re.I)
-BEGIN_RESULT = "__MYDB_FUNCTION_RESULT_BEGIN__"
-END_RESULT = "__MYDB_FUNCTION_RESULT_END__"
-BEGIN_WARNINGS = "__MYDB_FUNCTION_WARNINGS_BEGIN__"
-END_WARNINGS = "__MYDB_FUNCTION_WARNINGS_END__"
+BEGIN_RESULT = "__WB_FUNCTION_RESULT_BEGIN__"
+END_RESULT = "__WB_FUNCTION_RESULT_END__"
+BEGIN_WARNINGS = "__WB_FUNCTION_WARNINGS_BEGIN__"
+END_WARNINGS = "__WB_FUNCTION_WARNINGS_END__"
 SESSION_SETUP = (
     "SET SESSION sql_mode=''",
     "SET SESSION time_zone='+00:00'",
@@ -376,7 +376,7 @@ def outcomes_equal(function: str, case: dict[str, object], left: dict[str, objec
         for index, (a, b) in enumerate(zip(left_row, right_row)):
             kinds = [kind for item in (left, right) if (kind := column_kind(item, index)) is not None]
             if not kinds:
-                kinds = [kind for item in (case.get('mysql_probe', {}), case.get('mydb_probe', {}))
+                kinds = [kind for item in (case.get('mysql_probe', {}), case.get('wb_probe', {}))
                          if (kind := column_kind(item, index)) is not None]
             kind = kinds[0] if kinds and len(set(kinds)) == 1 else 'text'
             if not semantic_cell_equal(function, a, b, kind=kind):
@@ -395,7 +395,7 @@ def outcomes_equal(function: str, case: dict[str, object], left: dict[str, objec
 
 def capture(
     mysql: Endpoint,
-    mydb: Endpoint,
+    wodenbase: Endpoint,
     *,
     only_uncaptured: bool,
     selected: set[str],
@@ -414,9 +414,9 @@ def capture(
                 if only_uncaptured and case.get("expected", {}).get("status") != "uncaptured":
                     continue
                 mysql_outcome = capture_outcome(mysql, case)
-                mydb_outcome = capture_outcome(mydb, case)
+                wb_outcome = capture_outcome(wodenbase, case)
                 case["mysql_probe"] = mysql_outcome
-                case["mydb_probe"] = mydb_outcome
+                case["wb_probe"] = wb_outcome
                 if case.get("comparison") == "offline_contract":
                     pass
                 elif function["oracle_class"] in {"mysql80_community", "mysql80_mapped"} and case.get("comparison") != "contract":
@@ -425,21 +425,21 @@ def capture(
                         for key, value in mysql_outcome.items()
                         if key != "columns"
                     }
-                    if comparable(mysql_outcome) != comparable(mydb_outcome):
+                    if comparable(mysql_outcome) != comparable(wb_outcome):
                         failed += 1
                         print(f"DIFF {function['name']}/{case['id']}")
                         print(f"  mysql={comparable(mysql_outcome)}")
-                        print(f"  mydb ={comparable(mydb_outcome)}")
+                        print(f"  wodenbase ={comparable(wb_outcome)}")
                 else:
                     case["expected"] = {
-                        key: value for key, value in mydb_outcome.items() if key != "columns"
+                        key: value for key, value in wb_outcome.items() if key != "columns"
                     }
         path.write_text(json.dumps(fixture, indent=2, sort_keys=False) + "\n")
     print(f"captured {len(fixture_paths())} fixture files; live differences={failed}")
     return 1 if failed else 0
 
 
-def check(mysql: Endpoint, mydb: Endpoint, *, selected: set[str]) -> int:
+def check(mysql: Endpoint, wodenbase: Endpoint, *, selected: set[str]) -> int:
     version = server_version(mysql)
     if not version.startswith("8.0.46"):
         raise SystemExit(f"expected MySQL 8.0.46 oracle, got {version}")
@@ -457,19 +457,19 @@ def check(mysql: Endpoint, mydb: Endpoint, *, selected: set[str]) -> int:
             for case in function["cases"]:
                 checked += 1
                 mysql_outcome = capture_outcome(mysql, case)
-                mydb_outcome = capture_outcome(mydb, case)
+                wb_outcome = capture_outcome(wodenbase, case)
                 expected = case["expected"]
                 function_name = function["name"]
                 oracle_equal = outcomes_equal(function_name, case, mysql_outcome, case.get("mysql_probe", {}))
                 if case.get("comparison") == "offline_contract":
-                    mydb_equal = True
+                    wb_equal = True
                 elif function["oracle_class"] in {"mysql80_community", "mysql80_mapped"} and case.get("comparison") != "contract":
-                    mydb_equal = outcomes_equal(function_name, case, mydb_outcome, mysql_outcome)
+                    wb_equal = outcomes_equal(function_name, case, wb_outcome, mysql_outcome)
                 else:
-                    mydb_equal = outcomes_equal(function_name, case, mydb_outcome, expected)
-                if not oracle_equal or not mydb_equal:
+                    wb_equal = outcomes_equal(function_name, case, wb_outcome, expected)
+                if not oracle_equal or not wb_equal:
                     failed += 1
-                    print(f"FAIL {function['name']}/{case['id']}: oracle={oracle_equal} mydb={mydb_equal}")
+                    print(f"FAIL {function['name']}/{case['id']}: oracle={oracle_equal} wodenbase={wb_equal}")
     print(f"checked {checked} cases; failures={failed}")
     return 1 if failed else 0
 
@@ -480,7 +480,7 @@ def main() -> int:
     mode.add_argument("--capture", action="store_true")
     mode.add_argument("--check", action="store_true")
     parser.add_argument("--mysql", required=True, help="mysql CLI command for MySQL 8.0.46")
-    parser.add_argument("--mydb", required=True, help="mysql CLI command for mydb")
+    parser.add_argument("--wb", required=True, help="mysql CLI command for wodenbase")
     parser.add_argument(
         "--only-uncaptured",
         action="store_true",
@@ -494,18 +494,18 @@ def main() -> int:
     )
     args = parser.parse_args()
     mysql = endpoint("mysql", args.mysql)
-    mydb = endpoint("mydb", args.mydb)
+    wodenbase = endpoint("wodenbase", args.wb)
     return (
         capture(
             mysql,
-            mydb,
+            wodenbase,
             only_uncaptured=args.only_uncaptured,
             selected={name.upper() for name in args.function},
         )
         if args.capture
         else check(
             mysql,
-            mydb,
+            wodenbase,
             selected={name.upper() for name in args.function},
         )
     )

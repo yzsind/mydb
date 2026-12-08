@@ -3,7 +3,7 @@ use std::hint::black_box;
 use std::sync::{Arc, Barrier};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use mydb::engine::auth::{
+use wodenbase::engine::auth::{
     account_id, AccountKey, AuthCatalog, AuthorizationContext, GrantEntry, GrantOrigin, Privilege,
     PrivilegeScope, RequiredPrivilege, RoleEdge, UserAccount,
 };
@@ -25,7 +25,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(target_os = "linux", not(feature = "fast-alloc")))]
 #[global_allocator]
-static GLOBAL: mydb::util::mapped_alloc::MappedSystem = mydb::util::mapped_alloc::MappedSystem;
+static GLOBAL: wodenbase::util::mapped_alloc::MappedSystem =
+    wodenbase::util::mapped_alloc::MappedSystem;
 
 fn measure(name: &str, iterations: usize, mut check: impl FnMut() -> bool, expected: bool) {
     let start = Instant::now();
@@ -224,7 +225,7 @@ fn main() {
 }
 
 fn sql_bench(dir: &str) {
-    use mydb::engine::{SessionContext, StorageQueryEngine};
+    use wodenbase::engine::{SessionContext, StorageQueryEngine};
     assert!(
         std::path::Path::new(dir).starts_with("/tmp/mydb"),
         "benchmark data must be under /tmp/mydb"
@@ -399,7 +400,7 @@ fn sql_bench(dir: &str) {
 /// sparse SQL DCL. Fixture installation uses the normal durable auth mutation
 /// API; measured operations go through SQL parsing, validation and WAL commit.
 fn scale_bench(base: &str) {
-    use mydb::engine::{SessionContext, StorageQueryEngine};
+    use wodenbase::engine::{SessionContext, StorageQueryEngine};
     assert!(std::path::Path::new(base).starts_with("/tmp/mydb"));
     for count in [1usize, 1_000, 100_000, 1_000_000] {
         let path = format!("{base}/{count}");

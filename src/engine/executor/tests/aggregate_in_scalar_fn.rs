@@ -445,7 +445,7 @@ fn coalesce_aggregate_in_scalar_subquery() {
 
 #[test]
 fn source_free_wrapper_keeps_nested_table_scope_and_grandparent_correlation() {
-    with_test_env(&[("MYDB_DECORRELATE", Some("off"))], || {
+    with_test_env(&[("WB_DECORRELATE", Some("off"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine

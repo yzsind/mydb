@@ -1,12 +1,12 @@
 # Hardware and OS Requirements
 
 This page describes the operating systems, CPU, memory, storage, and build
-toolchain that mydb expects, and how the engine derives resource defaults from
+toolchain that wodenbase expects, and how the engine derives resource defaults from
 the host or container it runs in. Configuration knobs mentioned here are
 documented in detail in [Startup Configuration](configuration.md); this page
 only summarizes what the platform must provide.
 
-mydb is a single-process, multi-threaded server. It does not require huge pages,
+wodenbase is a single-process, multi-threaded server. It does not require huge pages,
 external services, or kernel modules. Native OS libraries and the linked C/C++
 runtime must be available; the current Windows MSVC binaries dynamically link
 the Visual C++ runtime and Universal CRT.
@@ -43,26 +43,26 @@ Kernel requirements depend on the feature used:
 - **Native backup publication** uses `renameat2` with `RENAME_NOREPLACE` for
   atomic, non-overwriting publication. This needs Linux 3.15 or a distribution
   backport, and a filesystem that implements the flag. Systems without the
-  support return an explicit publication error; mydb never silently falls back
+  support return an explicit publication error; wodenbase never silently falls back
   to an overwriting rename. See
   [Backup and Recovery](backup-and-recovery.md).
 - **Direct I/O for buffer pool data files** is optional and off by default
-  (`MYDB_DATA_FILE_DIRECT_IO=1`). It applies only to heap, index, and LOB data
+  (`WB_DATA_FILE_DIRECT_IO=1`). It applies only to heap, index, and LOB data
   files — never to WAL, undo, or binlog — and falls back to buffered I/O on
   filesystems that reject `O_DIRECT`. Alignment is handled by the engine.
 
-mydb reads cgroup v2 (`memory.max`) and v1 (`memory.limit_in_bytes`) memory
+wodenbase reads cgroup v2 (`memory.max`) and v1 (`memory.limit_in_bytes`) memory
 limits, so capacity defaults inside containers and systemd units follow the
 configured limit rather than host RAM. CPU parallelism defaults follow the
 process's available CPUs (affinity-aware).
 
-For Linux binaries running under WSL, see [Running MyDB on WSL](wsl.md),
+For Linux binaries running under WSL, see [Running wodenbase on WSL](wsl.md),
 especially the data-directory and Windows-mounted filesystem requirements.
 
 ### macOS
 
 Both Apple Silicon and Intel Macs are supported for development and evaluation.
-The macOS counterpart of the Direct I/O switch is `MYDB_DATA_FILE_NOCACHE`
+The macOS counterpart of the Direct I/O switch is `WB_DATA_FILE_NOCACHE`
 (off by default), which drops the page cache hint on data files without
 changing durability semantics.
 
@@ -110,15 +110,15 @@ power-loss behavior have not been accepted.
   execution workers, the blocking pool, and background maintenance all scale
   with the available CPU count by default. More cores benefit analytical
   queries, index builds, and concurrent OLTP load.
-- **Per-worker stacks** default to 8 MiB (`MYDB_BLOCKING_STACK_MB`), which is
+- **Per-worker stacks** default to 8 MiB (`WB_BLOCKING_STACK_MB`), which is
   included when sizing memory-constrained containers.
 
 ## Memory
 
-mydb sizes itself from the **effective memory** of the machine or container:
+wodenbase sizes itself from the **effective memory** of the machine or container:
 physical RAM, or the cgroup memory limit when one is lower.
 
-- **Default working-set target** (`MYDB_MEMORY_TARGET`): 50% of effective
+- **Default working-set target** (`WB_MEMORY_TARGET`): 50% of effective
   memory; when no memory can be detected, 1 GiB is assumed. The value accepts a
   bare number in MiB or `K`/`M`/`G`/`T` (binary) suffixes.
 - **Buffer pool**: when not set explicitly, it is derived smoothly between 20%
@@ -136,16 +136,16 @@ physical RAM, or the cgroup memory limit when one is lower.
   2 GiB, so recovery memory scales with the target instead of the full WAL
   size.
 
-`MYDB_MEMORY_TARGET` is an advisory working-set goal, not a hard process limit:
+`WB_MEMORY_TARGET` is an advisory working-set goal, not a hard process limit:
 transient allocations and the allocator itself can exceed it. For hard
-enforcement, set a cgroup (or container `--memory`) limit — mydb reads that
+enforcement, set a cgroup (or container `--memory`) limit — wodenbase reads that
 limit and derives its defaults from it. Inside memory-limited Linux containers
-with the default `fast-alloc` allocator, mydb also disables transparent huge
+with the default `fast-alloc` allocator, wodenbase also disables transparent huge
 pages for its own process to keep allocator residency proportional.
 
 Practical guidance: small evaluation instances run with on the order of 1 GiB
 of effective memory. Production sizing should start from the working set you
-want cached (data and indexes actually touched) and set `MYDB_MEMORY_TARGET`
+want cached (data and indexes actually touched) and set `WB_MEMORY_TARGET`
 explicitly, leaving the rest of effective memory to the operating system page
 cache and the process itself.
 
@@ -165,7 +165,7 @@ cache and the process itself.
   completes `fsync` — local SSD/NVMe, or virtual disks with write-through or
   flushed caches. Storage that acknowledges but delays writes (some virtual
   disk write-back modes, unsynchronized network filesystems) silently weakens
-  crash durability regardless of the mydb setting. `relaxed` and `memory`
+  crash durability regardless of the wodenbase setting. `relaxed` and `memory`
   levels deliberately trade durability for throughput.
 - **Space planning**: reserve room for data and index files, WAL segments
   (reclaimed at checkpoints), undo and history retention, binlog (when
@@ -208,5 +208,5 @@ is no UDP or multicast requirement.
 | --- | --- |
 | Functional evaluation, CI, unit-scale tests | Any supported OS, ~1 GiB effective memory, a few GiB of free disk |
 | Development laptop (typical 16–32 GiB machine) | Defaults need no changes: target lands at 50% of RAM; cap with a cgroup/container limit if desired |
-| OLTP production | Working-set-sized memory target (set `MYDB_MEMORY_TARGET` explicitly), local SSD/NVMe with honest `fsync`, headroom for WAL/undo/binlog/spill |
+| OLTP production | Working-set-sized memory target (set `WB_MEMORY_TARGET` explicitly), local SSD/NVMe with honest `fsync`, headroom for WAL/undo/binlog/spill |
 | Analytical / HTAP | Scale memory with the data being scanned and joined; more cores and I/O bandwidth directly help parallel execution and index builds |

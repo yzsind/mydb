@@ -31,8 +31,8 @@ fn release_audit_replication_enum_bit_images_locate_stored_rows() {
             values: vec!["a".into(), "b".into()],
         };
         let before = vec![
-            mysql_value_to_mydb(&mysql::Value::Int(1), &enum_type, false, None).unwrap(),
-            mysql_value_to_mydb(
+            mysql_value_to_wodenbase(&mysql::Value::Int(1), &enum_type, false, None).unwrap(),
+            mysql_value_to_wodenbase(
                 &mysql::Value::Bytes(vec![1, 1]),
                 &DataTypeKind::Bit { len: Some(9) },
                 false,
@@ -257,7 +257,7 @@ fn release_audit_replication_source_errors_preserve_diagnostics() {
 #[test]
 fn release_audit_replication_invalid_calendar_components_survive_decode() {
     for (year, month, day) in [(2026, 2, 29), (2026, 0, 12), (2026, 1, 0)] {
-        let date = mysql_value_to_mydb(
+        let date = mysql_value_to_wodenbase(
             &mysql::Value::Date(year, month, day, 0, 0, 0, 0),
             &DataTypeKind::Date,
             false,
@@ -269,7 +269,7 @@ fn release_audit_replication_invalid_calendar_components_survive_decode() {
             crate::types::decode_tagged_date(value),
             Some((year as u32, month as u32, day as u32))
         );
-        let dt = mysql_value_to_mydb(
+        let dt = mysql_value_to_wodenbase(
             &mysql::Value::Date(year, month, day, 12, 34, 56, 123456),
             &DataTypeKind::DateTime { fsp: 6 },
             false,

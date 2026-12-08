@@ -18,10 +18,10 @@
 //! penalised for its peak being lower than its sum.
 //!
 //! Two ceilings are enforced before any charge is admitted:
-//!   * `MYDB_TEMP_DISK_LIMIT` (bytes; 0 = derive from free space) — the
+//!   * `WB_TEMP_DISK_LIMIT` (bytes; 0 = derive from free space) — the
 //!     process-wide cap, additionally clamped so we always leave
-//!     `MYDB_TEMP_DISK_RESERVE_PCT` of the volume free (statvfs).
-//!   * `MYDB_TEMP_FILE_LIMIT_PER_QUERY` (bytes; 0 = unlimited).
+//!     `WB_TEMP_DISK_RESERVE_PCT` of the volume free (statvfs).
+//!   * `WB_TEMP_FILE_LIMIT_PER_QUERY` (bytes; 0 = unlimited).
 //!
 //! Exceeding either raises a clean error (1041, "out of temp disk
 //! space") that unwinds the query, rather than letting the write hit
@@ -88,13 +88,13 @@ fn parse_bytes_env(name: &str) -> Option<u64> {
         .and_then(|s| s.trim().parse::<u64>().ok())
 }
 
-/// `MYDB_TEMP_DISK_LIMIT` in bytes (0 / unset → derive from free space).
+/// `WB_TEMP_DISK_LIMIT` in bytes (0 / unset → derive from free space).
 fn env_global_limit_bytes() -> u64 {
     let cur = GLOBAL_LIMIT_CONFIG.load(Ordering::Acquire);
     if cur != CONFIG_UNINITIALIZED {
         return cur;
     }
-    let value = parse_bytes_env("MYDB_TEMP_DISK_LIMIT").unwrap_or(0);
+    let value = parse_bytes_env("WB_TEMP_DISK_LIMIT").unwrap_or(0);
     let _ = GLOBAL_LIMIT_CONFIG.compare_exchange(
         CONFIG_UNINITIALIZED,
         value,
@@ -104,15 +104,15 @@ fn env_global_limit_bytes() -> u64 {
     GLOBAL_LIMIT_CONFIG.load(Ordering::Acquire)
 }
 
-/// `MYDB_TEMP_DISK_RESERVE_PCT` — fraction of the volume to always keep
+/// `WB_TEMP_DISK_RESERVE_PCT` — fraction of the volume to always keep
 /// free (default 2 %). Guards against filling the disk even when no
-/// explicit `MYDB_TEMP_DISK_LIMIT` is set.
+/// explicit `WB_TEMP_DISK_LIMIT` is set.
 fn env_reserve_pct() -> u64 {
     let cur = RESERVE_PCT_CONFIG.load(Ordering::Acquire);
     if cur != CONFIG_UNINITIALIZED {
         return cur;
     }
-    let value = crate::util::env::var("MYDB_TEMP_DISK_RESERVE_PCT")
+    let value = crate::util::env::var("WB_TEMP_DISK_RESERVE_PCT")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|v| *v <= 90)
@@ -126,13 +126,13 @@ fn env_reserve_pct() -> u64 {
     RESERVE_PCT_CONFIG.load(Ordering::Acquire)
 }
 
-/// `MYDB_TEMP_FILE_LIMIT_PER_QUERY` in bytes (0 / unset → unlimited).
+/// `WB_TEMP_FILE_LIMIT_PER_QUERY` in bytes (0 / unset → unlimited).
 fn env_per_query_limit_bytes() -> u64 {
     let cur = PER_QUERY_LIMIT_CONFIG.load(Ordering::Acquire);
     if cur != CONFIG_UNINITIALIZED {
         return cur;
     }
-    let value = parse_bytes_env("MYDB_TEMP_FILE_LIMIT_PER_QUERY").unwrap_or(0);
+    let value = parse_bytes_env("WB_TEMP_FILE_LIMIT_PER_QUERY").unwrap_or(0);
     let _ = PER_QUERY_LIMIT_CONFIG.compare_exchange(
         CONFIG_UNINITIALIZED,
         value,
@@ -166,7 +166,7 @@ pub fn set_reserve_pct(value: u64) -> Result<(), QueryError> {
     if value > 90 {
         return Err(crate::storage::error(
             crate::error::catalog::ER_WRONG_TYPE_FOR_VAR,
-            "variable 'mydb_temp_disk_reserve_pct' must be between 0 and 90",
+            "variable 'wb_temp_disk_reserve_pct' must be between 0 and 90",
         ));
     }
     RESERVE_PCT_CONFIG.store(value, Ordering::Release);
@@ -348,16 +348,16 @@ fn quota_error(requested: u64, scope: QuotaScope, used: u64, limit: u64) -> Quer
     // configured zero means auto, not "disable spilling". Do not suggest
     // increasing a byte quota when the filesystem has no usable headroom.
     let message = if matches!(scope, QuotaScope::Volume) {
-        format!("out of temp disk space: spill filesystem has {limit} bytes of headroom after reserving {}% of total volume capacity, with {used} bytes reserved for pending writes; cannot reserve {requested} additional bytes. Free disk space, move the data directory, or adjust mydb_temp_disk_reserve_pct (MYDB_TEMP_DISK_RESERVE_PCT). Usable headroom is available bytes minus total volume bytes times the reserve percentage.", env_reserve_pct())
+        format!("out of temp disk space: spill filesystem has {limit} bytes of headroom after reserving {}% of total volume capacity, with {used} bytes reserved for pending writes; cannot reserve {requested} additional bytes. Free disk space, move the data directory, or adjust wb_temp_disk_reserve_pct (WB_TEMP_DISK_RESERVE_PCT). Usable headroom is available bytes minus total volume bytes times the reserve percentage.", env_reserve_pct())
     } else if matches!(scope, QuotaScope::Global) && limit == 0 {
         format!(
             "out of temp disk space: no space available for spill on the temporary-file \
          filesystem (effective global temp-disk limit: 0 bytes). Free disk space or \
          move the data directory to a filesystem with available space. \
          Filesystem-reserved blocks are excluded even when running as root; \
-         increasing MYDB_TEMP_DISK_LIMIT cannot override filesystem availability. \
-         The volume reserve is {}% of total capacity; adjust mydb_temp_disk_reserve_pct \
-         (MYDB_TEMP_DISK_RESERVE_PCT) if appropriate. Usable headroom is available bytes \
+         increasing WB_TEMP_DISK_LIMIT cannot override filesystem availability. \
+         The volume reserve is {}% of total capacity; adjust wb_temp_disk_reserve_pct \
+         (WB_TEMP_DISK_RESERVE_PCT) if appropriate. Usable headroom is available bytes \
          minus total volume bytes times the reserve percentage.",
             env_reserve_pct()
         )
@@ -370,14 +370,14 @@ fn quota_error(requested: u64, scope: QuotaScope, used: u64, limit: u64) -> Quer
         format!(
             "out of temp disk space: {operation} ({scope_name}: {used} / {limit} bytes in use). \
              Free disk space, reduce the query's spill footprint, or raise \
-             MYDB_TEMP_DISK_LIMIT / MYDB_TEMP_FILE_LIMIT_PER_QUERY if a configured \
+             WB_TEMP_DISK_LIMIT / WB_TEMP_FILE_LIMIT_PER_QUERY if a configured \
              quota is the constraint."
         )
     };
     temp_disk_full(message)
 }
 
-const TEMP_DISK_FULL: &str = "MYDB-DIAG-TEMP-DISK-FULL";
+const TEMP_DISK_FULL: &str = "WB-DIAG-TEMP-DISK-FULL";
 
 fn temp_disk_full(message: String) -> QueryError {
     crate::error::catalog::ER_OUT_OF_RESOURCES
@@ -720,7 +720,7 @@ impl SpillCharger {
             )
         } else {
             if configured == 0 && override_limit.is_none() {
-                return Err(crate::error::catalog::ER_UNKNOWN_ERROR.error("cannot determine spill filesystem capacity; restore filesystem space probing or configure MYDB_TEMP_DISK_LIMIT as an explicit byte cap"));
+                return Err(crate::error::catalog::ER_UNKNOWN_ERROR.error("cannot determine spill filesystem capacity; restore filesystem space probing or configure WB_TEMP_DISK_LIMIT as an explicit byte cap"));
             }
             (write_bytes, u64::MAX)
         };
@@ -1896,7 +1896,7 @@ mod tests {
         assert!(error.message().contains("no space available for spill"));
         assert!(error.message().contains("Filesystem-reserved blocks"));
         assert!(!error.message().contains("spill write of 0 bytes"));
-        assert!(!error.message().contains("Raise MYDB_TEMP_DISK_LIMIT"));
+        assert!(!error.message().contains("Raise WB_TEMP_DISK_LIMIT"));
     }
 
     #[test]

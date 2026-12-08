@@ -109,10 +109,10 @@ fn ordered_key_only_aggregate_matches_hash_for_typed_keys_and_having() {
                 "SELECT {projection} FROM ordered_keys GROUP BY {keys}{having} ORDER BY {keys}"
             );
             let expected =
-                crate::util::env::with_vars(&[("MYDB_AGG_STRATEGY", Some("hash"))], || {
+                crate::util::env::with_vars(&[("WB_AGG_STRATEGY", Some("hash"))], || {
                     query_rows(&engine, &query)
                 });
-            crate::util::env::with_vars(&[("MYDB_AGG_STRATEGY", Some("sort_stream"))], || {
+            crate::util::env::with_vars(&[("WB_AGG_STRATEGY", Some("sort_stream"))], || {
                 assert_eq!(query_rows(&engine, &query), expected, "{query}");
                 let plan = explain_text(&engine, &format!("EXPLAIN ANALYZE {query}"));
                 assert!(plan.contains("aggregate_mode=ordered_distinct"), "{plan}");
@@ -120,7 +120,7 @@ fn ordered_key_only_aggregate_matches_hash_for_typed_keys_and_having() {
             });
         }
     }
-    crate::util::env::with_vars(&[("MYDB_AGG_STRATEGY", Some("sort_stream"))], || {
+    crate::util::env::with_vars(&[("WB_AGG_STRATEGY", Some("sort_stream"))], || {
         assert!(query_rows(
             &engine,
             "SELECT k FROM ordered_keys WHERE id < 0 GROUP BY k"
@@ -445,8 +445,8 @@ fn compact_partial_hash_agg_spill_matches_generic_rows_oracle() {
 /// parallel vec path as through the row-based fused path.
 #[test]
 fn parallel_vec_hash_agg_handles_expression_aggregates() {
-    let _degree = set_env_for_test("MYDB_PARALLEL_DEGREE", "2");
-    let _threshold = set_env_for_test("MYDB_PARALLEL_THRESHOLD_ROWS", "100");
+    let _degree = set_env_for_test("WB_PARALLEL_DEGREE", "2");
+    let _threshold = set_env_for_test("WB_PARALLEL_THRESHOLD_ROWS", "100");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -543,8 +543,8 @@ fn implicit_affine_sum_family_is_factorized() {
 /// the ordered producer-side oracle.
 #[test]
 fn parallel_vec_hash_agg_computes_const_regexp_group_key_in_workers() {
-    let _degree = set_env_for_test("MYDB_PARALLEL_DEGREE", "2");
-    let _threshold = set_env_for_test("MYDB_PARALLEL_THRESHOLD_ROWS", "100");
+    let _degree = set_env_for_test("WB_PARALLEL_DEGREE", "2");
+    let _threshold = set_env_for_test("WB_PARALLEL_THRESHOLD_ROWS", "100");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -592,8 +592,8 @@ fn parallel_vec_hash_agg_computes_const_regexp_group_key_in_workers() {
 /// row-based fused path for a multi-group simple-aggregate query.
 #[test]
 fn parallel_vec_hash_agg_matches_legacy_oracle() {
-    let _degree = set_env_for_test("MYDB_PARALLEL_DEGREE", "2");
-    let _threshold = set_env_for_test("MYDB_PARALLEL_THRESHOLD_ROWS", "100");
+    let _degree = set_env_for_test("WB_PARALLEL_DEGREE", "2");
+    let _threshold = set_env_for_test("WB_PARALLEL_THRESHOLD_ROWS", "100");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -986,8 +986,8 @@ fn tpch_q1_shape_row_path_matches_vec_oracle() {
 /// input is compact and late-materialised.
 #[test]
 fn selective_scalar_aggregate_matches_row_oracle() {
-    let _degree = set_env_for_test("MYDB_PARALLEL_DEGREE", "2");
-    let _threshold = set_env_for_test("MYDB_PARALLEL_THRESHOLD_ROWS", "100");
+    let _degree = set_env_for_test("WB_PARALLEL_DEGREE", "2");
+    let _threshold = set_env_for_test("WB_PARALLEL_THRESHOLD_ROWS", "100");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -1161,17 +1161,17 @@ fn inline_key_distinguishes_concatenation_prefixes() {
 fn groupby_pk_prefix_under_mem_pressure_avoids_serial_streaming_scan() {
     use crate::engine::executor::mem_budget::{query_mem_limit_bytes, set_query_mem_limit_mb};
 
-    // `MYDB_PARALLEL_DISABLE` unset so the cost guard's parallel branch is
+    // `WB_PARALLEL_DISABLE` unset so the cost guard's parallel branch is
     // reachable, matching the real query path.
     crate::util::env::with_vars(
         &[
-            ("MYDB_PARALLEL_DISABLE", None),
+            ("WB_PARALLEL_DISABLE", None),
             // The fixture is intentionally only 8k rows. Scale the parallel
             // admission gates down so it represents Q18's multi-million-row
             // scan and validates the complete parallel-hash-vs-stream cost.
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1")),
-            ("MYDB_PARALLEL_MIN_PAGES", Some("1")),
-            ("MYDB_PARALLEL_DEGREE", Some("8")),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("1")),
+            ("WB_PARALLEL_MIN_PAGES", Some("1")),
+            ("WB_PARALLEL_DEGREE", Some("8")),
         ],
         || {
             let prior_parallel_setup = crate::engine::cbo::consts::consts().parallel_setup_cost();
@@ -1262,10 +1262,10 @@ fn warm_noncovering_groupby_secondary_index_avoids_serial_streaming_scan() {
     let _guard = super::test_env_lock();
     crate::util::env::with_vars(
         &[
-            ("MYDB_PARALLEL_DISABLE", None),
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1")),
-            ("MYDB_PARALLEL_MIN_PAGES", Some("1")),
-            ("MYDB_PARALLEL_DEGREE", Some("8")),
+            ("WB_PARALLEL_DISABLE", None),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("1")),
+            ("WB_PARALLEL_MIN_PAGES", Some("1")),
+            ("WB_PARALLEL_DEGREE", Some("8")),
         ],
         || {
             let prior_parallel_setup = crate::engine::cbo::consts::consts().parallel_setup_cost();

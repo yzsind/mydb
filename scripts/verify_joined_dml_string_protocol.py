@@ -2,7 +2,7 @@
 """Verify joined DML and string contracts through text and binary protocols.
 
 Requires PyMySQL and mysql-connector-python. Uses a disposable database, local
-session settings, and MYDB_TEST_USER / MYDB_TEST_PASSWORD credentials.
+session settings, and WB_TEST_USER / WB_TEST_PASSWORD credentials.
 """
 import argparse
 import json
@@ -21,8 +21,8 @@ def main():
     parser.add_argument('--output', default='/tmp/mydb/issues-101-105-fix/protocol.json')
     args = parser.parse_args()
     options = dict(host='127.0.0.1', port=args.port,
-                   user=os.environ.get('MYDB_TEST_USER', 'root'),
-                   password=os.environ.get('MYDB_TEST_PASSWORD', 'root'), autocommit=True)
+                   user=os.environ.get('WB_TEST_USER', 'root'),
+                   password=os.environ.get('WB_TEST_PASSWORD', 'root'), autocommit=True)
     database = 'joined_string_' + uuid.uuid4().hex[:12]
     records = []
     with pymysql.connect(**options, charset='utf8mb4') as connection:

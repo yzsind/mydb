@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-/// Three-valued `MYDB_VECTORIZED` flag.
+/// Three-valued `WB_VECTORIZED` flag.
 ///
 /// - `Off` — keep the same `BatchOperator` graph and select scalar expression
 ///   and aggregate kernels. This is the deterministic correctness oracle; it
@@ -26,7 +26,7 @@ impl Default for VecMode {
 
 pub fn current_mode() -> VecMode {
     static MODE: OnceLock<VecMode> = OnceLock::new();
-    *MODE.get_or_init(|| match crate::util::env::var("MYDB_VECTORIZED") {
+    *MODE.get_or_init(|| match crate::util::env::var("WB_VECTORIZED") {
         Ok(v) => match v.to_ascii_lowercase().as_str() {
             "on" | "1" | "true" => VecMode::On,
             "auto" => VecMode::Auto,

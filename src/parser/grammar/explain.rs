@@ -3,8 +3,8 @@ use std::borrow::Cow;
 
 use super::super::{
     adapter, current_parser_sql_mode_bits, parse_lex_error, parse_statement,
-    try_parse_plain_query_or_delete, ExplainFormat, MydbDialect, ParseError, ShowFilter, SourceMap,
-    SqlStatement, Statement, TextEdit, MYSQL_VERSION_ID,
+    try_parse_plain_query_or_delete, ExplainFormat, ParseError, ShowFilter, SourceMap,
+    SqlStatement, Statement, TextEdit, WbDialect, MYSQL_VERSION_ID,
 };
 use super::cursor::Cursor;
 use crate::sql_lex::{segments, SqlLexMode, SqlSegmentKind, SqlTokenKind};
@@ -41,7 +41,7 @@ pub(in crate::parser) fn parse_describe_columns(
         SqlTokenKind::QuotedIdentifier | SqlTokenKind::String => cursor.quoted_text(&token)?,
         _ => return Ok(None),
     };
-    let Ok(statements) = adapter::parse_sql(&MydbDialect::default(), &sql[..table_end]) else {
+    let Ok(statements) = adapter::parse_sql(&WbDialect::default(), &sql[..table_end]) else {
         return Ok(None);
     };
     if !matches!(statements.as_slice(), [SqlStatement::ExplainTable { .. }]) {

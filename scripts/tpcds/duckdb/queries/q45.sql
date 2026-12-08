@@ -1,4 +1,4 @@
--- TPC-DS Query 45 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 45 (adapted for DuckDB from the wodenbase suite)
 select  ca_zip, ca_state, sum(ws_sales_price)
  from web_sales, customer, customer_address, date_dim, item
  where ws_bill_customer_sk = c_customer_sk

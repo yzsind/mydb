@@ -1,4 +1,4 @@
--- TPC-DS Query 84 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 84 (adapted for DuckDB from the wodenbase suite)
 select  c_customer_id as customer_id
        , coalesce(c_last_name,'') || ', ' || coalesce(c_first_name,'') as customername
  from customer

@@ -1,4 +1,4 @@
--- TPC-DS Query 80 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 80 (adapted for PostgreSQL from the wodenbase suite)
 with ssr as
  (select  s_store_id as store_id,
           sum(ss_ext_sales_price) as sales,

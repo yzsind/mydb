@@ -389,7 +389,7 @@ pub(crate) fn register(reg: &mut Registry) {
     ));
 
     // character_set_filesystem — Both. Used by LOAD DATA INFILE for
-    // interpreting filename bytes. mydb keeps it as a passthrough string.
+    // interpreting filename bytes. wodenbase keeps it as a passthrough string.
     reg.register(SysVar::session_backed(
         SysVarDef::new(
             "character_set_filesystem",

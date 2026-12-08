@@ -77,14 +77,14 @@ pub(crate) fn with_sort_key_encode<R>(enabled: bool, f: impl FnOnce() -> R) -> R
     })
 }
 
-/// `MYDB_SORT_KEY_ENCODE` = `off`/`0`/`false` disables the encoded
+/// `WB_SORT_KEY_ENCODE` = `off`/`0`/`false` disables the encoded
 /// path (cached-keys fallback everywhere); `on`/`auto` (default)
 /// enables it. Read per sort call — once per query, not per row.
 pub(crate) fn sort_key_encode_enabled() -> bool {
     if let Some(forced) = FORCE_MODE.with(|c| c.get()) {
         return forced;
     }
-    match crate::util::env::var("MYDB_SORT_KEY_ENCODE") {
+    match crate::util::env::var("WB_SORT_KEY_ENCODE") {
         Ok(v) => !matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "false"),
         Err(_) => true,
     }

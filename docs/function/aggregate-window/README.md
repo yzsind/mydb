@@ -55,7 +55,7 @@ frame; ranking functions and LAG/LEAD use partition positions.
 
 ROWS counts row offsets; RANGE uses ordered value distances (one appropriate
 numeric/temporal ORDER BY key for offset ranges); GROUPS counts peer groups as a
-mydb extension. Bounds include UNBOUNDED PRECEDING/FOLLOWING, CURRENT ROW and
+wodenbase extension. Bounds include UNBOUNDED PRECEDING/FOLLOWING, CURRENT ROW and
 nonnegative PRECEDING/FOLLOWING offsets. Reversed/invalid bounds and incompatible
 RANGE offset domains are errors. Temporal RANGE offsets use compatible INTERVAL
 units. Supported EXCLUDE forms omit the current row, peers or ties; these extensions

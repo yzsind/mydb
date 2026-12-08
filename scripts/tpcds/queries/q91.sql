@@ -1,4 +1,4 @@
--- TPC-DS Query 91 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 91 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
         cc_call_center_id Call_Center,
         cc_name Call_Center_Name,

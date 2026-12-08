@@ -11,8 +11,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use mydb::engine::normalize_sql;
-use mydb::parser::{parse_statement, parse_statements, Statement};
+use wodenbase::engine::normalize_sql;
+use wodenbase::parser::{parse_statement, parse_statements, Statement};
 
 const DEFAULT_BATCH_SIZES: &[usize] = &[100, 1000, 5000];
 const DEFAULT_ITERATIONS: usize = 20;
@@ -115,7 +115,7 @@ impl ParseStats {
         } else {
             f64::INFINITY
         };
-        if std::env::var("MYDB_PARSE_BENCH_FORMAT").as_deref() == Ok("jsonl") {
+        if std::env::var("WB_PARSE_BENCH_FORMAT").as_deref() == Ok("jsonl") {
             println!(
                 "{{\"label\":\"{}\",\"rows\":{},\"sql_bytes\":{},\"normalize_ms\":{:.6},\"parse_ms\":{:.6},\"total_ms\":{:.6},\"allocations_per_parse\":{},\"bytes_per_parse\":{}}}",
                 self.label,
@@ -366,15 +366,15 @@ fn build_update_delete_batch(statements: usize) -> String {
 }
 
 fn main() {
-    let warmup = std::env::var("MYDB_PARSE_BENCH_WARMUP")
+    let warmup = std::env::var("WB_PARSE_BENCH_WARMUP")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_WARMUP);
-    let iters = std::env::var("MYDB_PARSE_BENCH_ITERS")
+    let iters = std::env::var("WB_PARSE_BENCH_ITERS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_ITERATIONS);
-    let batch_sizes: Vec<usize> = std::env::var("MYDB_PARSE_BENCH_ROWS")
+    let batch_sizes: Vec<usize> = std::env::var("WB_PARSE_BENCH_ROWS")
         .ok()
         .map(|v| {
             v.split(',')

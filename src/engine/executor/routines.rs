@@ -27,7 +27,7 @@ use crate::types::{QueryError, Value};
 
 pub(crate) mod result_sink;
 
-pub(crate) const PREPARED_CALL_OUT_MARKER: &str = "__mydb_ps_out_params";
+pub(crate) const PREPARED_CALL_OUT_MARKER: &str = "__wb_ps_out_params";
 
 #[derive(Debug)]
 pub(crate) struct RoutineProgram {
@@ -68,7 +68,7 @@ static TRIGGER_COMPILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 fn routine_cache_capacity() -> NonZeroUsize {
     static CAPACITY: OnceLock<NonZeroUsize> = OnceLock::new();
     *CAPACITY.get_or_init(|| {
-        let capacity = crate::util::env::var("MYDB_ROUTINE_CACHE_SIZE")
+        let capacity = crate::util::env::var("WB_ROUTINE_CACHE_SIZE")
             .ok()
             .and_then(|raw| raw.parse::<usize>().ok())
             .unwrap_or(1024)
@@ -1855,7 +1855,7 @@ fn reserve_compiled_program_memory(
     // statement fragments, and again in parsed static AST strings. Charge a
     // deliberately conservative multiple of the actual source allocation
     // capacity, plus fixed/key capacities, before parsing so failure cannot
-    // temporarily cross MYDB_MEMORY_TARGET.
+    // temporarily cross WB_MEMORY_TARGET.
     let retained_capacity = source_capacity
         .saturating_mul(16)
         .saturating_add(fixed_capacity)
@@ -2489,7 +2489,7 @@ fn execute_routine_checked(
     // Process-level hard cap guarding against stack overflow. Keep its default
     // aligned with the public MySQL range so an undocumented lower ceiling
     // cannot reject a value accepted by `max_sp_recursion_depth`.
-    let hard_max = std::env::var("MYDB_ROUTINE_MAX_DEPTH")
+    let hard_max = std::env::var("WB_ROUTINE_MAX_DEPTH")
         .ok()
         .and_then(|raw| raw.parse::<u32>().ok())
         .unwrap_or(255)
@@ -2937,7 +2937,7 @@ pub(super) fn execute_trigger_body_checked(
     new_writable: bool,
     registry: &SessionRegistry,
 ) -> Result<Option<Vec<Value>>, QueryError> {
-    let max_depth = crate::util::env::var("MYDB_TRIGGER_MAX_DEPTH")
+    let max_depth = crate::util::env::var("WB_TRIGGER_MAX_DEPTH")
         .ok()
         .and_then(|raw| raw.parse::<u32>().ok())
         .unwrap_or(255)
@@ -5076,7 +5076,7 @@ fn reject_restricted_sql_statement(
         | Statement::XaCommit { .. }
         | Statement::XaRollback { .. }
         | Statement::ReplicationAdmin { .. }
-        | Statement::MydbReplicationAdmin { .. }
+        | Statement::WbReplicationAdmin { .. }
         | Statement::BinlogAdmin { .. }
         | Statement::Shutdown
         | Statement::Restart => return Err(trigger_commit_error().into()),

@@ -1,6 +1,6 @@
 # Fuzz Testing
 
-This directory is a standalone `mydb-fuzz` Cargo package. It depends on the repository-root mydb crate through the `../..` path with the `fuzzing` feature enabled.
+This directory is a standalone `wodenbase-fuzz` Cargo package. It depends on the repository-root wodenbase crate through the `../..` path with the `fuzzing` feature enabled.
 
 After installing a nightly toolchain and cargo-fuzz, run from the repository root:
 

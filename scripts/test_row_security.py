@@ -33,7 +33,7 @@ def run(binary, root, binlog=False):
     clients = []
     passed = []
     try:
-        server_options = {"MYDB_LOG_BIN": "1"} if binlog else None
+        server_options = {"WB_LOG_BIN": "1"} if binlog else None
         process, admin = servers.start("database", port, server_options)
         for sql in [
             "CREATE TABLE secured(id INT PRIMARY KEY,tenant_id INT,payload VARCHAR(40),KEY tenant_key(tenant_id,id))",

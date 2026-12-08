@@ -174,11 +174,11 @@ fn repeated_grouped_derived_shares_one_statement_spool_and_survives_spill() {
     let sql = shared_group_query(leaf, leaf);
     let rows = |sql: &str| rows_of(engine.execute(sql).unwrap().materialize().unwrap());
     let expected =
-        crate::util::env::with_vars(&[("MYDB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
+        crate::util::env::with_vars(&[("WB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
             rows(&sql)
         });
     for spill in ["0", "64"] {
-        crate::util::env::with_vars(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some(spill))], || {
+        crate::util::env::with_vars(&[("WB_CTE_SPILL_THRESHOLD_MB", Some(spill))], || {
             let before = SHARED_DERIVED_AGGREGATE_HITS.load(Relaxed);
             assert_eq!(rows(&sql), expected);
             assert_eq!(
@@ -187,7 +187,7 @@ fn repeated_grouped_derived_shares_one_statement_spool_and_survives_spill() {
                 "expected a single shared producer"
             );
             let plan = rows(&format!("EXPLAIN ANALYZE {sql}"))[0][0].to_display_string();
-            assert!(plan.contains("__mydb_shared_agg_"), "{plan}");
+            assert!(plan.contains("__wb_shared_agg_"), "{plan}");
         });
     }
     // Re-execution after a write must not reuse an earlier statement's data.
@@ -195,7 +195,7 @@ fn repeated_grouped_derived_shares_one_statement_spool_and_survives_spill() {
         .execute("INSERT INTO shared_fact VALUES (0,1,999.99,1)")
         .unwrap();
     let expected =
-        crate::util::env::with_vars(&[("MYDB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
+        crate::util::env::with_vars(&[("WB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
             rows(&sql)
         });
     assert_eq!(rows(&sql), expected);
@@ -249,7 +249,7 @@ fn shared_aggregate_parameters_compare_values_not_placeholder_positions() {
             ),
         );
         let expected =
-            crate::util::env::with_vars(&[("MYDB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
+            crate::util::env::with_vars(&[("WB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
                 rows_of(engine.execute(&sql).unwrap().materialize().unwrap())
             });
         assert_eq!(actual, expected);
@@ -293,9 +293,9 @@ fn shared_aggregate_preserves_exact_types_nulls_aliases_and_transaction_writes()
         .unwrap();
     engine.execute("INSERT INTO share_types VALUES ('2024-01-01',18446744073709551615,1.2500),('2024-01-01',18446744073709551615,NULL),(NULL,0,-2),(NULL,0,2),('2024-01-02',NULL,123456789012345678901234567890.1250),('2024-01-03',7,NULL)").unwrap();
     let leaf = "SELECT g,k,COUNT(*) n,COUNT(v) nn,SUM(v) s,AVG(v) a,MIN(v) lo,MAX(v) hi FROM share_types GROUP BY g,k";
-    let sql = format!("SELECT __mydb_shared_agg_0.g,__mydb_shared_agg_0.k,__mydb_shared_agg_0.n,b.nn,__mydb_shared_agg_0.s,b.a,__mydb_shared_agg_0.lo,b.hi FROM ({leaf}) __mydb_shared_agg_0 JOIN ({leaf}) b ON __mydb_shared_agg_0.g<=>b.g AND __mydb_shared_agg_0.k<=>b.k ORDER BY __mydb_shared_agg_0.g,__mydb_shared_agg_0.k");
+    let sql = format!("SELECT __wb_shared_agg_0.g,__wb_shared_agg_0.k,__wb_shared_agg_0.n,b.nn,__wb_shared_agg_0.s,b.a,__wb_shared_agg_0.lo,b.hi FROM ({leaf}) __wb_shared_agg_0 JOIN ({leaf}) b ON __wb_shared_agg_0.g<=>b.g AND __wb_shared_agg_0.k<=>b.k ORDER BY __wb_shared_agg_0.g,__wb_shared_agg_0.k");
     let mut run = |enabled| {
-        crate::util::env::with_vars(&[("MYDB_SHARED_DERIVED_AGGREGATE", Some(enabled))], || {
+        crate::util::env::with_vars(&[("WB_SHARED_DERIVED_AGGREGATE", Some(enabled))], || {
             rows_of(
                 engine
                     .execute_with_session(&mut session, &sql)
@@ -316,7 +316,7 @@ fn shared_aggregate_preserves_exact_types_nulls_aliases_and_transaction_writes()
     )[0][0]
         .to_display_string();
     assert!(
-        plan.contains("__mydb_shared_agg_1"),
+        plan.contains("__wb_shared_agg_1"),
         "generated name collided with an SQL alias: {plan}"
     );
     engine.execute_with_session(&mut session, "BEGIN").unwrap();
@@ -335,7 +335,7 @@ fn shared_aggregate_preserves_exact_types_nulls_aliases_and_transaction_writes()
     );
     assert_ne!(updated, initial);
     let expected =
-        crate::util::env::with_vars(&[("MYDB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
+        crate::util::env::with_vars(&[("WB_SHARED_DERIVED_AGGREGATE", Some("off"))], || {
             rows_of(
                 engine
                     .execute_with_session(&mut session, &sql)
@@ -377,7 +377,7 @@ fn scalar_aggregates_share_scan_with_independent_filters_and_nulls() {
         "SELECT (SELECT COUNT(*) FROM scalar_fact WHERE k>9) a,(SELECT SUM(v) FROM scalar_fact WHERE k>9) b,(SELECT AVG(v) FROM scalar_fact WHERE k>9) c",
         "SELECT (SELECT COUNT(*) FROM scalar_fact) a,(SELECT MAX(v) FROM scalar_fact) b FROM scalar_fact WHERE k=1",
     ] {
-        let run = |enabled| crate::util::env::with_vars(&[("MYDB_SHARED_SCALAR_AGGREGATE", Some(enabled))], || engine.execute(sql).unwrap().materialize().unwrap());
+        let run = |enabled| crate::util::env::with_vars(&[("WB_SHARED_SCALAR_AGGREGATE", Some(enabled))], || engine.execute(sql).unwrap().materialize().unwrap());
         let expected = run("off");
         let before = SHARED_DERIVED_AGGREGATE_HITS.load(Relaxed);
         let actual = run("on");

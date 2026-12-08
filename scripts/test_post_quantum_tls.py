@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/mydb")
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/wodenbase")
     parser.add_argument("--jdk", type=Path, required=True, help="PQ-capable JDK home")
     parser.add_argument("--legacy-jdk", type=Path, required=True)
     parser.add_argument("--connector-j", type=Path, action="append", required=True)
@@ -35,8 +35,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     if (out / "data").exists():
         parser.error("--output already contains a data directory; use a fresh directory")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MYDB_")}
-    env.update(MYDB_ROOT_PASSWORD="root", MYDB_MEMORY_TARGET="512M")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WB_")}
+    env.update(WB_ROOT_PASSWORD="root", WB_MEMORY_TARGET="512M")
     results = []
 
     def digest(path):
@@ -59,7 +59,7 @@ def main():
 
     run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
          "-keyout", out / "ca.key", "-out", out / "ca.pem", "-days", "1",
-         "-subj", "/CN=MyDB PQ TLS test CA"], "ca.log")
+         "-subj", "/CN=wodenbase PQ TLS test CA"], "ca.log")
     run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
          "-keyout", out / "server.key", "-out", out / "server.csr",
          "-subj", "/CN=localhost"], "csr.log")
@@ -69,7 +69,7 @@ def main():
     run(["openssl", "x509", "-req", "-in", out / "server.csr", "-CA", out / "ca.pem",
          "-CAkey", out / "ca.key", "-CAcreateserial", "-out", out / "server.pem",
          "-days", "1", "-sha256", "-extfile", out / "extensions.cnf"], "sign.log")
-    run([args.jdk / "bin/keytool", "-importcert", "-noprompt", "-alias", "mydb-test-ca",
+    run([args.jdk / "bin/keytool", "-importcert", "-noprompt", "-alias", "wodenbase-test-ca",
          "-file", out / "ca.pem", "-keystore", out / "trust.p12", "-storetype", "PKCS12",
          "-storepass", "test-password"], "keytool.log")
     run([args.jdk / "bin/javac", "--release", "8", "-d", out,

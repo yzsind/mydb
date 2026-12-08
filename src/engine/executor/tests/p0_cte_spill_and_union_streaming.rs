@@ -1,6 +1,6 @@
 //! P0-3 regression coverage.
 //!
-//! 1. **CTE materialization spill**: when MYDB_CTE_SPILL_THRESHOLD_MB=0, every
+//! 1. **CTE materialization spill**: when WB_CTE_SPILL_THRESHOLD_MB=0, every
 //!    non-empty CTE goes through the on-disk spill path
 //!    (`CteSpillBuilder::start_spill` → `ValueRowReader`). Verifies the
 //!    spilled-CTE consumer path (`spilled_cte_read_all`) returns the
@@ -9,7 +9,7 @@
 //! 2. **UNION ALL CTE streaming aggregate pushdown** (`lazy_union_aggregate_plans`).
 //!    Verifies that an aggregate consumer over a UNION-ALL CTE produces
 //!    the same answer with and without the pushdown
-//!    (`MYDB_CTE_UNION_AGG_PUSHDOWN`). The two paths bottom out in
+//!    (`WB_CTE_UNION_AGG_PUSHDOWN`). The two paths bottom out in
 //!    completely different code:
 //!    - pushdown OFF: full UNION-ALL materialisation, then row-wise group by;
 //!    - pushdown ON: per-branch group-by, merge of partials
@@ -52,8 +52,8 @@ fn cte_spill_threshold_zero_forces_disk_path() {
         SELECT d.label, a.sv FROM agg a JOIN dim d ON d.k = a.k \
         ORDER BY d.label";
 
-    let in_mem = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
-    let spilled = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
+    let in_mem = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
+    let spilled = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
     assert_eq!(in_mem, spilled, "spill path must match in-memory path");
     // Sanity: shape is what we expect (sums: a=10+30+70=110, b=20+50+80=150, c=40+60=100).
     let unwrap_int = |v: &Value| match v {
@@ -82,9 +82,9 @@ fn recursive_cte_working_delta_and_total_spools_round_trip() {
     let sql = "WITH RECURSIVE seq(n) AS (\
         SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 33\
         ) SELECT COUNT(*), SUM(n), MIN(n), MAX(n) FROM seq";
-    let in_memory = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", None)], &[], sql);
+    let in_memory = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", None)], &[], sql);
     let spills = super::super::spill_quota::cte_spill_count();
-    let spilled = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &[], sql);
+    let spilled = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &[], sql);
     assert!(super::super::spill_quota::cte_spill_count() >= spills + 33);
     assert_eq!(spilled, in_memory);
     assert_eq!(spilled[0][0], Value::Int(33));
@@ -102,8 +102,8 @@ fn recursive_cte_packed_wide_rows_preserve_types_when_spilled() {
         UNION ALL SELECT n+1,u+1,d+0.25,s,b,DATE_ADD(dt,INTERVAL 1 DAY),z \
             FROM t WHERE n<65) \
         SELECT n,u,d,s,HEX(b),dt,z FROM t ORDER BY n";
-    let in_memory = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", None)], &[], sql);
-    let spilled = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &[], sql);
+    let in_memory = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", None)], &[], sql);
+    let spilled = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &[], sql);
     let display = |rows: Vec<Vec<Value>>| {
         rows.into_iter()
             .map(|row| row.iter().map(Value::to_display_string).collect::<Vec<_>>())
@@ -127,9 +127,9 @@ fn recursive_union_distinct_uses_spillable_history_set() {
     let sql = "WITH RECURSIVE seq(n) AS (\
         SELECT 1 UNION SELECT n + 1 FROM seq JOIN recursive_dupe d ON d.x = 1 WHERE n < 33\
         ) SELECT COUNT(*), SUM(n), MIN(n), MAX(n) FROM seq";
-    let in_memory = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
+    let in_memory = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
     let spills = super::super::spill_quota::cte_spill_count();
-    let spilled = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
+    let spilled = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
     assert!(super::super::spill_quota::cte_spill_count() >= spills + 33);
     assert_eq!(spilled, in_memory);
     assert_eq!(spilled[0][0], Value::Int(33));
@@ -162,8 +162,8 @@ fn union_all_cte_streaming_pushdown_matches_full_materialisation() {
         ) \
         SELECT k, SUM(v) AS sv FROM u GROUP BY k ORDER BY k";
 
-    let pushdown_on = rows_with_env(&[("MYDB_CTE_UNION_AGG_PUSHDOWN", None)], &setup, sql);
-    let pushdown_off = rows_with_env(&[("MYDB_CTE_UNION_AGG_PUSHDOWN", Some("off"))], &setup, sql);
+    let pushdown_on = rows_with_env(&[("WB_CTE_UNION_AGG_PUSHDOWN", None)], &setup, sql);
+    let pushdown_off = rows_with_env(&[("WB_CTE_UNION_AGG_PUSHDOWN", Some("off"))], &setup, sql);
     assert_eq!(
         pushdown_on, pushdown_off,
         "pushdown must preserve semantics"
@@ -209,8 +209,8 @@ fn materialized_grouped_numeric_native_state_matches_scalar_oracle() {
         HAVING SUM(amount) > 0 \
         ORDER BY g, h";
 
-    let native = rows_with_env(&[("MYDB_VECTORIZED", Some("on"))], &setup, sql);
-    let oracle = rows_with_env(&[("MYDB_VECTORIZED", Some("off"))], &setup, sql);
+    let native = rows_with_env(&[("WB_VECTORIZED", Some("on"))], &setup, sql);
+    let oracle = rows_with_env(&[("WB_VECTORIZED", Some("off"))], &setup, sql);
     assert_eq!(
         native, oracle,
         "native grouped numeric aggregate must match scalar state oracle"
@@ -270,16 +270,16 @@ fn hash_join_grouped_fused_aggregate_having_sum_matches_legacy() {
 
     let fused = rows_with_env(
         &[
-            ("MYDB_HASH_JOIN_GROUP_AGG_FUSED", Some("1")),
-            ("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None),
+            ("WB_HASH_JOIN_GROUP_AGG_FUSED", Some("1")),
+            ("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None),
         ],
         &setup,
         sql,
     );
     let legacy = rows_with_env(
         &[
-            ("MYDB_HASH_JOIN_GROUP_AGG_FUSED", Some("1")),
-            ("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", Some("1")),
+            ("WB_HASH_JOIN_GROUP_AGG_FUSED", Some("1")),
+            ("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", Some("1")),
         ],
         &setup,
         sql,
@@ -307,9 +307,9 @@ fn derived_union_all_implicit_aggregate_streams_without_materialising_union() {
             SELECT v + 1 AS amount FROM b \
         ) u";
 
-    let fast = rows_with_env(&[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
+    let fast = rows_with_env(&[("WB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
     let old = rows_with_env(
-        &[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
+        &[("WB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
         &setup,
         sql,
     );
@@ -348,9 +348,9 @@ fn derived_union_all_grouped_aggregate_streams_and_preserves_alias_mapping() {
         GROUP BY g \
         ORDER BY g";
 
-    let fast = rows_with_env(&[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
+    let fast = rows_with_env(&[("WB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
     let old = rows_with_env(
-        &[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
+        &[("WB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
         &setup,
         sql,
     );
@@ -387,9 +387,9 @@ fn derived_union_all_empty_implicit_aggregate_matches_materialised_path() {
             SELECT v FROM b \
         ) u";
 
-    let fast = rows_with_env(&[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
+    let fast = rows_with_env(&[("WB_DERIVED_UNION_AGG_PUSHDOWN", None)], &setup, sql);
     let old = rows_with_env(
-        &[("MYDB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
+        &[("WB_DERIVED_UNION_AGG_PUSHDOWN", Some("off"))],
         &setup,
         sql,
     );
@@ -410,8 +410,8 @@ fn derived_select_grouped_aggregate_streaming_fallback_matches_materialised_path
         GROUP BY g \
         ORDER BY g";
 
-    let streaming = rows_with_env(&[("MYDB_DERIVED_STREAM_AGG", None)], &setup, sql);
-    let materialised = rows_with_env(&[("MYDB_DERIVED_STREAM_AGG", Some("off"))], &setup, sql);
+    let streaming = rows_with_env(&[("WB_DERIVED_STREAM_AGG", None)], &setup, sql);
+    let materialised = rows_with_env(&[("WB_DERIVED_STREAM_AGG", Some("off"))], &setup, sql);
     assert_eq!(streaming, materialised);
     assert_eq!(streaming.len(), 2);
 }
@@ -434,9 +434,9 @@ fn multi_use_cte_only_in_in_subqueries_can_defer_materialisation() {
             SELECT id FROM fact_b WHERE k IN (SELECT k FROM kept) \
         ) u";
 
-    let deferred = rows_with_env(&[("MYDB_CTE_INLINE_IN_SUBQUERY_MULTI", None)], &setup, sql);
+    let deferred = rows_with_env(&[("WB_CTE_INLINE_IN_SUBQUERY_MULTI", None)], &setup, sql);
     let materialised = rows_with_env(
-        &[("MYDB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off"))],
+        &[("WB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off"))],
         &setup,
         sql,
     );
@@ -457,19 +457,15 @@ fn independent_ctes_parallel_materialize_matches_serial() {
              bx AS (SELECT k, COUNT(*) c FROM b GROUP BY k) \
         SELECT SUM(s + c) FROM ax, bx WHERE ax.k = bx.k";
 
-    let parallel = rows_with_env(&[("MYDB_CTE_PARALLEL_MATERIALIZE", None)], &setup, sql);
-    let serial = rows_with_env(
-        &[("MYDB_CTE_PARALLEL_MATERIALIZE", Some("off"))],
-        &setup,
-        sql,
-    );
+    let parallel = rows_with_env(&[("WB_CTE_PARALLEL_MATERIALIZE", None)], &setup, sql);
+    let serial = rows_with_env(&[("WB_CTE_PARALLEL_MATERIALIZE", Some("off"))], &setup, sql);
     assert_eq!(parallel, serial);
     assert!(matches!(&parallel[0][0], Value::DecimalCompact(63, 0)));
 }
 
 /// O3: a no-GROUP-BY aggregate over a `UNION ALL` of ≥2 branches runs the
 /// branches in parallel and merges per-branch partial accumulators. The result
-/// must be byte-identical to the serial path (`MYDB_UNION_AGG_PARALLEL=off`)
+/// must be byte-identical to the serial path (`WB_UNION_AGG_PARALLEL=off`)
 /// across several aggregate kinds (SUM/COUNT/AVG/MIN/MAX) and a branch-local
 /// WHERE filter.
 #[test]
@@ -490,8 +486,8 @@ fn union_all_implicit_aggregate_parallel_matches_serial() {
             UNION ALL \
             SELECT q, p FROM c WHERE p > 5 \
         ) u";
-    let parallel = rows_with_env(&[("MYDB_UNION_AGG_PARALLEL", None)], &setup, sql);
-    let serial = rows_with_env(&[("MYDB_UNION_AGG_PARALLEL", Some("off"))], &setup, sql);
+    let parallel = rows_with_env(&[("WB_UNION_AGG_PARALLEL", None)], &setup, sql);
+    let serial = rows_with_env(&[("WB_UNION_AGG_PARALLEL", Some("off"))], &setup, sql);
     assert_eq!(parallel, serial, "parallel union-agg must match serial");
     // Sanity on the aggregate (all rows have p>5 except c's (7,5),(1,1),(2,2)):
     // a: 2*10+3*20+5*30+1*40 = 270; b: 4*15+6*25+2*35 = 280; c: 8*45+9*55 = 855
@@ -508,7 +504,7 @@ fn union_all_implicit_aggregate_parallel_matches_serial() {
 
 /// O1: a multi-reference CTE referenced only via IN-subqueries is inlined into
 /// each consumer only when its estimated base-table scan volume stays under
-/// `MYDB_CTE_INLINE_MAX_SCAN_ROWS`. Above the threshold it must stay in the
+/// `WB_CTE_INLINE_MAX_SCAN_ROWS`. Above the threshold it must stay in the
 /// materialise-once set (the q14 `cross_items` case) instead of being
 /// recomputed once per consumer.
 #[test]
@@ -527,7 +523,7 @@ fn in_subquery_multi_cte_inline_is_gated_by_scan_volume() {
         let mut ctes = w.ctes;
         let mut body = *w.body;
         with_test_env(
-            &[("MYDB_CTE_INLINE_MAX_SCAN_ROWS", Some(max_scan_rows))],
+            &[("WB_CTE_INLINE_MAX_SCAN_ROWS", Some(max_scan_rows))],
             || {
                 crate::engine::executor::cte::apply_pre_materialization_rewrites(
                     engine.database(),
@@ -936,13 +932,9 @@ fn q23_second_statement_derived_union_order_columns_resolve() {
         ORDER BY c_last_name, c_first_name, sales \
         LIMIT 100";
 
-    let rows = rows_with_env(
-        &[("MYDB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN", None)],
-        &setup,
-        sql,
-    );
+    let rows = rows_with_env(&[("WB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN", None)], &setup, sql);
     let old = rows_with_env(
-        &[("MYDB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN", Some("off"))],
+        &[("WB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN", Some("off"))],
         &setup,
         sql,
     );
@@ -952,7 +944,7 @@ fn q23_second_statement_derived_union_order_columns_resolve() {
 
 #[test]
 fn session_cte_result_cache_is_permanently_disabled() {
-    with_test_env(&[("MYDB_CTE_RESULT_CACHE", None)], || {
+    with_test_env(&[("WB_CTE_RESULT_CACHE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut session = SessionContext::default();
@@ -978,7 +970,7 @@ fn session_cte_result_cache_is_permanently_disabled() {
 
 #[test]
 fn session_cte_result_cache_invalidates_after_commit_frontier_moves() {
-    with_test_env(&[("MYDB_CTE_RESULT_CACHE", Some("on"))], || {
+    with_test_env(&[("WB_CTE_RESULT_CACHE", Some("on"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut session = SessionContext::default();
@@ -1020,9 +1012,9 @@ fn session_cte_result_cache_uses_default_byte_budget_for_large_row_counts() {
         &[
             // Keep the gate explicit so the byte budget is the only admission
             // variable exercised by this test.
-            ("MYDB_CTE_RESULT_CACHE", Some("on")),
-            ("MYDB_CTE_RESULT_CACHE_ROWS", None),
-            ("MYDB_CTE_RESULT_CACHE_MB", None),
+            ("WB_CTE_RESULT_CACHE", Some("on")),
+            ("WB_CTE_RESULT_CACHE_ROWS", None),
+            ("WB_CTE_RESULT_CACHE_MB", None),
         ],
         || {
             let dir = tempfile::tempdir().unwrap();
@@ -1075,8 +1067,8 @@ fn cte_spill_with_multi_column_string_values_round_trips() {
         WITH renamed AS (SELECT id, s, n FROM src) \
         SELECT id, s, n FROM renamed ORDER BY id";
 
-    let in_mem = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
-    let spilled = rows_with_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
+    let in_mem = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", None)], &setup, sql);
+    let spilled = rows_with_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], &setup, sql);
     assert_eq!(in_mem, spilled);
     assert_eq!(in_mem.len(), 6);
     // Spot-check rows 2 and 3 (NULL on different columns).

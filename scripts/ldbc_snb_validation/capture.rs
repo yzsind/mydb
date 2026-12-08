@@ -3,10 +3,10 @@ mod file_export;
 #[cfg(native_snapshot)]
 mod native_snapshot;
 
-use mydb::engine::{QueryResponse, SessionContext, StorageQueryEngine};
-use mydb::storage::{Database, IndexKey, IsolationLevel, KeyPart, RowId, TableSchema, TxnView};
-use mydb::types::{QueryError, Value};
-use mydb::wal::{decode_frame_for_replication, WalPayload, WalReader};
+use wodenbase::engine::{QueryResponse, SessionContext, StorageQueryEngine};
+use wodenbase::storage::{Database, IndexKey, IsolationLevel, KeyPart, RowId, TableSchema, TxnView};
+use wodenbase::types::{QueryError, Value};
+use wodenbase::wal::{decode_frame_for_replication, WalPayload, WalReader};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -127,11 +127,11 @@ fn inline_edge_labels<'a>(
 }
 
 fn write_io(error: io::Error) -> QueryError {
-    mydb::error::catalog::ER_GET_ERRNO.error(format!("graph export: {error}"))
+    wodenbase::error::catalog::ER_GET_ERRNO.error(format!("graph export: {error}"))
 }
 
 const MAX_ELEMENT_ID: u64 = 100_000_000;
-const GRAPH_TABLE: &str = "__mydb_graph_snb";
+const GRAPH_TABLE: &str = "__wb_graph_snb";
 
 fn element_id(value: &Value) -> io::Result<u32> {
     let id = number(value);

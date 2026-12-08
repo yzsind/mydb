@@ -1,4 +1,4 @@
--- TPC-DS Query 13 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 13 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select avg(ss_quantity)
        ,avg(ss_ext_sales_price)
        ,avg(ss_ext_wholesale_cost)

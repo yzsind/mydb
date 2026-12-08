@@ -2,7 +2,7 @@ use crate::util::fast_hash::fnv1a_64;
 // Read-only lock-manager snapshots for
 // `performance_schema.data_locks` / `performance_schema.data_lock_waits`.
 //
-// mydb's transaction manager tracks row locks (shared/exclusive, Oracle-TX
+// wodenbase's transaction manager tracks row locks (shared/exclusive, Oracle-TX
 // style), table intent locks (IS/IX/S/SIX/X), unique-key locks, and a
 // wait-for graph between transactions. These methods take a single read lock
 // on the manager and project that live state into the column shapes the two
@@ -11,13 +11,13 @@ use crate::util::fast_hash::fnv1a_64;
 // the SELECT path.
 //
 // Honesty notes (per CLAUDE.md):
-// * `ENGINE` is reported as `MYDB` — these are mydb's own locks, not an
+// * `ENGINE` is reported as `WB` — these are wodenbase's own locks, not an
 //   InnoDB emulation.
 // * `ENGINE_TRANSACTION_ID` is the authoritative identity; mapping a lock back
 //   to the owning *connection* (`THREAD_ID`) happens one layer up, in the
 //   performance_schema producer, by joining transaction ids against the
 //   session registry.
-// * `INDEX_NAME` is `NULL` for row locks (mydb locks heap rows, not index
+// * `INDEX_NAME` is `NULL` for row locks (wodenbase locks heap rows, not index
 //   records); `LOCK_DATA` carries the physical row locator
 //   (`page:slot:generation`).
 

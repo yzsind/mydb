@@ -171,7 +171,7 @@ class SourceWalTests(unittest.TestCase):
         self.version = recovery.wal_format_version()
 
     def write_wal(self, records, version=None):
-        header = struct.pack('<8sIQQQ16sII', b'MYDBWAL1',
+        header = struct.pack('<8sIQQQ16sII', b'WBWAL1\0\0',
                              self.version if version is None else version,
                              0, 0, 0, bytes(16), 64, 0)
         self.wal.write_bytes(header + struct.pack('<I', zlib.crc32(header)) + records)

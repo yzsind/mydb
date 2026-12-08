@@ -4,8 +4,8 @@ mod build_metadata;
 use std::env;
 use std::process::Command;
 
-const OS_OVERRIDE: &str = "MYDB_BUILD_VERSION_COMPILE_OS";
-const MACHINE_OVERRIDE: &str = "MYDB_BUILD_VERSION_COMPILE_MACHINE";
+const OS_OVERRIDE: &str = "WB_BUILD_VERSION_COMPILE_OS";
+const MACHINE_OVERRIDE: &str = "WB_BUILD_VERSION_COMPILE_MACHINE";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -39,10 +39,10 @@ fn main() {
     let compile_machine = build_override(MACHINE_OVERRIDE)
         .unwrap_or_else(|| build_metadata::mysql_compile_machine(&target_os, &target_arch));
 
-    println!("cargo:rustc-env=MYDB_VERSION_COMPILE_OS={compile_os}");
-    println!("cargo:rustc-env=MYDB_VERSION_COMPILE_MACHINE={compile_machine}");
+    println!("cargo:rustc-env=WB_VERSION_COMPILE_OS={compile_os}");
+    println!("cargo:rustc-env=WB_VERSION_COMPILE_MACHINE={compile_machine}");
     println!(
-        "cargo:rustc-env=MYDB_BUILD_DATE={}",
+        "cargo:rustc-env=WB_BUILD_DATE={}",
         chrono::Local::now().format("%Y%m%d")
     );
 }

@@ -3,8 +3,8 @@
 //! `run_inlj_outer_chunks` when `inlj_outer_parallelism > 1`).
 //!
 //! Differential strategy: same query, same data, run twice — once with
-//! parallelism forced ON (`MYDB_INLJ_OUTER_PARALLELISM=4`) and once
-//! forced OFF (`MYDB_INLJ_OUTER_PARALLELISM=1`). The result rows must
+//! parallelism forced ON (`WB_INLJ_OUTER_PARALLELISM=4`) and once
+//! forced OFF (`WB_INLJ_OUTER_PARALLELISM=1`). The result rows must
 //! be identical after ORDER BY.
 //!
 //! Trigger conditions for the parallel covering path (per `plan.rs:9482-9540`):
@@ -105,8 +105,8 @@ fn covering_inlj_parallel_vs_serial_inner_join_match() {
                INNER JOIN inner_t ON inner_t.k = outer_t.k \
                GROUP BY outer_t.id \
                ORDER BY outer_t.id";
-    let serial = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
-    let parallel = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
+    let serial = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
+    let parallel = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
     assert_eq!(
         serial, parallel,
         "parallel covering INLJ diverged from serial"
@@ -128,8 +128,8 @@ fn covering_inlj_parallel_left_join_preserves_unmatched_outer() {
                LEFT JOIN inner_t ON inner_t.k = outer_t.k AND inner_t.k = 64 \
                GROUP BY outer_t.id \
                ORDER BY outer_t.id";
-    let serial = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
-    let parallel = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
+    let serial = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
+    let parallel = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
     assert_eq!(serial, parallel);
     // All outer rows preserved, 0 matches each.
     assert_eq!(serial.len(), 256);
@@ -146,8 +146,8 @@ fn covering_inlj_parallel_semi_join_via_exists_matches_serial() {
     let sql = "SELECT outer_t.id FROM outer_t \
                WHERE EXISTS (SELECT 1 FROM inner_t WHERE inner_t.k = outer_t.k) \
                ORDER BY outer_t.id";
-    let serial = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
-    let parallel = rows_with_env(&[("MYDB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
+    let serial = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("1"))], &setup, sql);
+    let parallel = rows_with_env(&[("WB_INLJ_OUTER_PARALLELISM", Some("4"))], &setup, sql);
     assert_eq!(serial, parallel);
     // Every outer row's k (0..15) has matches → all 256 outer rows kept.
     assert_eq!(serial.len(), 256);
@@ -166,11 +166,11 @@ fn noncovering_inlj_post_probe_parallel_matches_serial() {
                ORDER BY probe_outer.id, probe_inner.id";
     let serial = rows_with_env(
         &[
-            ("MYDB_INLJ_OUTER_PARALLELISM", Some("1")),
-            ("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
-            ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1")),
-            ("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("0")),
-            ("MYDB_INLJ_PROBE_TASK_ROWS", Some("128")),
+            ("WB_INLJ_OUTER_PARALLELISM", Some("1")),
+            ("WB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
+            ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1")),
+            ("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("0")),
+            ("WB_INLJ_PROBE_TASK_ROWS", Some("128")),
         ],
         &setup,
         sql,
@@ -179,11 +179,11 @@ fn noncovering_inlj_post_probe_parallel_matches_serial() {
         .load(Ordering::Relaxed);
     let parallel = rows_with_env(
         &[
-            ("MYDB_INLJ_OUTER_PARALLELISM", Some("4")),
-            ("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
-            ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1")),
-            ("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("0")),
-            ("MYDB_INLJ_PROBE_TASK_ROWS", Some("128")),
+            ("WB_INLJ_OUTER_PARALLELISM", Some("4")),
+            ("WB_INLJ_OUTER_PARALLEL_THRESHOLD", Some("100000")),
+            ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1")),
+            ("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("0")),
+            ("WB_INLJ_PROBE_TASK_ROWS", Some("128")),
         ],
         &setup,
         sql,

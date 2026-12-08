@@ -405,7 +405,7 @@ impl Memory {
     }
 
     pub(crate) fn grow(&mut self, bytes: usize) -> Result<(), QueryError> {
-        let cap = env_limit("MYDB_AI_MEMORY_LIMIT_MB", 128).saturating_mul(1024 * 1024);
+        let cap = env_limit("WB_AI_MEMORY_LIMIT_MB", 128).saturating_mul(1024 * 1024);
         MEMORY
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes).filter(|v| *v <= cap)
@@ -430,7 +430,7 @@ impl Memory {
         bytes: usize,
         mut charge: crate::engine::executor::mem_budget::ScopedCharge,
     ) -> Result<Arc<Self>, QueryError> {
-        let cap = env_limit("MYDB_AI_MEMORY_LIMIT_MB", 128).saturating_mul(1024 * 1024);
+        let cap = env_limit("WB_AI_MEMORY_LIMIT_MB", 128).saturating_mul(1024 * 1024);
         MEMORY
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes).filter(|next| *next <= cap)

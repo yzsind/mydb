@@ -139,7 +139,7 @@ fn custom_error_rows_share_exact_suffix_across_all_dimensions() {
         &global[0][..5],
         &[
             Value::Int(60_000),
-            s("MYDB_ER_USER_DEFINED_CONDITION"),
+            s("WB_ER_USER_DEFINED_CONDITION"),
             s("45001"),
             Value::UInt(2),
             Value::UInt(1)

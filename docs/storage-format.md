@@ -1,6 +1,6 @@
 # Data Directory, Persistence, and Recovery
 
-This guide explains the files in a mydb data directory, their operational roles,
+This guide explains the files in a wodenbase data directory, their operational roles,
 and the boundaries of crash recovery. For supported sizes and configuration,
 see [Server Limits](limits.md) and [Startup Configuration](configuration.md).
 
@@ -31,8 +31,8 @@ backups from an earlier preview format. See
 The following are the canonical paths; files are created on demand, and not every data directory contains every item.
 
 ```text
-<MYDB_DATA_DIR>/
-├── mydb.lock
+<WB_DATA_DIR>/
+├── wodenbase.lock
 ├── objects/
 │   ├── tables/<storage_id>/
 │   │   ├── <generation>.heap
@@ -109,7 +109,7 @@ commit. Its power-loss guarantee depends on storage honoring synchronization
 requests. Other durability modes trade guarantees for throughput; see
 [durability configuration](configuration.md).
 
-Undo remains necessary with `mydb_undo_retention_ms=0`: active transactions and
+Undo remains necessary with `wb_undo_retention_ms=0`: active transactions and
 snapshots still need rollback and older row versions. Large values may remain
 allocated while old versions refer to them. Purge and compaction reclaim space
 only after the applicable safety horizons have passed. See
@@ -145,4 +145,4 @@ Use [Reporting Issues](reporting-issues.md) when recovery fails explicitly.
 - [SQL ROWID](rowid.md)
 - [Hardware and OS Requirements](hardware-and-os-requirements.md)
 
-Use [Changing MyDB Versions](changing-versions.md) for format checks, logical reload, validation and rollback planning.
+Use [Changing wodenbase Versions](changing-versions.md) for format checks, logical reload, validation and rollback planning.

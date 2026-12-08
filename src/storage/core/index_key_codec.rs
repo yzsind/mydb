@@ -691,7 +691,7 @@ mod index_key_codec_tests {
                 schema: vec![ParamTarget::String],
                 samples: vec![
                     IndexKey::from(vec![KeyPart::String("".into())]),
-                    IndexKey::from(vec![KeyPart::String("hello mydb".into())]),
+                    IndexKey::from(vec![KeyPart::String("hello wodenbase".into())]),
                     IndexKey::from(vec![KeyPart::String("中文字符".into())]),
                 ],
             },

@@ -247,7 +247,7 @@ fn fk_self_reference_cascade_chain() {
 fn fk_cascade_depth_limit() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    std::env::set_var("MYDB_FK_MAX_DEPTH", "8");
+    std::env::set_var("WB_FK_MAX_DEPTH", "8");
     engine
         .execute(
             "CREATE TABLE chain (\
@@ -268,7 +268,7 @@ fn fk_cascade_depth_limit() {
         .execute("DELETE FROM chain WHERE id = 1")
         .unwrap_err();
     assert_eq!(err.code(), 3008, "{}", err.message());
-    std::env::remove_var("MYDB_FK_MAX_DEPTH");
+    std::env::remove_var("WB_FK_MAX_DEPTH");
     // Whole statement rolled back — nothing deleted.
     let n = rows(engine.execute("SELECT COUNT(*) FROM chain").unwrap());
     assert_eq!(n[0][0], Value::Int(20));
@@ -1204,7 +1204,7 @@ fn fk_rename_column_propagates_to_constraint() {
     engine.execute("INSERT INTO child VALUES (13, 2)").unwrap();
 }
 
-/// B8 — a `MATCH` clause parses and is accepted (InnoDB ignores it; mydb
+/// B8 — a `MATCH` clause parses and is accepted (InnoDB ignores it; wodenbase
 /// implements MATCH SIMPLE) rather than erroring or being dropped by a
 /// non-irrefutable destructure.
 #[test]
@@ -1229,17 +1229,17 @@ fn fk_match_clause_accepted() {
 }
 
 /// G1 — the cascade depth backstop is runtime-tunable via
-/// `SET GLOBAL mydb_fk_max_depth`.
+/// `SET GLOBAL wb_fk_max_depth`.
 #[test]
 fn fk_max_depth_sysvar_runtime_tunable() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     // Readable and writable.
-    engine.execute("SET GLOBAL mydb_fk_max_depth = 7").unwrap();
-    let v = rows(engine.execute("SELECT @@global.mydb_fk_max_depth").unwrap());
+    engine.execute("SET GLOBAL wb_fk_max_depth = 7").unwrap();
+    let v = rows(engine.execute("SELECT @@global.wb_fk_max_depth").unwrap());
     assert_eq!(v[0][0].to_display_string(), "7");
     // Restore a sane default for other tests sharing the process.
-    engine.execute("SET GLOBAL mydb_fk_max_depth = 64").unwrap();
+    engine.execute("SET GLOBAL wb_fk_max_depth = 64").unwrap();
 }
 
 /// B5 — a string FK whose child/parent columns have different collations is

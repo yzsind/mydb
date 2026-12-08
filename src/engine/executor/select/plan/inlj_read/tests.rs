@@ -18,7 +18,7 @@ fn inlj_read_tasks_preserve_pages_order_parameters_and_filtering() {
     let db = Arc::new(Database::open(dir.path()).unwrap());
     let txn = TxnView::read_only(0, crate::storage::IsolationLevel::ReadCommitted);
     for degree in [2, 4] {
-        crate::util::env::with_vars(&[("MYDB_INLJ_PROBE_TASK_ROWS", Some("128"))], || {
+        crate::util::env::with_vars(&[("WB_INLJ_PROBE_TASK_ROWS", Some("128"))], || {
             crate::engine::params::with_auto_params(vec![Value::Int(37)], || {
                 let caller = std::thread::current().id();
                 let output = read_inlj_row_tasks(&db, txn, &rows, degree, "test worker", |chunk| {
@@ -56,8 +56,8 @@ fn inlj_read_workers_join_on_error_and_observe_cancellation() {
     let txn = TxnView::read_only(0, crate::storage::IsolationLevel::ReadCommitted);
     crate::util::env::with_vars(
         &[
-            ("MYDB_INLJ_PROBE_PARALLELISM", Some("4")),
-            ("MYDB_INLJ_PROBE_TASK_ROWS", Some("128")),
+            ("WB_INLJ_PROBE_PARALLELISM", Some("4")),
+            ("WB_INLJ_PROBE_TASK_ROWS", Some("128")),
         ],
         || {
             let active = std::sync::atomic::AtomicUsize::new(0);

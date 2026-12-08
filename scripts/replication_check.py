@@ -28,7 +28,7 @@ def query(connection, sql, parameters=None):
 
 def source_position(connection, physical=False):
     if physical:
-        rows = query(connection, 'SHOW MYDB MASTER STATUS')
+        rows = query(connection, 'SHOW WB MASTER STATUS')
         if len(rows) != 1:
             raise ValueError('source must report exactly one physical replication status')
         return int(rows[0]['Current_LSN'])
@@ -65,7 +65,7 @@ def wait_applied(connection, expected, timeout, physical=False):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError('catchup timeout must be positive and finite')
     deadline = time.monotonic() + timeout
-    command = 'SHOW MYDB REPLICA STATUS' if physical else 'SHOW REPLICA STATUS'
+    command = 'SHOW WB REPLICA STATUS' if physical else 'SHOW REPLICA STATUS'
     last = None
     while True:
         rows = query(connection, command)

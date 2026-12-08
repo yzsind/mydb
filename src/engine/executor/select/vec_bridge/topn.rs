@@ -2015,7 +2015,7 @@ impl StatsProvenCountTopKBatchOperator<'_> {
             && candidates
                 .get(self.k)
                 .is_none_or(|candidate| kth_count.is_some_and(|count| candidate.count < count));
-        if crate::util::env::var("MYDB_DEBUG_COUNT_TOPK_PROOF").is_ok() {
+        if crate::util::env::var("WB_DEBUG_COUNT_TOPK_PROOF").is_ok() {
             eprintln!(
                 "stats-proven COUNT Top-K: kth={} residual_upper={} candidates={} rows={} overflow={} proven={}",
                 candidates

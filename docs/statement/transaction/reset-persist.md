@@ -23,7 +23,7 @@ The managed file is mysqld-auto.cnf under the data directory. RESET PERSIST with
 ## Examples
 
 ```sql
-RESET PERSIST mydb_buffer_pool_pages;
+RESET PERSIST wb_buffer_pool_pages;
 RESET PERSIST IF EXISTS obsolete_variable;
 RESET PERSIST;
 ```

@@ -422,7 +422,7 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         "undo_io_scan_ns_total" => db.undo_io_latency_snapshot().8.to_string(),
         "undo_disk_cap_softfail_warns_emitted" => db.undo_disk_cap_softfail_warns_emitted().to_string(),
         // P1/6 — number of rollback-segment shards in use. Equal to
-        // `MYDB_UNDO_WRITE_SHARDS` (default 8); operators read this
+        // `WB_UNDO_WRITE_SHARDS` (default 8); operators read this
         // to confirm sharding is live before tuning the env.
         "undo_write_shards" => db.undo_shard_count().to_string(),
         // Server-side cursor counters (COM_STMT_EXECUTE with
@@ -432,35 +432,35 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         // counters are the protective signals — non-zero values mean
         // either the idle-timeout fired or the per-session / global
         // cap was hit, both of which are worth investigating.
-        "mydb_cursors_active" => crate::engine::cursor_registry::global() .active_count() .to_string(),
-        "mydb_cursors_opened_total" =>
+        "wb_cursors_active" => crate::engine::cursor_registry::global() .active_count() .to_string(),
+        "wb_cursors_opened_total" =>
             crate::engine::cursor_registry::global() .stats() .opened_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_cursors_closed_total" =>
+        "wb_cursors_closed_total" =>
             crate::engine::cursor_registry::global() .stats() .closed_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_cursors_rows_fetched_total" =>
+        "wb_cursors_rows_fetched_total" =>
             crate::engine::cursor_registry::global() .stats() .rows_fetched_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_cursors_evicted_idle_total" =>
+        "wb_cursors_evicted_idle_total" =>
             crate::engine::cursor_registry::global() .stats() .evicted_idle_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_cursors_rejected_session_cap_total" =>
+        "wb_cursors_rejected_session_cap_total" =>
             crate::engine::cursor_registry::global() .stats() .rejected_session_cap .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_cursors_rejected_global_cap_total" =>
+        "wb_cursors_rejected_global_cap_total" =>
             crate::engine::cursor_registry::global() .stats() .rejected_global_cap .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
         // SQL-level cursors opened by `DECLARE <name> CURSOR FOR ...`.
         // Same shape as the prepared-cursor counters above; presented
         // separately so an operator can tell which surface is generating
         // pressure.
-        "mydb_named_cursors_active" => crate::engine::cursor_registry::named_active_count().to_string(),
-        "mydb_named_cursors_opened_total" =>
+        "wb_named_cursors_active" => crate::engine::cursor_registry::named_active_count().to_string(),
+        "wb_named_cursors_opened_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .opened_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_named_cursors_closed_total" =>
+        "wb_named_cursors_closed_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .closed_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_named_cursors_rows_fetched_total" =>
+        "wb_named_cursors_rows_fetched_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .rows_fetched_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_named_cursors_evicted_idle_total" =>
+        "wb_named_cursors_evicted_idle_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .evicted_idle_total .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_named_cursors_rejected_session_cap_total" =>
+        "wb_named_cursors_rejected_session_cap_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .rejected_session_cap .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
-        "mydb_named_cursors_rejected_global_cap_total" =>
+        "wb_named_cursors_rejected_global_cap_total" =>
             crate::engine::cursor_registry::named_stats_snapshot() .rejected_global_cap .load(std::sync::atomic::Ordering::Relaxed) .to_string(),
         "group_commit_us" => status.group_commit_us.to_string(),
         "group_commit_adaptive" => u8::from(status.group_commit_adaptive).to_string(),
@@ -631,7 +631,7 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
             format!( "{:.2}", crate::engine::expr_program::expr_program_stats().legacy_fallback_pct() ),
         // Function-input compile caches (regex patterns / JSON paths) and
         // the column-metadata intern pool gauge — see
-        // information_schema.MYDB_CACHES for the unified view.
+        // information_schema.WB_CACHES for the unified view.
         "func_cache_regex_hits" => crate::engine::func_cache::stats().regex_hits.to_string(),
         "func_cache_regex_misses" => crate::engine::func_cache::stats().regex_misses.to_string(),
         "func_cache_json_path_hits" => crate::engine::func_cache::stats() .json_path_hits .to_string(),
@@ -974,7 +974,7 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         "memory_reclaim_allocator_bytes" => admission_reclaim.allocator_bytes.to_string(),
         "memory_oom_after_reclaim" => admission_reclaim.oom_after_retry.to_string(),
         // PGA-style work-area arbiter summary. The advisor view
-        // `information_schema.MYDB_MEMORY_ADVISOR` breaks each of
+        // `information_schema.WB_MEMORY_ADVISOR` breaks each of
         // these out one-per-row with explanatory text.
         "memory_target_bytes" => crate::engine::executor::mem_budget::memory_target_bytes().to_string(),
         "memory_soft_target_configured_bytes" =>
@@ -1146,12 +1146,12 @@ pub(super) fn collect(db: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// HNSW vector-index section for `information_schema.MYDB_ENGINE_STATUS`: a `hnsw_indexes`
+/// HNSW vector-index section for `information_schema.WB_ENGINE_STATUS`: a `hnsw_indexes`
 /// count header plus one packed-value row per index. Warm indexes report live
 /// runtime stats (node counts, stale ratio, backend, persisted LSN); cold
 /// (never-queried) indexes report their catalog build parameters with a
 /// `(cold — not yet built)` marker. Shares its data source with
-/// `information_schema.MYDB_VECTOR_INDEXES`.
+/// `information_schema.WB_VECTOR_INDEXES`.
 fn hnsw_status_rows(db: &Database) -> Vec<(String, String)> {
     use crate::storage::naming::normalize_name;
     let runtime = db.vector_index_runtime_stats();

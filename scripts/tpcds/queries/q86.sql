@@ -1,4 +1,4 @@
--- TPC-DS Query 86 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 86 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
     sum(ws_net_paid) as total_sum
    ,i_category

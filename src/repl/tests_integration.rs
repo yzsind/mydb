@@ -1,4 +1,4 @@
-//! End-to-end integration tests for the mydb-native physical
+//! End-to-end integration tests for the wodenbase-native physical
 //! replication stack: spin up a master service + a replica receiver in
 //! the same process, exchange WAL records, and verify on-disk WAL
 //! convergence + slot/progress accounting.
@@ -28,7 +28,7 @@ struct Master {
 /// fixture.
 fn fresh_database_tempdir() -> TempDir {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).expect("tempdir");
-    std::fs::write(dir.path().join(".mydb-test-fresh-data-dir"), []).unwrap();
+    std::fs::write(dir.path().join(".wodenbase-test-fresh-data-dir"), []).unwrap();
     dir
 }
 
@@ -1130,7 +1130,7 @@ mod online_apply {
         assert_eq!(table_rows, vec![vec![Value::Int(2)]]);
         let metadata = poll_select_rows(
             &replica_engine,
-            "SELECT TABLE_ROWS,MODIFIED_ROWS FROM information_schema.MYDB_STATS_HEALTH \
+            "SELECT TABLE_ROWS,MODIFIED_ROWS FROM information_schema.WB_STATS_HEALTH \
              WHERE TABLE_SCHEMA='test' AND TABLE_NAME='t'",
             1,
             5_000,
@@ -1188,15 +1188,15 @@ mod online_apply {
         impl Drop for Environment {
             fn drop(&mut self) {
                 if let Some(old) = &self.0 {
-                    std::env::set_var("MYDB_VECTOR_STORAGE", old);
+                    std::env::set_var("WB_VECTOR_STORAGE", old);
                 } else {
-                    std::env::remove_var("MYDB_VECTOR_STORAGE");
+                    std::env::remove_var("WB_VECTOR_STORAGE");
                 }
             }
         }
-        let _environment = Environment(std::env::var("MYDB_VECTOR_STORAGE").ok());
+        let _environment = Environment(std::env::var("WB_VECTOR_STORAGE").ok());
         for backend in ["memory", "paged"] {
-            std::env::set_var("MYDB_VECTOR_STORAGE", backend);
+            std::env::set_var("WB_VECTOR_STORAGE", backend);
             let (source, _source_dir, service) = build_master_engine().await;
             let (replica, _replica_dir, mut lifecycle, _status) =
                 spawn_replica(service.bind_addr()).await;
@@ -1437,15 +1437,15 @@ mod online_apply {
         impl Drop for Environment {
             fn drop(&mut self) {
                 if let Some(old) = &self.0 {
-                    std::env::set_var("MYDB_VECTOR_STORAGE", old);
+                    std::env::set_var("WB_VECTOR_STORAGE", old);
                 } else {
-                    std::env::remove_var("MYDB_VECTOR_STORAGE");
+                    std::env::remove_var("WB_VECTOR_STORAGE");
                 }
             }
         }
-        let _environment = Environment(std::env::var("MYDB_VECTOR_STORAGE").ok());
+        let _environment = Environment(std::env::var("WB_VECTOR_STORAGE").ok());
         for backend in ["memory", "paged"] {
-            std::env::set_var("MYDB_VECTOR_STORAGE", backend);
+            std::env::set_var("WB_VECTOR_STORAGE", backend);
             let (source, _source_dir, service) = build_master_engine().await;
             let (replica, _replica_dir, mut lifecycle, _status) =
                 spawn_replica(service.bind_addr()).await;
@@ -1755,7 +1755,7 @@ mod online_apply {
                 build_master_engine_with_background_workers(false).await;
             source
                 .database_for_replication()
-                .set_recyclebin_variable("mydb_recyclebin", 0)
+                .set_recyclebin_variable("wb_recyclebin", 0)
                 .unwrap();
             let (replica, _replica_dir, mut lifecycle, status) =
                 spawn_replica(service.bind_addr()).await;
@@ -2556,7 +2556,7 @@ mod online_apply {
         assert_eq!(
             poll_select_exact(
                 &replica,
-                &format!("SELECT id,LENGTH(v) FROM __mydb_recyclebin__.{name}"),
+                &format!("SELECT id,LENGTH(v) FROM __wb_recyclebin__.{name}"),
                 &expected,
                 5000
             )
@@ -2821,7 +2821,7 @@ mod online_apply {
         .unwrap();
         let me = Arc::clone(&master_engine);
         tokio::task::spawn_blocking(move || {
-            me.execute("SET GLOBAL mydb_zone_map_enabled=OFF").unwrap();
+            me.execute("SET GLOBAL wb_zone_map_enabled=OFF").unwrap();
             me.execute("INSERT INTO zm_phys VALUES (99999,'disabled source')")
                 .unwrap();
         })
@@ -2849,9 +2849,7 @@ mod online_apply {
         let replica_db = Arc::clone(replica_engine.database_for_replication());
         let source = Arc::clone(&master_engine);
         let initial_lsn = tokio::task::spawn_blocking(move || {
-            source
-                .execute("SET GLOBAL mydb_undo_retention_ms=0")
-                .unwrap();
+            source.execute("SET GLOBAL wb_undo_retention_ms=0").unwrap();
             source
                 .execute("CREATE TABLE replica_rr_purge (id INT) ZONE_MAP=OFF")
                 .unwrap();
@@ -3060,7 +3058,7 @@ mod online_apply {
         let source = Arc::clone(&master_engine);
         let initial_lsn = tokio::task::spawn_blocking(move || {
             source
-                .execute("SET GLOBAL mydb_undo_retention_ms=600000")
+                .execute("SET GLOBAL wb_undo_retention_ms=600000")
                 .unwrap();
             source
                 .execute(
@@ -3220,7 +3218,7 @@ mod online_apply {
 }
 
 // ============================================================
-// Receiver lifecycle tests (Item 2): START/STOP MYDB REPLICATION
+// Receiver lifecycle tests (Item 2): START/STOP WB REPLICATION
 // drives a real receiver task against the captured tokio runtime.
 // ============================================================
 
@@ -3232,7 +3230,7 @@ mod lifecycle_tests {
     use crate::repl::config::ReplConfig;
     use crate::repl::master::{self, MasterServiceInit, SlotRegistry};
     use crate::repl::role::{generate_uuid_bytes, generate_uuid_string};
-    use crate::repl::{MydbReplManager, ReceiverLifecycle, Role};
+    use crate::repl::{ReceiverLifecycle, Role, WbReplManager};
     use crate::types::Value;
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::sync::Mutex as StdMutex;
@@ -3244,12 +3242,12 @@ mod lifecycle_tests {
     pub(super) fn build_manager(
         master_addr: std::net::SocketAddr,
         data_dir: std::path::PathBuf,
-    ) -> Arc<MydbReplManager> {
+    ) -> Arc<WbReplManager> {
         if crate::repl::replica::progress::load_progress(&data_dir)
             .unwrap()
             .is_none()
         {
-            std::fs::write(data_dir.join(".mydb-test-fresh-data-dir"), []).unwrap();
+            std::fs::write(data_dir.join(".wodenbase-test-fresh-data-dir"), []).unwrap();
         }
         let engine = Arc::new(
             StorageQueryEngine::open_full(
@@ -3279,7 +3277,7 @@ mod lifecycle_tests {
         };
         let state = crate::repl::role::load(&data_dir).unwrap().unwrap_or(state);
         crate::repl::role::save(&data_dir, &state).unwrap();
-        Arc::new(MydbReplManager {
+        Arc::new(WbReplManager {
             data_dir,
             engine,
             standalone_hint: AtomicBool::new(state.role == Role::Standalone),
@@ -3339,7 +3337,7 @@ mod lifecycle_tests {
         let err = manager.handle_reset_replication().unwrap_err();
         assert_eq!(
             err.code(),
-            crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED.code()
+            crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED.code()
         );
     }
 
@@ -3352,7 +3350,7 @@ mod lifecycle_tests {
         let err = crate::repl::maybe_bootstrap_replica(dir.path())
             .await
             .unwrap_err();
-        assert!(err.message().contains("MYDB_REPL_MASTER_HOST"));
+        assert!(err.message().contains("WB_REPL_MASTER_HOST"));
         assert!(crate::repl::role::load(dir.path()).unwrap().is_some());
     }
 
@@ -3446,7 +3444,7 @@ mod lifecycle_tests {
         }
         assert!(manager.handle_reset_replication().is_err());
         assert!(manager
-            .handle_change_master("CHANGE MYDB MASTER TO HOST='127.0.0.1', PORT=3371")
+            .handle_change_master("CHANGE WB MASTER TO HOST='127.0.0.1', PORT=3371")
             .is_err());
         assert_eq!(manager.role(), Role::Replica);
     }
@@ -3482,7 +3480,7 @@ mod lifecycle_tests {
         manager.install_runtime_handle_for_tests(runtime.handle().clone());
         manager.handle_reset_replication().unwrap();
         manager
-            .handle_change_master("CHANGE MYDB MASTER TO HOST='127.0.0.1', PORT=3371")
+            .handle_change_master("CHANGE WB MASTER TO HOST='127.0.0.1', PORT=3371")
             .unwrap();
         assert_eq!(manager.role(), Role::Replica);
         assert!(manager
@@ -3762,7 +3760,7 @@ mod lifecycle_tests {
             .len();
         assert_eq!(
             n_during_stop, 2,
-            "replica saw new rows while STOP MYDB REPLICATION was in effect"
+            "replica saw new rows while STOP WB REPLICATION was in effect"
         );
 
         // 3. START again → catches up to the 3 extra rows.

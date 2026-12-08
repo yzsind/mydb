@@ -86,7 +86,7 @@ pub(in crate::engine::executor::select) fn execute_nested_loop_join(
     // Executor-level equi-join fast path: the plan is still NestedLoopJoin, but when the condition carries
     // extractable equality keys and |L|×|R| exceeds the comparisons NLJ can bear, execute by the hash join
     // algorithm (isomorphic to execute_adaptive_join's runtime switch). Non-extractable conditions or
-    // small sizes take the naive double loop. `MYDB_NLJ_HASH=off` disables it for differential testing.
+    // small sizes take the naive double loop. `WB_NLJ_HASH=off` disables it for differential testing.
     let comparisons = (left_rows.len() as u64).saturating_mul(right_rows.len() as u64);
     if comparisons > adaptive_nlj_max_comparisons()
         && !nlj_hash_fast_path_disabled()
@@ -141,7 +141,7 @@ pub(in crate::engine::executor::select) fn execute_nested_loop_join(
 
 pub(super) fn nlj_hash_fast_path_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_NLJ_HASH")
+        crate::util::env::var("WB_NLJ_HASH")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -149,11 +149,11 @@ pub(super) fn nlj_hash_fast_path_disabled() -> bool {
     )
 }
 
-/// WS-N1 Block-NL kill switch: `MYDB_NLJ_BLOCK=off` forces the legacy per-pair
+/// WS-N1 Block-NL kill switch: `WB_NLJ_BLOCK=off` forces the legacy per-pair
 /// main loop (differential ground truth).
 pub(super) fn nlj_block_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_NLJ_BLOCK")
+        crate::util::env::var("WB_NLJ_BLOCK")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -161,11 +161,11 @@ pub(super) fn nlj_block_disabled() -> bool {
     )
 }
 
-/// WS-N3 vectorized-residual kill switch: `MYDB_NLJ_VECTORIZE=off` turns off SIMD numeric
+/// WS-N3 vectorized-residual kill switch: `WB_NLJ_VECTORIZE=off` turns off SIMD numeric
 /// comparison, keeping only the row-wise block-major path (the row-wise path remains the vectorized path's differential oracle).
 pub(super) fn nlj_vectorize_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_NLJ_VECTORIZE")
+        crate::util::env::var("WB_NLJ_VECTORIZE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -182,7 +182,7 @@ pub(super) fn nlj_block_outer_size() -> usize {
     let default_rows = 64;
     #[cfg(test)]
     let default_rows = 8;
-    let raw = crate::util::env::var("MYDB_NLJ_BLOCK_OUTER")
+    let raw = crate::util::env::var("WB_NLJ_BLOCK_OUTER")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(default_rows);
@@ -191,21 +191,21 @@ pub(super) fn nlj_block_outer_size() -> usize {
 
 /// WS-N2 bare-NLJ outer parallelism. Mirrors `inlj_outer_parallelism` but the gate uses
 /// the comparison count (|L|×|R|), matching NLJ's CPU model:
-///   * `comparisons < MYDB_NLJ_OUTER_PARALLEL_THRESHOLD` (default 1e7) → serial;
-///   * otherwise min(`MYDB_NLJ_OUTER_PARALLELISM` (unset → `MYDB_PARALLEL_DEGREE`,
+///   * `comparisons < WB_NLJ_OUTER_PARALLEL_THRESHOLD` (default 1e7) → serial;
+///   * otherwise min(`WB_NLJ_OUTER_PARALLELISM` (unset → `WB_PARALLEL_DEGREE`,
 ///     then unset → 2), left_rows), clamped to [1, 8].
 ///
 /// The single-threaded short-circuit returns 1 early (saving an atomic env var read).
 pub(super) fn nlj_outer_parallelism(left_rows: usize, right_rows: usize) -> usize {
     let comparisons = (left_rows as u64).saturating_mul(right_rows as u64);
-    let threshold = crate::util::env::var("MYDB_NLJ_OUTER_PARALLEL_THRESHOLD")
+    let threshold = crate::util::env::var("WB_NLJ_OUTER_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(10_000_000);
     if comparisons < threshold {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_NLJ_OUTER_PARALLELISM")
+    let requested = crate::util::env::var("WB_NLJ_OUTER_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| crate::planner::default_parallel_degree() as usize);
@@ -483,7 +483,7 @@ pub(super) fn nlj_block_process_chunk(
         // True block-major: the inner side is hoisted to the middle layer, and each outer block streams the
         // inner just once (re-scan count drops from |left| to ⌈|left|/block_size⌉). Per-outer buckets are replayed
         // in outer order at flush time, reproducing legacy's outer-major output order and thus matching the
-        // `MYDB_NLJ_BLOCK=off` per-pair oracle row for row.
+        // `WB_NLJ_BLOCK=off` per-pair oracle row for row.
         for outer_block in left_rows.chunks(block_size) {
             let n = outer_block.len();
             if buckets.len() < n {
@@ -954,7 +954,7 @@ pub(super) fn simd_apply_f64_const(
 /// the row-wise path for this block); `Ok(true)` once the block is filled
 /// (individual inner rows whose scalar didn't fit the lane were handled
 /// per-pair via `pre` inline). Semantics are identical to the row-wise
-/// path — verified by the `MYDB_NLJ_VECTORIZE=off` differential tests.
+/// path — verified by the `WB_NLJ_VECTORIZE=off` differential tests.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nlj_simd_fill_block(
     vp: &VectorizedJoinPredicate,
@@ -1127,11 +1127,11 @@ pub(in crate::engine::executor::select) fn materialized_plan_row_charge(row: &Pl
 ///   * one `with_eval_scratch` call borrows out an `EvalScratch`; the inner loop calls
 ///     `pre.eval_pair_with_scratch` for each pair directly, removing LazyJoinedResidualPre's
 ///     Option::get indirection and the per-pair RefCell::borrow_mut.
-///   * outer is chunked by `MYDB_NLJ_BLOCK_OUTER` (default 64); the inner loop fully scans the inner,
+///   * outer is chunked by `WB_NLJ_BLOCK_OUTER` (default 64); the inner loop fully scans the inner,
 ///     keeping the outer block resident in L1/L2 while the whole inner is processed.
 ///   * All shapes Inner/Left/Right/Semi/Anti are covered, with the same semantics as the legacy path.
-///   * WS-N2: when `|L|×|R|` crosses `MYDB_NLJ_OUTER_PARALLEL_THRESHOLD` (default 1e7),
-///     chunks execute in parallel per `MYDB_NLJ_OUTER_PARALLELISM`. Each worker borrows its own
+///   * WS-N2: when `|L|×|R|` crosses `WB_NLJ_OUTER_PARALLEL_THRESHOLD` (default 1e7),
+///     chunks execute in parallel per `WB_NLJ_OUTER_PARALLELISM`. Each worker borrows its own
 ///     thread-local scratch; RIGHT's unmatched bitmaps are merged at the end.
 pub(super) fn try_execute_nested_loop_join_block(
     db: &Arc<Database>,
@@ -1282,7 +1282,7 @@ pub(super) fn try_execute_nested_loop_join_block(
     };
     // WS-N3: split out the vectorizable same-lane numeric comparison conjuncts; at runtime, SIMD const
     // kernels produce the mask for the whole outer block, amortizing ExprProgram's per-pair interpretation.
-    // No vectorizable term, or `MYDB_NLJ_VECTORIZE=off` → None, taking the row-wise block-major path (differential oracle).
+    // No vectorizable term, or `WB_NLJ_VECTORIZE=off` → None, taking the row-wise block-major path (differential oracle).
     let vectorized = if nlj_vectorize_disabled() {
         None
     } else {

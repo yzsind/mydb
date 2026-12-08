@@ -1,4 +1,4 @@
--- TPC-DS Query 54 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 54 (adapted for PostgreSQL from the wodenbase suite)
 with my_customers as (
  select distinct c_customer_sk
         , c_current_addr_sk

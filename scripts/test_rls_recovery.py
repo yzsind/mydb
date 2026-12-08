@@ -19,7 +19,7 @@ def run(binary, root):
     passed = []
     try:
         master_port, replica_port, master_repl, replica_repl = [free_port() for _ in range(4)]
-        master_env = dict(MYDB_ROLE="master", MYDB_REPL_PORT=str(master_repl))
+        master_env = dict(WB_ROLE="master", WB_REPL_PORT=str(master_repl))
         process, master = servers.start("master", master_port, master_env)
         for sql in [
             "CREATE TABLE secured(id INT PRIMARY KEY,tenant_id INT)",
@@ -55,8 +55,8 @@ def run(binary, root):
         passed.append("crash_wal_recovery_reenforces_policy")
 
         replica_env = dict(
-            MYDB_ROLE="replica", MYDB_REPL_PORT=str(replica_repl),
-            MYDB_REPL_MASTER_HOST="127.0.0.1", MYDB_REPL_MASTER_PORT=str(master_repl))
+            WB_ROLE="replica", WB_REPL_PORT=str(replica_repl),
+            WB_REPL_MASTER_HOST="127.0.0.1", WB_REPL_MASTER_PORT=str(master_repl))
         replica_process, replica = servers.start("replica", replica_port, replica_env)
         catch_up(master, replica)
         reader = connect(replica_port, "alice")
@@ -117,17 +117,17 @@ def run(binary, root):
         query(replica, f"BACKUP DATABASE TO 'file://{repository}'")
         deadline = time.monotonic() + 90
         while True:
-            job = status(replica, "SHOW MYDB BACKUP JOBS")
+            job = status(replica, "SHOW WB BACKUP JOBS")
             if job["State"] == "COMPLETED":
                 break
             assert job["State"] not in ("FAILED", "CANCELLED"), job
             assert time.monotonic() < deadline, job
             time.sleep(.1)
-        bases = query(replica, f"SHOW MYDB BACKUPS FROM 'file://{repository}'")
+        bases = query(replica, f"SHOW WB BACKUPS FROM 'file://{repository}'")
         assert bases
         backup_port = free_port()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MYDB_")}
-        env.update(MYDB_MEMORY_TARGET="512M", TMPDIR="/tmp/mydb")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("WB_")}
+        env.update(WB_MEMORY_TARGET="512M", TMPDIR="/tmp/mydb")
         with (root / "backup-query.log").open("ab") as output:
             backup = subprocess.Popen([str(binary), "--backup-repository", str(repository),
                 "--base", str(job["Base_ID"]), "--runtime-dir", str(root / "backup-runtime"),

@@ -1,4 +1,4 @@
--- TPC-DS Query 49 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 49 (adapted for PostgreSQL from the wodenbase suite)
 select  channel, item, return_ratio, return_rank, currency_rank from
  (select
  'web' as channel

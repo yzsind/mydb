@@ -886,7 +886,7 @@ impl RefScan {
                 let context = scan.context.clone();
                 let work = scan.work.clone();
                 let worker = crate::util::thread_spawn::Builder::new()
-                    .name("mydb-sample-scan".into())
+                    .name("wodenbase-sample-scan".into())
                     .spawn(move || {
                         context.run(&db, || {
                             let mut scratch = None;

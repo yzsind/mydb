@@ -959,10 +959,10 @@ fn rollback_batch_corrupt_long_cycle_fails_closed() {
 // never have been written, and repeats recovery once more.
 #[test]
 fn rollback_batch_crash_worker() {
-    let Some(path) = std::env::var_os("MYDB_ROLLBACK_CRASH_DIR") else {
+    let Some(path) = std::env::var_os("WB_ROLLBACK_CRASH_DIR") else {
         return;
     };
-    let mode = std::env::var("MYDB_ROLLBACK_CRASH_MODE").unwrap();
+    let mode = std::env::var("WB_ROLLBACK_CRASH_MODE").unwrap();
     ROLLBACK_BATCH_RECORD_LIMIT.with(|limit| limit.set(CRASH_BATCH_RECORDS));
     let engine = open_engine(Path::new(&path), DurabilityMode::Strict);
     if mode == "prepared_logical_partial" {
@@ -1197,8 +1197,8 @@ fn assert_crash_recovery(mode: &str) {
             "storage::core::rollback_batch_tests::rollback_batch_crash_worker",
             "--nocapture",
         ])
-        .env("MYDB_ROLLBACK_CRASH_DIR", dir.path())
-        .env("MYDB_ROLLBACK_CRASH_MODE", mode)
+        .env("WB_ROLLBACK_CRASH_DIR", dir.path())
+        .env("WB_ROLLBACK_CRASH_MODE", mode)
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(91), "{mode}");
@@ -1448,8 +1448,8 @@ fn audit1022_prepared_logical_rollback_survives_crash_before_progress_marker() {
             "storage::core::rollback_batch_tests::rollback_batch_crash_worker",
             "--nocapture",
         ])
-        .env("MYDB_ROLLBACK_CRASH_DIR", dir.path())
-        .env("MYDB_ROLLBACK_CRASH_MODE", "prepared_logical_partial")
+        .env("WB_ROLLBACK_CRASH_DIR", dir.path())
+        .env("WB_ROLLBACK_CRASH_MODE", "prepared_logical_partial")
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(91));

@@ -333,7 +333,7 @@ fn runtime() -> Result<&'static Runtime, Error> {
                 io: tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
-                    .thread_name("mydb-object-store")
+                    .thread_name("wodenbase-object-store")
                     .build()
                     .map_err(|_| Error::Configuration)?,
                 http: object_http_builder()
@@ -519,7 +519,7 @@ pub(crate) struct Page {
 
 /// Validate an explicitly configured object store before serving requests.
 pub(crate) fn validate_config() -> Result<(), Error> {
-    if crate::startup_config::var_os("MYDB_OBJECT_STORE_CONFIG").is_none() {
+    if crate::startup_config::var_os("WB_OBJECT_STORE_CONFIG").is_none() {
         return Ok(());
     }
     let runtime = runtime()?;
@@ -577,7 +577,7 @@ fn load_clients(runtime: &Runtime, clients: &mut Clients) -> Result<(), Error> {
         return Ok(());
     }
     let path =
-        crate::startup_config::var_os("MYDB_OBJECT_STORE_CONFIG").ok_or(Error::Configuration)?;
+        crate::startup_config::var_os("WB_OBJECT_STORE_CONFIG").ok_or(Error::Configuration)?;
     let config = read_config(Path::new(&path))?;
     let mut configured = HashMap::new();
     for spec in config.buckets {

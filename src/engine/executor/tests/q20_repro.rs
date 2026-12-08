@@ -44,7 +44,7 @@ fn engine_with_data() -> (tempfile::TempDir, StorageQueryEngine) {
 }
 
 fn with_decorrelate_enabled<R>(f: impl FnOnce() -> R) -> R {
-    with_test_env(&[("MYDB_DECORRELATE", None)], f)
+    with_test_env(&[("WB_DECORRELATE", None)], f)
 }
 
 #[test]

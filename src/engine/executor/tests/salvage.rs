@@ -17,7 +17,7 @@ fn salvage_session_skips_whole_heap_page_without_changing_default_reads_or_disk(
         )
         .unwrap();
         engine
-            .execute("SET GLOBAL mydb_lob_inline_max=16384")
+            .execute("SET GLOBAL wb_lob_inline_max=16384")
             .unwrap();
         engine
             .execute("CREATE TABLE rescue(id INT PRIMARY KEY, body VARCHAR(12000), n INT NULL)")
@@ -86,7 +86,7 @@ fn salvage_session_skips_whole_heap_page_without_changing_default_reads_or_disk(
         .is_err());
     let mut salvage = SessionContext::default();
     engine
-        .execute_with_session(&mut salvage, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut salvage, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
     let QueryResponse::ResultSet(result) = engine
         .execute_with_session(&mut salvage, "SELECT id,n FROM rescue")
@@ -114,7 +114,7 @@ fn salvage_session_skips_whole_heap_page_without_changing_default_reads_or_disk(
         .execute_with_session(&mut normal, "SELECT id,n FROM rescue")
         .is_err());
     engine
-        .execute_with_session(&mut salvage, "SET SESSION mydb_skip_corrupt_pages=OFF")
+        .execute_with_session(&mut salvage, "SET SESSION wb_skip_corrupt_pages=OFF")
         .unwrap();
     assert!(engine
         .execute_with_session(&mut salvage, "SELECT id,n FROM rescue")
@@ -134,8 +134,8 @@ fn salvage_rejects_writes_complex_queries_and_global_or_persistent_setting() {
         .execute_with_session(&mut session, "INSERT INTO t VALUES(1,NULL),(2,20)")
         .unwrap();
     for sql in [
-        "SET GLOBAL mydb_skip_corrupt_pages=ON",
-        "SET PERSIST mydb_skip_corrupt_pages=ON",
+        "SET GLOBAL wb_skip_corrupt_pages=ON",
+        "SET PERSIST wb_skip_corrupt_pages=ON",
     ] {
         assert!(
             engine.execute_with_session(&mut session, sql).is_err(),
@@ -143,7 +143,7 @@ fn salvage_rejects_writes_complex_queries_and_global_or_persistent_setting() {
         );
     }
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
     for sql in [
         "INSERT INTO t VALUES(3,30)",
@@ -174,7 +174,7 @@ fn salvage_rejects_writes_complex_queries_and_global_or_persistent_setting() {
     assert_eq!(result.columns[0].name, "rescued");
     assert_eq!(result.rows, vec![vec![Value::Null, Value::Int(1)]]);
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=OFF")
+        .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=OFF")
         .unwrap();
     engine
         .execute_with_session(&mut session, "INSERT INTO t VALUES(3,30)")
@@ -196,27 +196,27 @@ fn salvage_setting_requires_privilege_and_no_transaction() {
     user.current_user_is_system = false;
     assert_eq!(
         engine
-            .execute_with_session(&mut user, "SET SESSION mydb_skip_corrupt_pages=ON")
+            .execute_with_session(&mut user, "SET SESSION wb_skip_corrupt_pages=ON")
             .unwrap_err()
             .code(),
         1227
     );
-    assert!(!user.sysvars.mydb_skip_corrupt_pages);
+    assert!(!user.sysvars.wb_skip_corrupt_pages);
     engine.execute_with_session(&mut root, "BEGIN").unwrap();
     assert!(engine
-        .execute_with_session(&mut root, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut root, "SET SESSION wb_skip_corrupt_pages=ON")
         .is_err());
     engine.execute_with_session(&mut root, "ROLLBACK").unwrap();
     assert!(engine
-        .execute_with_session(&mut root, "SET mydb_skip_corrupt_pages=ON, @x=1")
+        .execute_with_session(&mut root, "SET wb_skip_corrupt_pages=ON, @x=1")
         .is_err());
-    assert!(!root.sysvars.mydb_skip_corrupt_pages);
+    assert!(!root.sysvars.wb_skip_corrupt_pages);
     engine
-        .execute_with_session(&mut root, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut root, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
-    assert!(!SessionContext::default().sysvars.mydb_skip_corrupt_pages);
+    assert!(!SessionContext::default().sysvars.wb_skip_corrupt_pages);
     engine
-        .execute_with_session(&mut root, "SET SESSION mydb_skip_corrupt_pages=OFF")
+        .execute_with_session(&mut root, "SET SESSION wb_skip_corrupt_pages=OFF")
         .unwrap();
 }
 
@@ -243,7 +243,7 @@ fn salvage_prepared_plan_is_not_reused_and_preserves_nulls_types_and_invisible_c
         result.unwrap().materialize().unwrap();
     }
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
     assert!(
         <StorageQueryEngine as QueryEngine>::execute_prepared_select(
@@ -299,7 +299,7 @@ fn salvage_preserves_mvcc_and_rejects_prepared_writes_and_rls() {
         .unwrap();
     let mut reader = SessionContext::default();
     engine
-        .execute_with_session(&mut reader, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut reader, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
     let outcome = engine.execute_prepared_dml(
         &mut reader,
@@ -359,7 +359,7 @@ fn salvage_cursor_budget_failure_is_not_treated_as_a_bad_page() {
         .unwrap();
     let mut session = SessionContext::default();
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=ON")
+        .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=ON")
         .unwrap();
     let Statement::Select(select) =
         crate::parser::parse_statement("SELECT * FROM test.budgeted").unwrap()
@@ -383,7 +383,7 @@ fn salvage_cursor_budget_failure_is_not_treated_as_a_bad_page() {
     drop(stream);
     assert_eq!(budget.used(), 0);
     engine
-        .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=OFF")
+        .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=OFF")
         .unwrap();
     assert_eq!(
         support::query_rows(&engine, "SELECT COUNT(*) FROM budgeted"),
@@ -452,7 +452,7 @@ fn salvage_only_skips_physical_corruption_not_versions_or_page_identity() {
         .unwrap();
         let mut session = SessionContext::default();
         engine
-            .execute_with_session(&mut session, "SET SESSION mydb_skip_corrupt_pages=ON")
+            .execute_with_session(&mut session, "SET SESSION wb_skip_corrupt_pages=ON")
             .unwrap();
         let result = engine.execute_with_session(&mut session, "SELECT * FROM damaged");
         if matches!(damage, "slot_bounds" | "zero") {

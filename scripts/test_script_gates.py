@@ -80,10 +80,10 @@ class GateTests(unittest.TestCase):
                              not regression)
 
     def test_snapshot_auto_position_uses_imported_gtid_history(self):
-        import setup_mysql_to_mydb_replica as setup
+        import setup_mysql_to_wb_replica as setup
         args = SimpleNamespace(source_host='127.0.0.1', source_port=3306, replica_server_id=123,
                                auto_position=True, databases=None)
-        with patch.object(setup, 'connect_mydb'), patch.object(setup, 'query') as query, \
+        with patch.object(setup, 'connect_wodenbase'), patch.object(setup, 'query') as query, \
              contextlib.redirect_stdout(io.StringIO()):
             setup.configure_replication(args, 'repl', 'secret', 'bin.000012', 345, 'ON')
             sql = query.call_args.args[1]
@@ -92,7 +92,7 @@ class GateTests(unittest.TestCase):
             self.assertNotIn('SOURCE_LOG_POS', sql)
 
     def test_snapshot_streams_hex_blob_dump_and_accepts_both_coordinate_spellings(self):
-        import setup_mysql_to_mydb_replica as setup
+        import setup_mysql_to_wb_replica as setup
         args = SimpleNamespace(work_dir=self.root, databases='db', source_host='127.0.0.1',
                                source_port=3306, mysqldump=Path('compatible-mysqldump'))
         for prefix, command, auto_position in [('SOURCE', 'CHANGE REPLICATION SOURCE TO', False),
@@ -114,7 +114,7 @@ class GateTests(unittest.TestCase):
                 self.assertIn('0xFF', restore.call_args.args[1].read_text())
 
     def test_snapshot_restores_session_semantics_and_quoted_data_instead_of_dropping_them(self):
-        import setup_mysql_to_mydb_replica as setup
+        import setup_mysql_to_wb_replica as setup
         dump = self.root / 'snapshot.sql'
         dump.write_text("/*!40103 SET TIME_ZONE='+00:00' */;\n"
                         "/*!40101 SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;\n"
@@ -122,7 +122,7 @@ class GateTests(unittest.TestCase):
         connection = Mock()
         connection.cursor.return_value.__enter__ = Mock(return_value=Mock())
         connection.cursor.return_value.__exit__ = Mock(return_value=False)
-        with patch.object(setup, 'connect_mydb', return_value=connection), \
+        with patch.object(setup, 'connect_wodenbase', return_value=connection), \
              contextlib.redirect_stdout(io.StringIO()):
             setup.restore_filtered_dump(SimpleNamespace(), dump)
         commands = [call.args[0] for call in connection.cursor.return_value.__enter__.return_value.execute.call_args_list]
@@ -133,10 +133,10 @@ class GateTests(unittest.TestCase):
         connection.close.assert_called_once()
 
     def test_snapshot_file_position_is_used_verbatim(self):
-        import setup_mysql_to_mydb_replica as setup
+        import setup_mysql_to_wb_replica as setup
         args = SimpleNamespace(source_host='127.0.0.1', source_port=3306, replica_server_id=123,
                                auto_position=False, databases=None)
-        with patch.object(setup, 'connect_mydb'), patch.object(setup, 'query') as query, \
+        with patch.object(setup, 'connect_wodenbase'), patch.object(setup, 'query') as query, \
              contextlib.redirect_stdout(io.StringIO()):
             setup.configure_replication(args, 'repl', 'secret', 'bin.000012', 345, 'ON')
             sql = query.call_args.args[1]
@@ -148,15 +148,15 @@ class GateTests(unittest.TestCase):
         prefix = package_prefix('1.0.0', 'x86_64-unknown-linux-gnu')
         payload = self.root / 'payload'; payload.mkdir(); (payload / 'third-party').mkdir()
         contents = {}
-        for name in ['mydb', 'mydb-cli', 'mydb-backup', 'README.md', 'LICENSE',
+        for name in ['wodenbase', 'wodenbase-cli', 'wodenbase-backup', 'README.md', 'LICENSE',
                      'third-party/packages.json', 'install-systemd.sh']:
             path = payload / name; path.write_text('fixture'); contents[name] = path
         manifest = dict(schema_version=2, version='1.0.0', host='x86_64-unknown-linux-gnu',
             source_sha256='source', files={name: hashlib.sha256(path.read_bytes()).hexdigest()
                                          for name, path in contents.items()})
-        for package, suffix, key in [('mydb', '.Cargo.lock', 'cargo_lock_sha256'),
-                                    ('mydb-cli', '-cli.Cargo.lock', 'client_cargo_lock_sha256')]:
-            path = self.root / ('mydb-1.0.0' + suffix)
+        for package, suffix, key in [('wodenbase', '.Cargo.lock', 'cargo_lock_sha256'),
+                                    ('wodenbase-cli', '-cli.Cargo.lock', 'client_cargo_lock_sha256')]:
+            path = self.root / ('wodenbase-1.0.0' + suffix)
             path.write_text(f'[[package]]\nname="{package}"\nversion="1.0.0"\n')
             manifest[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         archive = self.root / (prefix + '.tar.gz'); write_archive(archive, prefix, contents)
@@ -164,7 +164,7 @@ class GateTests(unittest.TestCase):
             for corrupt in [False, True]:
                 data = json.loads(json.dumps(manifest))
                 if corrupt:
-                    data['files']['mydb'] = 'wrong-checksum'
+                    data['files']['wodenbase'] = 'wrong-checksum'
                 (self.root / (prefix + '.build-manifest.json')).write_text(json.dumps(data))
                 command = [sys.executable] + (['-O'] if optimized else [])
                 result = subprocess.run(command + [str(ROOT / 'verify_release_package.py'),
@@ -219,28 +219,28 @@ elif args[0] == 'exec':
     def test_replication_network_preserves_loopback_on_linux_and_desktop(self):
         script = ('set -euo pipefail\nsource "$1"\n'
                   'uname() { echo "$TEST_PLATFORM"; }\n'
-                  'mydb_source_network\n'
+                  'wb_source_network\n'
                   'printf "%s\\n" "$MYSQL_CONTAINER_PORT" "$MYSQL_CONTAINER_BIND" '
-                  '"$MYDB_HOST_FROM_DOCKER" "${MYSQL_NETWORK[@]}"\n')
+                  '"$WB_HOST_FROM_DOCKER" "${MYSQL_NETWORK[@]}"\n')
         for platform, expected in [('Linux', ['44310', '127.0.0.1', '127.0.0.1', '--network', 'host']),
                                    ('Darwin', ['3306', '0.0.0.0', 'host.docker.internal', '-p', '127.0.0.1:44310:3306'])]:
             result = subprocess.run(['bash', '-c', script, 'test', str(ROOT / '_docker_test.sh')],
                 env=os.environ | dict(TEST_PLATFORM=platform, MYSQL_PORT='44310',
-                                      MYDB_DOCKER_NETWORK='auto', MYDB_HOST_FROM_DOCKER=''),
+                                      WB_DOCKER_NETWORK='auto', WB_HOST_FROM_DOCKER=''),
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_custom_data_directories_are_never_deleted(self):
         folder = self.root / 'custom'; folder.mkdir()
-        script = 'set -euo pipefail\nsource "$1"\nmydb_test_data_init\nmydb_test_data_cleanup\n'
+        script = 'set -euo pipefail\nsource "$1"\nwb_test_data_init\nwb_test_data_cleanup\n'
         result = subprocess.run(['bash', '-c', script, 'test', str(ROOT / '_docker_test.sh')],
-            env=os.environ | dict(MYDB_DATA_DIR=str(folder)), capture_output=True, text=True)
+            env=os.environ | dict(WB_DATA_DIR=str(folder)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(folder.is_dir())
         (folder / 'sentinel').write_text('owned by caller')
         result = subprocess.run(['bash', '-c', script, 'test', str(ROOT / '_docker_test.sh')],
-            env=os.environ | dict(MYDB_DATA_DIR=str(folder)), capture_output=True, text=True)
+            env=os.environ | dict(WB_DATA_DIR=str(folder)), capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue((folder / 'sentinel').is_file())
 

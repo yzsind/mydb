@@ -1,5 +1,5 @@
 [package]
-name = "mydb"
+name = "wodenbase"
 version = "1.0.8"
 edition = "2021"
 rust-version = "1.95"
@@ -9,7 +9,7 @@ repository = "https://github.com/yzsind/mydb"
 readme = "README.md"
 keywords = ["database", "mysql", "htap", "sql", "vector"]
 categories = ["database-implementations"]
-default-run = "mydb"
+default-run = "wodenbase"
 autobins = false
 
 [features]
@@ -92,7 +92,7 @@ memchr = "2"
 simdutf8 = "0.1"
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"
-mydb-prime = { path = "crates/mydb-prime" }
+wodenbase-prime = { path = "crates/wodenbase-prime" }
 num-integer = "0.1"
 hashbrown = "0.14"
 crossbeam-deque = "0.8"
@@ -122,18 +122,18 @@ tempfile = "3"
 openssl-src = { path = "vendor/openssl-src" }
 
 [[bin]]
-name = "mydb"
+name = "wodenbase"
 path = "src/main.rs"
 
 [[bin]]
-name = "mydb-test-seed"
+name = "wodenbase-test-seed"
 path = "src/bin/test_seed.rs"
 test = false
 required-features = ["tools"]
 
 [[bin]]
-name = "mydb-backup"
-path = "src/bin/mydb_backup.rs"
+name = "wodenbase-backup"
+path = "src/bin/wb_backup.rs"
 test = false
 required-features = ["tools"]
 
@@ -260,7 +260,7 @@ path = "src/bin/partition_bench.rs"
 required-features = ["tools"]
 
 [[bin]]
-name = "mydb-replica-diff"
+name = "wodenbase-replica-diff"
 path = "src/bin/replica_diff.rs"
 required-features = ["tools"]
 
@@ -293,7 +293,7 @@ inherits = "release"
 debug = true
 
 [workspace]
-members = ["crates/mydb-prime"]
-default-members = [".", "crates/mydb-prime"]
+members = ["crates/wodenbase-prime"]
+default-members = [".", "crates/wodenbase-prime"]
 exclude = ["tests/fuzz", "vendor/mysql", "vendor/mysql_common"]
 resolver = "2"

@@ -149,7 +149,7 @@ impl std::error::Error for InvalidSqlState {}
 pub enum ErrorDomain {
     MysqlServer,
     MysqlClient,
-    MyDb,
+    Wb,
 }
 
 /// Immutable metadata for a known SQL condition.

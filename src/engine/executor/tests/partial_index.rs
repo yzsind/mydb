@@ -667,7 +667,7 @@ fn partial_index_load_replace_and_upsert_membership() {
 
 #[test]
 fn partial_index_crash_recovers_members_and_discards_uncommitted_writes() {
-    const CHILD: &str = "MYDB_PARTIAL_INDEX_CRASH_DIR";
+    const CHILD: &str = "WB_PARTIAL_INDEX_CRASH_DIR";
     const TEST: &str="engine::executor::tests::partial_index::partial_index_crash_recovers_members_and_discards_uncommitted_writes";
     if let Some(path) = std::env::var_os(CHILD) {
         let e = open_strict_test_engine(std::path::Path::new(&path));

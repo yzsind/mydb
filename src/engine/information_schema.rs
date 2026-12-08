@@ -135,14 +135,14 @@ pub(crate) struct SystemTableIndex {
 
 /// Compatibility ownership of an `information_schema` registration.  The
 /// MySQL 8.0 Community contract is deliberately kept separate from legacy,
-/// optional-plugin and mydb-native extensions so adding useful diagnostics
+/// optional-plugin and wodenbase-native extensions so adding useful diagnostics
 /// cannot accidentally weaken the supported Community compatibility gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InformationSchemaCompatibility {
     Mysql80Community,
     MysqlLegacy,
     MysqlOptionalPlugin,
-    MydbNative,
+    WbNative,
 }
 
 /// Whether a registered view has a real row producer.  An unsupported engine
@@ -1567,7 +1567,7 @@ const SEQUENCES_COLUMNS: &[SystemColumn] = &[
         .comment("Generation of the sequence synchronization configuration."),
 ];
 
-const MYDB_RECYCLEBIN_COLUMNS: &[SystemColumn] = &[
+const WB_RECYCLEBIN_COLUMNS: &[SystemColumn] = &[
     SystemColumn::unsigned_bigint("RECYCLE_ID", false)
         .comment("Unique recycling operation object identity."),
     v!("RECYCLE_NAME").comment("Read-only table name in the protected recycle schema."),
@@ -1588,7 +1588,7 @@ const MYDB_RECYCLEBIN_COLUMNS: &[SystemColumn] = &[
         .comment("Observed file length at recycling."),
     v!("PURGE_REASON").comment("Manual, expiration, or disk pressure reclamation reason."),
 ];
-const MYDB_DDL_JOBS_COLUMNS: &[SystemColumn] = &[
+const WB_DDL_JOBS_COLUMNS: &[SystemColumn] = &[
     i64c!("JOB_ID").comment("DDL job identity."),
     v!("TABLE_SCHEMA").comment("Schema containing the table."),
     v!("TABLE_NAME").comment("Table name."),
@@ -1604,7 +1604,7 @@ const MYDB_DDL_JOBS_COLUMNS: &[SystemColumn] = &[
     i64c!("CAN_CANCEL").comment("Whether the DDL job can currently be cancelled."),
 ];
 
-const MYDB_INDEXES_COLUMNS: &[SystemColumn] = &[
+const WB_INDEXES_COLUMNS: &[SystemColumn] = &[
     v!("TABLE_SCHEMA").comment("Schema containing the indexed table."),
     v!("TABLE_NAME").comment("Name of the indexed table."),
     v!("INDEX_NAME").comment("Name of the logical index."),
@@ -1620,7 +1620,7 @@ const MYDB_INDEXES_COLUMNS: &[SystemColumn] = &[
         .comment("Number of partition cleanup jobs yet to finish scanning this index."),
 ];
 
-const MYDB_PREPARED_XA_TRANSACTIONS_COLUMNS: &[SystemColumn] = &[
+const WB_PREPARED_XA_TRANSACTIONS_COLUMNS: &[SystemColumn] = &[
     i64c!("FORMAT_ID").comment("XA transaction format identifier."),
     i64c!("GTRID_LENGTH").comment("Length in bytes of the global XA transaction identifier."),
     i64c!("BQUAL_LENGTH").comment("Length in bytes of the XA branch qualifier."),
@@ -1636,7 +1636,7 @@ const MYDB_PREPARED_XA_TRANSACTIONS_COLUMNS: &[SystemColumn] = &[
 /// spotting leaks (long-idle cursors pinning MVCC snapshots) and for
 /// confirming a JDBC client really is consuming rows incrementally
 /// instead of pre-buffering the result set on the server.
-const MYDB_CURSORS_COLUMNS: &[SystemColumn] = &[
+const WB_CURSORS_COLUMNS: &[SystemColumn] = &[
     i64c!("CONNECTION_ID").comment("Owning SQL connection identity."),
     i64c!("STATEMENT_ID").comment("Prepared statement identity; zero for a named SQL cursor."),
     v!("SQL_TEXT").comment("SQL statement text."),
@@ -1651,7 +1651,7 @@ const MYDB_CURSORS_COLUMNS: &[SystemColumn] = &[
 /// mirror. Lets DBAs answer "which transaction is holding 90 % of
 /// my undo" without dumping the whole BTreeMap. Sorted by RECORD_COUNT
 /// descending so heavy holders surface at the top.
-const MYDB_UNDO_HISTORY_COLUMNS: &[SystemColumn] = &[
+const WB_UNDO_HISTORY_COLUMNS: &[SystemColumn] = &[
     i64c!("TXN_ID").comment("Transaction identity."),
     i64c!("TABLE_ID").comment("Physical storage table identity for this undo chain."),
     i64c!("RECORD_COUNT").comment("Number of retained undo records."),
@@ -1661,7 +1661,7 @@ const MYDB_UNDO_HISTORY_COLUMNS: &[SystemColumn] = &[
         .comment("Oldest created time in milliseconds since the Unix epoch."),
 ];
 
-const MYDB_TEMPORAL_HISTORY_COLUMNS: &[SystemColumn] = &[
+const WB_TEMPORAL_HISTORY_COLUMNS: &[SystemColumn] = &[
     v!("TABLE_SCHEMA").comment("Schema containing the table."),
     v!("TABLE_NAME").comment("Table name."),
     vn!("INDEX_NAME").comment("Index name."),
@@ -1676,13 +1676,13 @@ const MYDB_TEMPORAL_HISTORY_COLUMNS: &[SystemColumn] = &[
     i64c!("IS_DEGRADED").comment("Whether temporal history indexes are degraded."),
 ];
 
-const MYDB_ENGINE_STATUS_COLUMNS: &[SystemColumn] = &[
+const WB_ENGINE_STATUS_COLUMNS: &[SystemColumn] = &[
     varchar_column!("METRIC_NAME", 1024, 4096, false).comment("Engine diagnostic metric name."),
     SystemColumn::longtext("METRIC_VALUE", false)
         .comment("Raw diagnostic value; numeric values are unscaled decimal strings."),
 ];
 
-const MYDB_CACHES_COLUMNS: &[SystemColumn] = &[
+const WB_CACHES_COLUMNS: &[SystemColumn] = &[
     v!("CACHE_NAME").comment("Cache name."),
     v!("CACHE_KIND").comment("Cache kind."),
     v!("SCOPE").comment("Scope."),
@@ -1699,11 +1699,11 @@ const MYDB_CACHES_COLUMNS: &[SystemColumn] = &[
 ];
 
 /// One row per resident entry of the cross-session physical-plan cache.
-/// Introspection companion to the aggregate `mydb_caches` row named
+/// Introspection companion to the aggregate `wb_caches` row named
 /// `physical_plan`: it breaks that single line down into the individual
 /// cached statements so an operator can see what is hot, what is bloating
 /// the cache, and which entries carry the most table dependencies.
-const MYDB_PLAN_CACHE_ENTRIES_COLUMNS: &[SystemColumn] = &[
+const WB_PLAN_CACHE_ENTRIES_COLUMNS: &[SystemColumn] = &[
     v!("SQL_TEXT").comment("SQL statement text."),
     v!("DEFAULT_SCHEMA_NAME").comment("Default schema used to bind the cached statement."),
     i64c!("SQL_MODE_FINGERPRINT").comment("Sql mode fingerprint."),
@@ -1713,7 +1713,7 @@ const MYDB_PLAN_CACHE_ENTRIES_COLUMNS: &[SystemColumn] = &[
     i64c!("CACHE_EPOCH").comment("Cache epoch."),
 ];
 
-const MYDB_MEMORY_ADVISOR_COLUMNS: &[SystemColumn] = &[
+const WB_MEMORY_ADVISOR_COLUMNS: &[SystemColumn] = &[
     v!("METRIC_NAME").comment("Name of the reported metric."),
     i64c!("METRIC_VALUE")
         .comment("Metric value; interpret together with its documented unit and scope."),
@@ -1727,8 +1727,8 @@ const MYDB_MEMORY_ADVISOR_COLUMNS: &[SystemColumn] = &[
 /// populated only when the index is *warm* (a graph has been built/loaded in
 /// `Database::vector_indexes`) — `IS_LOADED = 0` rows report the catalog metadata
 /// with `NULL` runtime stats. Powers `SELECT * FROM
-/// information_schema.MYDB_VECTOR_INDEXES` and the SHOW ENGINE HNSW section.
-const MYDB_VECTOR_INDEXES_COLUMNS: &[SystemColumn] = &[
+/// information_schema.WB_VECTOR_INDEXES` and the SHOW ENGINE HNSW section.
+const WB_VECTOR_INDEXES_COLUMNS: &[SystemColumn] = &[
     v!("TABLE_SCHEMA").comment("Schema containing the table."),
     v!("TABLE_NAME").comment("Table name."),
     v!("INDEX_NAME").comment("Index name."),
@@ -1787,7 +1787,7 @@ const MYDB_VECTOR_INDEXES_COLUMNS: &[SystemColumn] = &[
 /// catalog. `MODIFIED_ROWS` folds the live sidecar delta into the
 /// persisted `modified_rows_since_analyze`, so the figure tracks
 /// in-flight DML the way the planner's staleness check does.
-const MYDB_STATS_HEALTH_COLUMNS: &[SystemColumn] = &[
+const WB_STATS_HEALTH_COLUMNS: &[SystemColumn] = &[
     v!("TABLE_SCHEMA").comment("Schema containing the table."),
     v!("TABLE_NAME").comment("Table name."),
     i64c!("TABLE_ROWS").comment("Table rows."),
@@ -2039,34 +2039,34 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     def("USER_ATTRIBUTES", USER_ATTRIBUTES_COLUMNS),
     legacy_def("global_variables", VARIABLES_COLUMNS),
     legacy_def("session_variables", VARIABLES_COLUMNS),
-    mydb_def("MYDB_ROW_SECURITY_POLICIES", ROW_SECURITY_POLICY_COLUMNS),
-    mydb_def("MYDB_AI_MODELS", AI_MODELS_COLUMNS),
-    mydb_def("MYDB_AI_CONNECTIONS", AI_CONNECTIONS_COLUMNS),
-    mydb_def("MYDB_AI_SECRETS", AI_SECRETS_COLUMNS),
-    mydb_def("MYDB_AI_RUNTIME_STATUS", AI_RUNTIME_COLUMNS),
-    mydb_def("MYDB_SEQUENCES", SEQUENCES_COLUMNS),
-    mydb_def("MYDB_RECYCLEBIN", MYDB_RECYCLEBIN_COLUMNS),
-    mydb_def("MYDB_DDL_JOBS", MYDB_DDL_JOBS_COLUMNS),
-    mydb_def("MYDB_INDEXES", MYDB_INDEXES_COLUMNS),
-    mydb_def(
-        "MYDB_PREPARED_XA_TRANSACTIONS",
-        MYDB_PREPARED_XA_TRANSACTIONS_COLUMNS,
+    wb_def("WB_ROW_SECURITY_POLICIES", ROW_SECURITY_POLICY_COLUMNS),
+    wb_def("WB_AI_MODELS", AI_MODELS_COLUMNS),
+    wb_def("WB_AI_CONNECTIONS", AI_CONNECTIONS_COLUMNS),
+    wb_def("WB_AI_SECRETS", AI_SECRETS_COLUMNS),
+    wb_def("WB_AI_RUNTIME_STATUS", AI_RUNTIME_COLUMNS),
+    wb_def("WB_SEQUENCES", SEQUENCES_COLUMNS),
+    wb_def("WB_RECYCLEBIN", WB_RECYCLEBIN_COLUMNS),
+    wb_def("WB_DDL_JOBS", WB_DDL_JOBS_COLUMNS),
+    wb_def("WB_INDEXES", WB_INDEXES_COLUMNS),
+    wb_def(
+        "WB_PREPARED_XA_TRANSACTIONS",
+        WB_PREPARED_XA_TRANSACTIONS_COLUMNS,
     ),
-    mydb_def("MYDB_CURSORS", MYDB_CURSORS_COLUMNS),
-    mydb_def("MYDB_CACHES", MYDB_CACHES_COLUMNS),
-    mydb_def("MYDB_ENGINE_STATUS", MYDB_ENGINE_STATUS_COLUMNS),
-    mydb_def("MYDB_PLAN_CACHE_ENTRIES", MYDB_PLAN_CACHE_ENTRIES_COLUMNS),
-    mydb_def("MYDB_MEMORY_ADVISOR", MYDB_MEMORY_ADVISOR_COLUMNS),
-    mydb_def("MYDB_VECTOR_INDEXES", MYDB_VECTOR_INDEXES_COLUMNS),
-    mydb_def("MYDB_UNDO_HISTORY", MYDB_UNDO_HISTORY_COLUMNS),
-    mydb_def("MYDB_TEMPORAL_HISTORY", MYDB_TEMPORAL_HISTORY_COLUMNS),
-    mydb_def("MYDB_STATS_HEALTH", MYDB_STATS_HEALTH_COLUMNS),
-    mydb_def("MYDB_ZONE_MAPS", ZONE_MAPS_COLUMNS),
-    mydb_def("MYDB_ZONE_MAP_STORAGE", ZONE_MAP_STORAGE_COLUMNS),
+    wb_def("WB_CURSORS", WB_CURSORS_COLUMNS),
+    wb_def("WB_CACHES", WB_CACHES_COLUMNS),
+    wb_def("WB_ENGINE_STATUS", WB_ENGINE_STATUS_COLUMNS),
+    wb_def("WB_PLAN_CACHE_ENTRIES", WB_PLAN_CACHE_ENTRIES_COLUMNS),
+    wb_def("WB_MEMORY_ADVISOR", WB_MEMORY_ADVISOR_COLUMNS),
+    wb_def("WB_VECTOR_INDEXES", WB_VECTOR_INDEXES_COLUMNS),
+    wb_def("WB_UNDO_HISTORY", WB_UNDO_HISTORY_COLUMNS),
+    wb_def("WB_TEMPORAL_HISTORY", WB_TEMPORAL_HISTORY_COLUMNS),
+    wb_def("WB_STATS_HEALTH", WB_STATS_HEALTH_COLUMNS),
+    wb_def("WB_ZONE_MAPS", ZONE_MAPS_COLUMNS),
+    wb_def("WB_ZONE_MAP_STORAGE", ZONE_MAP_STORAGE_COLUMNS),
     plugin_empty_def(
         "ndb_transid_mysql_connection_map",
         NDB_TRANSID_MYSQL_CONNECTION_MAP_COLUMNS,
-        "mydb does not implement the NDB engine",
+        "wodenbase does not implement the NDB engine",
     ),
     def("INNODB_BUFFER_PAGE", INNODB_BUFFER_PAGE_COLUMNS),
     def("INNODB_BUFFER_PAGE_LRU", INNODB_BUFFER_PAGE_LRU_COLUMNS),
@@ -2075,32 +2075,32 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     empty_def(
         "INNODB_CMP",
         INNODB_CMP_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     empty_def(
         "INNODB_CMP_RESET",
         INNODB_CMP_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     empty_def(
         "INNODB_CMPMEM",
         INNODB_CMPMEM_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     empty_def(
         "INNODB_CMPMEM_RESET",
         INNODB_CMPMEM_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     empty_def(
         "INNODB_CMP_PER_INDEX",
         INNODB_CMP_PER_INDEX_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     empty_def(
         "INNODB_CMP_PER_INDEX_RESET",
         INNODB_CMP_PER_INDEX_COLUMNS,
-        "mydb does not implement InnoDB page compression",
+        "wodenbase does not implement InnoDB page compression",
     ),
     def("INNODB_COLUMNS", INNODB_COLUMNS_COLUMNS),
     def("INNODB_DATAFILES", INNODB_DATAFILES_COLUMNS),
@@ -2125,7 +2125,7 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     empty_def(
         "INNODB_FT_INDEX_CACHE",
         INNODB_FT_INDEX_CACHE_COLUMNS,
-        "mydb has no separate InnoDB full-text cache",
+        "wodenbase has no separate InnoDB full-text cache",
     ),
     def("INNODB_FT_INDEX_TABLE", INNODB_FT_INDEX_TABLE_COLUMNS),
     def("INNODB_INDEXES", INNODB_INDEXES_COLUMNS),
@@ -2133,7 +2133,7 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     empty_def(
         "INNODB_SESSION_TEMP_TABLESPACES",
         INNODB_SESSION_TEMP_TABLESPACES_COLUMNS,
-        "mydb has no physical per-session temporary tablespace",
+        "wodenbase has no physical per-session temporary tablespace",
     ),
     def("INNODB_TABLES", INNODB_TABLES_COLUMNS),
     def("INNODB_TABLESPACES", INNODB_TABLESPACES_COLUMNS),
@@ -2146,32 +2146,32 @@ const INFORMATION_SCHEMA_REGISTRY: &[InformationSchemaRegistration] = &[
     plugin_empty_def(
         "tp_thread_group_state",
         TP_THREAD_GROUP_STATE_COLUMNS,
-        "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+        "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
     ),
     plugin_empty_def(
         "tp_thread_group_stats",
         TP_THREAD_GROUP_STATS_COLUMNS,
-        "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+        "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
     ),
     plugin_empty_def(
         "tp_thread_state",
         TP_THREAD_STATE_COLUMNS,
-        "mydb does not implement the MySQL Enterprise Thread Pool plugin",
+        "wodenbase does not implement the MySQL Enterprise Thread Pool plugin",
     ),
     plugin_empty_def(
         "connection_control_failed_login_attempts",
         CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS_COLUMNS,
-        "mydb does not implement the Connection Control plugin",
+        "wodenbase does not implement the Connection Control plugin",
     ),
     plugin_empty_def(
         "mysql_firewall_users",
         MYSQL_FIREWALL_USERS_COLUMNS,
-        "mydb does not implement the MySQL Enterprise Firewall plugin",
+        "wodenbase does not implement the MySQL Enterprise Firewall plugin",
     ),
     plugin_empty_def(
         "mysql_firewall_whitelist",
         MYSQL_FIREWALL_WHITELIST_COLUMNS,
-        "mydb does not implement the MySQL Enterprise Firewall plugin",
+        "wodenbase does not implement the MySQL Enterprise Firewall plugin",
     ),
 ];
 
@@ -2247,14 +2247,14 @@ const fn plugin_empty_def(
     )
 }
 
-const fn mydb_def(
+const fn wb_def(
     name: &'static str,
     columns: &'static [SystemColumn],
 ) -> InformationSchemaRegistration {
     registration(
         name,
         columns,
-        InformationSchemaCompatibility::MydbNative,
+        InformationSchemaCompatibility::WbNative,
         InformationSchemaProducer::Real,
     )
 }
@@ -2500,7 +2500,7 @@ pub(crate) fn rows_for_table_name_with_request(
     rows(db, &schema, &table, registry, request)
 }
 
-// FULL rows follow the mydb-enhanced result format defined by show::show_tables_columns;
+// FULL rows follow the wodenbase-enhanced result format defined by show::show_tables_columns;
 // the extra metadata columns are an intentional product extension, not a MySQL compatibility gap. System objects without matching stats return NULL.
 pub(crate) fn show_tables_rows(
     db: &Database,
@@ -2612,7 +2612,7 @@ fn rows(
         ("information_schema", "key_column_usage") => key_column_usage_rows(db, request),
         ("information_schema", "referential_constraints") => referential_constraints_rows(db, request),
         ("information_schema", "check_constraints") => check_constraints_rows(db, request),
-        ("information_schema", "mydb_row_security_policies") => crate::engine::rls::metadata_rows(db, |schema, table| scan_request_matches_table(request, schema, table)),
+        ("information_schema", "wb_row_security_policies") => crate::engine::rls::metadata_rows(db, |schema, table| scan_request_matches_table(request, schema, table)),
         ("information_schema", "views") => Ok(views_rows(db)),
         ("information_schema", "view_table_usage") => Ok(view_table_usage_rows(db)),
         ("information_schema", "view_routine_usage") => Ok(view_routine_usage_rows(db)),
@@ -2706,18 +2706,18 @@ fn rows(
         ("information_schema", "innodb_temp_table_info") => {
             Ok(innodb_temp_table_info_rows(db))
         }
-        ("information_schema", "mydb_ai_models" | "mydb_ai_connections" | "mydb_ai_secrets" | "mydb_ai_runtime_status") => crate::engine::ai::metadata::rows(db, table),
-        ("information_schema", "mydb_sequences") => sequence_rows(db),
-        ("information_schema", "mydb_recyclebin") => {
+        ("information_schema", "wb_ai_models" | "wb_ai_connections" | "wb_ai_secrets" | "wb_ai_runtime_status") => crate::engine::ai::metadata::rows(db, table),
+        ("information_schema", "wb_sequences") => sequence_rows(db),
+        ("information_schema", "wb_recyclebin") => {
             crate::recyclebin::require_current_admin(db)?;
             Ok(db.recyclebin_entries()?.iter().map(crate::recyclebin::metadata_row).collect())
         },
-        ("information_schema", "mydb_ddl_jobs") => Ok(mydb_ddl_jobs_rows(db)),
-        ("information_schema", "mydb_indexes") => Ok(mydb_indexes_rows(db, request)),
-        ("information_schema", "mydb_prepared_xa_transactions") => Ok(mydb_prepared_xa_transactions_rows(db)),
-        ("information_schema", "mydb_cursors") => Ok(mydb_cursors_rows(db)),
-        ("information_schema", "mydb_caches") => Ok(mydb_caches_rows(db)),
-        ("information_schema", "mydb_engine_status") => Ok(if can_view_process_metadata(db) {
+        ("information_schema", "wb_ddl_jobs") => Ok(wb_ddl_jobs_rows(db)),
+        ("information_schema", "wb_indexes") => Ok(wb_indexes_rows(db, request)),
+        ("information_schema", "wb_prepared_xa_transactions") => Ok(wb_prepared_xa_transactions_rows(db)),
+        ("information_schema", "wb_cursors") => Ok(wb_cursors_rows(db)),
+        ("information_schema", "wb_caches") => Ok(wb_caches_rows(db)),
+        ("information_schema", "wb_engine_status") => Ok(if can_view_process_metadata(db) {
             crate::engine::engine_status::metric_pairs(db)
                 .into_iter()
                 .map(|(name, value)| vec![Value::String(name), Value::String(value)])
@@ -2725,15 +2725,15 @@ fn rows(
         } else {
             Vec::new()
         }),
-        ("information_schema", "mydb_plan_cache_entries") => Ok(mydb_plan_cache_entries_rows(db)),
-        ("information_schema", "mydb_memory_advisor") => Ok(mydb_memory_advisor_rows(db)),
-        ("information_schema", "mydb_vector_indexes") => Ok(mydb_vector_indexes_rows(db, request)),
-        ("information_schema", "mydb_undo_history") => Ok(mydb_undo_history_rows(db)),
-        ("information_schema", "mydb_temporal_history") => {
-            Ok(mydb_temporal_history_rows(db))
+        ("information_schema", "wb_plan_cache_entries") => Ok(wb_plan_cache_entries_rows(db)),
+        ("information_schema", "wb_memory_advisor") => Ok(wb_memory_advisor_rows(db)),
+        ("information_schema", "wb_vector_indexes") => Ok(wb_vector_indexes_rows(db, request)),
+        ("information_schema", "wb_undo_history") => Ok(wb_undo_history_rows(db)),
+        ("information_schema", "wb_temporal_history") => {
+            Ok(wb_temporal_history_rows(db))
         }
-        ("information_schema", "mydb_stats_health") => Ok(mydb_stats_health_rows(db)),
-        ("information_schema", "mydb_zone_maps") => Ok(filter_visible_value_rows(
+        ("information_schema", "wb_stats_health") => Ok(wb_stats_health_rows(db)),
+        ("information_schema", "wb_zone_maps") => Ok(filter_visible_value_rows(
             db,
             db.zone_map_diagnostic_rows_filtered(
                 request.table_schema.as_deref(),
@@ -2744,7 +2744,7 @@ fn rows(
             0,
             1,
         )),
-        ("information_schema", "mydb_zone_map_storage") => Ok(filter_visible_object_rows(
+        ("information_schema", "wb_zone_map_storage") => Ok(filter_visible_object_rows(
             db,
             db.zone_map_storage_rows(),
             0,
@@ -2804,7 +2804,7 @@ fn is_privilege_filter_enabled() -> bool {
 fn is_privilege_filter_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_IS_PRIVILEGE_FILTER")
+        std::env::var("WB_IS_PRIVILEGE_FILTER")
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true)
     })
@@ -4392,7 +4392,7 @@ fn event_row(event: &crate::storage::EventSchema) -> Vec<Value> {
 }
 
 /// G9: ORIGINATOR is the server_id of the server that created the event.
-/// mydb does not yet vary this per-event, so we report the running
+/// wodenbase does not yet vary this per-event, so we report the running
 /// server's id (matching MySQL on a single server: ORIGINATOR =
 /// @@server_id).
 fn event_originator() -> u32 {
@@ -5466,7 +5466,7 @@ fn sequence_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError> {
         .collect()
 }
 
-fn mydb_stats_health_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_stats_health_rows(db: &Database) -> Vec<Vec<Value>> {
     let ratio = crate::engine::auto_analyze::ratio();
     let visibility = Visibility::compute(db);
     let mut rows = Vec::new();
@@ -5921,12 +5921,12 @@ fn can_view_dynamic_metadata(db: &Database, privilege_name: &str) -> bool {
 // ---------------------------------------------------------------------------
 // InnoDB data-dictionary views (system-metadata plan Phase 2.3–2.7)
 //
-// mydb has no InnoDB engine; these views map mydb's own physical objects onto
+// wodenbase has no InnoDB engine; these views map wodenbase's own physical objects onto
 // the InnoDB column shapes ops tools expect, per the plan §5 / E2 convention:
 //   - each user table's heap = one file-per-table tablespace, SPACE id = table id
 //   - the table's B-tree/FULLTEXT/SPATIAL/HNSW index files = that table's indexes
-//   - sizes come from mydb's own page accounting (`TableStatsView`)
-// Values with no mydb equivalent (InnoDB internal type codes, root page nos)
+//   - sizes come from wodenbase's own page accounting (`TableStatsView`)
+// Values with no wodenbase equivalent (InnoDB internal type codes, root page nos)
 // are mapped best-effort or left NULL rather than fabricated.
 // ---------------------------------------------------------------------------
 
@@ -5935,7 +5935,7 @@ fn innodb_qualified_name(table: &TableSchema) -> String {
     format!("{}/{}", table.database, table.name)
 }
 
-/// The declared ROW_FORMAT (from table options), defaulting to the mydb heap's
+/// The declared ROW_FORMAT (from table options), defaulting to the wodenbase heap's
 /// effective `DYNAMIC` layout — the same string `SHOW TABLE STATUS` reports.
 fn innodb_row_format(table: &TableSchema) -> String {
     table
@@ -5954,7 +5954,7 @@ fn innodb_row_format(table: &TableSchema) -> String {
         .unwrap_or_else(|| "Dynamic".to_string())
 }
 
-/// A stable synthetic INDEX_ID for `(table, index-ordinal)`. mydb has no
+/// A stable synthetic INDEX_ID for `(table, index-ordinal)`. wodenbase has no
 /// per-index numeric id, but `innodb_indexes` and `innodb_fields` must join on
 /// it, so we derive it deterministically (MySQL caps indexes at 64/table).
 fn synth_index_id(table_id: u64, ordinal: usize) -> i64 {
@@ -6307,7 +6307,7 @@ fn innodb_foreign_cols_rows(db: &Database) -> Vec<Vec<Value>> {
     rows
 }
 
-/// Physical byte size of a table's heap (data) and index files, from mydb's own
+/// Physical byte size of a table's heap (data) and index files, from wodenbase's own
 /// page accounting. Falls back to the width-based `TableStatsView` estimate when
 /// pages are not yet resident (e.g. memory durability).
 fn innodb_table_sizes(db: &Database, table: &TableSchema) -> Result<(u64, u64), QueryError> {
@@ -6382,7 +6382,7 @@ fn innodb_tablespaces_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError>
                         Value::Int(file_size),
                         Value::Int(file_size),
                         Value::Int(0),
-                        s(crate::engine::sysvar::builtin::server::MYDB_VERSION_STRING),
+                        s(crate::engine::sysvar::builtin::server::WB_VERSION_STRING),
                         Value::Int(1),
                         s("N"),
                         s("normal"),
@@ -6407,7 +6407,7 @@ fn innodb_tablespaces_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError>
                         Value::Int(file_size),
                         Value::Int(file_size),
                         Value::Int(0),
-                        s(crate::engine::sysvar::builtin::server::MYDB_VERSION_STRING),
+                        s(crate::engine::sysvar::builtin::server::WB_VERSION_STRING),
                         Value::Int(1),
                         s("N"),
                         s("normal"),
@@ -6430,7 +6430,7 @@ fn innodb_tablespaces_rows(db: &Database) -> Result<Vec<Vec<Value>>, QueryError>
             Value::Int(file_size),
             Value::Int(file_size),
             Value::Int(0), // AUTOEXTEND_SIZE
-            s(crate::engine::sysvar::builtin::server::MYDB_VERSION_STRING),
+            s(crate::engine::sysvar::builtin::server::WB_VERSION_STRING),
             Value::Int(1),
             s("N"),      // ENCRYPTION
             s("normal"), // STATE
@@ -6771,7 +6771,7 @@ fn innodb_buffer_pool_stats_rows(db: &Database) -> Vec<Vec<Value>> {
                 .saturating_sub(st.buffer_pool_used_pages),
         )),
         Value::Int(saturating_i64(st.buffer_pool_used_pages)),
-        Value::Int(0), // OLD_DATABASE_PAGES: mydb has no old sublist
+        Value::Int(0), // OLD_DATABASE_PAGES: wodenbase has no old sublist
         Value::Int(saturating_i64(st.buffer_pool_dirty_pages)),
         Value::Int(0),     // PENDING_DECOMPRESS
         Value::Int(0),     // PENDING_READS
@@ -6940,7 +6940,7 @@ fn innodb_metrics_rows(db: &Database) -> Vec<Vec<Value>> {
         return Vec::new();
     }
     let st = db.storage_status();
-    // (name, subsystem, count, type). Only counters mydb genuinely tracks are
+    // (name, subsystem, count, type). Only counters wodenbase genuinely tracks are
     // surfaced; each is reported as an enabled, cumulative metric.
     let metrics: &[(&str, &str, u64, &str, &str)] = &[
         (
@@ -7094,7 +7094,7 @@ fn innodb_ft_default_stopword_rows() -> Vec<Vec<Value>> {
 fn selected_fulltext_indexes(
     db: &Database,
 ) -> Option<(std::sync::Arc<TableSchema>, Vec<IndexSchema>)> {
-    let selected = crate::engine::sysvar::builtin::mydb_storage::innodb_ft_aux_table();
+    let selected = crate::engine::sysvar::builtin::wb_storage::innodb_ft_aux_table();
     let mut parts = selected.split('/');
     let database = parts.next()?;
     let table = parts.next()?;
@@ -7253,7 +7253,7 @@ fn innodb_temp_table_info_rows(db: &Database) -> Vec<Vec<Value>> {
     })
 }
 
-fn mydb_cursors_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_cursors_rows(db: &Database) -> Vec<Vec<Value>> {
     // Unions the two kinds of server-side cursor:
     //   1. Prepared cursors — opened by `COM_STMT_EXECUTE` with
     //      `CURSOR_TYPE_READ_ONLY` (JDBC `useCursorFetch=true`),
@@ -7305,7 +7305,7 @@ fn mydb_cursors_rows(db: &Database) -> Vec<Vec<Value>> {
     rows
 }
 
-fn mydb_caches_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_caches_rows(db: &Database) -> Vec<Vec<Value>> {
     if !can_view_process_metadata(db) {
         return Vec::new();
     }
@@ -7334,7 +7334,7 @@ fn mydb_caches_rows(db: &Database) -> Vec<Vec<Value>> {
 
 /// One row per resident physical-plan cache entry. Empty when no engine is
 /// registered (e.g. a bare test double) or the cache is cold.
-fn mydb_plan_cache_entries_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_plan_cache_entries_rows(db: &Database) -> Vec<Vec<Value>> {
     if !can_view_process_metadata(db) {
         return Vec::new();
     }
@@ -7365,8 +7365,8 @@ fn mydb_plan_cache_entries_rows(db: &Database) -> Vec<Vec<Value>> {
 }
 
 /// One row per HNSW vector index in the catalog, joining static catalog
-/// metadata against any warm runtime graph. See `MYDB_VECTOR_INDEXES_COLUMNS`.
-fn mydb_vector_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<Vec<Value>> {
+/// metadata against any warm runtime graph. See `WB_VECTOR_INDEXES_COLUMNS`.
+fn wb_vector_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<Vec<Value>> {
     use crate::storage::naming::normalize_name;
     use crate::storage::schema::DataTypeKind;
     let visibility = Visibility::compute(db);
@@ -7488,7 +7488,7 @@ fn mydb_vector_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<V
     rows
 }
 
-fn mydb_temporal_history_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_temporal_history_rows(db: &Database) -> Vec<Vec<Value>> {
     let visibility = Visibility::compute(db);
     let status = db.storage_status();
     let now_us = std::time::SystemTime::now()
@@ -7569,8 +7569,8 @@ fn mydb_temporal_history_rows(db: &Database) -> Vec<Vec<Value>> {
 
 /// PGA-style work-area arbiter snapshot. One row per metric so a
 /// human-friendly description column can travel alongside the value.
-/// Used by `SELECT * FROM information_schema.MYDB_MEMORY_ADVISOR`.
-fn mydb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
+/// Used by `SELECT * FROM information_schema.WB_MEMORY_ADVISOR`.
+fn wb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
     if !can_view_process_metadata(db) {
         return Vec::new();
     }
@@ -7613,7 +7613,7 @@ fn mydb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
             .unwrap_or(0)
             .min(i64::MAX as usize) as i64,
         "bytes",
-        "explicit MYDB_MEMORY_TARGET, or 0 when automatic",
+        "explicit WB_MEMORY_TARGET, or 0 when automatic",
     ));
     rows.push(row(
         "effective_memory_limit_bytes",
@@ -7637,7 +7637,7 @@ fn mydb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
         "executor_memory_target_bytes",
         exec_target,
         "bytes",
-        "MYDB_EXECUTOR_MEMORY_TARGET — pool the PGA arbiter manages",
+        "WB_EXECUTOR_MEMORY_TARGET — pool the PGA arbiter manages",
     ));
     rows.push(row(
         "controlled_memory_current_bytes",
@@ -7701,7 +7701,7 @@ fn mydb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
         "controlled_memory_rejections",
         controlled_rejections.min(i64::MAX as u64) as i64,
         "count",
-        "allocations rejected at MYDB_MEMORY_TARGET",
+        "allocations rejected at WB_MEMORY_TARGET",
     ));
     rows.push(row(
         "buffer_pool_pages",
@@ -8056,7 +8056,7 @@ fn mydb_memory_advisor_rows(db: &Database) -> Vec<Vec<Value>> {
 /// holders surface at the top. Each group emits one row with the
 /// aggregated bytes / count / max chain depth / oldest creation
 /// timestamp.
-fn mydb_undo_history_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_undo_history_rows(db: &Database) -> Vec<Vec<Value>> {
     if !can_view_process_metadata(db) {
         return Vec::new();
     }
@@ -8106,7 +8106,7 @@ fn mydb_undo_history_rows(db: &Database) -> Vec<Vec<Value>> {
         .collect()
 }
 
-fn mydb_prepared_xa_transactions_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_prepared_xa_transactions_rows(db: &Database) -> Vec<Vec<Value>> {
     if !can_view_dynamic_metadata(db, "XA_RECOVER_ADMIN") {
         return Vec::new();
     }
@@ -8126,7 +8126,7 @@ fn mydb_prepared_xa_transactions_rows(db: &Database) -> Vec<Vec<Value>> {
         .collect()
 }
 
-fn mydb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
+fn wb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
     let visibility = Visibility::compute(db);
     let mut rows = Vec::new();
     let partition_jobs = db.partition_ddl_job_snapshots();
@@ -8242,7 +8242,7 @@ fn mydb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
     rows
 }
 
-fn mydb_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<Vec<Value>> {
+fn wb_indexes_rows(db: &Database, request: &SystemScanRequest) -> Vec<Vec<Value>> {
     use crate::storage::schema::IndexState;
 
     let visibility = Visibility::compute(db);
@@ -8550,7 +8550,7 @@ pub(crate) fn trigger_time_value(unix_ms: u64) -> Value {
 }
 
 /// MySQL exposes a non-NULL CREATE_TIME for dictionary-backed system views.
-/// mydb does not persist one timestamp per built-in definition, so freeze a
+/// wodenbase does not persist one timestamp per built-in definition, so freeze a
 /// process-lifetime dictionary load time instead of violating the declared
 /// `TABLES.CREATE_TIME NOT NULL` contract or returning a value that changes on
 /// every scan.
@@ -8644,9 +8644,9 @@ mod tests {
                 InformationSchemaCompatibility::Mysql80Community => class_counts[0] += 1,
                 InformationSchemaCompatibility::MysqlLegacy => class_counts[1] += 1,
                 InformationSchemaCompatibility::MysqlOptionalPlugin => class_counts[2] += 1,
-                InformationSchemaCompatibility::MydbNative => {
+                InformationSchemaCompatibility::WbNative => {
                     class_counts[3] += 1;
-                    assert!(registration.table.name.starts_with("MYDB_"));
+                    assert!(registration.table.name.starts_with("WB_"));
                     assert_eq!(
                         registration.table.name,
                         registration.table.name.to_ascii_uppercase()
@@ -8666,8 +8666,8 @@ mod tests {
         assert!(class_counts[3] > 0);
         assert!(!names.contains("zone_maps"));
         assert!(!names.contains("zone_map_storage"));
-        assert!(names.contains("mydb_zone_maps"));
-        assert!(names.contains("mydb_zone_map_storage"));
+        assert!(names.contains("wb_zone_maps"));
+        assert!(names.contains("wb_zone_map_storage"));
     }
 
     #[test]
@@ -8838,7 +8838,7 @@ mod tests {
             let mut names = std::collections::BTreeSet::new();
             let native = def.schema == "information_schema"
                 && find_information_schema_registration(def.name).is_some_and(|entry| {
-                    entry.compatibility == InformationSchemaCompatibility::MydbNative
+                    entry.compatibility == InformationSchemaCompatibility::WbNative
                 });
             for (idx, column) in def.columns.iter().enumerate() {
                 assert!(
@@ -8946,10 +8946,10 @@ mod tests {
         assert_eq!(matrix["counts"]["mysql_legacy_compat"], 3);
         assert_eq!(matrix["counts"]["mysql_optional_plugin_compat"], 7);
         assert_eq!(
-            matrix["counts"]["mydb_native"],
+            matrix["counts"]["wb_native"],
             INFORMATION_SCHEMA_REGISTRY
                 .iter()
-                .filter(|entry| entry.compatibility == InformationSchemaCompatibility::MydbNative)
+                .filter(|entry| entry.compatibility == InformationSchemaCompatibility::WbNative)
                 .count()
         );
         let surfaces = matrix["surfaces"].as_array().expect("surfaces array");
@@ -8969,7 +8969,7 @@ mod tests {
                 InformationSchemaCompatibility::MysqlOptionalPlugin => {
                     "mysql_optional_plugin_compat"
                 }
-                InformationSchemaCompatibility::MydbNative => "mydb_native",
+                InformationSchemaCompatibility::WbNative => "wb_native",
             };
             assert_eq!(surface["compatibility_class"], class);
             assert!(matches!(
@@ -9010,9 +9010,9 @@ mod tests {
         assert!(seen.contains(&("information_schema", "INNODB_TRX")));
         assert!(!seen.contains(&("information_schema", "zone_maps")));
         assert!(!seen.contains(&("information_schema", "zone_map_storage")));
-        assert!(seen.contains(&("information_schema", "MYDB_ZONE_MAPS")));
-        assert!(seen.contains(&("information_schema", "MYDB_ZONE_MAP_STORAGE")));
-        assert!(seen.contains(&("information_schema", "MYDB_TEMPORAL_HISTORY")));
+        assert!(seen.contains(&("information_schema", "WB_ZONE_MAPS")));
+        assert!(seen.contains(&("information_schema", "WB_ZONE_MAP_STORAGE")));
+        assert!(seen.contains(&("information_schema", "WB_TEMPORAL_HISTORY")));
     }
 }
 use std::collections::HashSet;

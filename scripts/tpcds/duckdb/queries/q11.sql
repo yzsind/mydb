@@ -1,4 +1,4 @@
--- TPC-DS Query 11 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 11 (adapted for DuckDB from the wodenbase suite)
 with year_total as (
  select c_customer_id customer_id
        ,c_first_name customer_first_name

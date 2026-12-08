@@ -158,7 +158,7 @@ impl BatchOperator for WindowBatchOperator<'_> {
                         .expect("prefix window prepared")
                         .next_batch();
                 }
-                let mut ordinal_name = "__mydb_window_input_ordinal".to_string();
+                let mut ordinal_name = "__wb_window_input_ordinal".to_string();
                 while self
                     .input_template
                     .iter()

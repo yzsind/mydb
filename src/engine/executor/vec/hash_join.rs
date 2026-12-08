@@ -219,7 +219,7 @@ use super::stream::BatchOperator;
 const NULL_BUILD: u32 = u32::MAX;
 
 /// Build-side size cap for the vectorized hash join. Mirrors the
-/// row-based join's `MYDB_HASH_JOIN_MEM_LIMIT_MB` / max-build-rows so an
+/// row-based join's `WB_HASH_JOIN_MEM_LIMIT_MB` / max-build-rows so an
 /// under-estimated build that the CBO routed to the columnar path switches
 /// to the bridge's vec grace-spill join instead of materialising an unbounded
 /// build in memory (P0/B1).

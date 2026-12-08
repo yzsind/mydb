@@ -391,7 +391,7 @@ fn btree_prepared_split_revalidates_leaf_after_concurrent_delete() {
 }
 
 // Isolate the changed storage paths from SQL/constraints/zone-map overhead.
-// MYDB_TEST_SERIAL_INSERT_LOCKS selects the old locking paths in test builds.
+// WB_TEST_SERIAL_INSERT_LOCKS selects the old locking paths in test builds.
 #[test]
 #[ignore = "manual heap and B-tree locking throughput comparison; run on an idle host"]
 fn insert_lock_storage_benchmark() {

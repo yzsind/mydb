@@ -12,7 +12,7 @@ Lists the storage engine compatibility catalog. `SHOW STORAGE ENGINES` is a syno
 
 ## Behavior, Privileges, and Results
 
-- mydb has a single native physical engine; names such as InnoDB are shown as compatibility metadata.
+- wodenbase has a single native physical engine; names such as InnoDB are shown as compatibility metadata.
 - Support, Comment, Transactions, XA, and Savepoints reflect actual capabilities and do not imply that separate engine implementations can be created.
 
 ## Result and Visibility Details

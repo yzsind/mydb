@@ -196,7 +196,7 @@ pub enum SemiSyncOutcome {
     /// unreachable no matter how long we wait, so we degrade to async
     /// immediately instead of burning the full timeout on every commit.
     /// Distinct from `NoActiveSlots` (zero replicas) and `TimedOut`
-    /// (replicas present but slow), so `SHOW MYDB MASTER STATUS` can
+    /// (replicas present but slow), so `SHOW WB MASTER STATUS` can
     /// report "running degraded" honestly.
     Degraded,
 }
@@ -364,7 +364,7 @@ impl SlotRegistry {
                     let corrupt = entry.path().with_extension("slot.corrupt");
                     let _ = fs::rename(entry.path(), &corrupt);
                     crate::util::logging::log_message(format_args!(
-                        "mydb-repl master: slot file {name_str} is corrupt ({e}); \
+                        "wodenbase-repl master: slot file {name_str} is corrupt ({e}); \
                          quarantined to {} and skipped",
                         corrupt.display()
                     ));

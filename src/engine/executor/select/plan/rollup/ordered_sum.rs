@@ -316,7 +316,7 @@ mod tests {
                 let run = |enabled| {
                     crate::util::env::with_vars(
                         &[(
-                            "MYDB_ORDERED_ROLLUP_REUSE",
+                            "WB_ORDERED_ROLLUP_REUSE",
                             Some(if enabled { "on" } else { "off" }),
                         )],
                         || {

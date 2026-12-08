@@ -23,7 +23,7 @@ Requires global BINLOG_ADMIN; disabled logging and an invalid/missing target fil
 ## Examples
 
 ```sql
-PURGE BINARY LOGS TO 'mydb-bin.000010';
+PURGE BINARY LOGS TO 'wodenbase-bin.000010';
 PURGE BINARY LOGS BEFORE '2026-08-01 00:00:00';
 ```
 

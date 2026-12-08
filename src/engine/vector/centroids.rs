@@ -802,10 +802,10 @@ impl PreparedCentroids {
 }
 
 /// Worker count for a dense `rows × centroids × dim` assignment: serial for
-/// small problems, else the core count. `MYDB_IVF_BUILD_THREADS` overrides
+/// small problems, else the core count. `WB_IVF_BUILD_THREADS` overrides
 /// (`0`/`1` forces the serial path, the determinism oracle).
 pub(crate) fn assignment_threads(rows: usize, centroids: usize, dim: usize) -> usize {
-    if let Ok(v) = std::env::var("MYDB_IVF_BUILD_THREADS") {
+    if let Ok(v) = std::env::var("WB_IVF_BUILD_THREADS") {
         if let Ok(t) = v.parse::<usize>() {
             return t.max(1);
         }

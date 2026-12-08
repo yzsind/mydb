@@ -12,11 +12,11 @@ use std::cmp::Ordering;
 use crate::types::QueryError;
 
 /// Portable row-binlog envelope for VECTOR values encoded as a MySQL LONG
-/// BLOB. MySQL 8.0 replicas can store it losslessly in a BLOB column; mydb
+/// BLOB. MySQL 8.0 replicas can store it losslessly in a BLOB column; wodenbase
 /// replicas recognize the magic and recover the explicit datatype, dimension and native payload.
 pub(crate) const VECTOR_BINLOG_MAGIC: &[u8; 8] =
     match crate::storage::format_versions::VECTOR_BINLOG_VERSION {
-        2 => b"MYDBVEC2",
+        3 => b"WBVEC3\0\0",
         _ => panic!("implement the registered VECTOR binlog envelope"),
     };
 
@@ -574,7 +574,7 @@ pub(crate) fn coerce_bytes_to_internal_owned(b: Vec<u8>) -> Result<VectorValue, 
 }
 
 /// Total ordering for `ORDER BY` / `DISTINCT` / `GROUP BY` on vector columns.
-/// A vector space has no natural total order; MySQL/mydb sort by the internal
+/// A vector space has no natural total order; MySQL/wodenbase sort by the internal
 /// binary (deterministic and stable). Similarity ranking is expressed through
 /// `DISTANCE()`, never through raw column ordering.
 #[inline]

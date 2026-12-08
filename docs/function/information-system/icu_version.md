@@ -16,7 +16,7 @@ This function takes no arguments.
 
 ## Return Value
 
-Returns the string `77.1`, the pinned MySQL 8.0.46 compatibility value. It is not evidence that mydb links ICU or implements the full ICU regex/collation engine.
+Returns the string `77.1`, the pinned MySQL 8.0.46 compatibility value. It is not evidence that wodenbase links ICU or implements the full ICU regex/collation engine.
 
 ## Examples
 

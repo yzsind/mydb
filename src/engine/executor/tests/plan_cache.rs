@@ -51,7 +51,7 @@ fn exact_source_parse_cache_survives_compiled_plan_invalidation() {
 
 #[test]
 fn plan_cache_switch_disables_compiled_plans_but_keeps_parse_cache() {
-    with_test_env(&[("MYDB_PLAN_CACHE", Some("off"))], || {
+    with_test_env(&[("WB_PLAN_CACHE", Some("off"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         seed_join_tables(&engine);
@@ -201,7 +201,7 @@ fn a2_cached_dml_memo_fires_trigger_created_after_compile() {
     // at compile time (prepared_dml::compile_prepared_dml). This proves the
     // memo compiled before the trigger existed is invalidated (target table
     // schema_version bump) and recompiled so the new trigger fires.
-    with_test_env(&[("MYDB_AUTO_PARAMETERIZE", Some("all"))], || {
+    with_test_env(&[("WB_AUTO_PARAMETERIZE", Some("all"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
 
@@ -294,7 +294,7 @@ fn a1_plan_cache_hits_repeatedly_for_stable_table() {
 
 #[test]
 fn cached_streaming_join_reuses_plan_for_protocol_metadata() {
-    with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+    with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut session = SessionContext::default();
@@ -382,7 +382,7 @@ fn memory_resource_resize_does_not_invalidate_or_replan() {
     let before = engine.plan_cache().stats();
 
     engine
-        .execute("SET GLOBAL mydb_buffer_pool_pages = 64")
+        .execute("SET GLOBAL wb_buffer_pool_pages = 64")
         .unwrap();
     assert_eq!(rows(&engine, JOIN_SQL)[0][0], Value::Int(10));
     let after = engine.plan_cache().stats();
@@ -418,10 +418,10 @@ fn a3_caches_report_approx_bytes() {
         "statement cache approx_bytes must track occupancy: {sc:?}"
     );
 
-    // The uniform mydb_caches view surfaces the same figure.
+    // The uniform wb_caches view surfaces the same figure.
     let caches = rows(
         &engine,
-        "SELECT approx_bytes FROM information_schema.MYDB_CACHES \
+        "SELECT approx_bytes FROM information_schema.WB_CACHES \
          WHERE cache_name = 'physical_plan'",
     );
     assert_eq!(caches.len(), 1);
@@ -430,7 +430,7 @@ fn a3_caches_report_approx_bytes() {
         Value::UInt(n) => *n as i64,
         other => panic!("unexpected approx_bytes value {other:?}"),
     };
-    assert!(bytes > 0, "mydb_caches.approx_bytes must be populated");
+    assert!(bytes > 0, "wb_caches.approx_bytes must be populated");
 }
 
 #[test]
@@ -541,7 +541,7 @@ fn b1_drop_and_recreate_view_invalidates_cached_plan() {
 }
 
 #[test]
-fn d3_mydb_plan_cache_view_lists_entries() {
+fn d3_wb_plan_cache_view_lists_entries() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     seed_join_tables(&engine);
@@ -549,7 +549,7 @@ fn d3_mydb_plan_cache_view_lists_entries() {
     // Empty cache → empty view.
     assert!(rows(
         &engine,
-        "SELECT SQL_TEXT FROM information_schema.MYDB_PLAN_CACHE_ENTRIES"
+        "SELECT SQL_TEXT FROM information_schema.WB_PLAN_CACHE_ENTRIES"
     )
     .is_empty());
 
@@ -561,7 +561,7 @@ fn d3_mydb_plan_cache_view_lists_entries() {
     let view = rows(
         &engine,
         "SELECT SQL_TEXT, hits, TABLE_DEPENDENCY_COUNT, approx_bytes \
-         FROM information_schema.MYDB_PLAN_CACHE_ENTRIES",
+         FROM information_schema.WB_PLAN_CACHE_ENTRIES",
     );
     assert_eq!(view.len(), 1, "one cached join plan expected: {view:?}");
     let row = &view[0];
@@ -823,7 +823,7 @@ fn cache_audit_routine_statements_do_not_leak_plan_hint() {
     }
     let entries = rows(
         &engine,
-        "SELECT SQL_TEXT FROM information_schema.MYDB_PLAN_CACHE_ENTRIES",
+        "SELECT SQL_TEXT FROM information_schema.WB_PLAN_CACHE_ENTRIES",
     );
     assert!(
         !entries.iter().any(|row| match &row[0] {

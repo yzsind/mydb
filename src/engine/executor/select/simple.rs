@@ -443,7 +443,7 @@ fn execute_fused_single_table_from_source(
             }));
         }
         // Large full-scan aggregate (no id-list narrowing, scan touches
-        // ≥ `MYDB_PARALLEL_THRESHOLD_ROWS` rows): bail to the planner
+        // ≥ `WB_PARALLEL_THRESHOLD_ROWS` rows): bail to the planner
         // path. `collect_single_table_rows` here materialises every
         // qualifying row through `eval_bool` then re-evaluates each
         // aggregate per row in `project_single_table_aggregate` — on
@@ -457,7 +457,7 @@ fn execute_fused_single_table_from_source(
         // aggregates (IndexLookup feeding a SUM) also keep this path:
         // their scan is already bounded, the row-fast-path is fine.
         if ids.is_none() {
-            let threshold = crate::util::env::var("MYDB_PARALLEL_THRESHOLD_ROWS")
+            let threshold = crate::util::env::var("WB_PARALLEL_THRESHOLD_ROWS")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(100_000) as f64;

@@ -4942,7 +4942,7 @@ fn encode_fixed_for_kind(
             let expected = datatype.payload_len(*dim);
             if bytes.len() != expected {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                    crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH,
                     format!("VECTOR({dim}) value has {} bytes", bytes.len()),
                 ));
             }
@@ -7062,7 +7062,7 @@ mod row_codec_tests {
         let engine = crate::engine::StorageQueryEngine::open(dir.path()).unwrap();
         engine.execute("CREATE GRAPH compact ANY PROPERTY GRAPH").unwrap();
         let table = engine.database_for_replication()
-            .table_in_database("test", "__mydb_graph_compact").unwrap();
+            .table_in_database("test", "__wb_graph_compact").unwrap();
         let codec = &table.row_codec;
         for role in [NODE, DIRECTED, NODE_LABEL] {
             let mut row = vec![Value::Null; PROPERTY_KEYS + 1];

@@ -30,7 +30,7 @@ SELECT REPEAT('mydb', 2);
 Result:
 
 ```text
-mydbmydb
+wodenbasewodenbase
 ```
 
 ## Notes

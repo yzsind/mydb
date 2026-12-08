@@ -23,8 +23,8 @@ def port():
         s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 
 def env(data, extra=None):
-    v = {k: v for k,v in os.environ.items() if not k.startswith('MYDB_')}
-    v.update(MYDB_DATA_DIR=str(data), MYDB_TOKIO_WORKERS='2', MYDB_DATA_DIR_LOCK_WAIT_MS='0')
+    v = {k: v for k,v in os.environ.items() if not k.startswith('WB_')}
+    v.update(WB_DATA_DIR=str(data), WB_TOKIO_WORKERS='2', WB_DATA_DIR_LOCK_WAIT_MS='0')
     v.update(extra or {}); return v
 
 def conn(p, user='root'):
@@ -155,16 +155,16 @@ def bind_fail():
         r=subprocess.run([a.binary,'--host','127.0.0.1','--port',str(occupied.getsockname()[1]),'--ssl-mode','disabled'],env=env(d),capture_output=True,timeout=15)
         assert r.returncode != 0
         assert not (d/'schemas').exists(),'initialized database before binding'
-        assert b'mydb listening on' not in r.stdout+r.stderr
+        assert b'wodenbase listening on' not in r.stdout+r.stderr
 record('occupied port has no initialized database',bind_fail)
 
 def help_env():
-    r=subprocess.run([a.binary,'--help'],env=env(root/'help',{'MYDB_PORT':'abc'}),capture_output=True,timeout=5)
+    r=subprocess.run([a.binary,'--help'],env=env(root/'help',{'WB_PORT':'abc'}),capture_output=True,timeout=5)
     assert r.returncode==0,(r.returncode,r.stderr)
 record('help ignores bad environment',help_env)
 
 def workers():
-    r=subprocess.run([a.binary,'--port','0'],env=env(root/'workers',{'MYDB_TOKIO_WORKERS':'1025'}),capture_output=True,timeout=5)
+    r=subprocess.run([a.binary,'--port','0'],env=env(root/'workers',{'WB_TOKIO_WORKERS':'1025'}),capture_output=True,timeout=5)
     assert r.returncode==2,(r.returncode,r.stderr)
     assert b'tokio_workers' in r.stderr or b'TOKIO_WORKERS' in r.stderr,r.stderr
 record('worker bound validation',workers)
@@ -179,7 +179,7 @@ record('five HTTP CLI options',http_cli)
 
 def bootstrap_lock():
     d=root/'bootstrap'
-    extra={'MYDB_REPL_AUTH_TOKEN':'audit1031-local-test-token','MYDB_ROLE':'replica','MYDB_REPL_MASTER_HOST':'127.0.0.1','MYDB_REPL_MASTER_PORT':str(port()),'MYDB_REPL_BOOTSTRAP_MAX_ATTEMPTS':'0'}
+    extra={'WB_REPL_AUTH_TOKEN':'audit1031-local-test-token','WB_ROLE':'replica','WB_REPL_MASTER_HOST':'127.0.0.1','WB_REPL_MASTER_PORT':str(port()),'WB_REPL_BOOTSTRAP_MAX_ATTEMPTS':'0'}
     first,_,_=start('replica1',extra,d)
     second=None
     try:
@@ -188,7 +188,7 @@ def bootstrap_lock():
             if first.poll() is not None: raise AssertionError((root/'replica1.log').read_text())
             time.sleep(.05)
         else: raise AssertionError('replica did not enter bootstrap')
-        lock_path=d/'system/mydb.lock'
+        lock_path=d/'system/wodenbase.lock'
         assert lock_path.exists(),'bootstrap has no lock file'
         with open(lock_path,'r+b') as lock:
             try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -196,7 +196,7 @@ def bootstrap_lock():
             else: raise AssertionError('bootstrap directory is unlocked')
         second,_,_=start('replica2',extra,d)
         assert second.wait(5)!=0
-        assert 'locked by another mydb process' in (root/'replica2.log').read_text()
+        assert 'locked by another wodenbase process' in (root/'replica2.log').read_text()
     finally:
         # Bootstrap intentionally cannot reach its unavailable master; terminate
         # these isolated children without touching any user database.
@@ -207,7 +207,7 @@ record('directory locked throughout replica bootstrap',bootstrap_lock)
 def native_replication():
     token='audit1031-local-test-token'
     repl_port=port()
-    master,mp,_=start('native-master',{'MYDB_ROLE':'master','MYDB_REPL_PORT':str(repl_port),'MYDB_REPL_AUTH_TOKEN':token,'MYDB_LOG_BIN':'ON','MYDB_BINLOG_RETENTION_HOURS':'1'})
+    master,mp,_=start('native-master',{'WB_ROLE':'master','WB_REPL_PORT':str(repl_port),'WB_REPL_AUTH_TOKEN':token,'WB_LOG_BIN':'ON','WB_BINLOG_RETENTION_HOURS':'1'})
     replica=None
     m=r=None
     try:
@@ -215,7 +215,7 @@ def native_replication():
         with m.cursor() as c:
             c.execute("CREATE TABLE nr (id INT PRIMARY KEY,s VARCHAR(50),a DECIMAL(12,2),KEY k ((CONCAT(s,''))),KEY n ((a+0.01)))")
             c.execute("INSERT INTO nr VALUES (1,'Alice',2.40)")
-        extra={'MYDB_ROLE':'replica','MYDB_REPL_MASTER_HOST':'127.0.0.1','MYDB_REPL_MASTER_PORT':str(repl_port),'MYDB_REPL_AUTH_TOKEN':token}
+        extra={'WB_ROLE':'replica','WB_REPL_MASTER_HOST':'127.0.0.1','WB_REPL_MASTER_PORT':str(repl_port),'WB_REPL_AUTH_TOKEN':token}
         replica,rp,rd=start('native-replica',extra)
         r=ready(replica,rp)
         def expect(text):
@@ -250,7 +250,7 @@ def cli_conventions():
     try:
         for _ in range(200):
             text=(root/'dynamic-port.log').read_text()
-            match=re.search(r'mydb listening on 127\.0\.0\.1:(\d+)',text)
+            match=re.search(r'wodenbase listening on 127\.0\.0\.1:(\d+)',text)
             if match: break
             if proc.poll() is not None: raise AssertionError(text)
             time.sleep(.05)
@@ -258,8 +258,8 @@ def cli_conventions():
         actual=int(match.group(1)); assert actual not in [0,12345],actual
         c=ready(proc,actual); c.close()
     finally: stop(proc)
-    r=subprocess.run([a.binary,'--version'],env=env(root/'version',{'MYDB_PORT':'abc'}),capture_output=True,timeout=5)
-    assert r.returncode==0 and b'mydb' in r.stdout,r.stderr
+    r=subprocess.run([a.binary,'--version'],env=env(root/'version',{'WB_PORT':'abc'}),capture_output=True,timeout=5)
+    assert r.returncode==0 and b'wodenbase' in r.stdout,r.stderr
 record('dynamic port, duplicate precedence and version',cli_conventions)
 
 (root/'results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))

@@ -3,7 +3,7 @@
 
 param(
     [ValidatePattern('^[a-z][a-z0-9_-]{0,19}$')]
-    [string]$UserName = 'mydbtest'
+    [string]$UserName = 'wodenbasetest'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +33,7 @@ try {
     Start-Service -Name sshd
 
     $account = New-LocalUser -Name $UserName -Password $Password `
-        -Description 'mydb Windows SSH test account'
+        -Description 'wodenbase Windows SSH test account'
 }
 finally {
     $Password.Dispose()
@@ -64,7 +64,7 @@ if (($effective -notcontains 'passwordauthentication yes') -or
     (($effective -notcontains 'authenticationmethods any') -and
      ($effective -notcontains 'authenticationmethods password'))) {
     $original = [IO.File]::ReadAllText($config)
-    $backup = "$config.mydb-$([guid]::NewGuid().ToString('N')).bak"
+    $backup = "$config.wodenbase-$([guid]::NewGuid().ToString('N')).bak"
     Copy-Item -LiteralPath $config -Destination $backup
     $block = "`r`nMatch User $UserName`r`n    PasswordAuthentication yes`r`n    AuthenticationMethods any`r`n`r`n"
     # Global directives must remain before all Match sections. Place the
@@ -97,12 +97,12 @@ if ($ports.Count -eq 0) {
     throw 'No SSH listening port was found in the effective configuration.'
 }
 foreach ($port in $ports) {
-    $ruleName = "MyDB-SSH-$port"
+    $ruleName = "wodenbase-SSH-$port"
     if (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue) {
         Enable-NetFirewallRule -Name $ruleName | Out-Null
     }
     else {
-        New-NetFirewallRule -Name $ruleName -DisplayName "mydb SSH TCP $port" `
+        New-NetFirewallRule -Name $ruleName -DisplayName "wodenbase SSH TCP $port" `
             -Enabled True -Direction Inbound -Protocol TCP -LocalPort $port `
             -Action Allow | Out-Null
     }

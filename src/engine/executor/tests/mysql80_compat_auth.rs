@@ -901,11 +901,11 @@ fn information_schema_diagnostics_and_role_grants_follow_mysql_visibility() {
     for table in [
         "INNODB_BUFFER_PAGE",
         "INNODB_TABLES",
-        "MYDB_CACHES",
-        "MYDB_PLAN_CACHE_ENTRIES",
-        "MYDB_MEMORY_ADVISOR",
-        "MYDB_UNDO_HISTORY",
-        "MYDB_PREPARED_XA_TRANSACTIONS",
+        "WB_CACHES",
+        "WB_PLAN_CACHE_ENTRIES",
+        "WB_MEMORY_ADVISOR",
+        "WB_UNDO_HISTORY",
+        "WB_PREPARED_XA_TRANSACTIONS",
     ] {
         if table.starts_with("INNODB_") {
             assert_eq!(
@@ -1515,7 +1515,7 @@ fn p01_set_global_requires_system_variables_admin_privilege() {
     // 1) No privilege → denied, for both `SET GLOBAL x` and `SET @@global.x`.
     let mut alice = alice_session(&engine);
     let err = engine
-        .execute_with_session(&mut alice, "SET GLOBAL mydb_lob_inline_max = 8192")
+        .execute_with_session(&mut alice, "SET GLOBAL wb_lob_inline_max = 8192")
         .unwrap_err();
     assert_eq!(
         err.code(),
@@ -1523,7 +1523,7 @@ fn p01_set_global_requires_system_variables_admin_privilege() {
         "SET GLOBAL without admin must deny: {err:?}"
     );
     let err_prefix = engine
-        .execute_with_session(&mut alice, "SET @@global.mydb_lob_inline_max = 8192")
+        .execute_with_session(&mut alice, "SET @@global.wb_lob_inline_max = 8192")
         .unwrap_err();
     assert_eq!(
         err_prefix.code(),
@@ -1545,7 +1545,7 @@ fn p01_set_global_requires_system_variables_admin_privilege() {
         )
         .unwrap();
     engine
-        .execute_with_session(&mut alice, "SET GLOBAL mydb_lob_inline_max = 8192")
+        .execute_with_session(&mut alice, "SET GLOBAL wb_lob_inline_max = 8192")
         .expect("granted admin must be able to SET GLOBAL");
 
     // 4) REVOKE drops the ability again.
@@ -1556,7 +1556,7 @@ fn p01_set_global_requires_system_variables_admin_privilege() {
         )
         .unwrap();
     let err_after = engine
-        .execute_with_session(&mut alice, "SET GLOBAL mydb_lob_inline_max = 4096")
+        .execute_with_session(&mut alice, "SET GLOBAL wb_lob_inline_max = 4096")
         .unwrap_err();
     assert_eq!(
         err_after.code(),
@@ -1590,7 +1590,7 @@ fn p01_set_persist_only_requires_persist_ro_variables_admin() {
         )
         .unwrap();
     let err = engine
-        .execute_with_session(&mut bob, "SET PERSIST_ONLY mydb_lob_inline_max = 8192")
+        .execute_with_session(&mut bob, "SET PERSIST_ONLY wb_lob_inline_max = 8192")
         .unwrap_err();
     assert_eq!(
         err.code(),
@@ -1605,7 +1605,7 @@ fn p01_set_persist_only_requires_persist_ro_variables_admin() {
         )
         .unwrap();
     engine
-        .execute_with_session(&mut bob, "SET PERSIST_ONLY mydb_lob_inline_max = 8192")
+        .execute_with_session(&mut bob, "SET PERSIST_ONLY wb_lob_inline_max = 8192")
         .expect("both admin privileges present → PERSIST_ONLY allowed");
 }
 
@@ -3691,12 +3691,12 @@ fn phase2_auth_dd_failure_keeps_snapshot_and_disk_unchanged() {
 
 #[test]
 fn phase2_auth_crash_child() {
-    let Ok(dir) = std::env::var("MYDB_AUTH_TEST_CHILD_DIR") else {
+    let Ok(dir) = std::env::var("WB_AUTH_TEST_CHILD_DIR") else {
         return;
     };
-    let stage = std::env::var("MYDB_AUTH_TEST_CHILD_STAGE").unwrap();
+    let stage = std::env::var("WB_AUTH_TEST_CHILD_STAGE").unwrap();
     let engine = open_strict_test_engine(std::path::Path::new(&dir));
-    std::env::set_var("MYDB_AUTH_TEST_CRASH_STAGE", stage);
+    std::env::set_var("WB_AUTH_TEST_CRASH_STAGE", stage);
     engine
         .execute_with_session(
             &mut SessionContext::default(),
@@ -3731,8 +3731,8 @@ fn phase2_auth_crashes_recover_atomic_grants() {
                 "engine::executor::tests::mysql80_compat_auth::phase2_auth_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_AUTH_TEST_CHILD_DIR", dir.path())
-            .env("MYDB_AUTH_TEST_CHILD_STAGE", stage)
+            .env("WB_AUTH_TEST_CHILD_DIR", dir.path())
+            .env("WB_AUTH_TEST_CHILD_STAGE", stage)
             .output()
             .unwrap();
         assert_eq!(
@@ -4192,8 +4192,7 @@ fn phase2_system_user_in_inactive_role_does_not_authorize_account_changes() {
 #[test]
 fn bootstrap_root_is_local_only_across_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let password =
-        crate::util::env::var("MYDB_ROOT_PASSWORD").unwrap_or_else(|_| "root".to_string());
+    let password = crate::util::env::var("WB_ROOT_PASSWORD").unwrap_or_else(|_| "root".to_string());
     for restarted in [false, true] {
         let engine = open_strict_test_engine(dir.path());
         let mut root = SessionContext::default();
@@ -5167,19 +5166,19 @@ fn phase2_sha2_password_byte_limits_precede_hashing() {
 #[test]
 fn phase2_oversized_bootstrap_password_fails_without_creating_authority() {
     let dir = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("MYDB_TEST_DISABLE_SEED");
-    std::env::set_var("MYDB_TEST_DISABLE_SEED", "1");
+    let previous = std::env::var_os("WB_TEST_DISABLE_SEED");
+    std::env::set_var("WB_TEST_DISABLE_SEED", "1");
     let password = "x".repeat(257);
     let result = crate::util::env::with_vars(
         &[
-            ("MYDB_ROOT_PASSWORD", Some(&password)),
-            ("MYDB_DEFAULT_AUTH_PLUGIN", Some("caching_sha2_password")),
+            ("WB_ROOT_PASSWORD", Some(&password)),
+            ("WB_DEFAULT_AUTH_PLUGIN", Some("caching_sha2_password")),
         ],
         || StorageQueryEngine::open(dir.path()),
     );
     match previous {
-        Some(value) => std::env::set_var("MYDB_TEST_DISABLE_SEED", value),
-        None => std::env::remove_var("MYDB_TEST_DISABLE_SEED"),
+        Some(value) => std::env::set_var("WB_TEST_DISABLE_SEED", value),
+        None => std::env::remove_var("WB_TEST_DISABLE_SEED"),
     };
     assert_eq!(
         result

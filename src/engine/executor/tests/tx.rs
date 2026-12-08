@@ -911,13 +911,13 @@ fn cloned_session_transaction_runtime_serializes_statement_mutation() {
 // These tests require the async optimization even when the outer nextest
 // matrix selects the legacy fallback. Each nextest test has its own process.
 fn open_async_row_lock_test_engine(dir: &std::path::Path) -> StorageQueryEngine {
-    std::env::set_var("MYDB_ROW_LOCK_SHARDS", "8");
+    std::env::set_var("WB_ROW_LOCK_SHARDS", "8");
     open_test_engine(dir)
 }
 
 #[test]
 fn legacy_row_lock_wait_uses_blocking_fallback_without_async_subscription() {
-    std::env::set_var("MYDB_ROW_LOCK_SHARDS", "0");
+    std::env::set_var("WB_ROW_LOCK_SHARDS", "0");
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = engine_with_lock_wait_ms(dir.path(), 5_000);
     let db = engine.db_for_tests();

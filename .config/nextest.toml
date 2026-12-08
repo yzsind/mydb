@@ -2,7 +2,7 @@
 nextest-version = { required = "0.9.150", recommended = "0.9.151" }
 experimental = ["setup-scripts"]
 
-[scripts.setup.mydb-test-seed]
+[scripts.setup.wodenbase-test-seed]
 command = "cargo test --quiet --lib -- --ignored --exact test_seed_setup::prepare_nextest_seed"
 slow-timeout = "30s"
 
@@ -22,7 +22,7 @@ test-threads = 16
 
 [[profile.default.scripts]]
 filter = "all()"
-setup = "mydb-test-seed"
+setup = "wodenbase-test-seed"
 
 [[profile.default.overrides]]
 filter = 'test(quantized_hnsw_parallel_paged_image_survives_restart_and_dml)'

@@ -115,13 +115,13 @@ fn q5_shape_sql_returns_first() -> &'static str {
 #[test]
 fn union_all_derived_pushes_dimension_filter_into_branches() {
     let _guard = test_env_lock();
-    with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", None)], || {
+    with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         setup_q5_shape(&engine);
 
         let QueryResponse::ResultSet(oracle) =
-            with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
+            with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
                 engine.execute(q5_shape_sql()).unwrap()
             })
         else {
@@ -151,7 +151,7 @@ fn union_all_derived_pushes_dimension_filter_into_branches() {
 #[test]
 fn union_all_derived_pushdown_has_kill_switch() {
     let _guard = test_env_lock();
-    with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
+    with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         setup_q5_shape(&engine);
@@ -179,17 +179,17 @@ fn union_all_join_source_pushdown_is_independent_of_from_position_and_on_syntax(
         };
         assert!(select.derived.is_none());
         assert!(select.joins.iter().any(|join| join.derived.is_some()));
-        let pushed = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
+        let pushed = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
             crate::planner_decorrelate::derived::pushdown_derived_predicates_with_db(
                 engine.db_for_tests(),
                 &mut select,
             )
         });
         assert!(pushed >= 2, "failed to push joined UNION source: {pushed}");
-        let oracle = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
+        let oracle = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
             engine.execute(sql).unwrap().materialize().unwrap()
         });
-        let result = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
+        let result = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
             engine.execute(sql).unwrap().materialize().unwrap()
         });
         let (QueryResponse::ResultSet(oracle), QueryResponse::ResultSet(result)) = (oracle, result)
@@ -233,17 +233,17 @@ fn union_join_pushdown_preserves_typed_keys_nulls_and_dimension_duplicates() {
         let Statement::Select(mut select) = parse_statement(sql).unwrap() else {
             unreachable!()
         };
-        let pushed = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
+        let pushed = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
             crate::planner_decorrelate::derived::pushdown_derived_predicates_with_db(
                 engine.db_for_tests(),
                 &mut select,
             )
         });
         assert_eq!(pushed, 2, "{ty}");
-        let oracle = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
+        let oracle = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("0"))], || {
             engine.execute(sql).unwrap().materialize().unwrap()
         });
-        let result = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
+        let result = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("1"))], || {
             engine.execute(sql).unwrap().materialize().unwrap()
         });
         let (QueryResponse::ResultSet(oracle), QueryResponse::ResultSet(result)) = (oracle, result)
@@ -289,7 +289,7 @@ fn union_join_pushdown_declines_outer_joins_volatile_and_mixed_domains() {
         "SELECT * FROM ud_dim d JOIN (SELECT k,v FROM ud_a FOR SYSTEM_TIME AS OF '2020-01-01 00:00:00' UNION ALL SELECT k,v FROM ud_b) u ON d.k=u.k WHERE d.enabled=1".into(),
     ] {
         let Statement::Select(mut select) = parse_statement(&sql).unwrap() else { unreachable!() };
-        let pushed = with_test_env(&[("MYDB_UNION_DERIVED_PUSHDOWN", Some("1"))], || crate::planner_decorrelate::derived::pushdown_derived_predicates_with_db(engine.db_for_tests(), &mut select));
+        let pushed = with_test_env(&[("WB_UNION_DERIVED_PUSHDOWN", Some("1"))], || crate::planner_decorrelate::derived::pushdown_derived_predicates_with_db(engine.db_for_tests(), &mut select));
         assert_eq!(pushed, 0, "unsafe pushdown in {sql}");
     }
 }

@@ -1,4 +1,4 @@
--- TPC-DS Query 42 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 42 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  dt.d_year
      ,item.i_category_id
      ,item.i_category

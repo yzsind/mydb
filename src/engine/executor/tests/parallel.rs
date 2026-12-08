@@ -85,9 +85,9 @@ fn parallel_cte_nested_in_scans_share_query_admission() {
     // Force a single admission slot on every host. Individual scans retain
     // their explicit two-worker plans, including the nested IN subqueries.
     let cpus = std::thread::available_parallelism().unwrap().get();
-    let _degree = EnvGuardSimple::set("MYDB_PARALLEL_DEGREE", &cpus.to_string());
-    let _cache = EnvGuardSimple::set("MYDB_CTE_RESULT_CACHE_ENTRIES", "0");
-    let _vec = EnvGuardSimple::set("MYDB_VECTORIZED", "on");
+    let _degree = EnvGuardSimple::set("WB_PARALLEL_DEGREE", &cpus.to_string());
+    let _cache = EnvGuardSimple::set("WB_CTE_RESULT_CACHE_ENTRIES", "0");
+    let _vec = EnvGuardSimple::set("WB_VECTORIZED", "on");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let query = populate_nested_cte_query(&engine);
@@ -98,7 +98,7 @@ fn parallel_cte_nested_in_scans_share_query_admission() {
         "exercise an eval-time subquery: {tree}"
     );
     let serial = {
-        let _serial = EnvGuardSimple::set("MYDB_PARALLEL_DISABLE", "1");
+        let _serial = EnvGuardSimple::set("WB_PARALLEL_DISABLE", "1");
         execute_rows_in_result_order(&engine, &query)
     };
     assert!(!serial.is_empty());
@@ -132,7 +132,7 @@ fn assert_parallel_cte_gate_wait_cancellation(deadline: bool) {
     use std::time::Duration;
     let _tuning = auto_parallel_test_tuning();
     let cpus = std::thread::available_parallelism().unwrap().get();
-    let _degree = EnvGuardSimple::set("MYDB_PARALLEL_DEGREE", &cpus.to_string());
+    let _degree = EnvGuardSimple::set("WB_PARALLEL_DEGREE", &cpus.to_string());
     let dir = tempfile::tempdir().unwrap();
     let engine = Arc::new(open_test_engine(dir.path()));
     let query = populate_nested_cte_query(&engine);
@@ -217,7 +217,7 @@ fn native_parallel_temporal_group_keeps_session_zone_and_zero_semantics() {
             .execute_with_session(&mut session, &format!("SET time_zone = '{zone}'"))
             .unwrap();
         let mut run = |mode| {
-            with_test_env(&[("MYDB_VECTORIZED", Some(mode))], || {
+            with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
                 let QueryResponse::ResultSet(result) =
                     engine.execute_with_session(&mut session, query).unwrap()
                 else {
@@ -642,7 +642,7 @@ fn first_no_parallel_hint_wins_conflict() {
 #[test]
 fn parallel_hint_surfaces_in_explain() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     let _lock = auto_parallel_test_lock();
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -832,7 +832,7 @@ fn filtered_index_in_uses_native_parallel_batch_source() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
 
     let _lock = auto_parallel_test_lock();
-    let _degree = EnvGuardSimple::set("MYDB_PARALLEL_DEGREE", "4");
+    let _degree = EnvGuardSimple::set("WB_PARALLEL_DEGREE", "4");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -901,7 +901,7 @@ fn filtered_index_in_uses_native_parallel_batch_source() {
 // --- Phase 2: CBO auto-parallelism --------------------------------------
 
 /// Serialise the CBO-auto-parallel tests. They poke process-global
-/// env vars (MYDB_PARALLEL_*) and CBO atomics (parallel_setup_cost),
+/// env vars (WB_PARALLEL_*) and CBO atomics (parallel_setup_cost),
 /// so running them in parallel cross-contaminates state and produces
 /// flaky failures.
 fn auto_parallel_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -973,10 +973,10 @@ impl Drop for EnvGuardSimple {
 pub(super) fn auto_parallel_test_tuning() -> AutoParallelTuning {
     AutoParallelTuning {
         _lock: auto_parallel_test_lock(),
-        _threshold: EnvGuardSimple::set("MYDB_PARALLEL_THRESHOLD_ROWS", "100"),
-        _min_pages: EnvGuardSimple::set("MYDB_PARALLEL_MIN_PAGES", "1"),
-        _degree: EnvGuardSimple::set("MYDB_PARALLEL_DEGREE", "4"),
-        _disable: EnvGuardSimple::unset("MYDB_PARALLEL_DISABLE"),
+        _threshold: EnvGuardSimple::set("WB_PARALLEL_THRESHOLD_ROWS", "100"),
+        _min_pages: EnvGuardSimple::set("WB_PARALLEL_MIN_PAGES", "1"),
+        _degree: EnvGuardSimple::set("WB_PARALLEL_DEGREE", "4"),
+        _disable: EnvGuardSimple::unset("WB_PARALLEL_DISABLE"),
         // Production default is 100/worker. Unit-test populations are
         // tiny so the per-worker setup tax dominates real I/O savings;
         // drop it for the duration of these auto-parallel tests.
@@ -1047,7 +1047,7 @@ fn parallel_bare_count_star_on_pk_less_table_matches_serial() {
     );
     // Use forced serial execution as the oracle.
     let serial = {
-        let _off = EnvGuardSimple::set("MYDB_PARALLEL_DISABLE", "1");
+        let _off = EnvGuardSimple::set("WB_PARALLEL_DISABLE", "1");
         execute_rows_in_result_order(&engine, "SELECT COUNT(*) FROM c")
     };
     assert_eq!(serial, vec![vec![Value::Int(1024)]]);
@@ -1216,7 +1216,7 @@ fn cbo_auto_parallel_is_suppressed_by_small_unordered_limit() {
 #[test]
 fn parallel_seq_scan_cost_matches_amdahl_plus_setup() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     // Parallel cost should follow `serial / degree + degree * setup`,
     // matching `cbo::operator_cost::parallel_seq_scan`. The previous
     // "half serial cost" approximation ignored degree and setup tax,
@@ -1283,9 +1283,9 @@ fn cbo_auto_parallel_respects_no_parallel_hint() {
 fn cbo_auto_parallel_threshold_env_blocks_parallelism() {
     let _lock = auto_parallel_test_lock();
     // Set threshold so high that NO scan qualifies.
-    let _t = EnvGuardSimple::set("MYDB_PARALLEL_THRESHOLD_ROWS", "10000000");
-    let _m = EnvGuardSimple::set("MYDB_PARALLEL_MIN_PAGES", "1");
-    let _d = EnvGuardSimple::unset("MYDB_PARALLEL_DISABLE");
+    let _t = EnvGuardSimple::set("WB_PARALLEL_THRESHOLD_ROWS", "10000000");
+    let _m = EnvGuardSimple::set("WB_PARALLEL_MIN_PAGES", "1");
+    let _d = EnvGuardSimple::unset("WB_PARALLEL_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_t(&engine, 1500);
@@ -1301,9 +1301,9 @@ fn cbo_auto_parallel_threshold_env_blocks_parallelism() {
 #[test]
 fn cbo_auto_parallel_can_be_globally_disabled() {
     let _lock = auto_parallel_test_lock();
-    let _t = EnvGuardSimple::set("MYDB_PARALLEL_THRESHOLD_ROWS", "100");
-    let _m = EnvGuardSimple::set("MYDB_PARALLEL_MIN_PAGES", "1");
-    let _d = EnvGuardSimple::set("MYDB_PARALLEL_DISABLE", "1");
+    let _t = EnvGuardSimple::set("WB_PARALLEL_THRESHOLD_ROWS", "100");
+    let _m = EnvGuardSimple::set("WB_PARALLEL_MIN_PAGES", "1");
+    let _d = EnvGuardSimple::set("WB_PARALLEL_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_t(&engine, 1500);
@@ -1312,7 +1312,7 @@ fn cbo_auto_parallel_can_be_globally_disabled() {
     let plan_text = explain_text(&engine, "EXPLAIN SELECT id FROM t WHERE x = 7");
     assert!(
         !plan_text.contains("Parallel scan"),
-        "MYDB_PARALLEL_DISABLE should win even over CBO; got: {plan_text}"
+        "WB_PARALLEL_DISABLE should win even over CBO; got: {plan_text}"
     );
 }
 
@@ -1336,7 +1336,7 @@ fn cbo_auto_parallel_correctness_matches_serial() {
 #[test]
 fn parallel_metrics_increment_on_parallel_query() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     let _lock = auto_parallel_test_lock();
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -1364,7 +1364,7 @@ fn parallel_metrics_show_engine_status_surface() {
     populate_t(&engine, 800);
     let _ = execute_rows(&engine, "SELECT /*+ PARALLEL(4) */ id FROM t WHERE x = 7");
 
-    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected result set");
     };
@@ -1397,7 +1397,7 @@ fn parallel_metrics_show_engine_status_surface() {
     ] {
         assert!(
             dump.contains(metric),
-            "expected information_schema.MYDB_ENGINE_STATUS to surface {metric}; got: {dump}"
+            "expected information_schema.WB_ENGINE_STATUS to surface {metric}; got: {dump}"
         );
     }
 }
@@ -1481,8 +1481,8 @@ struct HashJoinTestTuning {
 fn hash_join_test_tuning() -> HashJoinTestTuning {
     HashJoinTestTuning {
         _lock: auto_parallel_test_lock(),
-        _threshold: EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "1"),
-        _parallelism: EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM", "4"),
+        _threshold: EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "1"),
+        _parallelism: EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM", "4"),
     }
 }
 
@@ -1493,7 +1493,7 @@ fn parallel_inner_join_matches_serial() {
     let engine = open_test_engine(dir.path());
     populate_join_tables(&engine, 600, 400);
 
-    let serial_threshold = EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
+    let serial_threshold = EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
     let serial = raw_rows(
         &engine,
         "SELECT l.id, r.id FROM l INNER JOIN r ON l.k = r.k",
@@ -1515,7 +1515,7 @@ fn parallel_left_join_matches_serial() {
     let engine = open_test_engine(dir.path());
     populate_join_tables(&engine, 600, 400);
 
-    let serial_threshold = EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
+    let serial_threshold = EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
     let serial = raw_rows(&engine, "SELECT l.id, r.id FROM l LEFT JOIN r ON l.k = r.k");
     drop(serial_threshold);
 
@@ -1530,7 +1530,7 @@ fn parallel_semi_join_via_in_subquery_matches_serial() {
     let engine = open_test_engine(dir.path());
     populate_join_tables(&engine, 600, 400);
 
-    let serial_threshold = EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
+    let serial_threshold = EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
     let serial = raw_rows(&engine, "SELECT id FROM l WHERE k IN (SELECT k FROM r)");
     drop(serial_threshold);
 
@@ -1548,7 +1548,7 @@ fn parallel_anti_join_via_not_in_matches_serial() {
 
     // Use NOT EXISTS; NOT IN with NULLs has subtle semantics that
     // muddy the test. NOT EXISTS is always non-null-safe ANTI.
-    let serial_threshold = EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
+    let serial_threshold = EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
     let serial = raw_rows(
         &engine,
         "SELECT id FROM l WHERE NOT EXISTS (SELECT 1 FROM r WHERE r.k = l.k)",
@@ -1650,7 +1650,7 @@ fn parallel_sort_with_aggregate_matches_serial() {
 #[test]
 fn parallel_sort_disable_env_falls_back_to_serial() {
     let _lock = auto_parallel_test_lock();
-    let _disable_sort = EnvGuardSimple::set("MYDB_PARALLEL_SORT_DISABLE", "1");
+    let _disable_sort = EnvGuardSimple::set("WB_PARALLEL_SORT_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_t(&engine, 800);
@@ -1816,7 +1816,7 @@ fn parallel_topk_disable_env_falls_back_to_serial() {
     let _lock = auto_parallel_test_lock();
     // Same kill switch as ParallelSort: disabling parallel sort also
     // disables the TopK upgrade since it sits in the same pass.
-    let _disable_sort = EnvGuardSimple::set("MYDB_PARALLEL_SORT_DISABLE", "1");
+    let _disable_sort = EnvGuardSimple::set("WB_PARALLEL_SORT_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_t(&engine, 2000);
@@ -2149,7 +2149,7 @@ fn parallel_read_pressure_respects_transaction_access_mode_without_plan_drift() 
 
 /// Path B (`try_fast_int_key_agg`) now folds MIN/MAX into the arena's
 /// `InlineAggState` (the same single-source accumulator the row path uses).
-/// `MYDB_FAST_INT_AGG=off` restores the generic two-phase parallel row path as
+/// `WB_FAST_INT_AGG=off` restores the generic two-phase parallel row path as
 /// the oracle; on/off must be byte-identical under PARALLEL(4).
 #[test]
 fn parallel_fast_int_key_agg_minmax_matches_row_fallback() {
@@ -2160,10 +2160,10 @@ fn parallel_fast_int_key_agg_minmax_matches_row_fallback() {
 
     let sql = "SELECT /*+ PARALLEL(4) */ g, SUM(v), MIN(v), MAX(v), COUNT(*), AVG(v) \
                FROM t GROUP BY g ORDER BY g";
-    let oracle = with_test_env(&[("MYDB_FAST_INT_AGG", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_FAST_INT_AGG", Some("off"))], || {
         execute_rows(&engine, sql)
     });
-    let arena = with_test_env(&[("MYDB_FAST_INT_AGG", Some("on"))], || {
+    let arena = with_test_env(&[("WB_FAST_INT_AGG", Some("on"))], || {
         execute_rows(&engine, sql)
     });
     assert_eq!(
@@ -2176,7 +2176,7 @@ fn parallel_fast_int_key_agg_minmax_matches_row_fallback() {
 #[test]
 fn parallel_fast_int_key_agg_having_matches_row_fallback() {
     let _lock = auto_parallel_test_lock();
-    let _vectorized = EnvGuardSimple::set("MYDB_VECTORIZED", "off");
+    let _vectorized = EnvGuardSimple::set("WB_VECTORIZED", "off");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2290,7 +2290,7 @@ fn parallel_hash_aggregate_having_scalar_subquery_matches_serial() {
 #[test]
 fn parallel_hash_aggregate_disable_env_falls_back_to_serial() {
     let _lock = auto_parallel_test_lock();
-    let _disable_agg = EnvGuardSimple::set("MYDB_PARALLEL_AGGREGATE_DISABLE", "1");
+    let _disable_agg = EnvGuardSimple::set("WB_PARALLEL_AGGREGATE_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_t_with_groups(&engine, 800, 20);
@@ -2714,7 +2714,7 @@ fn parallel_fused_hash_aggregate_releases_group_memory_budget() {
 #[test]
 fn parallel_disable_env_short_circuits_parallel_hint() {
     let _lock = auto_parallel_test_lock();
-    // MYDB_PARALLEL_DISABLE=1 must beat /*+ PARALLEL(n) */.
+    // WB_PARALLEL_DISABLE=1 must beat /*+ PARALLEL(n) */.
     // We can't safely set env globally (race with other tests), so we
     // probe the planner output instead.
     let dir = tempfile::tempdir().unwrap();
@@ -2736,10 +2736,10 @@ fn parallel_disable_env_short_circuits_parallel_hint() {
         }
     }
     let _guard = EnvGuard {
-        key: "MYDB_PARALLEL_DISABLE",
-        prior: std::env::var("MYDB_PARALLEL_DISABLE").ok(),
+        key: "WB_PARALLEL_DISABLE",
+        prior: std::env::var("WB_PARALLEL_DISABLE").ok(),
     };
-    std::env::set_var("MYDB_PARALLEL_DISABLE", "1");
+    std::env::set_var("WB_PARALLEL_DISABLE", "1");
 
     let QueryResponse::ResultSet(result) = engine
         .execute("EXPLAIN SELECT /*+ PARALLEL(4) */ id FROM t")
@@ -2760,14 +2760,14 @@ fn parallel_disable_env_short_circuits_parallel_hint() {
         .join(" | ");
     assert!(
         !plan_text.contains("Parallel"),
-        "MYDB_PARALLEL_DISABLE should suppress parallel; got: {plan_text}"
+        "WB_PARALLEL_DISABLE should suppress parallel; got: {plan_text}"
     );
 }
 
 #[test]
 fn parallel_hint_pushes_through_hash_join() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     // PARALLEL(n) must reach SeqScans on both sides of a HashJoin, not
     // stop at the join node. Otherwise large-table joins (TPC-H Q3 etc.)
     // stay fully serial despite the hint.
@@ -2792,7 +2792,7 @@ fn parallel_hint_pushes_through_hash_join() {
     );
 
     // Correctness check: result must match the serial baseline.
-    let serial_threshold = EnvGuardSimple::set("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
+    let serial_threshold = EnvGuardSimple::set("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "999999999");
     let serial = raw_rows(
         &engine,
         "SELECT l.id, r.id FROM l INNER JOIN r ON l.k = r.k",
@@ -2961,8 +2961,8 @@ fn fused_count_dual_covering_index_spills_under_tight_budget() {
     use crate::engine::executor::mem_budget::{with_query_budget, MemBudget};
 
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
-    let _partitions = EnvGuardSimple::set("MYDB_HASH_JOIN_GRACE_PARTITIONS", "2");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _partitions = EnvGuardSimple::set("WB_HASH_JOIN_GRACE_PARTITIONS", "2");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_covering_join_tables(&engine, 2_000, 2_200);
@@ -3011,7 +3011,7 @@ fn fused_count_dual_covering_index_uses_compact_map_and_page_visibility() {
     use crate::engine::executor::mem_budget::{with_query_budget, MemBudget};
 
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     populate_covering_join_tables(&engine, 800, 600);
@@ -3056,8 +3056,8 @@ fn fused_count_dual_index_i64_spill_declines_string_keys_without_losing_rows() {
     use crate::engine::executor::mem_budget::{with_query_budget, MemBudget};
 
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
-    let _partitions = EnvGuardSimple::set("MYDB_HASH_JOIN_GRACE_PARTITIONS", "2");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _partitions = EnvGuardSimple::set("WB_HASH_JOIN_GRACE_PARTITIONS", "2");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -3096,7 +3096,7 @@ fn fused_count_dual_index_i64_spill_declines_string_keys_without_losing_rows() {
 #[test]
 fn fused_count_hash_join_streams_parallel_covering_index_probe() {
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3149,7 +3149,7 @@ fn fused_count_hash_join_streams_parallel_covering_index_probe() {
         "join→aggregate must not cross a PlanRow conversion boundary: {status}"
     );
 
-    let _fallback = EnvGuardSimple::set("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    let _fallback = EnvGuardSimple::set("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let materialized = raw_rows(
         &engine,
         "SELECT /*+ PARALLEL(4) HASH_JOIN(d,f) INDEX_FFS(f idx_f_k) */ \
@@ -3161,7 +3161,7 @@ fn fused_count_hash_join_streams_parallel_covering_index_probe() {
 #[test]
 fn fused_hash_join_streams_covering_index_probe_ungrouped_aggregates() {
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3201,7 +3201,7 @@ fn fused_hash_join_streams_covering_index_probe_ungrouped_aggregates() {
     let parallel = raw_rows(&engine, sql);
     let counter_after = native_batch_hits();
 
-    let _fallback = EnvGuardSimple::set("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    let _fallback = EnvGuardSimple::set("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let materialized = raw_rows(&engine, sql);
     assert_eq!(parallel, materialized);
     assert_eq!(
@@ -3226,7 +3226,7 @@ fn fused_hash_join_streams_covering_index_probe_ungrouped_aggregates() {
 #[test]
 fn fused_hash_join_streams_covering_index_probe_composite_string_key() {
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3259,7 +3259,7 @@ fn fused_hash_join_streams_covering_index_probe_composite_string_key() {
     let counter_before = native_batch_hits();
     let parallel = raw_rows(&engine, sql);
     let counter_after = native_batch_hits();
-    let _fallback = EnvGuardSimple::set("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    let _fallback = EnvGuardSimple::set("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let materialized = raw_rows(&engine, sql);
 
     assert_eq!(parallel, materialized);
@@ -3278,7 +3278,7 @@ fn fused_hash_join_streams_covering_index_probe_composite_string_key() {
 #[test]
 fn fused_hash_join_streams_covering_index_probe_grouped_aggregates() {
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3328,7 +3328,7 @@ fn fused_hash_join_streams_covering_index_probe_grouped_aggregates() {
     let grouped_after = crate::engine::executor::select::vec_bridge::NATIVE_RESULT_BATCH_HITS
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    let _fallback = EnvGuardSimple::set("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    let _fallback = EnvGuardSimple::set("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     assert_eq!(
         build_group,
         execute_rows(
@@ -3365,7 +3365,7 @@ fn fused_hash_join_streams_covering_index_probe_grouped_aggregates() {
 #[test]
 fn fused_hash_join_streaming_index_probe_fallback_probe_preserved_outer() {
     let _tune = hash_join_test_tuning();
-    let _streaming = EnvGuardSimple::unset("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    let _streaming = EnvGuardSimple::unset("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3389,7 +3389,7 @@ fn fused_hash_join_streaming_index_probe_fallback_probe_preserved_outer() {
          FROM d RIGHT JOIN f ON f.k = d.k",
     );
     let fallback_after = native_batch_hits();
-    let _fallback = EnvGuardSimple::set("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    let _fallback = EnvGuardSimple::set("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let materialized = raw_rows(
         &engine,
         "SELECT /*+ PARALLEL(4) HASH_JOIN(d,f) INDEX_FFS(f idx_f_k) */ COUNT(*) \
@@ -3431,7 +3431,7 @@ fn populate_covering_agg_table(engine: &StorageQueryEngine, n: i64) {
 #[test]
 fn parallel_covering_index_aggregate_explain_and_count() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     let _lock = auto_parallel_test_lock();
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -3516,7 +3516,7 @@ fn parallel_covering_index_aggregate_explain_and_count() {
     assert_eq!(parallel.len(), 17);
 }
 
-/// TPC-H Q12 join orientation must not flip when `MYDB_PARALLEL_DEGREE`
+/// TPC-H Q12 join orientation must not flip when `WB_PARALLEL_DEGREE`
 /// grows.  `estimate_index_nlj_operator_cost` discounts the batched INLJ
 /// cost by the parallel degree to model the executor's two layers of
 /// outer-row partitioning (`apply_parallel_hints` wraps the outer SeqScan
@@ -3526,7 +3526,7 @@ fn parallel_covering_index_aggregate_explain_and_count() {
 /// gated on `per_match >= 2`, so the orders→lineitem direction
 /// (per_match≈4) shrank with degree while the reverse PK probe direction
 /// (per_match=1, dominated by a 6M-row lineitem scan + 5-conjunct
-/// filter) did not.  At MYDB_PARALLEL_DEGREE=4 that asymmetry made the
+/// filter) did not.  At WB_PARALLEL_DEGREE=4 that asymmetry made the
 /// 1.5M-probe orders-driven plan win on cost over the 30k-probe
 /// lineitem-driven plan, even though the latter was 2× faster in wall
 /// time.  Wide lineitem rows here push the lineitem-scan cost above the
@@ -3539,7 +3539,7 @@ fn tpch_q12_inlj_direction_stable_across_parallel_degree() {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let _outer_threshold = EnvGuardSimple::set("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", "100");
+    let _outer_threshold = EnvGuardSimple::set("WB_INLJ_OUTER_PARALLEL_THRESHOLD", "100");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -3571,7 +3571,7 @@ fn tpch_q12_inlj_direction_stable_across_parallel_degree() {
 
     // 1000 orders × 4 lineitem each = 4000 lineitem rows. per_match≈4 in
     // the orders→lineitem direction; per_match=1 in the reverse (orders
-    // PK).  Both directions clear `MYDB_INLJ_OUTER_PARALLEL_THRESHOLD`
+    // PK).  Both directions clear `WB_INLJ_OUTER_PARALLEL_THRESHOLD`
     // (overridden to 100 above) and `right_rows >= 1000`, so the discount
     // applies to either orientation the planner considers.
     let priorities = ["1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT", "5-LOW"];
@@ -3614,7 +3614,7 @@ fn tpch_q12_inlj_direction_stable_across_parallel_degree() {
 
     let mut chosen_inlj_costs: Vec<f64> = Vec::new();
     for degree in ["1", "2", "4"] {
-        let _degree_guard = EnvGuardSimple::set("MYDB_PARALLEL_DEGREE", degree);
+        let _degree_guard = EnvGuardSimple::set("WB_PARALLEL_DEGREE", degree);
         // Append a degree-specific marker comment so each iteration plans
         // afresh — the plan cache is keyed by AST fingerprint and would
         // otherwise serve the first iteration's plan to all three.
@@ -3647,12 +3647,12 @@ fn tpch_q12_inlj_direction_stable_across_parallel_degree() {
         assert!(
             text.contains("Index lookup on orders using PRIMARY"),
             "Q12 should drive from filtered lineitem and probe orders PK at \
-             MYDB_PARALLEL_DEGREE={degree}: {text}"
+             WB_PARALLEL_DEGREE={degree}: {text}"
         );
         assert!(
             !text.contains("Index lookup on lineitem"),
             "Q12 must not flip to driving from orders and probing lineitem at \
-             MYDB_PARALLEL_DEGREE={degree}: {text}"
+             WB_PARALLEL_DEGREE={degree}: {text}"
         );
         // Pull the INLJ node's reported cumulative work. Parallelism changes
         // critical-path latency, not total I/O/CPU work, so this value must
@@ -3957,7 +3957,7 @@ fn parallel_scan_resolves_cte_referenced_inside_where_subquery_join() {
 
     // Serial oracle.
     let serial = {
-        let _off = EnvGuardSimple::set("MYDB_PARALLEL_DISABLE", "1");
+        let _off = EnvGuardSimple::set("WB_PARALLEL_DISABLE", "1");
         execute_rows(&engine, sql)
     };
     // Parallel path (auto-parallel tuning + explicit hint).
@@ -4024,7 +4024,7 @@ fn parallel_hash_join_residual_resolves_cte_subquery() {
          WHERE (a.k + s.sk) IN (SELECT r.rk FROM ret r, c WHERE r.rk = c.k)";
 
     let serial = {
-        let _off = EnvGuardSimple::set("MYDB_PARALLEL_DISABLE", "1");
+        let _off = EnvGuardSimple::set("WB_PARALLEL_DISABLE", "1");
         execute_rows(&engine, serial_sql)
     };
     let parallel = execute_rows(&engine, parallel_sql);
@@ -4039,8 +4039,8 @@ fn parallel_hash_join_residual_resolves_cte_subquery() {
 #[test]
 fn parallel_grouped_in_subquery_preserves_having() {
     let _tuning = auto_parallel_test_tuning();
-    let _vec = EnvGuardSimple::set("MYDB_VECTORIZED", "on");
-    let _cache = EnvGuardSimple::set("MYDB_PLAN_CACHE", "off");
+    let _vec = EnvGuardSimple::set("WB_VECTORIZED", "on");
+    let _cache = EnvGuardSimple::set("WB_PLAN_CACHE", "off");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine

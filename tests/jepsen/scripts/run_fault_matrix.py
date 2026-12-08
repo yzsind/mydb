@@ -402,14 +402,14 @@ def scenario(args, buffering, kind, root):
     servers = Servers(args.binary, root)
     ledger = Ledger(root, args.seed)
     proxies, result = [], {'kind': kind, 'buffering': buffering, 'passed': False}
-    common = {'MYDB_WAL_TXN_BUFFER': str(buffering), 'MYDB_REPL_TLS_MODE': 'disabled',
-              'MYDB_REPL_BIND_HOST': '127.0.0.1', 'MYDB_REPL_HEARTBEAT_MS': '100',
-              'MYDB_REPL_RECONNECT_MS': '100', 'MYDB_UNDO_RETENTION_MS': '0',
-              'MYDB_UNDO_PURGE_INTERVAL_MS': str(args.purge_interval_ms), 'MYDB_CHECKPOINT_INTERVAL_MS': '1000',
-              'MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT': '0'}
+    common = {'WB_WAL_TXN_BUFFER': str(buffering), 'WB_REPL_TLS_MODE': 'disabled',
+              'WB_REPL_BIND_HOST': '127.0.0.1', 'WB_REPL_HEARTBEAT_MS': '100',
+              'WB_REPL_RECONNECT_MS': '100', 'WB_UNDO_RETENTION_MS': '0',
+              'WB_UNDO_PURGE_INTERVAL_MS': str(args.purge_interval_ms), 'WB_CHECKPOINT_INTERVAL_MS': '1000',
+              'WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT': '0'}
     try:
         sql_port, native_port = free_port(), free_port()
-        primary_env = dict(common, MYDB_ROLE='master', MYDB_REPL_PORT=str(native_port))
+        primary_env = dict(common, WB_ROLE='master', WB_REPL_PORT=str(native_port))
         primary_process, primary = servers.start('primary', sql_port, primary_env)
         setup(primary)
         ledger.load(servers, sql_port, args.workers, args.operations)
@@ -421,7 +421,7 @@ def scenario(args, buffering, kind, root):
                     ledger.verify(primary, f'before-crash-{round_number}-{stage}')
                     result['crash_rounds'].append(crash_round(servers, sql_port, primary_process, primary,
                                                              ledger, args.workers, stage))
-                    primary_process, primary = servers.start('primary', sql_port, dict(primary_env, MYDB_ROLE='auto'))
+                    primary_process, primary = servers.start('primary', sql_port, dict(primary_env, WB_ROLE='auto'))
                     ledger.verify(primary, f'recovery-{round_number}-{stage}')
                     ledger.load(servers, sql_port, args.workers, 2)
             ledger.verify(primary, 'post-recovery-writes')
@@ -431,8 +431,8 @@ def scenario(args, buffering, kind, root):
                 proxy = FaultProxy(native_port)
                 proxies.append(proxy)
                 port, repl_port = free_port(), free_port()
-                env = dict(common, MYDB_ROLE='replica', MYDB_REPL_PORT=str(repl_port),
-                           MYDB_REPL_MASTER_HOST='127.0.0.1', MYDB_REPL_MASTER_PORT=str(proxy.port))
+                env = dict(common, WB_ROLE='replica', WB_REPL_PORT=str(repl_port),
+                           WB_REPL_MASTER_HOST='127.0.0.1', WB_REPL_MASTER_PORT=str(proxy.port))
                 process, conn = servers.start(f'replica-{i}', port, env)
                 catch_up(primary, conn)
                 ledger.verify(conn, f'replica-{i}-baseline')
@@ -440,9 +440,9 @@ def scenario(args, buffering, kind, root):
             for proxy in proxies:
                 proxy.partition()
             ledger.load(servers, sql_port, args.workers, args.operations)
-            target = int(status(primary, 'SHOW MYDB MASTER STATUS')['Current_LSN'])
+            target = int(status(primary, 'SHOW WB MASTER STATUS')['Current_LSN'])
             for _, conn, *_ in replicas:
-                assert int(status(conn, 'SHOW MYDB REPLICA STATUS')['Durable_Applied_LSN']) < target
+                assert int(status(conn, 'SHOW WB REPLICA STATUS')['Durable_Applied_LSN']) < target
             for proxy in proxies:
                 proxy.delay = 0.002
                 proxy.heal()
@@ -457,14 +457,14 @@ def scenario(args, buffering, kind, root):
             process, conn, port, repl_port, env = replicas[0]
             kill(process)
             ledger.load(servers, sql_port, args.workers, args.operations)
-            process, conn = servers.start('replica-0', port, dict(env, MYDB_ROLE='auto'))
+            process, conn = servers.start('replica-0', port, dict(env, WB_ROLE='auto'))
             replicas[0][:2] = [process, conn]
             catch_up(primary, conn)
             ledger.verify(conn, 'replica-restarted')
             # Kill the primary with real in-flight cross-table transactions.
             result['primary_crash'] = crash_round(servers, sql_port, primary_process, primary,
                                                    ledger, args.workers, 'commit')
-            primary_process, primary = servers.start('primary', sql_port, dict(primary_env, MYDB_ROLE='auto'))
+            primary_process, primary = servers.start('primary', sql_port, dict(primary_env, WB_ROLE='auto'))
             ledger.verify(primary, 'primary-restarted')
             for i, (_, conn, *_) in enumerate(replicas):
                 catch_up(primary, conn)
@@ -489,7 +489,7 @@ def scenario(args, buffering, kind, root):
             # A lagging candidate may lose only the writes after its recorded
             # durable-applied boundary. External fencing here is process death.
             lost_proxy.partition()
-            cut = int(status(primary, 'SHOW MYDB REPLICA STATUS')['Durable_Applied_LSN'])
+            cut = int(status(primary, 'SHOW WB REPLICA STATUS')['Durable_Applied_LSN'])
             loss_start_index = len(ledger.events)
             ledger.record({'process': 'controller', 'type': Keyword('info'), 'f': Keyword('loss-window'), 'candidate_lsn': cut})
             first_lost = ledger.next_id
@@ -497,14 +497,14 @@ def scenario(args, buffering, kind, root):
             allowed = [pair for tx in ledger.transactions if tx['id'] >= first_lost and tx['outcome'] == 'ok'
                        for pair in tx['writes']]
             assert allowed, 'no acknowledged writes after the candidate boundary'
-            source_lsn = int(status(new_primary, 'SHOW MYDB MASTER STATUS')['Current_LSN'])
+            source_lsn = int(status(new_primary, 'SHOW WB MASTER STATUS')['Current_LSN'])
             assert source_lsn > cut
-            assert int(status(primary, 'SHOW MYDB REPLICA STATUS')['Durable_Applied_LSN']) == cut
+            assert int(status(primary, 'SHOW WB REPLICA STATUS')['Durable_Applied_LSN']) == cut
             ledger.verify(new_primary, 'before-forced-promotion-source')
-            before = status(primary, 'SHOW MYDB MASTER STATUS')
+            before = status(primary, 'SHOW WB MASTER STATUS')
             kill(new_process)
             query(primary, 'PROMOTE TO MASTER FORCE FENCED')
-            after = status(primary, 'SHOW MYDB MASTER STATUS')
+            after = status(primary, 'SHOW WB MASTER STATUS')
             # Use the actual status schema below; both identities are retained.
             evidence = {'fenced_pid': new_process.pid, 'fenced_exit_code': new_process.returncode,
                         'candidate_lsn': cut, 'partition_lsn': cut, 'source_lsn': source_lsn,
@@ -519,7 +519,7 @@ def scenario(args, buffering, kind, root):
             ledger.verify(primary, 'forced-promotion-new-writes', allowed)
             query(primary, 'ALTER SYSTEM CHECKPOINT')
             kill(primary_process)
-            primary_process, primary = servers.start('primary', sql_port, dict(primary_env, MYDB_ROLE='auto'))
+            primary_process, primary = servers.start('primary', sql_port, dict(primary_env, WB_ROLE='auto'))
             ledger.verify(primary, 'promoted-restart', allowed)
         result['phases'] = ledger.phases
         result['effective_config'] = common
@@ -552,21 +552,21 @@ def semi_sync_cluster(args, buffering, root):
     servers = Servers(args.binary, root)
     ledger = Ledger(root, args.seed)
     proxies, result = [], {'kind': 'semi-sync', 'buffering': buffering, 'passed': False}
-    common = dict(MYDB_WAL_TXN_BUFFER=str(buffering), MYDB_REPL_TLS_MODE='disabled',
-                  MYDB_REPL_BIND_HOST='127.0.0.1', MYDB_REPL_HEARTBEAT_MS='100',
-                  MYDB_REPL_RECONNECT_MS='100', MYDB_UNDO_RETENTION_MS='0',
-                  MYDB_UNDO_PURGE_INTERVAL_MS=str(args.purge_interval_ms), MYDB_CHECKPOINT_INTERVAL_MS='1000',
-                  MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT='0', MYDB_REPL_MODE='semi_sync',
-                  MYDB_REPL_SEMI_SYNC_WAIT_COUNT='1', MYDB_REPL_SEMI_SYNC_TIMEOUT_MS='200')
+    common = dict(WB_WAL_TXN_BUFFER=str(buffering), WB_REPL_TLS_MODE='disabled',
+                  WB_REPL_BIND_HOST='127.0.0.1', WB_REPL_HEARTBEAT_MS='100',
+                  WB_REPL_RECONNECT_MS='100', WB_UNDO_RETENTION_MS='0',
+                  WB_UNDO_PURGE_INTERVAL_MS=str(args.purge_interval_ms), WB_CHECKPOINT_INTERVAL_MS='1000',
+                  WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT='0', WB_REPL_MODE='semi_sync',
+                  WB_REPL_SEMI_SYNC_WAIT_COUNT='1', WB_REPL_SEMI_SYNC_TIMEOUT_MS='200')
     counters = ('Semi_Sync_Acked_Commits', 'Semi_Sync_Timeout_Commits', 'Semi_Sync_Degraded_Commits')
 
     def snapshot(master):
-        rows = status(master, 'SHOW MYDB MASTER STATUS')
+        rows = status(master, 'SHOW WB MASTER STATUS')
         return {key: int(rows[key]) for key in counters} | {'Durable_LSN': int(rows['Durable_LSN'])}
 
     try:
         sql_port, native_port = free_port(), free_port()
-        primary_env = dict(common, MYDB_ROLE='master', MYDB_REPL_PORT=str(native_port))
+        primary_env = dict(common, WB_ROLE='master', WB_REPL_PORT=str(native_port))
         primary_process, primary = servers.start('primary', sql_port, primary_env)
         setup(primary)
         replicas = []
@@ -574,8 +574,8 @@ def semi_sync_cluster(args, buffering, root):
             proxy = FaultProxy(native_port)
             proxies.append(proxy)
             port, repl_port = free_port(), free_port()
-            env = dict(common, MYDB_ROLE='replica', MYDB_REPL_PORT=str(repl_port),
-                       MYDB_REPL_MASTER_HOST='127.0.0.1', MYDB_REPL_MASTER_PORT=str(proxy.port))
+            env = dict(common, WB_ROLE='replica', WB_REPL_PORT=str(repl_port),
+                       WB_REPL_MASTER_HOST='127.0.0.1', WB_REPL_MASTER_PORT=str(proxy.port))
             process, conn = servers.start(f'replica-{i}', port, env)
             catch_up(primary, conn)
             replicas.append([process, conn, port, repl_port, env, proxy])
@@ -611,7 +611,7 @@ def semi_sync_cluster(args, buffering, root):
         # exemption is permitted in semi-sync mode.
         result['primary_crash'] = crash_round(servers, sql_port, primary_process, primary,
                                               ledger, args.workers, 'commit')
-        primary_process, primary = servers.start('primary', sql_port, dict(primary_env, MYDB_ROLE='auto'))
+        primary_process, primary = servers.start('primary', sql_port, dict(primary_env, WB_ROLE='auto'))
         ledger.verify(primary, 'semi-sync-primary-restarted')
         for i, replica in enumerate(replicas):
             catch_up(primary, replica[1])
@@ -670,7 +670,7 @@ def main():
     if not 1 <= args.workers <= KEY_COUNT // 2 or min(args.operations, args.rounds) <= 0:
         parser.error('workers must be 1..4; operations and rounds must be positive')
     if not args.binary.is_file() or not shutil.which(args.lein):
-        parser.error('a built mydb binary and Leiningen are required')
+        parser.error('a built wodenbase binary and Leiningen are required')
     args.output.mkdir(parents=True, exist_ok=False)
     sources = [ROOT / 'tests/jepsen', ROOT / 'scripts/test_native_readiness.py', ROOT / 'scripts/safety_evidence.py']
     manifest = dict(vars(args), binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
@@ -696,7 +696,7 @@ def main():
     index.write_text(edn(checks) + '\n')
     env = dict(os.environ, TMPDIR='/tmp/mydb', JAVA_TOOL_OPTIONS='-Djava.io.tmpdir=/tmp/mydb')
     with (args.output / 'checker.log').open('w') as log:
-        checker = subprocess.run([args.lein, 'run', '-m', 'mydb.fault-history', str(index)],
+        checker = subprocess.run([args.lein, 'run', '-m', 'wodenbase.fault-history', str(index)],
                                  cwd=ROOT / 'tests/jepsen', env=env, stdout=log, stderr=subprocess.STDOUT,
                                  timeout=300)
     for result in results:

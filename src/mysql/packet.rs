@@ -11,7 +11,7 @@ use tokio::io::{
 
 pub const MAX_PAYLOAD_LEN: usize = 0x00ff_ffff;
 const DEFAULT_BATCH_FLUSH_BYTES: usize = 64 * 1024;
-/// Hard ceiling for `MYDB_MAX_ALLOWED_PACKET`, matching MySQL's 1 GiB
+/// Hard ceiling for `WB_MAX_ALLOWED_PACKET`, matching MySQL's 1 GiB
 /// cap on `max_allowed_packet`. A logical packet larger than one
 /// 16 MiB-1 frame is transmitted as a chain of `0xffffff`-byte frames
 /// (the MySQL multi-packet protocol); this bounds how large a single
@@ -23,7 +23,7 @@ const DEFAULT_BATCH_BUFFER_MAX: usize = 16 * 1024 * 1024;
 /// connection is treated as a slow-client and torn down. Mirrors
 /// MySQL's `net_write_timeout` semantics. Backed by the
 /// `net_write_timeout` system variable (seeded from
-/// `MYDB_NET_WRITE_TIMEOUT`, default 60s), so `SET GLOBAL
+/// `WB_NET_WRITE_TIMEOUT`, default 60s), so `SET GLOBAL
 /// net_write_timeout = N` takes effect for subsequent writes. `0`
 /// disables the timeout.
 pub fn net_write_timeout() -> Option<Duration> {
@@ -40,7 +40,7 @@ pub fn net_write_timeout() -> Option<Duration> {
 /// arrived). Mirrors MySQL's `net_read_timeout`: it bounds *mid-packet*
 /// stalls, not the idle wait between commands (that is governed by
 /// `wait_timeout` in the command loop). Backed by the `net_read_timeout`
-/// system variable (seeded from `MYDB_NET_READ_TIMEOUT`, default 30s).
+/// system variable (seeded from `WB_NET_READ_TIMEOUT`, default 30s).
 /// `0` disables.
 pub fn net_read_timeout() -> Option<Duration> {
     let secs = crate::engine::sysvar::builtin::connection::net_read_timeout_secs();
@@ -142,14 +142,14 @@ where
 }
 
 /// Per-connection upper bound on the `PacketBatchWriter` buffer, in
-/// bytes. Configured via `MYDB_PACKET_WRITE_BUFFER_MAX_BYTES`
+/// bytes. Configured via `WB_PACKET_WRITE_BUFFER_MAX_BYTES`
 /// (default 16 MiB). The buffer is force-flushed before crossing this
 /// cap and shrunk back to the default soon after, so a slow client
 /// cannot make the server-side batch buffer grow without bound.
 pub fn batch_buffer_max_bytes() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("MYDB_PACKET_WRITE_BUFFER_MAX_BYTES")
+        std::env::var("WB_PACKET_WRITE_BUFFER_MAX_BYTES")
             .ok()
             .and_then(|raw| raw.parse::<usize>().ok())
             .filter(|n| *n >= DEFAULT_BATCH_FLUSH_BYTES)
@@ -172,23 +172,23 @@ pub fn max_allowed_packet_bytes() -> usize {
 /// advertises neither `CLIENT_COMPRESS` (zlib) nor
 /// `CLIENT_ZSTD_COMPRESSION_ALGORITHM` (zstd); the codec stays in plain
 /// mode regardless of what the client negotiates. Set via
-/// `MYDB_COMPRESS_PROTOCOL=off` — handy for clients that misbehave on
+/// `WB_COMPRESS_PROTOCOL=off` — handy for clients that misbehave on
 /// the compressed path or for diff-testing the plain wire.
 pub fn compression_protocol_enabled() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| !env_disabled("MYDB_COMPRESS_PROTOCOL"))
+    *V.get_or_init(|| !env_disabled("WB_COMPRESS_PROTOCOL"))
 }
 
-/// Per-algorithm kill-switch for zlib. `MYDB_COMPRESS_ZLIB=off` keeps
-/// `MYDB_COMPRESS_PROTOCOL=on` but stops advertising CLIENT_COMPRESS,
+/// Per-algorithm kill-switch for zlib. `WB_COMPRESS_ZLIB=off` keeps
+/// `WB_COMPRESS_PROTOCOL=on` but stops advertising CLIENT_COMPRESS,
 /// forcing newer clients onto zstd while still allowing the master
 /// switch to disable everything in one place.
 pub fn zlib_compression_enabled() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
-    *V.get_or_init(|| !env_disabled("MYDB_COMPRESS_ZLIB"))
+    *V.get_or_init(|| !env_disabled("WB_COMPRESS_ZLIB"))
 }
 
-/// Per-algorithm kill-switch for zstd. `MYDB_COMPRESS_ZSTD=off` stops
+/// Per-algorithm kill-switch for zstd. `WB_COMPRESS_ZSTD=off` stops
 /// advertising `CLIENT_ZSTD_COMPRESSION_ALGORITHM`. Used when zstd
 /// codec behaviour is suspect (e.g. a regression in libzstd) without
 /// killing the legacy zlib path that some older clients still rely on.
@@ -200,7 +200,7 @@ pub fn zstd_compression_enabled() -> bool {
     #[cfg(feature = "zstd-compression")]
     {
         static V: OnceLock<bool> = OnceLock::new();
-        *V.get_or_init(|| !env_disabled("MYDB_COMPRESS_ZSTD"))
+        *V.get_or_init(|| !env_disabled("WB_COMPRESS_ZSTD"))
     }
 }
 
@@ -212,7 +212,7 @@ pub fn zstd_compression_enabled() -> bool {
 pub fn default_zstd_level() -> i32 {
     static V: OnceLock<i32> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_ZSTD_LEVEL")
+        std::env::var("WB_ZSTD_LEVEL")
             .ok()
             .and_then(|raw| raw.trim().parse::<i32>().ok())
             .map(|n| n.clamp(1, 22))
@@ -236,7 +236,7 @@ fn env_disabled(key: &str) -> bool {
 /// 16 KiB lets a typical COM_QUERY (one SQL statement + small bind
 /// payload) plus the next pipelined command land in a single
 /// `recv()` syscall on hot sysbench/JDBC paths. Configured via
-/// `MYDB_INBOUND_READ_BUFFER_BYTES` (default 16 KiB). Clamped to
+/// `WB_INBOUND_READ_BUFFER_BYTES` (default 16 KiB). Clamped to
 /// the range [`MIN_INBOUND_READ_BUFFER`, `MAX_INBOUND_READ_BUFFER`]
 /// so a typo cannot pin a megabyte per connection or starve the
 /// header-only read path.
@@ -246,7 +246,7 @@ pub fn inbound_read_buffer_bytes() -> usize {
     const MAX: usize = 1024 * 1024;
     static V: OnceLock<usize> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_INBOUND_READ_BUFFER_BYTES")
+        std::env::var("WB_INBOUND_READ_BUFFER_BYTES")
             .ok()
             .and_then(|raw| raw.trim().parse::<usize>().ok())
             .filter(|n| *n > 0)
@@ -344,7 +344,7 @@ impl std::fmt::Display for PacketTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "mysql payload {} bytes exceeds MYDB_MAX_ALLOWED_PACKET {} bytes",
+            "mysql payload {} bytes exceeds WB_MAX_ALLOWED_PACKET {} bytes",
             self.bytes, self.limit
         )
     }
@@ -1079,7 +1079,7 @@ pub fn decode_payload_len(header: &[u8; 4]) -> usize {
 // it is independent of the inner `1-byte sequence id` carried by each
 // raw MySQL frame. A single compressed packet may bundle multiple raw
 // frames (e.g. column-def + EOF + N rows from one result-set flush),
-// which is why mydb's batch writer compresses the whole batch buffer in
+// which is why wodenbase's batch writer compresses the whole batch buffer in
 // one shot instead of one compressed packet per raw frame.
 // ---------------------------------------------------------------------
 

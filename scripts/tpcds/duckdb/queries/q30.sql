@@ -1,4 +1,4 @@
--- TPC-DS Query 30 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 30 (adapted for DuckDB from the wodenbase suite)
 with customer_total_return as
  (select wr_returning_customer_sk as ctr_customer_sk
         ,ca_state as ctr_state,

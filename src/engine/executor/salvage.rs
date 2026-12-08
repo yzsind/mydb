@@ -6,7 +6,7 @@ use crate::error::{catalog, ConditionLevel, SqlCondition};
 
 fn unsupported() -> QueryError {
     catalog::ER_NOT_SUPPORTED_YET.error(
-        "mydb_skip_corrupt_pages permits only autocommit single-table SELECT of columns/* with optional LIMIT/OFFSET; disable it for other statements",
+        "wb_skip_corrupt_pages permits only autocommit single-table SELECT of columns/* with optional LIMIT/OFFSET; disable it for other statements",
     )
 }
 
@@ -18,13 +18,13 @@ pub(super) fn enforce_statement(
         if assignments.len() != 1
             && assignments
                 .iter()
-                .any(|a| a.name.eq_ignore_ascii_case("mydb_skip_corrupt_pages"))
+                .any(|a| a.name.eq_ignore_ascii_case("wb_skip_corrupt_pages"))
         {
             return Err(catalog::ER_NOT_SUPPORTED_YET
-                .error("Set mydb_skip_corrupt_pages in a separate statement"));
+                .error("Set wb_skip_corrupt_pages in a separate statement"));
         }
     }
-    if !session.sysvars.mydb_skip_corrupt_pages {
+    if !session.sysvars.wb_skip_corrupt_pages {
         return Ok(());
     }
     match statement {
@@ -37,7 +37,7 @@ pub(super) fn enforce_statement(
         }
         Statement::Set(assignments)
             if assignments.iter().all(|a| {
-                a.name.eq_ignore_ascii_case("mydb_skip_corrupt_pages")
+                a.name.eq_ignore_ascii_case("wb_skip_corrupt_pages")
                     && matches!(a.scope, None | Some(crate::parser::SetScope::Session))
                     && matches!(
                         &a.value,
@@ -122,7 +122,7 @@ pub(super) fn execute_select(
     let table = db.table(&source.name)?;
     if table.row_security.enabled {
         return Err(catalog::ER_NOT_SUPPORTED_YET
-            .error("mydb_skip_corrupt_pages does not support tables with row-level security"));
+            .error("wb_skip_corrupt_pages does not support tables with row-level security"));
     }
     let (schema, _) = crate::storage::naming::split_table_name("", &source.name);
     if crate::storage::naming::is_system_database(&schema) {

@@ -38,23 +38,23 @@ pub(crate) struct Limits {
 impl Limits {
     pub fn load() -> Result<Self, QueryError> {
         Ok(Self {
-            inflight: limit("MYDB_HTTP_MAX_INFLIGHT", 32, 256)?,
-            queue: limit("MYDB_HTTP_MAX_QUEUE", 128, 4096)?,
-            memory: limit("MYDB_HTTP_MEMORY_LIMIT_MB", 128, 65536)?
+            inflight: limit("WB_HTTP_MAX_INFLIGHT", 32, 256)?,
+            queue: limit("WB_HTTP_MAX_QUEUE", 128, 4096)?,
+            memory: limit("WB_HTTP_MEMORY_LIMIT_MB", 128, 65536)?
                 .checked_mul(1024 * 1024)
                 .ok_or_else(|| error("ER_HTTP_INVALID_ARGUMENT", "memory limit overflow"))?,
             request: limit(
-                "MYDB_HTTP_MAX_REQUEST_BYTES",
+                "WB_HTTP_MAX_REQUEST_BYTES",
                 4 * 1024 * 1024,
                 64 * 1024 * 1024,
             )?,
             response: limit(
-                "MYDB_HTTP_MAX_RESPONSE_BYTES",
+                "WB_HTTP_MAX_RESPONSE_BYTES",
                 4 * 1024 * 1024,
                 64 * 1024 * 1024,
             )?,
-            headers: limit("MYDB_HTTP_MAX_HEADER_BYTES", 64 * 1024, 1024 * 1024)?,
-            calls: limit("MYDB_HTTP_MAX_CALLS_PER_STATEMENT", 1024, 1_000_000)?,
+            headers: limit("WB_HTTP_MAX_HEADER_BYTES", 64 * 1024, 1024 * 1024)?,
+            calls: limit("WB_HTTP_MAX_CALLS_PER_STATEMENT", 1024, 1_000_000)?,
         })
     }
 }
@@ -117,7 +117,7 @@ fn policies() -> &'static RwLock<BTreeMap<String, Arc<Policy>>> {
     POLICIES.get_or_init(Default::default)
 }
 fn source() -> Result<String, QueryError> {
-    match crate::util::env::var("MYDB_HTTP_LOCAL_CONFIG") {
+    match crate::util::env::var("WB_HTTP_LOCAL_CONFIG") {
         Err(std::env::VarError::NotPresent) => Ok(String::new()),
         Ok(v) if !v.is_empty() => Ok(v),
         _ => Err(error(
@@ -130,7 +130,7 @@ pub(crate) fn enabled() -> bool {
     match ENABLED.load(Ordering::Acquire) {
         0 => false,
         1 => true,
-        _ => crate::util::env::flag("MYDB_HTTP_ENABLED", true),
+        _ => crate::util::env::flag("WB_HTTP_ENABLED", true),
     }
 }
 pub(crate) fn set_enabled(value: bool) -> Result<(), QueryError> {

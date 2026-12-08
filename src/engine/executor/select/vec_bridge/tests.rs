@@ -503,8 +503,8 @@ fn grace_locality_sampling_covers_late_rows_between_prefix_bands() {
     let budget = Arc::new(mem_budget::MemBudget::new(128 * 1024 * 1024));
     crate::util::env::with_vars(
         &[
-            ("MYDB_HASH_JOIN_RANGE_PARTITION", Some("on")),
-            ("MYDB_PARALLEL_DEGREE", Some("1")),
+            ("WB_HASH_JOIN_RANGE_PARTITION", Some("on")),
+            ("WB_PARALLEL_DEGREE", Some("1")),
         ],
         || {
             mem_budget::with_query_budget(budget, || {
@@ -914,8 +914,8 @@ fn grace_range_partitions_match_hash_oracle_for_all_join_preservation_modes() {
                         }
                         crate::util::env::with_vars(
                             &[
-                                ("MYDB_HASH_JOIN_RANGE_PARTITION", Some(enabled)),
-                                ("MYDB_PARALLEL_DEGREE", Some("1")),
+                                ("WB_HASH_JOIN_RANGE_PARTITION", Some(enabled)),
+                                ("WB_PARALLEL_DEGREE", Some("1")),
                             ],
                             || {
                                 let budget = Arc::new(mem_budget::MemBudget::new(16 * 1024 * 1024));
@@ -2074,8 +2074,8 @@ fn grace_parallel_replay_does_not_reserve_the_build_twice() {
     let batches = crate::engine::params::with_params(vec![Value::Int(1)], || {
         crate::util::env::with_vars(
             &[
-                ("MYDB_PARALLEL_DEGREE", Some("2")),
-                ("MYDB_PARALLEL_DISABLE", Some("0")),
+                ("WB_PARALLEL_DEGREE", Some("2")),
+                ("WB_PARALLEL_DISABLE", Some("0")),
             ],
             || {
                 mem_budget::with_query_budget(budget.clone(), || {
@@ -3504,7 +3504,7 @@ fn native_index_keyset_accepts_only_matching_relation_runtime_filters() {
         filter: Arc::new(bloom),
     };
     let budget = Arc::new(mem_budget::MemBudget::new(1024 * 1024));
-    crate::util::env::with_vars(&[("MYDB_PARALLEL_DEGREE", Some("4"))], || {
+    crate::util::env::with_vars(&[("WB_PARALLEL_DEGREE", Some("4"))], || {
         mem_budget::with_query_budget(budget.clone(), || {
             let txn = TxnView::read_only(
                 db.visible_scn(),

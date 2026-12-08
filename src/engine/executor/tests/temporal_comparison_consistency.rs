@@ -32,7 +32,7 @@ const SOURCES: &[&str] = &[
 
 #[test]
 fn temporal_comparison_cached_text_shapes_keep_literal_errors() {
-    with_test_env(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    with_test_env(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         for data_type in ["DATE", "DATETIME(6)", "TIMESTAMP(6)"] {
             let (_dir, engine, mut session) = fixture(data_type);
             for empty in [false, true] {
@@ -70,7 +70,7 @@ fn temporal_comparison_cached_text_shapes_keep_literal_errors() {
 #[test]
 fn temporal_comparison_invalid_literals_are_plan_independent() {
     for auto in ["off", "select"] {
-        with_test_env(&[("MYDB_AUTO_PARAMETERIZE", Some(auto))], || {
+        with_test_env(&[("WB_AUTO_PARAMETERIZE", Some(auto))], || {
             for data_type in ["DATE", "DATETIME(6)", "TIMESTAMP(6)"] {
                 let (_dir, engine, mut session) = fixture(data_type);
                 for empty in [false, true] {
@@ -128,7 +128,7 @@ fn temporal_comparison_invalid_literals_are_plan_independent() {
 #[test]
 fn temporal_comparison_parameters_share_nullable_semantics() {
     for vectorized in ["off", "on"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(vectorized))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(vectorized))], || {
             for data_type in ["DATE", "DATETIME(6)", "TIMESTAMP(6)"] {
                 let (_dir, engine, mut session) = fixture(data_type);
                 engine

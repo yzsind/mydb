@@ -18,7 +18,7 @@ fn window_cte_full_join_streaming_mdl() {
     let mut session = SessionContext::default();
     session.connection_id = 951;
     for degree in [1, 8, 8] {
-        session.sysvars.mydb_parallel_degree = degree;
+        session.sysvars.wb_parallel_degree = degree;
         let response = engine
             .execute_streaming_with_session_for_test(&mut session, sql)
             .unwrap();

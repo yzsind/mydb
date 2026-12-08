@@ -1,4 +1,4 @@
--- TPC-DS Query 61 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 61 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  promotions,total,cast(promotions as decimal(15,4))/cast(total as decimal(15,4))*100
 from
   (select sum(ss_ext_sales_price) promotions

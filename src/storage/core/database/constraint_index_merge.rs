@@ -217,7 +217,7 @@ impl Database {
                         let cancellation = cancellation.clone();
                         let budget = budget.clone();
                         match crate::util::thread_spawn::Builder::new()
-                            .name(format!("mydb-fk-merge-{worker}"))
+                            .name(format!("wodenbase-fk-merge-{worker}"))
                             .stack_size(STACK)
                             .spawn_scoped(scope, move || {
                                 let _cancel = cancellation.enter();

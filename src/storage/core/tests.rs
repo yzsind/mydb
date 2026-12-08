@@ -1110,7 +1110,7 @@ fn database_fixtures_initialize_open_files_limit() {
     use std::os::unix::process::CommandExt;
     use std::{env, io};
 
-    const CHILD: &str = "MYDB_TEST_LOW_NOFILE_CHILD";
+    const CHILD: &str = "WB_TEST_LOW_NOFILE_CHILD";
     const REQUESTED: libc::rlim_t = 4096;
 
     fn limits() -> libc::rlimit {
@@ -1144,7 +1144,7 @@ fn database_fixtures_initialize_open_files_limit() {
             "--nocapture",
         ])
         .env(CHILD, "1")
-        .env("MYDB_OPEN_FILES_LIMIT", REQUESTED.to_string());
+        .env("WB_OPEN_FILES_LIMIT", REQUESTED.to_string());
     // SAFETY: the child only calls async-signal-safe rlimit syscalls before exec.
     unsafe {
         command.pre_exec(|| {
@@ -1172,7 +1172,7 @@ fn database_fixtures_initialize_open_files_limit() {
 #[test]
 fn fresh_catalog_empty_index_root_is_durable_before_open_returns() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(".mydb-test-fresh-data-dir"), b"").unwrap();
+    std::fs::write(dir.path().join(".wodenbase-test-fresh-data-dir"), b"").unwrap();
     let db = Database::open_with_config(
         dir.path(),
         test_storage_config(DurabilityMode::Strict, true),
@@ -5741,7 +5741,7 @@ fn wal_redo_recovers_committed_heap_and_catalog_files() {
 fn drop_table_file_delete_wal_does_not_copy_table_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_durability(dir.path(), DurabilityMode::Strict).unwrap();
-    db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+    db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
     db.create_table(
         "t",
         vec![
@@ -5825,7 +5825,7 @@ fn dropped_table_stays_dropped_after_recovery() {
     let dir = tempfile::tempdir().unwrap();
     {
         let db = Database::open_with_durability(dir.path(), DurabilityMode::Strict).unwrap();
-        db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+        db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
         db.create_table(
             "t",
             vec![ColumnDef {
@@ -8532,7 +8532,7 @@ fn plain_count_buffers_only_after_a_completed_full_payload_scan() {
 #[test]
 fn buffer_pool_scan_prefetches_without_point_lookup_prefetch() {
     // Use rows below the default LOB inline threshold so this stays
-    // independent of `MYDB_LOB_INLINE_MAX`'s process-wide OnceLock, while
+    // independent of `WB_LOB_INLINE_MAX`'s process-wide OnceLock, while
     // still spanning multiple heap pages and exercising scan prefetch.
     const PAD_LEN: usize = 3000;
     let dir = tempfile::tempdir().unwrap();
@@ -8653,7 +8653,7 @@ fn lob_col(name: &str, data_type: DataType, primary_key: bool) -> ColumnDef {
 
 #[test]
 fn externalized_lob_round_trips_and_survives_reopen() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let big_text = "A".repeat(10_000); // > threshold → externalized
@@ -8794,7 +8794,7 @@ fn lob_flood_respects_kind_quota_and_keeps_heap_working_set() {
     // over-quota eviction preference) instead of consuming the heap /
     // index working set, and the per-kind residency counters must stay
     // consistent with the total.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let mut config = test_storage_config(DurabilityMode::Strict, true);
     config.buffer_pool_pages = 48;
@@ -8865,7 +8865,7 @@ fn lob_flood_respects_kind_quota_and_keeps_heap_working_set() {
 
 #[test]
 fn externalized_lob_spanning_many_pages_round_trips() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     // ~1 MiB value → a chain of ~64 overflow pages, exercising the
@@ -8954,7 +8954,7 @@ fn row_id_for(db: &Database, id: i64) -> RowId {
 
 #[test]
 fn update_externalized_lob_round_trips() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = open_lob_table(dir.path(), &config);
@@ -8996,7 +8996,7 @@ fn update_externalized_lob_round_trips() {
 
 #[test]
 fn delete_externalized_lob_removes_row_without_copying() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = open_lob_table(dir.path(), &config);
@@ -9019,7 +9019,7 @@ fn delete_externalized_lob_removes_row_without_copying() {
 
 #[test]
 fn mvcc_old_snapshot_reads_pre_update_lob() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = open_lob_table(dir.path(), &config);
@@ -9327,7 +9327,7 @@ fn undo_purge_respects_visible_frontier_during_out_of_order_commit() {
 
 #[test]
 fn rollback_update_restores_old_lob_and_rollback_insert_frees_chain() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = open_lob_table(dir.path(), &config);
@@ -9381,7 +9381,7 @@ fn rollback_update_restores_old_lob_and_rollback_insert_frees_chain() {
 
 #[test]
 fn purge_frees_deleted_lob_chain_for_reuse() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let mut config = test_storage_config(DurabilityMode::Strict, true);
     config.undo_retention = Duration::from_millis(0);
@@ -9500,29 +9500,29 @@ fn buffer_pool_resize_fails_when_all_cached_pages_remain_pinned() {
 #[test]
 fn buffer_pool_quota_pct_is_runtime_settable() {
     // CFG-1 - the per-kind soft-quota percentages are adjustable at
-    // runtime (SET GLOBAL mydb_buffer_pool_quota_*_pct → the same
+    // runtime (SET GLOBAL wb_buffer_pool_quota_*_pct → the same
     // set_storage_variable dispatch), take effect on the live pool, and
-    // clamp to 0..=100 like the MYDB_BUFFER_POOL_QUOTA_*_PCT env parser.
+    // clamp to 0..=100 like the WB_BUFFER_POOL_QUOTA_*_PCT env parser.
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = Database::open_with_config(dir.path(), config).unwrap();
-    db.set_storage_variable("mydb_buffer_pool_quota_heap_pct", 25)
+    db.set_storage_variable("wb_buffer_pool_quota_heap_pct", 25)
         .unwrap();
-    db.set_storage_variable("mydb_buffer_pool_quota_index_pct", 40)
+    db.set_storage_variable("wb_buffer_pool_quota_index_pct", 40)
         .unwrap();
-    db.set_storage_variable("mydb_buffer_pool_quota_lob_pct", 10)
+    db.set_storage_variable("wb_buffer_pool_quota_lob_pct", 10)
         .unwrap();
-    db.set_storage_variable("mydb_buffer_pool_quota_zone_map_pct", 15)
+    db.set_storage_variable("wb_buffer_pool_quota_zone_map_pct", 15)
         .unwrap();
     assert_eq!(db.buffer_pool_quota_heap_pct(), 25);
     assert_eq!(db.buffer_pool_quota_index_pct(), 40);
     assert_eq!(db.buffer_pool_quota_lob_pct(), 10);
     assert_eq!(db.buffer_pool_quota_zone_map_pct(), 15);
     // Over-100 clamps to 100; 0 disables the bias.
-    db.set_storage_variable("mydb_buffer_pool_quota_lob_pct", 500)
+    db.set_storage_variable("wb_buffer_pool_quota_lob_pct", 500)
         .unwrap();
     assert_eq!(db.buffer_pool_quota_lob_pct(), 100);
-    db.set_storage_variable("mydb_buffer_pool_quota_heap_pct", 0)
+    db.set_storage_variable("wb_buffer_pool_quota_heap_pct", 0)
         .unwrap();
     assert_eq!(db.buffer_pool_quota_heap_pct(), 0);
 }
@@ -9530,17 +9530,17 @@ fn buffer_pool_quota_pct_is_runtime_settable() {
 #[test]
 fn buffer_pool_prefetch_pages_is_runtime_settable() {
     // CFG-1 - the base prefetch window is adjustable at runtime
-    // (SET GLOBAL mydb_buffer_pool_prefetch_pages → the same
+    // (SET GLOBAL wb_buffer_pool_prefetch_pages → the same
     // set_storage_variable dispatch). A write clamps to
     // 0..=MAX_BUFFER_POOL_PREFETCH_PAGES like the
-    // MYDB_BUFFER_POOL_PREFETCH_PAGES env parser AND reseeds the
+    // WB_BUFFER_POOL_PREFETCH_PAGES env parser AND reseeds the
     // adaptive effective window so the new base takes effect on the
     // next scan; 0 disables read-ahead.
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = Database::open_with_config(dir.path(), config).unwrap();
 
-    db.set_storage_variable("mydb_buffer_pool_prefetch_pages", 64)
+    db.set_storage_variable("wb_buffer_pool_prefetch_pages", 64)
         .unwrap();
     assert_eq!(db.buffer_pool_prefetch_pages(), 64);
     // Reseeding the effective window is what makes the change take
@@ -9548,7 +9548,7 @@ fn buffer_pool_prefetch_pages_is_runtime_settable() {
     assert_eq!(db.buffer_pool.effective_prefetch_window(), 64);
 
     // Over-max clamps to MAX_BUFFER_POOL_PREFETCH_PAGES.
-    db.set_storage_variable("mydb_buffer_pool_prefetch_pages", 500)
+    db.set_storage_variable("wb_buffer_pool_prefetch_pages", 500)
         .unwrap();
     assert_eq!(
         db.buffer_pool_prefetch_pages(),
@@ -9562,7 +9562,7 @@ fn buffer_pool_prefetch_pages_is_runtime_settable() {
     // 0 disables read-ahead: base and effective window both zero, so
     // prefetch_range / prefetch_pages early-return and the adaptive
     // controller (maybe_adapt_prefetch) stays parked.
-    db.set_storage_variable("mydb_buffer_pool_prefetch_pages", 0)
+    db.set_storage_variable("wb_buffer_pool_prefetch_pages", 0)
         .unwrap();
     assert_eq!(db.buffer_pool_prefetch_pages(), 0);
     assert_eq!(db.buffer_pool.effective_prefetch_window(), 0);
@@ -9881,7 +9881,7 @@ fn wal_recovers_multiple_loser_inserts_same_page() {
 
 #[test]
 fn txn_wal_buffer_follows_transaction_across_worker_threads() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(open_relaxed_test_db(dir.path()));
     let int_col = |name: &str, pk: bool| ColumnDef {
@@ -9972,7 +9972,7 @@ fn txn_wal_buffer_follows_transaction_across_worker_threads() {
 
 #[test]
 fn btree_release_failed_txn_wal_flush_logs_diagnostic_and_requires_recovery() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = open_relaxed_test_db(dir.path());
     let column = |name: &str, primary_key: bool| ColumnDef {
@@ -10081,7 +10081,7 @@ fn btree_release_failed_txn_wal_flush_logs_diagnostic_and_requires_recovery() {
 
 #[test]
 fn txn_wal_buffer_commit_keeps_oversized_tail_recoverable() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = open_relaxed_test_db(dir.path());
     let txn = db.begin_dml_txn().unwrap();
@@ -10138,7 +10138,7 @@ fn txn_wal_buffer_commit_keeps_oversized_tail_recoverable() {
 
 #[test]
 fn vanished_txn_wal_buffer_returns_payload_for_eager_fallback() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = open_relaxed_test_db(dir.path());
     let txn = db.begin_dml_txn().unwrap();
@@ -10813,7 +10813,7 @@ fn large_index_batch_wal_is_split_below_replication_payload_limit() {
     }
 }
 
-// Txn-buffering (MYDB_WAL_TXN_BUFFER): a committed UPDATE, a crash-loser
+// Txn-buffering (WB_WAL_TXN_BUFFER): a committed UPDATE, a crash-loser
 // UPDATE, and another committed UPDATE — all to rows on the same heap page.
 // The loser's heap record is parked in the transaction buffer and its page is
 // deferred-pinned (never flushed) until commit; a crash before commit appends
@@ -10823,7 +10823,7 @@ fn large_index_batch_wal_is_split_below_replication_payload_limit() {
 fn txn_buffering_loser_update_rolled_back_on_crash() {
     // nextest runs each test in its own process, so this is read fresh by the
     // feature's OnceLock before the first Database call below.
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir().unwrap();
     let int_col = |name: &str, pk: bool| ColumnDef {
         name: name.into(),
@@ -10941,7 +10941,7 @@ fn txn_buffering_loser_update_rolled_back_on_crash() {
 // loser that still holds a deferred pin at the crash.
 #[test]
 fn fuzzy_checkpoint_redo_floor_advances_past_hot_txn_buffered_page() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir().unwrap();
     let int_col = |name: &str, pk: bool| ColumnDef {
         name: name.into(),
@@ -12412,7 +12412,7 @@ fn update_unchanged_unique_key_does_not_take_unique_key_lock() {
     .unwrap();
 
     assert!(db.lock_manager().unique_locks.is_empty());
-    // Row locks live in the sharded store under MYDB_ROW_LOCK_SHARDS, in
+    // Row locks live in the sharded store under WB_ROW_LOCK_SHARDS, in
     // `lock_manager` otherwise — count via the store-aware helper.
     assert_eq!(db.count_row_locks_held_by(txn.txn_id), 1);
 }
@@ -13873,7 +13873,7 @@ fn stale_undo_needed_for_consistent_read_returns_error() {
     let err = db.scan_rows("test.t", snapshot).unwrap_err();
     assert_eq!(
         err.code(),
-        crate::error::catalog::MYDB_ER_SNAPSHOT_TOO_OLD.code().get()
+        crate::error::catalog::WB_ER_SNAPSHOT_TOO_OLD.code().get()
     );
     assert!(err.message().contains("undo record"));
 }
@@ -13955,7 +13955,7 @@ fn active_snapshot_pins_stale_update_undo_until_guard_drops() {
     let err = db.scan_rows("test.t", snapshot).unwrap_err();
     assert_eq!(
         err.code(),
-        crate::error::catalog::MYDB_ER_SNAPSHOT_TOO_OLD.code().get()
+        crate::error::catalog::WB_ER_SNAPSHOT_TOO_OLD.code().get()
     );
 }
 
@@ -13973,7 +13973,7 @@ fn active_snapshot_pins_stale_update_undo_until_guard_drops() {
 ///
 /// Fix: an in-memory `old_ptr → new_ptr` forwarding table (`get` /
 /// `load_owned` consult it on a miss). Verified passing under BOTH
-/// compaction strategies (`MYDB_UNDO_COMPACTION_BUILD_SWAP=0` and `=1`).
+/// compaction strategies (`WB_UNDO_COMPACTION_BUILD_SWAP=0` and `=1`).
 #[test]
 fn undo_compaction_preserves_snapshot_pinned_row_version() {
     // Single write shard makes fragmentation deterministic: the pinned
@@ -13981,7 +13981,7 @@ fn undo_compaction_preserves_snapshot_pinned_row_version() {
     // purging the churn genuinely strands the pinned record in a
     // low-live-ratio candidate segment. nextest isolates each test in
     // its own process, so this env write does not leak.
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let dir = tempfile::tempdir().unwrap();
     let mut config = test_storage_config(DurabilityMode::Strict, true);
     config.undo_retention = Duration::from_millis(0);
@@ -14082,7 +14082,7 @@ fn undo_compaction_preserves_snapshot_pinned_row_version() {
     assert_eq!(fresh_row.values, vec![Value::Int(1), Value::Int(20)]);
 
     drop(guard);
-    std::env::remove_var("MYDB_UNDO_WRITE_SHARDS");
+    std::env::remove_var("WB_UNDO_WRITE_SHARDS");
 }
 
 /// Regression for the TPC-C failure
@@ -14096,7 +14096,7 @@ fn undo_compaction_preserves_snapshot_pinned_row_version() {
 /// forwarding entry.
 #[test]
 fn undo_compaction_fences_append_until_active_head_is_remapped() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(
         Database::open_with_config(
@@ -14257,7 +14257,7 @@ fn undo_compaction_fences_append_until_active_head_is_remapped() {
         .iter()
         .any(|row| row.values == vec![Value::Int(2), Value::Int(20)]));
 
-    std::env::remove_var("MYDB_UNDO_WRITE_SHARDS");
+    std::env::remove_var("WB_UNDO_WRITE_SHARDS");
 }
 
 #[test]
@@ -15151,7 +15151,7 @@ fn wide_dd_descriptors_survive_repeated_drop_recreate_purge_and_reopen() {
     // test the serial tail of the whole nextest run.
     for cycle in 0..3 {
         let db = Database::open_with_config(dir.path(), config.clone()).unwrap();
-        db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+        db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
         if cycle != 0 {
             for table in (0..1).rev() {
                 db.drop_table(&format!("test.wide_{table}")).unwrap();
@@ -15554,7 +15554,7 @@ fn wal_redo_recovers_committed_index_page_without_index_flush() {
 /// image with several tables (so the parallel pass has >1 file
 /// partition), committed + loser transactions, delete the heap + index
 /// files to force full WAL reconstruction, then recover two byte-identical
-/// copies — one with `MYDB_RECOVERY_PARALLEL=0`, one with `=1` — and
+/// copies — one with `WB_RECOVERY_PARALLEL=0`, one with `=1` — and
 /// assert every table's rows match.
 #[test]
 fn parallel_redo_matches_serial_redo() {
@@ -15655,18 +15655,18 @@ fn parallel_redo_matches_serial_redo() {
     copy_dir_all(crashed.path(), serial_dir.path());
     copy_dir_all(crashed.path(), parallel_dir.path());
 
-    std::env::set_var("MYDB_RECOVERY_PARALLEL", "0");
+    std::env::set_var("WB_RECOVERY_PARALLEL", "0");
     let serial_rows = {
         let db = Database::open_with_durability(serial_dir.path(), DurabilityMode::Strict).unwrap();
         tables.map(|t| rows_of(&db, &format!("test.{t}")))
     };
-    std::env::set_var("MYDB_RECOVERY_PARALLEL", "1");
+    std::env::set_var("WB_RECOVERY_PARALLEL", "1");
     let parallel_rows = {
         let db =
             Database::open_with_durability(parallel_dir.path(), DurabilityMode::Strict).unwrap();
         tables.map(|t| rows_of(&db, &format!("test.{t}")))
     };
-    std::env::remove_var("MYDB_RECOVERY_PARALLEL");
+    std::env::remove_var("WB_RECOVERY_PARALLEL");
 
     for (i, t) in tables.iter().enumerate() {
         assert_eq!(
@@ -15767,7 +15767,7 @@ fn oversize_index_page_returns_error_instead_of_panicking() {
 #[test]
 fn wal_redo_recovers_index_meta_page_without_index_flush_release_audit_20261203() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(".mydb-test-fresh-data-dir"), []).unwrap();
+    std::fs::write(dir.path().join(".wodenbase-test-fresh-data-dir"), []).unwrap();
     let index_path = t_index_path(dir.path(), "t", 1, "PRIMARY", "idx");
     let mut config = test_storage_config(DurabilityMode::Strict, false);
     // Keep foreground capacity recovery from writing an index page after the
@@ -21099,7 +21099,7 @@ fn v10_varint_u64_round_trips_at_length_boundaries() {
     }
 }
 
-/// Length table sanity-check: the realistic page_id sizes mydb cares
+/// Length table sanity-check: the realistic page_id sizes wodenbase cares
 /// about must fit in 1–5 bytes; only pathological values reach 10.
 #[test]
 fn v10_varint_length_table_matches_reality() {
@@ -21510,7 +21510,7 @@ fn v10_startup_validation_rebuilds_v9_index_file() {
 // DELETE's commit. The reclaim flips `ROW_FLAG_DELETED → ROW_FLAG_FREE`
 // on the heap page and journals a `WalPayload::SlotReclaim` record.
 //
-// The tests use `MYDB_UNDO_RETENTION_MS = 0` and an idle snapshot to
+// The tests use `WB_UNDO_RETENTION_MS = 0` and an idle snapshot to
 // drive the purge condition deterministically — no real-time wait.
 
 /// Helper: create the canonical 2-column test schema `(id INT PK, v VARCHAR)`.
@@ -21994,7 +21994,7 @@ fn undo_buffer_crash_repairs_segment_and_rolls_back_loser() {
     assert_eq!(rows.len(), 11);
 }
 
-/// P1-3 (`MYDB_UNDO_DELTA_REWRITE`): sparse undo on the full-row rewrite
+/// P1-3 (`WB_UNDO_DELTA_REWRITE`): sparse undo on the full-row rewrite
 /// path. With the in-place patch disabled (forcing every UPDATE through
 /// the rewrite block), delta undo records must still drive both MVCC
 /// reconstruction (old snapshot reads across a multi-record chain,
@@ -22312,25 +22312,24 @@ fn undo_delta_rewrite_covers_shrinking_decimal_and_mixed_null_changes() {
     set_update_delta_enabled_for_test(true);
 }
 
-// P1/9 — mydb_undo_buffer_bytes is a runtime sysvar. Reading reports
+// P1/9 — wb_undo_buffer_bytes is a runtime sysvar. Reading reports
 // the current UndoManager buffer_limit; writing applies through the
 // undo lock and a write-through transition (value=0) drains the
 // buffered tail so subsequent appends observe the new policy.
 #[test]
-fn mydb_undo_buffer_bytes_is_settable_at_runtime() {
+fn wb_undo_buffer_bytes_is_settable_at_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     // Default value matches the bumped 1 MiB constant.
     assert_eq!(db.undo_buffer_bytes(), 1024 * 1024);
-    db.set_storage_variable("mydb_undo_buffer_bytes", 4096)
+    db.set_storage_variable("wb_undo_buffer_bytes", 4096)
         .unwrap();
     assert_eq!(db.undo_buffer_bytes(), 4096);
     // Switching to 0 puts the manager into write-through.
-    db.set_storage_variable("mydb_undo_buffer_bytes", 0)
-        .unwrap();
+    db.set_storage_variable("wb_undo_buffer_bytes", 0).unwrap();
     assert_eq!(db.undo_buffer_bytes(), 0);
     // Re-enable and verify the value round-trips.
-    db.set_storage_variable("mydb_undo_buffer_bytes", 256 * 1024)
+    db.set_storage_variable("wb_undo_buffer_bytes", 256 * 1024)
         .unwrap();
     assert_eq!(db.undo_buffer_bytes(), 256 * 1024);
 }
@@ -22425,7 +22424,7 @@ fn undo_disk_cap_softfail_warn_records_emissions() {
     assert!(!db.undo_disk_cap_softfail_warn());
 
     // Enable the sysvar through the same dispatch the parser uses.
-    db.set_storage_variable("mydb_undo_disk_cap_softfail_warn", 1)
+    db.set_storage_variable("wb_undo_disk_cap_softfail_warn", 1)
         .unwrap();
     assert!(db.undo_disk_cap_softfail_warn());
     let txn = db.begin_txn().unwrap();
@@ -22438,7 +22437,7 @@ fn undo_disk_cap_softfail_warn_records_emissions() {
     );
 
     // Disable and verify no further bumps occur.
-    db.set_storage_variable("mydb_undo_disk_cap_softfail_warn", 0)
+    db.set_storage_variable("wb_undo_disk_cap_softfail_warn", 0)
         .unwrap();
     let baseline = db.undo_disk_cap_softfail_warns_emitted();
     let txn = db.begin_txn().unwrap();
@@ -22449,7 +22448,7 @@ fn undo_disk_cap_softfail_warn_records_emissions() {
 }
 
 // P1/8 — default is now ON. The full undo-delta-rewrite path must
-// fire under the default toggle (no MYDB_UNDO_DELTA_REWRITE env set
+// fire under the default toggle (no WB_UNDO_DELTA_REWRITE env set
 // in the test environment).
 #[test]
 fn undo_delta_rewrite_is_default_on() {
@@ -22580,7 +22579,7 @@ fn lock_table_capacity_guard_rejects_oversized_batch_with_1206() {
     // 1206 (ER_LOCK_TABLE_FULL) instead of growing the lock table. The guard
     // runs before any entry is inserted, so the failed batch leaves no locks.
     let txn = db.begin_txn().unwrap();
-    let err = crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("3"))], || {
+    let err = crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("3"))], || {
         db.lock_rows_blocking(txn.txn_id, table.id, row_ids.clone())
     })
     .unwrap_err();
@@ -22589,7 +22588,7 @@ fn lock_table_capacity_guard_rejects_oversized_batch_with_1206() {
 
     // Default (0 = unlimited) lets the same batch through unchanged.
     let txn2 = db.begin_txn().unwrap();
-    crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("0"))], || {
+    crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("0"))], || {
         db.lock_rows_blocking(txn2.txn_id, table.id, row_ids.clone())
     })
     .unwrap();
@@ -22638,7 +22637,7 @@ fn bench_for_update_lock_release_million_rows() {
 // ===========================================================================
 // M1 LOB: unchanged-chain reuse differential tests and MVCC correctness.
 //
-// MYDB_LOB_REUSE_UNCHANGED on/off paths serve as mutual oracles:
+// WB_LOB_REUSE_UNCHANGED on/off paths serve as mutual oracles:
 // identical UPDATE sequences must finish byte-identically. Reuse avoids overflow
 // rewriting without changing visible data, snapshot reads, or rollback semantics.
 // ===========================================================================
@@ -22684,7 +22683,7 @@ fn scan_sorted(db: &Database) -> Vec<Vec<Value>> {
 /// Execute a fixed LOB UPDATE sequence under the given reuse switch and return final scan results.
 /// Call this closure with reuse on/off and require byte-identical output.
 fn run_lob_update_sequence(reuse_on: bool) -> Vec<Vec<Value>> {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(reuse_on);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -22844,7 +22843,7 @@ fn lob_reuse_unchanged_matches_rewrite_path_byte_for_byte() {
 fn lob_reuse_records_reuse_stats_and_saves_externalization() {
     // With reuse on, identical large-LOB rewrites increment reuse statistics without new chains;
     // with reuse off, each operation externalizes anew without reuse statistics.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let big = "Z".repeat(50_000); // Above 4096 bytes, externalize.
 
     let measure = |reuse_on: bool| -> (u64, u64, u64) {
@@ -22916,7 +22915,7 @@ fn lob_reuse_records_reuse_stats_and_saves_externalization() {
 fn lob_reuse_preserves_mvcc_snapshot_old_version() {
     // MVCC: A takes an old snapshot, B updates while reusing unchanged LOBs,
     // A still reads old values; after B commits and purge runs, current chains remain readable.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(true);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -23005,7 +23004,7 @@ fn lob_reuse_preserves_mvcc_snapshot_old_version() {
 
 #[test]
 fn lob_snapshot_rebuilds_descriptors_across_full_then_delta_undo_walk() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(true);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -23119,7 +23118,7 @@ fn lob_reuse_rollback_restores_old_version_no_leak_no_double_free() {
     // Reuse rollback: UPDATE reusing an unchanged large LOB followed by ROLLBACK
     // restores the complete old bytes without leaking or double-freeing chains.
     // Compare final values after rollback with reuse enabled/disabled.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let v_body = "A".repeat(10_000);
     let v_data = vec![0x22u8; 9_000];
 
@@ -23181,7 +23180,7 @@ fn lob_reuse_rollback_restores_old_version_no_leak_no_double_free() {
 fn lob_reuse_delete_then_purge_round_trips() {
     // DELETE/purge after reuse UPDATE must neither double-free nor leak
     // reused chains; the row must actually disappear.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(true);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -23248,7 +23247,7 @@ fn lob_rollback_then_purge_does_not_free_live_chain() {
     //        error. The fix keeps the rolled-back slot alive until its
     //        undo drains so purge can identify the RolledBack creator and
     //        NOT free C_old.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(true);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -23374,7 +23373,7 @@ fn lob_reuse_chain_survives_midupdate_failure() {
     // descriptor-only record after the 1st row already staged its chains. With the
     // bug, the 1st row's reused `data` chain was staged and freed; the
     // rolled-back live row then read garbage.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     set_lob_reuse_unchanged_for_test(true);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(
@@ -23481,7 +23480,7 @@ fn lob_reuse_chain_survives_midupdate_failure() {
 #[test]
 #[ignore = "manual write-amplification comparison over 200 updates beside a 1 MiB BLOB"]
 fn lob_reuse_write_amplification_benchmark() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     const ITERS: u64 = 200;
     const BLOB_BYTES: usize = 1024 * 1024; // 1 MiB
 
@@ -23646,7 +23645,7 @@ fn lob_substring_fixture(db: &Database, body: &str, data: &[u8]) -> (u64, RowId)
 fn m2_lob_column_byte_length_pushdown_matches_full_length() {
     // LENGTH pushdown returns total_len with zero reads, matching full materialization length
     // in bytes for ASCII, multibyte UTF-8, and binary values.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
 
@@ -23683,7 +23682,7 @@ fn m2_lob_column_byte_length_pushdown_matches_full_length() {
 #[test]
 fn m2_lob_column_byte_length_inline_and_null_return_none() {
     // Small inline values and NULL are not externalized; None makes callers use ordinary access.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     db.create_table(
@@ -23739,7 +23738,7 @@ fn m2_read_chain_range_matches_full_chain_slice_across_boundaries() {
     // SUBSTRING/read_chain_range differential coverage varies offset/length across first,
     // middle, last, multiple pages, clamped bounds, and zero length, comparing byte slices
     // from full-chain materialization. Use current OVFL_PAGE_PAYLOAD for page boundaries.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
 
@@ -23793,7 +23792,7 @@ fn m2_read_chain_range_matches_full_chain_slice_across_boundaries() {
 fn m2_lob_column_substring_left_and_right_semantics() {
     // LEFT(col, n) = range(0, n);RIGHT(col, n) = range(total-n, n)。
     // Verify storage-side ranges express LEFT/RIGHT semantics.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     let body = "ABCDEFGHIJ".repeat(2_000); // 20000 ASCII bytes externalize.
@@ -23830,7 +23829,7 @@ fn m2_lob_column_substring_left_and_right_semantics() {
 #[test]
 #[ignore = "manual partial versus full LOB materialization measurement on a 7 MiB BLOB"]
 fn m2_partial_materialization_benchmark() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     const BLOB_BYTES: usize = 7 * 1024 * 1024; // 7 MiB is about 449 pages, below the column's 8M limit.
     const ITERS: u32 = 2_000;
     let dir = tempfile::tempdir().unwrap();
@@ -23965,8 +23964,8 @@ fn m3_delete_id(db: &Database, id: i64) {
 
 #[test]
 fn m3_shrink_returns_tail_free_pages_and_keeps_remaining_data() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = m3_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24049,8 +24048,8 @@ fn m3_shrink_returns_tail_free_pages_and_keeps_remaining_data() {
 #[test]
 fn m3_shrink_then_alloc_reads_back_correctly() {
     // Allocation/read after shrinking must stay within bounds and support new writes.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = m3_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24093,8 +24092,8 @@ fn m3_shrink_then_alloc_reads_back_correctly() {
 fn m3_middle_hole_not_truncated() {
     // Interior free holes must not be truncated while later pages remain in use;
     // shrink zero pages, or only genuinely contiguous free tail pages.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = m3_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24158,9 +24157,9 @@ fn m3_middle_hole_not_truncated() {
 #[test]
 fn m3_shrink_below_threshold_is_noop() {
     // Opportunistic shrinking skips a tail below the threshold to prevent oscillation.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     // Set a large threshold to ensure no shrink.
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "100000");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "100000");
     let dir = tempfile::tempdir().unwrap();
     let db = m3_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24187,9 +24186,9 @@ fn m3_shrink_below_threshold_is_noop() {
 
 #[test]
 fn m3_shrink_disabled_guc_skips() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
-    std::env::set_var("MYDB_LOB_SHRINK_DISABLE", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_SHRINK_DISABLE", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = m3_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24201,7 +24200,7 @@ fn m3_shrink_disabled_guc_skips() {
     m3_delete_id(&db, 4);
     db.purge_obsolete_undo();
     let shrunk = db.shrink_table_lobs(table_id).unwrap();
-    assert_eq!(shrunk, 0, "MYDB_LOB_SHRINK_DISABLE=1 must skip shrinking");
+    assert_eq!(shrunk, 0, "WB_LOB_SHRINK_DISABLE=1 must skip shrinking");
     db.buffer_pool.shutdown_flusher();
     std::mem::forget(db);
 }
@@ -24212,8 +24211,8 @@ fn m3_shrink_survives_reopen_recovery() {
     // must preserve data, consistent page_count/free_count, and further allocation.
     // This covers completed shrinking. Metadata WAL before set_len is protected by
     // crash-safe ordering; an overlong recovered file is harmless, as shrink_to_fit documents.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     let dir = tempfile::tempdir().unwrap();
     let table_id;
     let big = 80_000usize;
@@ -24288,8 +24287,8 @@ fn m3_shrink_survives_reopen_recovery() {
 #[test]
 #[ignore = "manual LOB space-reclamation measurement after large insert and delete churn"]
 fn m3_shrink_space_reclaim_benchmark() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     const N: i64 = 40;
     const KEEP: i64 = 8; // Retain the first eight rows and delete the last 32.
     const BLOB: usize = 1024 * 1024; // 1 MiB
@@ -24381,8 +24380,8 @@ fn m4_open_db(dir: &Path, durability: DurabilityMode) -> Database {
 fn m4_extent_chain_is_contiguous_and_round_trips() {
     // Default extents activate at four pages; large chains must have consecutive IDs,
     // last-first=n_pages-1, and round-trip exactly.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES"); // Use default four-page threshold.
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES"); // Use default four-page threshold.
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24546,8 +24545,8 @@ fn overflow_chain_double_free_is_idempotent_and_does_not_create_cycle() {
 fn m4_extent_off_uses_freelist_path_and_round_trips() {
     // MIN_PAGES=0 disables extents and uses per-page free-list-first allocation; reads remain exact.
     // Extent on/off results are mutual differential oracles.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_EXTENT_MIN_PAGES", "0"); // Disable extents.
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_EXTENT_MIN_PAGES", "0"); // Disable extents.
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Memory);
     let _ = m3_lob_table(&db);
@@ -24570,8 +24569,8 @@ fn m4_mixed_extent_and_freelist_reuse_reads_correctly() {
     // but below the extent threshold. Delete one large chain and purge its segment
     // into the free list, then write another equal-sized large chain. Verify all live
     // rows byte-for-byte regardless of allocation source.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES");
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Memory);
     let _ = m3_lob_table(&db);
@@ -24614,8 +24613,8 @@ fn m4_mixed_extent_and_freelist_reuse_reads_correctly() {
 
 #[test]
 fn m4_reuses_a_freed_contiguous_extent_without_growing_the_file() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES");
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24669,9 +24668,9 @@ fn m4_reuses_a_freed_contiguous_extent_without_growing_the_file() {
 fn m4_extent_alloc_then_delete_then_shrink_round_trips() {
     // Extent/M3 shrink interaction: allocate extents, delete tail, purge, then shrink;
     // remaining rows stay exact and free_count matches the list.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -24722,12 +24721,12 @@ fn m4_extent_alloc_then_delete_then_shrink_round_trips() {
 fn m4_prefetch_default_on_reads_byte_correct() {
     // Prefetch defaults on; Relaxed persistence makes reads use the buffer pool.
     // Prefetch affects performance only; multipage LOB reads must equal inserted bytes.
-    // MYDB_LOB_PREFETCH_DISABLE controls process-wide on/off comparisons. The OnceLock
+    // WB_LOB_PREFETCH_DISABLE controls process-wide on/off comparisons. The OnceLock
     // is process-local, with nextest isolating tests, so this test verifies enabled
     // read correctness; a separate benchmark compares performance in two processes.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES");
-    std::env::remove_var("MYDB_LOB_PREFETCH_DISABLE"); // Enabled by default.
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES");
+    std::env::remove_var("WB_LOB_PREFETCH_DISABLE"); // Enabled by default.
     let dir = tempfile::tempdir().unwrap();
     let db = m4_open_db(dir.path(), DurabilityMode::Relaxed);
     let _ = m3_lob_table(&db);
@@ -24787,7 +24786,7 @@ fn m4_prefetch_default_on_reads_byte_correct() {
 #[ignore = "manual sequential LOB read, extent, prefetch, and WAL measurement"]
 fn m4_sequential_read_benchmark() {
     use std::time::Instant;
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     const BLOB: usize = 7 * 1024 * 1024; // 7 MiB is about 449 pages, below the column's 8M limit.
     const READS: u32 = 50;
 
@@ -24797,8 +24796,8 @@ fn m4_sequential_read_benchmark() {
     // An extent-off database would require changing environment variables after OnceLock initialization.
     // Instead report extent-on continuity, sequential-read duration, and
     // WAL volume as absolute metrics; obtain the extent-off comparison separately
-    // by rerunning with MYDB_LOB_EXTENT_MIN_PAGES=0.
-    let extent_off = std::env::var("MYDB_LOB_EXTENT_MIN_PAGES").as_deref() == Ok("0");
+    // by rerunning with WB_LOB_EXTENT_MIN_PAGES=0.
+    let extent_off = std::env::var("WB_LOB_EXTENT_MIN_PAGES").as_deref() == Ok("0");
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(dir.path(), {
         let mut c = test_storage_config(DurabilityMode::Strict, false);
@@ -24887,7 +24886,7 @@ fn m4_sequential_read_benchmark() {
 // ===========================================================================
 // M5 transparent LZ4 overflow compression uses head flags bit 1;
 // current overflow v3 also persists allocation generation.
-// MYDB_LOB_COMPRESSION defaults off like M4; lz4 compresses only newly written compressible columns.
+// WB_LOB_COMPRESSION defaults off like M4; lz4 compresses only newly written compressible columns.
 // The compression GUC is a process OnceLock; nextest isolates processes, so set
 // the environment before opening each database.
 // ===========================================================================
@@ -24902,11 +24901,11 @@ fn m5_open_db(dir: &Path, durability: DurabilityMode) -> Database {
 fn m5_compressible_data_round_trips_and_shrinks_file() {
     // With compression on, repetitive text must round-trip exactly and produce a .lob
     // file significantly smaller than compression off.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
 
     let file_size = |compress: bool| -> (u64, Vec<u8>) {
-        std::env::set_var("MYDB_LOB_COMPRESSION", if compress { "lz4" } else { "off" });
+        std::env::set_var("WB_LOB_COMPRESSION", if compress { "lz4" } else { "off" });
         let dir = tempfile::tempdir().unwrap();
         let db = m5_open_db(dir.path(), DurabilityMode::Memory);
         let table_id = m3_lob_table(&db);
@@ -24965,9 +24964,9 @@ fn m5_compressible_data_round_trips_and_shrinks_file() {
 fn m5_incompressible_data_stored_uncompressed_no_bloat() {
     // Incompressible random bytes remain uncompressed if compression cannot shrink them,
     // avoiding file growth while preserving exact round trips.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -25017,8 +25016,8 @@ fn m5_compress_off_matches_known_values_oracle() {
     // Compression off defaults use the same data as m5_*_on and must read back exactly.
     // This is the off-side mutual oracle; other m5 tests cover on, and both compare
     // against inserted bytes.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "off");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "off");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let _ = m3_lob_table(&db);
@@ -25051,9 +25050,9 @@ fn m5_compress_off_matches_known_values_oracle() {
 fn m5_compressed_multipage_chain_and_substring() {
     // Both the compressed input and the decoder's history cross page or
     // window boundaries. A range read retains just the requested bytes.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -25127,9 +25126,9 @@ fn lob_multi_page_reservation_preserves_bytes_and_reuses_pages() {
 fn m5_compression_with_m1_reuse() {
     // Compression plus M1 reuse: rewrite a compressed column unchanged while modifying another column.
     // Equality compares transparently decompressed logical bytes, so compression does not affect reuse.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     db.create_table(
@@ -25206,11 +25205,11 @@ fn m5_compression_with_m1_reuse() {
 fn m5_compression_with_shrink_and_extent() {
     // Compression/M3 shrink/M4 extent use actual reduced compressed page counts.
     // Delete a compressed extent tail, purge, shrink, and verify remaining data.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
-    std::env::set_var("MYDB_LOB_SHRINK_MIN_FREE_PAGES", "1");
-    std::env::remove_var("MYDB_LOB_EXTENT_MIN_PAGES");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_SHRINK_MIN_FREE_PAGES", "1");
+    std::env::remove_var("WB_LOB_EXTENT_MIN_PAGES");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -25273,9 +25272,9 @@ fn m5_compression_with_shrink_and_extent() {
 #[test]
 fn m5_compression_mvcc_snapshot_rollback_delete_purge() {
     // Compressed chains must remain correct through old MVCC reconstruction, rollback, DELETE, and purge.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table = {
@@ -25384,8 +25383,8 @@ fn m5_compression_mvcc_snapshot_rollback_delete_purge() {
 fn m5_uncompressed_chain_uses_current_generation_layout_and_reads_back() {
     // Compression off still writes overflow v3 without its compression flag; the head
     // persists the same allocation generation as LobRef. Verify raw head bytes directly.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "off");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "off");
     let dir = tempfile::tempdir().unwrap();
     let db = m5_open_db(dir.path(), DurabilityMode::Memory);
     let table_id = m3_lob_table(&db);
@@ -25447,9 +25446,9 @@ fn m5_uncompressed_chain_uses_current_generation_layout_and_reads_back() {
 #[test]
 fn m5_compression_survives_reopen_recovery() {
     // Crash recovery: strict compressed writes survive reopening recovery intact.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESSION", "lz4");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESSION", "lz4");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
     let dir = tempfile::tempdir().unwrap();
     let payload: Vec<u8> = (0..400_000u32).map(|i| (i % 48) as u8).collect();
     {
@@ -25486,13 +25485,13 @@ fn m5_compression_survives_reopen_recovery() {
 
 /// Microbenchmark: compare text/JSON .lob file size and WAL volume with compression on/off.
 /// `cargo nextest run --run-ignored ignored-only m5_compression_ratio_benchmark`
-/// Run each mode in a separate process with MYDB_LOB_COMPRESSION=lz4 or off.
+/// Run each mode in a separate process with WB_LOB_COMPRESSION=lz4 or off.
 #[test]
 #[ignore = "manual LOB compression and WAL measurement; run lz4 and off modes in separate processes"]
 fn m5_compression_ratio_benchmark() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
-    std::env::set_var("MYDB_LOB_COMPRESS_MIN_BYTES", "256");
-    let on = std::env::var("MYDB_LOB_COMPRESSION").as_deref() == Ok("lz4");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_COMPRESS_MIN_BYTES", "256");
+    let on = std::env::var("WB_LOB_COMPRESSION").as_deref() == Ok("lz4");
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_with_config(dir.path(), {
         let mut c = test_storage_config(DurabilityMode::Strict, false);
@@ -25579,7 +25578,7 @@ fn m7_fixed_vector_lanes_reject_oversized_rows() {
 
 #[test]
 fn m7_vector_inline_and_overflow_boundaries_round_trip() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     for dim in [2048u32, 2049, 4096, 16383] {
@@ -25622,7 +25621,7 @@ fn m7_vector_inline_and_overflow_boundaries_round_trip() {
 #[test]
 fn m7_normal_vector_dim_still_works() {
     // Ordinary dimensions 128/768 remain unaffected through CREATE, INSERT, and reads.
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     for dim in [128u32, 768] {
@@ -25960,33 +25959,33 @@ fn undo_per_txn_cap_rejects_runaway_without_harming_others() {
 }
 
 // Phase 5 — undo compaction policy parsing. Default is Auto; the new
-// MYDB_UNDO_COMPACTION knob and the legacy *_ENABLED alias both resolve.
+// WB_UNDO_COMPACTION knob and the legacy *_ENABLED alias both resolve.
 // (nextest runs each test in its own process, so the env mutation here is
 // isolated from other tests.)
 #[test]
 fn undo_compaction_mode_parses_env() {
-    std::env::remove_var("MYDB_UNDO_COMPACTION");
-    std::env::remove_var("MYDB_UNDO_COMPACTION_ENABLED");
+    std::env::remove_var("WB_UNDO_COMPACTION");
+    std::env::remove_var("WB_UNDO_COMPACTION_ENABLED");
     assert_eq!(
         compaction_mode(),
         UndoCompactionMode::Auto,
         "default is Auto"
     );
 
-    std::env::set_var("MYDB_UNDO_COMPACTION", "off");
+    std::env::set_var("WB_UNDO_COMPACTION", "off");
     assert_eq!(compaction_mode(), UndoCompactionMode::Off);
-    std::env::set_var("MYDB_UNDO_COMPACTION", "on");
+    std::env::set_var("WB_UNDO_COMPACTION", "on");
     assert_eq!(compaction_mode(), UndoCompactionMode::On);
-    std::env::set_var("MYDB_UNDO_COMPACTION", "auto");
+    std::env::set_var("WB_UNDO_COMPACTION", "auto");
     assert_eq!(compaction_mode(), UndoCompactionMode::Auto);
-    std::env::remove_var("MYDB_UNDO_COMPACTION");
+    std::env::remove_var("WB_UNDO_COMPACTION");
 
     // Legacy alias still maps to On / Off.
-    std::env::set_var("MYDB_UNDO_COMPACTION_ENABLED", "1");
+    std::env::set_var("WB_UNDO_COMPACTION_ENABLED", "1");
     assert_eq!(compaction_mode(), UndoCompactionMode::On);
-    std::env::set_var("MYDB_UNDO_COMPACTION_ENABLED", "0");
+    std::env::set_var("WB_UNDO_COMPACTION_ENABLED", "0");
     assert_eq!(compaction_mode(), UndoCompactionMode::Off);
-    std::env::remove_var("MYDB_UNDO_COMPACTION_ENABLED");
+    std::env::remove_var("WB_UNDO_COMPACTION_ENABLED");
 }
 
 /// Repeated unified multi-index rebuilds must preserve lookup semantics across
@@ -28348,7 +28347,7 @@ include!("index_cache_eviction_tests.rs");
 include!("insert_lock_tests.rs");
 
 #[test]
-fn mydb_wal_write_buffer_bytes_is_settable_at_runtime() {
+fn wb_wal_write_buffer_bytes_is_settable_at_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());
     assert_eq!(
@@ -28356,12 +28355,12 @@ fn mydb_wal_write_buffer_bytes_is_settable_at_runtime() {
         crate::wal::DEFAULT_WAL_WRITE_BUFFER_BYTES as u64
     );
     for bytes in [4096, 0, 1048576] {
-        db.set_storage_variable("mydb_wal_write_buffer_bytes", bytes)
+        db.set_storage_variable("wb_wal_write_buffer_bytes", bytes)
             .unwrap();
         assert_eq!(db.wal_write_buffer_bytes(), bytes);
     }
     assert!(db
-        .set_storage_variable("mydb_wal_write_buffer_bytes", u64::MAX)
+        .set_storage_variable("wb_wal_write_buffer_bytes", u64::MAX)
         .is_err());
     assert_eq!(db.wal_write_buffer_bytes(), 1048576);
 }
@@ -29696,7 +29695,7 @@ fn compact_memory_seed_preserves_dictionary_rows_roots_and_private_mutations() {
     let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let source = root.path().join("source");
     let strict = test_storage_config(DurabilityMode::Strict, true);
-    let seed = crate::util::env::with_vars(&[("MYDB_TEST_DISABLE_SEED", Some("1"))], || {
+    let seed = crate::util::env::with_vars(&[("WB_TEST_DISABLE_SEED", Some("1"))], || {
         Database::open_with_config(&source, strict.clone()).unwrap()
     });
     seed.checkpoint().unwrap();
@@ -29729,10 +29728,10 @@ fn compact_memory_seed_preserves_dictionary_rows_roots_and_private_mutations() {
     for cached in [true, false] {
         crate::util::env::with_vars(
             &[
-                ("MYDB_TEST_DISABLE_SEED", None),
-                ("MYDB_TEST_MEMORY_SEED_DIR", Some(compact.to_str().unwrap())),
+                ("WB_TEST_DISABLE_SEED", None),
+                ("WB_TEST_MEMORY_SEED_DIR", Some(compact.to_str().unwrap())),
                 (
-                    "MYDB_TEST_MEMORY_CATALOG",
+                    "WB_TEST_MEMORY_CATALOG",
                     cached.then(|| catalog_path.to_str().unwrap()),
                 ),
             ],
@@ -29834,7 +29833,7 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
     let strict = test_storage_config(DurabilityMode::Strict, true);
-    let seed = crate::util::env::with_vars(&[("MYDB_TEST_DISABLE_SEED", Some("1"))], || {
+    let seed = crate::util::env::with_vars(&[("WB_TEST_DISABLE_SEED", Some("1"))], || {
         Database::open_with_config(&source, strict.clone()).unwrap()
     });
     let catalog_path = root.path().join("catalog.json");
@@ -29851,19 +29850,16 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
     let memory = test_storage_config(DurabilityMode::Memory, false);
     crate::util::env::with_vars(
         &[
-            ("MYDB_TEST_DISABLE_SEED", None),
-            ("MYDB_TEST_MEMORY_SEED_DIR", Some(source.to_str().unwrap())),
-            ("MYDB_TEST_SEED_DIR", Some(source.to_str().unwrap())),
+            ("WB_TEST_DISABLE_SEED", None),
+            ("WB_TEST_MEMORY_SEED_DIR", Some(source.to_str().unwrap())),
+            ("WB_TEST_SEED_DIR", Some(source.to_str().unwrap())),
             (
-                "MYDB_TEST_SEED_CATALOG_SOURCE",
+                "WB_TEST_SEED_CATALOG_SOURCE",
                 Some(source.to_str().unwrap()),
             ),
+            ("WB_TEST_SEED_CATALOG", Some(catalog_path.to_str().unwrap())),
             (
-                "MYDB_TEST_SEED_CATALOG",
-                Some(catalog_path.to_str().unwrap()),
-            ),
-            (
-                "MYDB_TEST_MEMORY_CATALOG",
+                "WB_TEST_MEMORY_CATALOG",
                 Some(catalog_path.to_str().unwrap()),
             ),
         ],
@@ -29871,7 +29867,7 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
             let cached =
                 Database::open_with_config(root.path().join("cached"), memory.clone()).unwrap();
             let loaded_path = root.path().join("loaded");
-            let loaded = crate::util::env::with_vars(&[("MYDB_TEST_MEMORY_CATALOG", None)], || {
+            let loaded = crate::util::env::with_vars(&[("WB_TEST_MEMORY_CATALOG", None)], || {
                 Database::open_with_config(&loaded_path, memory.clone()).unwrap()
             });
             assert_eq!(
@@ -29894,7 +29890,7 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
             let durable_path = root.path().join("durable-clone");
             let durable = Database::open_with_config(&durable_path, strict.clone()).unwrap();
             let loaded_durable =
-                crate::util::env::with_vars(&[("MYDB_TEST_SEED_CATALOG", None)], || {
+                crate::util::env::with_vars(&[("WB_TEST_SEED_CATALOG", None)], || {
                     Database::open_with_config(root.path().join("durable-loaded"), strict.clone())
                         .unwrap()
                 });
@@ -29974,7 +29970,7 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
             assert!(reopened_durable.table("durable_only").is_ok());
             // A custom durable seed must not consume another seed's cache.
             let custom = crate::util::env::with_vars(
-                &[("MYDB_TEST_SEED_CATALOG_SOURCE", Some("unrelated-seed"))],
+                &[("WB_TEST_SEED_CATALOG_SOURCE", Some("unrelated-seed"))],
                 || {
                     Database::open_with_config(root.path().join("custom-durable"), strict.clone())
                         .unwrap()
@@ -30000,9 +29996,9 @@ fn memory_catalog_seed_matches_heap_loading_and_remains_private() {
             let missing_seed = root.path().join("missing-seed");
             crate::util::env::with_vars(
                 &[
-                    ("MYDB_TEST_SEED_DIR", Some(missing_seed.to_str().unwrap())),
+                    ("WB_TEST_SEED_DIR", Some(missing_seed.to_str().unwrap())),
                     (
-                        "MYDB_TEST_MEMORY_SEED_DIR",
+                        "WB_TEST_MEMORY_SEED_DIR",
                         Some(missing_seed.to_str().unwrap()),
                     ),
                 ],
@@ -30373,19 +30369,19 @@ fn spatial_index_replica_replays_pages_and_preserves_old_snapshot() {
 
 #[test]
 fn spatial_index_crash_child() {
-    let Some(path) = std::env::var_os("MYDB_SPATIAL_CRASH_DATABASE") else {
+    let Some(path) = std::env::var_os("WB_SPATIAL_CRASH_DATABASE") else {
         return;
     };
     use crate::engine::{api::SessionContext, StorageQueryEngine};
-    if std::env::var_os("MYDB_SPATIAL_RECOVERY_ONLY").is_some() {
+    if std::env::var_os("WB_SPATIAL_RECOVERY_ONLY").is_some() {
         spatial_index::CRASH_AFTER_PAGES.with(|v| v.set(Some(2)));
         let _engine = StorageQueryEngine::open(Path::new(&path)).unwrap();
         std::process::exit(87);
     }
-    let mode = std::env::var("MYDB_SPATIAL_CRASH_KIND").unwrap();
+    let mode = std::env::var("WB_SPATIAL_CRASH_KIND").unwrap();
     // The parent provides a private copy of the fully checkpointed input.
     let engine = StorageQueryEngine::open(Path::new(&path)).unwrap();
-    let point = std::env::var("MYDB_SPATIAL_CRASH_POINT")
+    let point = std::env::var("WB_SPATIAL_CRASH_POINT")
         .unwrap()
         .parse::<usize>()
         .unwrap();
@@ -30484,9 +30480,9 @@ fn check_spatial_index_split_crash_recovery(initial: usize, clear: bool, modes: 
                     "storage::core::tests::spatial_index_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_SPATIAL_CRASH_DATABASE", dir.path())
-                .env("MYDB_SPATIAL_CRASH_KIND", mode)
-                .env("MYDB_SPATIAL_CRASH_POINT", point.to_string())
+                .env("WB_SPATIAL_CRASH_DATABASE", dir.path())
+                .env("WB_SPATIAL_CRASH_KIND", mode)
+                .env("WB_SPATIAL_CRASH_POINT", point.to_string())
                 .stdout(std::process::Stdio::null())
                 .status()
                 .unwrap();
@@ -30498,8 +30494,8 @@ fn check_spatial_index_split_crash_recovery(initial: usize, clear: bool, modes: 
                         "storage::core::tests::spatial_index_crash_child",
                         "--nocapture",
                     ])
-                    .env("MYDB_SPATIAL_CRASH_DATABASE", dir.path())
-                    .env("MYDB_SPATIAL_RECOVERY_ONLY", "1")
+                    .env("WB_SPATIAL_CRASH_DATABASE", dir.path())
+                    .env("WB_SPATIAL_RECOVERY_ONLY", "1")
                     .stdout(std::process::Stdio::null())
                     .status()
                     .unwrap();

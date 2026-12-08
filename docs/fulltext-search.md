@@ -1,6 +1,6 @@
 # Full-Text Search
 
-mydb supports `FULLTEXT` indexes over `CHAR`, `VARCHAR`, and `TEXT` columns,
+wodenbase supports `FULLTEXT` indexes over `CHAR`, `VARCHAR`, and `TEXT` columns,
 natural-language BM25 ranking, boolean search, and the `ngram` parser.
 
 ```sql
@@ -35,7 +35,7 @@ Persistent offline builds use the index-build worker budget for projected
 scanning, tokenization, sorting, spill consolidation, and leaf-page writes.
 Use `CREATE /*+ PARALLEL(8) */ FULLTEXT INDEX ft ON articles(body)` to request
 a degree, or `NO_PARALLEL` to force serial execution. The default degree is
-`MYDB_PARALLEL_DEGREE` (2 when unset); `MYDB_PARALLEL_DISABLE` takes precedence.
+`WB_PARALLEL_DEGREE` (2 when unset); `WB_PARALLEL_DISABLE` takes precedence.
 Workers share a governed scratch envelope and spill bounded runs when it is
 exhausted. Repeated posting keys can use compact dictionary records, while
 high-cardinality inputs use the external merge path. Query execution, online
@@ -132,8 +132,8 @@ Term equality uses the indexed column's collation, including case and accent
 sensitivity. Index construction, writes, natural-language searches, boolean
 terms, phrases, and wildcard prefixes share the same normalization rules.
 
-The `MYDB_FT_MIN_TOKEN_SIZE`, `MYDB_FT_MAX_TOKEN_SIZE`, `MYDB_FT_NGRAM_SIZE`,
-`MYDB_FT_STOPWORDS`, `MYDB_FT_POSITIONS`, and `MYDB_FT_POSITION_GAP` process
+The `WB_FT_MIN_TOKEN_SIZE`, `WB_FT_MAX_TOKEN_SIZE`, `WB_FT_NGRAM_SIZE`,
+`WB_FT_STOPWORDS`, `WB_FT_POSITIONS`, and `WB_FT_POSITION_GAP` process
 defaults are captured in each new index. Later process-default changes do not
 change that index's key encoding or tokenizer. Read-only global variables
 `innodb_ft_min_token_size`, `innodb_ft_max_token_size`,
@@ -147,7 +147,7 @@ The inter-column position gap
 is at least one. Filtered stopwords and out-of-range words retain their original
 word offsets. Phrases with internal filtered words also verify the original
 words against the visible heap row; filtering never makes separated words adjacent. Indexes without stored positions verify phrases against
-visible row text. `MYDB_FT_BM25_K1` and `MYDB_FT_BM25_B` configure process-wide
+visible row text. `WB_FT_BM25_K1` and `WB_FT_BM25_B` configure process-wide
 ranking parameters, defaulting to 1.2 and 0.75.
 
 Document lengths, term frequencies, and stored token positions use unsigned
@@ -245,7 +245,7 @@ is a separately recorded recovery obligation whose failure prevents opening.
 ## Diagnostic tables
 
 Set `innodb_ft_aux_table='database/table'` to inspect every FULLTEXT index on a
-table through `INNODB_FT_INDEX_TABLE` and `INNODB_FT_CONFIG`. The optional mydb
+table through `INNODB_FT_INDEX_TABLE` and `INNODB_FT_CONFIG`. The optional wodenbase
 extension `database/table/index` selects one index. DOC_ID is a diagnostic
 identity synthesized from storage and row identifiers and can change on row
 migration; POSITION counts tokens rather than InnoDB byte offsets.

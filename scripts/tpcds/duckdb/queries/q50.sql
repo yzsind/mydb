@@ -1,4 +1,4 @@
--- TPC-DS Query 50 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 50 (adapted for DuckDB from the wodenbase suite)
 select
    s_store_name
   ,s_company_id

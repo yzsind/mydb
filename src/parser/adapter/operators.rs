@@ -331,7 +331,7 @@ pub(in crate::parser) fn parse_high_prefix(
 
 /// Upstream recursion is one level per nested expression, query or
 /// parenthesis; each prefix frame grows its stack on demand (see
-/// `MydbDialect::parse_prefix`), so this only bounds total nesting work.
+/// `WbDialect::parse_prefix`), so this only bounds total nesting work.
 pub(super) const UPSTREAM_RECURSION_LIMIT: usize = 2
     * crate::engine::expr_program::MAX_EXPRESSION_DEPTH
     + 4 * crate::parser::budget::MAX_SELECT_NESTING;

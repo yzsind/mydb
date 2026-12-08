@@ -1,4 +1,4 @@
-const INDEX_MAGIC: &[u8; 8] = b"MYDBIDX1";
+const INDEX_MAGIC: &[u8; 8] = b"WBIDX1\0\0";
 /// Contents of an `.idx.failed` marker written by crash recovery when it
 /// chooses a heap rebuild over replaying the index's logical redo.
 const PLANNED_REBUILD_MARKER: &[u8] = b"planned logical redo rebuild";
@@ -214,7 +214,7 @@ const INDEX_EMPTY_ROOT: u64 = 1;
 // writer uses the same cap.
 const INDEX_BATCH_WAL_TARGET_BYTES: usize = 8 * 1024 * 1024;
 // Empty-index bulk builds are a derived, whole-file operation.  Keep their
-// accounting process-wide so SHOW ENGINE MYDB STATUS can distinguish the
+// accounting process-wide so SHOW ENGINE WB STATUS can distinguish the
 // sequential direct builder from the buffer-pool oracle without threading a
 // Database-owned stats handle through every IndexFile.
 static BULK_INDEX_DIRECT_BUILDS: AtomicU64 = AtomicU64::new(0);
@@ -885,8 +885,7 @@ impl IndexLeafPage {
 
     /// Monotonically raise the page-level writer bound. Called by the
     /// write path (Phase 1b) so every insert/update/delete stamps the
-    /// current writer's txn id, matching InnoDB's PAGE_MAX_TRX_ID
-    /// semantic (doc_old/design/index-page-max-trx-2026-07.md).
+    /// current writer's txn id, matching InnoDB's PAGE_MAX_TRX_ID semantic.
     #[allow(dead_code)]
     #[inline]
     fn raise_page_max_trx_id(&mut self, v: u64) {
@@ -4304,7 +4303,7 @@ impl IndexFile {
         if entries.is_empty() {
             return Ok(());
         }
-        // Txn-buffering fast path (`MYDB_WAL_TXN_BUFFER`): park the IndexBatch
+        // Txn-buffering fast path (`WB_WAL_TXN_BUFFER`): park the IndexBatch
         // record instead of appending it under the WAL mutex now. The two-op
         // leaf fast path applies the mutation with the touched leaves pinned
         // un-flushable (stamped `peek_lsn`, collected in `btree_logical_wal`);
@@ -8494,7 +8493,7 @@ impl IndexFile {
         // every probe adds synchronization (and an allocation when it is set).
         static ROUTED_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let routed_enabled = *ROUTED_ENABLED.get_or_init(|| {
-            match std::env::var("MYDB_INLJ_ENABLE_ROUTED_BATCH_LOOKUP") {
+            match std::env::var("WB_INLJ_ENABLE_ROUTED_BATCH_LOOKUP") {
                 Ok(value) => {
                     !(value == "0"
                         || value.eq_ignore_ascii_case("false")
@@ -12427,7 +12426,7 @@ impl IndexFile {
         // safety net (`demote_page_if_unfit`), so we don't repeat it
         // here.
         let mut after = encode_index_tree_page(&oracle).map_err(|e| {
-            if std::env::var("MYDB_DEBUG_INDEX_OVERFLOW").is_ok() {
+            if std::env::var("WB_DEBUG_INDEX_OVERFLOW").is_ok() {
                 let summary = match oracle.as_ref() {
                     IndexPage::Leaf(leaf) => format!(
                         "leaf entries={} key_layout={} base_time={} aux={:?} est_size={} path={:?}",
@@ -12716,7 +12715,7 @@ fn resolve_appended_leaf_layout(leaf: &mut IndexLeafPage, pos: &mut usize, start
 fn btree_two_leaf_in_place_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_BTREE_TWO_LEAF_IN_PLACE")
+        std::env::var("WB_BTREE_TWO_LEAF_IN_PLACE")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
     })
@@ -13264,14 +13263,14 @@ mod index_page_admission_tests {
 /// the left half after a split). 50 = balanced 50/50 (the existing
 /// behaviour). 90 = "right-insert friendly": the right half starts
 /// nearly empty, so subsequent right-edge inserts don't re-split as
-/// quickly. Clamped to [10, 95]. Configured by `MYDB_INDEX_FILLFACTOR`
+/// quickly. Clamped to [10, 95]. Configured by `WB_INDEX_FILLFACTOR`
 /// (read once at first split).
 static INDEX_FILLFACTOR_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static INDEX_FILLFACTOR_INIT: std::sync::Once = std::sync::Once::new();
 
 fn index_fillfactor_pct() -> u8 {
     INDEX_FILLFACTOR_INIT.call_once(|| {
-        let pct = std::env::var("MYDB_INDEX_FILLFACTOR")
+        let pct = std::env::var("WB_INDEX_FILLFACTOR")
             .ok()
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(50)
@@ -25201,7 +25200,7 @@ fn write_index_payload_bytes(
 #[cold]
 #[inline(never)]
 fn index_payload_overflow(offset: usize, length: usize, end: usize) -> QueryError {
-    if std::env::var("MYDB_DEBUG_INDEX_OVERFLOW").is_ok() {
+    if std::env::var("WB_DEBUG_INDEX_OVERFLOW").is_ok() {
         eprintln!(
             "[index-overflow] offset={} len={} end={} page_size={} backtrace:\n{}",
             offset,

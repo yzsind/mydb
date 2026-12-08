@@ -25,8 +25,8 @@
 //! - Pipelined mode (default) uses one worker thread per level: probes overlap across levels, and the memory
 //!   window is bounded by channel depth (batch × depth, default 64×4 rows/level).
 //!
-//! GUCs: `MYDB_HASH_JOIN_STREAM` (default on), `MYDB_HASH_JOIN_STREAM_PIPELINE`
-//! (default on; off = same-thread chain pull, for differential testing), `MYDB_HASH_JOIN_STREAM_BOTTOM`
+//! GUCs: `WB_HASH_JOIN_STREAM` (default on), `WB_HASH_JOIN_STREAM_PIPELINE`
+//! (default on; off = same-thread chain pull, for differential testing), `WB_HASH_JOIN_STREAM_BOTTOM`
 //! (default off; on = the chain-bottom join's bare-scan probe also goes through the chain core, experimental --
 //! the default keeps streaming-inner's heap-page direct-scan parallel probe).
 
@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 // ---------------------------------------------------------------------------
-// Counters (SHOW ENGINE MYDB STATUS)
+// Counters (SHOW ENGINE WB STATUS)
 // ---------------------------------------------------------------------------
 
 /// Number of join levels executed by the chained streaming core.
@@ -88,42 +88,42 @@ fn env_on(name: &str) -> bool {
     )
 }
 
-/// `MYDB_HASH_JOIN_STREAM` (default on).
+/// `WB_HASH_JOIN_STREAM` (default on).
 fn hash_join_stream_disabled() -> bool {
-    env_off("MYDB_HASH_JOIN_STREAM")
+    env_off("WB_HASH_JOIN_STREAM")
 }
 
-/// `MYDB_HASH_JOIN_STREAM_PIPELINE` (default on). off = same-thread chain pull.
+/// `WB_HASH_JOIN_STREAM_PIPELINE` (default on). off = same-thread chain pull.
 fn pipeline_disabled() -> bool {
-    env_off("MYDB_HASH_JOIN_STREAM_PIPELINE")
+    env_off("WB_HASH_JOIN_STREAM_PIPELINE")
 }
 
-/// `MYDB_HASH_JOIN_STREAM_BOTTOM` (default off). on = the bare-scan probe of the chain-bottom
+/// `WB_HASH_JOIN_STREAM_BOTTOM` (default off). on = the bare-scan probe of the chain-bottom
 /// join also enters the chain core (replacing streaming-inner's direct-scan parallel probe, for experimental comparison).
 fn bottom_enabled() -> bool {
-    env_on("MYDB_HASH_JOIN_STREAM_BOTTOM")
+    env_on("WB_HASH_JOIN_STREAM_BOTTOM")
 }
 
-/// `MYDB_HASH_JOIN_STREAM_INLJ` (default on). S5: when the chain tail is a supported INLJ,
+/// `WB_HASH_JOIN_STREAM_INLJ` (default on). S5: when the chain tail is a supported INLJ,
 /// the chain gate admits it (depth 1 suffices) and the tail is supplied by an INLJ chunk stream instead of full materialization.
 /// off restores the old behavior of "only HashJoin chains of depth ≥ 2 enter the chain + tail materialized".
 fn stream_inlj_disabled() -> bool {
-    env_off("MYDB_HASH_JOIN_STREAM_INLJ")
+    env_off("WB_HASH_JOIN_STREAM_INLJ")
 }
 
-/// `MYDB_JOIN_BUILD_PARALLEL` (default on). S3a: each level's build subtree on the chain is
+/// `WB_JOIN_BUILD_PARALLEL` (default on). S3a: each level's build subtree on the chain is
 /// independent of the others, so they are pre-materialized in parallel. When a cross-level bloom injection
 /// opportunity exists (some level's probe key hits a deeper level's build table), it yields to serial automatically to keep the injection benefit.
 fn build_parallel_disabled() -> bool {
-    env_off("MYDB_JOIN_BUILD_PARALLEL")
+    env_off("WB_JOIN_BUILD_PARALLEL")
 }
 
-/// `MYDB_HASH_JOIN_STREAM_SPILL` (default on). Under memory pressure, rewires the single-level (or CTE-chain)
+/// `WB_HASH_JOIN_STREAM_SPILL` (default on). Under memory pressure, rewires the single-level (or CTE-chain)
 /// hash join output beneath TopK / Limit / top-level ORDER BY into streaming stages, avoiding the whole
 /// join-output materialization hitting 1037. Enabled only when the estimated output exceeds half the remaining
 /// query budget; normal budgets keep the parallel materialized path (zero regression). off falls back to pure materialization.
 fn spill_stream_disabled() -> bool {
-    env_off("MYDB_HASH_JOIN_STREAM_SPILL")
+    env_off("WB_HASH_JOIN_STREAM_SPILL")
 }
 
 // ---------------------------------------------------------------------------

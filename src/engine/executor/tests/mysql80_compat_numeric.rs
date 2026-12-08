@@ -640,7 +640,7 @@ fn round_truncate_extreme_second_arg() {
 #[test]
 fn unary_minus_distinguishes_unsigned_runtime_values_from_literals() {
     for mode in ["off", "on", "auto"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(mode))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
             engine
@@ -666,7 +666,7 @@ fn unary_minus_distinguishes_unsigned_runtime_values_from_literals() {
 #[test]
 fn oversized_decimal_arithmetic_reports_expression_overflow() {
     for mode in ["off", "on", "auto"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(mode))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
             let mut session = SessionContext::default();
@@ -703,7 +703,7 @@ fn oversized_decimal_arithmetic_reports_expression_overflow() {
 #[test]
 fn cast_double_to_signed_checks_bigint_bounds_in_text_and_prepare_paths() {
     for mode in ["off", "on", "auto"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(mode))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
             let mut session = SessionContext::default();
@@ -2112,7 +2112,7 @@ fn integer_div_divides_before_truncating() {
 //
 // MySQL defaults include STRICT_TRANS_TABLES, making overflow an error;
 // explicit empty sql_mode disables strictness and saturates numerics with warning 1264,
-// or truncates strings with 1265. mydb treats empty sql_mode as strict, consistent with
+// or truncates strings with 1265. wodenbase treats empty sql_mode as strict, consistent with
 // temporal handling, so defaults and explicit STRICT retain hard errors.
 
 #[test]
@@ -2553,7 +2553,7 @@ fn bit_numeric_precision_reports_width() {
 fn unary_minus_coerces_string_operand() {
     // MySQL unary negation converts a numeric string prefix to a number;
     // nonnumeric text yields zero with warning 1292, and the result is DOUBLE.
-    // Previously mydb returned 1366 cannot negate 3, found in func_concat.test.
+    // Previously wodenbase returned 1366 cannot negate 3, found in func_concat.test.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();

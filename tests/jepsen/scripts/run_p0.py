@@ -34,8 +34,8 @@ def expect_error(conn, sql, codes):
 def lifecycle(binary, root, buffering, resolution):
     root.mkdir()
     servers = Servers(binary, root)
-    env = {'MYDB_WAL_TXN_BUFFER': str(buffering), 'MYDB_UNDO_RETENTION_MS': '0',
-           'MYDB_CHECKPOINT_INTERVAL_MS': '3600000', 'MYDB_UNDO_PURGE_INTERVAL_MS': '100'}
+    env = {'WB_WAL_TXN_BUFFER': str(buffering), 'WB_UNDO_RETENTION_MS': '0',
+           'WB_CHECKPOINT_INTERVAL_MS': '3600000', 'WB_UNDO_PURGE_INTERVAL_MS': '100'}
     result = {'status': 'incomplete', 'buffering': buffering, 'xa_resolution': resolution, 'checks': []}
     try:
         port = free_port()
@@ -105,7 +105,7 @@ def wait_for_slot_ack(master, target, timeout=10):
     deadline = time.monotonic() + timeout
     current = None
     while time.monotonic() < deadline:
-        current = status(master, 'SHOW MYDB MASTER STATUS')
+        current = status(master, 'SHOW WB MASTER STATUS')
         if int(current['Connected_Senders']) > 0 and int(current['Min_Slot_Acked_LSN']) >= target:
             return current
         time.sleep(0.01)
@@ -120,31 +120,31 @@ def semi_sync(binary, root, buffering, healthy_delay=0):
               'healthy_delay_ms': healthy_delay * 1000,
               'healthy_timeout_ms': HEALTHY_ACK_TIMEOUT_MS,
               'fault_timeout_ms': FAULT_ACK_TIMEOUT_MS}
-    env = {'MYDB_WAL_TXN_BUFFER': str(buffering), 'MYDB_REPL_TLS_MODE': 'disabled',
-           'MYDB_REPL_BIND_HOST': '127.0.0.1', 'MYDB_REPL_HEARTBEAT_MS': '100',
-           'MYDB_REPL_RECONNECT_MS': '100', 'MYDB_REPL_MODE': 'semi_sync',
-           'MYDB_REPL_SEMI_SYNC_WAIT_COUNT': '1',
+    env = {'WB_WAL_TXN_BUFFER': str(buffering), 'WB_REPL_TLS_MODE': 'disabled',
+           'WB_REPL_BIND_HOST': '127.0.0.1', 'WB_REPL_HEARTBEAT_MS': '100',
+           'WB_REPL_RECONNECT_MS': '100', 'WB_REPL_MODE': 'semi_sync',
+           'WB_REPL_SEMI_SYNC_WAIT_COUNT': '1',
            # Healthy-link correctness uses the product's default wait budget.
            # The short timeout is tested separately after crash recovery.
-           'MYDB_REPL_SEMI_SYNC_TIMEOUT_MS': str(HEALTHY_ACK_TIMEOUT_MS),
-           'MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT': '0'}
+           'WB_REPL_SEMI_SYNC_TIMEOUT_MS': str(HEALTHY_ACK_TIMEOUT_MS),
+           'WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT': '0'}
     try:
         mp, rp, native = free_port(), free_port(), free_port()
-        master_env = dict(env, MYDB_ROLE='master', MYDB_REPL_PORT=str(native))
+        master_env = dict(env, WB_ROLE='master', WB_REPL_PORT=str(native))
         pm, master = servers.start('primary', mp, master_env)
         query(master, 'CREATE TABLE sync_t(id INT PRIMARY KEY,v INT,KEY by_v(v))')
         proxy = FaultProxy(native)
-        replica_env = dict(env, MYDB_ROLE='replica', MYDB_REPL_PORT=str(free_port()),
-                           MYDB_REPL_MASTER_HOST='127.0.0.1', MYDB_REPL_MASTER_PORT=str(proxy.port))
+        replica_env = dict(env, WB_ROLE='replica', WB_REPL_PORT=str(free_port()),
+                           WB_REPL_MASTER_HOST='127.0.0.1', WB_REPL_MASTER_PORT=str(proxy.port))
         pr, replica = servers.start('replica', rp, replica_env)
         catch_up(master, replica)
-        wait_for_slot_ack(master, int(status(master, 'SHOW MYDB MASTER STATUS')['Durable_LSN']))
+        wait_for_slot_ack(master, int(status(master, 'SHOW WB MASTER STATUS')['Durable_LSN']))
         proxy.delay = healthy_delay
-        before = status(master, 'SHOW MYDB MASTER STATUS')
+        before = status(master, 'SHOW WB MASTER STATUS')
         started = time.monotonic()
         query(master, 'INSERT INTO sync_t VALUES(1,10),(2,20)')
         elapsed_ms = (time.monotonic() - started) * 1000
-        after = status(master, 'SHOW MYDB MASTER STATUS')
+        after = status(master, 'SHOW WB MASTER STATUS')
         result.update(healthy_before=before, healthy_after=after, healthy_elapsed_ms=elapsed_ms)
         assert int(after['Semi_Sync_Acked_Commits']) > int(before['Semi_Sync_Acked_Commits']), (before,after)
         assert int(after['Semi_Sync_Timeout_Commits']) == int(before['Semi_Sync_Timeout_Commits']), (before,after)
@@ -154,26 +154,26 @@ def semi_sync(binary, root, buffering, healthy_delay=0):
             result['checks'].append('delayed-healthy-commit-is-acknowledged')
         target = int(after['Durable_LSN'])
         catch_up(master, replica)
-        progress = status(replica, 'SHOW MYDB REPLICA STATUS')
+        progress = status(replica, 'SHOW WB REPLICA STATUS')
         assert int(progress['Durable_Applied_LSN']) >= target
         proxy.delay = 0
         # The actual durable acknowledgement is distinguished from client OK.
         kill(pm)
         kill(pr)
-        pm, master = servers.start('primary', mp, dict(master_env, MYDB_ROLE='auto',
-            MYDB_REPL_SEMI_SYNC_TIMEOUT_MS=str(FAULT_ACK_TIMEOUT_MS)))
-        pr, replica = servers.start('replica', rp, dict(replica_env, MYDB_ROLE='auto'))
+        pm, master = servers.start('primary', mp, dict(master_env, WB_ROLE='auto',
+            WB_REPL_SEMI_SYNC_TIMEOUT_MS=str(FAULT_ACK_TIMEOUT_MS)))
+        pr, replica = servers.start('replica', rp, dict(replica_env, WB_ROLE='auto'))
         catch_up(master, replica)
         assert query(replica, 'SELECT * FROM sync_t ORDER BY id') == ((1,10),(2,20))
         result['checks'].append('acked-commit-both-nodes-crash-recover')
-        wait_for_slot_ack(master, int(status(master, 'SHOW MYDB MASTER STATUS')['Durable_LSN']))
+        wait_for_slot_ack(master, int(status(master, 'SHOW WB MASTER STATUS')['Durable_LSN']))
         # Keep the socket connected while delaying the round trip beyond the
         # short budget. A late ACK must advance the slot, not relabel the
         # already timed-out commit as synchronously acknowledged.
         proxy.delay = ACK_DELAY_SECONDS
-        before = status(master, 'SHOW MYDB MASTER STATUS')
+        before = status(master, 'SHOW WB MASTER STATUS')
         query(master, 'INSERT INTO sync_t VALUES(3,30)')
-        after = status(master, 'SHOW MYDB MASTER STATUS')
+        after = status(master, 'SHOW WB MASTER STATUS')
         result.update(timeout_before=before, timeout_after=after)
         assert int(after['Semi_Sync_Timeout_Commits']) > int(before['Semi_Sync_Timeout_Commits']), (before,after)
         assert int(after['Semi_Sync_Acked_Commits']) == int(before['Semi_Sync_Acked_Commits']), (before,after)
@@ -185,10 +185,10 @@ def semi_sync(binary, root, buffering, healthy_delay=0):
         assert query(replica, 'SELECT * FROM sync_t ORDER BY id') == ((1,10),(2,20),(3,30))
         proxy.delay = 0
         result['checks'].append('connected-timeout-late-ack-and-catch-up')
-        before = status(master, 'SHOW MYDB MASTER STATUS')
+        before = status(master, 'SHOW WB MASTER STATUS')
         proxy.partition()
         query(master, 'INSERT INTO sync_t VALUES(4,40)')
-        after = status(master, 'SHOW MYDB MASTER STATUS')
+        after = status(master, 'SHOW WB MASTER STATUS')
         result.update(partition_before=before, partition_after=after)
         assert int(after['Semi_Sync_Timeout_Commits']) + int(after['Semi_Sync_Degraded_Commits']) > int(before['Semi_Sync_Timeout_Commits']) + int(before['Semi_Sync_Degraded_Commits'])
         assert int(after['Semi_Sync_Acked_Commits']) == int(before['Semi_Sync_Acked_Commits'])

@@ -84,7 +84,7 @@ pub(in crate::engine::executor) fn producer_keys(
         let template = plan_output_template(aggregate.input);
         let budget = mem_budget::current_budget()?;
         let force = cfg!(test)
-            && crate::util::env::var("MYDB_GROUPED_CTE_DOMAIN").is_ok_and(|v| v == "force");
+            && crate::util::env::var("WB_GROUPED_CTE_DOMAIN").is_ok_and(|v| v == "force");
         let bytes_per_group = 64usize
             .saturating_add(aggregate.group_by.len().saturating_mul(32))
             .saturating_add(aggregate.aggregates.len().saturating_mul(32));

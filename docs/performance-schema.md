@@ -25,13 +25,13 @@ and replication diagnostics. Its compatibility baseline is MySQL 8.0.46 Communit
   groups share the Performance Schema memory budget. When capacity is exhausted,
   optional collection is skipped and the relevant lost counters increase.
 
-`MYDB_PERFORMANCE_SCHEMA=off` disables runtime collection. MySQL PFS sizing variables
+`WB_PERFORMANCE_SCHEMA=off` disables runtime collection. MySQL PFS sizing variables
 are all exposed as GLOBAL READ ONLY variables; startup capacities can be overridden
-with same-name uppercase `MYDB_` environment variables, for example:
+with same-name uppercase `WB_` environment variables, for example:
 
 ```bash
-MYDB_PERFORMANCE_SCHEMA_DIGESTS_SIZE=20000
-MYDB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_LONG_SIZE=20000
+WB_PERFORMANCE_SCHEMA_DIGESTS_SIZE=20000
+WB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_LONG_SIZE=20000
 ```
 
 ## Data Sources
@@ -56,7 +56,7 @@ proof that an execution did no such work. Use session status, statement/wait
 events, and EXPLAIN for the corresponding diagnostics. Configuration-file
 assignments retain their file path in `variables_info.VARIABLE_PATH`.
 
-Subsystems that mydb does not have — Group Replication, InnoDB redo, clone, firewall,
+Subsystems that wodenbase does not have — Group Replication, InnoDB redo, clone, firewall,
 NDB, and the enterprise thread pool — keep their exact structure and are explicitly
 empty.
 

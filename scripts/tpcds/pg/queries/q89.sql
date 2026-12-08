@@ -1,4 +1,4 @@
--- TPC-DS Query 89 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 89 (adapted for PostgreSQL from the wodenbase suite)
 select  *
 from(
 select i_category, i_class, i_brand,

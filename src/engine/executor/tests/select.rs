@@ -137,7 +137,7 @@ fn const_select_reports_unknown_bare_identifier() {
 
 #[test]
 fn sql_lob_descriptor_projection_avoids_full_blob_materialization() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -290,15 +290,15 @@ fn independent_scalar_derived_sources_use_bounded_parallel_materialization() {
                FROM (SELECT COUNT(*) AS c FROM scalar_source WHERE id <= 3) a, \
                     (SELECT SUM(v) AS s FROM scalar_source WHERE id >= 2) b, \
                     (SELECT MAX(v) AS m FROM scalar_source) c";
-    let serial = with_test_env(&[("MYDB_SCALAR_DERIVED_PARALLEL", Some("off"))], || {
+    let serial = with_test_env(&[("WB_SCALAR_DERIVED_PARALLEL", Some("off"))], || {
         collect_select_response_rows(engine.execute(sql).unwrap())
     });
     let before =
         crate::engine::executor::select::SCALAR_DERIVED_PARALLEL_HITS.load(Ordering::Relaxed);
     let parallel = with_test_env(
         &[
-            ("MYDB_SCALAR_DERIVED_PARALLEL", Some("on")),
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
+            ("WB_SCALAR_DERIVED_PARALLEL", Some("on")),
+            ("WB_PARALLEL_DEGREE", Some("4")),
         ],
         || collect_select_response_rows(engine.execute(sql).unwrap()),
     );
@@ -552,7 +552,7 @@ fn tpcds_cte_scope_sql() -> &'static str {
 #[test]
 fn cte_scope_survives_correlated_scalar_subquery_in_comma_join() {
     for plan_cache in ["on", "off"] {
-        with_test_env(&[("MYDB_SUBQUERY_PLAN_CACHE", Some(plan_cache))], || {
+        with_test_env(&[("WB_SUBQUERY_PLAN_CACHE", Some(plan_cache))], || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());
             setup_tpcds_cte_scope_schema(&engine);
@@ -618,7 +618,7 @@ fn parsed_fast_path_preserves_tpcds_q1_cte_scope() {
 //
 // `SELECT ... FROM (SELECT ... UNION|INTERSECT|EXCEPT [ALL] SELECT ...) AS x`
 // is legal MySQL 8.0 and the dominant TPC-DS gap (q08/q14/q33/q38/q49/q56/
-// q60/q75/q87 ...). mydb used to reject it with 1235 because the derived slot
+// q60/q75/q87 ...). wodenbase used to reject it with 1235 because the derived slot
 // was hardcoded to `Box<Select>`; it is now `Option<SubQuery>` and the
 // executor materialises the set operation through the derived-table bridge.
 // ---------------------------------------------------------------------------
@@ -1173,7 +1173,7 @@ fn union_all_cte_aggregate_pushdown_matches_materialized_path() {
 
     let optimized = engine.execute(sql).unwrap();
     let materialized =
-        crate::util::env::with_vars(&[("MYDB_CTE_UNION_AGG_PUSHDOWN", Some("off"))], || {
+        crate::util::env::with_vars(&[("WB_CTE_UNION_AGG_PUSHDOWN", Some("off"))], || {
             engine.execute(sql).unwrap()
         });
     let QueryResponse::ResultSet(result) = optimized else {
@@ -1441,7 +1441,7 @@ fn window_inside_larger_expression_computes_correct_values() {
     // cls=2 total 70: 30*100/70=42.857, 40*100/70=57.143.
     let expected = [1000.0 / 30.0, 2000.0 / 30.0, 3000.0 / 70.0, 4000.0 / 70.0];
     assert_eq!(r.rows.len(), 4);
-    // Tolerance accommodates MySQL/mydb fixed-point division scale (4 decimals).
+    // Tolerance accommodates MySQL/wodenbase fixed-point division scale (4 decimals).
     for (row, e) in r.rows.iter().zip(expected) {
         assert!(
             (as_f64(&row[2]) - e).abs() < 1e-3,
@@ -1835,12 +1835,12 @@ fn compact_window_expression_partitions_and_correlated_bucket_cache_match_oracle
         "SELECT o.id,EXISTS(SELECT 1 FROM bucket_inner i WHERE i.v=o.n%7 AND i.v=o.id%3) FROM bucket_outer o ORDER BY o.id",
         "SELECT o.id,EXISTS(SELECT 1 FROM bucket_inner i WHERE i.v=o.f%7),EXISTS(SELECT 1 FROM bucket_inner i WHERE i.v=o.n%7 AND i.v=o.f%3) FROM bucket_outer o ORDER BY o.id",
     ] {
-        std::env::set_var("MYDB_SUBQUERY_PLAN_CACHE", "off");
+        std::env::set_var("WB_SUBQUERY_PLAN_CACHE", "off");
         let expected = collect_select_response_rows(engine.execute(sql).unwrap());
-        std::env::set_var("MYDB_SUBQUERY_PLAN_CACHE", "on");
+        std::env::set_var("WB_SUBQUERY_PLAN_CACHE", "on");
         assert_eq!(collect_select_response_rows(engine.execute(sql).unwrap()), expected, "{sql}");
     }
-    std::env::remove_var("MYDB_SUBQUERY_PLAN_CACHE");
+    std::env::remove_var("WB_SUBQUERY_PLAN_CACHE");
 }
 
 #[test]
@@ -1901,8 +1901,8 @@ fn columnar_window_shared_orders_match_spill_with_nulls_and_mixed_frames() {
     let expected = run(64 * 1024);
     crate::util::env::with_vars(
         &[
-            ("MYDB_WINDOW_PARALLEL_MIN_ROWS", Some("0")),
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
+            ("WB_WINDOW_PARALLEL_MIN_ROWS", Some("0")),
+            ("WB_PARALLEL_DEGREE", Some("4")),
         ],
         || {
             assert_eq!(run(64 * 1024 * 1024), expected);
@@ -2090,7 +2090,7 @@ fn window_soft_watermark_spill_matches_row_and_batch_oracles() {
 
 #[test]
 fn window_materialize_boundaries_spill_before_retaining_full_result() {
-    with_test_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
+    with_test_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine
@@ -2256,7 +2256,7 @@ fn unconditional_cross_product_streams_with_bounded_memory() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
-        .execute("SET GLOBAL mydb_query_mem_limit_mb = 4")
+        .execute("SET GLOBAL wb_query_mem_limit_mb = 4")
         .unwrap();
     engine
         .execute("CREATE TABLE l (id INT PRIMARY KEY)")
@@ -2308,7 +2308,7 @@ fn cte_materialization_spills_under_query_memory_budget() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
-        .execute("SET GLOBAL mydb_query_mem_limit_mb = 1")
+        .execute("SET GLOBAL wb_query_mem_limit_mb = 1")
         .unwrap();
     engine
         .execute("CREATE TABLE wide_cte (id INT PRIMARY KEY, pad TEXT)")
@@ -2342,7 +2342,7 @@ fn cte_materialization_spills_under_query_memory_budget() {
     // The completed spill must release its process/disk reservations; the same
     // CTE remains reusable after changing the work-area budget.
     engine
-        .execute("SET GLOBAL mydb_query_mem_limit_mb = 64")
+        .execute("SET GLOBAL wb_query_mem_limit_mb = 64")
         .unwrap();
     let QueryResponse::ResultSet(result) = engine.execute(multi_ref).unwrap() else {
         panic!("expected result set after raising query memory budget");
@@ -2358,7 +2358,7 @@ fn cte_materialization_spills_under_query_memory_budget() {
 #[test]
 fn large_cte_spills_to_disk_instead_of_oom() {
     // Force a low spill threshold so a modest CTE spills deterministically.
-    std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", "1");
+    std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2471,7 +2471,7 @@ fn param_forced_cte_body_streams_and_spills_instead_of_oom() {
                SELECT count(*) FROM c a JOIN c b ON a.id = b.id";
     let expected = n as i64;
     mem_budget::set_query_mem_limit_mb(2).unwrap();
-    std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", "0");
+    std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", "0");
 
     let before = spill_quota::global_spilled_high_water();
     let resp = engine.execute(sql).unwrap();
@@ -2489,13 +2489,13 @@ fn param_forced_cte_body_streams_and_spills_instead_of_oom() {
 /// reference site as a derived table and (when the body is simple) flattened
 /// into the outer query, so it never materialises — even a large body under a
 /// 1 MB spill threshold streams straight from the base table with no spill.
-/// Disabling inlining (`MYDB_CTE_INLINE=off`) restores the materialise+spill
+/// Disabling inlining (`WB_CTE_INLINE=off`) restores the materialise+spill
 /// path and must yield the identical result (differential oracle).
 #[test]
 fn single_use_cte_is_inlined_and_streams_without_spill() {
     use crate::engine::executor::spill_quota;
-    std::env::remove_var("MYDB_CTE_INLINE");
-    std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", "1");
+    std::env::remove_var("WB_CTE_INLINE");
+    std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2537,29 +2537,29 @@ fn single_use_cte_is_inlined_and_streams_without_spill() {
 
     // Oracle: inlining off → materialise the same CTE → spills under the 1 MB
     // threshold → identical result.
-    std::env::set_var("MYDB_CTE_INLINE", "off");
+    std::env::set_var("WB_CTE_INLINE", "off");
     let before_off = spill_quota::global_spilled_high_water();
     let QueryResponse::ResultSet(rs_off) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
-    std::env::remove_var("MYDB_CTE_INLINE");
+    std::env::remove_var("WB_CTE_INLINE");
     assert_eq!(rs_off.rows, vec![vec![Value::Int(100)]]);
     assert!(
         spill_quota::global_spilled_high_water() > before_off,
         "with inlining off the materialised CTE must spill"
     );
-    std::env::remove_var("MYDB_CTE_SPILL_THRESHOLD_MB");
+    std::env::remove_var("WB_CTE_SPILL_THRESHOLD_MB");
 }
 
 /// P1-2 (projection pushdown) and P1-3 (predicate pushdown) must be result-
 /// preserving: a multi-reference CTE whose body has unused columns and a
 /// filter common to every reference must produce the same rows whether the
-/// pushdowns fire (default) or are disabled (`MYDB_CTE_PUSHDOWN=off`). Also
+/// pushdowns fire (default) or are disabled (`WB_CTE_PUSHDOWN=off`). Also
 /// disables inlining so the CTE genuinely materialises and exercises the
 /// pushdown rewrites rather than P1-1.
 #[test]
 fn cte_pushdown_preserves_results() {
-    std::env::set_var("MYDB_CTE_INLINE", "off");
+    std::env::set_var("WB_CTE_INLINE", "off");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2590,12 +2590,12 @@ fn cte_pushdown_preserves_results() {
         rs.rows
     };
 
-    std::env::remove_var("MYDB_CTE_PUSHDOWN");
+    std::env::remove_var("WB_CTE_PUSHDOWN");
     let with_pushdown = run();
-    std::env::set_var("MYDB_CTE_PUSHDOWN", "off");
+    std::env::set_var("WB_CTE_PUSHDOWN", "off");
     let without_pushdown = run();
-    std::env::remove_var("MYDB_CTE_PUSHDOWN");
-    std::env::remove_var("MYDB_CTE_INLINE");
+    std::env::remove_var("WB_CTE_PUSHDOWN");
+    std::env::remove_var("WB_CTE_INLINE");
 
     // grp==1 ids: 1,4,7,...,199 → 67 ids; self-join on id is 1:1 → 67 rows.
     assert_eq!(with_pushdown, vec![vec![Value::Int(1), Value::Int(67)]]);
@@ -2754,7 +2754,7 @@ fn correlated_avg_subquery_in_multitable_join_stays_bounded() {
     }
     engine.execute(&sales).unwrap();
     engine
-        .execute("SET GLOBAL mydb_query_mem_limit_mb = 2")
+        .execute("SET GLOBAL wb_query_mem_limit_mb = 2")
         .unwrap();
 
     let QueryResponse::ResultSet(res) = engine
@@ -2864,7 +2864,7 @@ fn or_buried_equi_keys_spanning_three_tables_factor_out_and_stay_bounded() {
     }
     engine.execute(&fi).unwrap();
     engine
-        .execute("SET GLOBAL mydb_query_mem_limit_mb = 16")
+        .execute("SET GLOBAL wb_query_mem_limit_mb = 16")
         .unwrap();
 
     let QueryResponse::ResultSet(res) = engine
@@ -3627,10 +3627,10 @@ fn information_schema_registry_and_real_producers_are_queryable() {
         }
     }
     for required in [
-        "mydb_zone_maps",
-        "mydb_zone_map_storage",
-        "mydb_engine_status",
-        "mydb_indexes",
+        "wb_zone_maps",
+        "wb_zone_map_storage",
+        "wb_engine_status",
+        "wb_indexes",
     ] {
         assert!(
             names.iter().any(|name| name.eq_ignore_ascii_case(required)),
@@ -3671,7 +3671,7 @@ fn information_schema_registry_and_real_producers_are_queryable() {
         .into_iter()
         .map(|row| row[0].to_display_string())
         .collect::<std::collections::BTreeSet<_>>();
-    assert!(plugins.contains("mydb"));
+    assert!(plugins.contains("wodenbase"));
     assert!(plugins.contains("caching_sha2_password"));
 
     assert_eq!(engine.execute(
@@ -4216,7 +4216,7 @@ fn sys_config_is_writable_and_table_exists_procedure_sets_out_param() {
 }
 
 #[test]
-fn information_schema_mydb_caches_lists_engine_caches() {
+fn information_schema_wb_caches_lists_engine_caches() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     // Generate some cache traffic first so the counters are non-trivial.
@@ -4236,7 +4236,7 @@ fn information_schema_mydb_caches_lists_engine_caches() {
     let response = engine
         .execute(
             "SELECT cache_name, scope, hits, misses, CAPACITY_ENTRIES \
-             FROM information_schema.MYDB_CACHES ORDER BY cache_name",
+             FROM information_schema.WB_CACHES ORDER BY cache_name",
         )
         .unwrap()
         .materialize()
@@ -4263,7 +4263,7 @@ fn information_schema_mydb_caches_lists_engine_caches() {
     ] {
         assert!(
             names.iter().any(|n| n == expected),
-            "mydb_caches missing row {expected}: {names:?}"
+            "wb_caches missing row {expected}: {names:?}"
         );
     }
     assert!(
@@ -4872,7 +4872,7 @@ fn indexed_read_uses_old_key_while_concurrent_delete_is_active() {
 }
 
 #[test]
-fn show_engine_mydb_status_reports_storage_state_after_checkpoint() {
+fn show_engine_wb_status_reports_storage_state_after_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     let mut session = SessionContext::default();
@@ -4886,7 +4886,7 @@ fn show_engine_mydb_status_reports_storage_state_after_checkpoint() {
     engine.checkpoint().unwrap();
 
     let QueryResponse::ResultSet(status) = engine
-        .execute_with_session(&mut session, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS")
+        .execute_with_session(&mut session, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS")
         .unwrap()
     else {
         panic!("expected status result set");
@@ -4896,7 +4896,7 @@ fn show_engine_mydb_status_reports_storage_state_after_checkpoint() {
         .iter()
         .find(|row| row[1] == Value::String("durability".into()))
         .expect("durability status row");
-    assert_eq!(row[0], Value::String("mydb".into()));
+    assert_eq!(row[0], Value::String("wodenbase".into()));
     assert_eq!(row[2], Value::String("strict".into()));
     assert!(status.rows.iter().any(|row| row[1]
         == Value::String("last_checkpoint_unix_ms".into())
@@ -8221,7 +8221,7 @@ fn int_key_hash_aggregate_retries_spill_under_tight_budget() {
     engine.execute("ANALYZE TABLE tight_int_agg").unwrap();
 
     let budget = Arc::new(MemBudget::new(64 * 1024));
-    let response = with_test_env(&[("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1"))], || {
+    let response = with_test_env(&[("WB_PARALLEL_THRESHOLD_ROWS", Some("1"))], || {
         with_vec_mode(VecMode::Off, || {
             with_query_budget(Arc::clone(&budget), || {
                 engine.execute("SELECT g, SUM(v) FROM tight_int_agg GROUP BY g")
@@ -8562,7 +8562,7 @@ fn sort_stream_aggregate_compiles_conditional_inputs_once() {
         .execute(&format!("INSERT INTO stream_expr VALUES {values}"))
         .unwrap();
 
-    crate::util::env::with_vars(&[("MYDB_AGG_STRATEGY", Some("sort_stream"))], || {
+    crate::util::env::with_vars(&[("WB_AGG_STRATEGY", Some("sort_stream"))], || {
         let query = "SELECT k, \
                      SUM(CASE WHEN day_no = 0 THEN amount ELSE NULL END), \
                      SUM(CASE WHEN day_no = 1 THEN amount ELSE NULL END) \
@@ -8951,7 +8951,7 @@ fn topwindow_handles_deep_order_by_limit_offset() {
     engine.execute(&sql).unwrap();
 
     let query = "SELECT id, v FROM topwindow_t ORDER BY v DESC, id LIMIT 20 OFFSET 120";
-    let QueryResponse::ResultSet(rs) = with_test_env(&[("MYDB_TOPK_MAX_HEAP", Some("64"))], || {
+    let QueryResponse::ResultSet(rs) = with_test_env(&[("WB_TOPK_MAX_HEAP", Some("64"))], || {
         engine.execute(query)
     })
     .unwrap() else {
@@ -8968,7 +8968,7 @@ fn topwindow_handles_deep_order_by_limit_offset() {
     assert_eq!(rs.rows, expected_rows);
 
     let QueryResponse::ResultSet(explain) =
-        with_test_env(&[("MYDB_TOPK_MAX_HEAP", Some("64"))], || {
+        with_test_env(&[("WB_TOPK_MAX_HEAP", Some("64"))], || {
             engine.execute(&format!("EXPLAIN FORMAT=TREE {query}"))
         })
         .unwrap()
@@ -9008,10 +9008,7 @@ fn topwindow_preserves_ordinal_ties_and_runtime_offsets() {
     for (offset, first) in [(120usize, 120i64), (130usize, 130i64)] {
         let sql = format!("SELECT id FROM topwindow_ties ORDER BY v LIMIT 5 OFFSET {offset}");
         let QueryResponse::ResultSet(rs) =
-            with_test_env(&[("MYDB_TOPK_MAX_HEAP", Some("64"))], || {
-                engine.execute(&sql)
-            })
-            .unwrap()
+            with_test_env(&[("WB_TOPK_MAX_HEAP", Some("64"))], || engine.execute(&sql)).unwrap()
         else {
             panic!("expected result set");
         };
@@ -9417,13 +9414,13 @@ fn order_by_unseeded_rand_batch_preserves_rows_and_session_state() {
     for limit in [1, 32] {
         let query = format!("SELECT id FROM rand_topn_t ORDER BY RAND() LIMIT {limit}");
         *session.sysvars.rand_state.lock() = initial_state;
-        let vector_rows = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+        let vector_rows = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
             collect_select_response_rows(engine.execute_with_session(&mut session, &query).unwrap())
         });
         let vector_state = *session.sysvars.rand_state.lock();
 
         *session.sysvars.rand_state.lock() = initial_state;
-        let oracle_rows = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+        let oracle_rows = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
             collect_select_response_rows(engine.execute_with_session(&mut session, &query).unwrap())
         });
         let oracle_state = *session.sysvars.rand_state.lock();
@@ -9475,13 +9472,13 @@ fn order_by_rand_limit_one_uses_exact_covering_prefix_range() {
     let initial_state = (10_000_000, 1_000_000);
     let mut session = crate::engine::api::SessionContext::default();
     *session.sysvars.rand_state.lock() = initial_state;
-    let vector_rows = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+    let vector_rows = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut session, query).unwrap())
     });
     let vector_state = *session.sysvars.rand_state.lock();
 
     *session.sysvars.rand_state.lock() = initial_state;
-    let oracle_rows = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+    let oracle_rows = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut session, query).unwrap())
     });
     let oracle_state = *session.sysvars.rand_state.lock();
@@ -9494,7 +9491,7 @@ fn order_by_rand_limit_one_uses_exact_covering_prefix_range() {
     crate::engine::executor::select::vec_bridge::EXACT_RAND_INDEX_TOP_ONE_HITS
         .store(0, std::sync::atomic::Ordering::Relaxed);
     crate::storage::ORDER_STATS_CACHE_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
-    let auto_response = with_test_env(&[("MYDB_VECTORIZED", Some("auto"))], || {
+    let auto_response = with_test_env(&[("WB_VECTORIZED", Some("auto"))], || {
         engine.execute_with_session(&mut session, query).unwrap()
     });
     assert!(
@@ -9569,7 +9566,7 @@ fn order_by_rand_limit_one_fuses_covering_residual_filter() {
     *session.sysvars.rand_state.lock() = initial_state;
     crate::engine::executor::select::vec_bridge::EXACT_RAND_INDEX_TOP_ONE_HITS
         .store(0, std::sync::atomic::Ordering::Relaxed);
-    let vector_rows = with_test_env(&[("MYDB_VECTORIZED", Some("auto"))], || {
+    let vector_rows = with_test_env(&[("WB_VECTORIZED", Some("auto"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut session, query).unwrap())
     });
     let vector_state = *session.sysvars.rand_state.lock();
@@ -9581,7 +9578,7 @@ fn order_by_rand_limit_one_fuses_covering_residual_filter() {
     );
 
     *session.sysvars.rand_state.lock() = initial_state;
-    let oracle_rows = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+    let oracle_rows = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut session, query).unwrap())
     });
     let oracle_state = *session.sysvars.rand_state.lock();
@@ -9610,13 +9607,13 @@ fn timestamp_function_bounds_match_row_oracle_across_time_zones() {
 
     for zone in ["+00:00", "+08:00", "America/New_York"] {
         engine.execute(&format!("SET time_zone='{zone}'")).unwrap();
-        let vector_rows = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+        let vector_rows = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
             let QueryResponse::ResultSet(result) = engine.execute(query).unwrap() else {
                 panic!("expected vector result set");
             };
             result.rows
         });
-        let oracle_rows = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+        let oracle_rows = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
             let QueryResponse::ResultSet(result) = engine.execute(query).unwrap() else {
                 panic!("expected row-oracle result set");
             };
@@ -9666,10 +9663,10 @@ fn timestamp_date_plus_integer_predicate_matches_oracle_across_dst() {
 
     for zone in ["+00:00", "+08:00", "America/New_York"] {
         engine.execute(&format!("SET time_zone='{zone}'")).unwrap();
-        let vector_rows = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+        let vector_rows = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
             collect_select_response_rows(engine.execute(query).unwrap())
         });
-        let oracle_rows = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+        let oracle_rows = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
             collect_select_response_rows(engine.execute(query).unwrap())
         });
         assert_eq!(vector_rows, oracle_rows, "time_zone={zone}");
@@ -10321,7 +10318,7 @@ fn physical_set_operation_keeps_batch_stream_to_protocol_boundary() {
 fn set_operation_with_inline_derived_stays_on_native_batch_graph() {
     use std::sync::atomic::Ordering;
 
-    with_test_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
+    with_test_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine
@@ -11160,7 +11157,7 @@ fn cte_recursive_simple_sequence() {
     };
     assert_eq!(result.rows.len(), 5);
     for (i, row) in result.rows.iter().enumerate() {
-        // n + 1 returns Double in mydb's arithmetic; first row from anchor is
+        // n + 1 returns Double in wodenbase's arithmetic; first row from anchor is
         // Int. Compare numerically.
         let n = match &row[0] {
             Value::Int(v) => *v as f64,
@@ -13117,20 +13114,20 @@ fn tpch_q2_shape_keeps_supplycost_for_scalar_subquery_filter() {
 #[test]
 fn parallel_batched_inlj_evaluates_joined_scalar_subquery_residual() {
     let _guard = super::super::tests::test_env_lock();
-    let prior_min = std::env::var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS").ok();
-    let prior_threshold = std::env::var("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD").ok();
-    let prior_parallelism = std::env::var("MYDB_INLJ_OUTER_PARALLELISM").ok();
-    let prior_decorrelate = std::env::var("MYDB_DECORRELATE").ok();
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
-    std::env::set_var("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", "1");
-    std::env::set_var("MYDB_INLJ_OUTER_PARALLELISM", "2");
-    std::env::set_var("MYDB_DECORRELATE", "off");
-    let _restore_min = scopeguard_restore_env_key("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", prior_min);
+    let prior_min = std::env::var("WB_INLJ_BATCH_MIN_LEFT_ROWS").ok();
+    let prior_threshold = std::env::var("WB_INLJ_OUTER_PARALLEL_THRESHOLD").ok();
+    let prior_parallelism = std::env::var("WB_INLJ_OUTER_PARALLELISM").ok();
+    let prior_decorrelate = std::env::var("WB_DECORRELATE").ok();
+    std::env::set_var("WB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
+    std::env::set_var("WB_INLJ_OUTER_PARALLEL_THRESHOLD", "1");
+    std::env::set_var("WB_INLJ_OUTER_PARALLELISM", "2");
+    std::env::set_var("WB_DECORRELATE", "off");
+    let _restore_min = scopeguard_restore_env_key("WB_INLJ_BATCH_MIN_LEFT_ROWS", prior_min);
     let _restore_threshold =
-        scopeguard_restore_env_key("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD", prior_threshold);
+        scopeguard_restore_env_key("WB_INLJ_OUTER_PARALLEL_THRESHOLD", prior_threshold);
     let _restore_parallelism =
-        scopeguard_restore_env_key("MYDB_INLJ_OUTER_PARALLELISM", prior_parallelism);
-    let _restore_decorrelate = scopeguard_restore_env_key("MYDB_DECORRELATE", prior_decorrelate);
+        scopeguard_restore_env_key("WB_INLJ_OUTER_PARALLELISM", prior_parallelism);
+    let _restore_decorrelate = scopeguard_restore_env_key("WB_DECORRELATE", prior_decorrelate);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -14065,10 +14062,7 @@ fn tpch_q14_shape_drives_from_lineitem_shipdate_range() {
     // The diagnostic switch changes only the executor's RID batching. It
     // must preserve the exact result and must not require replanning.
     let oracle_rows = with_test_env(
-        &[
-            ("MYDB_MRR_SORT", Some("0")),
-            ("MYDB_VECTORIZED", Some("off")),
-        ],
+        &[("WB_MRR_SORT", Some("0")), ("WB_VECTORIZED", Some("off"))],
         || {
             let QueryResponse::ResultSet(result) = engine.execute(q14).unwrap() else {
                 panic!("expected Q14 result set");
@@ -14078,7 +14072,7 @@ fn tpch_q14_shape_drives_from_lineitem_shipdate_range() {
     );
     let before_windows =
         super::super::select::plan::MRR_WINDOWS.load(std::sync::atomic::Ordering::Relaxed);
-    let mrr_rows = with_test_env(&[("MYDB_MRR_SORT", None)], || {
+    let mrr_rows = with_test_env(&[("WB_MRR_SORT", None)], || {
         let QueryResponse::ResultSet(result) = engine.execute(q14).unwrap() else {
             panic!("expected Q14 result set");
         };
@@ -14122,7 +14116,7 @@ fn tpch_q14_shape_drives_from_lineitem_shipdate_range() {
     // Buffer-pool capacity is an executor resource, not a planning input.
     // Resizing it must neither invalidate nor reshape the Q14 physical plan.
     engine
-        .execute("SET GLOBAL mydb_buffer_pool_pages = 64")
+        .execute("SET GLOBAL wb_buffer_pool_pages = 64")
         .unwrap();
     let QueryResponse::ResultSet(resized) = engine
         .execute(&format!("EXPLAIN FORMAT=TREE {q14}"))
@@ -14242,13 +14236,13 @@ fn batched_index_nlj_parallel_right_filter_keeps_auto_params() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior_auto = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    let prior_threshold = std::env::var("MYDB_INLJ_BATCH_PARALLEL_THRESHOLD").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
-    std::env::set_var("MYDB_INLJ_BATCH_PARALLEL_THRESHOLD", "1");
+    let prior_auto = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    let prior_threshold = std::env::var("WB_INLJ_BATCH_PARALLEL_THRESHOLD").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
+    std::env::set_var("WB_INLJ_BATCH_PARALLEL_THRESHOLD", "1");
     let _restore_auto = scopeguard_restore_env(prior_auto);
     let _restore_threshold =
-        scopeguard_restore_env_key("MYDB_INLJ_BATCH_PARALLEL_THRESHOLD", prior_threshold);
+        scopeguard_restore_env_key("WB_INLJ_BATCH_PARALLEL_THRESHOLD", prior_threshold);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -14631,13 +14625,13 @@ fn kill_connection_interrupts_sleep_and_marks_session_killed() {
     registry.unregister(42);
 }
 
-/// `information_schema.MYDB_ENGINE_STATUS` must surface the process-global KILL
+/// `information_schema.WB_ENGINE_STATUS` must surface the process-global KILL
 /// counters so operators have a quick way to see whether KILL signals
 /// are reaching the server. Increment `killed_queries` /
 /// `killed_connections` via the registry and confirm both appear with
 /// monotonically non-decreasing values.
 #[test]
-fn show_engine_mydb_status_exposes_kill_counters() {
+fn show_engine_wb_status_exposes_kill_counters() {
     let dir = tempfile::tempdir().unwrap();
     let engine = std::sync::Arc::new(open_test_engine(dir.path()));
     let registry = std::sync::Arc::clone(engine.registry());
@@ -14649,7 +14643,7 @@ fn show_engine_mydb_status_exposes_kill_counters() {
     let before = read_kill_status(&engine, &mut session);
 
     // Fresh victim sessions so a KILL CONNECTION on one doesn't kill the
-    // session we're using to call information_schema.MYDB_ENGINE_STATUS.
+    // session we're using to call information_schema.WB_ENGINE_STATUS.
     let victim_query = registry.register(52, "root".into(), "localhost".into(), "test".into());
     let victim_conn = registry.register(53, "root".into(), "localhost".into(), "test".into());
     let _ = victim_query;
@@ -14685,7 +14679,7 @@ fn read_kill_status(
     session: &mut SessionContext,
 ) -> KillStatusRow {
     let QueryResponse::ResultSet(result) = engine
-        .execute_with_session(session, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS")
+        .execute_with_session(session, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -14789,7 +14783,7 @@ fn kill_query_interrupts_long_select_via_parallel_path() {
     // Pin parallelism to 4 so the workload definitely goes through the
     // `thread::scope` parallel path even when the heap is small.
     engine
-        .execute_with_session(&mut sleeper, "SET SESSION mydb_parallel_degree = 4")
+        .execute_with_session(&mut sleeper, "SET SESSION wb_parallel_degree = 4")
         .unwrap();
 
     let sleeper_engine = std::sync::Arc::clone(&engine);
@@ -15065,10 +15059,10 @@ fn outer_join_constant_false_on_clause_preserves_outer_rows() {
 #[test]
 fn hash_join_bloom_filter_advances_counters_and_matches_results() {
     let _guard = hash_join_env_lock();
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
     // The bloom is gated off for small builds by default; exercise it
     // explicitly by lowering the build-row floor to zero.
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "0");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -15123,14 +15117,14 @@ fn hash_join_bloom_filter_advances_counters_and_matches_results() {
         .collect();
     got.sort();
 
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
     let QueryResponse::ResultSet(reference) = engine
         .execute("SELECT b.id FROM big b JOIN small s ON b.sid = s.val ORDER BY b.id")
         .unwrap()
     else {
         panic!("expected result set");
     };
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
 
     let mut expected: Vec<i64> = reference
         .rows
@@ -15144,13 +15138,13 @@ fn hash_join_bloom_filter_advances_counters_and_matches_results() {
 
     assert_eq!(got, expected);
     assert_eq!(got.len(), 30);
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS");
 }
 
 #[test]
 fn hash_join_bloom_handles_null_join_keys() {
     let _guard = hash_join_env_lock();
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -15193,12 +15187,12 @@ fn hash_join_bloom_handles_null_join_keys() {
 #[test]
 fn hash_join_bloom_show_status_exposes_counters() {
     let _guard = hash_join_env_lock();
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected result set");
     };
@@ -15212,11 +15206,11 @@ fn hash_join_bloom_show_status_exposes_counters() {
         .collect();
     assert!(
         names.contains(&"hash_join_bloom_built"),
-        "information_schema.MYDB_ENGINE_STATUS should expose hash_join_bloom_built"
+        "information_schema.WB_ENGINE_STATUS should expose hash_join_bloom_built"
     );
     assert!(
         names.contains(&"hash_join_bloom_filtered"),
-        "information_schema.MYDB_ENGINE_STATUS should expose hash_join_bloom_filtered"
+        "information_schema.WB_ENGINE_STATUS should expose hash_join_bloom_filtered"
     );
 }
 
@@ -15265,7 +15259,7 @@ fn session_functions_execute_through_compiled_path() {
     let after = crate::engine::expr_program::expr_program_stats().legacy_fallback_rows;
     // The compiled path is per-projection, so we only assert that the
     // counter did not grow proportionally to the row count. In
-    // practice mydb keeps the projection on the compiled path now
+    // practice wodenbase keeps the projection on the compiled path now
     // that NOW() is a kernel.
     assert!(
         after - baseline < 100,
@@ -15275,7 +15269,7 @@ fn session_functions_execute_through_compiled_path() {
 }
 
 #[test]
-fn show_engine_mydb_status_exposes_expr_program_stats() {
+fn show_engine_wb_status_exposes_expr_program_stats() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -15289,7 +15283,7 @@ fn show_engine_mydb_status_exposes_expr_program_stats() {
         .execute("SELECT id, LENGTH(name) FROM expr_obs WHERE id > 0 AND name LIKE 'a%'")
         .unwrap();
 
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected result set");
     };
@@ -15318,7 +15312,7 @@ fn show_engine_mydb_status_exposes_expr_program_stats() {
     ] {
         let value = rows
             .get(key)
-            .unwrap_or_else(|| panic!("information_schema.MYDB_ENGINE_STATUS missing {key}"));
+            .unwrap_or_else(|| panic!("information_schema.WB_ENGINE_STATUS missing {key}"));
         value
             .parse::<u64>()
             .unwrap_or_else(|_| panic!("{key} value `{value}` is not a u64"));
@@ -15845,7 +15839,7 @@ fn hash_join_int_key_fast_matches_generic_path() {
     assert_eq!(fast.rows.len(), 5);
 
     let QueryResponse::ResultSet(generic) =
-        with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
+        with_test_env(&[("WB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
     else {
         panic!("expected result set");
     };
@@ -15881,9 +15875,9 @@ fn hash_join_int_key_fast_uint_boundary_does_not_match_negative() {
     assert_eq!(fast.rows.len(), 1);
     assert_eq!(fast.rows[0], vec![Value::Int(2), Value::Int(2)]);
 
-    let prior = std::env::var("MYDB_HASH_JOIN_TYPED_KEY").ok();
-    std::env::set_var("MYDB_HASH_JOIN_TYPED_KEY", "off");
-    let _restore = scopeguard_restore_env_key("MYDB_HASH_JOIN_TYPED_KEY", prior);
+    let prior = std::env::var("WB_HASH_JOIN_TYPED_KEY").ok();
+    std::env::set_var("WB_HASH_JOIN_TYPED_KEY", "off");
+    let _restore = scopeguard_restore_env_key("WB_HASH_JOIN_TYPED_KEY", prior);
     let QueryResponse::ResultSet(generic) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -15912,9 +15906,9 @@ fn hash_join_int_key_fast_outer_preserves_unmatched() {
         let QueryResponse::ResultSet(fast) = engine.execute(sql).unwrap() else {
             panic!("expected result set");
         };
-        let prior = std::env::var("MYDB_HASH_JOIN_TYPED_KEY").ok();
-        std::env::set_var("MYDB_HASH_JOIN_TYPED_KEY", "off");
-        let restore = scopeguard_restore_env_key("MYDB_HASH_JOIN_TYPED_KEY", prior);
+        let prior = std::env::var("WB_HASH_JOIN_TYPED_KEY").ok();
+        std::env::set_var("WB_HASH_JOIN_TYPED_KEY", "off");
+        let restore = scopeguard_restore_env_key("WB_HASH_JOIN_TYPED_KEY", prior);
         let QueryResponse::ResultSet(generic) = engine.execute(sql).unwrap() else {
             panic!("expected result set");
         };
@@ -15962,7 +15956,7 @@ fn hash_join_residual_precheck_matches_postjoin_eval() {
         );
 
         let QueryResponse::ResultSet(post) =
-            with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
+            with_test_env(&[("WB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
         else {
             panic!("expected result set");
         };
@@ -15975,10 +15969,10 @@ fn hash_join_residual_precheck_matches_postjoin_eval() {
 #[test]
 fn hash_join_parallel_probe_left_outer_with_residual_matches_serial() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "4");
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
-    let _r1 = scopeguard_restore_env_key("MYDB_HASH_JOIN_PARALLELISM", None);
-    let _r2 = scopeguard_restore_env_key("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", None);
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "4");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
+    let _r1 = scopeguard_restore_env_key("WB_HASH_JOIN_PARALLELISM", None);
+    let _r2 = scopeguard_restore_env_key("WB_HASH_JOIN_PARALLELISM_THRESHOLD", None);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16019,8 +16013,8 @@ fn hash_join_parallel_probe_left_outer_with_residual_matches_serial() {
         "LEFT join with residual should use the common batch path"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_PARALLEL_PROBE_DISABLE", "1");
-    let _r2 = scopeguard_restore_env_key("MYDB_HASH_JOIN_PARALLEL_PROBE_DISABLE", None);
+    std::env::set_var("WB_HASH_JOIN_PARALLEL_PROBE_DISABLE", "1");
+    let _r2 = scopeguard_restore_env_key("WB_HASH_JOIN_PARALLEL_PROBE_DISABLE", None);
     let QueryResponse::ResultSet(serial) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16034,10 +16028,10 @@ fn hash_join_parallel_probe_left_outer_with_residual_matches_serial() {
 fn hash_join_adaptive_bloom_engages_for_large_build_high_miss() {
     let _guard = hash_join_env_lock();
     // Lower the static maximum so 200 build rows exceed it; force serial do_in_memory.
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "100");
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    let _r1 = scopeguard_restore_env_key("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", None);
-    let _r2 = scopeguard_restore_env_key("MYDB_HASH_JOIN_PARALLELISM", None);
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "100");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    let _r1 = scopeguard_restore_env_key("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", None);
+    let _r2 = scopeguard_restore_env_key("WB_HASH_JOIN_PARALLELISM", None);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16072,7 +16066,7 @@ fn hash_join_adaptive_bloom_engages_for_large_build_high_miss() {
 
     // Preserved-probe LEFT avoids the streaming-inner path in this fixture;
     // joined residuals avoid fused join-aggregate/TopK shortcuts;
-    // MYDB_HASH_JOIN_PARALLELISM=1 disables both parallel paths to reach do_in_memory.
+    // WB_HASH_JOIN_PARALLELISM=1 disables both parallel paths to reach do_in_memory.
     let sql = "SELECT f.w, d.v FROM fact f LEFT JOIN dim d ON f.id = d.id AND d.v < f.w \
                ORDER BY f.w DESC LIMIT 5";
     let built_before = native_batch_hits();
@@ -16085,8 +16079,8 @@ fn hash_join_adaptive_bloom_engages_for_large_build_high_miss() {
         "adaptive join should stay in the common batch path"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_ADAPTIVE", "off");
-    let _r3 = scopeguard_restore_env_key("MYDB_HASH_JOIN_BLOOM_ADAPTIVE", None);
+    std::env::set_var("WB_HASH_JOIN_BLOOM_ADAPTIVE", "off");
+    let _r3 = scopeguard_restore_env_key("WB_HASH_JOIN_BLOOM_ADAPTIVE", None);
     let QueryResponse::ResultSet(off) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16120,7 +16114,7 @@ fn hash_join_int_key_fast_with_residual_precheck_combined() {
     assert_eq!(both_on.rows.len(), 2);
 
     let QueryResponse::ResultSet(both_off) =
-        with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
+        with_test_env(&[("WB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
     else {
         panic!("expected result set");
     };
@@ -16143,8 +16137,8 @@ fn hash_join_uses_bounded_chunks_when_grace_depth_is_exhausted() {
 
     // Set the build-row threshold to zero and grace depth to its legal minimum;
     // hot partitions must eventually use bounded hash chunks, never generic NLJ fallback.
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
 
     let before = crate::engine::executor::select::plan::HASH_JOIN_FALLBACK_TO_NLJ
         .load(std::sync::atomic::Ordering::Relaxed);
@@ -16156,8 +16150,8 @@ fn hash_join_uses_bounded_chunks_when_grace_depth_is_exhausted() {
     let after = crate::engine::executor::select::plan::HASH_JOIN_FALLBACK_TO_NLJ
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
 
     let QueryResponse::ResultSet(result) = result.unwrap() else {
         panic!("expected result set");
@@ -16180,15 +16174,15 @@ fn obsolete_hash_join_fallback_knob_cannot_change_execution_semantics() {
         .execute("INSERT INTO r VALUES (10, 1), (20, 2)")
         .unwrap();
 
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_HASH_JOIN_FALLBACK", "error");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_FALLBACK", "error");
 
     let result =
         engine.execute("SELECT /*+ hash_join(l,r) */ l.id, r.id FROM l JOIN r ON l.k = r.k");
 
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_FALLBACK");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_FALLBACK");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
 
     let QueryResponse::ResultSet(result) = result.unwrap() else {
         panic!("expected result set");
@@ -16248,12 +16242,12 @@ fn explain_shows_hash_join_with_keys_and_build_side() {
 #[test]
 fn filtered_probe_count_hash_join_streaming_matches_materialized_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16288,7 +16282,7 @@ fn filtered_probe_count_hash_join_streaming_matches_materialized_fallback() {
         "filtered-probe COUNT(*) should use the common batch pipeline"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(materialized) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16298,18 +16292,18 @@ fn filtered_probe_count_hash_join_streaming_matches_materialized_fallback() {
 #[test]
 fn filtered_probe_sum_streaming_avoids_grace_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    let prior_max_build = std::env::var("MYDB_HASH_JOIN_MAX_BUILD_ROWS").ok();
+    let prior_max_build = std::env::var("WB_HASH_JOIN_MAX_BUILD_ROWS").ok();
     let _restore_max_build =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_MAX_BUILD_ROWS", prior_max_build);
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+        scopeguard_restore_env_key("WB_HASH_JOIN_MAX_BUILD_ROWS", prior_max_build);
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     // Any materialized HashJoin fallback must spill; the fused streaming
     // aggregate is independent of this legacy row-count guard.
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "0");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16350,7 +16344,7 @@ fn filtered_probe_sum_streaming_avoids_grace_fallback() {
         "filtered probe SUM must remain in the fused streaming operator"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(materialized) = engine.execute(sql).unwrap() else {
         panic!("expected materialized result set");
     };
@@ -16360,12 +16354,12 @@ fn filtered_probe_sum_streaming_avoids_grace_fallback() {
 #[test]
 fn filtered_probe_grouped_hash_join_streaming_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16404,7 +16398,7 @@ fn filtered_probe_grouped_hash_join_streaming_matches_fallback() {
         panic!("expected result set");
     };
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(fallback) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16418,12 +16412,12 @@ fn filtered_probe_grouped_hash_join_streaming_matches_fallback() {
 #[test]
 fn build_key_grouped_hash_join_direct_fused_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16474,7 +16468,7 @@ fn build_key_grouped_hash_join_direct_fused_matches_fallback() {
         "build-key grouped aggregate should use the common batch pipeline"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(fallback) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16492,16 +16486,14 @@ fn build_key_grouped_hash_join_direct_fused_matches_fallback() {
 #[test]
 fn mixed_side_grouped_hash_join_direct_fused_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_group_enable = std::env::var("MYDB_HASH_JOIN_GROUP_AGG_FUSED").ok();
-    let prior_group_disable = std::env::var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE").ok();
+    let prior_group_enable = std::env::var("WB_HASH_JOIN_GROUP_AGG_FUSED").ok();
+    let prior_group_disable = std::env::var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE").ok();
     let _restore_group_enable =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_FUSED", prior_group_enable);
-    let _restore_group_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE",
-        prior_group_disable,
-    );
-    std::env::set_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED", "1");
-    std::env::remove_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
+        scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED", prior_group_enable);
+    let _restore_group_disable =
+        scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", prior_group_disable);
+    std::env::set_var("WB_HASH_JOIN_GROUP_AGG_FUSED", "1");
+    std::env::remove_var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16556,7 +16548,7 @@ fn mixed_side_grouped_hash_join_direct_fused_matches_fallback() {
         "mixed build/probe group keys should use the common batch pipeline; plan:\n{explain_text}"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", "1");
     let QueryResponse::ResultSet(fallback) = engine.execute(sql).unwrap() else {
         panic!("expected fallback result set");
     };
@@ -16567,14 +16559,14 @@ fn mixed_side_grouped_hash_join_direct_fused_matches_fallback() {
 #[test]
 fn streamed_probe_grouped_hash_join_direct_fused_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let _restore_group_enable = scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_FUSED", None);
+    let _restore_group_enable = scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED", None);
     let _restore_group_disable =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None);
+        scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None);
     let _restore_stream_disable =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_DIRECT_STREAM_DISABLE", None);
-    std::env::set_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED", "1");
-    std::env::remove_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
-    std::env::remove_var("MYDB_HASH_JOIN_GROUP_AGG_DIRECT_STREAM_DISABLE");
+        scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_DIRECT_STREAM_DISABLE", None);
+    std::env::set_var("WB_HASH_JOIN_GROUP_AGG_FUSED", "1");
+    std::env::remove_var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_GROUP_AGG_DIRECT_STREAM_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16672,14 +16664,14 @@ fn streamed_probe_grouped_hash_join_direct_fused_matches_fallback() {
 #[test]
 fn streamed_probe_decimal_expression_fusion_matches_materialized_oracle() {
     let _guard = hash_join_env_lock();
-    let _restore_group_enable = scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_FUSED", None);
+    let _restore_group_enable = scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED", None);
     let _restore_group_disable =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None);
+        scopeguard_restore_env_key("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", None);
     let _restore_stream_disable =
-        scopeguard_restore_env_key("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", None);
-    std::env::set_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED", "1");
-    std::env::remove_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+        scopeguard_restore_env_key("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", None);
+    std::env::set_var("WB_HASH_JOIN_GROUP_AGG_FUSED", "1");
+    std::env::remove_var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16728,7 +16720,7 @@ fn streamed_probe_decimal_expression_fusion_matches_materialized_oracle() {
         "compiled expression metrics missing: {analyze}"
     );
 
-    std::env::set_var("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", "1");
     let QueryResponse::ResultSet(materialized) = engine.execute(sql).unwrap() else {
         panic!("expected materialized result set");
     };
@@ -16742,12 +16734,12 @@ fn streamed_probe_decimal_expression_fusion_matches_materialized_oracle() {
 #[test]
 fn left_join_build_preserved_grouped_fused_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16820,7 +16812,7 @@ fn left_join_build_preserved_grouped_fused_matches_fallback() {
     assert_eq!(by_ck[&3].1, Value::Int(1));
     assert_eq!(by_ck[&4].1, Value::Int(1));
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(fallback) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16828,7 +16820,7 @@ fn left_join_build_preserved_grouped_fused_matches_fallback() {
 
     // SUM/MIN over the probe side must be NULL for unmatched groups, and
     // HAVING over the fused aggregates must agree with the fallback.
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
     let sql2 = "SELECT /*+ HASH_JOIN(c, o) */ c.ck, SUM(o.oid) AS s, MIN(o.oid) AS m \
                 FROM c LEFT JOIN o ON c.jk = o.ck AND o.comment_flag = 0 \
                 GROUP BY c.ck \
@@ -16842,7 +16834,7 @@ fn left_join_build_preserved_grouped_fused_matches_fallback() {
         assert_eq!(row[1], Value::Null, "SUM over unmatched probe is NULL");
         assert_eq!(row[2], Value::Null, "MIN over unmatched probe is NULL");
     }
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(fallback2) = engine.execute(sql2).unwrap() else {
         panic!("expected result set");
     };
@@ -16855,12 +16847,12 @@ fn left_join_build_preserved_grouped_fused_matches_fallback() {
 #[test]
 fn left_join_unique_build_key_grouped_fused_matches_fallback() {
     let _guard = hash_join_env_lock();
-    let prior_stream_disable = std::env::var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
+    let prior_stream_disable = std::env::var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE").ok();
     let _restore_stream_disable = scopeguard_restore_env_key(
-        "MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
+        "WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE",
         prior_stream_disable,
     );
-    std::env::remove_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
+    std::env::remove_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16910,7 +16902,7 @@ fn left_join_unique_build_key_grouped_fused_matches_fallback() {
     };
     assert_eq!(c4, 0, "orderless customer must report c_count=0");
 
-    std::env::set_var("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
+    std::env::set_var("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", "1");
     let QueryResponse::ResultSet(fallback) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
@@ -16945,8 +16937,8 @@ fn bulk_insert3(engine: &StorageQueryEngine, table: &str, rows: &[(i64, i64, i64
 fn hash_join_parallel_inner_matches_serial_reference() {
     let _guard = hash_join_env_lock();
     // Low thresholds and default parallelism activate partition-parallel execution.
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -16971,7 +16963,7 @@ fn hash_join_parallel_inner_matches_serial_reference() {
     let after_parts = native_batch_hits();
 
     // Use parallelism=1 as the nonparallel reference.
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
 
     let QueryResponse::ResultSet(serial) = engine
         .execute("SELECT l.id, r.id FROM l JOIN r ON l.k = r.k ORDER BY l.id, r.id")
@@ -16980,8 +16972,8 @@ fn hash_join_parallel_inner_matches_serial_reference() {
         panic!("expected result set");
     };
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD");
 
     // Each key 0..127 appears twice on each side, giving 128*4=512 rows.
     assert_eq!(parallel.rows.len(), 512);
@@ -16997,13 +16989,13 @@ fn hash_join_parallel_inner_matches_serial_reference() {
 #[test]
 fn hash_join_parallel_residual_scalar_subquery_has_query_context() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "2");
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "10");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "2");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "10");
     // This test exercises the residual-correlated-subquery code path on
     // the parallel hash join. With scalar-subquery decorrelation (the
     // default) the correlated subquery is rewritten to a LEFT JOIN and
     // the residual disappears, so disable it here.
-    std::env::set_var("MYDB_DECORRELATE", "off");
+    std::env::set_var("WB_DECORRELATE", "off");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17034,14 +17026,14 @@ fn hash_join_parallel_residual_scalar_subquery_has_query_context() {
     let after_parts = crate::engine::executor::select::plan::HASH_JOIN_PARALLEL_PARTITIONS
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
     let QueryResponse::ResultSet(serial) = engine.execute(sql).unwrap() else {
         panic!("expected result set");
     };
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD");
-    std::env::remove_var("MYDB_DECORRELATE");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD");
+    std::env::remove_var("WB_DECORRELATE");
 
     assert_eq!(parallel.rows.len(), 300);
     assert_eq!(parallel.rows, serial.rows);
@@ -17057,8 +17049,8 @@ fn hash_join_parallel_residual_scalar_subquery_has_query_context() {
 #[test]
 fn hash_join_parallel_disabled_when_parallelism_is_one() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17083,8 +17075,8 @@ fn hash_join_parallel_disabled_when_parallelism_is_one() {
     let after_parts = crate::engine::executor::select::plan::HASH_JOIN_PARALLEL_PARTITIONS
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD");
 
     // Each key 0..99 has twenty rows per side, giving 100*400=40000.
     assert_eq!(result.rows[0][0], Value::Int(40_000));
@@ -17097,8 +17089,8 @@ fn hash_join_parallel_disabled_when_parallelism_is_one() {
 #[test]
 fn hash_join_parallel_outer_join_build_flip_unmatched_rows() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD", "100");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17123,7 +17115,7 @@ fn hash_join_parallel_outer_join_build_flip_unmatched_rows() {
         panic!("expected result set");
     };
 
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
 
     let QueryResponse::ResultSet(serial) = engine
         .execute("SELECT l.id, r.id FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.id, r.id")
@@ -17132,8 +17124,8 @@ fn hash_join_parallel_outer_join_build_flip_unmatched_rows() {
         panic!("expected result set");
     };
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM_THRESHOLD");
 
     // Each l key 1..=100 matches thirty r rows; each remaining l row emits one NULL extension.
     // Total row count is 100*30+100=3100.
@@ -17153,9 +17145,9 @@ fn hash_join_parallel_outer_join_build_flip_unmatched_rows() {
 fn hash_join_grace_spill_produces_correct_results() {
     let _guard = hash_join_env_lock();
     // Disable parallelism to test grace specifically.
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "5");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "16");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "5");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "16");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17176,9 +17168,9 @@ fn hash_join_grace_spill_produces_correct_results() {
 
     let analyze = explain_analyze_tree(&engine, "SELECT l.id, r.id FROM l JOIN r ON l.k = r.k");
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
 
     let QueryResponse::ResultSet(result) = result.unwrap() else {
         panic!("expected result set");
@@ -17199,10 +17191,10 @@ fn hash_join_grace_spill_produces_correct_results() {
 fn vector_hash_join_exact_build_overflow_spills_instead_of_leaking_control_error() {
     let _guard = hash_join_env_lock();
     let env = [
-        ("MYDB_VECTORIZED", "on"),
-        ("MYDB_VEC_HASH_JOIN", "1"),
-        ("MYDB_HASH_JOIN_MEM_LIMIT_MB", "1"),
-        ("MYDB_HASH_JOIN_PARALLELISM", "1"),
+        ("WB_VECTORIZED", "on"),
+        ("WB_VEC_HASH_JOIN", "1"),
+        ("WB_HASH_JOIN_MEM_LIMIT_MB", "1"),
+        ("WB_HASH_JOIN_PARALLELISM", "1"),
     ];
     let _restores: Vec<_> = env
         .iter()
@@ -17244,7 +17236,7 @@ fn vector_hash_join_exact_build_overflow_spills_instead_of_leaking_control_error
             panic!("expected vector result set");
         };
         let QueryResponse::ResultSet(row) =
-            with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
+            with_test_env(&[("WB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
         else {
             panic!("expected row result set");
         };
@@ -17266,20 +17258,20 @@ fn vector_hash_join_exact_build_overflow_spills_instead_of_leaking_control_error
 fn vector_grace_bloom_rejects_probe_misses_before_spill() {
     let _guard = hash_join_env_lock();
     let env = [
-        ("MYDB_VECTORIZED", "on"),
-        ("MYDB_VEC_HASH_JOIN", "1"),
+        ("WB_VECTORIZED", "on"),
+        ("WB_VEC_HASH_JOIN", "1"),
         // 100 build rows still force Grace spill. Avoid recursively spilling
         // tiny partitions: this case measures Bloom rejection, not recursion.
-        ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "25"),
-        ("MYDB_HASH_JOIN_PARALLELISM", "1"),
+        ("WB_HASH_JOIN_MAX_BUILD_ROWS", "25"),
+        ("WB_HASH_JOIN_PARALLELISM", "1"),
     ];
     let _restores: Vec<_> = env
         .iter()
         .map(|(key, _)| scopeguard_restore_env_key(key, std::env::var(key).ok()))
         .collect();
     let _bloom_restore = scopeguard_restore_env_key(
-        "MYDB_VEC_GRACE_BLOOM",
-        std::env::var("MYDB_VEC_GRACE_BLOOM").ok(),
+        "WB_VEC_GRACE_BLOOM",
+        std::env::var("WB_VEC_GRACE_BLOOM").ok(),
     );
     for (key, value) in env {
         std::env::set_var(key, value);
@@ -17305,7 +17297,7 @@ fn vector_grace_bloom_rejects_probe_misses_before_spill() {
     let sql = "SELECT /*+ HASH_JOIN(gb,gp) */ gb.k1, gp.k2 \
                FROM gb JOIN gp ON gb.k1 = gp.k1 AND gb.k2 = gp.k2 ORDER BY gb.k1";
 
-    std::env::set_var("MYDB_VEC_GRACE_BLOOM", "off");
+    std::env::set_var("WB_VEC_GRACE_BLOOM", "off");
     let before = crate::engine::executor::select::vec_bridge::VEC_HASH_JOIN_SPILL_BYTES
         .load(std::sync::atomic::Ordering::Relaxed);
     let QueryResponse::ResultSet(unfiltered) = engine.execute(sql).unwrap() else {
@@ -17315,7 +17307,7 @@ fn vector_grace_bloom_rejects_probe_misses_before_spill() {
         .load(std::sync::atomic::Ordering::Relaxed);
     let unfiltered_spill = after - before;
 
-    std::env::set_var("MYDB_VEC_GRACE_BLOOM", "on");
+    std::env::set_var("WB_VEC_GRACE_BLOOM", "on");
     let before = crate::engine::executor::select::vec_bridge::VEC_HASH_JOIN_SPILL_BYTES
         .load(std::sync::atomic::Ordering::Relaxed);
     let QueryResponse::ResultSet(filtered) = engine.execute(sql).unwrap() else {
@@ -17326,7 +17318,7 @@ fn vector_grace_bloom_rejects_probe_misses_before_spill() {
     let filtered_spill = after - before;
 
     let QueryResponse::ResultSet(row_oracle) =
-        with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
+        with_test_env(&[("WB_VECTORIZED", Some("off"))], || engine.execute(sql)).unwrap()
     else {
         panic!("expected row result set");
     };
@@ -17342,7 +17334,7 @@ fn vector_grace_bloom_rejects_probe_misses_before_spill() {
 #[test]
 fn hash_join_binary_collation_matches_row_and_vector_paths() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -17360,17 +17352,17 @@ fn hash_join_binary_collation_matches_row_and_vector_paths() {
     let sql = "SELECT /*+ HASH_JOIN(lbin,rbin) */ lbin.v \
                FROM lbin JOIN rbin ON lbin.v=rbin.v ORDER BY lbin.v";
 
-    std::env::set_var("MYDB_VEC_HASH_JOIN", "0");
+    std::env::set_var("WB_VEC_HASH_JOIN", "0");
     let QueryResponse::ResultSet(row) = engine.execute(sql).unwrap() else {
         panic!("expected row hash join result");
     };
-    std::env::set_var("MYDB_VEC_HASH_JOIN", "1");
+    std::env::set_var("WB_VEC_HASH_JOIN", "1");
     let QueryResponse::ResultSet(vector) = engine.execute(sql).unwrap() else {
         panic!("expected vector hash join result");
     };
 
-    std::env::remove_var("MYDB_VEC_HASH_JOIN");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_VEC_HASH_JOIN");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
     assert_eq!(
         row.rows, vector.rows,
         "row/vector collation semantics diverged"
@@ -17382,11 +17374,11 @@ fn hash_join_binary_collation_matches_row_and_vector_paths() {
 #[test]
 fn hash_join_hot_partition_uses_bounded_hash_chunks_not_nlj() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_VEC_HASH_JOIN", "0");
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
+    std::env::set_var("WB_VEC_HASH_JOIN", "0");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17422,11 +17414,11 @@ fn hash_join_hot_partition_uses_bounded_hash_chunks_not_nlj() {
     let chunks_after = crate::engine::executor::select::plan::HASH_JOIN_SKEW_CHUNKS
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::remove_var("MYDB_VEC_HASH_JOIN");
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_VEC_HASH_JOIN");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
     assert_eq!(result.rows.len(), 144);
     assert!(
         chunks_after > chunks_before,
@@ -17444,10 +17436,10 @@ fn hash_join_hot_partition_uses_bounded_hash_chunks_not_nlj() {
 #[test]
 fn full_hash_join_hot_partition_preserves_both_unmatched_sides() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17486,10 +17478,10 @@ fn full_hash_join_hot_partition_preserves_both_unmatched_sides() {
     let chunks_after = crate::engine::executor::select::plan::HASH_JOIN_SKEW_CHUNKS
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
 
     assert_eq!(result.rows.len(), 38, "36 matches plus two null extensions");
     assert!(result
@@ -17509,10 +17501,10 @@ fn full_hash_join_hot_partition_preserves_both_unmatched_sides() {
 #[test]
 fn hash_join_grace_recursion_repartitions_instead_of_falling_back_to_nlj() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "75");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", "4");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "75");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_MAX_DEPTH", "4");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17536,10 +17528,10 @@ fn hash_join_grace_recursion_repartitions_instead_of_falling_back_to_nlj() {
         "SELECT l.id, r.id FROM l JOIN r ON l.k = r.k ORDER BY l.id",
     );
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
 
     let QueryResponse::ResultSet(result) = result else {
         panic!("expected result set");
@@ -17566,9 +17558,9 @@ fn hash_join_grace_recursion_repartitions_instead_of_falling_back_to_nlj() {
 #[test]
 fn hash_join_grace_left_join_preserves_unmatched() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "3");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "8");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "3");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "8");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17582,9 +17574,9 @@ fn hash_join_grace_left_join_preserves_unmatched() {
 
     let result = engine.execute("SELECT l.id, r.id FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.id");
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
 
     let QueryResponse::ResultSet(result) = result.unwrap() else {
         panic!("expected result set");
@@ -17603,9 +17595,9 @@ fn hash_join_grace_left_join_preserves_unmatched() {
 #[test]
 fn hash_join_grace_cleans_up_temp_dir() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "2");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_PARTITIONS", "4");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "2");
+    std::env::set_var("WB_HASH_JOIN_GRACE_PARTITIONS", "4");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17621,9 +17613,9 @@ fn hash_join_grace_cleans_up_temp_dir() {
         .execute("SELECT COUNT(*) FROM l JOIN r ON l.k = r.k")
         .unwrap();
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_PARTITIONS");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_PARTITIONS");
 
     let tmp = crate::storage::naming::system_tmp_dir(dir.path());
     if tmp.exists() {
@@ -17643,10 +17635,10 @@ fn hash_join_grace_cleans_up_temp_dir() {
 #[test]
 fn hash_join_bloom_filter_rejects_misses() {
     let _guard = hash_join_env_lock();
-    std::env::set_var("MYDB_HASH_JOIN_PARALLELISM", "1");
+    std::env::set_var("WB_HASH_JOIN_PARALLELISM", "1");
     // The bloom is gated off for small builds by default; exercise it
     // explicitly by lowering the build-row floor to zero.
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", "0");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17699,8 +17691,8 @@ fn hash_join_bloom_filter_rejects_misses() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    std::env::remove_var("MYDB_HASH_JOIN_PARALLELISM");
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_PARALLELISM");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS");
 
     assert_eq!(result.rows.len(), 0, "should be no matches");
     assert!(
@@ -17863,7 +17855,7 @@ fn show_engine_status_reports_phase4_counters() {
     let _guard = hash_join_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected result set");
     };
@@ -17900,9 +17892,9 @@ fn show_engine_status_reports_phase4_counters() {
 #[test]
 fn adaptive_join_executes_and_records_runtime_choice() {
     let _guard = hash_join_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = scopeguard_restore_env_key("MYDB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = scopeguard_restore_env_key("WB_ADAPTIVE_JOIN", prior_adaptive);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -17939,12 +17931,12 @@ fn adaptive_join_executes_and_records_runtime_choice() {
 #[test]
 fn adaptive_hash_join_tiny_build_switches_to_nlj() {
     let _guard = hash_join_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = scopeguard_restore_env_key("MYDB_ADAPTIVE_JOIN", prior_adaptive);
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS", "64");
-    std::env::set_var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "1000000");
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = scopeguard_restore_env_key("WB_ADAPTIVE_JOIN", prior_adaptive);
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS", "64");
+    std::env::set_var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "1000000");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -17972,9 +17964,9 @@ fn adaptive_hash_join_tiny_build_switches_to_nlj() {
     let chosen_after = crate::engine::executor::select::plan::ADAPTIVE_JOIN_CHOSEN_NLJ
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS");
-    std::env::remove_var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_ADAPTIVE_JOIN_SMALL_BUILD_ROWS");
+    std::env::remove_var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS");
 
     assert_eq!(result.rows[0][0], Value::Int(60));
     assert!(
@@ -17986,13 +17978,13 @@ fn adaptive_hash_join_tiny_build_switches_to_nlj() {
 #[test]
 fn adaptive_hash_join_oversized_build_can_switch_to_nlj_before_error() {
     let _guard = hash_join_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = scopeguard_restore_env_key("MYDB_ADAPTIVE_JOIN", prior_adaptive);
-    std::env::set_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_HASH_JOIN_FALLBACK", "error");
-    std::env::set_var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "1000000");
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = scopeguard_restore_env_key("WB_ADAPTIVE_JOIN", prior_adaptive);
+    std::env::set_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_FALLBACK", "error");
+    std::env::set_var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "1000000");
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -18007,10 +17999,10 @@ fn adaptive_hash_join_oversized_build_can_switch_to_nlj_before_error() {
 
     let result = engine.execute("SELECT COUNT(*) FROM l JOIN r ON l.k = r.k");
 
-    std::env::remove_var("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_FALLBACK");
-    std::env::remove_var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS");
+    std::env::remove_var("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_FALLBACK");
+    std::env::remove_var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS");
 
     let QueryResponse::ResultSet(result) = result.unwrap() else {
         panic!("expected result set");
@@ -18021,13 +18013,13 @@ fn adaptive_hash_join_oversized_build_can_switch_to_nlj_before_error() {
 #[test]
 fn adaptive_index_nlj_executes_and_records_choice() {
     let _guard = hash_join_env_lock();
-    let prior_adaptive = std::env::var("MYDB_ADAPTIVE_JOIN").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN", "1");
-    let _restore_adaptive = scopeguard_restore_env_key("MYDB_ADAPTIVE_JOIN", prior_adaptive);
-    let prior_nlj_max = std::env::var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS").ok();
-    std::env::set_var("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "0");
+    let prior_adaptive = std::env::var("WB_ADAPTIVE_JOIN").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN", "1");
+    let _restore_adaptive = scopeguard_restore_env_key("WB_ADAPTIVE_JOIN", prior_adaptive);
+    let prior_nlj_max = std::env::var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS").ok();
+    std::env::set_var("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", "0");
     let _restore_nlj_max =
-        scopeguard_restore_env_key("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", prior_nlj_max);
+        scopeguard_restore_env_key("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", prior_nlj_max);
 
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -18077,15 +18069,15 @@ fn adaptive_index_nlj_executes_and_records_choice() {
 
 #[test]
 fn auto_parameterize_off_skips_extraction_and_lit_keyed_cache() {
-    // With MYDB_AUTO_PARAMETERIZE=off the execution path falls back to
+    // With WB_AUTO_PARAMETERIZE=off the execution path falls back to
     // Phase 1b behaviour: SQL text is the cache key, so two queries with
     // different literals do NOT share an entry. Each non-trivial SELECT
     // becomes its own plan_cache miss + insert.
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "off");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "off");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -18120,7 +18112,7 @@ fn auto_parameterize_off_skips_extraction_and_lit_keyed_cache() {
     );
 }
 
-// Lock guarding tests that mutate `MYDB_AUTO_PARAMETERIZE`. The env var
+// Lock guarding tests that mutate `WB_AUTO_PARAMETERIZE`. The env var
 // is process-global, so without serialization parallel tests would race.
 static AUTO_PARAM_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -18337,8 +18329,8 @@ fn default_safe_counter_text_shape_reuses_compiled_dml_and_checks_residual() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -18416,7 +18408,7 @@ fn default_safe_counter_text_shape_reuses_compiled_dml_and_checks_residual() {
 
 #[test]
 fn default_dml_protocol_reuse_rechecks_catalog_and_literal_domains() {
-    crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine.execute("CREATE DATABASE other_shapes").unwrap();
@@ -18470,7 +18462,7 @@ fn default_dml_protocol_reuse_rechecks_catalog_and_literal_domains() {
 
 #[test]
 fn warmed_text_shapes_keep_syntax_errors_and_delete_residuals() {
-    crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine.execute("CREATE TABLE shape_boundaries (id INT PRIMARY KEY, version INT, amount DECIMAL(10,2))").unwrap();
@@ -18522,7 +18514,7 @@ fn warmed_text_shapes_keep_syntax_errors_and_delete_residuals() {
 
 #[test]
 fn signed_numeric_text_updates_and_point_deletes_reuse_proven_shapes() {
-    crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine.execute("CREATE TABLE signed_shapes (tenant INT, id INT, balance DECIMAL(20,2), PRIMARY KEY(tenant,id))").unwrap();
@@ -18577,7 +18569,7 @@ fn signed_numeric_text_updates_and_point_deletes_reuse_proven_shapes() {
 
 #[test]
 fn bounded_multirow_text_insert_reuses_parse_and_preserves_atomic_rollback() {
-    crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine
@@ -18617,7 +18609,7 @@ fn bounded_multirow_text_insert_reuses_parse_and_preserves_atomic_rollback() {
 
 #[test]
 fn default_proven_dml_shapes_are_available_to_protocol_memos() {
-    crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+    crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         engine
@@ -18651,8 +18643,8 @@ fn default_text_insert_shape_compiles_once_without_reparsing() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -18716,8 +18708,8 @@ fn rejected_counter_probe_reuses_its_parsed_statement() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -18761,8 +18753,8 @@ fn proven_text_select_shape_reuses_parameterized_ast_without_parse() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -18952,14 +18944,14 @@ fn diagnostics_preservation_fast_prefix_matches_commented_forms() {
 
 #[test]
 fn auto_parameterize_all_runs_text_dml_correctly() {
-    // MYDB_AUTO_PARAMETERIZE=all rewrites text-protocol DML literals into
+    // WB_AUTO_PARAMETERIZE=all rewrites text-protocol DML literals into
     // late-bound placeholders. The whole INSERT → UPDATE → DELETE cycle
     // must produce exactly the same data effects as literal execution.
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "all");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "all");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19009,8 +19001,8 @@ fn auto_parameterized_text_dml_reuses_prepared_dml_shape_cache() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "all");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "all");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19062,8 +19054,8 @@ fn proven_text_dml_shape_reuses_parameterized_ast_without_parse() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "all");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "all");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19153,8 +19145,8 @@ fn auto_parameterize_all_binds_multi_statement_dml_children() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "all");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "all");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19202,8 +19194,8 @@ fn auto_parameterized_multi_statement_dml_reuses_batch_shape_cache() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "all");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "all");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19258,7 +19250,7 @@ fn auto_parameterized_multi_statement_dml_reuses_batch_shape_cache() {
 #[test]
 fn multi_statement_dml_batch_cache_engages_without_auto_param_env() {
     // The `;`-joined DML batch fast path must not depend on
-    // MYDB_AUTO_PARAMETERIZE: JDBC `rewriteBatchedStatements` clients send
+    // WB_AUTO_PARAMETERIZE: JDBC `rewriteBatchedStatements` clients send
     // these batches under default server settings, and re-parsing the
     // body per execute measured ~7.4% of TPC-C CPU. The batch vehicle
     // re-derives fingerprints internally with `Mode::All` and falls back
@@ -19267,8 +19259,8 @@ fn multi_statement_dml_batch_cache_engages_without_auto_param_env() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::remove_var("MYDB_AUTO_PARAMETERIZE");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::remove_var("WB_AUTO_PARAMETERIZE");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -19301,7 +19293,7 @@ fn multi_statement_dml_batch_cache_engages_without_auto_param_env() {
     let after_second = engine.prepared_dml_batch_cache_stats_for_tests();
     assert!(
         after_second.hits > after_first.hits,
-        "second same-shape batch should hit the cache without MYDB_AUTO_PARAMETERIZE"
+        "second same-shape batch should hit the cache without WB_AUTO_PARAMETERIZE"
     );
 
     let QueryResponse::ResultSet(result) = engine
@@ -19322,7 +19314,7 @@ fn multi_statement_dml_batch_cache_engages_without_auto_param_env() {
 
 #[test]
 fn homogeneous_point_update_batch_coalesces_physical_rows_in_autocommit_off_txn() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -19396,7 +19388,7 @@ fn homogeneous_point_update_batch_coalesces_physical_rows_in_autocommit_off_txn(
 
 #[test]
 fn homogeneous_point_update_batch_replays_scalar_prefix_on_value_error() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -19432,7 +19424,7 @@ fn homogeneous_point_update_batch_replays_scalar_prefix_on_value_error() {
 
 #[test]
 fn homogeneous_decimal_counter_batch_combines_monotonic_repeated_key() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -19489,7 +19481,7 @@ impl Drop for EnvRestore {
 }
 
 fn scopeguard_restore_env(prior: Option<String>) -> EnvRestore {
-    scopeguard_restore_env_key("MYDB_AUTO_PARAMETERIZE", prior)
+    scopeguard_restore_env_key("WB_AUTO_PARAMETERIZE", prior)
 }
 
 fn scopeguard_restore_env_key(key: &'static str, prior: Option<String>) -> EnvRestore {
@@ -19498,7 +19490,7 @@ fn scopeguard_restore_env_key(key: &'static str, prior: Option<String>) -> EnvRe
 
 #[test]
 fn auto_parameterized_limit_applies_on_window_and_derived_join_paths() {
-    // Regression (TPC-DS q12/q20/q65): with MYDB_AUTO_PARAMETERIZE=select a
+    // Regression (TPC-DS q12/q20/q65): with WB_AUTO_PARAMETERIZE=select a
     // literal `LIMIT N` is folded into a `LimitValue::Placeholder`. The window
     // executor and the derived/CTE-join row paths used to match only
     // `LimitValue::Rows(_)` and silently drop the placeholder, returning the
@@ -19506,8 +19498,8 @@ fn auto_parameterized_limit_applies_on_window_and_derived_join_paths() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20082,8 +20074,8 @@ fn auto_parameterized_selects_with_different_literals_share_one_cached_plan() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20137,8 +20129,8 @@ fn auto_parameterized_range_selects_use_literal_keyed_plan_cache() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20189,8 +20181,8 @@ fn auto_parameterized_limit_reuses_plan_within_bucket_and_returns_runtime_count(
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20282,8 +20274,8 @@ fn auto_parameterized_composite_pk_paging_keeps_ordered_index_window() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20339,8 +20331,8 @@ fn auto_parameterized_deep_offset_reuses_topwindow_with_runtime_window() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20420,8 +20412,8 @@ fn auto_parameterized_in_list_pads_to_pow2_and_returns_correct_rows() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20519,8 +20511,8 @@ fn table_scoped_ddl_evicts_only_dependent_plans() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20691,8 +20683,8 @@ fn auto_parameterized_selects_evaluate_correctly_under_late_binding() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -20845,8 +20837,8 @@ fn case_different_sql_shares_one_cached_plan() {
     let _guard = AUTO_PARAM_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-    std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+    let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+    std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
     let _restore = scopeguard_restore_env(prior);
 
     let dir = tempfile::tempdir().unwrap();
@@ -21676,8 +21668,8 @@ fn oversized_hash_semi_join_uses_keyset_not_nlj_when_residual_is_side_local() {
     engine.execute("ANALYZE TABLE parent").unwrap();
     engine.execute("ANALYZE TABLE child").unwrap();
 
-    std::env::set_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "0");
-    std::env::set_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
+    std::env::set_var("WB_HASH_JOIN_MAX_BUILD_ROWS", "0");
+    std::env::set_var("WB_HASH_JOIN_GRACE_MAX_DEPTH", "1");
 
     let QueryResponse::ResultSet(explain) = engine
         .execute(
@@ -21716,8 +21708,8 @@ fn oversized_hash_semi_join_uses_keyset_not_nlj_when_residual_is_side_local() {
          ORDER BY id",
     );
 
-    std::env::remove_var("MYDB_HASH_JOIN_MAX_BUILD_ROWS");
-    std::env::remove_var("MYDB_HASH_JOIN_GRACE_MAX_DEPTH");
+    std::env::remove_var("WB_HASH_JOIN_MAX_BUILD_ROWS");
+    std::env::remove_var("WB_HASH_JOIN_GRACE_MAX_DEPTH");
 
     let QueryResponse::ResultSet(rs) = result.unwrap() else {
         panic!("expected result set");
@@ -21844,7 +21836,7 @@ fn streaming_aggregate_handles_null_groups() {
     else {
         panic!("expected result set");
     };
-    // NULL sorts first in mydb's compare; verify three groups.
+    // NULL sorts first in wodenbase's compare; verify three groups.
     assert_eq!(rs.rows.len(), 3);
 }
 
@@ -21860,15 +21852,15 @@ fn streaming_aggregate_handles_null_groups() {
 fn inlj_secondary_intersect_results_match_filter_pass() {
     let _guard = super::super::tests::test_env_lock();
     let _left = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_LEFT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_LEFT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
     );
     let _right = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_RIGHT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_RIGHT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
     );
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
+    std::env::set_var("WB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
+    std::env::set_var("WB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
     let dir = tempfile::tempdir().unwrap();
     let engine = super::super::tests::open_test_engine(dir.path());
     engine
@@ -21955,15 +21947,15 @@ fn inlj_secondary_intersect_results_match_filter_pass() {
 fn inlj_secondary_intersect_range_residual_matches_filter_pass() {
     let _guard = super::super::tests::test_env_lock();
     let _left = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_LEFT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_LEFT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
     );
     let _right = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_RIGHT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_RIGHT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
     );
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
+    std::env::set_var("WB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
+    std::env::set_var("WB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
     let dir = tempfile::tempdir().unwrap();
     let engine = super::super::tests::open_test_engine(dir.path());
     engine
@@ -22037,15 +22029,15 @@ fn inlj_secondary_intersect_range_residual_matches_filter_pass() {
 fn inlj_secondary_intersect_low_selectivity_residual_falls_back() {
     let _guard = super::super::tests::test_env_lock();
     let _left = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_LEFT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_LEFT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_LEFT_ROWS").ok(),
     );
     let _right = scopeguard_restore_env_key(
-        "MYDB_INLJ_BATCH_MIN_RIGHT_ROWS",
-        std::env::var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
+        "WB_INLJ_BATCH_MIN_RIGHT_ROWS",
+        std::env::var("WB_INLJ_BATCH_MIN_RIGHT_ROWS").ok(),
     );
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
-    std::env::set_var("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
+    std::env::set_var("WB_INLJ_BATCH_MIN_LEFT_ROWS", "1");
+    std::env::set_var("WB_INLJ_BATCH_MIN_RIGHT_ROWS", "0");
     let dir = tempfile::tempdir().unwrap();
     let engine = super::super::tests::open_test_engine(dir.path());
     engine
@@ -22233,7 +22225,7 @@ fn information_schema_tables_reports_real_physical_sizes() {
 fn information_schema_tables_sizes_are_heap_model_and_cache_independent() {
     // Regression from the sysbench tables: after restart only PRIMARY had a
     // warm index handle, so INDEX_LENGTH omitted the cold secondary index.
-    // mydb is a heap-table engine, so DATA_LENGTH is the heap allocation and
+    // wodenbase is a heap-table engine, so DATA_LENGTH is the heap allocation and
     // INDEX_LENGTH contains both PRIMARY and secondary index files.
     let dir = tempfile::tempdir().unwrap();
     let table_schema;
@@ -22313,7 +22305,7 @@ fn information_schema_tables_sizes_are_heap_model_and_cache_independent() {
 fn information_schema_tables_data_length_includes_lob_overflow() {
     // GAP-1/GAP-2 (docs/lob-management-audit-2026-07.md): DATA_LENGTH
     // must include off-page `.lob` overflow bytes (the LOB is heap-owned row
-    // payload in mydb's heap-table model), and DATA_FREE must reflect
+    // payload in wodenbase's heap-table model), and DATA_FREE must reflect
     // reclaimable `.lob` free-list pages. Before
     // the fix, `table_stats_view` summed only heap + index pages and
     // hard-coded `data_free: 0`, so a table dominated by large LOB values
@@ -22723,7 +22715,7 @@ fn order_by_rand_snapshot_ordinal_survives_uncommitted_index_writes() {
     let seed = (10_000_000, 1_000_000);
     let query = "SELECT id FROM snapshot_ordinal_t WHERE status='ready' ORDER BY RAND() LIMIT 1";
     *reader.sysvars.rand_state.lock() = seed;
-    let oracle = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut reader, query).unwrap())
     });
     let oracle_state = *reader.sysvars.rand_state.lock();
@@ -22743,7 +22735,7 @@ fn order_by_rand_snapshot_ordinal_survives_uncommitted_index_writes() {
     *reader.sysvars.rand_state.lock() = seed;
     crate::engine::executor::select::vec_bridge::EXACT_RAND_INDEX_TOP_ONE_HITS
         .store(0, std::sync::atomic::Ordering::Relaxed);
-    let actual = with_test_env(&[("MYDB_VECTORIZED", Some("auto"))], || {
+    let actual = with_test_env(&[("WB_VECTORIZED", Some("auto"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut reader, query).unwrap())
     });
     assert_eq!(actual, oracle);
@@ -22801,14 +22793,14 @@ fn order_by_rand_snapshot_ordinal_matches_oracle_after_commit_and_rollback() {
         ] {
             let seed = (12_345, 67_890);
             *reader.sysvars.rand_state.lock() = seed;
-            let oracle = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+            let oracle = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
                 collect_select_response_rows(
                     engine.execute_with_session(&mut reader, query).unwrap(),
                 )
             });
             let oracle_state = *reader.sysvars.rand_state.lock();
             *reader.sysvars.rand_state.lock() = seed;
-            let actual = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+            let actual = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
                 collect_select_response_rows(
                     engine.execute_with_session(&mut reader, query).unwrap(),
                 )
@@ -22830,7 +22822,7 @@ fn order_by_rand_snapshot_ordinal_matches_oracle_after_commit_and_rollback() {
     let query = "SELECT id FROM ordinal_types_t WHERE tag='ready' ORDER BY RAND() LIMIT 1";
     let seed = (91_234, 56_789);
     *reader.sysvars.rand_state.lock() = seed;
-    let oracle = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_VECTORIZED", Some("off"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut reader, query).unwrap())
     });
     let state = *reader.sysvars.rand_state.lock();
@@ -22840,7 +22832,7 @@ fn order_by_rand_snapshot_ordinal_matches_oracle_after_commit_and_rollback() {
         .unwrap();
 
     *reader.sysvars.rand_state.lock() = seed;
-    let actual = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+    let actual = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
         collect_select_response_rows(engine.execute_with_session(&mut reader, query).unwrap())
     });
     assert_eq!(actual, oracle);
@@ -22926,7 +22918,7 @@ fn parenthesized_join_keeps_leaf_metadata_for_views_and_prepare() {
 
 #[test]
 fn homogeneous_point_batch_preserves_unaffected_foreign_keys_and_sparse_rows() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -22991,7 +22983,7 @@ fn homogeneous_point_batch_preserves_unaffected_foreign_keys_and_sparse_rows() {
 
 #[test]
 fn homogeneous_point_batch_without_foreign_keys_preserves_sparse_payload_and_rollback() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE sparse_batch (id INT PRIMARY KEY, n DECIMAL(12,2), payload TEXT, tag VARBINARY(32))").unwrap();
@@ -23031,7 +23023,7 @@ fn homogeneous_point_batch_without_foreign_keys_preserves_sparse_payload_and_rol
 
 #[test]
 fn homogeneous_sparse_batch_keeps_repeated_key_coalescing_and_error_prefix() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE sparse_keys (tenant INT, id VARCHAR(8), n TINYINT, payload TEXT, PRIMARY KEY(tenant,id))").unwrap();
@@ -23191,7 +23183,7 @@ fn homogeneous_sparse_batch_reprobes_when_a_unique_key_moves() {
 
 #[test]
 fn homogeneous_sparse_batch_large_distinct_and_repeated_keys() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -23249,7 +23241,7 @@ fn homogeneous_sparse_batch_large_distinct_and_repeated_keys() {
 
 #[test]
 fn homogeneous_point_batch_with_foreign_key_replays_error_prefix() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -23289,7 +23281,7 @@ fn homogeneous_point_batch_with_foreign_key_replays_error_prefix() {
 
 #[test]
 fn sparse_point_batch_keeps_volatile_assignments_on_scalar_path() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -23968,7 +23960,7 @@ fn window_cte_batch_projection_matches_spill_with_repeated_columns() {
     for expression in ["id again", "id+1 again"] {
         let sql = format!("WITH w AS (SELECT id,{expression},g,d,SUM(v) OVER (PARTITION BY g ORDER BY id ROWS UNBOUNDED PRECEDING) a,SUM(v) OVER (PARTITION BY g ORDER BY id ROWS UNBOUNDED PRECEDING) b,MAX(d) OVER (PARTITION BY g ORDER BY id ROWS UNBOUNDED PRECEDING) md FROM chunk_win) SELECT id,again,d,a,b,md FROM w WHERE id % 3 <> 0 ORDER BY id");
         let run = |threshold: &str| {
-            crate::util::env::with_vars(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some(threshold))], || {
+            crate::util::env::with_vars(&[("WB_CTE_SPILL_THRESHOLD_MB", Some(threshold))], || {
                 let budget = std::sync::Arc::new(MemBudget::new(64 * 1024 * 1024));
                 let rows = with_query_budget(budget.clone(), || {
                     collect_select_response_rows(engine.execute(&sql).unwrap())
@@ -23997,9 +23989,9 @@ fn columnar_window_parallel_sort_large_partitions_release_query_charge() {
     let run = |parallel| {
         crate::util::env::with_vars(
             &[
-                ("MYDB_WINDOW_PARALLEL", Some(parallel)),
-                ("MYDB_WINDOW_PARALLEL_MIN_ROWS", Some("0")),
-                ("MYDB_PARALLEL_DEGREE", Some("4")),
+                ("WB_WINDOW_PARALLEL", Some(parallel)),
+                ("WB_WINDOW_PARALLEL_MIN_ROWS", Some("0")),
+                ("WB_PARALLEL_DEGREE", Some("4")),
             ],
             || {
                 let budget = std::sync::Arc::new(MemBudget::new(8 * 1024 * 1024));
@@ -24199,12 +24191,11 @@ fn broad_parameterized_text_filters_keep_borrowed_decode_and_rebind() {
                         )
                     })
                 };
-                let vector =
-                    with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || rows(&mut session));
+                let vector = with_test_env(&[("WB_VECTORIZED", Some("on"))], || rows(&mut session));
                 let oracle =
-                    with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || rows(&mut session));
+                    with_test_env(&[("WB_VECTORIZED", Some("off"))], || rows(&mut session));
                 assert_eq!(vector, oracle, "{collation}, {text_type}, {values:?}");
-                let analyzed = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
+                let analyzed = with_test_env(&[("WB_VECTORIZED", Some("on"))], || {
                     with_params(params, || {
                         collect_select_response_rows(
                             engine

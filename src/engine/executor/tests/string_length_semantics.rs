@@ -3,7 +3,7 @@
 //!
 //! MySQL 8.0:
 //!  - `CHAR(N)` trims trailing pad spaces on read unless PAD_CHAR_TO_FULL_LENGTH
-//!    is enabled. mydb does not support that legacy SQL mode yet.
+//!    is enabled. wodenbase does not support that legacy SQL mode yet.
 //!    `VARCHAR(N)` keeps the exact stored text.
 //!  - `VARCHAR(N)` / `VARBINARY(N)` reject overlong inputs with
 //!    SQLSTATE `22001` (MySQL error 1406).
@@ -220,7 +220,7 @@ fn binary_right_pads_with_zero() {
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, b BINARY(4))")
         .unwrap();
-    // Use an ASCII literal so the test is independent of how mydb
+    // Use an ASCII literal so the test is independent of how wodenbase
     // currently parses `X'..'` hex literals (which it tends to treat as
     // text). The constraint we care about — right-pad to N bytes with
     // 0x00 — is the same regardless.

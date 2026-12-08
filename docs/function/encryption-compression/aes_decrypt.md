@@ -35,7 +35,7 @@ SELECT CONVERT(AES_DECRYPT(AES_ENCRYPT('mydb','secret'),'secret') USING utf8mb4)
 Result:
 
 ```text
-mydb
+wodenbase
 ```
 
 ## Notes

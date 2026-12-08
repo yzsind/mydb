@@ -93,14 +93,14 @@ pub fn set_scheduler_state(state: EventSchedulerState) {
     notify_all_schedulers();
 }
 
-/// G10: apply the start-time `MYDB_EVENT_SCHEDULER` setting
+/// G10: apply the start-time `WB_EVENT_SCHEDULER` setting
 /// (`on`/`off`/`disabled`). Unlike the runtime `SET GLOBAL
 /// event_scheduler` path, `DISABLED` is accepted here because it is a
 /// server-startup-only knob (matching MySQL's `--event-scheduler`).
 /// Called once before any scheduler worker is spawned, so it stores the
 /// state directly without waking non-existent workers.
 pub fn apply_startup_state_from_env() {
-    if let Ok(raw) = std::env::var("MYDB_EVENT_SCHEDULER") {
+    if let Ok(raw) = std::env::var("WB_EVENT_SCHEDULER") {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return;
@@ -108,7 +108,7 @@ pub fn apply_startup_state_from_env() {
         match EventSchedulerState::from_str_lenient(trimmed) {
             Some(state) => SCHEDULER_STATE.store(state as u8, Ordering::Relaxed),
             None => crate::util::logging::log_message(format!(
-                "event scheduler: ignoring invalid MYDB_EVENT_SCHEDULER='{raw}' (expected on/off/disabled)"
+                "event scheduler: ignoring invalid WB_EVENT_SCHEDULER='{raw}' (expected on/off/disabled)"
             )),
         }
     }
@@ -193,7 +193,7 @@ impl EventWorkerPool {
             let env = crate::util::env::override_snapshot();
             workers.push(
                 crate::util::thread_spawn::Builder::new()
-                    .name(format!("mydb-event-worker-{index}"))
+                    .name(format!("wodenbase-event-worker-{index}"))
                     .spawn(move || {
                         crate::util::env::with_override_snapshot(env, || {
                             event_worker_loop(worker_inner, receiver)
@@ -300,7 +300,7 @@ impl EventWorkerPool {
 }
 
 fn event_worker_count() -> usize {
-    crate::util::env::var("MYDB_EVENT_WORKERS")
+    crate::util::env::var("WB_EVENT_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|count| *count > 0)
@@ -407,7 +407,7 @@ impl EventSchedulerHandle {
         let worker = Arc::clone(&inner);
         let env = crate::util::env::override_snapshot();
         let worker = crate::util::thread_spawn::Builder::new()
-            .name("mydb-event-scheduler".to_string())
+            .name("wodenbase-event-scheduler".to_string())
             .spawn(move || crate::util::env::with_override_snapshot(env, || run_scheduler(worker)))
             .expect("failed to spawn event scheduler thread");
         EventSchedulerHandle {

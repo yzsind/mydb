@@ -43,7 +43,7 @@ class BenchmarkTests(unittest.TestCase):
             root = Path(directory)
             worker = root / "worker"
             worker.write_text("worker")
-            (root / "mydb").write_text("engine")
+            (root / "wodenbase").write_text("engine")
             cases = [dict(id=name, name=name.upper(), category="test", comparison="exact",
                           sql=f"SELECT id,{name}(x) FROM bench") for name in ["f", "g"]]
             (root / "manifest.json").write_text(json.dumps(dict(cases=cases)))
@@ -88,7 +88,7 @@ class BenchmarkTests(unittest.TestCase):
             root = Path(directory)
             worker = root / "worker"
             worker.write_text("unchanged worker")
-            (root / "mydb").write_text("frozen engine")
+            (root / "wodenbase").write_text("frozen engine")
             (root / "manifest.json").write_text(json.dumps({"cases": [{
                 "id": "a", "name": "F", "category": "test", "comparison": "exact",
                 "sql": "SELECT id,F(x) FROM bench",
@@ -127,7 +127,7 @@ class BenchmarkTests(unittest.TestCase):
                 "manifest_sha256": "same",
                 "rows": 1000000,
                 "worker_sha256": "worker",
-                "mydb_binary_sha256": "engine",
+                "wb_binary_sha256": "engine",
                 "modes": ["mysql", "serial", "parallel2"],
                 "prepared": {},
                 "warmup": 1,

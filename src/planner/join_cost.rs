@@ -376,7 +376,7 @@ pub(super) fn semi_anti_expected_inner_rows(rows_per_key: f64, residual_selectiv
     ((1.0 - (1.0 - pass).powf(candidates)) / pass).min(candidates)
 }
 
-/// In mydb the PRIMARY index is not clustered — heap rows live in a
+/// In wodenbase the PRIMARY index is not clustered — heap rows live in a
 /// separate file, so a PRIMARY probe and a same-shape secondary probe
 /// pay the same I/O. The cost model historically gave PRIMARY several
 /// "free" lanes (no large-NLJ penalty, full sequential correlation,
@@ -671,13 +671,13 @@ pub(super) fn runtime_filter_pre_apply_match_rate(
 }
 
 pub(super) fn hash_join_parallel_probe_degree_for_cost(build_rows: f64, probe_rows: f64) -> u32 {
-    if crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_DISABLE")
+    if crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_DISABLE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    let parallelism = crate::util::env::var("MYDB_HASH_JOIN_PARALLELISM")
+    let parallelism = crate::util::env::var("WB_HASH_JOIN_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&v| v >= 1)
@@ -685,11 +685,11 @@ pub(super) fn hash_join_parallel_probe_degree_for_cost(build_rows: f64, probe_ro
     if parallelism <= 1 {
         return 1;
     }
-    let threshold = crate::util::env::var("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD")
+    let threshold = crate::util::env::var("WB_HASH_JOIN_PARALLELISM_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(10_000) as f64;
-    let max_build_rows = crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_ROWS")
+    let max_build_rows = crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(8_192) as f64;
@@ -824,7 +824,7 @@ pub(super) fn inlj_outer_parallelism_for_cost(
     // ordering merely because the executor can parallelise a materialised
     // outer. Only an explicit threshold opts the CBO into that discount; the
     // default executor policy is deliberately based on actual rows at runtime.
-    let Some(threshold) = crate::util::env::var("MYDB_INLJ_OUTER_PARALLEL_THRESHOLD")
+    let Some(threshold) = crate::util::env::var("WB_INLJ_OUTER_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
     else {
@@ -845,17 +845,17 @@ pub(super) fn inlj_outer_parallelism_for_cost(
 /// WS-N7a mirrors `engine::executor::select::plan::nlj_outer_parallelism`:
 /// decide whether an NLJ runs in parallel by comparing |L|×|R| against a
 /// threshold, in sync with the executor's rule, so the planner can discount
-/// CPU + total for parallel NLJ. `MYDB_CBO_NLJ_OUTER_PARALLEL_DISCOUNT=off` disables the discount.
+/// CPU + total for parallel NLJ. `WB_CBO_NLJ_OUTER_PARALLEL_DISCOUNT=off` disables the discount.
 pub(super) fn nlj_outer_parallelism_for_cost(left_rows: f64, right_rows: f64) -> usize {
     let comparisons = (left_rows.max(0.0) as u64).saturating_mul(right_rows.max(0.0) as u64);
-    let threshold = crate::util::env::var("MYDB_NLJ_OUTER_PARALLEL_THRESHOLD")
+    let threshold = crate::util::env::var("WB_NLJ_OUTER_PARALLEL_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(10_000_000);
     if comparisons < threshold {
         return 1;
     }
-    let requested = crate::util::env::var("MYDB_NLJ_OUTER_PARALLELISM")
+    let requested = crate::util::env::var("WB_NLJ_OUTER_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| default_parallel_degree() as usize);

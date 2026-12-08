@@ -89,7 +89,7 @@ EXPRESSIONS = {
     "RTRIM": "RTRIM(s)",
     "SOUNDEX": "SOUNDEX(s)",
     "SPACE": "SPACE(id%64)",
-    "STRCMP": "STRCMP(s,'MyDB')",
+    "STRCMP": "STRCMP(s,'wodenbase')",
     "SUBSTR": "SUBSTR(s,2,8)",
     "SUBSTRING": "SUBSTRING(s,2,8)",
     "SUBSTRING_INDEX": "SUBSTRING_INDEX(s,',',2)",
@@ -338,7 +338,7 @@ def build_cases():
             )
         if function["oracle_class"] in {
             "mysql80_enterprise_contract",
-            "mydb_extension",
+            "wb_extension",
         }:
             extra["mysql_unavailable"] = function["oracle_class"]
         # Runtime probes and the official 8.0 inventory take precedence over
@@ -474,7 +474,7 @@ def build_cases():
                 name,
                 "vector",
                 expr,
-                mysql_unavailable="mydb_extension",
+                mysql_unavailable="wb_extension",
                 workload_note="column-dependent vector workload; no MySQL 8.0 equivalent",
             )
         )
@@ -602,7 +602,7 @@ def build_cases():
                 category="expressions",
                 sql="SELECT value AS id,value AS result FROM generate_series(1,1000000) AS series(value)",
                 comparison="numeric",
-                mysql_unavailable="mydb_extension",
+                mysql_unavailable="wb_extension",
             ),
             make_case(
                 "EXPR_MEMBER_OF",
@@ -728,7 +728,7 @@ def build_cases():
             sql="SELECT id,NEXTVAL('function_doc_seq') AS result FROM bench",
             setup=sequence_nominal["setup"],
             cleanup=sequence_nominal.get("cleanup", []),
-            mysql_unavailable="mydb_extension",
+            mysql_unavailable="wb_extension",
             workload_note="Checks unique values 1..N; unordered scan order does not prescribe the ID-to-sequence-value mapping.",
         )
     )
@@ -738,7 +738,7 @@ def build_cases():
             cases.append(make_case(name, 'xml', EXPRESSIONS[name], oracle_class='mysql80_community'))
     cases.append(make_case('RLS_CONTEXT', 'information-system',
                            "RLS_CONTEXT(CONCAT('bench-',CAST(id%8 AS CHAR)))",
-                           oracle_class='mydb_extension', mysql_unavailable='mydb_extension'))
+                           oracle_class='wb_extension', mysql_unavailable='wb_extension'))
     seen = set()
     for case in cases:
         if case["id"] in seen:

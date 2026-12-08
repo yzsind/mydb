@@ -6,7 +6,7 @@ query plans. Use [Hints](hints.md) for hint syntax and
 
 ## Planning and Statistics
 
-mydb selects physical plans from the SQL, schema, available indexes, statistics,
+wodenbase selects physical plans from the SQL, schema, available indexes, statistics,
 session semantics, optimizer settings, and valid hints. Plans specify access
 paths, join order and algorithms, and parallel topology. Runtime memory pressure
 can change batches, prefetching, and spill behavior within an operator.
@@ -314,7 +314,7 @@ are checked during execution; they do not leave detached query work running.
 
 ### Vectorization Boundaries
 
-`MYDB_VECTORIZED=off|on|auto` controls scalar versus vector processing without
+`WB_VECTORIZED=off|on|auto` controls scalar versus vector processing without
 changing the physical plan topology:
 
 - `off` uses scalar expression and aggregate processing within the batch
@@ -432,7 +432,7 @@ trace of the previous statement under examination.
    spill estimates.
 4. Use the trace to determine whether a candidate was never generated,
    rejected as semantically illegal, or lost the cost comparison.
-5. Diff results between `MYDB_VECTORIZED=off` and the default mode to separate
+5. Diff results between `WB_VECTORIZED=off` and the default mode to separate
    planning problems from kernel problems.
 6. If necessary, compare alternative plans with hints and record the query,
    statistics, session settings, and EXPLAIN output when reporting a problem.

@@ -149,11 +149,11 @@ fn fk_ref_lock_row_id(index_name: &str, key: &IndexKey) -> RowId {
 }
 
 /// Whether fine-grained FK reference locks are enabled (default on).
-/// `MYDB_FK_REFERENCE_LOCK=0|off|false|no` restores the legacy parent-data-row
+/// `WB_FK_REFERENCE_LOCK=0|off|false|no` restores the legacy parent-data-row
 /// shared lock — kept as a differential oracle.
 pub(crate) fn fk_reference_lock_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("MYDB_FK_REFERENCE_LOCK") {
+    *ENABLED.get_or_init(|| match std::env::var("WB_FK_REFERENCE_LOCK") {
         Ok(v) => {
             let t = v.trim().to_ascii_lowercase();
             !(t == "0" || t == "off" || t == "false" || t == "no")
@@ -167,7 +167,7 @@ pub(crate) fn fk_reference_lock_enabled() -> bool {
 /// differential oracle and for pending index-repair states.
 fn fk_ddl_index_merge_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("MYDB_FK_DDL_INDEX_MERGE") {
+    *ENABLED.get_or_init(|| match std::env::var("WB_FK_DDL_INDEX_MERGE") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "off" | "false" | "no"
@@ -177,13 +177,13 @@ fn fk_ddl_index_merge_enabled() -> bool {
 }
 
 /// Runtime override for the FK cascade depth limit, settable via
-/// `SET GLOBAL mydb_fk_max_depth = N`. `0` means "not overridden — fall back
-/// to the `MYDB_FK_MAX_DEPTH` env var (else the built-in default)". Kept as a
+/// `SET GLOBAL wb_fk_max_depth = N`. `0` means "not overridden — fall back
+/// to the `WB_FK_MAX_DEPTH` env var (else the built-in default)". Kept as a
 /// per-call env fallback (rather than a frozen cache) so tests that set the
 /// env var per process still take effect.
 static FK_MAX_DEPTH_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Max cascade depth (`mydb_fk_max_depth` sysvar / `MYDB_FK_MAX_DEPTH` env,
+/// Max cascade depth (`wb_fk_max_depth` sysvar / `WB_FK_MAX_DEPTH` env,
 /// default 64). The legacy default was 15 (matching InnoDB's
 /// `FK_MAX_CASCADE_DEL`); the visited-set guard now handles cycles precisely,
 /// so the depth limit is left as a runaway-recursion backstop and bumped to
@@ -193,20 +193,20 @@ fn fk_max_depth() -> u32 {
     if ov != 0 {
         return ov;
     }
-    std::env::var("MYDB_FK_MAX_DEPTH")
+    std::env::var("WB_FK_MAX_DEPTH")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|d| *d > 0)
         .unwrap_or(64)
 }
 
-/// Current effective FK cascade depth limit (for the `mydb_fk_max_depth`
+/// Current effective FK cascade depth limit (for the `wb_fk_max_depth`
 /// sysvar getter).
 pub(crate) fn fk_max_depth_value() -> u64 {
     fk_max_depth() as u64
 }
 
-/// Install a runtime FK cascade depth limit (`SET GLOBAL mydb_fk_max_depth`).
+/// Install a runtime FK cascade depth limit (`SET GLOBAL wb_fk_max_depth`).
 /// Clamped to at least 1 (`0` is the "not overridden" sentinel).
 pub(crate) fn set_fk_max_depth(v: u64) {
     let v = v.clamp(1, u32::MAX as u64) as u32;
@@ -1011,7 +1011,7 @@ impl Database {
     ///   * **Visited set** ([`FK_CASCADE_VISITED`]) — populated by callers
     ///     via [`fk_mark_visited`] right before re-entering the cascade for
     ///     a particular `(table, row_id)` pair. Repeated visits short-circuit.
-    ///   * **Depth limit** (`MYDB_FK_MAX_DEPTH`, default 64) — backstop for
+    ///   * **Depth limit** (`WB_FK_MAX_DEPTH`, default 64) — backstop for
     ///     runaway recursion that the visited set somehow misses. Raised
     ///     from the historical 15 because legitimate deep but acyclic
     ///     chains (M5.C5 motivating case) used to false-trip the depth limit.

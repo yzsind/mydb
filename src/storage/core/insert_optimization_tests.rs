@@ -732,7 +732,7 @@ fn concurrent_batch_insert_navigation_preserves_rollback_and_recovery() {
 
 #[test]
 fn committed_native_leaf_batches_recover_after_process_exit_without_checkpoint() {
-    const CHILD_DIR: &str = "MYDB_TEST_NATIVE_CRASH_DIR";
+    const CHILD_DIR: &str = "WB_TEST_NATIVE_CRASH_DIR";
     const TEST_NAME: &str = "storage::core::tests::insert_optimization::committed_native_leaf_batches_recover_after_process_exit_without_checkpoint";
     if let Some(path) = std::env::var_os(CHILD_DIR) {
         let path = std::path::PathBuf::from(path);

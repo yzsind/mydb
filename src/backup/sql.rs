@@ -39,9 +39,9 @@ pub(crate) fn recognizes(sql: &str) -> bool {
     [
         "BACKUP DATABASE",
         "BACKUP WAL",
-        "ALTER MYDB BACKUP",
-        "SHOW MYDB BACKUP",
-        "CANCEL MYDB BACKUP",
+        "ALTER WB BACKUP",
+        "SHOW WB BACKUP",
+        "CANCEL WB BACKUP",
     ]
     .iter()
     .any(|prefix| {
@@ -129,7 +129,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
             BackupCommand::Wal { repository }
         }
     } else if t.word("ALTER") {
-        t.expect("MYDB")?;
+        t.expect("WB")?;
         t.expect("BACKUP")?;
         t.expect("TO")?;
         let repository = t.repository()?;
@@ -203,7 +203,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
             max_pending_wal_bytes: budget,
         }
     } else if t.word("SHOW") {
-        t.expect("MYDB")?;
+        t.expect("WB")?;
         if t.word("BACKUPS") {
             t.expect("FROM")?;
             let repository = t.repository()?;
@@ -219,7 +219,7 @@ pub(crate) fn parse(sql: &str) -> Result<BackupCommand, QueryError> {
         }
     } else {
         t.expect("CANCEL")?;
-        t.expect("MYDB")?;
+        t.expect("WB")?;
         t.expect("BACKUP")?;
         let id = t.string()?;
         validate_id(&id)?;

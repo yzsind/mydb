@@ -13,7 +13,7 @@ fn fresh_audit_promotion_rejects_uncovered_current_row_before_rollback() {
     let head = db.txns.read().undo_head(writer.txn_id).unwrap();
     db.txns.write().slots.get_mut(&writer.txn_id).unwrap().undo_head.set(None);
     let err = db.rollback_all_active_replication_txns().unwrap_err();
-    assert!(err.is(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED));
+    assert!(err.is(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED));
     assert_eq!(db.txns.read().status(writer.txn_id),Some(TxnStatus::Active));
     db.txns.write().slots.get_mut(&writer.txn_id).unwrap().undo_head.set(head);
     db.rollback_all_active_replication_txns().unwrap();
@@ -22,10 +22,10 @@ fn fresh_audit_promotion_rejects_uncovered_current_row_before_rollback() {
 
 #[test]
 fn mvcc_fix_crash_child() {
-    let Ok(path) = std::env::var("MYDB_MVCC_FIX_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_MVCC_FIX_CHILD_DIR") else {
         return;
     };
-    let scenario = std::env::var("MYDB_MVCC_FIX_SCENARIO").unwrap();
+    let scenario = std::env::var("WB_MVCC_FIX_SCENARIO").unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     if scenario.starts_with("lob") {
         let db = open_lob_table(Path::new(&path), &config);
@@ -193,8 +193,8 @@ fn fix_crash_reopen(scenario: &str) {
             "storage::core::tests::mvcc_edge_tests::mvcc_fix_crash_child",
             "--nocapture",
         ])
-        .env("MYDB_MVCC_FIX_CHILD_DIR", dir.path())
-        .env("MYDB_MVCC_FIX_SCENARIO", scenario)
+        .env("WB_MVCC_FIX_CHILD_DIR", dir.path())
+        .env("WB_MVCC_FIX_SCENARIO", scenario)
         .output()
         .unwrap();
     assert!(
@@ -455,7 +455,7 @@ fn mvcc_fix_lob_update_prefix_keys_and_repeated_purge() {
 
 #[test]
 fn mvcc_fix_statement_boundary_survives_two_compactions() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let (_dir, db) = edge_db();
     db.set_undo_segment_bytes(512).unwrap();
     let writer = db.begin_dml_txn().unwrap();
@@ -522,7 +522,7 @@ fn mvcc_fix_late_registration_cache_miss_does_not_expose_writer() {
 
 #[test]
 fn mvcc_fix_compensated_lob_survives_compaction_and_reopen() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let dir = tempfile::tempdir().unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = open_lob_table(dir.path(), &config);
@@ -673,7 +673,7 @@ fn buffered_savepoint_foreign_watermark_preserves_transaction_backlink() {
 
 #[test]
 fn mvcc_fix_compaction_preserves_pending_vector_identity() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
     let (_dir, db) = edge_db();
     db.set_undo_segment_bytes(512).unwrap();
     let writer = db.begin_txn().unwrap();
@@ -839,7 +839,7 @@ fn crash_loser_buffered_insert_is_not_resurrected_by_peer_page_image() {
 /// becomes flushable again and recovery sees exactly the decided rows.
 #[test]
 fn buffered_cross_table_commit_survives_checkpoint_behind_unlogged_peer() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "1");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "1");
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let config = test_storage_config(DurabilityMode::Strict, true);
     let db = Arc::new(Database::open_with_config(dir.path(), config.clone()).unwrap());

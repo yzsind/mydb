@@ -9,10 +9,10 @@ MYSQL80_HOST="${MYSQL80_HOST:-127.0.0.1}"
 MYSQL80_PORT="${MYSQL80_PORT:-3308}"
 MYSQL80_USER="${MYSQL80_USER:-root}"
 MYSQL80_PASSWORD="${MYSQL80_PASSWORD:-}"
-MYDB_HOST="${MYDB_HOST:-127.0.0.1}"
-MYDB_PORT="${MYDB_PORT:-3307}"
-MYDB_USER="${MYDB_USER:-root}"
-MYDB_PASSWORD="${MYDB_PASSWORD:-root}"
+WB_HOST="${WB_HOST:-127.0.0.1}"
+WB_PORT="${WB_PORT:-3307}"
+WB_USER="${WB_USER:-root}"
+WB_PASSWORD="${WB_PASSWORD:-root}"
 
 mysql_for() {
     local endpoint=$1
@@ -23,9 +23,9 @@ mysql_for() {
             -u "$MYSQL80_USER" --ssl-mode=DISABLED \
             --batch --raw --skip-column-names "$@"
     else
-        MYSQL_PWD="$MYDB_PASSWORD" "$MYSQL_BIN" \
-            --protocol=TCP -h "$MYDB_HOST" -P "$MYDB_PORT" \
-            -u "$MYDB_USER" --ssl-mode=DISABLED \
+        MYSQL_PWD="$WB_PASSWORD" "$MYSQL_BIN" \
+            --protocol=TCP -h "$WB_HOST" -P "$WB_PORT" \
+            -u "$WB_USER" --ssl-mode=DISABLED \
             --batch --raw --skip-column-names "$@"
     fi
 }
@@ -36,7 +36,7 @@ if [[ "$version" != 8.0.46* ]]; then
     exit 1
 fi
 
-for endpoint in mysql mydb; do
+for endpoint in mysql wodenbase; do
     mysql_for "$endpoint" -e \
         "DROP DATABASE IF EXISTS error_diff; CREATE DATABASE error_diff"
 done
@@ -64,10 +64,10 @@ cases=(
 for test_case in "${cases[@]}"; do
     IFS='|' read -r name symbol errno state sql <<<"$test_case"
     mysql_error=$(capture_error mysql "$sql")
-    mydb_error=$(capture_error mydb "$sql")
-    if [[ "$mysql_error" != "$mydb_error" ]]; then
-        printf '%s (%s) mismatch\nMySQL: %s\nmydb:  %s\n' \
-            "$name" "$symbol" "$mysql_error" "$mydb_error" >&2
+    wb_error=$(capture_error wodenbase "$sql")
+    if [[ "$mysql_error" != "$wb_error" ]]; then
+        printf '%s (%s) mismatch\nMySQL: %s\nwodenbase:  %s\n' \
+            "$name" "$symbol" "$mysql_error" "$wb_error" >&2
         exit 1
     fi
     metadata_prefix="ERROR $errno ($state):"
@@ -83,10 +83,10 @@ CREATE TABLE warn_t(v TINYINT NOT NULL); \
 INSERT IGNORE INTO warn_t VALUES(999); \
 SHOW WARNINGS; SELECT @@warning_count"
 mysql_warning=$(mysql_for mysql error_diff -e "$warning_sql")
-mydb_warning=$(mysql_for mydb error_diff -e "$warning_sql")
-if [[ "$mysql_warning" != "$mydb_warning" ]]; then
-    printf 'warning diagnostics mismatch\nMySQL:\n%s\nmydb:\n%s\n' \
-        "$mysql_warning" "$mydb_warning" >&2
+wb_warning=$(mysql_for wodenbase error_diff -e "$warning_sql")
+if [[ "$mysql_warning" != "$wb_warning" ]]; then
+    printf 'warning diagnostics mismatch\nMySQL:\n%s\nwodenbase:\n%s\n' \
+        "$mysql_warning" "$wb_warning" >&2
     exit 1
 fi
 

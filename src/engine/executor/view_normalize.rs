@@ -347,7 +347,7 @@ fn render_order_by(
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
         if item.nulls_first.is_some() {
-            // Explicit NULLS FIRST/LAST is a mydb extension MySQL rejects; bail
+            // Explicit NULLS FIRST/LAST is a wodenbase extension MySQL rejects; bail
             // so we never emit a non-round-trippable view body.
             return Err(());
         }

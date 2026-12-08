@@ -64,7 +64,7 @@ static ACTOR_DEFAULT_FAST: AtomicU8 = AtomicU8::new(0b111);
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_PERFORMANCE_SCHEMA")
+        std::env::var("WB_PERFORMANCE_SCHEMA")
             .ok()
             .as_deref()
             .map(|value| {
@@ -78,7 +78,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn configured_i64(name: &str, default: i64) -> i64 {
-    let env_name = format!("MYDB_{}", name.to_ascii_uppercase());
+    let env_name = format!("WB_{}", name.to_ascii_uppercase());
     std::env::var(env_name)
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
@@ -359,7 +359,7 @@ fn setup_capacity_bytes() -> usize {
 
 // ---------------------------------------------------------------------------
 // Defaults — mirror MySQL 8.0's initial performance_schema configuration.
-// ENABLED values reflect what mydb actually collects today (global/thread
+// ENABLED values reflect what wodenbase actually collects today (global/thread
 // instrumentation on; event/digest consumers off until instrumentation lands),
 // rather than overclaiming coverage.
 // ---------------------------------------------------------------------------

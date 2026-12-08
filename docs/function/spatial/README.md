@@ -175,7 +175,7 @@ ellipsoidal/geodesic calculations.
 WKT/WKB constructors accept optional srid (default 0) and an axis-order option:
 axis-order=srid-defined, axis-order=lat-long or axis-order=long-lat. Invalid options
 are rejected. The constructor's requested type must match its WKT/WKB type.
-WKB contains standard geometry bytes; mydb's internal geometry bytes additionally
+WKB contains standard geometry bytes; wodenbase's internal geometry bytes additionally
 carry SRID metadata and are not interchangeable with a bare WKB payload.
 
 EPSG:4326 WKT uses latitude/longitude by default; GeoJSON coordinate arrays use

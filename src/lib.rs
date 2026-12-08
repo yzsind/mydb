@@ -14,7 +14,7 @@ static TEST_ALLOCATOR: crate::util::mapped_alloc::MappedSystem =
 
 // Reuse nextest's already-built library test executable for fixture setup.
 #[cfg(test)]
-extern crate self as mydb;
+extern crate self as wodenbase;
 #[cfg(test)]
 mod test_seed_setup;
 

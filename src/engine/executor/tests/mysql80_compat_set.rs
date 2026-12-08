@@ -11,7 +11,7 @@
 //! P1 G9: SET var=DEFAULT restores the compiled default.
 //! P1 G16: system-variable multiassignment is atomic; any failure leaves all unchanged.
 //! P2 G11: explicitly reject SET RESOURCE GROUP.
-//! P2 G12: MYDB_SYSVAR_UNKNOWN defaults to warn, with error/ignore configuration.
+//! P2 G12: WB_SYSVAR_UNKNOWN defaults to warn, with error/ignore configuration.
 //! P2 G17: explicitly reject PostgreSQL SET TIME ZONE syntax.
 //!
 //! Assert protocol-visible error/warning codes, value round trips, and file contents.
@@ -140,12 +140,7 @@ fn set_persist_unknown_var_errors_regardless_of_policy() {
     // must surface as 1193 (MySQL behaviour) — the file is the authority,
     // and silently dropping the assignment would mask config drift on the
     // next restart.
-    let err = exec(
-        &engine,
-        &mut session,
-        "SET PERSIST mydb_no_such_variable = 1",
-    )
-    .unwrap_err();
+    let err = exec(&engine, &mut session, "SET PERSIST wb_no_such_variable = 1").unwrap_err();
     assert_eq!(err.code(), 1193, "PERSIST unknown var must be 1193");
 }
 
@@ -652,11 +647,11 @@ fn multi_assignment_system_var_atomic_on_validation_failure() {
     // Multi-assignment where the SECOND assignment is invalid (unknown
     // var with strict policy). With error policy active, the whole
     // statement must fail and the FIRST assignment must NOT take effect.
-    std::env::set_var("MYDB_SYSVAR_UNKNOWN_TEST_ONCE", "error");
+    std::env::set_var("WB_SYSVAR_UNKNOWN_TEST_ONCE", "error");
     let err = exec(
         &engine,
         &mut session,
-        "SET autocommit = 0, mydb_no_such_thing = 0",
+        "SET autocommit = 0, wb_no_such_thing = 0",
     );
     // The dispatcher's static cached policy is `warn` for the default
     // process; if so, the assignment lands the autocommit change AND
@@ -805,7 +800,7 @@ fn set_global_net_timeouts_take_effect_live() {
     );
 
     // MySQL parity: the SQL minimum for net_write_timeout is 1 — 0 is not
-    // settable through SET (it is only reachable via MYDB_NET_WRITE_TIMEOUT
+    // settable through SET (it is only reachable via WB_NET_WRITE_TIMEOUT
     // to disable the timer, exercised at the packet layer).
     let err = exec(&engine, &mut session, "SET GLOBAL net_write_timeout = 0").unwrap_err();
     assert_eq!(err.code(), 1231);

@@ -1,9 +1,0 @@
-[mydb]
-port = 8738
-data_dir = ./data
-memory_target = 1G
-parallel_degree = 4
-# Estimated plan Cost.total thresholds; restart required.
-workload_priority_enabled = ON
-workload_high_cost_limit = 100
-workload_normal_cost_limit = 10000

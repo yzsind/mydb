@@ -1,4 +1,4 @@
--- TPC-DS Query 99 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 99 (adapted for DuckDB from the wodenbase suite)
 select
    substr(w_warehouse_name,1,20)
   ,sm_type

@@ -13,7 +13,7 @@
 //! score(D) = Σ_t  IDF(t) · ( tf · (k1 + 1) )
 //!                          / ( tf + k1 · (1 - b + b · |D| / avgdl) )
 //! ```
-//! `k1` / `b` come from `MYDB_FT_BM25_K1` (default 1.2) / `MYDB_FT_BM25_B` (default 0.75).
+//! `k1` / `b` come from `WB_FT_BM25_K1` (default 1.2) / `WB_FT_BM25_B` (default 0.75).
 
 use std::sync::OnceLock;
 
@@ -31,12 +31,12 @@ impl Default for Bm25Params {
 }
 
 impl Bm25Params {
-    /// Reads one set of parameters from the `MYDB_FT_BM25_*` env vars (bypasses the global cache, easy to override in tests).
+    /// Reads one set of parameters from the `WB_FT_BM25_*` env vars (bypasses the global cache, easy to override in tests).
     pub fn from_env() -> Self {
         let default = Bm25Params::default();
         Bm25Params {
-            k1: parse_env_f64("MYDB_FT_BM25_K1", default.k1).max(0.0),
-            b: parse_env_f64("MYDB_FT_BM25_B", default.b).clamp(0.0, 1.0),
+            k1: parse_env_f64("WB_FT_BM25_K1", default.k1).max(0.0),
+            b: parse_env_f64("WB_FT_BM25_B", default.b).clamp(0.0, 1.0),
         }
     }
 }

@@ -30,7 +30,7 @@ string instead of embedding it as a JSON scalar.
 SELECT JSON_QUOTE('mydb');
 ```
 
-Result: "mydb"
+Result: "wodenbase"
 
 ## Notes
 

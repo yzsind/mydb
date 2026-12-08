@@ -197,7 +197,7 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
 
 fn format_generated(contents: &str) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!(
-        "mydb-error-catalog-{}-{}.rs",
+        "wodenbase-error-catalog-{}-{}.rs",
         std::process::id(),
         VERSION.replace('.', "_")
     ));

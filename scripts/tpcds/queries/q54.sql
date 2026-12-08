@@ -1,4 +1,4 @@
--- TPC-DS Query 54 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 54 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with my_customers as (
  select distinct c_customer_sk
         , c_current_addr_sk

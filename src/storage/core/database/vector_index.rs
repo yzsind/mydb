@@ -73,7 +73,7 @@ impl HnswBuildMemoryLease {
                 charge: Some(charge),
             }),
             Err(error) => {
-                if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+                if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
                     eprintln!("[hnsw] streaming reservation refused: {error}");
                 }
                 let _ = buffer_pool.set_capacity(old_capacity_pages, Duration::from_secs(30));
@@ -173,7 +173,7 @@ impl HnswBuildMemoryLease {
 impl Drop for HnswBuildMemoryLease {
     fn drop(&mut self) {
         // Return scratch first so restoring the buffer capacity can never make
-        // the two categories overlap above MYDB_MEMORY_TARGET.
+        // the two categories overlap above WB_MEMORY_TARGET.
         self.charge.take();
         if let Err(err) = self
             .buffer_pool
@@ -193,11 +193,11 @@ enum HnswColdBuildMode {
     ChunkedPaged,
 }
 
-/// Vector-index storage backend, selected per-process by `MYDB_VECTOR_STORAGE`.
+/// Vector-index storage backend, selected per-process by `WB_VECTOR_STORAGE`.
 /// **`paged` is the default** (2026-06): the graph lives in the buffer pool
 /// (`.hvec`) so a vector index is demand-paged (larger-than-memory) and
 /// crash-safe through the physical WAL, exactly like the heap/B-tree. Set
-/// `MYDB_VECTOR_STORAGE=memory` to opt back into the in-memory slab graph +
+/// `WB_VECTOR_STORAGE=memory` to opt back into the in-memory slab graph +
 /// `.hnsw` snapshot — faster when the whole index fits in RAM, but bounded by
 /// memory and rebuilt (not WAL-recovered) on restart.
 ///
@@ -206,14 +206,14 @@ enum HnswColdBuildMode {
 /// dropped/rebuilt.
 fn vector_storage_paged() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_VECTOR_STORAGE").ok().as_deref(),
+        crate::util::env::var("WB_VECTOR_STORAGE").ok().as_deref(),
         Some("memory" | "MEMORY" | "mem" | "slab" | "hnsw")
     )
 }
 
 /// Resolve IVF build/query parameters: index COMMENT tokens
 /// (`NLIST=`/`NPROBE=`/`KMEANS_ITERS=`/`TRAIN_SAMPLE=`) take priority, then
-/// env-var build defaults (`MYDB_IVF_*`), then the built-in defaults. `nlist=0`
+/// env-var build defaults (`WB_IVF_*`), then the built-in defaults. `nlist=0`
 /// means "auto (√N)". Query-time nprobe is resolved separately from the
 /// live session, hint and per-index metadata.
 fn ivf_params_from_meta(meta: &crate::storage::schema::VectorIndexMeta) -> IvfParams {
@@ -228,19 +228,19 @@ fn ivf_params_from_meta(meta: &crate::storage::schema::VectorIndexMeta) -> IvfPa
 }
 
 /// Stale-ratio threshold at which background maintenance reclaims a graph's
-/// tombstones. Overridden by `MYDB_HNSW_COMPACT_RATIO`. 20% mirrors the
+/// tombstones. Overridden by `WB_HNSW_COMPACT_RATIO`. 20% mirrors the
 /// design doc's recommendation.
 pub(crate) const DEFAULT_HNSW_COMPACT_RATIO: f64 = 0.20;
 /// Absolute tombstone count that triggers compaction even when the ratio
 /// gate hasn't fired (huge graphs with a few percent stale still have
-/// millions of dead neighbours). Overridden by `MYDB_HNSW_COMPACT_ABSOLUTE`.
+/// millions of dead neighbours). Overridden by `WB_HNSW_COMPACT_ABSOLUTE`.
 pub(crate) const DEFAULT_HNSW_COMPACT_ABSOLUTE: u32 = 100_000;
 
 /// Preload mode: `eager` opens every vector index and prepares its
 /// governed query accelerator before accepting user queries; `lazy` (default) defers
-/// this work to the first query. Reads `MYDB_HNSW_PRELOAD`.
+/// this work to the first query. Reads `WB_HNSW_PRELOAD`.
 fn hnsw_preload_eager() -> bool {
-    match std::env::var("MYDB_HNSW_PRELOAD") {
+    match std::env::var("WB_HNSW_PRELOAD") {
         Ok(v) => !matches!(
             v.as_str(),
             "lazy" | "LAZY" | "0" | "off" | "OFF" | "false" | "FALSE"
@@ -254,30 +254,30 @@ fn hnsw_build_on_ddl_enabled() -> bool {
     true
 }
 
-/// `MYDB_HNSW_COMPACT_DISABLE=1` short-circuits the checkpoint compaction
+/// `WB_HNSW_COMPACT_DISABLE=1` short-circuits the checkpoint compaction
 /// pass — used by tests that want to assert tombstone accumulation in
 /// isolation.
 fn hnsw_compact_disabled() -> bool {
-    match std::env::var("MYDB_HNSW_COMPACT_DISABLE") {
+    match std::env::var("WB_HNSW_COMPACT_DISABLE") {
         Ok(v) => matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"),
         Err(_) => false,
     }
 }
 
-/// Stale-ratio gate read from `MYDB_HNSW_COMPACT_RATIO`. <= 0 forces
+/// Stale-ratio gate read from `WB_HNSW_COMPACT_RATIO`. <= 0 forces
 /// compaction whenever any tombstone exists; > 1 effectively disables
 /// the ratio gate (the absolute gate can still fire).
 fn hnsw_compact_ratio() -> f64 {
-    std::env::var("MYDB_HNSW_COMPACT_RATIO")
+    std::env::var("WB_HNSW_COMPACT_RATIO")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(DEFAULT_HNSW_COMPACT_RATIO)
 }
 
-/// Absolute tombstone-count gate from `MYDB_HNSW_COMPACT_ABSOLUTE`.
+/// Absolute tombstone-count gate from `WB_HNSW_COMPACT_ABSOLUTE`.
 fn hnsw_compact_absolute() -> u32 {
-    std::env::var("MYDB_HNSW_COMPACT_ABSOLUTE")
+    std::env::var("WB_HNSW_COMPACT_ABSOLUTE")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(DEFAULT_HNSW_COMPACT_ABSOLUTE)
@@ -289,19 +289,19 @@ fn hnsw_compact_absolute() -> u32 {
 /// modestly — 16 pages × ~100 rows ≈ 1600 inserts per worker.
 const HNSW_BUILD_MIN_PAGES_PER_WORKER: u64 = 16;
 
-/// Resolved minimum pages-per-worker. `MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER`
+/// Resolved minimum pages-per-worker. `WB_HNSW_BUILD_MIN_PAGES_PER_WORKER`
 /// overrides the compile-time default; this is undocumented in the GUC
 /// table (the design doc fixes the threshold) but lets tests force the
 /// parallel branch on heaps that would otherwise stay serial.
 fn hnsw_build_min_pages_per_worker() -> u64 {
-    std::env::var("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER")
+    std::env::var("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(HNSW_BUILD_MIN_PAGES_PER_WORKER)
 }
 
-/// Hard upper bound on `MYDB_HNSW_BUILD_THREADS`. Picked so that even a
+/// Hard upper bound on `WB_HNSW_BUILD_THREADS`. Picked so that even a
 /// huge host can't oversubscribe the process — the M3 per-node latches
 /// scale to tens of threads, but the design doc's win lands inside this
 /// range and going wider hurts the small-table case (chunk pages divide
@@ -309,7 +309,7 @@ fn hnsw_build_min_pages_per_worker() -> u64 {
 const HNSW_BUILD_MAX_THREADS: usize = 32;
 
 /// Worker count for the parallel cold-build path. Reads
-/// `MYDB_HNSW_BUILD_THREADS`; default is all available cores, clamped to
+/// `WB_HNSW_BUILD_THREADS`; default is all available cores, clamped to
 /// `[1, HNSW_BUILD_MAX_THREADS]`. CREATE INDEX is synchronous and the measured
 /// 10-core optimum uses all ten cores; reserving one core stretched the 100k ×
 /// 768 topology phase by ~40%. A value of 0
@@ -323,7 +323,7 @@ const HNSW_BUILD_MAX_THREADS: usize = 32;
 /// a 10-core M4, 20k vectors: 128d build 3.4 s→0.74 s, 768d 20.6 s→4.1 s —
 /// beating pgvector's 0.80 s / 9.67 s respectively.)
 fn hnsw_build_threads() -> usize {
-    if let Ok(raw) = std::env::var("MYDB_HNSW_BUILD_THREADS") {
+    if let Ok(raw) = std::env::var("WB_HNSW_BUILD_THREADS") {
         if let Ok(v) = raw.parse::<usize>() {
             return v.min(HNSW_BUILD_MAX_THREADS);
         }
@@ -349,7 +349,7 @@ fn hnsw_positive_mb_env(name: &str) -> Result<Option<usize>, QueryError> {
 }
 
 fn hnsw_bulk_memory_budget_bytes() -> Result<u64, QueryError> {
-    if let Some(bytes) = hnsw_positive_mb_env("MYDB_HNSW_BULK_MEMORY_MB")? {
+    if let Some(bytes) = hnsw_positive_mb_env("WB_HNSW_BULK_MEMORY_MB")? {
         return Ok(bytes as u64);
     }
     // The direct transcriber owns one f32 graph, its SQ8 navigation arena and
@@ -364,7 +364,7 @@ fn hnsw_bulk_memory_budget_bytes() -> Result<u64, QueryError> {
 }
 
 fn hnsw_chunked_scratch_cap(target_bytes: usize) -> usize {
-    // The ordinary buffer pool owns 60% of MYDB_MEMORY_TARGET. Let a
+    // The ordinary buffer pool owns 60% of WB_MEMORY_TARGET. Let a
     // low-memory cold build borrow at most another 30%, leaving the governor's
     // remaining 10% envelope untouched. HnswBuildMemoryLease still shrinks the
     // live buffer pool first and atomically reserves the resulting scratch, so
@@ -399,11 +399,11 @@ fn hnsw_preferred_cold_build_mode(
 /// page (a 768-d row is ~3 KiB), so even a handful of pages is real work;
 /// the floor only exists to keep `thread::scope` spawn/join off the
 /// critical path for tiny tables. Overridden by
-/// `MYDB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER`.
+/// `WB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER`.
 const VECTOR_BRUTE_MIN_PAGES_PER_WORKER: u64 = 8;
 
 fn vector_brute_min_pages_per_worker() -> u64 {
-    std::env::var("MYDB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER")
+    std::env::var("WB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|v| *v > 0)
@@ -411,20 +411,20 @@ fn vector_brute_min_pages_per_worker() -> u64 {
 }
 
 /// Worker count for the parallel brute-force KNN scan. Reads
-/// `MYDB_VECTOR_BRUTE_THREADS`; default `cores - 1` clamped to
-/// `[1, HNSW_BUILD_MAX_THREADS]`. The global `MYDB_PARALLEL_DISABLE` escape
+/// `WB_VECTOR_BRUTE_THREADS`; default `cores - 1` clamped to
+/// `[1, HNSW_BUILD_MAX_THREADS]`. The global `WB_PARALLEL_DISABLE` escape
 /// hatch forces the single-threaded path (parity with the rest of the
 /// executor's parallel operators). pgvector runs a KNN seq scan
 /// single-threaded by default, so fanning the scan across cores is the
 /// decisive lever for the no-index path.
 fn vector_brute_scan_threads() -> usize {
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
+    if crate::util::env::var("WB_PARALLEL_DISABLE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {
         return 1;
     }
-    if let Ok(raw) = std::env::var("MYDB_VECTOR_BRUTE_THREADS") {
+    if let Ok(raw) = std::env::var("WB_VECTOR_BRUTE_THREADS") {
         if let Ok(v) = raw.parse::<usize>() {
             return v.clamp(1, HNSW_BUILD_MAX_THREADS);
         }
@@ -692,7 +692,7 @@ impl Database {
         bytes: &'a [u8],
     ) -> Result<(&'a [u8], &'a [u8]), QueryError> {
         if bytes.len() < 64
-            || &bytes[..8] != b"MYDBIDX2"
+            || &bytes[..8] != b"WBIDX2\0\0"
             || crc32fast::hash(&bytes[..40])
                 != u32::from_le_bytes(
                     bytes[40..44]
@@ -906,11 +906,11 @@ impl Database {
             }
             Ok(false)
         })?;
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!("[quantization] training scan: {:?}", started.elapsed());
         }
         let model = trainer.finish()?;
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!("[quantization] training total: {:?}", started.elapsed());
         }
         Ok(model)
@@ -1103,7 +1103,7 @@ impl Database {
                         )?;
                         graph.import_resident_layout(&topology, vids)?;
                         used_parallel = true;
-                        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+                        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
                             eprintln!("[hnsw] native resident topology: {:?}", started.elapsed());
                         }
                     }
@@ -1143,7 +1143,7 @@ impl Database {
                         graph.import_bulk_layout(&build.graph, vids)?;
                         drop(build);
                         used_parallel = true;
-                        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+                        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
                             eprintln!("[hnsw] native bounded materialize: {:?}", started.elapsed());
                         }
                     }
@@ -1255,7 +1255,7 @@ impl Database {
             .vector
             .as_ref()
             .is_some_and(|v| v.quantization.enabled());
-        let timing = std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some();
+        let timing = std::env::var_os("WB_HNSW_BUILD_TIMING").is_some();
         let mut phase_start = std::time::Instant::now();
         let mut phase = |name: &str| {
             if timing {
@@ -1551,7 +1551,7 @@ impl Database {
         })?;
         found.ok_or_else(|| {
             crate::engine::vector::VectorError::Unsupported(
-                "paged HNSW (MYDB_VECTOR_STORAGE=paged) requires a declared VECTOR(n) \
+                "paged HNSW (WB_VECTOR_STORAGE=paged) requires a declared VECTOR(n) \
                  dimension or a non-empty table to infer it from"
                     .to_string(),
             )
@@ -1805,7 +1805,7 @@ impl Database {
             crate::engine::memory_reclaimer::release_allocator_cached_memory();
             self.buffer_pool.reclaim_worker_allocators();
         }
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!(
                 "[hnsw] bounded encode: rows={} reserved={} mapped_codes={} compact_links={} workers={} stride={} elapsed={:?}",
                 stats.rows(),
@@ -1825,7 +1825,7 @@ impl Database {
         if let Some(charge) = &mut lease.charge {
             charge.shrink(released_codes);
         }
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!("[hnsw] bounded link: {:?}", started.elapsed());
         }
         Ok(Some(BoundedHnswBuild {
@@ -2164,7 +2164,7 @@ impl Database {
 
         paged.file().advance_coverage(txn.snapshot_scn);
         paged.begin_bulk_build();
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let total_started = Instant::now();
         let threads = hnsw_build_threads();
         let (metric, m, ef_construction) = paged.memory_build_params();
@@ -2201,7 +2201,7 @@ impl Database {
         }
         if stats.dim() != paged.dim() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH,
                 format!(
                     "HNSW build observed dimension {} but index expects {}",
                     stats.dim(),
@@ -2214,19 +2214,19 @@ impl Database {
         // vector, so the first query never performs an index-wide arena scan.
         paged.install_build_navigation(&stats)?;
 
-        let raw_mode = std::env::var("MYDB_HNSW_BULK_MODE")
+        let raw_mode = std::env::var("WB_HNSW_BULK_MODE")
             .unwrap_or_else(|_| "auto".to_string())
             .to_ascii_lowercase();
         if !matches!(raw_mode.as_str(), "auto" | "memory" | "chunked" | "stream") {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                format!("invalid MYDB_HNSW_BULK_MODE value '{raw_mode}'"),
+                format!("invalid WB_HNSW_BULK_MODE value '{raw_mode}'"),
             ));
         }
         let budget = hnsw_bulk_memory_budget_bytes()?
             .min(crate::engine::executor::mem_budget::memory_target_bytes() as u64)
             as usize;
-        let _ = hnsw_positive_mb_env("MYDB_HNSW_BUILD_CACHE_MB")?;
+        let _ = hnsw_positive_mb_env("WB_HNSW_BUILD_CACHE_MB")?;
         let compact_bytes = stats.estimated_bytes(m, threads);
         let exact_vectors = stats
             .rows()
@@ -2284,7 +2284,7 @@ impl Database {
                 } else if raw_mode == "memory" {
                     return Err(error(
                         crate::error::catalog::ER_OUTOFMEMORY,
-                        "HNSW full-memory build cannot reserve memory within MYDB_MEMORY_TARGET",
+                        "HNSW full-memory build cannot reserve memory within WB_MEMORY_TARGET",
                     ));
                 } else {
                     HnswColdBuildMode::ChunkedPaged
@@ -2599,7 +2599,7 @@ impl Database {
         threads: usize,
     ) -> Result<HnswChunkBuildStats, QueryError> {
         let target = crate::engine::executor::mem_budget::memory_target_bytes();
-        let explicit_cache = hnsw_positive_mb_env("MYDB_HNSW_BUILD_CACHE_MB")?;
+        let explicit_cache = hnsw_positive_mb_env("WB_HNSW_BUILD_CACHE_MB")?;
         let mut scratch_bytes = hnsw_bulk_memory_budget_bytes()?
             .min(hnsw_chunked_scratch_cap(target) as u64)
             .max((8 * 1024 * 1024) as u64) as usize;
@@ -2612,7 +2612,7 @@ impl Database {
             if scratch_bytes <= 8 * 1024 * 1024 {
                 return Err(error(
                     crate::error::catalog::ER_OUTOFMEMORY,
-                    "HNSW chunked build cannot reserve its minimum scratch within MYDB_MEMORY_TARGET",
+                    "HNSW chunked build cannot reserve its minimum scratch within WB_MEMORY_TARGET",
                 ));
             }
             scratch_bytes = (scratch_bytes / 2).max(8 * 1024 * 1024);
@@ -2677,7 +2677,7 @@ impl Database {
         // least 4 MiB of the shared cache envelope per worker.
         let cache_limited_threads = (cache_bytes / (4 * 1024 * 1024)).max(1);
         let chunk_threads = threads.min(cache_limited_threads);
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!("[paged] chunk reservation: rows={} chunk_rows={} workers={} scratch={} cache={} buffer_pages={} controlled={:?} private={:?}", stats.rows(), chunk_rows, chunk_threads, scratch_bytes, cache_bytes, self.buffer_pool.capacity_pages(), crate::engine::executor::mem_budget::controlled_memory_snapshot(), crate::engine::memory_reclaimer::current_private_footprint_bytes());
         }
         let mut session = paged.build_session(
@@ -2719,7 +2719,7 @@ impl Database {
             crate::engine::memory_reclaimer::reclaim_bulk_operation_pressure();
             chunks += 1;
         }
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!(
                 "[paged] chunked build: rows={} chunks={} chunk_rows={} workers={} reserved={} cache={}",
                 stats.rows(),
@@ -2855,7 +2855,7 @@ impl Database {
         // nodes (snapshot loaded → catch-up) must link *new* rows incrementally
         // so `link_all` doesn't double-wire the loaded ones.
         if graph.node_count() == 0 {
-            let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+            let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
             let t_a = std::time::Instant::now();
             self.vector_graph_append_from_heap(table, txn, storage_id, cols, graph, threads)?;
             if timing {
@@ -3071,7 +3071,7 @@ impl Database {
     /// [`Self::scan_rows_payloads_streaming_range`]. For an unpartitioned
     /// heap the page range is split across `vector_brute_scan_threads()`
     /// workers (each with a private `BruteTopK`, merged at the end) — pgvector
-    /// runs its KNN seq scan single-threaded, so this is where mydb pulls
+    /// runs its KNN seq scan single-threaded, so this is where wodenbase pulls
     /// ahead.
     pub(crate) fn vector_brute_knn(
         &self,
@@ -3235,7 +3235,7 @@ impl Database {
             )
             && metric == vector::Metric::L2
             && vector::distance::brute_sme_enabled();
-        let sme_batch_rows = std::env::var("MYDB_VECTOR_BRUTE_SME_BATCH_ROWS")
+        let sme_batch_rows = std::env::var("WB_VECTOR_BRUTE_SME_BATCH_ROWS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(512)
@@ -3941,7 +3941,7 @@ impl Database {
         let dim = graph.dim();
         if dim != 0 && dim != query.dimension as usize {
             return Err(error(
-                crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH,
                 format!(
                     "query vector has {} dimensions but index '{}' is {}-dimensional",
                     query.len(),
@@ -4000,7 +4000,7 @@ impl Database {
                 memory.validate_insert_dimension(actual)?;
             } else if graph.dim() != actual {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                    crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                     format!(
                         "vector index '{}' dimension mismatch: expected {}, got {actual}",
                         index.name,
@@ -4054,7 +4054,7 @@ impl Database {
         Ok(())
     }
 
-    /// Note an UPDATE to every *warm* vector graph on `table`. mydb updates a
+    /// Note an UPDATE to every *warm* vector graph on `table`. wodenbase updates a
     /// row in place (same `RowId` + undo chain), so — unlike an append-only
     /// store — the new vector does not re-enter via the INSERT path. When the
     /// vector column actually changed, tombstone every existing node keyed
@@ -4827,7 +4827,7 @@ impl Database {
 
     /// Snapshot runtime stats for every *warm* vector index, aggregated across
     /// per-partition graphs and keyed by `(table_id, normalized_index_name)`.
-    /// Drives `information_schema.MYDB_VECTOR_INDEXES` and the SHOW ENGINE HNSW
+    /// Drives `information_schema.WB_VECTOR_INDEXES` and the SHOW ENGINE HNSW
     /// section. Cold (never-queried) indexes don't appear — the view joins this
     /// against the catalog and reports them as `IS_LOADED = 0`. Takes only the
     /// `vector_indexes` read lock; never builds a graph.
@@ -5263,7 +5263,7 @@ impl Database {
                 .iter()
                 .find(|index| index.name.eq_ignore_ascii_case(index_name))
                 .ok_or_else(|| std::io::Error::other("snapshot index definition is missing"))?;
-            let mut identity = b"MYDBIDX2".to_vec();
+            let mut identity = b"WBIDX2\0\0".to_vec();
             for value in [
                 storage_id,
                 table.active_generation.max(1),
@@ -5528,7 +5528,7 @@ impl Database {
     }
 
     /// Test helper: warm every Public HNSW graph synchronously regardless
-    /// of `MYDB_HNSW_PRELOAD`. Wraps the eager-preload walk so unit tests
+    /// of `WB_HNSW_PRELOAD`. Wraps the eager-preload walk so unit tests
     /// can populate `vector_indexes` without relying on the fast-path
     /// bypass that turns ORDER BY DISTANCE LIMIT k into a brute-force
     /// scan (which never visits `vector_graph_get_or_build`).

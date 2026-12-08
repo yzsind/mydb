@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn record_helpers_accumulate_into_global_counters() {
         // N-4 - validate the shorthand wrappers reach the global
-        // counters surfaced via SHOW ENGINE MYDB STATUS. We can't
+        // counters surfaced via SHOW ENGINE WB STATUS. We can't
         // reset the counters from tests (they're process-global),
         // so the test asserts on delta rather than absolute value.
         let before_w = crate::storage::spill_bytes_written();

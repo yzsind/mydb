@@ -1,7 +1,7 @@
 use super::*;
 fn test_master_key() -> crate::util::env::ScopedVars {
     crate::util::env::scoped_vars(&[(
-        "MYDB_REST_ENCRYPT_KEY",
+        "WB_REST_ENCRYPT_KEY",
         cfg!(windows)
             .then_some("hex:1111111111111111111111111111111111111111111111111111111111111111"),
     )])
@@ -40,7 +40,7 @@ fn rest_api_key_reveal_recovery_revocation_and_ownership() {
         assert_eq!(created.len(), 1);
         assert_eq!(created[0][4], Value::Null);
         token = created[0][6].to_display_string();
-        assert!(token.starts_with("mydb_ak_"));
+        assert!(token.starts_with("wb_ak_"));
         assert_eq!(
             rows(&engine, &mut s, "SHOW API KEY 'backend'")[0][6].to_display_string(),
             token
@@ -198,13 +198,13 @@ fn rest_api_key_master_rotation_and_authenticated_envelopes() {
     let original_records = engine.db.auth_catalog().api_keys.clone();
     #[cfg(unix)]
     {
-        let path = dir.path().join("rest-keys.mydb");
+        let path = dir.path().join("rest-keys.wodenbase");
         let mut file: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let key = [0x79u8; 32];
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(b"mydb.rest.ak.kek.v1\0");
+        hash.update(b"wodenbase.rest.ak.kek.v1\0");
         hash.update(key);
         let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         file["active_key_id"] = serde_json::json!(id);
@@ -217,7 +217,7 @@ fn rest_api_key_master_rotation_and_authenticated_envelopes() {
     #[cfg(windows)]
     crate::util::env::with_vars(
         &[(
-            "MYDB_REST_ENCRYPT_KEY",
+            "WB_REST_ENCRYPT_KEY",
             Some("hex:7979797979797979797979797979797979797979797979797979797979797979"),
         )],
         || {

@@ -96,11 +96,11 @@ fn registry_initialises_with_known_variables() {
         "innodb_version",
         "default_storage_engine",
         "default_table_encryption",
-        "mydb_buffer_pool_pages",
-        "mydb_buffer_pool_quota_heap_pct",
-        "mydb_buffer_pool_quota_index_pct",
-        "mydb_buffer_pool_quota_lob_pct",
-        "mydb_buffer_pool_prefetch_pages",
+        "wb_buffer_pool_pages",
+        "wb_buffer_pool_quota_heap_pct",
+        "wb_buffer_pool_quota_index_pct",
+        "wb_buffer_pool_quota_lob_pct",
+        "wb_buffer_pool_prefetch_pages",
         "log_bin",
         "binlog_format",
         "server_id",
@@ -295,11 +295,11 @@ fn scope_specific_access_policy_is_enforced() {
 }
 
 #[test]
-fn mydb_wal_sync_method_enum_round_trips_and_rejects_invalid() {
+fn wb_wal_sync_method_enum_round_trips_and_rejects_invalid() {
     let mut s = SessionContext::default();
     registry()
         .write(
-            "mydb_wal_sync_method",
+            "wb_wal_sync_method",
             SetScope::Global,
             &mut s,
             None,
@@ -308,13 +308,13 @@ fn mydb_wal_sync_method_enum_round_trips_and_rejects_invalid() {
         .unwrap();
     assert_eq!(
         registry()
-            .read("mydb_wal_sync_method", Scope::Global, Some(&s), None)
+            .read("wb_wal_sync_method", Scope::Global, Some(&s), None)
             .unwrap(),
         SysVarValue::String("fullfsync".to_string())
     );
     let err = registry()
         .write(
-            "mydb_wal_sync_method",
+            "wb_wal_sync_method",
             SetScope::Global,
             &mut s,
             None,
@@ -326,7 +326,7 @@ fn mydb_wal_sync_method_enum_round_trips_and_rejects_invalid() {
     // not slow unrelated tests sharing the process (cargo test).
     registry()
         .write(
-            "mydb_wal_sync_method",
+            "wb_wal_sync_method",
             SetScope::Global,
             &mut s,
             None,
@@ -506,8 +506,8 @@ fn audit_scope_defaults_and_validation() {
         ("tmp_table_size", SysVarValue::UInt(4321)),
         ("sort_buffer_size", SysVarValue::UInt(4321)),
         ("join_buffer_size", SysVarValue::UInt(4321)),
-        ("mydb_hnsw_ef_search", SysVarValue::UInt(81)),
-        ("mydb_ivf_nprobe", SysVarValue::UInt(11)),
+        ("wb_hnsw_ef_search", SysVarValue::UInt(81)),
+        ("wb_ivf_nprobe", SysVarValue::UInt(11)),
         ("character_set_server", SysVarValue::String("latin1".into())),
         (
             "collation_server",
@@ -632,11 +632,11 @@ fn audit_scope_defaults_and_validation() {
 fn zone_map_audit_set_requires_database() {
     let mut session = SessionContext::default();
     for (name, value) in [
-        ("mydb_zone_map_enabled", SysVarValue::Bool(false)),
-        ("mydb_zone_map_maintenance", SysVarValue::Bool(false)),
-        ("mydb_zone_map_maintenance_quiet_ms", SysVarValue::UInt(1)),
-        ("mydb_zone_map_maintenance_retry_ms", SysVarValue::UInt(1)),
-        ("mydb_zone_map_rebuild_ratio", SysVarValue::Double(0.3)),
+        ("wb_zone_map_enabled", SysVarValue::Bool(false)),
+        ("wb_zone_map_maintenance", SysVarValue::Bool(false)),
+        ("wb_zone_map_maintenance_quiet_ms", SysVarValue::UInt(1)),
+        ("wb_zone_map_maintenance_retry_ms", SysVarValue::UInt(1)),
+        ("wb_zone_map_rebuild_ratio", SysVarValue::Double(0.3)),
     ] {
         let err = registry()
             .write(name, SetScope::Global, &mut session, None, value)
@@ -649,9 +649,9 @@ fn zone_map_audit_set_requires_database() {
 fn zone_map_retired_private_cache_variables_are_unknown() {
     let mut session = SessionContext::default();
     for name in [
-        "mydb_zone_map_cache_mb",
-        "mydb_zone_map_compact_ratio",
-        "mydb_zone_map_max_frame_versions",
+        "wb_zone_map_cache_mb",
+        "wb_zone_map_compact_ratio",
+        "wb_zone_map_max_frame_versions",
     ] {
         assert!(!registry().contains(name), "{name}");
         for scope in [SetScope::Global, SetScope::Session] {
@@ -666,7 +666,7 @@ fn zone_map_retired_private_cache_variables_are_unknown() {
 #[test]
 fn zone_map_shared_pool_quota_compiled_default_is_zero() {
     assert_eq!(
-        registry().compiled_default("mydb_buffer_pool_quota_zone_map_pct"),
+        registry().compiled_default("wb_buffer_pool_quota_zone_map_pct"),
         Some(SysVarValue::UInt(0))
     );
 }

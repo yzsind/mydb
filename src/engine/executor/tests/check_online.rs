@@ -126,7 +126,7 @@ fn check_index_retry_budget_reports_busy_without_blocking_writes() {
 #[test]
 #[ignore = "local CHECK concurrency scaling comparison"]
 fn check_writer_wait_scaling_probe() {
-    let rows = std::env::var("MYDB_CHECK_PROBE_ROWS")
+    let rows = std::env::var("WB_CHECK_PROBE_ROWS")
         .unwrap_or_else(|_| "100000".into())
         .parse::<i64>()
         .unwrap();
@@ -160,7 +160,7 @@ fn check_writer_wait_scaling_probe() {
     latencies.sort_unstable();
     eprintln!(
         "CHECK_PROBE rows={rows} oracle={} elapsed_us={elapsed} writers={} p50_us={} max_us={}",
-        std::env::var("MYDB_CHECK_BLOCKING_ORACLE").unwrap_or_default(),
+        std::env::var("WB_CHECK_BLOCKING_ORACLE").unwrap_or_default(),
         latencies.len(),
         latencies[latencies.len() / 2],
         latencies.last().unwrap()

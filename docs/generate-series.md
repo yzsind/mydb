@@ -1,7 +1,7 @@
 # The `generate_series` Table Function
 
 > `generate_series` is a PostgreSQL-style
-> mydb extension; MySQL 8.0.46 has no corresponding table function.
+> wodenbase extension; MySQL 8.0.46 has no corresponding table function.
 
 ## Syntax and Types
 
@@ -94,9 +94,9 @@ SELECT-list set-returning functions, `ROWS FROM`, and timezone-aware series
 overloads are not supported. The scaled coefficient of an exact fixed-point
 series must fit into `i128`; values beyond that range are explicitly rejected.
 There is currently no implicit truncation switch
-such as `MYDB_GENERATE_SERIES_MAX_ROWS`, nor dedicated parallel
+such as `WB_GENERATE_SERIES_MAX_ROWS`, nor dedicated parallel
 value-range sharding. The common batch path produces rows in streaming
-batches and responds to query cancellation. `MYDB_VECTORIZED=off` keeps
+batches and responds to query cancellation. `WB_VECTORIZED=off` keeps
 the batch pipeline and chooses scalar expression/aggregate processing;
 it does not select the legacy row executor. If a plan actually falls back
 to that executor, the series rows are materialized. Use sensible

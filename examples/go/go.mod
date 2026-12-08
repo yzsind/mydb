@@ -1,4 +1,4 @@
-module example.com/mydb-demo
+module example.com/wodenbase-demo
 
 go 1.24.0
 

@@ -179,7 +179,7 @@ fn zone_map_maintenance_window(zone_pages: u32) -> u64 {
 
 fn zone_map_diagnostics_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::util::env::flag("MYDB_ZONE_MAP_DIAGNOSTICS", false))
+    *ENABLED.get_or_init(|| crate::util::env::flag("WB_ZONE_MAP_DIAGNOSTICS", false))
 }
 
 /// Select stale and missing zones for one bounded maintenance pass.
@@ -6576,7 +6576,7 @@ fn worker_state_into_summary(state: WorkerColumnState) -> ZoneColumnSummary {
 /// The maintenance-specific override remains available; both paths are
 /// capped by the number of zone-aligned chunks in the bounded scan batch.
 fn rebuild_parallel_degree(page_count: u64, zone_pages: u64) -> u32 {
-    let configured = crate::util::env::var("MYDB_ZONE_MAP_REBUILD_THREADS")
+    let configured = crate::util::env::var("WB_ZONE_MAP_REBUILD_THREADS")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|d| *d >= 1)
@@ -8267,9 +8267,9 @@ impl Database {
     fn initialize_zone_map_enabled(&self) -> Result<(), QueryError> {
         let raw = self
             .persisted_variables()
-            .get("mydb_zone_map_enabled")
+            .get("wb_zone_map_enabled")
             .map(|entry| entry.value)
-            .or_else(|| crate::startup_config::var("MYDB_ZONE_MAP_ENABLED").ok());
+            .or_else(|| crate::startup_config::var("WB_ZONE_MAP_ENABLED").ok());
         let enabled = match raw.as_deref().map(str::trim) {
             None => true,
             Some(value)
@@ -8289,7 +8289,7 @@ impl Database {
             Some(_) => {
                 return Err(error(
                     crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                    "MYDB_ZONE_MAP_ENABLED / mydb_zone_map_enabled requires a boolean value",
+                    "WB_ZONE_MAP_ENABLED / wb_zone_map_enabled requires a boolean value",
                 ))
             }
         };
@@ -12113,16 +12113,16 @@ mod zone_map_tests {
     fn rebuild_parallel_degree_inherits_process_setting_unless_overridden() {
         crate::util::env::with_vars(
             &[
-                ("MYDB_PARALLEL_DEGREE", Some("8")),
-                ("MYDB_ZONE_MAP_REBUILD_THREADS", None),
+                ("WB_PARALLEL_DEGREE", Some("8")),
+                ("WB_ZONE_MAP_REBUILD_THREADS", None),
             ],
             || {
                 assert_eq!(rebuild_parallel_degree(1024, 64), 8);
                 crate::util::env::with_vars(
-                    &[("MYDB_ZONE_MAP_REBUILD_THREADS", Some("2"))],
+                    &[("WB_ZONE_MAP_REBUILD_THREADS", Some("2"))],
                     || assert_eq!(rebuild_parallel_degree(1024, 64), 2),
                 );
-                crate::util::env::with_vars(&[("MYDB_PARALLEL_DEGREE", Some("1"))], || {
+                crate::util::env::with_vars(&[("WB_PARALLEL_DEGREE", Some("1"))], || {
                     assert_eq!(rebuild_parallel_degree(1024, 64), 1)
                 });
             },
@@ -12144,13 +12144,13 @@ mod zone_map_tests {
     fn zone_map_paged_cache_uses_buffer_pool_quota_and_rejects_removed_settings() {
         let (_dir, engine) = switch_engine();
         engine
-            .execute("SET GLOBAL mydb_buffer_pool_quota_zone_map_pct=15")
+            .execute("SET GLOBAL wb_buffer_pool_quota_zone_map_pct=15")
             .unwrap();
         assert_eq!(engine.db_for_tests().buffer_pool_quota_zone_map_pct(), 15);
         for setting in [
-            "mydb_zone_map_cache_mb",
-            "mydb_zone_map_compact_ratio",
-            "mydb_zone_map_max_frame_versions",
+            "wb_zone_map_cache_mb",
+            "wb_zone_map_compact_ratio",
+            "wb_zone_map_max_frame_versions",
         ] {
             assert!(
                 engine.execute(&format!("SET GLOBAL {setting}=10")).is_err(),
@@ -12995,7 +12995,7 @@ mod zone_map_tests {
         db.rebuild_zone_map_for_table(&table).unwrap();
         db.checkpoint().unwrap();
         let path = db.zone_map_file_path(table.id);
-        db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+        db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
         db.drop_table("test.t").unwrap();
         db.maintain_catalog_retirements_until(|| false).unwrap();
         db.checkpoint().unwrap();

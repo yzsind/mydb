@@ -455,7 +455,7 @@ fn run_false_sharing(threads: usize, iters_per_thread: u64) {
         "- With {}B padding, counters occupy separate lines and speedup approaches the thread count.",
         PADDED_LINE
     );
-    println!("- Similar mydb patterns (per-thread statistics, counters, and connection state) need cache-line isolation,");
+    println!("- Similar wodenbase patterns (per-thread statistics, counters, and connection state) need cache-line isolation,");
     println!("  or contention can eliminate parallel gains across connections and workers.");
 }
 

@@ -30,7 +30,7 @@ impl HeapShrinkRegistry {
 #[cfg(test)]
 fn serial_insert_lock_oracle() -> bool {
     static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LEGACY.get_or_init(|| std::env::var_os("MYDB_TEST_SERIAL_INSERT_LOCKS").is_some())
+    *LEGACY.get_or_init(|| std::env::var_os("WB_TEST_SERIAL_INSERT_LOCKS").is_some())
 }
 
 #[cfg(test)]
@@ -175,7 +175,7 @@ pub(crate) enum PredicateFirstDecision {
 /// row caller already has a complete fallback (`try_in_place_update_delta`
 /// returning `None` triggers the legacy full-row rewrite +
 /// `UndoKind::Update` path with no observable behaviour change).
-/// `MYDB_UPDATE_DELTA=0` (or `false`/`off`/`no`) disables it globally
+/// `WB_UPDATE_DELTA=0` (or `false`/`off`/`no`) disables it globally
 /// for differential testing.
 static UPDATE_DELTA_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
@@ -476,7 +476,7 @@ pub fn update_delta_misses() -> u64 {
 /// Phase 4c: process-wide row-migration counter. Bumped every time an
 /// UPDATE outgrows its current page and has to chain to a `ROW_PIECE`.
 /// Per-heap `HeapFile::row_migrations` tracks the same thing for the
-/// local file; this aggregate lets `SHOW ENGINE MYDB STATUS` and the
+/// local file; this aggregate lets `SHOW ENGINE WB STATUS` and the
 /// bench oracle see PCTFREE's effect without iterating every table.
 pub(crate) static ROW_MIGRATIONS_TOTAL: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -511,7 +511,7 @@ pub fn update_migrate_total() -> u64 {
 
 pub(crate) fn update_delta_enabled() -> bool {
     UPDATE_DELTA_ENV_READ.call_once(|| {
-        if let Ok(s) = std::env::var("MYDB_UPDATE_DELTA") {
+        if let Ok(s) = std::env::var("WB_UPDATE_DELTA") {
             // Default is ON. Honour explicit overrides in either direction.
             let lowered = s.to_ascii_lowercase();
             match lowered.as_str() {
@@ -550,7 +550,7 @@ static UNDO_DELTA_REWRITE_ENABLED: std::sync::atomic::AtomicBool =
 /// full-before-image oracle has been carrying it for the past two
 /// cycles, and `undo_delta_rewrite_reconstructs_old_versions_and_rolls_back`
 /// exercises the NULL transition + variable-width shapes the in-place
-/// patch path could never reach. Set `MYDB_UNDO_DELTA_REWRITE=0` to
+/// patch path could never reach. Set `WB_UNDO_DELTA_REWRITE=0` to
 /// revert to full-before-image records for incident triage.
 ///
 /// Off-page columns remain ineligible: a full Update undo takes
@@ -558,7 +558,7 @@ static UNDO_DELTA_REWRITE_ENABLED: std::sync::atomic::AtomicBool =
 /// can't represent that transfer without leaking them.
 pub(crate) fn undo_delta_rewrite_enabled() -> bool {
     UNDO_DELTA_REWRITE_ENV_READ.call_once(|| {
-        if let Ok(s) = std::env::var("MYDB_UNDO_DELTA_REWRITE") {
+        if let Ok(s) = std::env::var("WB_UNDO_DELTA_REWRITE") {
             let on = matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes");
             UNDO_DELTA_REWRITE_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
         }
@@ -5334,7 +5334,7 @@ impl HeapFile {
     }
 
     pub(crate) fn ordered_probe_reads_enabled() -> bool {
-        !crate::util::env::var("MYDB_MRR_SORT")
+        !crate::util::env::var("WB_MRR_SORT")
             .map(|value| {
                 matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -5438,10 +5438,10 @@ impl HeapFile {
         #[cfg(not(test))]
         let fpi_disabled = {
             static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *DISABLED.get_or_init(|| std::env::var_os("MYDB_DISABLE_HEAP_FPI").is_some())
+            *DISABLED.get_or_init(|| std::env::var_os("WB_DISABLE_HEAP_FPI").is_some())
         };
         #[cfg(test)]
-        let fpi_disabled = crate::util::env::var("MYDB_DISABLE_HEAP_FPI").is_ok();
+        let fpi_disabled = crate::util::env::var("WB_DISABLE_HEAP_FPI").is_ok();
         if fpi_disabled {
             return Ok(());
         }
@@ -6328,7 +6328,7 @@ impl HeapFile {
 fn dense_probe_streaming_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        !crate::util::env::var("MYDB_DENSE_PROBE_READ").is_ok_and(|value| {
+        !crate::util::env::var("WB_DENSE_PROBE_READ").is_ok_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "0" | "off" | "false" | "no"

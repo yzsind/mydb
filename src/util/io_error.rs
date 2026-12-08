@@ -2,7 +2,7 @@
 //!
 //! MySQL distinguishes the "ran out of disk" failure with active error code
 //! 3675 ER_DISK_FULL_NOWAIT so operators can wire up dedicated alerts. Before
-//! this helper, every mydb subsystem (WAL, binlog, replication metadata
+//! this helper, every wodenbase subsystem (WAL, binlog, replication metadata
 //! …) collapsed `io::Error` straight into 1030 ER_GET_ERRNO, which made
 //! ENOSPC indistinguishable from a generic transient I/O fault.
 //!
@@ -15,7 +15,7 @@
 use crate::types::QueryError;
 use std::io;
 
-/// ENOSPC value across the Unix family mydb targets. macOS / BSD / Linux
+/// ENOSPC value across the Unix family wodenbase targets. macOS / BSD / Linux
 /// all share this number; we keep it as a single constant rather than
 /// pulling `libc` for one value.
 #[cfg(not(windows))]
@@ -43,7 +43,7 @@ pub fn map_io_error_with_default(
     if is_disk_full(&err) {
         return crate::error::catalog::ER_DISK_FULL_NOWAIT.diagnostic(
             format!("Create table/tablespace '{action}' failed, as disk is full"),
-            "MYDB-DIAG-DISK-FULL",
+            "WB-DIAG-DISK-FULL",
             format!("{action}: {err}"),
         );
     }
@@ -52,7 +52,7 @@ pub fn map_io_error_with_default(
     } else {
         "Got error from storage engine".to_string()
     };
-    fallback.diagnostic(client_message, "MYDB-DIAG-IO", format!("{action}: {err}"))
+    fallback.diagnostic(client_message, "WB-DIAG-IO", format!("{action}: {err}"))
 }
 
 /// `true` when the error reports ENOSPC or carries text MySQL would
@@ -81,7 +81,7 @@ mod tests {
         let err = io::Error::from_raw_os_error(ENOSPC);
         let q = map_io_error("WAL write", err);
         assert_eq!(q.code(), 3675);
-        assert_eq!(q.diagnostic_id(), Some("MYDB-DIAG-DISK-FULL"));
+        assert_eq!(q.diagnostic_id(), Some("WB-DIAG-DISK-FULL"));
     }
 
     #[test]
@@ -89,7 +89,7 @@ mod tests {
         let err = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
         let q = map_io_error("WAL write", err);
         assert_eq!(q.code(), 1030);
-        assert_eq!(q.diagnostic_id(), Some("MYDB-DIAG-IO"));
+        assert_eq!(q.diagnostic_id(), Some("WB-DIAG-IO"));
     }
 
     #[test]

@@ -78,7 +78,7 @@ def main() -> int:
                  "`work_mem=256MB`, `jit=off`")
     lines.append("- perf pass: `max_parallel_workers_per_gather=2`, `work_mem=64MB`, "
                  "`effective_cache_size=2GB`, `jit=off`, warm cache "
-                 "(matches the documented mydb-comparison baseline)")
+                 "(matches the documented wodenbase-comparison baseline)")
     lines.append("")
     lines.append("## Per-query")
     lines.append("")
@@ -100,9 +100,9 @@ def main() -> int:
                      "completed at `parallel=4`/`work_mem=1GB` in: "
                      + ", ".join(f"q{q:02d}≈{int(ms)//1000 if ms.isdigit() else ms} s"
                                  for q, ms in heavy) + ".")
-    lines.append("- Row order is compared **exactly**. PG-vs-mydb semantic differences (NULL "
+    lines.append("- Row order is compared **exactly**. PG-vs-wodenbase semantic differences (NULL "
                  "ordering in `ROLLUP`, tie-breaking, integer division) are expected on some "
-                 "queries — see `../README.md` before treating a mismatch as a mydb bug.")
+                 "queries — see `../README.md` before treating a mismatch as a wodenbase bug.")
     lines.append("")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)

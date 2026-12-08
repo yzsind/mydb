@@ -52,7 +52,7 @@ fn left_fused_agg_count_sum_matches_generic() {
                COUNT(*), SUM(big_pk.v), SUM(small_outer.lv) \
                FROM small_outer LEFT JOIN big_pk ON small_outer.k = big_pk.k";
 
-    let unfused = with_test_env(&[("MYDB_INLJ_AGG_FUSED_DISABLE", Some("1"))], || {
+    let unfused = with_test_env(&[("WB_INLJ_AGG_FUSED_DISABLE", Some("1"))], || {
         run(&engine, sql)
     });
     let fused = run(&engine, sql);
@@ -127,7 +127,7 @@ fn left_fused_agg_null_outer_key_still_counted() {
                COUNT(*), SUM(pk_r.v), SUM(outer_l.lv) \
                FROM outer_l LEFT JOIN pk_r ON outer_l.k = pk_r.k";
 
-    let unfused = with_test_env(&[("MYDB_INLJ_AGG_FUSED_DISABLE", Some("1"))], || {
+    let unfused = with_test_env(&[("WB_INLJ_AGG_FUSED_DISABLE", Some("1"))], || {
         run(&engine, sql)
     });
     let fused = run(&engine, sql);

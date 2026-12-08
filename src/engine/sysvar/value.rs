@@ -37,7 +37,7 @@ impl SysVarValue {
     /// MySQL-compatible display rendering used by `SHOW VARIABLES` and
     /// `information_schema.global_variables.VARIABLE_VALUE`.
     ///
-    /// NULL renders as the literal string `NULL` to match the way mydb's
+    /// NULL renders as the literal string `NULL` to match the way wodenbase's
     /// JDBC/connector tests expect to see a nulled `character_set_results`
     /// in `SHOW VARIABLES` output (matching MySQL's `mysql` CLI when it
     /// runs `\W` to render the column).

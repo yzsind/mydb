@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local acceptance for the unified backup protocol; keeps evidence in /tmp/mydb.
-Build: cargo build --features tools --bin mydb --bin mydb-backup
+Build: cargo build --features tools --bin wodenbase --bin wodenbase-backup
 Run: python scripts/test_backup_recovery.py --profile debug --rows 1000 --pairs 5
 Requires mysql-connector-python. Does not flush the operating system cache.
 """
@@ -63,19 +63,19 @@ def connect(port):
 def start(binary, artifact, data=None, repository=None, base=None, key=None):
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MYDB_')}
-    env.update(TMPDIR='/tmp/mydb', MYDB_ROOT_PASSWORD='root', MYDB_DURABILITY='strict',
-               MYDB_MEMORY_TARGET='512M', MYDB_DATA_DIR_LOCK_WAIT_MS='0',
-               MYDB_SORT_RUN_BYTES='1048576', MYDB_TEMP_DISK_RESERVE_PCT='1',
-               MYDB_HNSW_BRUTE_THRESHOLD='0', MYDB_HNSW_BRUTE_FILTER_ROWS='0')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('WB_')}
+    env.update(TMPDIR='/tmp/mydb', WB_ROOT_PASSWORD='root', WB_DURABILITY='strict',
+               WB_MEMORY_TARGET='512M', WB_DATA_DIR_LOCK_WAIT_MS='0',
+               WB_SORT_RUN_BYTES='1048576', WB_TEMP_DISK_RESERVE_PCT='1',
+               WB_HNSW_BRUTE_THRESHOLD='0', WB_HNSW_BRUTE_FILTER_ROWS='0')
     args = [str(binary), '--host', '127.0.0.1', '--port', str(port), '--ssl-mode', 'auto']
     if repository:
         args += ['--backup-repository', str(repository), '--base', base,
                  '--runtime-dir', str(artifact.parent / (artifact.stem + '-runtime'))]
     else:
-        env['MYDB_DATA_DIR'] = str(data)
+        env['WB_DATA_DIR'] = str(data)
     if key:
-        env['MYDB_BACKUP_KEY_FILE'] = str(key)
+        env['WB_BACKUP_KEY_FILE'] = str(key)
     began = time.perf_counter()
     with artifact.open('wb') as output:
         p = subprocess.Popen(args, env=env, stdout=output, stderr=output)
@@ -105,7 +105,7 @@ def wait(c, request):
     job_id = request[0][0]
     until = time.monotonic() + 180
     while time.monotonic() < until:
-        rows = sql(c, 'SHOW MYDB BACKUP JOBS')
+        rows = sql(c, 'SHOW WB BACKUP JOBS')
         row = next(x for x in rows if x[0] == job_id)
         if row[2] == 'COMPLETED':
             value=dict(zip(['id','kind','state','phase','base','requested_lsn','requested_time',
@@ -123,7 +123,7 @@ def action(c, text):
     return result, time.perf_counter() - t
 
 def status(c):
-    return dict(sql(c, 'SHOW MYDB BACKUP STATUS'))
+    return dict(sql(c, 'SHOW WB BACKUP STATUS'))
 
 def tree(path):
     result = {}
@@ -165,7 +165,7 @@ def source_commits_after(data_dir, end_lsn):
             continue
         with path.open('rb') as f:
             header=f.read(64)
-            if len(header)!=64 or header[:8]!=b'MYDBWAL1':
+            if len(header)!=64 or header[:8]!=b'WBWAL1\0\0':
                 continue
             version = struct.unpack_from('<I', header, 8)[0]
             if version != expected_version:
@@ -284,7 +284,7 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
         cli_run(cli,'init','--repository',repository,'--wal-key-id','acceptance','--key-file',key)
     key_args=['--key-file',key] if key else []
     p,c,port,startup=start(binary,work/'source.log',data=work/'source',key=key)
-    sql(c,'SET GLOBAL mydb_undo_retention_ms=600000')
+    sql(c,'SET GLOBAL wb_undo_retention_ms=600000')
     sql(c,'CREATE TABLE t(id BIGINT PRIMARY KEY,k INT,v VARCHAR(80),j JSON,payload LONGBLOB,INDEX ik(k))')
     for begin in range(1,rows+1,100):
         values=','.join(f"({i},{i%17},'row-{i}',JSON_OBJECT('n',{i}),REPEAT(CHAR(65+{i%26}),128))" for i in range(begin,min(begin+100,rows+1)))
@@ -333,7 +333,7 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
     cli_run(cli,'verify','--repository',standalone)
     metrics['standalone_full_seconds']=elapsed
     # First enabled full must hand E+1 retention to the new stream.
-    sql(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
+    sql(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
     assert status(c)['Lifecycle']=='WAITING_BASE'
     writer_stop=threading.Event();writer_errors=[];writer_samples=[];writer_ledger=[]
     def writer():
@@ -365,7 +365,7 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
     metrics['source_during_capture_and_seal']=latency_summary(writer_samples,time.perf_counter()-writer_began)
     journal_final=invariant(c)
     data=repository/'bases'/base/'data'; before=tree(data)
-    marker=json.loads((data/'mydb-snapshot.json').read_text())
+    marker=json.loads((data/'wodenbase-snapshot.json').read_text())
     metrics.update(base=base,source_end_lsn=marker['manifest']['end_lsn'],
                    base_full_seconds=elapsed,final_barrier_ms=marker['manifest']['final_barrier_ms'],
                    base_bytes=sum(x[0] for x in before.values()),
@@ -409,7 +409,7 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
     # Source restart/checkpoint cannot discard the manual backlog.
     sql(c,"UPDATE t SET v='after-restart' WHERE id=4"); stop(p,c)
     p,c,port,_=start(binary,work/'restarted.log',data=work/'source',key=key)
-    assert int(sql(c,"SELECT @@global.mydb_undo_retention_ms")[0][0])==600000
+    assert int(sql(c,"SELECT @@global.wb_undo_retention_ms")[0][0])==600000
     assert sql(c,f"SELECT v FROM hist FOR SYSTEM_TIME AS OF '{history_time}' WHERE id=1")==[('before',)]
     action(c,f"BACKUP WAL TO 'file://{repository}'")
     query_p,query_c,_,query_start=start(binary,work/'direct.log',repository=repository,base=base)
@@ -470,9 +470,9 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
         for mode in order:
             st=status(c)
             if mode=='disabled' and st['Effective_Policy']!='DISABLED':
-                action(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=DISABLED")
+                action(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=DISABLED")
             if mode=='manual' and st['Effective_Policy']=='DISABLED':
-                sql(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
+                sql(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
                 action(c,f"BACKUP DATABASE TO 'file://{repository}'")
             measurements[mode]=bench(c)
             if mode=='manual':
@@ -482,7 +482,7 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
             full_metric,full_result=measure_while(c,lambda:action(control,f"BACKUP DATABASE TO 'file://{repository}'"))
         finally:control.close()
         full_job,full_seconds=full_result
-        full_marker=json.loads((repository/'bases'/full_job['base']/'data'/'mydb-snapshot.json').read_text())
+        full_marker=json.loads((repository/'bases'/full_job['base']/'data'/'wodenbase-snapshot.json').read_text())
         full_metric.update(full_seconds=full_seconds,final_barrier_ms=full_marker['manifest']['final_barrier_ms'])
         dp,dc,_,ds=start(binary,work/f'pair-{pair}-direct.log',repository=repository,base=base)
         try:direct_metric,_=measure_while(c,lambda:[sql(dc,q) for _ in range(5) for q in queries])
@@ -494,16 +494,16 @@ def scenario(binary, cli, root, rows, pairs, encrypted):
         metrics['pairs'].append({'order':order,'concurrent_reference_policy':order[-1],**measurements,'during_full':full_metric,'during_direct_queries':direct_metric,'during_restore':restore_metric})
         (work/'partial-metrics.json').write_text(json.dumps(metrics,indent=2,default=str))
     if status(c)['Effective_Policy']=='DISABLED':
-        sql(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=CONTINUOUS")
+        sql(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=CONTINUOUS")
         action(c,f"BACKUP DATABASE TO 'file://{repository}'")
     else:
-        sql(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=CONTINUOUS")
+        sql(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=CONTINUOUS")
     sql(c,'UPDATE probe SET v=v+1 WHERE id=1')
     fixed=int(status(c)['Source_LSN']);until=time.monotonic()+15
     while int(status(c)['Durable_Archived_LSN'])<fixed:
         assert time.monotonic()<until;time.sleep(.05)
-    sql(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
-    action(c,f"ALTER MYDB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=DISABLED")
+    sql(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=MANUAL")
+    action(c,f"ALTER WB BACKUP TO 'file://{repository}' SET WAL_ARCHIVE=DISABLED")
     assert not status(c)['WAL_Floor']
     bundle=work/'offline.bundle';cli_run(cli,'export','--repository',repository,'--base',base,'--target-lsn',middle['requested_lsn'],'--output',bundle,*key_args)
     stop(p,c);shutil.rmtree(work/'source')
@@ -542,7 +542,7 @@ def main():
     parser.add_argument('--backup-binary',type=Path,help='Explicit backup CLI from the same release candidate')
     args=parser.parse_args()
     Path('/tmp/mydb').mkdir(exist_ok=True);work=Path(tempfile.mkdtemp(prefix='backup-recovery-',dir='/tmp/mydb'))
-    print(work,flush=True);binary=(args.binary or ROOT/'target'/args.profile/'mydb').resolve();cli=(args.backup_binary or ROOT/'target'/args.profile/'mydb-backup').resolve()
+    print(work,flush=True);binary=(args.binary or ROOT/'target'/args.profile/'wodenbase').resolve();cli=(args.backup_binary or ROOT/'target'/args.profile/'wodenbase-backup').resolve()
     try:
         metrics=scenario(binary,cli,work,args.rows,args.pairs,args.encrypted)
         metrics.update(cache_condition='fresh processes; operating system cache not flushed',profile=args.profile,pairs_requested=args.pairs)

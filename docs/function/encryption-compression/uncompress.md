@@ -26,7 +26,7 @@ Returns the original binary bytes for a valid COMPRESS payload, empty bytes for 
 SELECT UNCOMPRESS(COMPRESS('mydb'));
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

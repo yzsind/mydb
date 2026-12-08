@@ -1,4 +1,8 @@
-# MyDB
+# wodenbase
+
+The existing Docker Hub coordinate is retained. Build this checkout locally to
+use the wodenbase namespace below; this change does not publish a replacement
+image. Historical images retain their original names and configuration.
 
 **A high-performance MySQL-compatible database for HTAP and AI agents.**
 
@@ -9,14 +13,14 @@ Mixed transactional and analytical workloads, with native AI retrieval.
 [Docker deployment guide](https://github.com/yzsind/mydb/blob/main/docs/docker.md) ·
 [Releases](https://github.com/yzsind/mydb/releases)
 
-MyDB is a general-purpose database built in Rust for HTAP (hybrid
+wodenbase is a general-purpose database built in Rust for HTAP (hybrid
 transactional/analytical processing) mixed workloads, AI agents, and MySQL
 compatibility. Transactional reads and writes and analytical queries share
 the same engine and business data. Applications can evolve schemas, combine
 keyword and vector retrieval, and call external generation and embedding
 services through a familiar SQL interface.
 
-MyDB is a public preview for feature validation and evaluation in
+wodenbase is a public preview for feature validation and evaluation in
 controlled environments. It is not yet a production-grade MySQL replacement,
 and on-disk formats are not guaranteed to be backward compatible.
 
@@ -47,16 +51,16 @@ and on-disk formats are not guaranteed to be backward compatible.
 - **Optional agent interfaces:** REST SQL and an MCP server share an optional
   HTTP listener. The quick start below exposes only the MySQL protocol port.
 
-AI inference runs outside MyDB. Model calls support configured Ollama, OpenAI
+AI inference runs outside wodenbase. Model calls support configured Ollama, OpenAI
 Responses, Chat Completions-compatible, and Embeddings-compatible services.
 Calls require autocommit outside explicit transactions and cannot run in DML,
 predicates, or persistent schema expressions.
 
 ## Performance overview
 
-Selected MyDB vs. MySQL 8.0.46 results measured on November 17, 2026:
+Selected wodenbase vs. MySQL 8.0.46 results measured on November 17, 2026:
 
-| Workload | MyDB | MySQL 8.0 | Advantage |
+| Workload | wodenbase | MySQL 8.0 | Advantage |
 | --- | ---: | ---: | ---: |
 | Point queries, 100M rows, 20 clients | 295,724 queries/s | 184,108 queries/s | 1.61x throughput |
 | Read-only transactions, 100M rows, 20 clients | 13,522 transactions/s | 7,477 transactions/s | 1.81x throughput |
@@ -65,7 +69,7 @@ Selected MyDB vs. MySQL 8.0.46 results measured on November 17, 2026:
 | Bulk import, TPC-H SF=10, `LOAD DATA LOCAL INFILE` | 37.281 s | 374.490 s | 10.04x speedup |
 
 These measurements used the same 16-vCPU host, 10 GiB database memory limits,
-and durable commits. TPC-DS totals cover only matching MyDB/MySQL files; this
+and durable commits. TPC-DS totals cover only matching wodenbase/MySQL files; this
 subset differs from the historical three-engine comparison. TPC-derived
 results are unaudited and are not official TPC benchmark results. See the
 [detailed comparison](https://github.com/yzsind/mydb/blob/main/docs/performance-comparison.md)
@@ -81,8 +85,8 @@ distribution, and one 300-second run; see the public
 The [November 24 Cohere 1M HNSW benchmark](https://github.com/yzsind/mydb/blob/main/docs/vector-cohere-1m-hnsw-benchmark-2026-11-24.md)
 reports **5,121 vs 2,142 queries/s (2.39x)** at 16 clients with a
 32 GiB database memory limit, and **458 vs 139 queries/s (3.29x)**
-with a 2 GiB limit, for MyDB and PostgreSQL 18.6 + pgvector 0.8.7.
-MyDB query-candidate memoization was disabled. Recall@100 was
+with a 2 GiB limit, for wodenbase and PostgreSQL 18.6 + pgvector 0.8.7.
+wodenbase query-candidate memoization was disabled. Recall@100 was
 94.741% vs 94.395% at 32 GiB and
 95.331% vs 94.341% at 2 GiB.
 
@@ -98,20 +102,20 @@ Download the prebuilt `ninedata/mydb:latest` image from Docker Hub and start
 the database:
 
 ```bash
-docker pull ninedata/mydb:latest
-docker volume create mydb-data
+docker build -t ninedata/mydb:latest .
+docker volume create wodenbase-data
 
-docker run -d --name mydb \
+docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
-  -v mydb-data:/var/lib/mydb \
-  -e MYDB_ROOT_PASSWORD='change-me' \
+  -v wodenbase-data:/var/lib/wodenbase \
+  -e WB_ROOT_PASSWORD='change-me' \
   ninedata/mydb:latest
 ```
 
 Connect using the SQL client included in the container:
 
 ```bash
-docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl test
+docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl test
 ```
 
 Enter `change-me` when prompted, then verify the connection:
@@ -121,7 +125,7 @@ SELECT 1;
 ```
 
 A fresh data directory includes the `test` database and `root@localhost`.
-`MYDB_ROOT_PASSWORD` sets the initial password only; it does not change accounts
+`WB_ROOT_PASSWORD` sets the initial password only; it does not change accounts
 in an existing data volume. If omitted on first start, the password is `root`.
 TLS is advertised by default using a temporary self-signed certificate when no
 certificate is configured.
@@ -149,9 +153,9 @@ deployments, configure a trusted TLS certificate and verify server identity.
 ### Persist data and restart
 
 ```bash
-docker stop mydb
-docker start mydb
-docker logs --tail 100 mydb
+docker stop wodenbase
+docker start wodenbase
+docker logs --tail 100 wodenbase
 ```
 
 The named volume retains database files across container replacement. Reuse it
@@ -201,41 +205,41 @@ provides approximate nearest-neighbor search.
 | --- | --- |
 | Image architecture | `linux/amd64` only; other architectures build from source |
 | MySQL protocol port | `8738` |
-| Persistent data directory | `/var/lib/mydb` |
-| Automatically loaded configuration | `/etc/mydb/mydb.cnf` |
+| Persistent data directory | `/var/lib/wodenbase` |
+| Automatically loaded configuration | `/etc/wodenbase/wodenbase.cnf` |
 | Runtime user | Non-root, UID/GID `10001:10001` |
-| `MYDB_ROOT_PASSWORD` | Initial local administrator password on a fresh volume |
-| `MYDB_MEMORY_TARGET` | Advisory working-set target, for example `1G`; not a hard process memory limit |
-| `MYDB_DURABILITY` | Defaults to `strict`, synchronizing WAL before acknowledging commits |
+| `WB_ROOT_PASSWORD` | Initial local administrator password on a fresh volume |
+| `WB_MEMORY_TARGET` | Advisory working-set target, for example `1G`; not a hard process memory limit |
+| `WB_DURABILITY` | Defaults to `strict`, synchronizing WAL before acknowledging commits |
 
-The image includes the database server, `mydb-cli`, a MySQL-compatible SQL
-client, `mydb-backup`, timezone data, and third-party license/source notices.
+The image includes the database server, `wodenbase-cli`, a MySQL-compatible SQL
+client, `wodenbase-backup`, timezone data, and third-party license/source notices.
 
 To supply a complete configuration file, make it readable by the container
 user and mount it read-only:
 
 ```bash
-cat > ./mydb.cnf <<'EOF'
-[mydb]
+cat > ./wodenbase.cnf <<'EOF'
+[wodenbase]
 host = 0.0.0.0
 port = 8738
-data_dir = /var/lib/mydb
+data_dir = /var/lib/wodenbase
 durability = strict
 EOF
-chmod 0644 ./mydb.cnf
+chmod 0644 ./wodenbase.cnf
 
-docker run -d --name mydb-custom \
+docker run -d --name wodenbase-custom \
   -p 127.0.0.1:8739:8738 \
-  -v mydb-custom-data:/var/lib/mydb \
-  -v "$(pwd)/mydb.cnf:/etc/mydb/mydb.cnf:ro" \
-  -e MYDB_ROOT_PASSWORD='change-me' \
-  -e MYDB_MEMORY_TARGET=1G \
+  -v wodenbase-custom-data:/var/lib/wodenbase \
+  -v "$(pwd)/wodenbase.cnf:/etc/wodenbase/wodenbase.cnf:ro" \
+  -e WB_ROOT_PASSWORD='change-me' \
+  -e WB_MEMORY_TARGET=1G \
   ninedata/mydb:latest
 ```
 
-Keep `host = 0.0.0.0`, `port = 8738`, and `data_dir = /var/lib/mydb` in this
+Keep `host = 0.0.0.0`, `port = 8738`, and `data_dir = /var/lib/wodenbase` in this
 configuration to match the published port and data volume. Configuration
-precedence is config file, then `MYDB_*` environment variables, then CLI
+precedence is config file, then `WB_*` environment variables, then CLI
 arguments. Arguments after the image name are passed to the server.
 
 For supported persisted global variables, values saved by `SET PERSIST` are
@@ -264,7 +268,7 @@ repositories.
 
 ## License
 
-MyDB is licensed under the Apache License 2.0.
+wodenbase is licensed under the Apache License 2.0.
 
 This file is the Docker Hub publication copy. Update it together with the project
 README and linked public reports when publishing; the

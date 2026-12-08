@@ -102,17 +102,17 @@ fn open_test_engine(dir: &std::path::Path) -> StorageQueryEngine {
 
 /// Reopen fixtures retain complete backing metadata with Memory durability.
 fn open_complete_memory_test_engine(dir: &std::path::Path) -> StorageQueryEngine {
-    let seed = crate::util::env::var("MYDB_TEST_SEED_DIR").ok();
+    let seed = crate::util::env::var("WB_TEST_SEED_DIR").ok();
     let catalog =
-        if seed.is_some() && crate::util::env::var("MYDB_TEST_SEED_CATALOG_SOURCE").ok() == seed {
-            crate::util::env::var("MYDB_TEST_SEED_CATALOG").ok()
+        if seed.is_some() && crate::util::env::var("WB_TEST_SEED_CATALOG_SOURCE").ok() == seed {
+            crate::util::env::var("WB_TEST_SEED_CATALOG").ok()
         } else {
             None
         };
     crate::util::env::with_vars(
         &[
-            ("MYDB_TEST_MEMORY_SEED_DIR", seed.as_deref()),
-            ("MYDB_TEST_MEMORY_CATALOG", catalog.as_deref()),
+            ("WB_TEST_MEMORY_SEED_DIR", seed.as_deref()),
+            ("WB_TEST_MEMORY_CATALOG", catalog.as_deref()),
         ],
         || open_test_engine(dir),
     )

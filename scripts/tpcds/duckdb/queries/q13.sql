@@ -1,4 +1,4 @@
--- TPC-DS Query 13 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 13 (adapted for DuckDB from the wodenbase suite)
 select avg(ss_quantity)
        ,avg(ss_ext_sales_price)
        ,avg(ss_ext_wholesale_cost)

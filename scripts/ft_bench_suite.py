@@ -259,7 +259,7 @@ def ranking_stage(cursor, args, stage):
     length_normalization = float(scores[1]) > float(scores[2])
     length_invariant = math.isclose(float(scores[1]), float(scores[2]), rel_tol=1e-6, abs_tol=1e-9)
     require(frequency, "term-frequency fixture failed")
-    if args.engine == "mydb":
+    if args.engine == "wodenbase":
         require(length_normalization, "BM25 length-normalization fixture failed")
     else:
         require(length_invariant, "MySQL InnoDB TF-IDF length-invariance fixture failed")
@@ -268,7 +268,7 @@ def ranking_stage(cursor, args, stage):
     stage["semantic_fixture"] = {
         "term_frequency": frequency, "length_normalization": length_normalization,
         "length_invariant": length_invariant, "rare_term": True,
-        "model": "BM25" if args.engine == "mydb" else "InnoDB TF-IDF",
+        "model": "BM25" if args.engine == "wodenbase" else "InnoDB TF-IDF",
         "database_scores_by_id": database_scores,
         "database_design_scores_by_id": {str(key): float(value) for key, value in scores.items()},
     }
@@ -524,8 +524,8 @@ def positive_seconds(text):
 
 
 def configure(parser):
-    parser.add_argument("--engine", choices=("mydb", "mysql80"), default="mydb",
-                        help="select scoring-contract checks; query workload is unchanged (default: mydb)")
+    parser.add_argument("--engine", choices=("wodenbase", "mysql80"), default="wodenbase",
+                        help="select scoring-contract checks; query workload is unchanged (default: wodenbase)")
     parser.add_argument("--scenarios", type=scenario_list, default=",".join(SCENARIOS))
     parser.add_argument("--scales", type=positive_list, default="10000,100000,1000000")
     parser.add_argument("--topk", type=positive_list, default="1,20,100")
@@ -550,8 +550,8 @@ def benchmark_suite(connection, args, report):
     with connection.cursor() as cursor:
         report["server_version"] = base.execute(cursor, "SELECT VERSION()")[0][0]
         version = report["server_version"]
-        require((args.engine == "mysql80" and version.startswith("8.0.") and "mydb" not in version.lower())
-                or (args.engine == "mydb" and "mydb" in version.lower()),
+        require((args.engine == "mysql80" and version.startswith("8.0.") and "wodenbase" not in version.lower())
+                or (args.engine == "wodenbase" and "wodenbase" in version.lower()),
                 f"--engine {args.engine} does not match server version {version}")
         report["server_settings"] = {
             "transaction_isolation": base.execute(cursor, "SELECT @@transaction_isolation")[0][0],

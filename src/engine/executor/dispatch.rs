@@ -144,12 +144,12 @@ fn build_index_key_expressions(
     compile_index_key_expressions(&table, columns, &slots)
 }
 
-/// Map an ALTER action to the cheapest algorithm mydb can use for it.
+/// Map an ALTER action to the cheapest algorithm wodenbase can use for it.
 /// `INSTANT` means catalog-only; `INPLACE` means same-table heap work
 /// (e.g. a heap scan to populate a new index). DROP INDEX is INSTANT
 /// even though it touches a file because no row data moves.
 /// F1: map a partition action (from `stmt.partition_actions`) to the
-/// cheapest algorithm mydb can honour. COALESCE/REORGANIZE/REPARTITION/
+/// cheapest algorithm wodenbase can honour. COALESCE/REORGANIZE/REPARTITION/
 /// REMOVE PARTITIONING physically move every row and are COPY; ADD/
 /// DROP/TRUNCATE/ANALYZE/CHECK/OPTIMIZE/REPAIR/REBUILD/EXCHANGE work
 /// at partition-file granularity and are INPLACE.
@@ -251,7 +251,7 @@ fn alter_algorithm_rank(algo: AlterAlgorithm) -> u8 {
     }
 }
 
-/// Reject a user-supplied ALGORITHM= hint when mydb cannot honour the
+/// Reject a user-supplied ALGORITHM= hint when wodenbase cannot honour the
 /// contract. Matches MySQL 8.0 semantics:
 /// * `Default` always accepted (executor picks).
 /// * `Instant` accepted only when the action is INSTANT-eligible.
@@ -272,7 +272,7 @@ fn validate_alter_lock(requested: AlterLock) -> Result<(), QueryError> {
         AlterLock::None | AlterLock::Shared => Err(error(
             crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON,
             format!(
-                "LOCK={} is not supported for ALTER TABLE; mydb currently requires LOCK=EXCLUSIVE",
+                "LOCK={} is not supported for ALTER TABLE; wodenbase currently requires LOCK=EXCLUSIVE",
                 alter_lock_label(requested),
             ),
         )),
@@ -592,9 +592,9 @@ pub(crate) fn statement_is_pure_read<'q>(
         | crate::parser::QueryRef::Other(Statement::ShowDiagnostics { .. })
         | crate::parser::QueryRef::Other(Statement::ShowCountDiagnostics { .. })
         | crate::parser::QueryRef::Other(Statement::ShowEngines)
-        | crate::parser::QueryRef::Other(Statement::ShowEngineMydbStatus)
-        | crate::parser::QueryRef::Other(Statement::ShowMydbMemory)
-        | crate::parser::QueryRef::Other(Statement::ShowMydbMemorySessions)
+        | crate::parser::QueryRef::Other(Statement::ShowEngineWbStatus)
+        | crate::parser::QueryRef::Other(Statement::ShowWbMemory)
+        | crate::parser::QueryRef::Other(Statement::ShowWbMemorySessions)
         | crate::parser::QueryRef::Other(Statement::ShowEngine { .. })
         | crate::parser::QueryRef::Other(Statement::ShowPlugins)
         | crate::parser::QueryRef::Other(Statement::ShowOpenTables { .. })
@@ -748,7 +748,7 @@ fn execute_statement_inner(
     // we mirror it into a thread-local that the binlog record_* helpers
     // consult (they don't otherwise have access to the session).
     let _sql_log_bin_guard = crate::binlog::SessionSqlLogBinGuard::new(session.sql_log_bin);
-    let _recycle_policy = crate::recyclebin::PolicyGuard::enter(session.sysvars.mydb_recyclebin);
+    let _recycle_policy = crate::recyclebin::PolicyGuard::enter(session.sysvars.wb_recyclebin);
     // Make the Database + session reachable to `nextval`/`currval`/`lastval`/
     // `setval` during expression evaluation in this statement (and any nested
     // sub-statements). SAFETY: `db` and `session` outlive this call; sequence
@@ -1062,7 +1062,7 @@ fn index_build_options_from_hints(
             crate::parser::QueryHint::Parallel { .. } | crate::parser::QueryHint::NoParallel
         )
     });
-    let disabled = crate::util::env::var("MYDB_PARALLEL_DISABLE")
+    let disabled = crate::util::env::var("WB_PARALLEL_DISABLE")
         .ok()
         .is_some_and(|value| {
             value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("on")
@@ -1076,7 +1076,7 @@ fn index_build_options_from_hints(
             crate::engine::api::push_statement_warning(
                 crate::error::ConditionLevel::Warning,
                 crate::error::catalog::ER_WARN_UNSUPPORTED_MAX_EXECUTION_TIME,
-                "PARALLEL ignored: MYDB_PARALLEL_DISABLE is set".to_string(),
+                "PARALLEL ignored: WB_PARALLEL_DISABLE is set".to_string(),
             );
         }
         return crate::storage::IndexBuildOptions::new(1, explicit);
@@ -1088,7 +1088,7 @@ fn index_build_options_from_hints(
         return crate::storage::IndexBuildOptions::serial();
     }
     let environment_degree = || {
-        crate::util::env::var("MYDB_PARALLEL_DEGREE")
+        crate::util::env::var("WB_PARALLEL_DEGREE")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|degree| *degree >= 1)
@@ -3176,7 +3176,7 @@ fn create_index_schema_from_parts(
     }
     let fulltext = index_type.eq_ignore_ascii_case("FULLTEXT").then(|| {
         // Snapshot the current tokenizer settings so the build/query sides
-        // never diverge across restarts that change MYDB_FT_* env.
+        // never diverge across restarts that change WB_FT_* env.
         let mut meta = crate::storage::FulltextMeta {
             parser: fulltext_parser,
             ..Default::default()
@@ -4334,17 +4334,17 @@ fn auth_statement_privileges(
         // at the row level in `show_processlist_result` (a non-PROCESS caller
         // sees only its own connections), so there is no blanket requirement
         // here — a hard PROCESS gate would wrongly reject the self-view.
-        Statement::ShowProcesslist { .. } | Statement::ShowMydbMemorySessions => vec![],
+        Statement::ShowProcesslist { .. } | Statement::ShowWbMemorySessions => vec![],
         // Ownership and live grants must be checked against the same locked
         // target identity in kill_session; a blanket gate hides error 1095.
         Statement::Kill { .. } => vec![],
         Statement::Shutdown | Statement::Restart => vec![global(Privilege::Shutdown)],
-        Statement::MydbReplicationAdmin { sql }
+        Statement::WbReplicationAdmin { sql }
             if sql
                 .trim()
                 .trim_end_matches(';')
                 .trim()
-                .eq_ignore_ascii_case("START MYDB REPLICATION FORCE_RESYNC") =>
+                .eq_ignore_ascii_case("START WB REPLICATION FORCE_RESYNC") =>
         {
             vec![
                 global(Privilege::Dynamic("SYSTEM_VARIABLES_ADMIN".to_string())),
@@ -4354,7 +4354,7 @@ fn auth_statement_privileges(
         Statement::AlterSystemCheckpoint
         | Statement::AlterSystemFlushDataCache
         | Statement::AlterSystemFlushSqlCache
-        | Statement::MydbReplicationAdmin { .. } => vec![global(Privilege::Dynamic(
+        | Statement::WbReplicationAdmin { .. } => vec![global(Privilege::Dynamic(
             "SYSTEM_VARIABLES_ADMIN".to_string(),
         ))],
         Statement::ReplicationAdmin { sql } => {
@@ -4379,16 +4379,16 @@ fn auth_statement_privileges(
             .collect(),
         Statement::FlushLogs { .. } => vec![global(Privilege::Reload)],
         // INSTALL/UNINSTALL COMPONENT is admin-only. MySQL gates it on INSERT
-        // to mysql system tables; mydb requires SYSTEM_VARIABLES_ADMIN (SUPER
+        // to mysql system tables; wodenbase requires SYSTEM_VARIABLES_ADMIN (SUPER
         // implies it) as the closest admin capability.
         Statement::InstallComponent { .. } | Statement::UninstallComponent { .. } => {
             vec![global(Privilege::Dynamic(
                 "SYSTEM_VARIABLES_ADMIN".to_string(),
             ))]
         }
-        Statement::ShowEngineMydbStatus
-        | Statement::ShowMydbMemory
-        | Statement::ShowEngine { .. } => vec![global(Privilege::Process)],
+        Statement::ShowEngineWbStatus | Statement::ShowWbMemory | Statement::ShowEngine { .. } => {
+            vec![global(Privilege::Process)]
+        }
         Statement::CreateTablespace { .. }
         | Statement::DropTablespace { .. }
         | Statement::AlterTablespace { .. } => vec![global(Privilege::CreateTablespace)],
@@ -4717,7 +4717,7 @@ pub(super) fn authorize_prepared_statement_with_epoch(
                 return Err(crate::error::catalog::ER_NO_SUCH_TABLE
                     .error(format!("Table '{database}.{table}' does not exist")));
             }
-            if database.eq_ignore_ascii_case("__mydb_temp")
+            if database.eq_ignore_ascii_case("__wb_temp")
                 && !required_privilege_targets_session_temp(session, required)
             {
                 return Err(error(
@@ -4772,7 +4772,7 @@ pub(super) fn authorize_prepared_statement_with_epoch(
     let protected = |required: &RequiredPrivilege| {
         matches!(&required.scope, PrivilegeScope::Table { database, table }
         if database.eq_ignore_ascii_case(crate::recyclebin::DATABASE)
-        || (database.eq_ignore_ascii_case("information_schema") && table.eq_ignore_ascii_case("MYDB_RECYCLEBIN")))
+        || (database.eq_ignore_ascii_case("information_schema") && table.eq_ignore_ascii_case("WB_RECYCLEBIN")))
     };
     let recycle_required = if required_privileges.iter().any(protected) {
         crate::recyclebin::validate_query_access(statement, &session.current_database)?;
@@ -5354,7 +5354,7 @@ fn trigger_name_for_table_privilege(statement: &Statement) -> Option<&str> {
     }
 }
 
-/// INSTALL/UNINSTALL COMPONENT. mydb only implements the opt-in
+/// INSTALL/UNINSTALL COMPONENT. wodenbase only implements the opt-in
 /// `validate_password` component; any other component URN is rejected (no
 /// silent no-op). The installation is durable and exposed by mysql.component.
 fn execute_component(
@@ -6057,7 +6057,7 @@ fn generate_random_password() -> String {
 
 /// Rolling CRC32 over SQL-visible rows in physical scan order. Each value
 /// uses its canonical display bytes, separated by 0x00; rows end in 0x01.
-/// This is mydb's digest, not MySQL's engine-specific storage checksum.
+/// This is wodenbase's digest, not MySQL's engine-specific storage checksum.
 /// Missing tables yield NULL without aborting the remaining table list.
 fn execute_checksum_table(
     db: &Arc<Database>,
@@ -7656,7 +7656,7 @@ fn execute_declare_sql_cursor(
     sql: String,
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
-    // Surface the user's original DECLARE SQL in `i_s.mydb_cursors.SQL`
+    // Surface the user's original DECLARE SQL in `i_s.wb_cursors.SQL`
     // rather than a Debug rendering of the parsed AST.
     let sql_for_view: Arc<str> = Arc::from(sql);
     let response = execute_statement(db, session, query.into_statement(), registry)?;
@@ -8281,7 +8281,7 @@ pub(super) fn execute_qualified_statement(
     super::rls::enforce_policy_statement(&statement)?;
     let _rowid_demand = crate::storage::rowid::DemandScope::enter_before_view_rewrite(&statement);
     authorize_statement(db, session, &statement)?;
-    if session.sysvars.mydb_skip_corrupt_pages {
+    if session.sysvars.wb_skip_corrupt_pages {
         if let Statement::Select(stmt) = &mut statement {
             if !stmt.from.is_empty() || stmt.table.is_some() {
                 apply_sql_select_limit(session, stmt);
@@ -8583,7 +8583,7 @@ pub(super) fn execute_qualified_statement(
             implicit_commit_for_ddl(db, session)?;
             crate::replication::handle_admin_sql(&sql)
         }
-        Statement::MydbReplicationAdmin { sql } => {
+        Statement::WbReplicationAdmin { sql } => {
             crate::repl::handle_admin_sql_with_session(&sql, session)
         }
         Statement::RecycleBin(command) => execute_recyclebin(db, session, command),
@@ -9526,7 +9526,7 @@ pub(super) fn execute_qualified_statement(
                                     })
                                     .collect();
                                 // Route through the online-build entry point.
-                                // `MYDB_DDL_ASYNC` may select internal worker
+                                // `WB_DDL_ASYNC` may select internal worker
                                 // mechanics, but SQL waits until Public or a
                                 // propagated failure.
                                 let key_expressions = build_index_key_expressions(
@@ -9699,7 +9699,7 @@ pub(super) fn execute_qualified_statement(
                     return Err(err);
                 }
                 // Success: if the batch requested any flush during the
-                // deferred window, commit once — mydb 8.0-style atomic
+                // deferred window, commit once — wodenbase 8.0-style atomic
                 // DDL. Skipping the flush when no action actually asked
                 // for one avoids a spurious DD generation for a batch
                 // that was all Noop / warnings.
@@ -10279,7 +10279,7 @@ pub(super) fn execute_qualified_statement(
         Statement::ChecksumTable { tables, quick } => {
             // CHECKSUM TABLE — compute a CRC32 rollup over each row's
             // wire-format serialization. Provides the SQL surface that
-            // pt-table-checksum and the in-tree mydb-replica-diff tool
+            // pt-table-checksum and the in-tree wodenbase-replica-diff tool
             // build on to compare master/replica state without dumping
             // the full data set. Returns two columns: Table / Checksum.
             // QUICK is honoured per MySQL: tables not declared with the
@@ -10658,11 +10658,11 @@ pub(super) fn execute_qualified_statement(
         } => {
             // NOTE(explain-mysql80-compat A1/A2): MySQL 8.0 renders
             // `EXPLAIN ANALYZE` only as TREE and rejects explicit
-            // `FORMAT=TRADITIONAL`/`FORMAT=JSON` with error 1235. mydb is a
+            // `FORMAT=TRADITIONAL`/`FORMAT=JSON` with error 1235. wodenbase is a
             // deliberate *superset* here: explicit TRADITIONAL/JSON/TREE are
             // all supported and carry real execution metrics. A bare ANALYZE
             // defaults to TREE, matching the operator-oriented nature of the
-            // command. DML ANALYZE is also a documented write-executing mydb
+            // command. DML ANALYZE is also a documented write-executing wodenbase
             // extension.
             let resolved_format =
                 super::select::resolve_explain_format(format, analyze, session.explain_format);
@@ -10833,15 +10833,15 @@ pub(super) fn execute_qualified_statement(
             },
         )),
         Statement::ShowEngines => Ok(show_engines_result()),
-        Statement::ShowEngineMydbStatus => show_engine_result(
+        Statement::ShowEngineWbStatus => show_engine_result(
             db,
             registry,
             session,
-            "mydb",
+            "wodenbase",
             crate::parser::ShowEngineKind::Status,
         ),
-        Statement::ShowMydbMemory => Ok(crate::engine::memory_status::summary(db, registry)),
-        Statement::ShowMydbMemorySessions => {
+        Statement::ShowWbMemory => Ok(crate::engine::memory_status::summary(db, registry)),
+        Statement::ShowWbMemorySessions => {
             let all = session.internal_system_session
                 || db.with_auth_catalog(|auth| {
                     auth.account_has_privilege(
@@ -10933,8 +10933,8 @@ pub(super) fn execute_qualified_statement(
             if !crate::mysql::shutdown::restart_supported() {
                 return Err(error(
                     crate::error::catalog::ER_RESTART_SERVER_FAILED,
-                    "Restart server failed (mydb in-process restart is unavailable on this \
-                     platform, was disabled via MYDB_RESTART_DISABLE, or the executable path could not be resolved)",
+                    "Restart server failed (wodenbase in-process restart is unavailable on this \
+                     platform, was disabled via WB_RESTART_DISABLE, or the executable path could not be resolved)",
                 ));
             }
             crate::mysql::shutdown::request_shutdown(
@@ -11111,7 +11111,7 @@ pub(super) fn execute_qualified_statement(
         Statement::SetDefaultRole(stmt) => execute_set_default_role(db, session, stmt),
         Statement::FlushPrivileges => {
             implicit_commit_for_ddl(db, session)?;
-            // mydb does not read grants from `mysql.*` tables — the catalog
+            // wodenbase does not read grants from `mysql.*` tables — the catalog
             // is the single source of truth — so FLUSH PRIVILEGES has no
             // "reload from table" semantics. We bump the auth epoch anyway
             // so any prepared statement re-validates next execution
@@ -11130,7 +11130,7 @@ pub(super) fn execute_qualified_statement(
         // (helpers below)
         Statement::FlushHosts => {
             implicit_commit_for_ddl(db, session)?;
-            // mydb keeps no host cache. MySQL 8.0 leaves account password
+            // wodenbase keeps no host cache. MySQL 8.0 leaves account password
             // locks untouched on FLUSH HOSTS, so this is a pure no-op.
             Ok(QueryResponse::Ok)
         }
@@ -11138,7 +11138,7 @@ pub(super) fn execute_qualified_statement(
             implicit_commit_for_ddl(db, session)?;
             // MySQL 8.0: FLUSH STATUS resets a small set of process-global
             // counters (Aborted_*, Max_used_connections-style peaks). For
-            // mydb we only have meaningful peaks on connection metrics, so
+            // wodenbase we only have meaningful peaks on connection metrics, so
             // reset those; running totals (Innodb_*) are left intact —
             // same as MySQL 8.0 (where most Innodb_* counters survive).
             crate::mysql::connection_manager::reset_status_peaks();
@@ -11213,7 +11213,7 @@ pub(super) fn execute_qualified_statement(
         Statement::Do(exprs) => execute_do_statement(db, session, exprs, registry),
         Statement::Unsupported { kind, .. } => Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            format!("mydb parsed this SQL but does not execute it yet: {kind}"),
+            format!("wodenbase parsed this SQL but does not execute it yet: {kind}"),
         )),
         Statement::ExplainForConnection {
             connection_id,
@@ -11254,7 +11254,7 @@ pub(super) fn execute_qualified_statement(
                 }
             }
             // Resolve unqualified names against the current database so
-            // `RENAME TABLE t1 TO t2` works in `USE mydb`.
+            // `RENAME TABLE t1 TO t2` works in `USE wodenbase`.
             let resolved: Vec<(String, String)> = pairs
                 .into_iter()
                 .map(|(o, n)| {
@@ -11336,7 +11336,7 @@ pub(super) fn execute_qualified_statement(
 
 /// Implement `EXPLAIN [FORMAT=...] FOR CONNECTION <conn_id>`. The target
 /// connection's current statement (the `info` field tracked by the session
-/// registry) is re-parsed, then handed to the regular EXPLAIN executor. mydb
+/// registry) is re-parsed, then handed to the regular EXPLAIN executor. wodenbase
 /// produces the planner's view; it does NOT execute the target statement.
 /// Requires the PROCESS privilege.
 fn execute_explain_for_connection(

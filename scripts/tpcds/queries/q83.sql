@@ -1,4 +1,4 @@
--- TPC-DS Query 83 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 83 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with sr_items as
  (select i_item_id item_id,
         sum(sr_return_quantity) sr_item_qty

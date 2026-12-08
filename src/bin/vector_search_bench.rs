@@ -61,7 +61,7 @@ mod lowp;
 fn sme_streaming_available() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
-        mydb::engine::vec_bench_api::sme_available()
+        wodenbase::engine::vec_bench_api::sme_available()
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
@@ -269,7 +269,7 @@ fn search_sme(
             let rows = batch_rows.min(n - base);
             packed.clear();
             packed.extend_from_slice(&db[base * dim..(base + rows) * dim]);
-            assert!(mydb::engine::vec_bench_api::sme_l2_batch(
+            assert!(wodenbase::engine::vec_bench_api::sme_l2_batch(
                 q,
                 &packed,
                 &mut dist[..rows]

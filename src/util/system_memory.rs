@@ -1,7 +1,7 @@
 //! Host/container memory discovery for capacity defaults.
 //!
 //! Explicit memory configuration always wins. These helpers are only used
-//! when the operator leaves `MYDB_MEMORY_TARGET` unset.
+//! when the operator leaves `WB_MEMORY_TARGET` unset.
 
 const MIB: u64 = 1024 * 1024;
 const FALLBACK_TARGET_MB: u64 = 1024;
@@ -64,7 +64,7 @@ pub fn configure_allocator_page_policy() {
         let result = unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) };
         if result != 0 {
             crate::util::logging::log_message(format_args!(
-                "mydb: could not disable transparent huge pages for memory-limited allocator: {}",
+                "wodenbase: could not disable transparent huge pages for memory-limited allocator: {}",
                 std::io::Error::last_os_error()
             ));
         }

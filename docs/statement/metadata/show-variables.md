@@ -26,7 +26,7 @@ See [ordered columns and wire types](result-columns.md#show-variables). Reading 
 ## Examples
 
 ```sql
-SHOW VARIABLES LIKE 'mydb_%';
+SHOW VARIABLES LIKE 'wb_%';
 SHOW GLOBAL VARIABLES WHERE Variable_name = 'max_connections';
 ```
 

@@ -16,7 +16,7 @@ fn monitor_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
             let _cpu_scope = crate::util::connection_dispatch::unpin_for_spawn()?;
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
-                .thread_name("mydb-peer-close")
+                .thread_name("wodenbase-peer-close")
                 .enable_io()
                 .enable_time()
                 .build()

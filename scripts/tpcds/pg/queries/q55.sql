@@ -1,4 +1,4 @@
--- TPC-DS Query 55 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 55 (adapted for PostgreSQL from the wodenbase suite)
 select  i_brand_id brand_id, i_brand brand,
      sum(ss_ext_sales_price) ext_price
  from date_dim, store_sales, item

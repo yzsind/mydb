@@ -59,7 +59,7 @@ def anchors(source: str) -> set[str]:
 def main() -> int:
     pages = [
         ROOT / 'README.md', ROOT / 'readme_cn.md',
-        ROOT / 'examples/README.md', ROOT / 'clients/mydb-cli/README.md',
+        ROOT / 'examples/README.md', ROOT / 'clients/wodenbase-cli/README.md',
         *sorted((ROOT / 'docs').rglob('*.md')),
     ]
     known_anchors = {}

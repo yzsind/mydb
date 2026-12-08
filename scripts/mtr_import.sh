@@ -3,10 +3,10 @@
 # mtr_import.sh — fetch upstream MySQL test files into the MTR-lite triage
 # corpus so they can be run through the harness and categorised.
 #
-# The corpus (`tests/mydb-test/triage/{t,upstream}/`) is git-ignored: it holds
+# The corpus (`tests/wodenbase-test/triage/{t,upstream}/`) is git-ignored: it holds
 # un-adapted GPL-licensed upstream files used only as a local compatibility
 # oracle. Adapted cases and their recorded expectations also stay in the
-# git-ignored `tests/mydb-test/t/` and `tests/mydb-test/r/` local suite.
+# git-ignored `tests/wodenbase-test/t/` and `tests/wodenbase-test/r/` local suite.
 #
 # Usage:
 #   scripts/mtr_import.sh [suite/]name ...
@@ -35,7 +35,7 @@ DEFAULT_REF="d229bb760c49b65e19ec28342236961ad961d7fe"
 REF="${MTR_REF:-${DEFAULT_REF}}"
 BASE="https://raw.githubusercontent.com/mysql/mysql-server/${REF}/mysql-test"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TRIAGE_DIR="${ROOT}/tests/mydb-test/triage"
+TRIAGE_DIR="${ROOT}/tests/wodenbase-test/triage"
 T_DIR="${TRIAGE_DIR}/t"
 U_DIR="${TRIAGE_DIR}/upstream"
 

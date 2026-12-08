@@ -239,7 +239,7 @@ fn prepare_sorted_prefix<'a>(
 ) -> Box<dyn BatchOperator + 'a> {
     debug_assert!(supported(template, windows));
     let ordinal = template.len();
-    let mut ordinal_name = "__mydb_prefix_window_ordinal".to_string();
+    let mut ordinal_name = "__wb_prefix_window_ordinal".to_string();
     while output_schema
         .fields()
         .iter()
@@ -553,7 +553,7 @@ impl HashPartitions<'_> {
             worker_tuning.scheduler_parallelism = 1;
             worker_tuning.sort_run_bytes = Some(quota / 4);
             let worker = crate::util::thread_spawn::Builder::new()
-                .name("mydb-window-spill".into())
+                .name("wodenbase-window-spill".into())
                 .stack_size(STACK_BYTES)
                 .spawn(move || {
                     let result = context.run(&db, || {
@@ -822,7 +822,7 @@ mod tests {
                 scale: 0,
             },
         ];
-        let fields = ["g", "t", "v", "__mydb_prefix_window_ordinal", "payload"]
+        let fields = ["g", "t", "v", "__wb_prefix_window_ordinal", "payload"]
             .into_iter()
             .zip(types)
             .map(|(name, column_type)| BatchField {

@@ -1823,7 +1823,7 @@ pub(in crate::engine::executor::select) fn aggregate_rollup_plan_stream_sorted(
                 .iter()
                 .all(|slot| slot.name.eq_ignore_ascii_case("SUM"))
             && ordered_rollup_can_cascade(slots, &row)
-            && !crate::util::env::var("MYDB_ORDERED_ROLLUP_REUSE")
+            && !crate::util::env::var("WB_ORDERED_ROLLUP_REUSE")
                 .is_ok_and(|v| matches!(v.as_str(), "0" | "off" | "false"))
         {
             if let RollupEmitTarget::TopK(collector) = out {

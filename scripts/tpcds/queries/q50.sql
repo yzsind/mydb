@@ -1,4 +1,4 @@
--- TPC-DS Query 50 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 50 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
    s_store_name
   ,s_company_id

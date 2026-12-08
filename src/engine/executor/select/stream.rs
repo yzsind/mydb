@@ -55,7 +55,7 @@ const GATHER_BATCH_ROWS: usize = 1024;
 /// number of channel ops by `STREAM_BATCH_ROWS`× without giving up
 /// early-row latency for any reasonable client.
 ///
-/// Overridable via `MYDB_STREAM_BATCH_ROWS` so wide-row workloads can
+/// Overridable via `WB_STREAM_BATCH_ROWS` so wide-row workloads can
 /// shrink the batch to keep the in-flight memory bounded.
 /// Default depth of the streaming channel (number of in-flight
 /// batches). Combined with the statement snapshot's stream batch size this caps
@@ -64,7 +64,7 @@ const GATHER_BATCH_ROWS: usize = 1024;
 /// difference is that mpsc ops happen at most 4 times per result-set
 /// fill, not 256 times.
 ///
-/// Overridable via `MYDB_STREAM_CHANNEL_BATCHES`.
+/// Overridable via `WB_STREAM_CHANNEL_BATCHES`.
 pub(super) fn stream_batch_rows() -> usize {
     crate::engine::executor::tuning::current_or_capture().stream_batch_rows
 }

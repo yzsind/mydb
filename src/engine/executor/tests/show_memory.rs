@@ -16,7 +16,7 @@ fn u64_value(value: &Value) -> u64 {
 }
 
 #[test]
-fn show_mydb_memory_has_stable_shape_and_non_overlapping_breakdown() {
+fn show_wb_memory_has_stable_shape_and_non_overlapping_breakdown() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -31,7 +31,7 @@ fn show_mydb_memory_has_stable_shape_and_non_overlapping_breakdown() {
             .unwrap();
     }
 
-    let result = rows(&engine, "SHOW MYDB MEMORY");
+    let result = rows(&engine, "SHOW WB MEMORY");
     assert_eq!(
         result
             .columns
@@ -136,10 +136,10 @@ fn show_mydb_memory_has_stable_shape_and_non_overlapping_breakdown() {
 }
 
 #[test]
-fn show_mydb_memory_sessions_is_available_without_process_filtering() {
+fn show_wb_memory_sessions_is_available_without_process_filtering() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let result = rows(&engine, "SHOW MYDB MEMORY SESSIONS");
+    let result = rows(&engine, "SHOW WB MEMORY SESSIONS");
     assert_eq!(result.columns.len(), 14);
     assert_eq!(result.columns[0].name, "CONNECTION_ID");
     assert_eq!(result.columns[13].name, "STATE");
@@ -169,7 +169,7 @@ fn show_memory_includes_all_governor_categories_once() {
         .iter()
         .map(|(_, category)| ControlledMemoryCharge::try_new(*category, 1234).unwrap())
         .collect();
-    let result = rows(&engine, "SHOW MYDB MEMORY");
+    let result = rows(&engine, "SHOW WB MEMORY");
     for (name, _) in categories {
         let matches: Vec<_> = result
             .rows
@@ -211,7 +211,7 @@ fn show_memory_does_not_double_count_governed_caches_or_undo() {
         .unwrap();
     // Populate a real governed cache on the observing thread.
     let _regex = crate::engine::func_cache::cached_regex("memory[0-9]+", "").unwrap();
-    let result = rows(&engine, "SHOW MYDB MEMORY");
+    let result = rows(&engine, "SHOW WB MEMORY");
     for name in ["regex_compile", "undo_resident"] {
         let row = result
             .rows
@@ -238,7 +238,7 @@ fn show_memory_exposes_scope_peaks_and_rejections() {
     let charge = ControlledMemoryCharge::try_new(C::ParserTransient, 65536).unwrap();
     drop(charge);
     assert!(ControlledMemoryCharge::try_new(C::ParserTransient, usize::MAX).is_err());
-    let result = rows(&engine, "SHOW MYDB MEMORY");
+    let result = rows(&engine, "SHOW WB MEMORY");
     let find = |name: &str| {
         let name = match name {
             "process_rss" if cfg!(windows) => "process_working_set",

@@ -1,4 +1,4 @@
--- TPC-DS Query 53 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 53 (adapted for DuckDB from the wodenbase suite)
 select  * from
 (select i_manufact_id,
 sum(ss_sales_price) sum_sales,

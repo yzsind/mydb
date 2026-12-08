@@ -1,4 +1,4 @@
--- mydb TPC-H extension Query 23: Daily Order Revenue
+-- wodenbase TPC-H extension Query 23: Daily Order Revenue
 -- Covers joins, GROUP BY, aggregate ordering, and an ascending DATE sort key.
 SELECT
     o.o_orderdate,

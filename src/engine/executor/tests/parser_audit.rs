@@ -1,4 +1,4 @@
-//! Execution-level regression coverage for doc_old/parser-bugs-audit.md.
+//! Execution-level SQL parser regressions.
 use super::*;
 
 fn run(engine: &StorageQueryEngine, session: &mut SessionContext, sql: &str) -> QueryResponse {

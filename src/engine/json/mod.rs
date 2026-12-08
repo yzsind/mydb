@@ -2,7 +2,7 @@
 //! data type.
 //!
 //! MySQL stores JSON on disk in a binary form and only serialises to text
-//! when handing a value to a client. mydb follows the same model:
+//! when handing a value to a client. wodenbase follows the same model:
 //!
 //!   * On disk and inside [`crate::types::Value::Json`] a document is held
 //!     as the compact, self-describing `jsonb` byte string defined in

@@ -1,4 +1,4 @@
-//! Master-side TCP listener for mydb-native physical replication.
+//! Master-side TCP listener for wodenbase-native physical replication.
 //!
 //! Binds `<bind_host>:<bind_port>` (defaults `0.0.0.0:3316`), accepts
 //! incoming replica connections, and hands each one off to
@@ -48,7 +48,7 @@ impl MasterService {
 }
 
 /// Configuration handed to [`start`]: everything that pins this service
-/// to a particular mydb instance.
+/// to a particular wodenbase instance.
 pub struct MasterServiceInit {
     pub bind_host: String,
     pub bind_port: u16,
@@ -138,13 +138,13 @@ pub fn start_bound(
                 biased;
                 _ = &mut notified => {
                     log_message(format_args!(
-                        "mydb-repl master: shutdown signal received, stopping accept loop"
+                        "wodenbase-repl master: shutdown signal received, stopping accept loop"
                     ));
                     break;
                 }
                 Some(completed) = senders.join_next(), if !senders.is_empty() => {
                     if let Err(err) = completed {
-                        log_message(format_args!("mydb-repl sender task failed: {err}"));
+                        log_message(format_args!("wodenbase-repl sender task failed: {err}"));
                     }
                 }
                 accept = listener.accept() => {
@@ -156,14 +156,14 @@ pub fn start_bound(
                                 Ok(permit) => permit,
                                 Err(_) => {
                                 log_message(format_args!(
-                                    "mydb-repl master: rejecting {peer}; replication connection limit reached"
+                                    "wodenbase-repl master: rejecting {peer}; replication connection limit reached"
                                 ));
                                 drop(stream);
                                 continue;
                                 }
                             };
                             log_message(format_args!(
-                                "mydb-repl master: replica connected from {peer}"
+                                "wodenbase-repl master: replica connected from {peer}"
                             ));
                             // Disable Nagle: replication frames (acks,
                             // heartbeats) are small and latency-sensitive;
@@ -171,7 +171,7 @@ pub fn start_bound(
                             // ms into the semi-sync ack RTT (Pf2).
                             if let Err(e) = stream.set_nodelay(true) {
                                 log_message(format_args!(
-                                    "mydb-repl master: set_nodelay failed for {peer}: {e}"
+                                    "wodenbase-repl master: set_nodelay failed for {peer}: {e}"
                                 ));
                             }
                             let env = env.clone();
@@ -189,7 +189,7 @@ pub fn start_bound(
                                     Ok(stream) => stream,
                                     Err(err) => {
                                         log_message(format_args!(
-                                            "mydb-repl master: TLS/transport handshake failed for {peer}: {err}"
+                                            "wodenbase-repl master: TLS/transport handshake failed for {peer}: {err}"
                                         ));
                                         return;
                                     }
@@ -202,7 +202,7 @@ pub fn start_bound(
                                     // instead of silently swallowing (C16).
                                     if let Err(e) = g.persist(uuid) {
                                         log_message(format_args!(
-                                            "mydb-repl master: slot persist on connect failed \
+                                            "wodenbase-repl master: slot persist on connect failed \
                                              for {uuid}: {}",
                                             e.message()
                                         ));
@@ -212,7 +212,7 @@ pub fn start_bound(
                                 match sender::run_sender(stream, env, slot_for, tracker).await {
                                     Ok(()) => {}
                                     Err(err) => log_message(format_args!(
-                                        "mydb-repl master: sender ended with error: {}",
+                                        "wodenbase-repl master: sender ended with error: {}",
                                         err.message()
                                     )),
                                 }
@@ -220,7 +220,7 @@ pub fn start_bound(
                         }
                         Err(err) => {
                             log_message(format_args!(
-                                "mydb-repl master: accept error: {err}"
+                                "wodenbase-repl master: accept error: {err}"
                             ));
                             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                         }

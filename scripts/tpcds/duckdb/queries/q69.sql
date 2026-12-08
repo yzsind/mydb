@@ -1,4 +1,4 @@
--- TPC-DS Query 69 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 69 (adapted for DuckDB from the wodenbase suite)
 select
   cd_gender,
   cd_marital_status,

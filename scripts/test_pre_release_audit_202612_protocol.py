@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Local protocol, lock, restart and replication regressions for the release audit.
 
-Requires pymysql and mysql-connector-python. Build target/release/mydb first.
-Use MYDB_BIN to test another binary; all runtime files stay under /tmp/mydb.
+Requires pymysql and mysql-connector-python. Build target/release/wodenbase first.
+Use WB_BIN to test another binary; all runtime files stay under /tmp/mydb.
 """
 import hashlib
 import os
@@ -19,8 +19,8 @@ import traceback
 
 import pymysql
 
-MYDB_BIN = os.environ.get(
-    "MYDB_BIN", str(pathlib.Path(__file__).resolve().parents[1] / "target/release/mydb")
+WB_BIN = os.environ.get(
+    "WB_BIN", str(pathlib.Path(__file__).resolve().parents[1] / "target/release/wodenbase")
 )
 BASE_TMP = "/tmp/mydb/pre-release-protocol-tests"
 os.makedirs(BASE_TMP, exist_ok=True)
@@ -32,7 +32,7 @@ def find_free_port():
         return s.getsockname()[1]
 
 
-class MydbInstance:
+class WbInstance:
     def __init__(self, name="inst", extra_args=None, env_extra=None, data_dir=None):
         self.name = name
         self.port = find_free_port()
@@ -45,7 +45,7 @@ class MydbInstance:
 
     def start(self, wait_timeout=15.0):
         cmd = [
-            MYDB_BIN,
+            WB_BIN,
             "--host",
             "127.0.0.1",
             "--port",
@@ -66,7 +66,7 @@ class MydbInstance:
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise RuntimeError(
-                    f"mydb exited early (rc={self.proc.returncode}):\n{self.read_log()[-2000:]}"
+                    f"wodenbase exited early (rc={self.proc.returncode}):\n{self.read_log()[-2000:]}"
                 )
             try:
                 conn = self.connect(database=None, connect_timeout=1)
@@ -75,7 +75,7 @@ class MydbInstance:
             except Exception:
                 time.sleep(0.15)
         raise TimeoutError(
-            f"mydb did not become ready on port {self.port}:\n{self.read_log()[-2000:]}"
+            f"wodenbase did not become ready on port {self.port}:\n{self.read_log()[-2000:]}"
         )
 
     def connect(
@@ -177,7 +177,7 @@ def denied(c, sql, code=None):
 def raw_reset_roles():
     import mysql.connector
 
-    inst = MydbInstance("reset").start()
+    inst = WbInstance("reset").start()
     try:
         c = inst.connect()
         query(c, "CREATE ROLE elevated")
@@ -211,7 +211,7 @@ def raw_reset_roles():
 
 
 def locks_and_partition():
-    inst = MydbInstance("locks").start()
+    inst = WbInstance("locks").start()
     try:
         a = inst.connect()
         b = inst.connect()
@@ -251,7 +251,7 @@ def locks_and_partition():
 
 
 def session_defaults():
-    inst = MydbInstance("defaults").start()
+    inst = WbInstance("defaults").start()
     try:
         a = inst.connect()
         b = inst.connect()
@@ -271,10 +271,10 @@ def session_defaults():
             ("utf8mb4_general_ci",),
         )
         query(a, "CREATE SEQUENCE seq_guard")
-        query(a, "SET GLOBAL mydb_replica_read_only=ON")
+        query(a, "SET GLOBAL wb_replica_read_only=ON")
         denied(a, "SET @v=nextval('seq_guard')", 1290)
         denied(a, "SET @v=setval('seq_guard',100)", 1290)
-        query(a, "SET GLOBAL mydb_replica_read_only=OFF")
+        query(a, "SET GLOBAL wb_replica_read_only=OFF")
         assert query(a, "SELECT nextval('seq_guard')") == ((1,),)
         a.close()
         b.close()
@@ -284,7 +284,7 @@ def session_defaults():
 
 
 def persisted_modes():
-    inst = MydbInstance("persist").start()
+    inst = WbInstance("persist").start()
     try:
         c = inst.connect()
         query(c, "SET PERSIST super_read_only=ON")
@@ -312,7 +312,7 @@ def persisted_modes():
 def prepared_deadline():
     import mysql.connector
 
-    inst = MydbInstance("deadline").start()
+    inst = WbInstance("deadline").start()
     try:
         c = mysql.connector.connect(
             host="127.0.0.1",
@@ -346,10 +346,10 @@ def prepared_deadline():
 
 
 def logical_replication():
-    m = MydbInstance(
-        "logical_m", env_extra={"MYDB_LOG_BIN": "1", "MYDB_SERVER_ID": "50601"}
+    m = WbInstance(
+        "logical_m", env_extra={"WB_LOG_BIN": "1", "WB_SERVER_ID": "50601"}
     ).start()
-    r = MydbInstance("logical_r", env_extra={"MYDB_SERVER_ID": "50602"}).start()
+    r = WbInstance("logical_r", env_extra={"WB_SERVER_ID": "50602"}).start()
     try:
         mc = m.connect()
         rc = r.connect()
@@ -428,7 +428,7 @@ def logical_replication():
 
 
 def memory_bytes(c):
-    rs = query(c, "SHOW MYDB MEMORY")
+    rs = query(c, "SHOW WB MEMORY")
     return sum(
         int(v)
         for row in rs
@@ -452,10 +452,10 @@ def wal_hash(data):
 def native_replication():
     port = find_free_port()
     token = "audit-fixes-local-token"
-    common = {"MYDB_REPL_AUTH_TOKEN": token, "MYDB_REPL_BIND_HOST": "127.0.0.1"}
-    m = MydbInstance(
+    common = {"WB_REPL_AUTH_TOKEN": token, "WB_REPL_BIND_HOST": "127.0.0.1"}
+    m = WbInstance(
         "native_m",
-        env_extra={**common, "MYDB_ROLE": "master", "MYDB_REPL_PORT": str(port)},
+        env_extra={**common, "WB_ROLE": "master", "WB_REPL_PORT": str(port)},
     ).start()
     r = None
     try:
@@ -483,14 +483,14 @@ def native_replication():
         finally:
             for s in socks:
                 s.close()
-        r = MydbInstance(
+        r = WbInstance(
             "native_r",
             env_extra={
                 **common,
-                "MYDB_ROLE": "replica",
-                "MYDB_REPL_PORT": str(find_free_port()),
-                "MYDB_REPL_MASTER_HOST": "127.0.0.1",
-                "MYDB_REPL_MASTER_PORT": str(port),
+                "WB_ROLE": "replica",
+                "WB_REPL_PORT": str(find_free_port()),
+                "WB_REPL_MASTER_HOST": "127.0.0.1",
+                "WB_REPL_MASTER_PORT": str(port),
             },
         ).start(wait_timeout=45)
         rc = r.connect()
@@ -504,13 +504,13 @@ def native_replication():
         r.stop(sig=signal.SIGKILL)
         original = wal_hash(r.data_dir)
         assert original, "no WAL files hashed"
-        wrong = MydbInstance(
+        wrong = WbInstance(
             "wrong",
             data_dir=r.data_dir,
             env_extra={
                 **common,
-                "MYDB_ROLE": "master",
-                "MYDB_REPL_PORT": str(find_free_port()),
+                "WB_ROLE": "master",
+                "WB_REPL_PORT": str(find_free_port()),
             },
         )
         try:

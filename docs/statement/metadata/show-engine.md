@@ -2,19 +2,19 @@
 
 ## Description
 
-Returns a concise report of the native mydb engine, or its mutex metadata.
+Returns a concise report of the native wodenbase engine, or its mutex metadata.
 `InnoDB` is a compatibility alias for the native engine monitor.
 
 ## Syntax
 
 ```sql
-SHOW ENGINE MYDB STATUS;
+SHOW ENGINE WB STATUS;
 SHOW ENGINE INNODB STATUS;
-SHOW ENGINE MYDB MUTEX;
+SHOW ENGINE WB MUTEX;
 ```
 
 Engine names are case-insensitive. Unknown engines return error 1286.
-The existing MYDB MUTEX result has the same three-column schema and zero rows;
+The existing WB MUTEX result has the same three-column schema and zero rows;
 per-latch measurements are not implemented. INNODB MUTEX is not an alias.
 
 ## Privileges and Results
@@ -23,19 +23,19 @@ STATUS requires global `PROCESS` and returns exactly one row:
 
 | Column | Value |
 | --- | --- |
-| `Type` | `mydb` for MYDB, `InnoDB` for INNODB |
+| `Type` | `wodenbase` for WB, `InnoDB` for INNODB |
 | `Name` | Empty string |
-| `Status` | Multi-line `MYDB MONITOR OUTPUT` report |
+| `Status` | Multi-line `WB MONITOR OUTPUT` report |
 
 Use the MySQL client's vertical output for readability:
 
 ```text
-mysql> SHOW ENGINE MYDB STATUS\G
+mysql> SHOW ENGINE WB STATUS\G
 *************************** 1. row ***************************
-  Type: mydb
+  Type: wodenbase
   Name:
 Status: ----------------------------------------------------------------
-MYDB MONITOR OUTPUT
+WB MONITOR OUTPUT
 ...
 ```
 
@@ -71,7 +71,7 @@ RSS and controlled memory have different accounting boundaries and must not be a
 
 The report intentionally summarizes core operation. Full diagnostic metrics,
 including executor, online DDL, Zone Map, vector-index and recovery details, are
-available from the read-only `information_schema.MYDB_ENGINE_STATUS` table:
+available from the read-only `information_schema.WB_ENGINE_STATUS` table:
 
 | Column | SQL type | Meaning |
 | --- | --- | --- |
@@ -80,12 +80,12 @@ available from the read-only `information_schema.MYDB_ENGINE_STATUS` table:
 
 ```sql
 SELECT METRIC_NAME, METRIC_VALUE
-FROM information_schema.MYDB_ENGINE_STATUS
+FROM information_schema.WB_ENGINE_STATUS
 WHERE METRIC_NAME LIKE 'checkpoint%'
 ORDER BY METRIC_NAME;
 
 SELECT CAST(METRIC_VALUE AS UNSIGNED) AS current_lsn
-FROM information_schema.MYDB_ENGINE_STATUS
+FROM information_schema.WB_ENGINE_STATUS
 WHERE METRIC_NAME = 'current_lsn';
 ```
 

@@ -155,7 +155,7 @@ pub(crate) struct CaptureState {
     cv: Condvar,
 }
 fn err(s: impl Into<String>) -> QueryError {
-    super::error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, s)
+    super::error(crate::error::catalog::WB_ER_BACKUP_FAILED, s)
 }
 thread_local! {
     static ADMITTED_PHYSICAL_DDL: std::cell::Cell<*const CaptureState> =
@@ -372,7 +372,7 @@ impl CaptureState {
                 .create_new(true)
                 .open(&marker)
                 .map_err(|e| err(e.to_string()))?;
-            file.write_all(b"MYDB_WAL_LEASES/1")
+            file.write_all(b"WB_WAL_LEASES/1")
                 .and_then(|_| {
                     crate::platform::fs::sync_standard_before_atomic_rename_at(&file, &marker)
                 })

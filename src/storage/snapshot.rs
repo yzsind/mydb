@@ -28,7 +28,7 @@ impl SourceVisibility {
             .any(|slot| slot.status == TxnStatus::Active && slot.is_writer)
         {
             return Err(super::error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "sealed boundary contains an unfinished ordinary writer",
             ));
         }
@@ -41,7 +41,7 @@ impl SourceVisibility {
                     txn_id: slot.txn_id,
                     xid: slot.xa_xid.clone().ok_or_else(|| {
                         super::error(
-                            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                            crate::error::catalog::WB_ER_BACKUP_FAILED,
                             "prepared branch has no XID",
                         )
                     })?,

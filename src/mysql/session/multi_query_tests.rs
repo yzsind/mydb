@@ -129,8 +129,8 @@ async fn text_shape_select_respects_session_zone_map_switch() {
     use crate::planner::PhysicalPlan;
 
     let _env = crate::util::env::scoped_vars(&[
-        ("MYDB_AUTO_PARAMETERIZE", Some("select")),
-        ("MYDB_PLAN_CACHE", Some("on")),
+        ("WB_AUTO_PARAMETERIZE", Some("select")),
+        ("WB_PLAN_CACHE", Some("on")),
     ]);
     let mut h = Harness::new(0).await;
     h.setup(
@@ -142,7 +142,7 @@ async fn text_shape_select_respects_session_zone_map_switch() {
          FROM generate_series(1, 2000) AS gs(n)",
     );
     h.setup("ANALYZE TABLE zm_shape");
-    h.setup("SET SESSION mydb_parallel_degree=1");
+    h.setup("SET SESSION wb_parallel_degree=1");
     let sql = "SELECT COUNT(*) FROM zm_shape WHERE region_id=7 AND channel_id=2";
 
     for (setting, enabled) in [("on", true), ("off", false), ("on", true)] {
@@ -307,8 +307,7 @@ async fn multi_query_local_infile_continues_sequence() {
 
 #[tokio::test]
 async fn multi_query_coalesced_updates_keep_logical_counts_and_error_prefix() {
-    let _priority =
-        crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
+    let _priority = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
     for flags in [0, CLIENT_FOUND_ROWS] {
         let mut h = Harness::new(flags).await;
         h.setup("CREATE TABLE t (id INT PRIMARY KEY, k TINYINT, payload TEXT)");
@@ -346,14 +345,13 @@ async fn multi_query_coalesced_updates_keep_logical_counts_and_error_prefix() {
 
 #[tokio::test]
 async fn multi_query_compiled_batch_retains_insert_ids_and_per_update_warnings() {
-    let _legacy = crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
+    let _legacy = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("off"))]);
     check_multi_query_ids_and_per_update_warnings(true).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn multi_query_priority_batch_retains_insert_ids_and_per_update_warnings() {
-    let _priority =
-        crate::util::env::scoped_vars(&[("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
+    let _priority = crate::util::env::scoped_vars(&[("WB_WORKLOAD_PRIORITY_ENABLED", Some("on"))]);
     check_multi_query_ids_and_per_update_warnings(false).await;
     for priority in crate::util::workload::Priority::ALL {
         assert_eq!(crate::util::workload::global().status(priority).active, 0);
@@ -364,8 +362,8 @@ async fn multi_query_priority_batch_retains_insert_ids_and_per_update_warnings()
 #[tokio::test(flavor = "current_thread")]
 async fn workload_text_preparation_publishes_parameterized_vehicle_before_dispatch() {
     let _config = crate::util::env::scoped_vars(&[
-        ("MYDB_WORKLOAD_PRIORITY_ENABLED", Some("on")),
-        ("MYDB_AUTO_PARAMETERIZE", Some("select")),
+        ("WB_WORKLOAD_PRIORITY_ENABLED", Some("on")),
+        ("WB_AUTO_PARAMETERIZE", Some("select")),
     ]);
     let mut h = Harness::new(0).await;
     h.setup("CREATE TABLE cost_text(id INT PRIMARY KEY,v INT)");

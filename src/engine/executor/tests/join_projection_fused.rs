@@ -1,7 +1,7 @@
 //! S2 fused projection: join-level projection emits narrow rows at concatenation
-//! through emit helpers/StreamEmitSlot; top-level joins prune by default via MYDB_JOIN_OUTPUT_PRUNE_TOP.
+//! through emit helpers/StreamEmitSlot; top-level joins prune by default via WB_JOIN_OUTPUT_PRUNE_TOP.
 //!
-//! Differential baseline: MYDB_JOIN_OUTPUT_PRUNE=off and MYDB_HASH_JOIN_STREAM=off,
+//! Differential baseline: WB_JOIN_OUTPUT_PRUNE=off and WB_HASH_JOIN_STREAM=off,
 //! fully materialized without pruning. Normalize comparisons with ORDER BY.
 
 use super::support::query_rows as rows_of;
@@ -48,8 +48,8 @@ fn setup_two_tables(engine: &StorageQueryEngine) {
 }
 
 const BASELINE_ENV: &[(&str, Option<&str>)] = &[
-    ("MYDB_JOIN_OUTPUT_PRUNE", Some("off")),
-    ("MYDB_HASH_JOIN_STREAM", Some("off")),
+    ("WB_JOIN_OUTPUT_PRUNE", Some("off")),
+    ("WB_HASH_JOIN_STREAM", Some("off")),
 ];
 
 /// Narrow top-level INNER: compare default fusion, top-level disabled, and all disabled;
@@ -68,7 +68,7 @@ fn top_level_pruned_inner_join_matches_baseline() {
         projection_fused() > before,
         "top-level narrow SELECT must take the fused-projection path"
     );
-    let top_off = with_test_env(&[("MYDB_JOIN_OUTPUT_PRUNE_TOP", Some("off"))], || {
+    let top_off = with_test_env(&[("WB_JOIN_OUTPUT_PRUNE_TOP", Some("off"))], || {
         rows_of(&engine, sql)
     });
     let baseline = with_test_env(BASELINE_ENV, || rows_of(&engine, sql));
@@ -164,7 +164,7 @@ fn top_level_pruned_left_join_null_extension_matches() {
     }
 }
 
-/// Old residual path with MYDB_HASH_JOIN_RESIDUAL_PRECHECK=off concatenates full rows
+/// Old residual path with WB_HASH_JOIN_RESIDUAL_PRECHECK=off concatenates full rows
 /// before evaluation; project_joined_row_in_place narrows the prebuilt row.
 #[test]
 fn legacy_residual_path_with_projection_matches() {
@@ -179,7 +179,7 @@ fn legacy_residual_path_with_projection_matches() {
     assert!(!baseline.is_empty());
     let fused = rows_of(&engine, sql);
     assert_eq!(fused, baseline);
-    let legacy = with_test_env(&[("MYDB_HASH_JOIN_RESIDUAL_PRECHECK", Some("off"))], || {
+    let legacy = with_test_env(&[("WB_HASH_JOIN_RESIDUAL_PRECHECK", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(legacy, baseline, "legacy residual path must project too");
@@ -259,9 +259,9 @@ fn parallel_paths_with_projection_match() {
     // Shared-build parallel probing with a small build below the byte limit.
     let parallel_probe = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
-            ("MYDB_HASH_JOIN_PARALLELISM", Some("4")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
+            ("WB_HASH_JOIN_PARALLELISM", Some("4")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -273,10 +273,10 @@ fn parallel_paths_with_projection_match() {
     // Disable parallel probing to force execute_hash_join_parallel partitioning.
     let partitioned = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
-            ("MYDB_HASH_JOIN_PARALLELISM", Some("4")),
-            ("MYDB_HASH_JOIN_PARALLEL_PROBE_DISABLE", Some("1")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
+            ("WB_HASH_JOIN_PARALLELISM", Some("4")),
+            ("WB_HASH_JOIN_PARALLEL_PROBE_DISABLE", Some("1")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -300,8 +300,8 @@ fn grace_and_chunked_hot_partition_with_projection_match() {
 
     let grace = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("8")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("8")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -309,9 +309,9 @@ fn grace_and_chunked_hot_partition_with_projection_match() {
 
     let chunked = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("8")),
-            ("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", Some("1")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("8")),
+            ("WB_HASH_JOIN_GRACE_MAX_DEPTH", Some("1")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
         ],
         || rows_of(&engine, sql),
     );
@@ -333,7 +333,7 @@ fn streaming_inner_with_projection_matches() {
     let left = "SELECT t2.id, t1.v1 FROM t2 LEFT JOIN t1 ON t2.k1 = t1.k1 ORDER BY t2.id, t1.v1";
     for sql in [inner, left] {
         let baseline = with_test_env(BASELINE_ENV, || rows_of(&engine, sql));
-        let streamed = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+        let streamed = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
             rows_of(&engine, sql)
         });
         assert_eq!(
@@ -381,17 +381,17 @@ fn chained_gen_layout_matches_smallvec_layout() {
     // with identical row-by-row output, the A4 ordering contract.
     let sql = "SELECT c1.id, c2.id, c2.w FROM c1 JOIN c2 ON c1.ks = c2.ks";
     for env in [
-        vec![("MYDB_HASH_JOIN_STREAM", Some("off"))],
+        vec![("WB_HASH_JOIN_STREAM", Some("off"))],
         vec![
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
-            ("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
-            ("MYDB_HASH_JOIN_PARALLELISM", Some("4")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
+            ("WB_HASH_JOIN_PARALLELISM", Some("4")),
         ],
         vec![],
     ] {
         let chained = with_test_env(&env, || rows_of(&engine, sql));
         let mut legacy_env = env.clone();
-        legacy_env.push(("MYDB_HASH_JOIN_CHAINED_LAYOUT", Some("off")));
+        legacy_env.push(("WB_HASH_JOIN_CHAINED_LAYOUT", Some("off")));
         let legacy = with_test_env(&legacy_env, || rows_of(&engine, sql));
         assert_eq!(
             chained, legacy,
@@ -403,7 +403,7 @@ fn chained_gen_layout_matches_smallvec_layout() {
     let left = "SELECT c2.id, c1.v FROM c2 LEFT JOIN c1 ON c2.ks = c1.ks AND c1.v > 250 \
          ORDER BY c2.id, c1.v";
     let chained = rows_of(&engine, left);
-    let legacy = with_test_env(&[("MYDB_HASH_JOIN_CHAINED_LAYOUT", Some("off"))], || {
+    let legacy = with_test_env(&[("WB_HASH_JOIN_CHAINED_LAYOUT", Some("off"))], || {
         rows_of(&engine, left)
     });
     assert_eq!(chained, legacy);
@@ -540,15 +540,15 @@ fn consecutive_existence_mrr_batches_match_row_oracle() {
                 );
                 let oracle = with_test_env(
                     &[
-                        ("MYDB_VECTORIZED", Some("off")),
-                        ("MYDB_INLJ_FUSE_SEMI_ANTI", Some("off")),
+                        ("WB_VECTORIZED", Some("off")),
+                        ("WB_INLJ_FUSE_SEMI_ANTI", Some("off")),
                     ],
                     || rows_of(&engine, &sql),
                 );
                 let actual = with_test_env(
                     &[
-                        ("MYDB_VECTORIZED", Some("on")),
-                        ("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("3")),
+                        ("WB_VECTORIZED", Some("on")),
+                        ("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("3")),
                     ],
                     || rows_of(&engine, &sql),
                 );
@@ -610,10 +610,10 @@ fn spilled_join_locality_is_requested_only_by_matching_index_probes() {
     let counter = &crate::engine::executor::select::vec_bridge::VEC_HASH_JOIN_RANGE_PARTITION_COUNT;
     with_test_env(
         &[
-            ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("64")),
-            ("MYDB_HASH_JOIN_GRACE_PARTITIONS", Some("8")),
-            ("MYDB_PARALLEL_DEGREE", Some("1")),
-            ("MYDB_HASH_JOIN_RANGE_PARTITION", Some("on")),
+            ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("64")),
+            ("WB_HASH_JOIN_GRACE_PARTITIONS", Some("8")),
+            ("WB_PARALLEL_DEGREE", Some("1")),
+            ("WB_HASH_JOIN_RANGE_PARTITION", Some("on")),
         ],
         || {
             let plain = "SELECT /*+ ORDERED HASH_JOIN(a,b) */ a.k, b.v FROM locality_a a JOIN locality_b b ON a.k=b.k AND a.v<=b.v ORDER BY a.k";
@@ -631,7 +631,7 @@ fn spilled_join_locality_is_requested_only_by_matching_index_probes() {
                 WHERE EXISTS (SELECT 1 FROM locality_c r WHERE r.k={key} AND r.v<>b.v) \
                 AND NOT EXISTS (SELECT 1 FROM locality_c s WHERE s.k={key} AND s.v<b.v) ORDER BY a.k");
                 let oracle =
-                    with_test_env(&[("MYDB_HASH_JOIN_RANGE_PARTITION", Some("off"))], || {
+                    with_test_env(&[("WB_HASH_JOIN_RANGE_PARTITION", Some("off"))], || {
                         rows_of(&engine, &sql)
                     });
                 let before = counter.load(std::sync::atomic::Ordering::Relaxed);
@@ -698,15 +698,15 @@ fn columnar_fused_existence_checks_preserve_typed_keys_nulls_and_duplicates() {
                 .collect::<Vec<_>>();
                 let oracle = with_test_env(
                     &[
-                        ("MYDB_VECTORIZED", Some("off")),
-                        ("MYDB_INLJ_FUSE_SEMI_ANTI", Some("off")),
+                        ("WB_VECTORIZED", Some("off")),
+                        ("WB_INLJ_FUSE_SEMI_ANTI", Some("off")),
                     ],
                     || rows_of(&engine, &sql),
                 );
                 let actual = with_test_env(
                     &[
-                        ("MYDB_VECTORIZED", Some("on")),
-                        ("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("3")),
+                        ("WB_VECTORIZED", Some("on")),
+                        ("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("3")),
                     ],
                     || rows_of(&engine, &sql),
                 );
@@ -764,8 +764,8 @@ fn fused_existence_stops_decided_keys_but_exhausts_negative_proofs() {
             let sql = format!("SELECT /*+ INDEX_NLJ(o,r) INDEX_NLJ(o,s) */ o.id FROM probes o WHERE {first}EXISTS(SELECT 1 FROM candidates r WHERE r.k=o.k AND r.a<>o.a) AND {second}EXISTS(SELECT 1 FROM candidates s WHERE s.k=o.k AND s.b<>o.b AND s.flag>0) ORDER BY o.id");
             let oracle = with_test_env(
                 &[
-                    ("MYDB_VECTORIZED", Some("off")),
-                    ("MYDB_INLJ_FUSE_SEMI_ANTI", Some("off")),
+                    ("WB_VECTORIZED", Some("off")),
+                    ("WB_INLJ_FUSE_SEMI_ANTI", Some("off")),
                 ],
                 || rows_of(&engine, &sql),
             );
@@ -773,9 +773,7 @@ fn fused_existence_stops_decided_keys_but_exhausts_negative_proofs() {
                 .load(std::sync::atomic::Ordering::Relaxed);
             let rows_before = crate::engine::executor::select::plan::INLJ_CANDIDATE_ROW_IDS
                 .load(std::sync::atomic::Ordering::Relaxed);
-            let actual = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || {
-                rows_of(&engine, &sql)
-            });
+            let actual = with_test_env(&[("WB_VECTORIZED", Some("on"))], || rows_of(&engine, &sql));
             assert_eq!(actual, oracle, "{sql}");
             let entries = crate::engine::executor::select::plan::INLJ_INDEX_ENTRIES
                 .load(std::sync::atomic::Ordering::Relaxed)

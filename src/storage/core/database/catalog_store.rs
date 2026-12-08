@@ -93,7 +93,7 @@ impl CatalogManager {
             .saturating_mul(default_pct)
             .saturating_div(100)
             .min(4 * 1024 * 1024 * 1024);
-        let configured = crate::util::env::var("MYDB_CATALOG_CACHE_MB")
+        let configured = crate::util::env::var("WB_CATALOG_CACHE_MB")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .map(|mib| mib.saturating_mul(1024 * 1024))
@@ -1216,7 +1216,7 @@ impl<'a> CatalogTxn<'a> {
                 && self.replacements.iter().any(|replacement| {
                     replacement.dd_table_id == crate::storage::data_dictionary::DD_RECYCLEBIN
                 })
-                && std::env::var("MYDB_RECYCLEBIN_TEST_CRASH").ok().as_deref()
+                && std::env::var("WB_RECYCLEBIN_TEST_CRASH").ok().as_deref()
                     == Some("after_dd_rows")
             {
                 self.db.flush_txn_wal_buffer(txn.txn_id, None)?;

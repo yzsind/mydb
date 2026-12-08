@@ -1,6 +1,6 @@
 //! P0-A1 phase 1 — MySQL Enterprise keyring SQL functions。
 //!
-//! mydb exposes MySQL Enterprise-compatible keyring function names backed by
+//! wodenbase exposes MySQL Enterprise-compatible keyring function names backed by
 //! a process-local in-memory keyring; TDE at-rest encryption is deferred to phase 2.
 //!
 //! These tests establish:

@@ -129,7 +129,7 @@ fn pre_release_audit_rls_aliases_cannot_capture_correlations() {
     for sql in ["CREATE USER low", "CREATE TABLE orders(id INT,tenant_id INT)", "CREATE TABLE acl(tenant_id INT)",
         "INSERT INTO orders VALUES(1,1),(2,2)", "INSERT INTO acl VALUES(1)", "GRANT SELECT ON test.* TO low",
         "ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "CREATE POLICY p ON orders USING(EXISTS(SELECT 1 FROM acl a WHERE a.tenant_id=orders.tenant_id))"] {run(&e,&mut root,sql);}
-    for alias in ["orders", "a", "__mydb_rls_inner_1"] {
+    for alias in ["orders", "a", "__wb_rls_inner_1"] {
         assert_eq!(
             rows(
                 &e,
@@ -427,7 +427,7 @@ fn pre_release_audit_statistics_require_column_access_and_rls_bypass() {
     ] {
         run(&e, &mut root, sql);
     }
-    let values=rows(&e,&mut user("low"),"SELECT COLUMN_NAME FROM information_schema.MYDB_ZONE_MAPS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='t'");
+    let values=rows(&e,&mut user("low"),"SELECT COLUMN_NAME FROM information_schema.WB_ZONE_MAPS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='t'");
     assert!(values.iter().all(|row| row[0] == "id"));
     for sql in [
         "GRANT SELECT ON test.t TO low",
@@ -447,7 +447,7 @@ fn pre_release_audit_statistics_require_column_access_and_rls_bypass() {
     assert!(rows(
         &e,
         &mut low,
-        "SELECT * FROM information_schema.MYDB_ZONE_MAPS WHERE TABLE_NAME='t'"
+        "SELECT * FROM information_schema.WB_ZONE_MAPS WHERE TABLE_NAME='t'"
     )
     .is_empty());
 }

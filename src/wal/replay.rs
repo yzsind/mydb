@@ -1582,7 +1582,7 @@ mod tests {
     /// thousands of small undo records at once while repairing undo segments.
     #[test]
     fn compressed_batch_record_leases_charge_their_own_size() {
-        std::env::set_var("MYDB_WAL_TXN_COMPRESSION", "1");
+        std::env::set_var("WB_WAL_TXN_COMPRESSION", "1");
         let records = (0..64)
             .map(|i| WalPayload::FileCreate {
                 path: format!("objects/lease-{i}.marker"),

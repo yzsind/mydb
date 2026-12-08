@@ -72,7 +72,7 @@ use crate::storage::RowId;
 use crate::types::QueryError;
 
 /// Whether SQ8 graph-navigation quantization is enabled. Reads
-/// `MYDB_HNSW_QUANTIZE` on every (re)build decision (cheap, runtime-toggleable
+/// `WB_HNSW_QUANTIZE` on every (re)build decision (cheap, runtime-toggleable
 /// from tests / benches); defaults to `true`. L2 and unit-normalized cosine
 /// use SQ8 navigation; Dot retains exact navigation.
 fn quant_enabled_env() -> bool {
@@ -100,11 +100,11 @@ fn quant_enabled_env_uncached() -> bool {
 /// Diversity is preserved — still `prune_select` back to `m` — only the steady-
 /// state degree bound rises from `m` to `m + slack`. Cached once: this is on the
 /// per-insert path, so a fresh `env::var` per call would show up in the profile.
-/// `MYDB_HNSW_INCR_SLACK`, default 8; `0` restores the old eager prune.
+/// `WB_HNSW_INCR_SLACK`, default 8; `0` restores the old eager prune.
 fn incremental_soft_cap_slack() -> usize {
     static SLACK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SLACK.get_or_init(|| {
-        std::env::var("MYDB_HNSW_INCR_SLACK")
+        std::env::var("WB_HNSW_INCR_SLACK")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(8)
@@ -122,15 +122,15 @@ fn incremental_soft_cap_slack() -> usize {
 /// vector); a large move falls back to the re-link, so random/large-drift updates
 /// are unaffected. L2 only (cosine/dot keep the re-link path). `ratio` is the
 /// fraction of the nearest-neighbour distance the move may cover and still count
-/// as "local". Cached (per-UPDATE path). `MYDB_HNSW_UPDATE_INPLACE` (default on),
-/// `MYDB_HNSW_UPDATE_DRIFT_RATIO` (default 0.5).
+/// as "local". Cached (per-UPDATE path). `WB_HNSW_UPDATE_INPLACE` (default on),
+/// `WB_HNSW_UPDATE_DRIFT_RATIO` (default 0.5).
 pub(crate) fn update_inplace_cfg() -> (bool, f32) {
     static CFG: std::sync::OnceLock<(bool, f32)> = std::sync::OnceLock::new();
     *CFG.get_or_init(|| {
-        let enabled = std::env::var("MYDB_HNSW_UPDATE_INPLACE")
+        let enabled = std::env::var("WB_HNSW_UPDATE_INPLACE")
             .map(|v| !matches!(v.as_str(), "0" | "off" | "OFF" | "false" | "FALSE"))
             .unwrap_or(true);
-        let ratio = std::env::var("MYDB_HNSW_UPDATE_DRIFT_RATIO")
+        let ratio = std::env::var("WB_HNSW_UPDATE_DRIFT_RATIO")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
             .filter(|r| *r >= 0.0 && r.is_finite())
@@ -332,13 +332,13 @@ pub(crate) struct CompactHnswStats {
     ranged: bool,
 }
 
-/// `MYDB_HNSW_BUILD_NAV_CODE=0` keeps frozen cold builds on exact
+/// `WB_HNSW_BUILD_NAV_CODE=0` keeps frozen cold builds on exact
 /// navigation instead of per-dimension scan codes.
 pub(crate) fn build_navigation_code_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_HNSW_BUILD_NAV_CODE").as_deref(),
+            std::env::var("WB_HNSW_BUILD_NAV_CODE").as_deref(),
             Ok("0" | "off" | "OFF" | "false" | "FALSE")
         )
     })
@@ -782,7 +782,7 @@ const HNSW_BUILD_SOFT_CAP_MULT: usize = 2;
 /// without the diversity heuristic's long links, so every later insertion
 /// finds poorer candidates: on 1M × 768-d cosine data it cost ~3 recall
 /// points at equal search effort. The default therefore keeps diversity-pruned
-/// lists throughout (the soft-cap path); `MYDB_HNSW_BUILD_DEFERRED=1` restores
+/// lists throughout (the soft-cap path); `WB_HNSW_BUILD_DEFERRED=1` restores
 /// the faster, lower-quality variant.
 const HNSW_BUILD_DEFERRED: bool = false;
 
@@ -3619,7 +3619,7 @@ impl HnswIndex {
                 });
             }
         });
-        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
             let exact = coded.iter().filter(|coded| !**coded).count();
             eprintln!(
                 "[hnsw] build codes: {:?} (n={count} exact={exact})",
@@ -3640,7 +3640,7 @@ impl HnswIndex {
         if len == 0 {
             return;
         }
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let t_b = std::time::Instant::now();
         // Phase B: build + publish the contiguous int8 arena over every node so
         // Phase C's descent runs on it. `ensure_quant` scans the slab; hold
@@ -3658,7 +3658,7 @@ impl HnswIndex {
         // edges grow to `HNSW_BUILD_SOFT_CAP_MULT · m` before pruning, so the
         // O(m²) heuristic runs ~once per that many additions instead of on every
         // edge (the profiled hotspot). The final Phase D pass restores ≤ m.
-        let cap = std::env::var("MYDB_HNSW_BUILD_SOFT_CAP_MULT")
+        let cap = std::env::var("WB_HNSW_BUILD_SOFT_CAP_MULT")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|v| *v >= 1)
@@ -3666,7 +3666,7 @@ impl HnswIndex {
         // Deferred-diversity link: keep navigable lists at ≤ m via drop-farthest
         // (half the navigation fetches) and merge the parked edges back in the
         // final prune. Default on for cold build.
-        let deferred = std::env::var("MYDB_HNSW_BUILD_DEFERRED")
+        let deferred = std::env::var("WB_HNSW_BUILD_DEFERRED")
             .ok()
             .map(|v| v != "0")
             .unwrap_or(HNSW_BUILD_DEFERRED);
@@ -3674,7 +3674,7 @@ impl HnswIndex {
         // and a distance mirror sized to each node's existing (empty) layers so
         // the drop-farthest eviction is a float scan, not an arena recomputation.
         let aux: Option<BuildAux> = if deferred {
-            let nav_slack = std::env::var("MYDB_HNSW_BUILD_NAV_SLACK")
+            let nav_slack = std::env::var("WB_HNSW_BUILD_NAV_SLACK")
                 .ok()
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(HNSW_BUILD_NAV_SLACK);
@@ -5084,7 +5084,7 @@ mod tests {
     /// prototype (`src/bin/sme_knn_build.c`). Drives the REAL cold-build
     /// (`append_node` × N + `link_all`) so the timing is production Phase B+C+D.
     ///
-    /// Run: `MYDB_HNSW_BUILD_TIMING=1 cargo test --release -p mydb \
+    /// Run: `WB_HNSW_BUILD_TIMING=1 cargo test --release -p wodenbase \
     ///        engine::vector::hnsw::tests::build_time_crossover_bench \
     ///        -- --ignored --nocapture`
     /// Tunables: `BENCH_DIM` (768), `BENCH_THREADS` (avail cores), `BENCH_SIZES`.
@@ -5110,7 +5110,7 @@ mod tests {
         let (m, ef_c, ef_search, k) = (16usize, 64usize, 128usize, 10usize);
         let nq = 200usize;
         eprintln!(
-            "# mydb HNSW cold-build (link_all) dim={dim} M={m} ef_c={ef_c} ef_search={ef_search} threads={threads}"
+            "# wodenbase HNSW cold-build (link_all) dim={dim} M={m} ef_c={ef_c} ef_search={ef_search} threads={threads}"
         );
         eprintln!("{:>8} {:>12} {:>10}", "N", "build_ms", "recall@10");
         for &n in &sizes {

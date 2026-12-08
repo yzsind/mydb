@@ -146,7 +146,7 @@ def main():
               "coverage": "single-connection reads, joins, parallel scan hints, transactional DML and cascade; specialized retrieval indexes are separate",
               "cases": {}}
     try:
-        memory_options = {"MYDB_MEMORY_TARGET": args.memory_target}
+        memory_options = {"WB_MEMORY_TARGET": args.memory_target}
         old_process, old = before.start("database", free_port(), memory_options)
         port = free_port()
         new_process, new = after.start("database", port, memory_options)
