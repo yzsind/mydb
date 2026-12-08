@@ -15,6 +15,7 @@ retain their original scope and measurements.
 | Document | Contents |
 | --- | --- |
 | [Project README](../README.md) | Downloads, quick start, building, and client examples |
+| [MyDB 1.0.8 Release Notes](release-notes-1.0.8.md) | Cost-based workload priority, online DDL concurrency, lossy heap export, hybrid TLS, systemd installation, prime performance, and correctness fixes |
 | [MyDB 1.0.7 Release Notes](release-notes-1.0.7.md) | Global partition indexes, object storage backups, prime functions, AI SQL, diagnostics, correctness fixes, and required logical migration |
 | [MyDB 1.0.6 Release Notes](release-notes-1.0.6.md) | Graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
 | [MyDB 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |

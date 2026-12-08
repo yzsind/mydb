@@ -1,15 +1,21 @@
 # Current Source Changes
 
-This checkout builds MyDB `1.0.7`, a public preview for controlled evaluation.
+This checkout builds MyDB `1.0.8`, a public preview for controlled evaluation.
 A product version string alone does not identify compatible physical formats.
-See the [1.0.7 release notes](release-notes-1.0.7.md) for changes since 1.0.6
-and migration requirements.
+See the [1.0.8 release notes](release-notes-1.0.8.md) for changes since 1.0.7
+and upgrade requirements.
 For a downloaded package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
 
+Recorded physical format versions match MyDB 1.0.7, but corrected CJK binary
+keys and PAD SPACE KEY partition routing can invalidate old derived data or
+row placement. Use logical transfer into a fresh directory for affected data;
+if the deployment cannot be established as unaffected, migrate the whole
+database. See the [1.0.8 upgrade requirements](release-notes-1.0.8.md#moving-from-107-to-108).
 This checkout uses catalog format 76 and WAL format 44, compared with 75 and 43
-in MyDB 1.0.6. Storage control format 2, semantic view format 3, collation key
+in MyDB 1.0.6.
+Storage control format 2, semantic view format 3, collation key
 semantics 4, and B-tree index file/page formats 26/18 are unchanged, but the
 directory admission fingerprint is incompatible. Native backup image 6, local
 backup repository format 3, and native replication protocol 4 remain unchanged.
