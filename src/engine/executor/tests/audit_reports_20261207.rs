@@ -137,7 +137,16 @@ fn audit_reports_repair_moves_rows_and_keeps_destination_rows() {
         ),
         vec![vec![Value::Int(1)], vec![Value::Int(9)]]
     );
-    engine.execute("ALTER TABLE p CHECK PARTITION ALL").unwrap();
+    let check = rows(&engine, &mut session, "ALTER TABLE p CHECK PARTITION ALL");
+    assert_eq!(
+        check,
+        vec![vec![
+            Value::String("test.p".into()),
+            Value::String("check".into()),
+            Value::String("status".into()),
+            Value::String("OK".into())
+        ]]
+    );
 }
 
 #[test]

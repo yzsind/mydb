@@ -1258,6 +1258,11 @@ pub fn decode_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
     }
     match charset.name {
         "binary" => Ok(bytes.iter().map(|b| char::from(*b)).collect()),
+        "ascii" => std::str::from_utf8(bytes)
+            .ok()
+            .filter(|text| text.is_ascii())
+            .map(str::to_owned)
+            .ok_or_else(|| incorrect_string_value(charset.name)),
         "utf8mb3" => {
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| incorrect_string_value(charset.name))?

@@ -13197,7 +13197,8 @@ impl Database {
                     Self::pad_full_row_to_schema(&mut visible.values, table);
                     let routed = table.route_row_to_partition(&visible.values)?;
                     if routed.storage_id != *storage_id {
-                        return Err(error(
+                        return Err(QueryError::internal_control(
+                            crate::error::InternalErrorKind::PartitionIntegrity,
                             crate::error::catalog::ER_GET_ERRNO,
                             "Partition contains a misplaced row; run REPAIR PARTITION",
                         ));
@@ -13222,7 +13223,8 @@ impl Database {
                         SortedIndexEntries::Spilled(runs) => Box::new(runs.into_merger()?),
                     };
                 let mismatch = || {
-                    error(
+                    QueryError::internal_control(
+                        crate::error::InternalErrorKind::PartitionIntegrity,
                         crate::error::catalog::ER_GET_ERRNO,
                         format!(
                             "partition integrity error: index '{}' in leaf {} differs from heap",

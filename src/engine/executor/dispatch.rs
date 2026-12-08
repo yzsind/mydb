@@ -9756,7 +9756,9 @@ pub(super) fn execute_qualified_statement(
                     )),
                 );
                 if let Err(err) = maintenance {
-                    if op_label == Some("check") && err.code() == 1030 {
+                    if op_label == Some("check")
+                        && err.is_internal(crate::error::InternalErrorKind::PartitionIntegrity)
+                    {
                         maintenance_rows.push(vec![
                             Value::String(table_name.clone()),
                             Value::String("check".into()),

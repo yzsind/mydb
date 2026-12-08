@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn every_registered_charset_decodes_its_ascii_encoding() {
+    for charset in CHARSETS {
+        let bytes = encode_string(charset.name, "ASCII\0text").unwrap();
+        assert_eq!(
+            decode_bytes(charset.name, &bytes).unwrap(),
+            "ASCII\0text",
+            "{}",
+            charset.name
+        );
+    }
+    for byte in 128..=255 {
+        assert_eq!(decode_bytes("ascii", &[byte]).unwrap_err().code(), 1366);
+    }
+}
+
+#[test]
 fn strict_lossy_and_replacement_encoding_share_supported_bytes() {
     for charset in CHARSETS {
         for text in [
