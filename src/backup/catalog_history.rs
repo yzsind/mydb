@@ -531,8 +531,9 @@ impl Repository {
                 }
             }
         }
-        // Unknown or uncommitted branch files are diagnosed, never silently
-        // mistaken for the current lineage.
+        // Published generations through the checkpoint are recoverable from
+        // its authenticated packs. Other files at those generations are
+        // unreachable crash-window branches, not invalid catalog receipts.
         for entry in fs::read_dir(&directory).map_err(|e| io_err("inspect remaining catalog", e))? {
             let entry = entry.map_err(|e| io_err("read remaining catalog", e))?;
             let name = entry
@@ -566,10 +567,6 @@ impl Repository {
             }
             validate_hash(digest)?;
             if generation <= index.through.generation {
-                self.packed_event_bytes(&Position {
-                    generation,
-                    digest: digest.into(),
-                })?;
                 if !entry
                     .file_type()
                     .map_err(|e| io_err("inspect restored cold object", e))?

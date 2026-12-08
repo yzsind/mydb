@@ -7146,6 +7146,36 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             else {
                 return Err(CompileError::Unsupported);
             };
+            if matches!(kernel, FunctionKernel::Ord) {
+                let charset = args.first().and_then(|arg| {
+                    let explicit = match arg {
+                        Expr::Function { name, args, .. }
+                            if name.eq_ignore_ascii_case("CONVERT_USING") =>
+                        {
+                            match args.get(1) {
+                                Some(Expr::Literal(Literal::String(name))) => {
+                                    crate::charset::resolve_charset(name)
+                                        .ok()
+                                        .map(|info| info.name)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    explicit.or_else(|| {
+                        input_expr_type(arg, schema)
+                            .collation_id
+                            .and_then(crate::charset::resolve_collation_id)
+                            .map(|info| info.charset)
+                    })
+                });
+                if let Some(charset) =
+                    charset.filter(|charset| !matches!(*charset, "utf8mb4" | "utf8mb3" | "binary"))
+                {
+                    kernel = FunctionKernel::OrdCharset(charset);
+                }
+            }
             let delegated_name = match kernel {
                 FunctionKernel::LegacyDeterministic(name) => Some(name),
                 FunctionKernel::Spatial(spec) => Some(spec.sql_name),
@@ -8983,6 +9013,10 @@ impl FunctionKernel {
                 expect_len("ASCII", args, 1)?;
                 let value = args[0].eval(row, scratch)?;
                 crate::engine::expr::eval_ascii_value(value)
+            }
+            FunctionKernel::OrdCharset(charset) => {
+                expect_len("ORD", args, 1)?;
+                crate::engine::expr::eval_ord_charset(args[0].eval(row, scratch)?, charset)
             }
             FunctionKernel::Ord => {
                 expect_len("ORD", args, 1)?;

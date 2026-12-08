@@ -239,7 +239,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 ctx.session.character_set_results = None;
                 return Ok(());
             }
-            let cs = crate::charset::resolve_client_charset(&raw)?;
+            let cs = crate::charset::resolve_charset(&raw)?;
             warn_deprecated_charset(cs.name);
             ctx.session.character_set_results = Some(cs.name.to_string());
             Ok(())

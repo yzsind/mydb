@@ -706,8 +706,15 @@ pub fn stmt_prepare_ok_packet(
     payload
 }
 
-pub fn parameter_definition_packet(index: usize) -> Vec<u8> {
-    column_definition_packet(&format!("?{index}"), ColumnType::VarString)
+pub fn parameter_definition_packet(collation_id: u16) -> Vec<u8> {
+    column_definition_packet_full(
+        "?",
+        ColumnType::VarString,
+        &crate::types::ColumnSource {
+            collation_id: Some(collation_id),
+            ..Default::default()
+        },
+    )
 }
 
 #[cfg(test)]

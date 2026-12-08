@@ -250,7 +250,8 @@ impl Database {
                 SortedIndexEntries::Spilled(runs) => Box::new(runs.into_merger()?),
             };
         let mismatch = || {
-            error(
+            QueryError::internal_control(
+                crate::error::InternalErrorKind::PartitionIntegrity,
                 crate::error::catalog::ER_GET_ERRNO,
                 format!(
                     "global index '{}' differs from active partition heaps",

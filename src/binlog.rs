@@ -6103,8 +6103,7 @@ fn encode_query_payload_with(
             "database name exceeds the binary log QUERY_EVENT length field",
         ));
     }
-    let charset = crate::charset::resolve_collation_id_checked(ctx.client_charset_id)?.charset;
-    crate::charset::resolve_client_charset(charset)?;
+    let charset = crate::charset::resolve_client_charset_id(ctx.client_charset_id)?.name;
     let bytes = if charset == "utf8mb4" {
         Cow::Borrowed(sql.as_bytes())
     } else {
@@ -10807,6 +10806,21 @@ mod tests {
             assert_eq!(sql_mode_str_to_bits(ansi), expected_ansi);
             assert_eq!(sql_mode_str_to_bits(""), 0);
             assert_eq!(sql_mode_str_to_bits(""), 0);
+        }
+    }
+
+    #[test]
+    fn audit_reports_query_event_client_id_controls_the_payload_encoding() {
+        for (id, sql, bytes) in [
+            (8, "SELECT 'é'", b"SELECT '\xe9'".as_slice()),
+            (28, "SELECT '中'", b"SELECT '\xd6\xd0'".as_slice()),
+        ] {
+            let mut context = BinlogQueryContext::default();
+            context.client_charset_id = id;
+            context.connection_collation_id = 46;
+            assert!(encode_query_payload_with("test", sql, &context)
+                .unwrap()
+                .ends_with(bytes));
         }
     }
 

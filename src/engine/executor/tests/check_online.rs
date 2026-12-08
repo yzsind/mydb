@@ -305,16 +305,28 @@ fn check_partition_rejects_extra_keys_and_keeps_failed_statistics_private() {
     )
     .unwrap();
     db.commit_txn(txn.txn_id).unwrap();
-    assert_eq!(
-        e.execute("ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE")
-            .unwrap_err()
-            .code(),
-        1030
-    );
+    let QueryResponse::ResultSet(check) = e
+        .execute("ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE")
+        .unwrap()
+    else {
+        panic!("CHECK must report its validation result")
+    };
+    assert_eq!(check.rows.len(), 1);
+    assert_eq!(check.rows[0][2], Value::String("error".into()));
+    assert!(check.rows[0][3].to_display_string().contains("index 'vi'"));
+    assert_eq!(db.table("test.t").unwrap().schema_version, version);
     e.execute("ALTER TABLE t REPAIR PARTITION ALL,LOCK=NONE")
         .unwrap();
-    e.execute("ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE")
-        .unwrap();
+    let QueryResponse::ResultSet(check) = e
+        .execute("ALTER TABLE t CHECK PARTITION ALL,LOCK=NONE")
+        .unwrap()
+    else {
+        panic!("CHECK must report its validation result")
+    };
+    assert_eq!(
+        check.rows[0][2..],
+        [Value::String("status".into()), Value::String("OK".into())]
+    );
 }
 
 #[test]

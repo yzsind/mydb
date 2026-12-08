@@ -330,6 +330,7 @@ pub(crate) struct PartitionMetadataRuntime {
     storage_to_rowid: HashMap<u64, u16>,
     name_to_storage_ids: HashMap<String, Vec<u64>>,
     storage_to_parent: HashMap<u64, usize>,
+    scan_pages: parking_lot::Mutex<Option<((usize, u64, u64, u64), u64)>>,
     _reservation: crate::engine::executor::mem_budget::ControlledMemoryCharge,
 }
 
@@ -471,6 +472,27 @@ impl PartitionInfo {
 
     pub fn rowid_storage(&self, tag: u16) -> Result<Option<u64>, crate::types::QueryError> {
         Ok(self.rowid_metadata()?.rowid_to_storage.get(&tag).copied())
+    }
+
+    /// Cache the physical footprint for a stable layout/write epoch. A range
+    /// task must not reopen every sibling heap to choose its cache policy.
+    pub(crate) fn scan_pages(
+        &self,
+        identity: (usize, u64, u64, u64),
+        compute: impl FnOnce() -> Result<u64, crate::types::QueryError>,
+    ) -> Result<Option<u64>, crate::types::QueryError> {
+        let Some(runtime) = self.metadata_runtime() else {
+            return Ok(None);
+        };
+        let mut cached = runtime.scan_pages.lock();
+        if let Some((previous, pages)) = *cached {
+            if previous == identity {
+                return Ok(Some(pages));
+            }
+        }
+        let pages = compute()?;
+        *cached = Some((identity, pages));
+        Ok(Some(pages))
     }
 
     fn rowid_metadata(&self) -> Result<&PartitionMetadataRuntime, crate::types::QueryError> {
@@ -713,6 +735,7 @@ impl PartitionInfo {
             storage_to_rowid,
             name_to_storage_ids: names,
             storage_to_parent,
+            scan_pages: parking_lot::Mutex::new(None),
             _reservation: reservation,
         }))
     }
@@ -921,6 +944,21 @@ fn value_to_hash_integer_strict(value: &Value) -> Result<i128, QueryError> {
         Value::Time(t) => *t as i128,
         Value::DateTime(t) => *t as i128,
         Value::Timestamp(t) => *t as i128,
+        Value::Decimal(_)
+        | Value::DecimalCompact(..)
+        | Value::Decimal128(..)
+        | Value::DecimalWide(..) => {
+            let text = value.to_display_string();
+            let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
+            if !fraction.bytes().all(|byte| byte == b'0') {
+                return Err(crate::error::catalog::ER_VALUES_IS_NOT_INT_TYPE_ERROR
+                    .error("Partition expression must return an integer"));
+            }
+            integer.parse::<i128>().map_err(|_| {
+                crate::error::catalog::ER_VALUES_IS_NOT_INT_TYPE_ERROR
+                    .error("Partition expression integer is out of range")
+            })?
+        }
         _ => {
             return Err(crate::storage::error(
                 crate::error::catalog::ER_VALUES_IS_NOT_INT_TYPE_ERROR,

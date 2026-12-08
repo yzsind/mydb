@@ -1906,6 +1906,10 @@ pub trait QueryEngine: Send + Sync + 'static {
     fn catalog_admission(&self) -> Option<&crate::util::catalog_admission::CatalogAdmission> {
         None
     }
+    /// Whether synchronous read setup can perform cold or multi-heap I/O.
+    fn read_requires_worker(&self, _session: &SessionContext, _statement: &Statement) -> bool {
+        false
+    }
     fn authenticate_api_key(
         &self,
         _token: &str,
