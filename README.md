@@ -16,7 +16,7 @@ Mixed transactional and analytical workloads, with native AI retrieval.
   <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat.svg" alt="Join the MyDB WeChat group via QR code" width="224" height="40"></a>
 </p>
 
-[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.7) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
+[Download](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [Fast download in China](#quick-start) · [Why MyDB](docs/why-mydb.md) · [Performance evaluation](#performance-evaluation) · [Testing](#testing) · [Quick Start](#quick-start) · [Built for AI Agents](#built-for-ai-agents) · [Documentation](docs/README.md) · [MySQL Compatibility](docs/mysql80-compatibility.md)
 
 </div>
 
@@ -34,8 +34,8 @@ interfaces give services and agents direct access to the same engine. Automatic
 Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
-This source checkout builds MyDB 1.0.7, a public preview for feature validation and controlled-environment evaluation.
-See the [1.0.7 release notes](docs/release-notes-1.0.7.md) for changes and migration requirements when upgrading from 1.0.6.
+This source checkout builds MyDB 1.0.8, a public preview for feature validation and controlled-environment evaluation.
+See the [1.0.8 release notes](docs/release-notes-1.0.8.md) for changes and upgrade requirements from 1.0.7 or earlier.
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -143,14 +143,15 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-Download a prebuilt package from the [MyDB 1.0.7 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.7) . 
+Download a prebuilt package from the [MyDB 1.0.8 release page](https://github.com/yzsind/mydb/releases/tag/v1.0.8) . 
 
 | Platform or file | GitHub | Fast download in China |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-linux-x86_64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.7/mydb-1.0.7-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/mydb-1.0.7-windows-x86_64.zip) |
-| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.7/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.7/SHA256SUMS) |
+| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
+| Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
+| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
 ### Run a downloaded binary
 

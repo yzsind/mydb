@@ -7,6 +7,14 @@ describes that source revision. Use the docs from the matching Git tag when
 operating a release; the [format registry](storage-format-versions.md) on main
 must not be assumed to describe an older downloaded binary.
 
+Recorded physical format versions are unchanged from 1.0.7 to 1.0.8, but CJK
+binary key encoding and PAD SPACE KEY partition routing change. Unchanged
+markers do not establish compatibility: use logical transfer into a fresh
+directory for affected data, or the whole database if its scope cannot be
+established as unaffected. Physical restore and native reseeding do not
+rebuild those semantics. Review the workload priority defaults. See the
+[1.0.8 release notes](release-notes-1.0.8.md#moving-from-107-to-108).
+
 Use the logical-transfer path below when moving from 1.0.6 to 1.0.7 because
 catalog and WAL formats advance from 75/43 to 76/44. Unchanged backup container
 and native replication protocol versions do not make the physical contents
