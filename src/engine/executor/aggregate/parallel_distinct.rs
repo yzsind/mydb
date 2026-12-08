@@ -60,13 +60,16 @@ pub(crate) fn count_union<K: Eq + Hash + Sync>(
     };
     let builder = ahash::RandomState::new();
     let abort = AtomicBool::new(false);
+    let workload = crate::util::workload::current();
     let batches = crate::util::thread_spawn::scope(|scope| {
         let mut handles = Vec::with_capacity(sources.len());
         for source in sources.iter().copied() {
             let builder = &builder;
             let abort = &abort;
             let cancel = cancel.clone();
+            let workload = workload.clone();
             handles.push(scope.spawn(move || {
+                let _workload = crate::util::workload::enter_native(workload);
                 let _cancel = cancel.enter();
                 let mut keys = Vec::with_capacity(source.len());
                 let mut counts = [0usize; 16];
@@ -94,7 +97,9 @@ pub(crate) fn count_union<K: Eq + Hash + Sync>(
             let builder = builder.clone();
             let abort = &abort;
             let cancel = cancel.clone();
+            let workload = workload.clone();
             handles.push(scope.spawn(move || {
+                let _workload = crate::util::workload::enter_native(workload);
                 let _cancel = cancel.enter();
                 let capacity = batches
                     .iter()

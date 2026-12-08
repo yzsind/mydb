@@ -49,10 +49,32 @@ use crate::types::QueryError;
 /// const / partition-clause) or that needs a different execution vehicle
 /// (FOR UPDATE, window functions) is excluded, so the compiled path
 /// can never diverge from the generic dispatcher's executor choice.
-fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<'_, Select>> {
+pub(super) fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<'_, Select>> {
     let Statement::Select(select) = statement else {
         return None;
     };
+    struct MetadataAggregate {
+        aggregate: bool,
+        metadata: bool,
+    }
+    impl crate::parser::visit::AstVisitor for MetadataAggregate {
+        fn enter_expr(&mut self, expr: &crate::parser::Expr) {
+            if let crate::parser::Expr::Function { name, .. } = expr {
+                self.aggregate |= name.eq_ignore_ascii_case("GROUP_CONCAT");
+                self.metadata |= name.eq_ignore_ascii_case("COLLATION")
+                    || name.eq_ignore_ascii_case("CHARSET")
+                    || name.eq_ignore_ascii_case("COERCIBILITY");
+            }
+        }
+    }
+    let mut metadata = MetadataAggregate {
+        aggregate: false,
+        metadata: false,
+    };
+    crate::parser::visit::visit_statement(&mut metadata, statement);
+    if metadata.aggregate && metadata.metadata {
+        return None;
+    }
     if super::graph::statement_has_table(statement) {
         return None;
     }
@@ -318,14 +340,14 @@ pub(super) fn compile_prepared_select_from_memo(
         database: Arc::from(session.current_database.as_str()),
         semantics: super::plan_semantics(db, session),
     };
-    let compiled = if let Some(compiled) = plan_cache
-        .get_select(&key, &normalized, |deps, objects| {
+    let compiled = if let Some(compiled) = plan_cache.get_select_with_plan_validation(
+        &key,
+        &normalized,
+        |deps, objects| {
             plan_deps_match_catalog(db, deps) && plan_object_deps_match_catalog(db, objects)
-        })
-        // A memo invalidated by Zone Map drift must not adopt the same
-        // stale shared plan again; re-plan and replace it instead.
-        .filter(|compiled| compiled.zone_pruning_current(db))
-    {
+        },
+        |compiled| compiled.zone_pruning_current(db),
+    ) {
         db.record_select_compiled_plan_hit();
         compiled
     } else {
@@ -364,10 +386,13 @@ pub(super) fn compile_prepared_select_from_memo(
     if !has_parameter_independent_cardinality(&compiled) {
         parameter_plan_signature.push_str(&selectivity);
     }
+    let workload_cost = (!super::workload_execution::select_has_residual_subqueries(&normalized))
+        .then(|| crate::planner::plan_cost(&compiled.physical).total);
     Some(PreparedSelectMemo {
         semantics: PreparedPlanSemantics::capture(db, session),
         compiled,
         has_locking_read: super::tx::select_has_locking_read(&normalized),
+        workload_cost,
         presentation_select: normalized,
         structural_fingerprint,
         parameter_plan_signature: Arc::from(parameter_plan_signature),
@@ -410,10 +435,7 @@ pub(super) fn reusable_memo(
 ) -> Option<Arc<PreparedSelectMemo>> {
     let mut selectivity = None;
     let valid = |memo: &PreparedSelectMemo, selectivity: &mut Option<String>| {
-        !memo.compiled.replan_partial_indexes
-            && memo.semantics.matches_session(db, session)
-            && memo_catalog_is_valid(db, memo, current_epoch)
-            && current_parameter_signature_matches(db, memo, params, selectivity)
+        memo_matches_execution(db, memo, current_epoch, session, params, selectivity)
     };
     if valid(rp, &mut selectivity) {
         return Some(Arc::clone(rp));
@@ -426,6 +448,21 @@ pub(super) fn reusable_memo(
     drop(alternates);
     adopt_previous_memo(&chosen, rp);
     Some(chosen)
+}
+
+/// Check the current memo without changing the handle's alternate plans.
+pub(super) fn memo_matches_execution(
+    db: &Database,
+    memo: &PreparedSelectMemo,
+    current_epoch: u64,
+    session: &SessionContext,
+    params: &[crate::types::Value],
+    selectivity: &mut Option<String>,
+) -> bool {
+    !memo.compiled.replan_partial_indexes
+        && memo.semantics.matches_session(db, session)
+        && memo_catalog_is_valid(db, memo, current_epoch)
+        && current_parameter_signature_matches(db, memo, params, selectivity)
 }
 
 /// The signature `memo` would record for `params`. The selectivity tier is

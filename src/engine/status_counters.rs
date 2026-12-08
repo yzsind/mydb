@@ -112,7 +112,12 @@ impl SessionStatus {
 
     #[inline]
     pub(crate) fn record_com(&self, kind: ComKind) {
-        self.counters[SESSION_COM_OFFSET + kind as usize].fetch_add(1, Ordering::Relaxed);
+        self.add_com(kind, 1);
+    }
+
+    #[inline]
+    pub(crate) fn add_com(&self, kind: ComKind, count: u64) {
+        self.counters[SESSION_COM_OFFSET + kind as usize].fetch_add(count, Ordering::Relaxed);
     }
 
     pub(crate) fn snapshot(&self) -> SessionStatusValues {
@@ -724,6 +729,28 @@ pub(crate) fn status_var_defs() -> &'static [StatusVarDef] {
                 "Mydb_setop_spill_file_opens",
                 "Mydb_setop_spill_merge_passes",
                 "Mydb_status_aggregation_dropped",
+                "Mydb_workload_high_classified",
+                "Mydb_workload_high_queued",
+                "Mydb_workload_high_active",
+                "Mydb_workload_high_waits",
+                "Mydb_workload_high_wait_us",
+                "Mydb_workload_high_completed",
+                "Mydb_workload_high_cancelled",
+                "Mydb_workload_normal_classified",
+                "Mydb_workload_normal_queued",
+                "Mydb_workload_normal_active",
+                "Mydb_workload_normal_waits",
+                "Mydb_workload_normal_wait_us",
+                "Mydb_workload_normal_completed",
+                "Mydb_workload_normal_cancelled",
+                "Mydb_workload_low_classified",
+                "Mydb_workload_low_queued",
+                "Mydb_workload_low_active",
+                "Mydb_workload_low_waits",
+                "Mydb_workload_low_wait_us",
+                "Mydb_workload_low_completed",
+                "Mydb_workload_low_cancelled",
+                "Mydb_workload_progress_bypasses",
                 "Mydb_txn_admission_waits",
                 "Mydb_txn_admission_wait_us",
                 "Mydb_mixed_admission_waits",

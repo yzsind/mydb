@@ -67,6 +67,49 @@ use tokio::sync::oneshot;
 
 type Task = Box<dyn FnOnce(&Arc<WorkerSleeper>) + Send + 'static>;
 
+/// Shared weighted queues. Affinity changes only the worker we wake; it never
+/// lets a lower-priority task bypass the process dispatch order.
+struct WorkQueue {
+    queues: [Injector<Task>; 3],
+    next: AtomicUsize,
+}
+
+impl WorkQueue {
+    fn new() -> Self {
+        Self {
+            queues: std::array::from_fn(|_| Injector::new()),
+            next: AtomicUsize::new(0),
+        }
+    }
+    fn push_priority(&self, priority: crate::util::workload::Priority, task: Task) {
+        self.queues[priority as usize].push(task);
+    }
+    fn is_empty(&self) -> bool {
+        self.queues.iter().all(Injector::is_empty)
+    }
+    fn steal(&self) -> Steal<Task> {
+        if !crate::util::workload::config().enabled {
+            return self.queues[crate::util::workload::Priority::High as usize].steal();
+        }
+        let order = crate::util::workload::DISPATCH_ORDER;
+        let next = self.next.fetch_add(1, Ordering::Relaxed) % order.len();
+        for offset in 0..order.len() {
+            let position = (next + offset) % order.len();
+            match self.queues[order[position] as usize].steal() {
+                Steal::Success(task) => {
+                    if offset != 0 {
+                        self.next.fetch_add(offset, Ordering::Relaxed);
+                    }
+                    return Steal::Success(task);
+                }
+                Steal::Retry => return Steal::Retry,
+                Steal::Empty => {}
+            }
+        }
+        Steal::Empty
+    }
+}
+
 /// A scheduling hint, never ownership of a worker. Sharing or retaining a hint
 /// cannot pin queued work behind a blocked thread or keep a pool alive.
 #[derive(Clone, Default)]
@@ -82,7 +125,7 @@ impl Affinity {
         enabled.then(Self::default)
     }
 
-    fn preferred(&self, pool: &Arc<Injector<Task>>) -> Option<Arc<WorkerSleeper>> {
+    fn preferred(&self, pool: &Arc<WorkQueue>) -> Option<Arc<WorkerSleeper>> {
         self.last
             .lock()
             .upgrade()
@@ -91,7 +134,7 @@ impl Affinity {
 }
 
 pub struct BlockingPool {
-    injector: Arc<Injector<Task>>,
+    injector: Arc<WorkQueue>,
     sleepers: Arc<Injector<Arc<WorkerSleeper>>>,
     idle: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
@@ -116,14 +159,14 @@ const WORKER_NOTIFIED: u8 = 2;
 struct WorkerSleeper {
     state: AtomicU8,
     thread: OnceLock<thread::Thread>,
-    pool: Weak<Injector<Task>>,
+    pool: Weak<WorkQueue>,
     /// A targeted wake leaves its queue entry in place. Publish at most one
     /// entry per worker, even across arbitrarily many targeted wake cycles.
     queued: AtomicBool,
 }
 
 impl WorkerSleeper {
-    fn new(pool: &Arc<Injector<Task>>) -> Self {
+    fn new(pool: &Arc<WorkQueue>) -> Self {
         Self {
             state: AtomicU8::new(WORKER_RUNNING),
             thread: OnceLock::new(),
@@ -217,7 +260,7 @@ impl BlockingPool {
     pub fn with_limits(baseline: usize, max_workers: usize) -> Self {
         let baseline = baseline.max(1);
         let max_workers = max_workers.max(baseline);
-        let injector = Arc::new(Injector::new());
+        let injector = Arc::new(WorkQueue::new());
         let sleepers = Arc::new(Injector::new());
         let idle = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -300,6 +343,26 @@ impl BlockingPool {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
+        self.spawn_affine_priority(
+            affinity,
+            crate::util::workload::current()
+                .map_or(crate::util::workload::Priority::High, |ticket| {
+                    ticket.priority
+                }),
+            f,
+        )
+    }
+
+    fn spawn_affine_priority<F, T>(
+        &self,
+        affinity: Option<&Affinity>,
+        priority: crate::util::workload::Priority,
+        f: F,
+    ) -> BlockingHandle<T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
         let preferred = affinity.and_then(|hint| hint.preferred(&self.injector));
         let affinity = affinity.cloned();
         let (tx, rx) = oneshot::channel();
@@ -307,13 +370,16 @@ impl BlockingPool {
             if let Some(hint) = affinity {
                 *hint.last.lock() = Arc::downgrade(worker);
             }
-            let result = catch_unwind(AssertUnwindSafe(f));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let _priority = crate::util::thread_priority::query_priority_scope(priority);
+                f()
+            }));
             let _ = tx.send(match result {
                 Ok(value) => Ok(value),
                 Err(payload) => Err(BlockingError::Panicked(panic_message(payload))),
             });
         });
-        self.injector.push(task);
+        self.injector.push_priority(priority, task);
         // A parked worker publishes a reusable token before its final queue
         // recheck. `unpark` is token-based: a wake that lands immediately
         // before `park` is retained, eliminating both the lost-notify race and
@@ -348,14 +414,21 @@ impl BlockingPool {
         let (tx, rx) = mpsc::sync_channel(1);
         let finished = Arc::new(AtomicBool::new(false));
         let task_finished = Arc::clone(&finished);
+        let priority = crate::util::workload::current()
+            .map_or(crate::util::workload::Priority::High, |ticket| {
+                ticket.priority
+            });
         let task: Task = Box::new(move |_| {
-            let result = catch_unwind(AssertUnwindSafe(f))
-                .map_err(|payload| BlockingError::Panicked(panic_message(payload)))
-                .map(|_| ());
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let _priority = crate::util::thread_priority::query_priority_scope(priority);
+                f()
+            }))
+            .map_err(|payload| BlockingError::Panicked(panic_message(payload)))
+            .map(|_| ());
             task_finished.store(true, Ordering::Release);
             let _ = tx.send(result);
         });
-        self.injector.push(task);
+        self.injector.push_priority(priority, task);
         std::sync::atomic::fence(Ordering::SeqCst);
         if !wake_one_sleeper(&self.sleepers) {
             self.maybe_grow();
@@ -379,7 +452,7 @@ impl Drop for BlockingPool {
 /// not change the count or ceiling. A monotonic
 /// sequence gives each worker a unique, stable name across growth.
 fn spawn_worker(
-    injector: &Arc<Injector<Task>>,
+    injector: &Arc<WorkQueue>,
     sleepers: &Arc<Injector<Arc<WorkerSleeper>>>,
     idle: &Arc<AtomicUsize>,
     shutdown: &Arc<AtomicBool>,
@@ -399,12 +472,13 @@ fn spawn_worker(
 }
 
 fn worker_loop(
-    injector: Arc<Injector<Task>>,
+    injector: Arc<WorkQueue>,
     sleepers: Arc<Injector<Arc<WorkerSleeper>>>,
     idle: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
 ) {
     crate::engine::memory_reclaimer::mark_allocator_thread_pool_worker();
+    crate::util::thread_priority::initialize_query_worker_priority();
     let sleeper = Arc::new(WorkerSleeper::new(&injector));
     let _ = sleeper.thread.set(thread::current());
     loop {
@@ -727,7 +801,10 @@ where
     let wait = handle.and_then(|handle| {
         handle.wait(crate::engine::process_diagnostics::WaitEvent::BlockingPool)
     });
-    spawn_affine(affinity, move || {
+    let priority = handle.map_or(crate::util::workload::Priority::High, |handle| {
+        handle.workload_priority()
+    });
+    global().spawn_affine_priority(affinity, priority, move || {
         drop(wait);
         f()
     })
@@ -742,7 +819,10 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    if crate::util::connection_dispatch::current_worker_owns_single_connection() {
+    if handle
+        .is_none_or(|handle| handle.workload_priority() == crate::util::workload::Priority::High)
+        && crate::util::connection_dispatch::current_worker_owns_single_connection()
+    {
         return spawn_session(affinity, f);
     }
     spawn_affine_observed(affinity, handle, f)

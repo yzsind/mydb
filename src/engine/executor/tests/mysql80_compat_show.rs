@@ -753,7 +753,9 @@ fn show_processlist_scopes_by_process_privilege_and_truncates_info_safely() {
         "Info must be truncated to 100 chars"
     );
 
-    assert_eq!(rs.columns.len(), 20);
+    assert_eq!(rs.columns.len(), 21);
+    assert_eq!(rs.columns[20].name, "Workload_priority");
+    assert_eq!(bob_row[20], Value::Null);
     assert_eq!(bob_row[8], Value::UInt(statement));
     assert_eq!(bob_row[10], Value::String("load_data".into()));
     assert_eq!(bob_row[12], Value::String("rows_loaded".into()));

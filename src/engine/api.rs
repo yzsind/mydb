@@ -1233,6 +1233,11 @@ impl std::fmt::Debug for ResultBatch {
 }
 
 pub trait ResultCursor: Send + std::fmt::Debug {
+    /// Preserved across EXECUTE/FETCH without retaining an active permit.
+    fn workload_ticket(&self) -> Option<Arc<crate::util::workload::Ticket>> {
+        None
+    }
+
     fn external_http_io(&self) -> bool {
         false
     }
@@ -1302,6 +1307,10 @@ struct TimestampLocalizingCursor {
 }
 
 impl ResultCursor for TimestampLocalizingCursor {
+    fn workload_ticket(&self) -> Option<Arc<crate::util::workload::Ticket>> {
+        self.inner.workload_ticket()
+    }
+
     fn external_http_io(&self) -> bool {
         self.inner.external_http_io()
     }
@@ -1648,6 +1657,9 @@ pub struct PreparedSelectMemo {
     pub(crate) presentation_select: Arc<crate::parser::Select>,
     /// Immutable AST property, including locks inside nested queries.
     pub(crate) has_locking_read: bool,
+    /// Complete cost of the retained plan for workload admission. A plan
+    /// with residual subqueries has no complete cost estimate.
+    pub(crate) workload_cost: Option<f64>,
     /// Parameter-independent cache key for the normalized semantic template.
     /// Reused when a different parameter tier needs another physical plan.
     pub(crate) structural_fingerprint: Arc<str>,
@@ -1896,6 +1908,80 @@ pub struct DmlStatementResult {
 }
 
 pub trait QueryEngine: Send + Sync + 'static {
+    /// Allocation-light cached preparation; None requests a planning worker.
+    fn try_prepare_execution(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _parsed: Option<&Arc<Statement>>,
+        _params: &[Value],
+    ) -> Result<
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+        QueryError,
+    > {
+        Ok(None)
+    }
+
+    /// Install the CPU-admission bypass for a prepared command in a session
+    /// that already needs transaction progress. False uses ordinary admission.
+    fn try_admit_prepared_transaction_progress(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _parsed: &Statement,
+    ) -> Result<bool, QueryError> {
+        Ok(false)
+    }
+
+    /// Reuse the active plan of this binary prepared SELECT for admission.
+    /// A miss leaves the ordinary preparation path in charge.
+    fn try_prepare_execution_from_select_memo(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _params: &[Value],
+        _memo: &Arc<PreparedSelectMemo>,
+    ) -> Result<
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+        QueryError,
+    > {
+        Ok(None)
+    }
+
+    /// Reuse the exact locking-point access proof of a prepared handle.
+    fn try_prepare_execution_from_locking_memo(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _params: &[Value],
+        _memo: &PreparedDmlPlan,
+    ) -> Result<
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+        QueryError,
+    > {
+        Ok(None)
+    }
+
+    /// Prepare a reusable costed execution envelope without consuming user rows.
+    fn prepare_execution(
+        &self,
+        _session: &mut SessionContext,
+        _sql: &str,
+        _parsed: Option<&Arc<Statement>>,
+        _params: &[Value],
+    ) -> Result<
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+        QueryError,
+    > {
+        Ok(None)
+    }
+    fn prepared_execution_is_current(
+        &self,
+        _execution: &crate::engine::executor::workload_execution::PreparedExecution,
+    ) -> bool {
+        true
+    }
+
     /// Cheap readiness probe; storage engines must reject fail-stopped state.
     fn is_ready(&self) -> bool {
         true
@@ -2718,6 +2804,13 @@ pub struct SessionContext {
     /// default at session creation so `SET GLOBAL explain_format = ...`
     /// applies to subsequent connections.
     pub explain_format: ExplainFormat,
+    pub(crate) workload:
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+    pub(crate) workload_memo: Option<Arc<crate::engine::executor::workload_execution::PrepareMemo>>,
+    pub(crate) workload_external: bool,
+    pub(crate) workload_spare:
+        Option<Arc<crate::engine::executor::workload_execution::PreparedExecution>>,
+    pub(crate) workload_constant: Option<(Arc<str>, u16, u64, f64)>,
     pub(crate) cancel_handle: Option<SessionCancelHandle>,
     pub(crate) query_cancel_generation: u64,
     pub(crate) connection_kill_generation: u64,
@@ -3626,6 +3719,11 @@ impl SessionContext {
             character_set_results: Some(crate::charset::DEFAULT_CHARSET.to_string()),
             collation_connection: crate::charset::DEFAULT_COLLATION.to_string(),
             explain_format: global_explain_format(),
+            workload: None,
+            workload_memo: None,
+            workload_external: false,
+            workload_spare: None,
+            workload_constant: None,
             cancel_handle: None,
             query_cancel_generation: 0,
             connection_kill_generation: 0,

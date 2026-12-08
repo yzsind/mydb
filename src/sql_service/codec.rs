@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value as Json};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct SqlItem {
     pub sql: String,
     #[serde(default)]

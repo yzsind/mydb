@@ -201,7 +201,7 @@ impl ParallelProjection {
                     let mut observed = false;
                     let result = worker.run(
                         &mut |batch| {
-                            context.run(&db, || {
+                            context.run_native(&db, || {
                                 context.cancellation().check()?;
                                 let rows = batch.visible_rows();
                                 if rows == 0 {

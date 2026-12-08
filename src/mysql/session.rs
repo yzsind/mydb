@@ -297,6 +297,7 @@ pub struct Session<E: QueryEngine> {
     /// feature is disabled or between transactions. Released on drop, so a
     /// dropped/aborted connection frees its slot automatically.
     txn_admission: Option<crate::util::exec_permit::AdmissionPermit>,
+    workload_permit: Option<crate::util::workload::Permit>,
     /// RAII handle for an active replica registration. Created on a
     /// well-formed `COM_REGISTER_SLAVE`; dropped at session teardown so
     /// `SHOW REPLICAS` reflects who's actually still connected.
@@ -1675,6 +1676,7 @@ where
             command_response_sequence: 1,
             routine_response_sequence: None,
             txn_admission: None,
+            workload_permit: None,
             registered_replica_guard: None,
             semi_sync_replica_requested: false,
             dump_server_id: None,
@@ -1794,8 +1796,13 @@ where
                             format!(
                                 "Aborted connection {} to db: '{}' user: '{}' host: '{}' (init_connect command failed)",
                                 self.connection_id,
-                                if self.context.current_database.is_empty() { "unconnected" } else { &self.context.current_database },
-                                self.context.user, self.context.host
+                                if self.context.current_database.is_empty() {
+                                    "unconnected"
+                                } else {
+                                    &self.context.current_database
+                                },
+                                self.context.user,
+                                self.context.host
                             ),
                         );
                         self.write_error_packet(packet.sequence_id.wrapping_add(1), &aborted)
@@ -3124,7 +3131,7 @@ where
         mut shutdown: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
         idle_timer: &mut CommandIdleTimer,
     ) -> io::Result<Option<Packet>> {
-        let Some(handle) = self.handle.as_ref().map(Arc::clone) else {
+        let Some(handle) = self.handle.as_ref() else {
             return self.codec.read_buffered_command(&mut self.stream).await;
         };
         let timed_out = {
@@ -3139,13 +3146,19 @@ where
             }
             let deadline = idle_timer.wait(idle_timeout);
             tokio::pin!(deadline);
-            let sweep_ms = crate::engine::cursor_registry::max_idle_ms().clamp(1, 1000);
-            let mut cursor_sweep =
-                tokio::time::interval(std::time::Duration::from_millis(sweep_ms));
+            // Cursor creation sets this flag before the next command read.
+            // Ordinary connections need no interval and no prepared-map scan
+            // on each poll of the socket.
+            let mut cursor_sweep = self.has_prepared_cursors.then(|| {
+                let millis = crate::engine::cursor_registry::max_idle_ms().clamp(1, 1000);
+                tokio::time::interval(std::time::Duration::from_millis(millis))
+            });
             loop {
                 tokio::select! {
                     result = &mut read => return result,
-                    _ = cursor_sweep.tick(), if self.prepared.values().any(|p| p.cursor.is_some()) => {
+                    _ = async { cursor_sweep.as_mut().unwrap().tick().await },
+                        if self.has_prepared_cursors =>
+                    {
                         let check = crate::engine::cursor_registry::CursorIdleCheck::now();
                         self.has_prepared_cursors = false;
                         for entry in self.prepared.values_mut() {
@@ -3169,8 +3182,10 @@ where
             }
         };
         if timed_out {
-            let err = error(crate::error::catalog::ER_CLIENT_INTERACTION_TIMEOUT,
-                "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout.");
+            let err = error(
+                crate::error::catalog::ER_CLIENT_INTERACTION_TIMEOUT,
+                "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout.",
+            );
             self.write_error_packet(0, &err).await?;
         }
         Ok(None)
@@ -4413,6 +4428,31 @@ where
                 )))
                 .await;
         }
+        // PROCESSLIST is an operational escape hatch. Running this tiny,
+        // read-only registry snapshot through the blocking executor pool can
+        // make it unobservable precisely when every worker is occupied by a
+        // long SLEEP/lock wait. Execute it on the connection task instead;
+        // no storage I/O or row scan is involved.
+        if let Some(full) = show_processlist_full(&sql, lex_mode) {
+            if let Some(handle) = &self.handle {
+                handle.set_workload_priority(crate::util::workload::Priority::High);
+            }
+            let result = if let Some(snapshot) =
+                self.engine
+                    .processlist_snapshot(&mut self.context, &sql, full, true)
+            {
+                snapshot
+            } else {
+                match self.catalog_read_permit().await {
+                    Ok(_permit) => self.engine.execute(&mut self.context, &sql),
+                    Err(err) => Err(err),
+                }
+            };
+            return self.write_query_response(result).await;
+        }
+        if let Err(error) = self.admit_workload(&sql, None, &[], None).await {
+            return self.write_query_response(Err(error)).await;
+        }
         use crate::engine::executor::{classify_simple_txn_control, SimpleTxnControl};
         let control = classify_simple_txn_control(&sql);
         if let Some(control) = control.filter(|_| prepared_dml_inline_enabled()) {
@@ -4438,25 +4478,6 @@ where
             if self.kill_flag.load(Ordering::Acquire) {
                 return Ok(());
             }
-            return self.write_query_response(result).await;
-        }
-        // PROCESSLIST is an operational escape hatch. Running this tiny,
-        // read-only registry snapshot through the blocking executor pool can
-        // make it unobservable precisely when every worker is occupied by a
-        // long SLEEP/lock wait. Execute it on the connection task instead;
-        // no storage I/O or row scan is involved.
-        if let Some(full) = show_processlist_full(&sql, lex_mode) {
-            let result = if let Some(snapshot) =
-                self.engine
-                    .processlist_snapshot(&mut self.context, &sql, full, true)
-            {
-                snapshot
-            } else {
-                match self.catalog_read_permit().await {
-                    Ok(_permit) => self.engine.execute(&mut self.context, &sql),
-                    Err(err) => Err(err),
-                }
-            };
             return self.write_query_response(result).await;
         }
         // A replica advertises semi-sync capability by issuing
@@ -4885,6 +4906,7 @@ where
         &mut self,
         result: Result<QueryResponse, QueryError>,
     ) -> io::Result<()> {
+        self.release_workload(&result);
         let original = self.command_response_sequence;
         if let Some(sequence) = self.routine_response_sequence.take() {
             self.command_response_sequence = sequence;
@@ -5736,6 +5758,12 @@ where
         let saved_precision = self.context.prepared_div_precision_increment;
         let saved_parameter_types = self.context.prepared_numeric_parameter_types.take();
         let result = self.handle_stmt_execute_inner(payload).await;
+        self.workload_permit.take();
+        if let Some(execution) = self.context.workload.take() {
+            execution.ticket.finish(false);
+            self.context.workload_spare = Some(execution);
+        }
+        self.context.workload_external = false;
         self.context.prepared_div_precision_increment = saved_precision;
         self.context.prepared_numeric_parameter_types = saved_parameter_types;
         if result.is_ok() && !self.kill_flag.load(Ordering::Acquire) {
@@ -5789,7 +5817,7 @@ where
             parser_sql_mode_bits,
             perf_texts,
             com_kind,
-            original_sql_sensitive,
+            original_sql_redaction,
             parse_result,
         ) = {
             let Some(prepared) = self.prepared.get_mut(&statement_id) else {
@@ -5923,7 +5951,7 @@ where
                 prepared.com_kind,
                 prepared
                     .original_sql_sensitivity
-                    .is_sensitive(&prepared.original_sql),
+                    .process_redaction(&prepared.original_sql),
                 parse_result,
             )
         };
@@ -5931,7 +5959,9 @@ where
             crate::engine::status_counters::record_session_com(&self.context, kind);
         }
         if let Some(handle) = &self.handle {
-            handle.set_prepared_execution(Arc::clone(&original_sql), original_sql_sensitive);
+            handle.set_prepared_execution(
+                original_sql_redaction.map_or_else(|| Arc::clone(&original_sql), Arc::from),
+            );
         }
         self.engine
             .log_general_event(&self.context, "Execute", &original_sql);
@@ -6052,22 +6082,35 @@ where
                 .map(|entry| std::mem::take(&mut entry.value_scratch))
                 .unwrap_or_default();
             values.clear();
-            for param in &parsed.params {
-                match crate::engine::expr::with_session_expr_info(&self.context, || {
-                    stmt_param_to_value(param, &self.context.character_set_connection)
-                }) {
-                    Ok(value) => values.push(value),
-                    Err(err) => {
-                        self.prepared_execute_failed = true;
-                        if let Some(entry) = self.prepared.get_mut(&statement_id) {
-                            values.clear();
-                            entry.value_scratch = values;
-                        }
-                        self.write_error_packet(self.command_response_sequence, &err)
-                            .await?;
-                        return Ok(());
-                    }
+            let mut decode = || {
+                for param in &parsed.params {
+                    values.push(stmt_param_to_value(
+                        param,
+                        &self.context.character_set_connection,
+                    )?);
                 }
+                Ok(())
+            };
+            // Only temporal casts consult the session SQL mode and time zone.
+            // Ordinary numeric and byte bindings need only the wire charset.
+            let decoded = if parsed
+                .params
+                .iter()
+                .any(|param| matches!(param, StmtParamValue::Temporal { .. }))
+            {
+                crate::engine::expr::with_session_expr_info(&self.context, decode)
+            } else {
+                decode()
+            };
+            if let Err(err) = decoded {
+                self.prepared_execute_failed = true;
+                if let Some(entry) = self.prepared.get_mut(&statement_id) {
+                    values.clear();
+                    entry.value_scratch = values;
+                }
+                self.write_error_packet(self.command_response_sequence, &err)
+                    .await?;
+                return Ok(());
             }
 
             if let Some(context) = self
@@ -6084,6 +6127,36 @@ where
                 self.context.prepared_numeric_parameter_types = context.parameters.clone();
             }
 
+            let workload_parsed = self
+                .prepared
+                .get(&statement_id)
+                .and_then(|entry| entry.parsed.as_ref());
+            // The engine can recognize an already admitted writer before
+            // we inspect cached plans or build a CPU-queue future.
+            let progress = workload_parsed.map_or(Ok(false), |parsed| {
+                self.engine
+                    .try_admit_prepared_transaction_progress(&mut self.context, &sql, parsed)
+            });
+            let admission = match progress {
+                Ok(true) => {
+                    if let Some(handle) = &self.handle {
+                        handle.set_workload_priority(crate::util::workload::Priority::High);
+                        handle.set_diagnostic_stage(handle.process_statement(), "workload_high");
+                    }
+                    Ok(())
+                }
+                Ok(false) => {
+                    let parsed = workload_parsed.cloned();
+                    self.admit_workload(&sql, parsed, &values, Some(statement_id))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = admission {
+                return self
+                    .write_error_packet(self.command_response_sequence, &error)
+                    .await;
+            }
             if let Some(entry) = self.prepared.get_mut(&statement_id) {
                 if let Some(types) = entry.xml_parameter_types.as_mut() {
                     let collation =
@@ -6150,7 +6223,10 @@ where
                 };
                 let mut compiled_result = None;
                 if let Some(arc) = parsed_arc.as_ref() {
-                    if computed_ordering || needs_async_progress {
+                    if computed_ordering
+                        || needs_async_progress
+                        || !workload_allows_inline(&self.context)
+                    {
                         let engine = Arc::clone(&self.engine);
                         let mut context = self.park_context();
                         let parsed = Arc::clone(arc);
@@ -6522,6 +6598,7 @@ where
                 prepared.warnings_from_cursor = prepared.counters.observe(response, None);
             }
         }
+        self.release_workload(&result);
         let original = self.command_response_sequence;
         if let Some(sequence) = self.routine_response_sequence.take() {
             self.command_response_sequence = sequence;
@@ -7038,7 +7115,14 @@ where
             StreamRowEncoding::Binary(_) => None,
         };
         loop {
-            let row = match result.cursor.next_row() {
+            let admission = acquire_cursor_workload(
+                result.cursor.workload_ticket(),
+                self.handle.clone(),
+                self.context.current_cancel_token().cloned(),
+                None,
+            )
+            .await;
+            let row = match admission.and_then(|_permit| result.cursor.next_row()) {
                 Ok(Some(row)) => row,
                 Ok(None) => break,
                 Err(err) => {
@@ -7177,13 +7261,33 @@ where
                                 &e,
                                 &mut self.text_batch,
                             )
-                            .await
+                            .await;
                         }
                     }
                 } else {
                     None
                 };
+                let workload_permit = match acquire_cursor_workload(
+                    cursor.workload_ticket(),
+                    self.handle.clone(),
+                    self.context.current_cancel_token().cloned(),
+                    None,
+                )
+                .await
+                {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        return finish_failed_stream(
+                            batch,
+                            sequence_id,
+                            &error,
+                            &mut self.text_batch,
+                        )
+                        .await;
+                    }
+                };
                 let work = move || {
+                    let _workload_permit = workload_permit;
                     encoded.clear();
                     let mut err: Option<QueryError> = None;
                     let mut exhausted = false;
@@ -7609,7 +7713,23 @@ where
         } else {
             None
         };
+        let workload_permit = match acquire_cursor_workload(
+            cursor.workload_ticket(),
+            self.handle.clone(),
+            Some(cancel.clone()),
+            None,
+        )
+        .await
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                self.write_error_packet(self.command_response_sequence, &error)
+                    .await?;
+                return Ok(());
+            }
+        };
         let work = move || {
+            let _workload_permit = workload_permit;
             let first = cancel.check().and_then(|()| cursor.next_row());
             let warnings = cursor.take_warnings();
             (cursor, first, warnings)
@@ -7937,7 +8057,22 @@ where
             let chunk_bytes = stream_offload_batch_bytes();
             let examined_before =
                 crate::engine::prepared_counters::examined(self.context.status.as_ref());
+            let workload_permit = match acquire_cursor_workload(
+                prepared_cursor.inner.workload_ticket(),
+                self.handle.clone(),
+                self.context.current_cancel_token().cloned(),
+                fetch_deadline,
+            )
+            .await
+            {
+                Ok(permit) => permit,
+                Err(error) => {
+                    fetch_err = Some(error);
+                    break;
+                }
+            };
             let work = move || {
+                let _workload_permit = workload_permit;
                 let _command = crate::engine::cancel::enter_cursor_command(
                     prepared_cursor.cancel.clone(),
                     fetch_deadline
@@ -8396,6 +8531,163 @@ where
     /// or we already hold one. Awaited on the session's async task — it never
     /// occupies a blocking-pool/worker thread and holds no lock while waiting,
     /// so a session parked here cannot block an already-admitted transaction.
+    fn release_workload(&mut self, result: &Result<QueryResponse, QueryError>) {
+        self.workload_permit.take();
+        if let Some(execution) = self.context.workload.take() {
+            if !matches!(
+                result,
+                Ok(QueryResponse::StreamingResultSet(_) | QueryResponse::MultiResult(_))
+            ) {
+                execution.ticket.finish(
+                    result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| matches!(error.code(), 1317 | 3024)),
+                );
+            }
+            self.context.workload_spare = Some(execution);
+        }
+        self.context.workload_external = false;
+    }
+
+    async fn admit_workload(
+        &mut self,
+        sql: &str,
+        parsed: Option<Arc<Statement>>,
+        params: &[crate::types::Value],
+        statement_id: Option<u32>,
+    ) -> Result<(), QueryError> {
+        self.workload_permit.take();
+        self.context.workload.take();
+        self.context.workload_external = false;
+        if !crate::util::workload::config().enabled {
+            return Ok(());
+        }
+        if let Some(handle) = &self.handle {
+            handle.set_workload_priority(crate::util::workload::Priority::High);
+        }
+        let started = std::time::Instant::now();
+        loop {
+            let entry = statement_id.and_then(|id| self.prepared.get(&id));
+            let cached = match entry.map(|entry| &entry.select_memo_state) {
+                Some(crate::engine::api::PreparedSelectMemoState::Ready(memo)) => self
+                    .engine
+                    .try_prepare_execution_from_select_memo(&mut self.context, sql, params, memo)?,
+                _ => match entry.map(|entry| &entry.dml_state) {
+                    Some(crate::engine::api::PreparedDmlState::Ready(memo)) => {
+                        self.engine.try_prepare_execution_from_locking_memo(
+                            &mut self.context,
+                            sql,
+                            params,
+                            memo,
+                        )?
+                    }
+                    _ => None,
+                },
+            };
+            let prepared = match cached {
+                Some(prepared) => Some(prepared),
+                None => self.engine.try_prepare_execution(
+                    &mut self.context,
+                    sql,
+                    parsed.as_ref(),
+                    params,
+                )?,
+            };
+            let prepared = match prepared {
+                Some(prepared) => Some(prepared),
+                None => {
+                    let engine = Arc::clone(&self.engine);
+                    let mut context = self.park_context();
+                    let sql = sql.to_owned();
+                    let parsed = parsed.clone();
+                    let params = params.to_vec();
+                    let job = crate::util::blocking_pool::spawn_affine_observed(
+                        self.blocking_affinity.as_ref(),
+                        self.handle.as_ref(),
+                        move || {
+                            let result = engine.prepare_execution(
+                                &mut context,
+                                &sql,
+                                parsed.as_ref(),
+                                &params,
+                            );
+                            (context, result)
+                        },
+                    );
+                    let (context, result) =
+                        job.await.map_err(|error| self.recover_join_error(error))?;
+                    self.restore_context(context);
+                    result?
+                }
+            };
+            let Some(mut prepared) = prepared else {
+                return Ok(());
+            };
+            Arc::get_mut(&mut prepared)
+                .expect("fresh execution envelope")
+                .admission_started = started;
+            let permit = if prepared.ticket.bypass || prepared.ticket.external_io {
+                // These tickets never enter the CPU queue. The executor still
+                // owns cancellation and the original statement deadline.
+                None
+            } else {
+                let timeout = prepared.timeout_ms.unwrap_or(0);
+                let cancel = self.context.current_cancel_token();
+                #[cfg(unix)]
+                let socket = {
+                    use std::os::fd::AsRawFd;
+                    self.stream
+                        .tcp_stream()
+                        .ok()
+                        .map(|stream| stream.as_raw_fd())
+                };
+                #[cfg(unix)]
+                let owner = self.handle.as_ref();
+                prepared
+                    .ticket
+                    .acquire_observed(self.handle.as_ref(), move || {
+                        if let Some(cancel) = cancel {
+                            cancel.check()?;
+                        }
+                        #[cfg(unix)]
+                        if started.elapsed() >= std::time::Duration::from_millis(20)
+                            && socket.is_some_and(queued_peer_closed)
+                        {
+                            if let Some(owner) = owner {
+                                owner.peer_disconnected();
+                            }
+                            return Err(crate::engine::cancel::interrupted_error());
+                        }
+                        if timeout > 0 && started.elapsed().as_millis() >= timeout as u128 {
+                            return Err(crate::engine::cancel::execution_time_exceeded_error());
+                        }
+                        Ok(())
+                    })
+                    .await?
+            };
+            if !self.engine.prepared_execution_is_current(&prepared) {
+                drop(permit);
+                continue;
+            }
+            if let Some(handle) = &self.handle {
+                handle.set_workload_priority(prepared.ticket.priority);
+                handle.set_diagnostic_stage(
+                    handle.process_statement(),
+                    match prepared.ticket.priority {
+                        crate::util::workload::Priority::High => "workload_high",
+                        crate::util::workload::Priority::Normal => "workload_normal",
+                        crate::util::workload::Priority::Low => "workload_low",
+                    },
+                );
+            }
+            self.workload_permit = permit;
+            self.context.workload = Some(prepared);
+            self.context.workload_external = true;
+            return Ok(());
+        }
+    }
+
     async fn acquire_txn_admission(&mut self) {
         if self.txn_admission.is_some() {
             return;
@@ -9572,6 +9864,9 @@ fn prepared_dml_block_in_place_enabled() -> bool {
 }
 
 fn prepared_dml_inline_allowed(context: &SessionContext) -> bool {
+    if !workload_allows_inline(context) {
+        return false;
+    }
     prepared_dml_inline_enabled()
         && context.autocommit
         && !context.explicit_txn
@@ -9735,8 +10030,13 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                     if string_literal
                         && !session.character_set_client.eq_ignore_ascii_case("binary")
                     {
-                        return Err(error(crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
-                            format!("Invalid string literal for character set '{}'; use an explicit binary literal for raw bytes", session.character_set_client)));
+                        return Err(error(
+                            crate::error::catalog::ER_TRUNCATED_WRONG_VALUE_FOR_FIELD,
+                            format!(
+                                "Invalid string literal for character set '{}'; use an explicit binary literal for raw bytes",
+                                session.character_set_client
+                            ),
+                        ));
                     }
                 }
                 match segment.kind {
@@ -9811,7 +10111,7 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                                 crate::error::catalog::ER_INVALID_CHARACTER_STRING,
                                 "Invalid SQL client encoding",
                             )
-                        }))
+                        }));
                     }
                 }
             }
@@ -11131,7 +11431,7 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::Float(value) => Literal::Float(*value as f64),
         StmtParamValue::Double(value) => Literal::Float(*value),
         StmtParamValue::Binary(value) => {
-            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())))
+            return Ok(Expr::BoundValue(crate::types::Value::Bytes(value.clone())));
         }
         StmtParamValue::Bytes(value) => {
             Literal::String(String::from_utf8_lossy(value).into_owned())
@@ -11139,7 +11439,7 @@ fn stmt_param_to_expr(value: &StmtParamValue) -> Result<Expr, String> {
         StmtParamValue::Temporal { .. } => {
             return stmt_param_to_value(value, crate::charset::DEFAULT_CHARSET)
                 .map(Expr::BoundValue)
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string());
         }
         StmtParamValue::String(value) => Literal::String(value.clone()),
         StmtParamValue::Decimal { magnitude, scale } => {
@@ -11727,7 +12027,7 @@ fn looks_like_inline_select_candidate(sql: &str) -> bool {
 /// values are plain literals/identifiers: no parenthesis (subquery, function
 /// call), no statement separator, and none of the keywords that reach global,
 /// persisted, account or role state.
-fn is_simple_session_set_sql(sql: &str) -> bool {
+pub(crate) fn is_simple_session_set_sql(sql: &str) -> bool {
     let trimmed = sql.trim().trim_end_matches(';').trim_end();
     let bytes = trimmed.as_bytes();
     if bytes.len() < 4
@@ -12385,11 +12685,14 @@ pub(crate) fn statement_is_lock_safe_read<'q>(
 }
 
 fn context_allows_inline_lock_safe_read(context: &SessionContext) -> bool {
+    if !workload_allows_inline(context) {
+        return false;
+    }
     context.effective_isolation() != crate::storage::IsolationLevel::Serializable
         || (context.autocommit && !context.explicit_txn && context.current_txn.is_none())
 }
 
-fn statement_contains_blocking_function<'q>(
+pub(crate) fn statement_contains_blocking_function<'q>(
     statement: impl Into<crate::parser::QueryRef<'q>>,
 ) -> bool {
     let statement = statement.into();
@@ -12857,7 +13160,9 @@ mod tests {
             "SELECT * FROM ((SELECT 1 AS id ORDER BY id LIMIT 1) RRF (SELECT 1 AS id ORDER BY id LIMIT 1)) h",
             "SELECT (SELECT COUNT(*) FROM ((SELECT 1 AS id ORDER BY id LIMIT 1) RRF (SELECT 1 AS id ORDER BY id LIMIT 1)) h)",
         ] {
-            assert!(statement_has_computed_ordering(&parse_statement(sql).unwrap()));
+            assert!(statement_has_computed_ordering(
+                &parse_statement(sql).unwrap()
+            ));
         }
         assert!(!statement_has_computed_ordering(
             &parse_statement("SELECT 1").unwrap()
@@ -17613,3 +17918,93 @@ mod release1202_header_tests {
 
 #[cfg(test)]
 mod release_report_tests;
+
+/// Only cheap, already-admitted work may execute on a connection reactor.
+fn workload_allows_inline(context: &SessionContext) -> bool {
+    context
+        .workload
+        .as_ref()
+        .is_none_or(|execution| execution.ticket.priority == crate::util::workload::Priority::High)
+}
+
+async fn acquire_cursor_workload(
+    ticket: Option<Arc<crate::util::workload::Ticket>>,
+    handle: Option<Arc<crate::engine::session_registry::SessionHandle>>,
+    cancel: Option<crate::engine::cancel::QueryCancelToken>,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<crate::util::workload::Permit>, QueryError> {
+    let Some(ticket) = ticket else {
+        return Ok(None);
+    };
+    if let Some(handle) = &handle {
+        handle.set_workload_priority(ticket.priority);
+    }
+    ticket
+        .acquire_observed(handle.as_ref(), move || {
+            if let Some(cancel) = &cancel {
+                cancel.check()?;
+            }
+            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                return Err(crate::engine::cancel::execution_time_exceeded_error());
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[cfg(unix)]
+fn queued_peer_closed(socket: std::os::fd::RawFd) -> bool {
+    // FIN can follow unread pipelined commands or encrypted TLS records.
+    // Detect it without consuming those bytes from an otherwise live peer.
+    #[cfg(target_os = "linux")]
+    {
+        let mut descriptor = libc::pollfd {
+            fd: socket,
+            events: libc::POLLRDHUP,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut descriptor, 1, 0) } > 0
+            && descriptor.revents
+                & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
+                != 0
+        {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+        let mut length = std::mem::size_of_val(&info) as libc::socklen_t;
+        let status = unsafe {
+            libc::getsockopt(
+                socket,
+                libc::IPPROTO_TCP,
+                libc::TCP_CONNECTION_INFO,
+                std::ptr::from_mut(&mut info).cast(),
+                &mut length,
+            )
+        };
+        // Public SDK netinet/tcp_fsm.h: CLOSED, CLOSE_WAIT, CLOSING,
+        // LAST_ACK and TIME_WAIT have received FIN or no longer exist.
+        if status == 0 && length > 0 && matches!(info.tcpi_state, 0 | 5 | 7 | 8 | 10) {
+            return true;
+        }
+    }
+    let mut byte = 0u8;
+    // The connection owns this descriptor throughout the admission future.
+    // Peek never consumes pipelined commands or TLS records.
+    let result = unsafe {
+        libc::recv(
+            socket,
+            std::ptr::from_mut(&mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    result == 0
+        || (result < 0
+            && matches!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::ECONNRESET | libc::ENOTCONN)
+            ))
+}

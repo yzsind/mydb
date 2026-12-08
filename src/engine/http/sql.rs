@@ -33,6 +33,7 @@ fn cache() -> &'static RwLock<HashMap<usize, Entry>> {
 /// unchanged statement there was pure per-execution overhead.
 #[derive(Debug)]
 pub(crate) struct SensitivityMemo {
+    credential: bool,
     text_sensitive: bool,
     /// `(generation << 1) | verdict`; `u64::MAX` until first computed.
     dependency_verdict: AtomicU64,
@@ -40,11 +41,25 @@ pub(crate) struct SensitivityMemo {
 
 impl SensitivityMemo {
     pub(crate) fn new(sql: &str) -> Self {
+        let credential = crate::engine::logging::is_credential_statement(sql);
         Self {
-            text_sensitive: crate::engine::logging::is_credential_statement(sql)
+            credential,
+            text_sensitive: credential
                 || crate::engine::ai::sql::sql_may_have_ai(sql)
                 || super::mentions(sql),
             dependency_verdict: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// The process list gives credential redaction precedence over the
+    /// execution's dynamic AI/HTTP dependency verdict.
+    pub(crate) fn process_redaction(&self, sql: &str) -> Option<&'static str> {
+        if self.credential {
+            Some("[redacted credential statement]")
+        } else if self.is_sensitive(sql) {
+            Some(super::redaction_marker(sql, false))
+        } else {
+            None
         }
     }
 

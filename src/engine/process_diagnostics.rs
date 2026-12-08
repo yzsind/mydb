@@ -129,6 +129,7 @@ pub(super) struct Diagnostics {
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub(crate) workload_priority: Option<crate::util::workload::Priority>,
     pub(crate) elapsed_ms: u64,
     pub(crate) stage: &'static str,
     pub(crate) stage_id: u64,
@@ -314,6 +315,7 @@ impl Diagnostics {
             .then(|| self.work.last().or(self.base_work.as_ref()))
             .flatten();
         Some(Snapshot {
+            workload_priority: None,
             elapsed_ms: millis(elapsed),
             stage: work.map_or(self.stage, |work| work.stage),
             stage_id: work.map_or(self.base_id, |work| work.display_id),

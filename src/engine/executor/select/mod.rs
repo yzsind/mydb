@@ -3951,6 +3951,10 @@ fn execute_select_inner(
     // Snapshot-filtered schemas share the catalog version with the current
     // schema. Do not publish their fallback plan under a snapshot-independent
     // cache key: it would hide the newly built index from later fresh reads.
+    if let Some(compiled) = super::workload_execution::compiled_for_select(&stmt) {
+        return plan::execute_compiled_select(db, txn, &stmt, &compiled);
+    }
+
     let plan_hint = crate::engine::cache::take_query_hint().filter(|_| {
         !db.read_definition_changed_since(txn) && !generate_series::needs_runtime_description(&stmt)
     });
@@ -4108,7 +4112,7 @@ fn bind_single_table_metadata_inspection_collations(db: &Database, stmt: &mut Se
     }
 }
 
-fn inject_order_limit_lower_bound(
+pub(super) fn inject_order_limit_lower_bound(
     db: &Arc<Database>,
     stmt: &mut Select,
     table_name: &str,

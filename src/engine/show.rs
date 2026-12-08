@@ -3177,7 +3177,7 @@ fn base_processlist_columns() -> Vec<Column> {
     columns
 }
 
-const PROCESS_DIAGNOSTIC_COLUMNS: [(&str, ColumnType); 12] = [
+const PROCESS_DIAGNOSTIC_COLUMNS: [(&str, ColumnType); 13] = [
     ("Statement_id", ColumnType::LongLong),
     ("Elapsed_ms", ColumnType::LongLong),
     ("Stage", ColumnType::VarString),
@@ -3190,6 +3190,7 @@ const PROCESS_DIAGNOSTIC_COLUMNS: [(&str, ColumnType); 12] = [
     ("Wait_ms", ColumnType::LongLong),
     ("Wait_object", ColumnType::VarString),
     ("Blocking_id", ColumnType::LongLong),
+    ("Workload_priority", ColumnType::VarString),
 ];
 
 pub(crate) fn processlist_columns() -> Vec<Column> {
@@ -3362,6 +3363,7 @@ pub(crate) fn processlist_result(
                 number(snapshot.wait_ms),
                 object.map_or(Value::Null, Value::String),
                 number(blocker.map(u64::from)),
+                string(snapshot.workload_priority.map(|priority| priority.name())),
             ]);
             row
         })

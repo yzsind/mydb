@@ -2739,7 +2739,7 @@ fn try_materialize_non_recursive_union_branches_parallel(
             let abort_ref = &early_abort;
             let context = context.clone();
             handles.push(scope.spawn(move || -> Result<(), QueryError> {
-                context.run(&db_cloned, || loop {
+                context.run_native(&db_cloned, || loop {
                     crate::engine::cancel::check_cancelled()?;
                     if abort_ref.load(std::sync::atomic::Ordering::Acquire) {
                         return Ok(());
@@ -3219,7 +3219,7 @@ fn materialize_cte_from_union_branches(
                 let visible = visible.clone();
                 let context = context.clone();
                 handles.push(scope.spawn(move || {
-                    context.run(&db, || {
+                    context.run_native(&db, || {
                         with_cte_registry_extended(visible, || {
                             with_cte_materialization(|| {
                                 materialize_union_planned_branch(&db, txn, select, plan)

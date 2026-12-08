@@ -1226,6 +1226,8 @@ pub(crate) struct RuntimeScalarPointPlan {
 
 #[derive(Debug)]
 pub struct CompiledSelectPlan {
+    /// Intrinsic optimizer fallback diagnostics survive preparation/cache hits.
+    pub(crate) planning_warnings: Vec<crate::engine::api::SqlWarning>,
     pub semantic_select: Arc<Select>,
     pub physical: Arc<PhysicalPlan>,
     pub(crate) replan_partial_indexes: bool,
@@ -1250,6 +1252,7 @@ pub struct CompiledSelectPlan {
     /// can use the common BatchOperator graph. Runtime streams and transaction
     /// state are still constructed per execution.
     pub(crate) batch_route: bool,
+    pub(crate) batch_route_context: (bool, Option<usize>),
     /// Reuse the no-I/O output-capability proof as well as the route decision.
     /// Errors are deliberately not cached: execution retains canonical error timing.
     pub(crate) native_output_supported: Option<bool>,
@@ -1355,10 +1358,16 @@ impl CompiledSelectPlan {
                 if point.index.predicate.is_none());
         let replan_partial_indexes = replan_partial_indexes && !complete_point;
         Self {
+            planning_warnings: crate::engine::api::statement_warnings_snapshot()
+                .iter()
+                .filter(|warning| warning.code() == 50003)
+                .cloned()
+                .collect(),
             replan_partial_indexes,
             zone_pruning_deps,
             execution_class: SelectExecutionClass::from_select(&semantic_select),
             batch_route,
+            batch_route_context: crate::engine::executor::select::vec_bridge::batch_route_context(),
             native_output_supported:
                 crate::engine::executor::select::vec_bridge::preflight_query_output_supported(
                     &physical,
@@ -1639,7 +1648,17 @@ impl PlanCache {
         crate::planner::walk_plan(&entry.physical, &mut |_| nodes = nodes.saturating_add(1));
         let bytes = key_bytes(&key)
             .saturating_add(estimate.0.saturating_mul(3))
-            .saturating_add(nodes.saturating_mul(PLAN_ENTRY_OVERHEAD));
+            .saturating_add(nodes.saturating_mul(PLAN_ENTRY_OVERHEAD))
+            .saturating_add(
+                entry
+                    .planning_warnings
+                    .iter()
+                    .map(|warning| {
+                        (std::mem::size_of::<crate::engine::api::SqlWarning>()
+                            + warning.message().len()) as u64
+                    })
+                    .sum::<u64>(),
+            );
         let lease = self
             .entries
             .admit(&self.byte_quota, bytes, &self.counters.lru_evictions);

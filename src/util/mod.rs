@@ -17,6 +17,7 @@ pub(crate) mod stack;
 pub(crate) mod striped_counter;
 pub mod system_memory;
 pub mod temporal;
+pub mod workload;
 
 #[cfg(target_os = "linux")]
 pub mod mapped_alloc;

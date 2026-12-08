@@ -1478,7 +1478,7 @@ pub(super) fn try_execute_streaming_semi_anti_neq_join(
                         )?;
                         Ok((local, local_count))
                     };
-                    worker_context.run(db, || run())
+                    worker_context.run_native(db, || run())
                 }),
             );
         }
@@ -3904,7 +3904,7 @@ pub(super) fn try_execute_streaming_inner_hash_join(
                         Ok((out, matched))
                     })()
                 };
-                worker_context.run(db, || run())
+                worker_context.run_native(db, || run())
             }));
         }
         for (i, h) in handles.into_iter().enumerate() {
@@ -4659,7 +4659,7 @@ pub(super) fn try_execute_inner_hash_join_parallel_probe(
                         Ok((out, matched_local))
                     })()
                 };
-                worker_context.run(db, || {
+                worker_context.run_native(db, || {
                     let _materialization_scope = MaterializationChargeScope::enter();
                     with_strict_plan_row_output_accounting(strict_output_accounting, run)
                 })
@@ -5699,7 +5699,7 @@ pub(super) fn execute_hash_join_parallel(
                         Ok(out)
                     })()
                 };
-                worker_context.run(db, || run_join())
+                worker_context.run_native(db, || run_join())
             }));
         }
         for (i, h) in handles.into_iter().enumerate() {

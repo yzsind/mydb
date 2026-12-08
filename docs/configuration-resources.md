@@ -609,34 +609,103 @@ transaction's row locks. Connections waiting for admission suspend asynchronousl
 on Tokio and hold no locks yet, so they occupy no blocking worker. Setting a
 positive integer overrides the requested value but remains subject to the safety
 caps above; `0` disables it only as a diagnostic escape switch.
-Parallel scans from standalone read-only connections and explicit read-only
-transactions declare cross-session read pressure; while the pressure persists,
-newly started read-write transactions additionally pass through bounded
-mixed-workload admission: one slot on hosts with at most two available CPUs,
-otherwise `clamp(CPUs - degree, 2, 16)`, using the startup
-`MYDB_PARALLEL_DEGREE` (fallback 2) for this gate.
-The decision does not look at `autocommit` alone: JDBC
-connection pools often set both read-only and read-write connections to
-`autocommit=0`. A connection that has not yet executed DML is still treated as
-read-only; once a connection shows write intent, parallel scans in its subsequent
-read-write transactions stop declaring this pressure, because the read may be a
-preparatory step for later DML in the same transaction, and a transaction must
-not impose analytical load shaping on itself or on similar write transactions.
-Explicit read-only transactions are always treated as analytical queries. The
-classification is fixed from session state at statement start, does not depend on
-live CPU, RSS, or concurrency, and does not change the physical plan;
-`COM_RESET_CONNECTION` clears the connection history. After the last read-only
-parallel operator finishes, the pressure lease is held for 2 seconds to cover
-short gaps between consecutive statements/operators of the same analytical
-connection, preventing a burst of write transactions from evicting the next
-analytical query's cached working set; the lease expires automatically when it
-runs out and no new read-only parallel work exists. Parallel scans of read-write
-transactions themselves neither open nor renew the lease, so pure TP never
-permanently enters mixed-workload mode through its own scans. The
+### Cost-based workload priority
+
+Cost-based workload priority is enabled by default. It classifies statements
+before execution using the executable plan's `Cost.total`; it does not change
+optimizer coefficients, physical plans, transaction isolation, or durability.
+
+| Startup option | Environment | Default |
+| --- | --- | --- |
+| `workload_priority_enabled` | `MYDB_WORKLOAD_PRIORITY_ENABLED` | `ON` |
+| `workload_high_cost_limit` | `MYDB_WORKLOAD_HIGH_COST_LIMIT` | `100` |
+| `workload_normal_cost_limit` | `MYDB_WORKLOAD_NORMAL_COST_LIMIT` | `10000` |
+
+Use these options in the `[mydb]` section of the explicit startup option file.
+The thresholds must be finite, non-negative, and strictly increasing. Invalid
+values fail startup. They are startup settings, not SESSION or dynamic GLOBAL
+system variables. Cost at or below the first threshold is `HIGH`; cost above
+it and at or below the second threshold is `NORMAL`; larger or unavailable
+complete cost is `LOW`. Cost units are optimizer units, not milliseconds.
+
+Eligible SELECTs reuse their executable compiled artifact, including a binary
+prepared handle's current plan when its catalog and parameter domains still
+match. Cache-off prepared reads retain a freshly
+planned artifact for that execution only. Ordinary direct-storage DML is costed
+from its candidate-access family, estimated affected rows, and mutation work.
+Exact unique-key `SELECT ... FOR UPDATE` reads use the locking executor's
+point-access proof to estimate the lookup and post-lock recheck.
+INSERT VALUES scales with its row count; eligible INSERT SELECT adds source
+plan and mutation cost. Special statements without a complete reusable cost,
+including unsupported whole-graph envelopes, stored-function bodies, triggers,
+and blocking scalar calls, use an explicit LOW fallback. No user rows or
+routine bodies are evaluated to classify a request.
+Short, simple session SET statements that qualify for inline execution use HIGH.
+
+The blocking execution queues use weighted HIGH:NORMAL:LOW dispatch of 8:3:1,
+with FIFO order within each class. Empty queues lend their opportunities to
+other classes. This is a dispatch ratio, not a CPU-time guarantee. NORMAL
+admission defaults to the available CPU count; LOW defaults to
+`ceil(CPUs / startup parallel degree)`, using 2 when the startup degree is
+unset. Their combined admission leaves one funded blocking worker for
+preparation and HIGH work; a one-worker process serializes ordinary work.
+HIGH retains the existing connection, worker, and transaction safety bounds.
+Short HIGH requests retain their eligible connection-reactor shortcuts;
+NORMAL/LOW execution runs on independent workers. Fresh parallel query helper
+threads inherit the class and receive best-effort OS scheduling hints. Reused
+blocking workers and connection reactors are never permanently demoted.
+Under competing higher-class demand, reused workers apply a reversible OS
+scheduling hint for the duration of the task. With idle capacity, lower classes
+borrow ordinary CPU priority. These hints are best effort and do not preempt a
+running statement. Network AI/HTTP calls retain their LOW fallback identity
+and use the existing provider/coordinator concurrency budgets independently of
+the CPU execution gate.
+
+Parallel operators and nested execution share their statement's identity.
+Multi-statement packets normally admit each child separately. Eligible
+homogeneous point UPDATEs in an implicit transaction can share one admission and
+use physical batching while retaining each child's result and error boundary.
+The batch path takes an immediately available slot or uses the transaction
+progress bypass. If a slot is unavailable, the statements use ordinary
+admission.
+A cursor retains that identity across FETCH but does not retain execution
+admission while its client is idle. Backpressured producers release their
+active lease and reacquire it when consumption resumes. Queued requests observe
+KILL and query deadlines; cancellation and abandoned requests release their
+queue ownership. Dependencies invalidated during an admission wait trigger
+preparation again. If the admitted plan becomes stale before execution, the
+executor keeps the lease and original deadline and binds a current plan before
+accessing user data.
+
+Transaction completion, rollback, XA completion, process-list inspection and
+cancellation retain a progress path. Existing lock-owning write transactions
+may bypass ordinary class admission for their subsequent statements, avoiding
+a new scheduling dependency that prevents them from releasing locks. The
+`workload_progress_bypasses` counter reports these exceptions. Ordinary DML is
+not assigned HIGH merely because it writes.
+
+Inspect `workload_{high,normal,low}_{classified,queued,active,waits,wait_us,completed,cancelled}`
+and `workload_progress_bypasses` in `information_schema.MYDB_ENGINE_STATUS`;
+`SHOW GLOBAL STATUS` exposes the corresponding `Mydb_workload_*` counters.
+Active counts describe ordinary governed execution leases. The extended
+PROCESSLIST diagnostics include `Workload_priority`; JSON EXPLAIN includes
+estimated workload priority, cost and a fallback reason when applicable.
+
+Scheduling is non-preemptive: a newly arriving HIGH statement can wait for
+already-running work to release execution capacity. Memory admission, spill,
+cache capacity and storage I/O remain shared; these settings do not provide
+physical CPU, memory or disk isolation. Validate throughput and tail latency
+with the intended mixed workload.
+
+Setting `workload_priority_enabled=OFF` restores legacy admission and execution
+routing. In legacy mode eligible read-only parallel scans declare cross-session
+read pressure; new lock-taking transactions pass a CPU-scaled start gate and a
+2 ms delay. Its idle grace grows with the preceding parallel busy period, up
+to 2 seconds. Read-write connections' own scans do not renew that pressure;
+explicit read-only transactions remain eligible. Legacy
 `Mydb_txn_admission_*`, `Mydb_mixed_admission_*`, and
-`Mydb_parallel_read_pressure_*` counters in `SHOW GLOBAL STATUS` provide
-cumulative waits and classification counts; the same metrics also appear in
-`information_schema.MYDB_ENGINE_STATUS` under lowercase names.
+`Mydb_parallel_read_pressure_*` counters remain available. The transaction
+admission safety caps described above apply in either mode.
 
 LOB extent allocation scans at most `MYDB_LOB_EXTENT_SCAN_PAGES=8192` page
 descriptors of the free list to find a contiguous run; beyond that bounded effort

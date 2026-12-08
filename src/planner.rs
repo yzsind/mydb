@@ -15495,6 +15495,18 @@ fn build_index_ffs_plan(
 }
 
 pub(crate) fn table_row_estimate(_db: &Database, table: &PlanTable) -> Result<f64, QueryError> {
+    Ok(estimate_table_population(
+        &table.schema,
+        table.live_row_delta,
+        table.stats_sidecar_delta,
+    ))
+}
+
+pub(crate) fn estimate_table_population(
+    table: &TableSchema,
+    live_row_delta: i64,
+    stats_sidecar_delta: u64,
+) -> f64 {
     // Planning must stay non-blocking. When stats are stale, use the
     // catalog row count plus the modification counter instead of scanning
     // the heap for an exact count; execution paths that need exact rows
@@ -15507,18 +15519,17 @@ pub(crate) fn table_row_estimate(_db: &Database, table: &PlanTable) -> Result<f6
     // For a never-analyzed/previously-empty table, the touched-row counter is
     // still the only non-blocking population signal and is used as a
     // low-confidence bootstrap estimate.
-    let stats = &table.schema.stats;
+    let stats = &table.stats;
     let modified = stats
         .modified_rows_since_analyze
-        .saturating_add(table.stats_sidecar_delta);
-    let rows = if stats.analyzed_at_unix_ms.is_some() {
-        (stats.row_count as i128 + table.live_row_delta as i128).max(0) as f64
-    } else if table.live_row_delta != 0 {
-        table.live_row_delta.max(0) as f64
+        .saturating_add(stats_sidecar_delta);
+    if stats.analyzed_at_unix_ms.is_some() {
+        (stats.row_count as i128 + live_row_delta as i128).max(0) as f64
+    } else if live_row_delta != 0 {
+        live_row_delta.max(0) as f64
     } else {
         modified as f64
-    };
-    Ok(rows)
+    }
 }
 
 fn non_null_rows(table: &TableSchema, column: &str, total_rows: f64) -> f64 {

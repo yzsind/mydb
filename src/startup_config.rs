@@ -123,6 +123,21 @@ macro_rules! spec {
 // separately below, using their registry metadata as the whitelist.
 static OPTION_SPECS: &[OptionSpec] = &[
     spec!(
+        "workload_priority_enabled",
+        "MYDB_WORKLOAD_PRIORITY_ENABLED",
+        OptionKind::Bool
+    ),
+    spec!(
+        "workload_high_cost_limit",
+        "MYDB_WORKLOAD_HIGH_COST_LIMIT",
+        OptionKind::NonNegativeFloat
+    ),
+    spec!(
+        "workload_normal_cost_limit",
+        "MYDB_WORKLOAD_NORMAL_COST_LIMIT",
+        OptionKind::NonNegativeFloat
+    ),
+    spec!(
         "startup_log_detail",
         "MYDB_STARTUP_LOG_DETAIL",
         OptionKind::Enum(&["summary", "debug"])
@@ -1614,6 +1629,25 @@ fn validate_cross_options(
     env: &BTreeMap<String, String>,
 ) -> Result<(), ConfigError> {
     let effective = |name: &str| resolved.get(name).or_else(|| env.get(name));
+    let workload_number = |name: &str, default| -> Result<f64, ConfigError> {
+        effective(name)
+            .map(|raw| {
+                raw.parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(|| {
+                        ConfigError::new(format!("{name} must be finite and non-negative"))
+                    })
+            })
+            .unwrap_or(Ok(default))
+    };
+    let high = workload_number("MYDB_WORKLOAD_HIGH_COST_LIMIT", 100.0)?;
+    let normal = workload_number("MYDB_WORKLOAD_NORMAL_COST_LIMIT", 10_000.0)?;
+    if high >= normal {
+        return Err(ConfigError::new(
+            "workload_high_cost_limit must be less than workload_normal_cost_limit",
+        ));
+    }
     let cert = effective("MYDB_SSL_CERT");
     let key = effective("MYDB_SSL_KEY");
     if cert.is_some() != key.is_some() {
@@ -1940,6 +1974,40 @@ fn at(path: &Path, line: usize, message: impl fmt::Display) -> ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_cost_options_validate_individually_and_together() {
+        for key in ["workload_high_cost_limit", "workload_normal_cost_limit"] {
+            let spec = OPTION_SPECS.iter().find(|spec| spec.name == key).unwrap();
+            for value in ["NaN", "inf", "-1", "bad"] {
+                assert!(validate_spec(spec, value).is_err(), "{key}={value}");
+            }
+            for value in ["0", "100", "10000.25"] {
+                assert!(validate_spec(spec, value).is_ok());
+            }
+        }
+        for (high, normal, valid) in [
+            ("0", "1", true),
+            ("100", "10000", true),
+            ("100", "100", false),
+            ("101", "100", false),
+        ] {
+            let values = BTreeMap::from([
+                (
+                    "MYDB_WORKLOAD_HIGH_COST_LIMIT".to_string(),
+                    high.to_string(),
+                ),
+                (
+                    "MYDB_WORKLOAD_NORMAL_COST_LIMIT".to_string(),
+                    normal.to_string(),
+                ),
+            ]);
+            assert_eq!(
+                validate_cross_options(&values, &BTreeMap::new()).is_ok(),
+                valid
+            );
+        }
+    }
 
     #[test]
     fn release_audit_20261203_tcp_port_rejects_zero_in_config_and_environment() {
