@@ -20,7 +20,7 @@ fn partition_audit_1001_exchange_recovers_auto_increment_highwater() {
             engine
                 .execute("INSERT INTO ai_stage VALUES(100,6)")
                 .unwrap();
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", crash_point);
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", crash_point);
             engine
                 .execute("ALTER TABLE ai_part EXCHANGE PARTITION p0 WITH TABLE ai_stage")
                 .unwrap();
@@ -1496,7 +1496,7 @@ fn explain_analyze_reports_actual_partition_visits() {
 
 #[test]
 fn explain_analyze_parallel_partition_scan_counts_worker_partition_visits() {
-    with_test_env(&[("MYDB_PARALLEL_DISABLE", None)], || {
+    with_test_env(&[("WB_PARALLEL_DISABLE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_partition_test_engine(dir.path());
         engine
@@ -2009,7 +2009,7 @@ fn exchange_partition_with_validation_rejects_mismatched_rows() {
 
 // P2-D1 phase 2 — metadata-compatibility guards. MySQL 8.0 raises
 // ER_TABLES_DIFFERENT_METADATA (1736) when EXCHANGE PARTITION's two
-// tables disagree on column shape; mydb mirrors that across these
+// tables disagree on column shape; wodenbase mirrors that across these
 // dimensions:
 
 fn exchange_partition_metadata_error(
@@ -2060,7 +2060,7 @@ fn exchange_partition_rejects_index_mismatch() {
     // partitioned table lacks. EXCHANGE swaps physical storage and pairs
     // cache invalidation / index-file renames by index name — a mismatched
     // index set would strand a stale cache entry and orphan a `.idx` file,
-    // so mydb must reject with ER_TABLES_DIFFERENT_METADATA (1736).
+    // so wodenbase must reject with ER_TABLES_DIFFERENT_METADATA (1736).
     let err = exchange_partition_metadata_error("id INT, y INT", "id INT, y INT, KEY ky (y)");
     assert!(
         err.message().contains("index"),
@@ -2855,7 +2855,7 @@ fn partition_index_scope_builds_and_uses_global_btrees() {
     assert!(
         partition_test_rows(&engine, "SELECT id FROM g FORCE INDEX(ix_k) WHERE k>7").is_empty()
     );
-    assert_eq!(partition_test_rows(&engine, "SELECT INDEX_NAME, INDEX_SCOPE, STATE, ACTIVE_MEMBERS FROM information_schema.MYDB_INDEXES WHERE TABLE_SCHEMA='test' AND TABLE_NAME='g' ORDER BY INDEX_NAME"),
+    assert_eq!(partition_test_rows(&engine, "SELECT INDEX_NAME, INDEX_SCOPE, STATE, ACTIVE_MEMBERS FROM information_schema.WB_INDEXES WHERE TABLE_SCHEMA='test' AND TABLE_NAME='g' ORDER BY INDEX_NAME"),
         vec![
             vec![Value::String("ix_k".into()), Value::String("GLOBAL".into()), Value::String("PUBLIC".into()), Value::UInt(2)],
             vec![Value::String("PRIMARY".into()), Value::String("GLOBAL".into()), Value::String("PUBLIC".into()), Value::UInt(2)],
@@ -3408,7 +3408,7 @@ fn partition_analyze_reconciles_live_delta_and_collects_joint_stats() {
     assert!(!table.stats.multi_column_stats.is_empty());
     assert!(table.stats.indexes["myidx"].leaf_page_count.is_some());
     assert_eq!(partition_test_rows(&engine,
-        "SELECT TABLE_ROWS, MODIFIED_ROWS FROM information_schema.MYDB_STATS_HEALTH WHERE TABLE_NAME='ps_fix'"),
+        "SELECT TABLE_ROWS, MODIFIED_ROWS FROM information_schema.WB_STATS_HEALTH WHERE TABLE_NAME='ps_fix'"),
         vec![vec![Value::Int(4), Value::Int(0)]]);
     engine
         .execute("INSERT INTO ps_fix VALUES (3,3,3),(103,3,3)")
@@ -3497,7 +3497,7 @@ fn partition_statistics_follow_drop_truncate_and_exchange_lifecycle() {
 #[test]
 fn streaming_repartition_rebinds_leaf_statistics_to_shadow_generation() {
     let dir = tempfile::tempdir().unwrap();
-    let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+    let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
     let engine = open_partition_test_engine(dir.path());
     engine
         .execute("CREATE TABLE stats_reorg (id INT) PARTITION BY HASH(id) PARTITIONS 2")
@@ -3616,7 +3616,7 @@ fn mysql80_partition_strict_types_cannot_be_disabled() {
     let engine = open_partition_test_engine(dir.path());
 
     // A process-local setting must not be able to change persisted routing.
-    let _guard = set_part_env("MYDB_PARTITION_STRICT_TYPES", "0");
+    let _guard = set_part_env("WB_PARTITION_STRICT_TYPES", "0");
     let err = engine
         .execute(
             "CREATE TABLE t (id INT, name VARCHAR(32) NOT NULL) PARTITION BY HASH(name) PARTITIONS 2",
@@ -3679,7 +3679,7 @@ fn partition_reorg_streaming_matches_legacy_coalesce() {
     let run = |streaming: bool| -> Vec<(i64, i64)> {
         let dir = tempfile::tempdir().unwrap();
         let _g = set_part_env(
-            "MYDB_PARTITION_REORG_STREAMING",
+            "WB_PARTITION_REORG_STREAMING",
             if streaming { "1" } else { "0" },
         );
         let engine = open_partition_test_engine(dir.path());
@@ -3706,8 +3706,8 @@ fn partition_reorg_streaming_matches_legacy_coalesce() {
 #[test]
 fn partition_reorg_streaming_bounds_peak_batch_memory() {
     let dir = tempfile::tempdir().unwrap();
-    let _batch = set_part_env("MYDB_PARTITION_REORG_BATCH_PAGES", "1");
-    let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+    let _batch = set_part_env("WB_PARTITION_REORG_BATCH_PAGES", "1");
+    let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
     let engine = open_partition_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT, y INT) PARTITION BY HASH(y) PARTITIONS 2")
@@ -3744,7 +3744,7 @@ fn partition_reorg_crash_before_swap_rolls_back() {
     {
         // Crash injection only fires on the streaming path; pin it on
         // so this test is correct regardless of the ambient flag.
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute("CREATE TABLE t (id INT, y INT) PARTITION BY HASH(y) PARTITIONS 4")
@@ -3754,7 +3754,7 @@ fn partition_reorg_crash_before_swap_rolls_back() {
             .execute(&format!("INSERT INTO t VALUES {}", rows.join(", ")))
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "before_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "before_swap");
             // Simulated crash mid-repartition (returns before the swap).
             let _ = engine.execute("ALTER TABLE t ADD PARTITION PARTITIONS 4");
         }
@@ -3774,7 +3774,7 @@ fn partition_reorg_crash_before_swap_rolls_back() {
 fn partition_ddl_job_is_persistent_observable_and_cancellable_before_swap() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute("CREATE TABLE job_t (id INT) PARTITION BY HASH(id) PARTITIONS 2")
@@ -3783,14 +3783,14 @@ fn partition_ddl_job_is_persistent_observable_and_cancellable_before_swap() {
             .execute("INSERT INTO job_t VALUES (1),(2),(3),(4)")
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "before_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "before_swap");
             engine
                 .execute("ALTER TABLE job_t ADD PARTITION PARTITIONS 2, LOCK=SHARED")
                 .unwrap();
         }
         let QueryResponse::ResultSet(jobs) = engine
             .execute(
-                "SELECT JOB_ID, STATE FROM information_schema.MYDB_DDL_JOBS \
+                "SELECT JOB_ID, STATE FROM information_schema.WB_DDL_JOBS \
                  WHERE TABLE_NAME='job_t'",
             )
             .unwrap()
@@ -3805,7 +3805,7 @@ fn partition_ddl_job_is_persistent_observable_and_cancellable_before_swap() {
         engine.execute(&format!("CANCEL DDL JOB {job_id}")).unwrap();
         let QueryResponse::ResultSet(jobs) = engine
             .execute(
-                "SELECT STATE FROM information_schema.MYDB_DDL_JOBS \
+                "SELECT STATE FROM information_schema.WB_DDL_JOBS \
                  WHERE TABLE_NAME='job_t'",
             )
             .unwrap()
@@ -3825,7 +3825,7 @@ fn partition_ddl_job_is_persistent_observable_and_cancellable_before_swap() {
     assert_eq!(rows.rows[0][0], Value::Int(4));
     assert_eq!(partition_names(&engine, "job_t").len(), 2);
     let QueryResponse::ResultSet(jobs) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS WHERE TABLE_NAME='job_t'")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS WHERE TABLE_NAME='job_t'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3841,7 +3841,7 @@ fn partition_reorg_crash_after_swap_rolls_forward() {
     {
         // Crash injection only fires on the streaming path; pin it on
         // so this test is correct regardless of the ambient flag.
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute("CREATE TABLE t (id INT, y INT) PARTITION BY HASH(y) PARTITIONS 4")
@@ -3851,7 +3851,7 @@ fn partition_reorg_crash_after_swap_rolls_forward() {
             .execute(&format!("INSERT INTO t VALUES {}", rows.join(", ")))
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "after_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "after_swap");
             let _ = engine.execute("ALTER TABLE t ADD PARTITION PARTITIONS 4");
         }
         drop(engine);
@@ -3878,7 +3878,7 @@ fn partition_reorg_remove_partitioning_crash_before_swap_rolls_back() {
     {
         // Crash injection only fires on the streaming path; pin it on
         // so this test is correct regardless of the ambient flag.
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute(
@@ -3891,7 +3891,7 @@ fn partition_reorg_remove_partitioning_crash_before_swap_rolls_back() {
             .execute("INSERT INTO t VALUES (1, 10), (2, 150), (3, 90), (4, 200)")
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "before_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "before_swap");
             let _ = engine.execute("ALTER TABLE t REMOVE PARTITIONING");
         }
         drop(engine);
@@ -3912,7 +3912,7 @@ fn partition_reorg_remove_partitioning_crash_before_swap_rolls_back() {
 fn remove_subpartitioning_crash_after_swap_rolls_forward_without_data_loss() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute(
@@ -3926,7 +3926,7 @@ fn remove_subpartitioning_crash_after_swap_rolls_forward_without_data_loss() {
             .execute("INSERT INTO t VALUES (1, 10), (2, 20), (3, 110), (4, 120)")
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "after_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "after_swap");
             let _ = engine.execute("ALTER TABLE t REMOVE PARTITIONING");
         }
         drop(engine);
@@ -3965,7 +3965,7 @@ fn remove_subpartitioning_crash_after_swap_rolls_forward_without_data_loss() {
 fn reorganize_subpartition_parent_crash_after_swap_preserves_all_rows() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let _stream = set_part_env("MYDB_PARTITION_REORG_STREAMING", "1");
+        let _stream = set_part_env("WB_PARTITION_REORG_STREAMING", "1");
         let engine = open_partition_recovery_test_engine(dir.path());
         engine
             .execute(
@@ -3979,7 +3979,7 @@ fn reorganize_subpartition_parent_crash_after_swap_preserves_all_rows() {
             .execute("INSERT INTO t VALUES (1, 10), (2, 60), (3, 110), (4, 120)")
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "after_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "after_swap");
             let _ = engine.execute(
                 "ALTER TABLE t REORGANIZE PARTITION p0 INTO (\
                    PARTITION p00 VALUES LESS THAN (50), \
@@ -4034,7 +4034,7 @@ fn exchange_partition_crash_after_swap_is_completed_by_recovery() {
             .execute("INSERT INTO staging VALUES (10, 7), (11, 8)")
             .unwrap();
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "exchange_after_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "exchange_after_swap");
             let _ = engine.execute("ALTER TABLE part_tbl EXCHANGE PARTITION p0 WITH TABLE staging");
         }
         drop(engine);
@@ -4108,7 +4108,7 @@ fn exchange_subpartition_crash_after_swap_recovers_exact_leaf() {
             .clone();
         drop(table);
         {
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "exchange_after_swap");
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "exchange_after_swap");
             let _ = engine.execute(&format!(
                 "ALTER TABLE part_tbl EXCHANGE PARTITION {target_name} WITH TABLE staging"
             ));
@@ -5333,7 +5333,7 @@ fn partition_ddl_truncate_generations_recover_atomically() {
                 .execute("INSERT INTO t VALUES(1,REPEAT('a',9000)),(2,'b'),(11,'c')")
                 .unwrap();
             original = engine.database().table("test.t").unwrap().storage_ids();
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", crash);
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", crash);
             engine
                 .execute("ALTER TABLE t TRUNCATE PARTITION p0")
                 .unwrap();
@@ -5405,7 +5405,7 @@ fn partition_ddl_drop_recovery_cleans_only_committed_sources() {
                 .execute("INSERT INTO t VALUES(1,REPEAT('x',9000)),(11,'retained')")
                 .unwrap();
             original_files = object_file_names(dir.path());
-            let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", crash);
+            let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", crash);
             engine.execute("ALTER TABLE t DROP PARTITION p0").unwrap();
         }
         let engine = open_partition_recovery_test_engine(dir.path());
@@ -5907,7 +5907,7 @@ fn partition_cleanup_failure_keeps_durable_intent_for_retry() {
         .storage_ids_for_name("p0")
         .unwrap()[0];
     {
-        let _crash = set_part_env("MYDB_PARTITION_REORG_CRASH_POINT", "after_swap");
+        let _crash = set_part_env("WB_PARTITION_REORG_CRASH_POINT", "after_swap");
         engine.execute("ALTER TABLE t DROP PARTITION p0").unwrap();
     }
     let path = crate::storage::naming::table_object_generation_path(
@@ -5988,7 +5988,7 @@ fn partition_online_reorg_replays_final_tail_with_lobs_and_expression_indexes() 
     .map(|sql| engine.execute_with_session(&mut session, sql));
     let jobs = partition_test_rows(
         &engine,
-        "SELECT JOB_ID FROM information_schema.MYDB_DDL_JOBS WHERE TABLE_NAME='t'",
+        "SELECT JOB_ID FROM information_schema.WB_DDL_JOBS WHERE TABLE_NAME='t'",
     );
     tail.release();
     let result = ddl.join().unwrap();
@@ -6076,11 +6076,11 @@ fn partition_online_reorg_cancel_keeps_committed_concurrent_writes() {
 
 #[test]
 fn partition_ddl_process_crash_child() {
-    let Ok(path) = std::env::var("MYDB_PARTITION_CRASH_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_PARTITION_CRASH_CHILD_DIR") else {
         return;
     };
     let engine = open_partition_recovery_test_engine(std::path::Path::new(&path));
-    let kind = std::env::var("MYDB_PARTITION_CRASH_KIND");
+    let kind = std::env::var("WB_PARTITION_CRASH_KIND");
     if kind
         .as_ref()
         .is_ok_and(|value| value.starts_with("global_"))
@@ -6107,7 +6107,7 @@ fn partition_ddl_process_crash_child() {
         engine.execute(sql).unwrap();
         panic!("global partition crash injection was not reached");
     }
-    engine.execute(if std::env::var("MYDB_PARTITION_CRASH_KIND").as_deref() == Ok("add") {
+    engine.execute(if std::env::var("WB_PARTITION_CRASH_KIND").as_deref() == Ok("add") {
             "CREATE TABLE t(id INT PRIMARY KEY, payload TEXT, INDEX ip(payload(8))) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10))"
         } else { "CREATE TABLE t(id INT PRIMARY KEY, payload TEXT, INDEX ip(payload(8))) PARTITION BY HASH(id) PARTITIONS 2" }).unwrap();
     engine
@@ -6115,7 +6115,7 @@ fn partition_ddl_process_crash_child() {
         .unwrap();
     engine
         .execute(
-            if std::env::var("MYDB_PARTITION_CRASH_KIND").as_deref() == Ok("add") {
+            if std::env::var("WB_PARTITION_CRASH_KIND").as_deref() == Ok("add") {
                 "ALTER TABLE t ADD PARTITION(PARTITION p1 VALUES LESS THAN(20)), LOCK=NONE"
             } else {
                 "ALTER TABLE t ADD PARTITION PARTITIONS 2, LOCK=NONE"
@@ -6278,9 +6278,9 @@ fn partition_global_indexes_recover_moving_publications() {
                     "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
-                .env("MYDB_PARTITION_CRASH_KIND", kind)
-                .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+                .env("WB_PARTITION_CRASH_CHILD_DIR", dir.path())
+                .env("WB_PARTITION_CRASH_KIND", kind)
+                .env("WB_PARTITION_REORG_CRASH_POINT", point)
                 .stdout(log.try_clone().unwrap())
                 .stderr(log)
                 .status()
@@ -6349,9 +6349,9 @@ fn partition_global_indexes_recover_across_drop_publication() {
                 "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
-            .env("MYDB_PARTITION_CRASH_KIND", "global_drop")
-            .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+            .env("WB_PARTITION_CRASH_CHILD_DIR", dir.path())
+            .env("WB_PARTITION_CRASH_KIND", "global_drop")
+            .env("WB_PARTITION_REORG_CRASH_POINT", point)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .status()
@@ -6395,8 +6395,8 @@ fn partition_online_reorg_recovers_after_abrupt_process_exit() {
                 "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
-            .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+            .env("WB_PARTITION_CRASH_CHILD_DIR", dir.path())
+            .env("WB_PARTITION_REORG_CRASH_POINT", point)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .status()
@@ -6553,9 +6553,9 @@ fn partition_check_spills_and_maintenance_releases_memory() {
 #[test]
 fn partition_online_vectors_replay_after_private_graph_build() {
     for backend in ["memory", "paged"] {
-        let _storage = set_part_env("MYDB_VECTOR_STORAGE", backend);
-        let _brute = set_part_env("MYDB_HNSW_BRUTE_THRESHOLD", "0");
-        let _filter = set_part_env("MYDB_HNSW_BRUTE_FILTER_ROWS", "0");
+        let _storage = set_part_env("WB_VECTOR_STORAGE", backend);
+        let _brute = set_part_env("WB_HNSW_BRUTE_THRESHOLD", "0");
+        let _filter = set_part_env("WB_HNSW_BRUTE_FILTER_ROWS", "0");
         for algo in ["HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let engine = std::sync::Arc::new(open_partition_recovery_test_engine(dir.path()));
@@ -6670,7 +6670,7 @@ fn partition_online_reorg_pins_snapshot_against_zero_retention_purge() {
 #[test]
 fn partition_parallel_index_finish_matches_serial_and_releases_workers() {
     for degree in ["1", "4"] {
-        let _degree = set_part_env("MYDB_PARALLEL_DEGREE", degree);
+        let _degree = set_part_env("WB_PARALLEL_DEGREE", degree);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = open_partition_recovery_test_engine(dir.path());
         engine.execute("CREATE TABLE t(id INT PRIMARY KEY,v INT,s VARCHAR(40),INDEX iv(v,id),INDEX ip(s(8)),INDEX ie((LOWER(s)))) PARTITION BY HASH(id) PARTITIONS 4").unwrap();
@@ -6701,7 +6701,7 @@ fn partition_parallel_index_finish_matches_serial_and_releases_workers() {
 
 #[test]
 fn partition_parallel_index_failure_preserves_source() {
-    let _degree = set_part_env("MYDB_PARALLEL_DEGREE", "4");
+    let _degree = set_part_env("WB_PARALLEL_DEGREE", "4");
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_partition_recovery_test_engine(dir.path());
     engine.execute("CREATE TABLE t(id VARCHAR(20) PRIMARY KEY,v INT,INDEX iv(v)) PARTITION BY KEY(id) PARTITIONS 2").unwrap();
@@ -7030,9 +7030,9 @@ fn partition_add_recovers_after_abrupt_process_exit() {
                 "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
-            .env("MYDB_PARTITION_CRASH_KIND", "add")
-            .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+            .env("WB_PARTITION_CRASH_CHILD_DIR", dir.path())
+            .env("WB_PARTITION_CRASH_KIND", "add")
+            .env("WB_PARTITION_REORG_CRASH_POINT", point)
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .status()
@@ -7807,9 +7807,9 @@ fn partition_global_index_baselines_recover_across_publication() {
                     "--exact",
                     "engine::executor::tests::partitioning::partition_ddl_process_crash_child",
                 ])
-                .env("MYDB_PARTITION_CRASH_CHILD_DIR", dir.path())
-                .env("MYDB_PARTITION_CRASH_KIND", kind)
-                .env("MYDB_PARTITION_REORG_CRASH_POINT", point)
+                .env("WB_PARTITION_CRASH_CHILD_DIR", dir.path())
+                .env("WB_PARTITION_CRASH_KIND", kind)
+                .env("WB_PARTITION_REORG_CRASH_POINT", point)
                 .output()
                 .unwrap();
             assert_eq!(

@@ -1,15 +1,15 @@
-# `SHOW MYDB BACKUP STATUS`
+# `SHOW WB BACKUP STATUS`
 
 ## Syntax
 
 ```ebnf
-<show-backup-status> ::= 'SHOW MYDB BACKUP STATUS'
+<show-backup-status> ::= 'SHOW WB BACKUP STATUS'
 ```
 
 ## Behavior
 
 ```sql
-SHOW MYDB BACKUP STATUS;
+SHOW WB BACKUP STATUS;
 ```
 
 Returns Name/Value rows describing requested/effective policy, lifecycle, health,

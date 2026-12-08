@@ -92,7 +92,7 @@ class DuckDB:
         self.version = self.execute("SELECT version()", "-csv").strip()
         rows = json.loads(self.execute("SELECT count(*) AS n FROM hits", "-json"))[0]["n"]
         if rows != args.row_count:
-            raise ValueError(f"DuckDB hits has {rows} rows; mydb/expected dataset has {args.row_count}")
+            raise ValueError(f"DuckDB hits has {rows} rows; wodenbase/expected dataset has {args.row_count}")
 
     def execute(self, sql, mode):
         settings = ""

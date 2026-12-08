@@ -184,12 +184,12 @@ fn restart_environment(
         .filter(|(key, _)| {
             !matches!(
                 key.to_str(),
-                Some("MYDB_WAL_FORCE_RECOVER" | "MYDB_UNDO_FORCE_RECOVER" | "MYDB_REPAIR_ROLE")
-            ) && !(persisted_role && key == "MYDB_ROLE")
+                Some("WB_WAL_FORCE_RECOVER" | "WB_UNDO_FORCE_RECOVER" | "WB_REPAIR_ROLE")
+            ) && !(persisted_role && key == "WB_ROLE")
         })
         .collect();
     if persisted_role {
-        env.push(("MYDB_ROLE".into(), "auto".into()));
+        env.push(("WB_ROLE".into(), "auto".into()));
     }
     env
 }
@@ -251,17 +251,17 @@ fn env_is_truthy(var: &str) -> bool {
 }
 
 /// Whether `RESTART` can relaunch the server, and is not disabled via
-/// `MYDB_RESTART_DISABLE`, with a cached executable path. Otherwise error 3707.
+/// `WB_RESTART_DISABLE`, with a cached executable path. Otherwise error 3707.
 pub fn restart_supported() -> bool {
     cfg!(any(unix, windows))
-        && !env_is_truthy("MYDB_RESTART_DISABLE")
+        && !env_is_truthy("WB_RESTART_DISABLE")
         && LAUNCH.get().is_some_and(|launch| !launch.exe.is_empty())
 }
 
 /// Drain-timeout for the graceful-shutdown connection wait, from
-/// `MYDB_SHUTDOWN_TIMEOUT_MS` (default 60000). `0` skips the wait.
+/// `WB_SHUTDOWN_TIMEOUT_MS` (default 60000). `0` skips the wait.
 pub fn shutdown_timeout() -> std::time::Duration {
-    let ms = std::env::var("MYDB_SHUTDOWN_TIMEOUT_MS")
+    let ms = std::env::var("WB_SHUTDOWN_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(60_000);
@@ -387,12 +387,12 @@ mod tests {
 
     #[test]
     fn env_truthiness() {
-        std::env::set_var("MYDB_TEST_TRUTHY", "1");
-        assert!(env_is_truthy("MYDB_TEST_TRUTHY"));
-        std::env::set_var("MYDB_TEST_TRUTHY", "off");
-        assert!(!env_is_truthy("MYDB_TEST_TRUTHY"));
-        std::env::remove_var("MYDB_TEST_TRUTHY");
-        assert!(!env_is_truthy("MYDB_TEST_TRUTHY"));
+        std::env::set_var("WB_TEST_TRUTHY", "1");
+        assert!(env_is_truthy("WB_TEST_TRUTHY"));
+        std::env::set_var("WB_TEST_TRUTHY", "off");
+        assert!(!env_is_truthy("WB_TEST_TRUTHY"));
+        std::env::remove_var("WB_TEST_TRUTHY");
+        assert!(!env_is_truthy("WB_TEST_TRUTHY"));
     }
 
     /// Waiters are spread over per-thread wake lists; one request must still
@@ -447,12 +447,15 @@ mod tests {
 fn shutdown_restart_resolves_path_before_exec() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("mydb");
+    let exe = dir.path().join("wodenbase");
     std::fs::write(&exe, b"test executable").unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let expected = exe.canonicalize().unwrap();
     assert_eq!(
-        resolve_launch_path(std::path::Path::new("mydb"), Some(dir.path().as_os_str())),
+        resolve_launch_path(
+            std::path::Path::new("wodenbase"),
+            Some(dir.path().as_os_str())
+        ),
         Some(expected.clone())
     );
     let cwd = std::env::current_dir().unwrap();
@@ -484,12 +487,12 @@ mod audit1022_restart_tests {
     #[test]
     fn audit1022_resync_restart_uses_auto_for_environment_role() {
         let env = vec![
-            ("MYDB_ROLE".into(), "master".into()),
-            ("MYDB_DATA_DIR".into(), "/tmp/mydb/resync".into()),
+            ("WB_ROLE".into(), "master".into()),
+            ("WB_DATA_DIR".into(), "/tmp/mydb/resync".into()),
         ];
         let changed = restart_environment(env, true);
-        assert!(changed.contains(&("MYDB_ROLE".into(), "auto".into())));
-        assert!(changed.contains(&("MYDB_DATA_DIR".into(), "/tmp/mydb/resync".into())));
+        assert!(changed.contains(&("WB_ROLE".into(), "auto".into())));
+        assert!(changed.contains(&("WB_DATA_DIR".into(), "/tmp/mydb/resync".into())));
         assert_eq!(changed.len(), 2);
     }
 }

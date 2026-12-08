@@ -26,13 +26,13 @@ Returns the source string with len characters/bytes replaced at one-based pos. I
 ## Examples
 
 ```sql
-SELECT INSERT('mydb', 2, 2, 'x');
+SELECT INSERT('wodenbase', 2, 2, 'x');
 ```
 
 Result:
 
 ```text
-mxb
+wxenbase
 ```
 
 ## Notes

@@ -3,8 +3,8 @@
 //! Compliance-grade event log: every authenticated statement
 //! attempt is written as a structured JSON line so security teams can
 //! audit who did what and when without scraping the general / slow
-//! logs. Off by default; turn on with `MYDB_AUDIT_LOG=<path>` (or set
-//! `MYDB_AUDIT_LOG=on` to fall back to `<data_dir>/logs/audit.jsonl`).
+//! logs. Off by default; turn on with `WB_AUDIT_LOG=<path>` (or set
+//! `WB_AUDIT_LOG=on` to fall back to `<data_dir>/logs/audit.jsonl`).
 //!
 //! Phase 1 covers the high-leverage events callers actually need to
 //! demonstrate compliance with SOC 2 / HIPAA / PCI-DSS log retention:
@@ -27,7 +27,7 @@ use serde::Serialize;
 
 /// Global audit log service. `None` when auditing is disabled (the
 /// default). Set on engine startup via [`enable_audit_log`] which
-/// reads `MYDB_AUDIT_LOG` from the environment.
+/// reads `WB_AUDIT_LOG` from the environment.
 static ACTIVE: OnceLock<Option<AuditLogService>> = OnceLock::new();
 static OPEN_ERRORS: AtomicU64 = AtomicU64::new(0);
 
@@ -145,7 +145,7 @@ struct AuditDisconnect<'a> {
 /// engine startup; idempotent — repeated calls after the first are
 /// no-ops. Returns whether the audit log is now active.
 pub fn enable_audit_log(data_dir: &Path) -> bool {
-    let path_spec = match std::env::var("MYDB_AUDIT_LOG") {
+    let path_spec = match std::env::var("WB_AUDIT_LOG") {
         Ok(s) => s,
         Err(_) => return false,
     };
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn enable_audit_log_off_when_env_unset() {
-        crate::util::env::with_vars(&[("MYDB_AUDIT_LOG", None)], || {
+        crate::util::env::with_vars(&[("WB_AUDIT_LOG", None)], || {
             // Don't poll active() — earlier tests may have set ACTIVE.
             // We just confirm enable_audit_log returns false.
             let tmp = tempfile::tempdir().unwrap();
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn enable_audit_log_off_when_set_to_off() {
-        crate::util::env::with_vars(&[("MYDB_AUDIT_LOG", Some("off"))], || {
+        crate::util::env::with_vars(&[("WB_AUDIT_LOG", Some("off"))], || {
             let tmp = tempfile::tempdir().unwrap();
             assert!(!enable_audit_log(tmp.path()));
         });

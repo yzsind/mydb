@@ -669,7 +669,7 @@ fn binlog_encodes_enum_and_set_columns() {
         blog_dir.clone(),
         BinlogConfig {
             enabled: true,
-            base_name: "mydb-bin".into(),
+            base_name: "wodenbase-bin".into(),
             ..BinlogConfig::default()
         },
     )

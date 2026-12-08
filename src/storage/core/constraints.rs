@@ -235,7 +235,7 @@ fn validate_cosine_index_rows(table: &TableSchema, values: &[Value], generated_r
         if let Some(Value::Vector(bytes)) = values.get(col_idx) {
             if crate::engine::vector::distance::typed_is_zero(bytes) {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                    crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                     format!(
                         "zero vector is not valid for cosine vector index '{}'",
                         index.name
@@ -367,7 +367,7 @@ fn materialize_generated_columns(
     // truth for that byte pattern (expr evaluation on the replica can diverge
     // from the source under differing sql_mode/tz/function versions). Only
     // VIRTUAL generated columns must still be (re)computed on the replica —
-    // they are not in the row image and mydb's schema keeps a slot for them.
+    // they are not in the row image and wodenbase's schema keeps a slot for them.
     let replica_authoritative_stored = crate::replication::replication_applier_active();
     let mut generated: smallvec::SmallVec<[(u32, usize); 8]> = table.columns.iter().enumerate()
         .filter(|(_, column)| column.generated_expr.is_some())
@@ -2691,7 +2691,7 @@ fn format_decimal(
 }
 
 // Numeric/string coercion posture. A violation is a hard error in strict
-// sql_mode (mydb's default, and whenever `STRICT_*` / `TRADITIONAL` is set);
+// sql_mode (wodenbase's default, and whenever `STRICT_*` / `TRADITIONAL` is set);
 // an explicitly-configured non-strict sql_mode downgrades to MySQL's
 // clamp/truncate + warning behaviour. Mirrors `temporal_violation`'s
 // "empty sql_mode = strict" convention, so the default posture — and every
@@ -4002,7 +4002,7 @@ fn coerce_value_with_unsigned(
             } else {
                 crate::engine::expr::session_local_datetime_to_utc_timestamp_micros(quantized)?
             };
-            // mydb TIMESTAMP extends through year 9999. Check the rounded
+            // wodenbase TIMESTAMP extends through year 9999. Check the rounded
             // wall time as well as UTC so an offset cannot legalize year
             // 10000. Typed TIMESTAMP input has already been normalized.
             if utc != crate::types::ZERO_DATETIME
@@ -4672,13 +4672,13 @@ const MAX_INDEX_KEY_PARTS: usize = 16;
 const MAX_INDEX_KEY_BYTES: u64 = 3072;
 const MAX_INDEXES_PER_TABLE: usize = 64;
 
-/// Escape hatch preserving mydb's historical superset capability of
+/// Escape hatch preserving wodenbase's historical superset capability of
 /// full-column B-tree keys over BLOB/TEXT (MySQL requires a prefix
 /// length, ER 1170). Default OFF = MySQL-aligned.
 fn lob_full_column_index_allowed() -> bool {
     static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ALLOWED.get_or_init(|| {
-        std::env::var("MYDB_LOB_FULL_COLUMN_INDEX")
+        std::env::var("WB_LOB_FULL_COLUMN_INDEX")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
             .unwrap_or(false)
     })
@@ -4708,7 +4708,7 @@ fn decimal_packed_bytes(precision: u8, scale: u8) -> u64 {
 }
 
 /// Maximum on-disk key bytes a single B-tree key part can contribute,
-/// using MySQL's storage widths (not mydb's internal memcmp encoding)
+/// using MySQL's storage widths (not wodenbase's internal memcmp encoding)
 /// so the ER 1071 threshold trips on exactly the same definitions.
 /// Character prefixes count `chars × mbmaxlen`; binary prefixes count
 /// bytes. Returns 0 for types whose indexability is governed by other

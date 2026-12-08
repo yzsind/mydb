@@ -1177,7 +1177,7 @@ impl Database {
     /// folding the live modification delta into the staleness check and
     /// re-sampling tables whose accumulated changes exceed `ratio` of their
     /// row count. Runs off the query hot path (driven by the
-    /// `mydb-auto-analyze` worker), so a stale-stats refresh never blocks a
+    /// `wodenbase-auto-analyze` worker), so a stale-stats refresh never blocks a
     /// user query. Returns the number of tables refreshed.
     ///
     /// Candidate selection holds only a shared catalog read lock and is
@@ -3005,16 +3005,16 @@ fn collect_stats_parallel_degree(sampled_page_count: u64) -> u32 {
 /// ANALYZE participates in the same process-wide parallelism contract as
 /// query execution. In particular, several independent ANALYZE statements
 /// may run concurrently; defaulting each one to every available CPU silently
-/// multiplied `MYDB_PARALLEL_DEGREE=4` into dozens of scan workers. The
+/// multiplied `WB_PARALLEL_DEGREE=4` into dozens of scan workers. The
 /// ANALYZE-specific setting remains an explicit override.
 fn analyze_parallel_degree() -> u32 {
-    if std::env::var("MYDB_PARALLEL_DISABLE")
+    if std::env::var("WB_PARALLEL_DISABLE")
         .ok()
         .is_some_and(|value| matches!(value.trim(), "1" | "on" | "true" | "yes"))
     {
         return 1;
     }
-    std::env::var("MYDB_ANALYZE_PARALLEL_DEGREE")
+    std::env::var("WB_ANALYZE_PARALLEL_DEGREE")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .filter(|degree| *degree > 0)

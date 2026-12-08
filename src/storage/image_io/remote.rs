@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-pub(crate) const REMOTE_MARKER: &str = "mydb-object-query";
+pub(crate) const REMOTE_MARKER: &str = "wodenbase-object-query";
 const CACHE_CHUNKS: usize = 8;
 
 pub(crate) trait ImageChunkSource: Send + Sync {

@@ -114,8 +114,8 @@ fn audit1108_aggregate_ownership_preserves_inner_rows_and_local_aggregates() {
         for decorrelate in [None, Some("off")] {
             with_test_env(
                 &[
-                    ("MYDB_SUBQUERY_PLAN_CACHE", cache),
-                    ("MYDB_DECORRELATE", decorrelate),
+                    ("WB_SUBQUERY_PLAN_CACHE", cache),
+                    ("WB_DECORRELATE", decorrelate),
                 ],
                 || {
                     let (_dir, engine) = fixture(&[
@@ -182,7 +182,7 @@ fn audit1108_aggregate_ownership_preserves_inner_rows_and_local_aggregates() {
 fn audit1108_outer_aggregate_binding_covers_nested_queries_rollup_and_cache_keys() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
     for cache in [None, Some("off")] {
-        with_test_env(&[("MYDB_SUBQUERY_PLAN_CACHE", cache)], || {
+        with_test_env(&[("WB_SUBQUERY_PLAN_CACHE", cache)], || {
             let (_dir, engine) = fixture(&[
                 "CREATE TABLE own_a(id INT PRIMARY KEY,k INT,v INT)",
                 "INSERT INTO own_a VALUES(1,10,1),(2,20,100),(3,NULL,50),(4,10,7)",

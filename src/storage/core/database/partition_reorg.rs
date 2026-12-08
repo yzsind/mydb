@@ -27,7 +27,7 @@
 // (roll back — delete the shadow files). Either way the surviving files
 // hold a complete, consistent copy of the data.
 //
-// Test builds can set `MYDB_PARTITION_REORG_STREAMING=0` to exercise
+// Test builds can set `WB_PARTITION_REORG_STREAMING=0` to exercise
 // the legacy full-memory differential oracle; production always streams.
 
 /// Diagnostic: the largest single in-memory batch (row count) held during
@@ -59,7 +59,7 @@ pub(crate) fn partition_reorg_streaming_enabled() -> bool {
     }
     #[cfg(test)]
     {
-        std::env::var("MYDB_PARTITION_REORG_STREAMING")
+        std::env::var("WB_PARTITION_REORG_STREAMING")
             .map(|v| {
                 !matches!(
                     v.to_ascii_lowercase().as_str(),
@@ -70,23 +70,23 @@ pub(crate) fn partition_reorg_streaming_enabled() -> bool {
     }
 }
 
-/// `MYDB_PARTITION_REORG_FORCE_RECOVER` (default off): when a reorg
+/// `WB_PARTITION_REORG_FORCE_RECOVER` (default off): when a reorg
 /// journal cannot be parsed at startup, skip it with a warning and keep
 /// opening (availability over completeness). Default hard-fails so a
 /// corrupt journal is surfaced rather than silently ignored. Mirrors
-/// `MYDB_WAL_FORCE_RECOVER` / `MYDB_UNDO_FORCE_RECOVER`.
+/// `WB_WAL_FORCE_RECOVER` / `WB_UNDO_FORCE_RECOVER`.
 fn partition_reorg_force_recover() -> bool {
-    std::env::var("MYDB_PARTITION_REORG_FORCE_RECOVER")
+    std::env::var("WB_PARTITION_REORG_FORCE_RECOVER")
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
         .unwrap_or(false)
 }
 
 /// Source-heap pages drained per streaming batch. Bounds peak memory to
 /// roughly `batch_pages * rows_per_page` rows. Overridable via
-/// `MYDB_PARTITION_REORG_BATCH_PAGES` (tests set it small to exercise the
+/// `WB_PARTITION_REORG_BATCH_PAGES` (tests set it small to exercise the
 /// multi-batch path and assert the memory bound).
 fn partition_reorg_batch_pages() -> u64 {
-    std::env::var("MYDB_PARTITION_REORG_BATCH_PAGES")
+    std::env::var("WB_PARTITION_REORG_BATCH_PAGES")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -99,7 +99,7 @@ fn partition_reorg_batch_pages() -> u64 {
 /// but before the source files are cleaned up (recovery must roll
 /// forward).
 fn partition_reorg_crash_point() -> Option<String> {
-    std::env::var("MYDB_PARTITION_REORG_CRASH_POINT")
+    std::env::var("WB_PARTITION_REORG_CRASH_POINT")
         .ok()
         .filter(|s| !s.is_empty())
 }
@@ -1874,7 +1874,7 @@ impl Database {
                 if partition_reorg_force_recover() {
                     log_message(format_args!(
                         "partition reorg recovery: skipping unreadable journal {} ({e}) \
-                         under MYDB_PARTITION_REORG_FORCE_RECOVER",
+                         under WB_PARTITION_REORG_FORCE_RECOVER",
                         path.display()
                     ));
                     let _ = std::fs::remove_file(path);
@@ -1884,7 +1884,7 @@ impl Database {
                     crate::error::catalog::ER_GET_ERRNO,
                     format!(
                         "corrupt partition reorg journal {} ({e}); set \
-                         MYDB_PARTITION_REORG_FORCE_RECOVER=1 to discard and continue",
+                         WB_PARTITION_REORG_FORCE_RECOVER=1 to discard and continue",
                         path.display()
                     ),
                 ));

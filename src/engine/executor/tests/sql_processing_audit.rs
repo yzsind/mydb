@@ -353,8 +353,8 @@ fn sqlproc_union_cte_normalizes_common_domains_before_memory_or_spill() {
         for threshold in ["0", "8"] {
             with_test_env(
                 &[
-                    ("MYDB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
-                    ("MYDB_CTE_SPILL_THRESHOLD_MB", Some(threshold)),
+                    ("WB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
+                    ("WB_CTE_SPILL_THRESHOLD_MB", Some(threshold)),
                 ],
                 || {
                     assert_eq!(rows(&e,"WITH c AS(SELECT v FROM s UNION ALL SELECT v FROM n) SELECT COUNT(DISTINCT v) FROM c"),vec![vec!["1"]]);

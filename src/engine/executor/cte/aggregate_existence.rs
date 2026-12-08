@@ -567,8 +567,8 @@ fn candidate(
 
 pub(super) fn share(db: &Arc<Database>, database: &str, ctes: &mut Vec<CteDef>) {
     let forced = cfg!(test)
-        && crate::util::env::var("MYDB_AGGREGATE_EXISTENCE_SHARE").is_ok_and(|v| v == "force");
-    if !forced && !crate::util::env::flag("MYDB_AGGREGATE_EXISTENCE_SHARE", true) {
+        && crate::util::env::var("WB_AGGREGATE_EXISTENCE_SHARE").is_ok_and(|v| v == "force");
+    if !forced && !crate::util::env::flag("WB_AGGREGATE_EXISTENCE_SHARE", true) {
         return;
     }
     let name = (0..)
@@ -636,10 +636,9 @@ mod tests {
             let Statement::WithCte(mut with) = crate::parser::parse_statement(&sql).unwrap() else {
                 panic!()
             };
-            crate::util::env::with_vars(
-                &[("MYDB_AGGREGATE_EXISTENCE_SHARE", Some("force"))],
-                || share(engine.db_for_tests(), "test", &mut with.ctes),
-            );
+            crate::util::env::with_vars(&[("WB_AGGREGATE_EXISTENCE_SHARE", Some("force"))], || {
+                share(engine.db_for_tests(), "test", &mut with.ctes)
+            });
             assert_eq!(with.ctes.len(), 2, "unsafe sharing: {sql}");
         }
     }
@@ -666,7 +665,7 @@ mod tests {
                 let sql = query(year, tail);
                 let run = |gate| {
                     crate::util::env::with_vars(
-                        &[("MYDB_AGGREGATE_EXISTENCE_SHARE", Some(gate))],
+                        &[("WB_AGGREGATE_EXISTENCE_SHARE", Some(gate))],
                         || {
                             let QueryResponse::ResultSet(rs) = engine.execute(&sql).unwrap() else {
                                 panic!()
@@ -682,7 +681,7 @@ mod tests {
                 if year == "BETWEEN 1 AND 2" && tail.starts_with("SELECT average_sales") {
                     for format in ["TREE", "JSON"] {
                         crate::util::env::with_vars(
-                            &[("MYDB_AGGREGATE_EXISTENCE_SHARE", Some("force"))],
+                            &[("WB_AGGREGATE_EXISTENCE_SHARE", Some("force"))],
                             || {
                                 engine
                                     .execute(&format!("EXPLAIN ANALYZE FORMAT={format} {sql}"))
@@ -697,7 +696,7 @@ mod tests {
                     panic!()
                 };
                 crate::util::env::with_vars(
-                    &[("MYDB_AGGREGATE_EXISTENCE_SHARE", Some("force"))],
+                    &[("WB_AGGREGATE_EXISTENCE_SHARE", Some("force"))],
                     || share(engine.db_for_tests(), "test", &mut with.ctes),
                 );
                 assert_eq!(with.ctes.len(), 3, "rule missed");
@@ -707,7 +706,7 @@ mod tests {
         engine.execute("UPDATE f2 SET p=NULL").unwrap();
         let sql = query("BETWEEN 1 AND 2", "SELECT average_sales FROM av");
         let run = |gate| {
-            crate::util::env::with_vars(&[("MYDB_AGGREGATE_EXISTENCE_SHARE", Some(gate))], || {
+            crate::util::env::with_vars(&[("WB_AGGREGATE_EXISTENCE_SHARE", Some(gate))], || {
                 let QueryResponse::ResultSet(rs) = engine.execute(&sql).unwrap() else {
                     panic!()
                 };

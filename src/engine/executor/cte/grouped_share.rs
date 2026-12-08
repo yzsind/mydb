@@ -484,9 +484,9 @@ fn candidate(
     Some((producer, maximum, consumer))
 }
 pub(super) fn share(db: &Arc<Database>, database: &str, ctes: &mut Vec<CteDef>) {
-    if !crate::util::env::flag("MYDB_GROUPED_THRESHOLD_SHARE", true)
+    if !crate::util::env::flag("WB_GROUPED_THRESHOLD_SHARE", true)
         && !(cfg!(test)
-            && crate::util::env::var("MYDB_GROUPED_THRESHOLD_SHARE").is_ok_and(|v| v == "force"))
+            && crate::util::env::var("WB_GROUPED_THRESHOLD_SHARE").is_ok_and(|v| v == "force"))
     {
         return;
     }
@@ -500,8 +500,7 @@ pub(super) fn share(db: &Arc<Database>, database: &str, ctes: &mut Vec<CteDef>) 
                 continue;
             };
             let forced = cfg!(test)
-                && crate::util::env::var("MYDB_GROUPED_THRESHOLD_SHARE")
-                    .is_ok_and(|v| v == "force");
+                && crate::util::env::var("WB_GROUPED_THRESHOLD_SHARE").is_ok_and(|v| v == "force");
             if !forced && cte_body_scan_volume(db, database, &producer) < 100_000 {
                 continue;
             }
@@ -550,7 +549,7 @@ mod tests {
         for filter in ["keep_row=1", "keep_row=2", "keep_row IN (0,1)"] {
             let sql=format!("WITH mx AS (SELECT MAX(part) threshold_value FROM (SELECT owners.k,SUM(v*qty) part FROM events,owners,periods WHERE events.k=owners.k AND p=id AND {filter} GROUP BY owners.k) t), chosen AS (SELECT owners.k,SUM(v*qty) total FROM events,owners WHERE events.k=owners.k GROUP BY owners.k HAVING SUM(v*qty)>0.95*(SELECT threshold_value FROM mx)) SELECT k,total FROM chosen ORDER BY k");
             let run = |gate| {
-                crate::util::env::with_vars(&[("MYDB_GROUPED_THRESHOLD_SHARE", Some(gate))], || {
+                crate::util::env::with_vars(&[("WB_GROUPED_THRESHOLD_SHARE", Some(gate))], || {
                     let QueryResponse::ResultSet(rs) = engine.execute(&sql).unwrap() else {
                         panic!()
                     };
@@ -572,7 +571,7 @@ mod tests {
                     .map(|c| c.column_type)
                     .collect::<Vec<_>>()
             );
-            crate::util::env::with_vars(&[("MYDB_GROUPED_THRESHOLD_SHARE", Some("force"))], || {
+            crate::util::env::with_vars(&[("WB_GROUPED_THRESHOLD_SHARE", Some("force"))], || {
                 let Statement::WithCte(mut with) = crate::parser::parse_statement(&sql).unwrap()
                 else {
                     panic!()
@@ -599,7 +598,7 @@ mod tests {
             let Statement::WithCte(mut with) = crate::parser::parse_statement(&sql).unwrap() else {
                 panic!()
             };
-            crate::util::env::with_vars(&[("MYDB_GROUPED_THRESHOLD_SHARE", Some("force"))], || {
+            crate::util::env::with_vars(&[("WB_GROUPED_THRESHOLD_SHARE", Some("force"))], || {
                 share(engine.db_for_tests(), "test", &mut with.ctes)
             });
             assert_eq!(with.ctes.len(), 2);

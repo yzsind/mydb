@@ -2,7 +2,7 @@
 """Local MySQL ROW/FULL receiver regression suite.
 
 Requires PyMySQL and an existing local MySQL source with binlog enabled.
-Starts its own mydb process and fresh data directory beneath /tmp/mydb.
+Starts its own wodenbase process and fresh data directory beneath /tmp/mydb.
 Only the uniquely named test database on the source is created/dropped.
 """
 import argparse
@@ -18,7 +18,7 @@ import pymysql
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mydb-bin", type=Path, default=Path("target/release/mydb"))
+    ap.add_argument("--wb-bin", type=Path, default=Path("target/release/wodenbase"))
     ap.add_argument("--source-port", type=int, default=3371)
     ap.add_argument("--source-user", default="root")
     ap.add_argument("--source-password", default="")
@@ -63,8 +63,8 @@ def main():
 
     def start():
         nonlocal proc
-        env = dict(os.environ, MYDB_DATA_DIR=str(root / "data"))
-        proc = subprocess.Popen([str(args.mydb_bin.resolve()), "--host", "127.0.0.1", "--port", str(args.replica_port)],
+        env = dict(os.environ, WB_DATA_DIR=str(root / "data"))
+        proc = subprocess.Popen([str(args.wb_bin.resolve()), "--host", "127.0.0.1", "--port", str(args.replica_port)],
                                 env=env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -209,7 +209,7 @@ def main():
             caught_up()
             equal("parenthesized_view", "CAST(id AS CHAR)")
             assert r(f"CALL {db}.p_read()") == ((1,),)
-            for statement in [f"CALL {db}.p_write()", "SET GLOBAL mydb_replica_read_only=OFF"]:
+            for statement in [f"CALL {db}.p_write()", "SET GLOBAL wb_replica_read_only=OFF"]:
                 try:
                     r(statement)
                 except pymysql.Error as err:
@@ -390,12 +390,12 @@ def main():
             caught_up()
             # Arrange drift while stopped, then exercise STRICT on live input.
             r("STOP REPLICA")
-            r("SET GLOBAL mydb_replica_read_only=0")
+            r("SET GLOBAL wb_replica_read_only=0")
             r(f"DELETE FROM {db}.drift")
             r(f"INSERT INTO {db}.drift VALUES(2,20)")
             r("START REPLICA")
             caught_up()
-            assert r("SELECT @@GLOBAL.mydb_replica_read_only") == ((1,),)
+            assert r("SELECT @@GLOBAL.wb_replica_read_only") == ((1,),)
             m(f"UPDATE {db}.drift SET id=2,v=20 WHERE id=1")
             for _ in range(150):
                 st = status()

@@ -22,10 +22,10 @@ use crate::storage::{
     Database, IndexKey, IndexSchema, MdlRequest, ProjectedReadPlan, RowDecodePlan, TableSchema,
 };
 
-/// Process-global registry so observability code (e.g. `SHOW ENGINE MYDB
+/// Process-global registry so observability code (e.g. `SHOW ENGINE WB
 /// STATUS`) can read cache stats without threading cache references through
 /// every call site. Holds `Weak` pointers so dropping the engine releases
-/// the caches. mydb runs a single `StorageQueryEngine` per process; multiple
+/// the caches. wodenbase runs a single `StorageQueryEngine` per process; multiple
 /// engines (e.g. tests) register the most recent.
 struct GlobalSlots {
     statement: Option<Weak<ParsedStatementCache>>,
@@ -410,7 +410,7 @@ pub(crate) struct PreparedPlanSemantics {
 impl PreparedPlanSemantics {
     pub(crate) fn capture(db: &Database, session: &SessionContext) -> Self {
         Self {
-            execution_parallelism: session.sysvars.mydb_parallel_degree,
+            execution_parallelism: session.sysvars.wb_parallel_degree,
             div_precision_increment: session.expression_div_precision_increment(),
             prepared_numeric_parameter_types: session.prepared_numeric_parameter_types.clone(),
             identity: crate::engine::rls::session_signature(db, session),
@@ -422,7 +422,7 @@ impl PreparedPlanSemantics {
     }
 
     pub(crate) fn matches_session(&self, db: &Database, session: &SessionContext) -> bool {
-        self.execution_parallelism == session.sysvars.mydb_parallel_degree
+        self.execution_parallelism == session.sysvars.wb_parallel_degree
             && self.div_precision_increment == session.expression_div_precision_increment()
             && self.prepared_numeric_parameter_types == session.prepared_numeric_parameter_types
             && self.identity.matches_session(db, session)
@@ -1275,7 +1275,7 @@ pub struct CompiledSelectPlan {
     required_privileges: OnceLock<Arc<[RequiredPrivilege]>>,
     mdl_requests: OnceLock<Arc<[MdlRequest]>>,
     /// Per-entry hit counter, bumped on each cache hit. Powers the
-    /// per-plan `HITS` column of `information_schema.MYDB_PLAN_CACHE_ENTRIES`.
+    /// per-plan `HITS` column of `information_schema.WB_PLAN_CACHE_ENTRIES`.
     pub hits: AtomicU64,
     _cache_bytes: Option<CacheByteLease>,
 }
@@ -1495,7 +1495,7 @@ impl CompiledSelectPlan {
     }
 }
 
-/// One snapshot row for `information_schema.MYDB_PLAN_CACHE_ENTRIES`.
+/// One snapshot row for `information_schema.WB_PLAN_CACHE_ENTRIES`.
 #[derive(Debug, Clone)]
 pub struct PlanCacheEntryInfo {
     /// Normalized SQL text, or the `ap:<hex>` auto-parameterization
@@ -1785,7 +1785,7 @@ impl PlanCache {
     }
 
     /// One [`PlanCacheEntryInfo`] per resident entry, for
-    /// `information_schema.MYDB_PLAN_CACHE_ENTRIES`. Snapshots under each shard lock;
+    /// `information_schema.WB_PLAN_CACHE_ENTRIES`. Snapshots under each shard lock;
     /// not a hot path (driven by an explicit introspection query).
     pub fn snapshot(&self) -> Vec<PlanCacheEntryInfo> {
         let mut out = Vec::new();
@@ -2218,7 +2218,7 @@ mod tests {
             active_generation: 1,
             database: "test".into(),
             name: "t".into(),
-            engine: "mydb".into(),
+            engine: "wodenbase".into(),
             charset: "utf8mb4".into(),
             collation: crate::charset::DEFAULT_COLLATION.into(),
             comment: String::new(),

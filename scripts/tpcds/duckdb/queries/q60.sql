@@ -1,4 +1,4 @@
--- TPC-DS Query 60 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 60 (adapted for DuckDB from the wodenbase suite)
 with ss as (
  select
           i_item_id,sum(ss_ext_sales_price) total_sales

@@ -316,7 +316,7 @@ fn session_parallel_budget_bounds_hints_and_cached_plans() {
         engine
             .execute_with_session(
                 &mut session,
-                &format!("SET SESSION mydb_parallel_degree={budget}"),
+                &format!("SET SESSION wb_parallel_degree={budget}"),
             )
             .unwrap();
         let plan = engine

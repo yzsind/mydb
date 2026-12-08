@@ -1,6 +1,6 @@
 # Sequence Usage and Durability
 
-Sequences are a mydb extension supporting signed SMALLINT, INTEGER, and BIGINT values. Definitions are stored in the internal `mysql.sequences` table, and recovery state is stored in `mysql.sequence_values`; no per-object `.seq` files are created. AUTO_INCREMENT uses separate counters and semantics.
+Sequences are a wodenbase extension supporting signed SMALLINT, INTEGER, and BIGINT values. Definitions are stored in the internal `mysql.sequences` table, and recovery state is stored in `mysql.sequence_values`; no per-object `.seq` files are created. AUTO_INCREMENT uses separate counters and semantics.
 
 ## Creation and Usage
 
@@ -50,7 +50,7 @@ ALTER SEQUENCE order_ids OWNED BY NONE;
 
 `setval(x, false)` makes the next fresh allocation start at x; true advances one step before the next allocation and updates currval in the calling session. Other sessions may continue using their existing CACHE allocations. setval does not change the object referenced by lastval; when it modifies that object, lastval follows the updated session currval.
 
-START changes only the starting point for a future RESTART. RESTART and changes to generation settings are published atomically through a new counter generation. Sessions then discard their old caches of future values while retaining existing currval history. DDL follows mydb's implicit commit boundaries.
+START changes only the starting point for a future RESTART. RESTART and changes to generation settings are published atomically through a new counter generation. Sessions then discard their old caches of future values while retaining existing currval history. DDL follows wodenbase's implicit commit boundaries.
 
 OWNED BY uses stable table identity and column IDs. Dropping the table or dependent column drops the sequence in the same catalog transaction; table rewrites and renames preserve the dependency. A permanent sequence cannot depend on a temporary table, and cross-database moves involving dependencies are explicitly rejected.
 
@@ -58,7 +58,7 @@ OWNED BY uses stable table identity and column IDs. Dropping the table or depend
 
 In disk mode, the WAL reservation for a new window must be synchronized locally before any value in that window can be issued. Ordinary nextval calls do not update catalog rows; checkpoints merge state in batches and retain records that have not yet been materialized. Recovery orders records by generation and WAL LSN rather than taking the largest numeric value, so descending sequences, CYCLE, and backward setval calls recover correctly.
 
-`MYDB_SEQUENCE_WAL_BATCH` controls the number of additional WAL lookahead steps, defaulting to 32 with a range of 1 to i64::MAX; its startup configuration key is `sequence_wal_batch`. It is independent of SQL CACHE. Increasing it reduces reservation synchronization frequency but widens the range of values that may be skipped after a failure. Very large CACHE ranges are calculated in constant time without iterating over individual values or allocating arrays.
+`WB_SEQUENCE_WAL_BATCH` controls the number of additional WAL lookahead steps, defaulting to 32 with a range of 1 to i64::MAX; its startup configuration key is `sequence_wal_batch`. It is independent of SQL CACHE. Increasing it reduces reservation synchronization frequency but widens the range of values that may be skipped after a failure. Very large CACHE ranges are calculated in constant time without iterating over individual values or allocating arrays.
 
 Under a normal configuration without CYCLE, explicit resets, or direction changes, local restarts do not reissue successfully allocated values. Gaps can result from transaction rollback, failed requests, connection closure, caching, and crashes; gap-free numbering is not guaranteed. Memory mode provides no durability across restarts.
 
@@ -71,13 +71,13 @@ Under a normal configuration without CYCLE, explicit resets, or direction change
 
 If remote_apply cannot be satisfied, the operation fails explicitly rather than falling back to local. Existing semi-synchronous replication that allows fallback after a timeout does not provide this guarantee. Confirmation occurs for new windows and setval; allocating values within an already confirmed window requires no network round trip per call.
 
-Initial setup can use `sequence_sync_policy` / `MYDB_SEQUENCE_SYNC_POLICY` and `sequence_sync_replicas` / `MYDB_SEQUENCE_SYNC_REPLICAS`; replicas is a comma-separated list of node UUIDs. After initialization, the catalog configuration is authoritative, and conflicting old environment settings cannot overwrite it. The initial configuration epoch is 1.
+Initial setup can use `sequence_sync_policy` / `WB_SEQUENCE_SYNC_POLICY` and `sequence_sync_replicas` / `WB_SEQUENCE_SYNC_REPLICAS`; replicas is a comma-separated list of node UUIDs. After initialization, the catalog configuration is authoritative, and conflicting old environment settings cannot overwrite it. The initial configuration epoch is 1.
 
-Use [CHANGE MYDB SEQUENCE SYNC TO](statement/replication/change-mydb-sequence-sync.md) to change an existing primary. Obtain actual node UUIDs from `SHOW MYDB REPLICA STATUS` or `SHOW MYDB REPLICAS`, and increment the known current configuration epoch by one:
+Use [CHANGE WB SEQUENCE SYNC TO](statement/replication/change-wb-sequence-sync.md) to change an existing primary. Obtain actual node UUIDs from `SHOW WB REPLICA STATUS` or `SHOW WB REPLICAS`, and increment the known current configuration epoch by one:
 
 ```sql
 STOP MASTER WRITES WAIT 30;
-CHANGE MYDB SEQUENCE SYNC TO '{"remote_apply":true,"replicas":["11111111-1111-4111-8111-111111111111"],"epoch":2}';
+CHANGE WB SEQUENCE SYNC TO '{"remote_apply":true,"replicas":["11111111-1111-4111-8111-111111111111"],"epoch":2}';
 RESUME MASTER WRITES;
 ```
 
@@ -89,7 +89,7 @@ Promotion in strict mode also requires the current configuration epoch confirmed
 PROMOTE TO MASTER FORCE FENCED SEQUENCE_SYNC_EPOCH=2;
 ```
 
-For planned switchover, append the same parameter after the existing AT LSN, FENCE_TOKEN, and WAIT parameters. External fencing of the old primary remains necessary; mydb does not provide consensus leader election. Waiting for any N ACKs and then promoting an arbitrary replica does not provide this guarantee.
+For planned switchover, append the same parameter after the existing AT LSN, FENCE_TOKEN, and WAIT parameters. External fencing of the old primary remains necessary; wodenbase does not provide consensus leader election. Waiting for any N ACKs and then promoting an arbitrary replica does not provide this guarantee.
 
 In a strict configuration with one primary and one replica, promoting the replica leaves no remote candidate and causes new reservation windows to be rejected. Establish and confirm a replacement replica, then update the candidate set under controlled conditions before continuing value allocation with the strong guarantee. Memory mode and writable standalone instances do not support remote_apply.
 
@@ -102,10 +102,10 @@ SELECT SEQUENCE_SCHEMA, SEQUENCE_NAME, COUNTER_ID,
        ALLOCATED_VALUE, RESUME_VALUE, IS_CALLED, STATE_LSN,
        CHECKPOINTED_STATE_LSN, LOCAL_DURABLE_STATE_LSN,
        SYNC_POLICY, IS_PENDING, SYNC_CONFIG_EPOCH
-FROM information_schema.MYDB_SEQUENCES;
+FROM information_schema.WB_SEQUENCES;
 
-SHOW GLOBAL STATUS LIKE 'Mydb_sequence%';
-SHOW SESSION STATUS LIKE 'Mydb_sequence%';
+SHOW GLOBAL STATUS LIKE 'Wb_sequence%';
+SHOW SESSION STATUS LIKE 'Wb_sequence%';
 ```
 
 ALLOCATED_VALUE includes unused values allocated to session CACHE ranges; RESUME_VALUE is a safe recovery position and may be ahead of it. A replica cannot know the last value actually returned by the primary, so ALLOCATED_VALUE is NULL there. Direct access to the raw DD tables is prohibited.

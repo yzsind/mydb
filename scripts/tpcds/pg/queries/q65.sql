@@ -1,4 +1,4 @@
--- TPC-DS Query 65 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 65 (adapted for PostgreSQL from the wodenbase suite)
 select
     s_store_name,
     i_item_desc,

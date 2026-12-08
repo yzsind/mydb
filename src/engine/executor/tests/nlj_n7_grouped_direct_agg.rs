@@ -70,7 +70,7 @@ fn grouped_inlj_direct_agg_matches_materialized_fused_path() {
                GROUP BY dim_n7.bucket, fact_n7.item \
                ORDER BY dim_n7.bucket, fact_n7.item";
 
-    let fallback = with_test_env(&[("MYDB_INLJ_GROUP_AGG_DIRECT_DISABLE", Some("1"))], || {
+    let fallback = with_test_env(&[("WB_INLJ_GROUP_AGG_DIRECT_DISABLE", Some("1"))], || {
         sorted_rows(&engine, sql)
     });
     let before = native_result_batch_hits();
@@ -102,16 +102,16 @@ fn parallel_grouped_inlj_uses_fusion() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1")),
-            ("MYDB_INLJ_PREDICATE_FIRST_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1")),
+            ("WB_INLJ_PREDICATE_FIRST_DISABLE", Some("1")),
         ],
         || sorted_rows(&engine, sql),
     );
     let grouped_before = native_result_batch_hits();
     let fast = with_test_env(
         &[
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("off")),
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -142,7 +142,7 @@ fn parallel_grouped_inlj_computed_group_key_keeps_parallel_aggregate() {
                   FROM dim_n7 JOIN fact_n7 ON dim_n7.d = fact_n7.d \
                   GROUP BY dim_n7.bucket, fact_n7.item + 0 \
                   ORDER BY dim_n7.bucket, computed_item";
-    let oracle = with_test_env(&[("MYDB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
+    let oracle = with_test_env(&[("WB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
         sorted_rows(&engine, select)
     });
     let actual = sorted_rows(&engine, select);
@@ -172,15 +172,15 @@ fn grouped_inlj_keyset_scan_matches_batched_inlj() {
                GROUP BY dim_n7.bucket, fact_n7.item \
                ORDER BY dim_n7.bucket, fact_n7.item";
 
-    let batched = with_test_env(&[("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("off"))], || {
+    let batched = with_test_env(&[("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     // Arena off so this exercises the FusedGroups keyset path (its intent); with
     // the arena default-on the same shape would take the int-key arena instead.
     let keyset = with_test_env(
         &[
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -194,7 +194,7 @@ fn grouped_inlj_keyset_scan_matches_batched_inlj() {
 /// P0-1: `needs_sample_fields == false`. The projection references only group
 /// keys and aggregates (no bare columns), so the fused INLJ grouped-aggregate
 /// path emits empty `sample_fields`. It must stay byte-identical to the generic
-/// row-based aggregate oracle (`MYDB_INLJ_GROUP_AGG_FUSED_DISABLE=1` routes the
+/// row-based aggregate oracle (`WB_INLJ_GROUP_AGG_FUSED_DISABLE=1` routes the
 /// same query through `execute_plan_rows` + `aggregate_plan_rows_maybe_spilled`).
 /// Covers both the default (direct/general) builder and the keyset-scan worker
 /// builder (gate site #1).
@@ -210,7 +210,7 @@ fn grouped_inlj_empty_sample_fields_matches_generic_agg() {
                GROUP BY dim_n7.bucket, fact_n7.item \
                ORDER BY dim_n7.bucket, fact_n7.item";
 
-    let generic = with_test_env(&[("MYDB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
+    let generic = with_test_env(&[("WB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
         sorted_rows(&engine, sql)
     });
 
@@ -226,10 +226,9 @@ fn grouped_inlj_empty_sample_fields_matches_generic_agg() {
         "grouped INLJ aggregate did not reach the unified batch pipeline"
     );
 
-    let keyset = with_test_env(
-        &[("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force"))],
-        || sorted_rows(&engine, sql),
-    );
+    let keyset = with_test_env(&[("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force"))], || {
+        sorted_rows(&engine, sql)
+    });
     assert_eq!(
         keyset, generic,
         "keyset-scan empty-sample_fields path diverged from generic aggregate"
@@ -237,7 +236,7 @@ fn grouped_inlj_empty_sample_fields_matches_generic_agg() {
 }
 
 /// P0-1: `needs_sample_fields == true`. A bare (non-group, non-aggregate)
-/// column is projected under mydb's default empty `sql_mode`, so the planner
+/// column is projected under wodenbase's default empty `sql_mode`, so the planner
 /// appends a `__hidden_first_value` slot and the gate must KEEP `sample_fields`.
 /// The bare column is constant within each group (functionally determined by
 /// the group key), so MySQL "any value" semantics are deterministic and the
@@ -275,7 +274,7 @@ fn grouped_inlj_bare_column_keeps_sample_fields_matches_generic_agg() {
                GROUP BY factr.grp \
                ORDER BY factr.grp";
 
-    let generic = with_test_env(&[("MYDB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
+    let generic = with_test_env(&[("WB_INLJ_GROUP_AGG_FUSED_DISABLE", Some("1"))], || {
         sorted_rows(&engine, sql)
     });
     let fused = sorted_rows(&engine, sql);
@@ -288,7 +287,7 @@ fn grouped_inlj_bare_column_keeps_sample_fields_matches_generic_agg() {
 
 /// O3: the fused INLJ finalize hoists the group-key `ColMeta` interning, the
 /// field-lookup `Arc`, and (for a pure GROUP BY) the empty agg-cache `Arc` out
-/// of the per-group loop. `MYDB_FUSED_AGG_FINALIZE_FAST=off` restores the
+/// of the per-group loop. `WB_FUSED_AGG_FINALIZE_FAST=off` restores the
 /// per-row intern path as the differential oracle; on/off must be byte-identical
 /// and the fused grouped path must actually fire (so the assertion is not vacuous).
 #[test]
@@ -303,11 +302,11 @@ fn grouped_inlj_finalize_fast_matches_oracle_with_aggregates() {
                GROUP BY dim_n7.bucket, fact_n7.item \
                ORDER BY dim_n7.bucket, fact_n7.item";
 
-    let oracle = with_test_env(&[("MYDB_FUSED_AGG_FINALIZE_FAST", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_FUSED_AGG_FINALIZE_FAST", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let before = native_result_batch_hits();
-    let fast = with_test_env(&[("MYDB_FUSED_AGG_FINALIZE_FAST", Some("on"))], || {
+    let fast = with_test_env(&[("WB_FUSED_AGG_FINALIZE_FAST", Some("on"))], || {
         sorted_rows(&engine, sql)
     });
     let after = native_result_batch_hits();
@@ -329,7 +328,7 @@ fn arena_count() -> u64 {
 /// Integer-key arena fast path: the keyset-scan sub-path, when the GROUP BY
 /// keys are signed integers and every aggregate is SUM/COUNT/AVG, drives a
 /// `super::parallel::IntKeyArena` instead of the `FusedGroups` HashMap.
-/// `MYDB_FUSED_INT_ARENA=off` restores the FusedGroups path as the differential
+/// `WB_FUSED_INT_ARENA=off` restores the FusedGroups path as the differential
 /// oracle; on/off must be byte-identical and the arena counter must advance.
 /// Covers mixed left (`dim_n7.bucket`, `SUM(dim_n7.tag)`) and right
 /// (`fact_n7.item`, `SUM(fact_n7.price)`) key/arg sources plus COUNT/AVG.
@@ -349,18 +348,18 @@ fn grouped_inlj_keyset_arena_matches_fused_oracle() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = arena_count();
     let arena = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -395,18 +394,18 @@ fn grouped_inlj_keyset_arena_minmax_matches_oracle() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = arena_count();
     let arena = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -460,18 +459,18 @@ fn grouped_inlj_keyset_arena_minmax_string_arg_matches_oracle() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = arena_count();
     let arena = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -525,18 +524,18 @@ fn grouped_inlj_keyset_arena_temporal_key_matches_oracle() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = arena_count();
     let arena = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -590,18 +589,18 @@ fn grouped_inlj_keyset_arena_nulls_match_oracle() {
     // the arena lives) is reached; force keyset-scan over the small test data.
     let oracle = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = arena_count();
     let arena = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -651,15 +650,15 @@ fn grouped_inlj_keyset_arena_unsigned_key_falls_back() {
                GROUP BY dimu.bucket, dimu.ubucket \
                ORDER BY dimu.bucket, dimu.ubucket";
 
-    let oracle = with_test_env(&[("MYDB_FUSED_INT_ARENA", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_FUSED_INT_ARENA", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let batch_before = native_result_batch_hits();
     let forced = with_test_env(
         &[
-            ("MYDB_LATE_DIM_AGG_DISABLE", Some("1")),
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("on")),
+            ("WB_LATE_DIM_AGG_DISABLE", Some("1")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("on")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -690,11 +689,11 @@ fn grouped_inlj_finalize_fast_matches_oracle_pure_group_by() {
                GROUP BY dim_n7.bucket, fact_n7.item \
                ORDER BY dim_n7.bucket, fact_n7.item";
 
-    let oracle = with_test_env(&[("MYDB_FUSED_AGG_FINALIZE_FAST", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_FUSED_AGG_FINALIZE_FAST", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let before = native_result_batch_hits();
-    let fast = with_test_env(&[("MYDB_FUSED_AGG_FINALIZE_FAST", Some("on"))], || {
+    let fast = with_test_env(&[("WB_FUSED_AGG_FINALIZE_FAST", Some("on"))], || {
         sorted_rows(&engine, sql)
     });
     let after = native_result_batch_hits();
@@ -711,9 +710,9 @@ fn grouped_inlj_finalize_fast_matches_oracle_pure_group_by() {
 
 /// Phase 2a: the fused SeqScan hash-aggregate takes the integer-key arena fast
 /// path for integer + integer-backed-temporal GROUP BY keys with
-/// SUM/COUNT/AVG/MIN/MAX. `MYDB_SEQSCAN_INT_ARENA=off` restores the per-group
+/// SUM/COUNT/AVG/MIN/MAX. `WB_SEQSCAN_INT_ARENA=off` restores the per-group
 /// HashMap path as the oracle; on/off must be byte-identical and the arena
-/// counter must advance. `MYDB_PARALLEL_DISABLE=1` keeps the serial SeqScan
+/// counter must advance. `WB_PARALLEL_DISABLE=1` keeps the serial SeqScan
 /// fused path (not the parallel Path B arena) under test.
 #[test]
 fn seqscan_hash_agg_int_arena_matches_oracle() {
@@ -748,16 +747,16 @@ fn seqscan_hash_agg_int_arena_matches_oracle() {
 
     let oracle = with_test_env(
         &[
-            ("MYDB_SEQSCAN_INT_ARENA", Some("off")),
-            ("MYDB_PARALLEL_DISABLE", Some("1")),
+            ("WB_SEQSCAN_INT_ARENA", Some("off")),
+            ("WB_PARALLEL_DISABLE", Some("1")),
         ],
         || sorted_rows(&engine, sql),
     );
     let before = native_result_batch_hits();
     let arena = with_test_env(
         &[
-            ("MYDB_SEQSCAN_INT_ARENA", Some("on")),
-            ("MYDB_PARALLEL_DISABLE", Some("1")),
+            ("WB_SEQSCAN_INT_ARENA", Some("on")),
+            ("WB_PARALLEL_DISABLE", Some("1")),
         ],
         || sorted_rows(&engine, sql),
     );

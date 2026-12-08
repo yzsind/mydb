@@ -36,7 +36,7 @@ Assumes this temporary example ID is absent from the process-global map.
 
 ## Notes
 
-This is the MySQL Enterprise API name; `KEYRING_KEY_LENGTH` is the existing MyDB extension that reports bits. Both require global `EXECUTE`.
+This is the MySQL Enterprise API name; `KEYRING_KEY_LENGTH` is the existing wodenbase extension that reports bits. Both require global `EXECUTE`.
 
 - The result depends on the current session, server state, execution time, privileges, or the external environment; do not treat it as a constant reusable across statements.
 - Argument-count errors and invalid argument types are SQL errors; consult the function-specific rules above.

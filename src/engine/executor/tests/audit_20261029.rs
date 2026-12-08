@@ -587,7 +587,7 @@ fn audit_1029_truncate_vector_indexes_accepts_new_rows() {
             "dot" => "-DOT_PRODUCT(v,'[0,1,0,0]')",
             _ => "L2_DISTANCE(v,'[0,1,0,0]')",
         };
-        exec(&engine, &mut root, "SET mydb_hnsw_brute_threshold=0").unwrap();
+        exec(&engine, &mut root, "SET wb_hnsw_brute_threshold=0").unwrap();
         let QueryResponse::ResultSet(rs) = exec(
             &engine,
             &mut root,

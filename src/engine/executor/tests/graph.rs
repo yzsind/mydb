@@ -118,29 +118,27 @@ fn property_graph_reserved_table_ddl_reports_the_target_name() {
     );
     query(&engine, session, "INSERT INTO ddl_src VALUES (7)");
     for sql in [
-        "CREATE TABLE __mydb_graph_spoof (id INT)",
-        "CREATE TABLE IF NOT EXISTS test.`__MYDB_GRAPH_kg` (id INT)",
-        "CREATE TEMPORARY TABLE __mydb_graph_spoof (id INT)",
-        "CREATE TABLE __mydb_graph_spoof LIKE ddl_src",
-        "CREATE TABLE __mydb_graph_spoof AS SELECT 1 AS id",
-        "ALTER TABLE ddl_src RENAME TO __mydb_graph_spoof",
-        "RENAME TABLE ddl_src TO __mydb_graph_spoof",
-        "RENAME TABLE ddl_src TO ddl_moved, ddl_moved TO __mydb_graph_spoof",
+        "CREATE TABLE __wb_graph_spoof (id INT)",
+        "CREATE TABLE IF NOT EXISTS test.`__WB_GRAPH_kg` (id INT)",
+        "CREATE TEMPORARY TABLE __wb_graph_spoof (id INT)",
+        "CREATE TABLE __wb_graph_spoof LIKE ddl_src",
+        "CREATE TABLE __wb_graph_spoof AS SELECT 1 AS id",
+        "ALTER TABLE ddl_src RENAME TO __wb_graph_spoof",
+        "RENAME TABLE ddl_src TO __wb_graph_spoof",
+        "RENAME TABLE ddl_src TO ddl_moved, ddl_moved TO __wb_graph_spoof",
     ] {
         let err = engine.execute_with_session(session, sql).unwrap_err();
         assert!(
             err.is(crate::error::catalog::ER_WRONG_TABLE_NAME),
             "{sql}: {err}"
         );
-        assert!(err
-            .message()
-            .contains("uses reserved prefix '__mydb_graph_'"));
+        assert!(err.message().contains("uses reserved prefix '__wb_graph_'"));
     }
     for sql in [
-        "SELECT * FROM __mydb_graph_kg",
-        "DROP TABLE __mydb_graph_kg",
-        "CREATE TABLE ddl_copy LIKE __mydb_graph_kg",
-        "RENAME TABLE __mydb_graph_kg TO ddl_moved",
+        "SELECT * FROM __wb_graph_kg",
+        "DROP TABLE __wb_graph_kg",
+        "CREATE TABLE ddl_copy LIKE __wb_graph_kg",
+        "RENAME TABLE __wb_graph_kg TO ddl_moved",
     ] {
         let err = engine.execute_with_session(session, sql).unwrap_err();
         assert!(
@@ -459,16 +457,16 @@ fn property_graph_shares_transactions_and_durable_storage() {
         assert!(engine.execute_with_session(first, "DROP GRAPH kg").is_err());
         query(&engine, first, "ROLLBACK");
         for sql in [
-            "SELECT * FROM __mydb_graph_kg",
-            "DROP TABLE __mydb_graph_kg",
-            "CREATE TABLE __mydb_graph_spoof (id INT)",
+            "SELECT * FROM __wb_graph_kg",
+            "DROP TABLE __wb_graph_kg",
+            "CREATE TABLE __wb_graph_spoof (id INT)",
             "DROP DATABASE test",
         ] {
             assert!(engine.execute_with_session(first, sql).is_err(), "{sql}");
         }
         assert!(!rows(&engine, first, "SHOW TABLES")
             .iter()
-            .any(|row| row[0].to_display_string().contains("__mydb_graph_")));
+            .any(|row| row[0].to_display_string().contains("__wb_graph_")));
     }
     let engine = open_strict_test_engine(tmp.path());
     let first = &mut SessionContext::default();
@@ -785,7 +783,7 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
     query(&engine, writer, "SESSION SET GRAPH kg");
     let schema = engine
         .database_for_replication()
-        .table_in_database("test", "__mydb_graph_kg")
+        .table_in_database("test", "__wb_graph_kg")
         .unwrap();
     assert!(schema.indexes.iter().any(|i| i.name == "g_adj_out"));
     assert!(schema.indexes.iter().any(|i| i.name == "g_adj_in"));
@@ -874,7 +872,7 @@ fn property_graph_labeled_adjacency_directions_and_snapshot_visibility() {
 
 #[test]
 fn property_graph_labeled_adjacency_replays_committed_wal() {
-    const CHILD_DIR: &str = "MYDB_LABELED_GRAPH_CRASH_DIR";
+    const CHILD_DIR: &str = "WB_LABELED_GRAPH_CRASH_DIR";
     if let Some(path) = std::env::var_os(CHILD_DIR) {
         let engine = open_strict_test_engine(std::path::Path::new(&path));
         let session = &mut SessionContext::default();

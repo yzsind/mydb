@@ -353,7 +353,7 @@ fn alter_table_under_lock_tables_write_is_allowed() {
     // mysqldump wraps each table's data section in
     //   LOCK TABLES `t` WRITE; ALTER TABLE `t` DISABLE KEYS; INSERT …;
     //   ALTER TABLE `t` ENABLE KEYS; UNLOCK TABLES;
-    // MySQL accepts ALTER TABLE / INSERT on the WRITE-locked table, so mydb
+    // MySQL accepts ALTER TABLE / INSERT on the WRITE-locked table, so wodenbase
     // must not reject them with 1192.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

@@ -266,7 +266,7 @@ fn binlog_write_rows_after_move_column_matches_logical_order() {
         blog_dir.clone(),
         BinlogConfig {
             enabled: true,
-            base_name: "mydb-bin".into(),
+            base_name: "wodenbase-bin".into(),
             ..BinlogConfig::default()
         },
     )

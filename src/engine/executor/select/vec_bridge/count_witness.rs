@@ -65,7 +65,7 @@ fn bound(expr: &Expr) -> Option<i128> {
 /// The surviving witness has the original COUNT threshold; DISTINCT makes
 /// every additional qualifying fine group of that projected key redundant.
 pub(super) fn prove(plan: &PhysicalPlan) -> Option<(usize, Rule)> {
-    if crate::util::env::var("MYDB_GROUP_COUNT_WITNESS")
+    if crate::util::env::var("WB_GROUP_COUNT_WITNESS")
         .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "false"))
     {
         return None;
@@ -607,10 +607,10 @@ mod query_shape_tests {
             let run = |mode| {
                 crate::util::env::with_vars(
                     &[
-                        ("MYDB_GROUP_COUNT_WITNESS", Some(mode)),
-                        ("MYDB_AUTO_PARAMETERIZE", Some(auto)),
-                        ("MYDB_CTE_PARALLEL_MATERIALIZE", Some("off")),
-                        ("MYDB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off")),
+                        ("WB_GROUP_COUNT_WITNESS", Some(mode)),
+                        ("WB_AUTO_PARAMETERIZE", Some(auto)),
+                        ("WB_CTE_PARALLEL_MATERIALIZE", Some("off")),
+                        ("WB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off")),
                     ],
                     || {
                         let crate::engine::api::QueryResponse::ResultSet(rs) =
@@ -639,9 +639,9 @@ mod query_shape_tests {
                 let active = ACTIVATIONS.load(Relaxed);
                 let response = crate::util::env::with_vars(
                     &[
-                        ("MYDB_GROUP_COUNT_WITNESS", Some("on")),
-                        ("MYDB_AUTO_PARAMETERIZE", Some(auto)),
-                        ("MYDB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off")),
+                        ("WB_GROUP_COUNT_WITNESS", Some("on")),
+                        ("WB_AUTO_PARAMETERIZE", Some(auto)),
+                        ("WB_CTE_INLINE_IN_SUBQUERY_MULTI", Some("off")),
                     ],
                     || engine.execute(&format!("EXPLAIN ANALYZE FORMAT={format} {sql}")),
                 )

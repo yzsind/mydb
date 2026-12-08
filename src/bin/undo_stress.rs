@@ -3,19 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mydb::parser::{ColumnDef, DataType};
-use mydb::storage::{
+use wodenbase::parser::{ColumnDef, DataType};
+use wodenbase::storage::{
     Database, DurabilityMode, IsolationLevel, RowId, StartupValidationMode, StorageConfig,
 };
-use mydb::types::{QueryError, Value};
+use wodenbase::types::{QueryError, Value};
 
 const ROWS: i64 = 1_000;
 
 fn main() -> Result<(), QueryError> {
     let workload = env::args().nth(1).unwrap_or_else(|| "update-chain".into());
-    let data_dir = env::var_os("MYDB_UNDO_STRESS_DIR")
+    let data_dir = env::var_os("WB_UNDO_STRESS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("mydb-undo-stress"));
+        .unwrap_or_else(|| env::temp_dir().join("wodenbase-undo-stress"));
     let _ = std::fs::remove_dir_all(&data_dir);
     let started = Instant::now();
     match workload.as_str() {
@@ -37,17 +37,17 @@ fn main() -> Result<(), QueryError> {
 }
 
 fn open_db(data_dir: impl Into<PathBuf>) -> Result<Arc<Database>, QueryError> {
-    // `MYDB_UNDO_STRESS_DURABILITY=memory|relaxed|strict` lets a probe
+    // `WB_UNDO_STRESS_DURABILITY=memory|relaxed|strict` lets a probe
     // isolate which shared serializer dominates: `memory` skips WAL and
     // undo-segment persistence (undo still publishes into the in-memory
     // mirror under the global undo write lock), so comparing memory-vs-
     // relaxed throughput attributes a serialization stall to WAL vs undo.
-    let durability = match std::env::var("MYDB_UNDO_STRESS_DURABILITY").as_deref() {
+    let durability = match std::env::var("WB_UNDO_STRESS_DURABILITY").as_deref() {
         Ok("memory") => DurabilityMode::Memory,
         Ok("strict") => DurabilityMode::Strict,
         _ => DurabilityMode::Relaxed,
     };
-    let group_commit_window = std::env::var("MYDB_GROUP_COMMIT_US")
+    let group_commit_window = std::env::var("WB_GROUP_COMMIT_US")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_micros)
@@ -227,7 +227,7 @@ fn rollback_savepoint(data_dir: &PathBuf) -> Result<(), QueryError> {
 
 /// Exercise real row updates and measure rollback separately from setup.
 fn bulk_rollback(data_dir: &PathBuf) -> Result<(), QueryError> {
-    let rows = env::var("MYDB_UNDO_STRESS_ROWS")
+    let rows = env::var("WB_UNDO_STRESS_ROWS")
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(1_000_001);
@@ -277,7 +277,7 @@ fn bulk_rollback(data_dir: &PathBuf) -> Result<(), QueryError> {
     assert_eq!(restored.len(), rows as usize);
     assert!(restored.iter().all(|row| row.values[1] == Value::Int(0)));
     println!("verified_rows={}", restored.len());
-    if env::var("MYDB_UNDO_STRESS_REOPEN").as_deref() == Ok("1") {
+    if env::var("WB_UNDO_STRESS_REOPEN").as_deref() == Ok("1") {
         drop(restored);
         drop(db);
         let reopened = open_db(data_dir)?;
@@ -306,12 +306,12 @@ fn xa_recovery(data_dir: &PathBuf) -> Result<(), QueryError> {
                 Value::String("prepared".into()),
             ]],
         )?;
-        let xid = mydb::xa::Xid::new(1, b"undo-stress".to_vec(), Vec::new())?;
+        let xid = wodenbase::xa::Xid::new(1, b"undo-stress".to_vec(), Vec::new())?;
         db.prepare_xa(txn.txn_id, txn.txn_id, xid)?;
         std::mem::forget(db);
     }
     let db = open_db(data_dir)?;
-    let xid = mydb::xa::Xid::new(1, b"undo-stress".to_vec(), Vec::new())?;
+    let xid = wodenbase::xa::Xid::new(1, b"undo-stress".to_vec(), Vec::new())?;
     db.rollback_prepared(&xid)?;
     let rows = db.scan_rows(
         "test.undo_s",
@@ -323,8 +323,8 @@ fn xa_recovery(data_dir: &PathBuf) -> Result<(), QueryError> {
     Ok(())
 }
 
-/// Concurrent-write contention probe. `MYDB_UNDO_STRESS_THREADS` writer
-/// threads each run `MYDB_UNDO_STRESS_ROUNDS` rounds over a DISJOINT row
+/// Concurrent-write contention probe. `WB_UNDO_STRESS_THREADS` writer
+/// threads each run `WB_UNDO_STRESS_ROUNDS` rounds over a DISJOINT row
 /// partition (`id % threads == tid`), so txns never conflict on rows and
 /// the only shared serialization point is the undo tablespace + WAL. Total
 /// undo work is held constant across thread counts (each thread does
@@ -332,11 +332,11 @@ fn xa_recovery(data_dir: &PathBuf) -> Result<(), QueryError> {
 /// records regardless of `threads`), so comparing wall time at T=1 vs T=N
 /// isolates how much the undo/commit path actually parallelizes.
 fn concurrent_writes(data_dir: &PathBuf) -> Result<(), QueryError> {
-    let threads: i64 = std::env::var("MYDB_UNDO_STRESS_THREADS")
+    let threads: i64 = std::env::var("WB_UNDO_STRESS_THREADS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8);
-    let rounds: i64 = std::env::var("MYDB_UNDO_STRESS_ROUNDS")
+    let rounds: i64 = std::env::var("WB_UNDO_STRESS_ROUNDS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(50);
@@ -349,7 +349,7 @@ fn concurrent_writes(data_dir: &PathBuf) -> Result<(), QueryError> {
     // scan in `update_rows` grows with the table = threads*chunk, which
     // biases this test AGAINST high thread counts — so throughput that
     // still climbs is a strong "undo is not the bottleneck" result.)
-    let chunk: i64 = std::env::var("MYDB_UNDO_STRESS_CHUNK")
+    let chunk: i64 = std::env::var("WB_UNDO_STRESS_CHUNK")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(100);
@@ -384,11 +384,11 @@ fn concurrent_writes(data_dir: &PathBuf) -> Result<(), QueryError> {
         let table = Arc::clone(&table);
         let lo = (tid * chunk) as usize;
         let my_rids: Vec<RowId> = rids[lo..lo + chunk as usize].to_vec();
-        // `MYDB_UNDO_STRESS_COMMIT_EVERY` rounds per commit (default 1).
+        // `WB_UNDO_STRESS_COMMIT_EVERY` rounds per commit (default 1).
         // Raising it amortizes begin/commit (TM lock) over more updates, so
         // comparing throughput across values attributes serialization to the
         // commit/TM path vs the per-update path (heap latch / buffer / alloc).
-        let commit_every: i64 = std::env::var("MYDB_UNDO_STRESS_COMMIT_EVERY")
+        let commit_every: i64 = std::env::var("WB_UNDO_STRESS_COMMIT_EVERY")
             .ok()
             .and_then(|s| s.parse().ok())
             .filter(|v| *v >= 1)

@@ -493,7 +493,7 @@ fn recursive_native_deltas_preserve_passthrough_and_computed_assignment() {
 #[test]
 fn recursive_native_delta_falls_back_under_small_query_budget() {
     let (_dir, e) = engine();
-    e.execute("SET GLOBAL mydb_query_mem_limit_mb=2").unwrap();
+    e.execute("SET GLOBAL wb_query_mem_limit_mb=2").unwrap();
     let result = rows(
         &e,
         "WITH RECURSIVE t(n,d) AS (SELECT n,0 FROM generate_series(1,10000) g(n) \
@@ -685,7 +685,7 @@ fn recursive_bitmap_continues_when_frontier_exceeds_workspace() {
         let expected = normalize(rows(&e, &format!("{sql} ORDER BY txt,pos")));
         let before = super::super::cte::bitmap_substitution::BITMAP_STEPS
             .load(std::sync::atomic::Ordering::Relaxed);
-        let actual = with_test_env(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("1"))], || {
+        let actual = with_test_env(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("1"))], || {
             normalize(rows(&e, &sql))
         });
         assert_eq!(actual, expected);

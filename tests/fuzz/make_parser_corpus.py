@@ -19,7 +19,7 @@ for sql in [
     "0xABZZ", "0x", "SELECT 0xN'alias' FROM t", "SELECT 1+2 AS x ORDER BY x",
     "SELECT * FROM (SELECT * FROM t) d(a,b)",
     "SELECT * FROM t AS a JOIN t AS b ON a.id=b.id FOR UPDATE OF a FOR SHARE OF b NOWAIT",
-    "INSERT INTO t VALUES(1) RETURNING WITH(OLD AS o) 1 AS __mydb_extension_0",
+    "INSERT INTO t VALUES(1) RETURNING WITH(OLD AS o) 1 AS __wb_extension_0",
     "CREATE PROCEDURE p() BEGIN `a b`: LOOP LEAVE `a b`; END LOOP `a b`; END",
     "SELECT ?+? FROM t WHERE id=? LIMIT ?", "SELECT /*!800001+*/ 2",
 ]:

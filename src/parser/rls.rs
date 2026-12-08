@@ -213,7 +213,7 @@ pub(super) fn parse(sql: &str) -> Option<Result<Statement, ParseError>> {
     {
         return None;
     }
-    let located = Tokenizer::new(&super::MydbDialect::default(), sql)
+    let located = Tokenizer::new(&super::WbDialect::default(), sql)
         .tokenize_with_location()
         .ok()?;
     let mut position = super::source::SourcePosition::start();

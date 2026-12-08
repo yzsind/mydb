@@ -45,7 +45,7 @@ def main():
     # from replacing release executables between cargo and artifact capture.
     build_dir = Path("/tmp/mydb/release-build") / before
     env = dict(os.environ, TMPDIR="/tmp/mydb", CARGO_TARGET_DIR=str(build_dir))
-    client_manifest = ROOT / "clients/mydb-cli/Cargo.toml"
+    client_manifest = ROOT / "clients/wodenbase-cli/Cargo.toml"
     rust = command("rustc", "-vV")
     host = next(line.removeprefix("host: ") for line in rust.splitlines() if line.startswith("host: "))
     metadata = json.loads(command("cargo", "metadata", "--locked", "--features", "tools",
@@ -59,13 +59,13 @@ def main():
         payload = stage / prefix
         payload.mkdir()
         collect_third_party(ROOT, payload, metadata, extra_metadata=[client_metadata],
-                            extra_lockfiles=[ROOT / "clients/mydb-cli/Cargo.lock"])
+                            extra_lockfiles=[ROOT / "clients/wodenbase-cli/Cargo.lock"])
         subprocess.run(["cargo", "build", "--locked", "--release", "--features", "tools",
-                        "--bin", "mydb", "--bin", "mydb-backup"], cwd=ROOT, env=env, check=True)
+                        "--bin", "wodenbase", "--bin", "wodenbase-backup"], cwd=ROOT, env=env, check=True)
         subprocess.run(["cargo", "build", "--manifest-path", str(client_manifest), "--locked", "--release"],
                        cwd=ROOT, env=env, check=True)
         target = Path(metadata["target_directory"]) / "release"
-        for name in ["mydb", "mydb-backup", "mydb-cli"]:
+        for name in ["wodenbase", "wodenbase-backup", "wodenbase-cli"]:
             executable = name + (".exe" if os.name == "nt" else "")
             shutil.copy2(target / executable, payload / executable)
         shutil.copy2(ROOT / "LICENSE", payload / "LICENSE")
@@ -80,16 +80,16 @@ def main():
                     "worktree_status": status,
                     "rustc": rust, "profile": "release", "features": ["default", "tools"],
                     "cargo_lock_sha256": sha256(ROOT / "Cargo.lock"),
-                    "client_cargo_lock_sha256": sha256(ROOT / "clients/mydb-cli/Cargo.lock"),
-                    "release_binaries": ["mydb", "mydb-backup", "mydb-cli"],
+                    "client_cargo_lock_sha256": sha256(ROOT / "clients/wodenbase-cli/Cargo.lock"),
+                    "release_binaries": ["wodenbase", "wodenbase-backup", "wodenbase-cli"],
                     "executable_sizes_bytes": executable_sizes,
                     "packager_sha256": sha256(Path(__file__).resolve()),
                     "archive_writer_sha256": sha256(Path(__file__).with_name("release_archive.py")),
                     "license_collector_sha256": sha256(Path(__file__).with_name("release_licenses.py")),
                     "files": {name: sha256(path) for name, path in sorted(contents.items())}}
         (stage / f"{prefix}.build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        shutil.copy2(ROOT / "Cargo.lock", stage / f"mydb-{version}.Cargo.lock")
-        shutil.copy2(client_manifest.with_name("Cargo.lock"), stage / f"mydb-{version}-cli.Cargo.lock")
+        shutil.copy2(ROOT / "Cargo.lock", stage / f"wodenbase-{version}.Cargo.lock")
+        shutil.copy2(client_manifest.with_name("Cargo.lock"), stage / f"wodenbase-{version}-cli.Cargo.lock")
         archive = stage / (prefix + (".zip" if os.name == "nt" else ".tar.gz"))
         write_archive(archive, prefix, contents)
         (stage / "SHA256SUMS").write_text(''.join(f"{sha256(p)}  {p.name}\n"

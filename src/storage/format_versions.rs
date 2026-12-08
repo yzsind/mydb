@@ -36,7 +36,8 @@
 /// v74: transactional FULLTEXT corpus identities and MVCC counter dictionary.
 /// v75: FULLTEXT posting/corpus snapshot publication fences.
 /// v76: table-wide B-tree generations and partition member bindings.
-pub const CATALOG_VERSION: u32 = 76;
+/// v77 introduces the wodenbase catalog and WB product namespace.
+pub const CATALOG_VERSION: u32 = 77;
 /// v27: adds `AutoIncrementAdvance` and the AUTO_INCREMENT coverage fence in
 /// `CheckpointEnd`.
 /// v29: CRC covers the WAL frame header and payload.
@@ -52,11 +53,12 @@ pub const CATALOG_VERSION: u32 = 76;
 /// v41: durable commit-visibility proofs for voided SCNs and source restart.
 /// v42: transactional private-to-final COPY file bindings.
 /// v43: Zstd frames for checkpoint-driven heap full-page images.
-pub const WAL_VERSION: u32 = 44;
+/// v45 introduces the WB segment signature.
+pub const WAL_VERSION: u32 = 45;
 /// v14: reduced-redo pages require an FPI before later physiological writes.
 pub const HEAP_PAGE_VERSION: u16 = 15;
 pub const MVCC_ROW_VERSION: u8 = 9;
-pub const INDEX_VERSION: u32 = 26;
+pub const INDEX_VERSION: u32 = 27;
 /// v18 adds immediate and 24-bit unsigned key parts.
 pub const INDEX_PAGE_VERSION: u16 = 18;
 /// Derived primary keys and Zone Map weights are part of physical replication
@@ -88,41 +90,42 @@ pub const PAGED_ZONE_MAP_PAGE_VERSION: u16 = 3;
 /// default paged `.hvec` format and therefore has its own version.
 pub const IN_MEMORY_HNSW_VERSION: u16 = 3;
 
-pub const NATIVE_REPLICATION_METADATA_VERSION: u32 = 3;
-pub const NATIVE_REPLICATION_PROTOCOL_VERSION: u32 = 4;
+pub const NATIVE_REPLICATION_METADATA_VERSION: u32 = 4;
+pub const NATIVE_REPLICATION_PROTOCOL_VERSION: u32 = 5;
 pub const COMMIT_CLOCK_VERSION: u32 = 2;
 /// Local repository namespaces and bundle/catalog maintenance formats.
-pub const BACKUP_REPOSITORY_FORMAT: &str = "MYDB_BACKUP_REPOSITORY/3";
-pub const REMOTE_BACKUP_REPOSITORY_FORMAT: &str = "MYDB_OBJECT_BACKUP_REPOSITORY/1";
-pub const BACKUP_BUNDLE_VERSION: u32 = 3;
-pub const BACKUP_CHECKPOINT_VERSION: u32 = 1;
-pub const BACKUP_LINEAGE_VERSION: u32 = 1;
-pub const NATIVE_IMAGE_VERSION: u32 = 6;
+pub const BACKUP_REPOSITORY_FORMAT: &str = "WB_BACKUP_REPOSITORY/4";
+pub const REMOTE_BACKUP_REPOSITORY_FORMAT: &str = "WB_OBJECT_BACKUP_REPOSITORY/2";
+pub const BACKUP_BUNDLE_VERSION: u32 = 4;
+pub const BACKUP_CHECKPOINT_VERSION: u32 = 2;
+pub const BACKUP_LINEAGE_VERSION: u32 = 2;
+pub const NATIVE_IMAGE_VERSION: u32 = 7;
 /// The image mode pointer is the single promotion commit point.
-pub const IMAGE_MODE_VERSION: u32 = 2;
+pub const IMAGE_MODE_VERSION: u32 = 3;
 pub const BINLOG_MANIFEST_VERSION: u32 = 2;
-pub const STORAGE_CONTROL_VERSION: u32 = 2;
+/// v3 rejects pre-wodenbase storage before recovery or metadata writes.
+pub const STORAGE_CONTROL_VERSION: u32 = 3;
 pub const ROW_CODEC_SPEC_VERSION: u16 = 1;
 
 pub const SPATIAL_PAGE_VERSION: u16 = 2;
 
-pub const PAGE_OWNER_PROOF_VERSION: u32 = 1;
+pub const PAGE_OWNER_PROOF_VERSION: u32 = 2;
 
-pub const REPLICA_PROGRESS_VERSION: u16 = 1;
-pub const REPLICATION_SLOT_VERSION: u16 = 1;
-pub const MYSQL_CHANNEL_VERSION: u16 = 1;
-pub const MYSQL_RELAY_VERSION: u16 = 2;
-pub const COMMIT_LEDGER_VERSION: u32 = 2;
-pub const HISTORY_INDEX_VERSION: u32 = 2;
-pub const PERSISTED_SYSVARS_VERSION: u32 = 1;
+pub const REPLICA_PROGRESS_VERSION: u16 = 2;
+pub const REPLICATION_SLOT_VERSION: u16 = 2;
+pub const MYSQL_CHANNEL_VERSION: u16 = 2;
+pub const MYSQL_RELAY_VERSION: u16 = 3;
+pub const COMMIT_LEDGER_VERSION: u32 = 3;
+pub const HISTORY_INDEX_VERSION: u32 = 3;
+pub const PERSISTED_SYSVARS_VERSION: u32 = 2;
 pub const AI_KEYRING_VERSION: u32 = 1;
-pub const WAL_RETENTION_VERSION: u32 = 1;
+pub const WAL_RETENTION_VERSION: u32 = 2;
 
-pub const VECTOR_STATE_VERSION: u16 = 1;
+pub const VECTOR_STATE_VERSION: u16 = 2;
 pub const JSONB_VERSION: u16 = 1;
 pub const GEOMETRY_VALUE_VERSION: u16 = 1;
 pub const NATIVE_VECTOR_VALUE_VERSION: u8 = 1;
-pub const VECTOR_BINLOG_VERSION: u16 = 2;
+pub const VECTOR_BINLOG_VERSION: u16 = 3;
 
 /// v3 includes GRAPH_TABLE sources and their persisted graph binding.
 pub const VIEW_QUERY_VERSION: u16 = 3;
@@ -130,7 +133,7 @@ pub const VIEW_QUERY_VERSION: u16 = 3;
 pub const GRAPH_STORAGE_VERSION: u16 = 1;
 /// Catalog predicate SQL, settings and membership evaluation semantics.
 pub const INDEX_PREDICATE_VERSION: u16 = 1;
-pub const CTAS_INTENT_VERSION: u16 = 1;
+pub const CTAS_INTENT_VERSION: u16 = 2;
 pub const BASE_BACKUP_INSTALL_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,15 +211,15 @@ fn compatibility(consumer: Scope, label: &str) -> String {
 }
 
 pub(crate) fn directory_compatibility() -> String {
-    compatibility(Scope::Core, "directory=1")
+    compatibility(Scope::Core, "directory=2")
 }
 
 pub fn native_replication_compatibility() -> String {
-    compatibility(Scope::Replica, "replication=1")
+    compatibility(Scope::Replica, "replication=2")
 }
 
 pub(crate) fn physical_backup_compatibility() -> String {
-    compatibility(Scope::Image, "backup=1")
+    compatibility(Scope::Image, "backup=2")
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
--- TPC-DS Query 35 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 35 (adapted for DuckDB from the wodenbase suite)
 select
   ca_state,
   cd_gender,

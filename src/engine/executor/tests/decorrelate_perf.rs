@@ -23,7 +23,7 @@ where
 
 fn run_with_decorrelate<T>(decorrelate_on: bool, f: impl FnOnce() -> T) -> T {
     let value = (!decorrelate_on).then_some("off");
-    with_test_env(&[("MYDB_DECORRELATE", value)], f)
+    with_test_env(&[("WB_DECORRELATE", value)], f)
 }
 
 fn query_rows_with_decorrelate(setup: &[&str], sql: &str, decorrelate_on: bool) -> Vec<Vec<Value>> {

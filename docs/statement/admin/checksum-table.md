@@ -21,7 +21,7 @@ Computes a stable checksum digest over the binary serialization of table rows.
 
 Requires SELECT on every target. It is a consistent read, not an implicit-commit maintenance operation; all scanned tables share the statement's protected read view, including under RC. Output is Table (VARCHAR) and Checksum (BIGINT). A missing table yields NULL checksum; a scan failure yields NULL with a warning.
 
-The checksum aggregates serialized row checksums in the native scan order/representation. Use it for comparable mydb data/layout semantics; no numeric equality with MySQL CHECKSUM is promised. QUICK currently does not avoid the scan. An ordinary ROLLBACK does not need to undo this read.
+The checksum aggregates serialized row checksums in the native scan order/representation. Use it for comparable wodenbase data/layout semantics; no numeric equality with MySQL CHECKSUM is promised. QUICK currently does not avoid the scan. An ordinary ROLLBACK does not need to undo this read.
 
 ## Examples
 

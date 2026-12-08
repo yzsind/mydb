@@ -23,7 +23,7 @@ fn ai_json_rejects_duplicates_depth_and_trailing_input() {
 #[cfg(unix)]
 #[test]
 fn ai_secret_authentication_and_randomized_envelopes() {
-    crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", None)], || {
         let dir = temp();
         let mut c = AiCatalog {
             encryption_id: "test-encryption-domain".into(),
@@ -52,9 +52,9 @@ fn ai_secret_authentication_and_randomized_envelopes() {
         wrong.wrapped_dek[0] ^= 1;
         assert!(decrypt_secret(&c, &keys, &wrong).is_err());
         c.secrets.insert("key".into(), a);
-        std::fs::remove_file(dir.path().join("apikey.mydb")).unwrap();
+        std::fs::remove_file(dir.path().join("apikey.wodenbase")).unwrap();
         assert!(load_keys(dir.path(), &c, true).is_err());
-        assert!(!dir.path().join("apikey.mydb").exists());
+        assert!(!dir.path().join("apikey.wodenbase").exists());
     });
 }
 #[test]
@@ -62,11 +62,11 @@ fn ai_environment_key_is_strict_and_never_persisted() {
     let dir = temp();
     for key in [
         "",
-        "apikey.mydb",
+        "apikey.wodenbase",
         "hex:bad",
         "hex:éééééééééééééééééééééééééééééééé",
     ] {
-        crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", Some(key))], || {
+        crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", Some(key))], || {
             assert!(load_keys(dir.path(), &AiCatalog::default(), true).is_err())
         });
     }
@@ -76,10 +76,10 @@ fn ai_environment_key_is_strict_and_never_persisted() {
         "hex:{}",
         key.iter().map(|x| format!("{x:02x}")).collect::<String>()
     );
-    crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", Some(&encoded))], || {
+    crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", Some(&encoded))], || {
         let k = load_keys(dir.path(), &AiCatalog::default(), true).unwrap();
         assert_eq!(k.keys.len(), 1);
-        assert!(!dir.path().join("apikey.mydb").exists());
+        assert!(!dir.path().join("apikey.wodenbase").exists());
     });
 }
 #[test]
@@ -144,7 +144,7 @@ fn ai_json_unicode_duplicates_and_exact_depth_and_size_boundaries() {
 }
 #[test]
 fn ai_default_policy_allows_all_networks_without_local_config() {
-    crate::util::env::with_vars(&[("MYDB_AI_LOCAL_CONFIG", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_LOCAL_CONFIG", None)], || {
         let config = LocalConfig::load().unwrap();
         for host in [
             "8.8.8.8",
@@ -186,7 +186,7 @@ fn ai_default_policy_allows_all_networks_without_local_config() {
 
 #[test]
 fn ai_default_policy_preserves_url_validation_and_reload() {
-    crate::util::env::with_vars(&[("MYDB_AI_LOCAL_CONFIG", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_LOCAL_CONFIG", None)], || {
         let config = LocalConfig::load().unwrap();
         for url in [
             "https://models.example/v1",
@@ -224,7 +224,7 @@ fn ai_default_policy_preserves_url_validation_and_reload() {
 fn ai_optional_policy_preserves_defaults_and_explicit_errors() {
     let dir = temp();
     let path = dir.path().join("policy.json");
-    crate::util::env::with_vars(&[("MYDB_AI_LOCAL_CONFIG", path.to_str())], || {
+    crate::util::env::with_vars(&[("WB_AI_LOCAL_CONFIG", path.to_str())], || {
         assert!(LocalConfig::load().is_err());
         std::fs::write(
             &path,
@@ -262,7 +262,7 @@ fn ai_optional_policy_preserves_defaults_and_explicit_errors() {
         assert!(LocalConfig::reload().is_err());
         assert!(restricted.generation_is_current().unwrap());
     });
-    crate::util::env::with_vars(&[("MYDB_AI_LOCAL_CONFIG", Some(""))], || {
+    crate::util::env::with_vars(&[("WB_AI_LOCAL_CONFIG", Some(""))], || {
         assert!(LocalConfig::load().is_err());
     });
 }
@@ -319,10 +319,10 @@ fn ai_egress_checks_canonical_origins_url_components_and_private_ranges() {
 #[test]
 fn ai_keyring_rejects_insecure_permissions_and_symlink_substitution() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", None)], || {
         let dir = temp();
         let keys = load_keys(dir.path(), &AiCatalog::default(), true).unwrap();
-        let path = dir.path().join("apikey.mydb");
+        let path = dir.path().join("apikey.wodenbase");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load_keys(dir.path(), &AiCatalog::default(), false)
             .err()
@@ -348,7 +348,7 @@ fn ai_keyring_rejects_insecure_permissions_and_symlink_substitution() {
 #[cfg(unix)]
 #[test]
 fn ai_envelopes_reject_cross_database_replay_and_malformed_metadata() {
-    crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", None)], || {
         let dir = temp();
         let keys = load_keys(dir.path(), &AiCatalog::default(), true).unwrap();
         let state = AiCatalog {
@@ -392,7 +392,7 @@ fn ai_envelopes_reject_cross_database_replay_and_malformed_metadata() {
 #[cfg(unix)]
 #[test]
 fn ai_failed_master_rotation_does_not_partially_rewrap_any_secret() {
-    crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", None)], || {
+    crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", None)], || {
         let dir = temp();
         let old = load_keys(dir.path(), &AiCatalog::default(), true).unwrap();
         let mut catalog = AiCatalog {
@@ -410,7 +410,7 @@ fn ai_failed_master_rotation_does_not_partially_rewrap_any_secret() {
         );
         let encoded = format!("hex:{}", "a3".repeat(32));
         let mut candidate =
-            crate::util::env::with_vars(&[("MYDB_AI_ENCRYPT_KEY", Some(&encoded))], || {
+            crate::util::env::with_vars(&[("WB_AI_ENCRYPT_KEY", Some(&encoded))], || {
                 load_keys(dir.path(), &catalog, false).unwrap()
             });
         candidate.keys.extend(old.keys);

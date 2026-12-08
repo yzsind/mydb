@@ -1324,7 +1324,7 @@ fn insert_t_values(engine: &StorageQueryEngine, start: i64, end: i64) {
 }
 
 fn engine_status_u64(engine: &StorageQueryEngine, metric: &str) -> u64 {
-    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected SHOW ENGINE result set");
     };
@@ -2368,7 +2368,7 @@ fn algorithm_instant_and_inplace_reject_copy_required_modify() {
     assert_eq!(err.code(), 1846);
 }
 
-/// `ALGORITHM=INPLACE` accepts everything mydb can do (no shadow
+/// `ALGORITHM=INPLACE` accepts everything wodenbase can do (no shadow
 /// table required).
 #[test]
 fn algorithm_inplace_accepts_all_supported_ops() {
@@ -2719,7 +2719,7 @@ fn unique_index_rejects_pre_existing_duplicate() {
 
     // The failed DDL must not leave a half-built index visible.
     let QueryResponse::ResultSet(jobs) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -2774,7 +2774,7 @@ fn batched_add_unique_index_rejects_pre_existing_duplicate() {
         !matches!(&row[2], Value::String(name) if name == "payload_idx" || name == "v_uniq")
     }));
     let QueryResponse::ResultSet(jobs) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -2810,8 +2810,8 @@ fn index_build_duplicate_diagnostics_use_logical_qualified_names() {
                         (format!("PRIMARY KEY({columns})"), "PRIMARY")
                     } else {
                         (
-                            format!("UNIQUE KEY `__mydb_pk_user`({columns})"),
-                            "__mydb_pk_user",
+                            format!("UNIQUE KEY `__wb_pk_user`({columns})"),
+                            "__wb_pk_user",
                         )
                     };
                     engine
@@ -2897,15 +2897,15 @@ fn index_build_duplicate_diagnostics_preserve_user_identifiers() {
         .unwrap();
     let mut session = SessionContext::default();
     for sql in [
-        "CREATE UNIQUE INDEX `__mydb_pk_user'索引` ON diag_schema.`diag'表`(v)",
-        "ALTER TABLE diag_schema.`diag'表` ADD UNIQUE KEY `__mydb_pk_user'索引`(v), ALGORITHM=COPY",
+        "CREATE UNIQUE INDEX `__wb_pk_user'索引` ON diag_schema.`diag'表`(v)",
+        "ALTER TABLE diag_schema.`diag'表` ADD UNIQUE KEY `__wb_pk_user'索引`(v), ALGORITHM=COPY",
     ] {
         let err = engine
             .execute_with_session(&mut session, sql)
             .expect_err(sql);
         assert_eq!(
             err.message(),
-            "Duplicate entry '7' for key 'diag'表.__mydb_pk_user'索引'"
+            "Duplicate entry '7' for key 'diag'表.__wb_pk_user'索引'"
         );
         let QueryResponse::ResultSet(warnings) = engine
             .execute_with_session(&mut session, "SHOW WARNINGS")
@@ -2975,7 +2975,7 @@ fn online_add_index_waits_for_backfill_completion() {
     );
 
     let QueryResponse::ResultSet(jobs) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3015,7 +3015,7 @@ fn online_add_index_waits_for_backfill_completion() {
     );
 
     let QueryResponse::ResultSet(jobs_after) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3032,14 +3032,14 @@ fn online_add_index_waits_for_backfill_completion() {
     assert_eq!(rs.rows, vec![vec![Value::Int(50)]]);
 }
 
-/// `information_schema.MYDB_DDL_JOBS` is empty when no online DDL is
+/// `information_schema.WB_DDL_JOBS` is empty when no online DDL is
 /// in flight. Smoke-test the view shape.
-// P2/13 — the new mydb_undo_history view groups by (txn_id, table_id)
+// P2/13 — the new wb_undo_history view groups by (txn_id, table_id)
 // and surfaces the in-memory undo mirror to operators. Each DML
 // statement in autocommit produces at least one undo record; the
 // total across all groups must reflect that.
 #[test]
-fn mydb_undo_history_view_groups_by_txn_and_table() {
+fn wb_undo_history_view_groups_by_txn_and_table() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3056,7 +3056,7 @@ fn mydb_undo_history_view_groups_by_txn_and_table() {
     let QueryResponse::ResultSet(rs) = engine
         .execute(
             "SELECT TXN_ID, TABLE_ID, RECORD_COUNT, CHAIN_DEPTH, OLDEST_CREATED_UNIX_MS \
-             FROM information_schema.MYDB_UNDO_HISTORY",
+             FROM information_schema.WB_UNDO_HISTORY",
         )
         .unwrap()
     else {
@@ -3087,7 +3087,7 @@ fn mydb_undo_history_view_groups_by_txn_and_table() {
 }
 
 #[test]
-fn mydb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
+fn wb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
@@ -3097,7 +3097,7 @@ fn mydb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
     engine.execute("CREATE INDEX v_idx ON t (v)").unwrap();
 
     let QueryResponse::ResultSet(rs) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3105,7 +3105,7 @@ fn mydb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
     assert_eq!(
         rs.columns.len(),
         11,
-        "mydb_ddl_jobs has identity, progress, replay, error, and cancellation columns"
+        "wb_ddl_jobs has identity, progress, replay, error, and cancellation columns"
     );
     assert_eq!(rs.rows.len(), 1);
     assert_eq!(rs.rows[0][3], Value::String("INDEX".into()));
@@ -3115,16 +3115,16 @@ fn mydb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
     assert_eq!(rs.rows[0][10], Value::Int(0));
 }
 
-/// `information_schema.MYDB_DDL_JOBS` may surface a `Building` index
+/// `information_schema.WB_DDL_JOBS` may surface a `Building` index
 /// while ADD INDEX is in flight on a parallel connection. The
-/// observation is inherently racy because mydb's ADD INDEX is
+/// observation is inherently racy because wodenbase's ADD INDEX is
 /// synchronous from the issuing connection's perspective, but a
 /// separate connection can read the catalog between Phase 1
 /// (publish Building) and Phase 3 (flip to Public). Seeding a
 /// large-enough table widens the window so the polling observer
 /// reliably catches at least one `BUILDING` row across the run.
 #[test]
-fn mydb_ddl_jobs_view_surfaces_building_index_during_add() {
+fn wb_ddl_jobs_view_surfaces_building_index_during_add() {
     let dir = tempfile::tempdir().unwrap();
     let engine = std::sync::Arc::new(open_test_engine(dir.path()));
 
@@ -3143,7 +3143,7 @@ fn mydb_ddl_jobs_view_surfaces_building_index_during_add() {
     );
 
     let QueryResponse::ResultSet(during) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3161,7 +3161,7 @@ fn mydb_ddl_jobs_view_surfaces_building_index_during_add() {
 
     // Completion leaves a bounded terminal record rather than an active job.
     let QueryResponse::ResultSet(after) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3172,7 +3172,7 @@ fn mydb_ddl_jobs_view_surfaces_building_index_during_add() {
 }
 
 #[test]
-fn mydb_ddl_jobs_view_surfaces_table_copy_progress() {
+fn wb_ddl_jobs_view_surfaces_table_copy_progress() {
     let dir = tempfile::tempdir().unwrap();
     let engine = std::sync::Arc::new(open_test_engine(dir.path()));
 
@@ -3192,7 +3192,7 @@ fn mydb_ddl_jobs_view_surfaces_table_copy_progress() {
     );
 
     let QueryResponse::ResultSet(during) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3212,7 +3212,7 @@ fn mydb_ddl_jobs_view_surfaces_table_copy_progress() {
     ddl.join().unwrap().unwrap();
 
     let QueryResponse::ResultSet(after) = engine
-        .execute("SELECT * FROM information_schema.MYDB_DDL_JOBS")
+        .execute("SELECT * FROM information_schema.WB_DDL_JOBS")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3261,7 +3261,7 @@ fn cancel_ddl_job_aborts_before_final_swap_and_keeps_original_table() {
     assert!(hook.wait_until_reached(std::time::Duration::from_secs(2)));
 
     let QueryResponse::ResultSet(jobs) = engine
-        .execute("SELECT JOB_ID FROM information_schema.MYDB_DDL_JOBS WHERE TABLE_NAME='cancel_t'")
+        .execute("SELECT JOB_ID FROM information_schema.WB_DDL_JOBS WHERE TABLE_NAME='cancel_t'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -3291,7 +3291,7 @@ fn cancel_ddl_job_aborts_before_final_swap_and_keeps_original_table() {
     );
     let QueryResponse::ResultSet(history) = engine
         .execute(
-            "SELECT STATE, ERROR_MESSAGE FROM information_schema.MYDB_DDL_JOBS \
+            "SELECT STATE, ERROR_MESSAGE FROM information_schema.WB_DDL_JOBS \
              WHERE TABLE_NAME='cancel_t'",
         )
         .unwrap()

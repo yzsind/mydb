@@ -1649,7 +1649,7 @@ pub fn eval_predicate_bitmap(program: &ExprProgram, batch: &Batch) -> Result<Bit
     // materialisation (a heap allocation + memcpy per row inside
     // `ColumnVector::value_at`) and the per-row `ExprProgram::eval_row`
     // dispatch. `LikePlan::matches_str` is the same kernel the row-by-row
-    // path calls, so `MYDB_VECTORIZED=off` remains a bit-exact oracle.
+    // path calls, so `WB_VECTORIZED=off` remains a bit-exact oracle.
     if let Some((_, bits)) = try_column_like_bitmap(program, batch) {
         return Ok(restrict_bitmap_to_selection(batch, bits));
     }

@@ -1498,7 +1498,7 @@ impl NativeHnsw {
         if self.state.read().query_cache.is_some() {
             return;
         }
-        let limit = std::env::var("MYDB_HNSW_QUERY_CACHE_MB")
+        let limit = std::env::var("WB_HNSW_QUERY_CACHE_MB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .map(|mb| mb.saturating_mul(1024 * 1024))
@@ -1529,7 +1529,7 @@ impl NativeHnsw {
             Err(err) if err.code() == 1037 => {
                 // CSR is derived acceleration. A physical-pressure race while
                 // scanning pages must not invalidate a durable paged index.
-                if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+                if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
                     eprintln!("[hnsw] optional query navigator declined: {err}");
                 }
                 Ok(())
@@ -1609,7 +1609,7 @@ impl NativeHnsw {
         let resident = (stride != 0 && combined <= limit)
             .then(|| reserve(combined))
             .flatten();
-        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
             eprintln!("[hnsw] query navigator: nodes={} stride={stride} bytes={combined} limit={limit} payloads={}", state.nodes.len(), resident.is_some());
         }
         let compact = resident.is_none() && stride != 0;
@@ -1886,7 +1886,7 @@ impl NativeHnsw {
         let Ok(bytes) = super::spill_rows::MappedSpillBytes::open(input, tmp) else {
             return Ok(None);
         };
-        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
             eprintln!(
                 "[hnsw] compact mapped payloads: rows={} stride={stride} bytes={expected}",
                 state.nodes.len()
@@ -2029,7 +2029,7 @@ impl NativeHnsw {
         {
             static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if *DISABLED.get_or_init(|| {
-                std::env::var_os("MYDB_TEST_DISABLE_PREPARED_NATIVE_PROBES").is_some()
+                std::env::var_os("WB_TEST_DISABLE_PREPARED_NATIVE_PROBES").is_some()
             }) {
                 return None;
             }
@@ -3379,13 +3379,13 @@ mod duplicate_regressions {
         impl Drop for RestoreCacheBudget {
             fn drop(&mut self) {
                 match self.0.take() {
-                    Some(value) => std::env::set_var("MYDB_HNSW_QUERY_CACHE_MB", value),
-                    None => std::env::remove_var("MYDB_HNSW_QUERY_CACHE_MB"),
+                    Some(value) => std::env::set_var("WB_HNSW_QUERY_CACHE_MB", value),
+                    None => std::env::remove_var("WB_HNSW_QUERY_CACHE_MB"),
                 }
             }
         }
-        let _restore = RestoreCacheBudget(std::env::var_os("MYDB_HNSW_QUERY_CACHE_MB"));
-        std::env::set_var("MYDB_HNSW_QUERY_CACHE_MB", "0");
+        let _restore = RestoreCacheBudget(std::env::var_os("WB_HNSW_QUERY_CACHE_MB"));
+        std::env::set_var("WB_HNSW_QUERY_CACHE_MB", "0");
         let graph = NativeHnsw::new(VectorDataType::Float32, 2, Metric::L2, 4, 32, None).unwrap();
         graph
             .insert(

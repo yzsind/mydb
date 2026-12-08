@@ -1,4 +1,4 @@
--- TPC-DS Query 93 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 93 (adapted for PostgreSQL from the wodenbase suite)
 select  ss_customer_sk
             ,sum(act_sales) sumsales
       from (select ss_item_sk

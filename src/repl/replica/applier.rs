@@ -33,7 +33,7 @@ fn replica_poison_error(detail: impl Into<String>) -> QueryError {
         crate::error::catalog::ER_UNKNOWN_ERROR,
         format!("replica WAL stream rejected: {detail}"),
     )
-    .with_diagnostic("MYDB-DIAG-REPL-POISON", detail)
+    .with_diagnostic("WB-DIAG-REPL-POISON", detail)
 }
 pub(crate) fn overlap_read_error(err: crate::wal::WalReaderError) -> QueryError {
     match err {
@@ -560,7 +560,7 @@ impl Applier {
                 // drop the bookkeeping rather than leak memory.
                 if self.committed.len() >= MAX_TRACKED_COMMITTED_TXNS {
                     crate::util::logging::log_message(format_args!(
-                        "mydb-repl replica: committed-txn tracking exceeded {} entries; \
+                        "wodenbase-repl replica: committed-txn tracking exceeded {} entries; \
                          clearing (advisory bookkeeping only)",
                         MAX_TRACKED_COMMITTED_TXNS
                     ));
@@ -904,7 +904,7 @@ mod tests {
         chunk.frame_count = 2; // lies: bytes actually hold 3 frames
         let mut applier = Applier::new(dir.path(), log, ReplicaProgress::default());
         let err = applier.apply_chunk(&chunk, "m", 1).unwrap_err();
-        assert_eq!(err.diagnostic_id(), Some("MYDB-DIAG-REPL-POISON"));
+        assert_eq!(err.diagnostic_id(), Some("WB-DIAG-REPL-POISON"));
         assert!(
             err.diagnostic_detail()
                 .is_some_and(|detail| detail.contains("frame_count mismatch")),
@@ -919,7 +919,7 @@ mod tests {
         chunk.end_lsn += 100; // lies about the last LSN
         let mut applier = Applier::new(dir.path(), log, ReplicaProgress::default());
         let err = applier.apply_chunk(&chunk, "m", 1).unwrap_err();
-        assert_eq!(err.diagnostic_id(), Some("MYDB-DIAG-REPL-POISON"));
+        assert_eq!(err.diagnostic_id(), Some("WB-DIAG-REPL-POISON"));
         assert!(
             err.diagnostic_detail()
                 .is_some_and(|detail| detail.contains("LSN range mismatch")),

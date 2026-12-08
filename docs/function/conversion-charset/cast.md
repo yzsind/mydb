@@ -46,7 +46,7 @@ Result: 42
 | DATE, TIME[(fsp)], DATETIME[(fsp)] | Temporal conversion; fsp is 0 through 6 |
 | YEAR | Year conversion with the supported YEAR domain |
 | JSON | Parse/convert a JSON document or typed scalar |
-| VECTOR(n[, datatype]) | Native mydb vector conversion; see the vector datatype reference |
+| VECTOR(n[, datatype]) | Native wodenbase vector conversion; see the vector datatype reference |
 
 The parser also maps integer type names to SIGNED, character/text aliases to
 CHAR, binary/blob aliases to BINARY, and TIMESTAMP to DATETIME. BOOLEAN casts

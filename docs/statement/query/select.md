@@ -2,7 +2,7 @@
 
 ## Description
 
-Reads tables, views, table functions, or tableless expressions and returns a result set. mydb supports CTEs/recursive CTEs, joins, subqueries, set operations, aggregation, windows, ROLLUP/CUBE/GROUPING SETS, ordering and paging, table-level time travel, and locking reads.
+Reads tables, views, table functions, or tableless expressions and returns a result set. wodenbase supports CTEs/recursive CTEs, joins, subqueries, set operations, aggregation, windows, ROLLUP/CUBE/GROUPING SETS, ordering and paging, table-level time travel, and locking reads.
 
 ## Syntax
 
@@ -35,7 +35,7 @@ Top-level `TABLE name` and `VALUES (...)` are executed as query expressions; the
 - An ordinary query is a read-only statement; `FOR UPDATE/FOR SHARE` enters the transaction lock path and requires the corresponding privileges.
 - The same SQL, schema, statistics, hints, and session semantics produce a stable physical plan; live memory pressure only adjusts operator batch sizes or spill.
 - `FOR SYSTEM_TIME AS OF expr` binds to each table; see [time travel](../../time-travel.md) for retention, prepared parameters, examples and schema-epoch boundaries. Direct user variables are not accepted as AS OF expressions.
-- Row execution is the semantic baseline; `MYDB_VECTORIZED=on|auto` can select vectorized execution; both should return the same results.
+- Row execution is the semantic baseline; `WB_VECTORIZED=on|auto` can select vectorized execution; both should return the same results.
 - Unsupported expression forms or MySQL syntax return explicit errors; execution never continues after silently dropping a clause.
 
 ## Examples
@@ -136,7 +136,7 @@ TABLESAMPLE SYSTEM (10 PERCENT) REPEATABLE (42);
 
 Direct sampling of views, CTE references, derived tables, table functions, and system tables is rejected. Base tables inside those query bodies can use TABLESAMPLE. Sampling cannot qualify an UPDATE/DELETE target. Views containing sampled sources, including nested views, are read-only and reject locking reads, UPDATE and DELETE. Index hints on sampled sources and forced index/Zone Map access hints are rejected. Unsupported `SAMPLE`, `SEED`, bucket, and sampling-offset forms also produce explicit errors.
 
-The method names and REPEATABLE clause follow SQL-standard sampling conventions. Exact `ROWS` sampling, method aliases, and omitted-method defaults are mydb extensions. MySQL 8.0 does not provide this TABLESAMPLE syntax.
+The method names and REPEATABLE clause follow SQL-standard sampling conventions. Exact `ROWS` sampling, method aliases, and omitted-method defaults are wodenbase extensions. MySQL 8.0 does not provide this TABLESAMPLE syntax.
 
 ## Related Statements
 

@@ -1,4 +1,4 @@
--- TPC-DS Query 32 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 32 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  sum(cs_ext_discount_amt)  as "excess discount amount"
 from
    catalog_sales

@@ -72,7 +72,7 @@ impl Harness {
     }
     fn request(&self, method: &str, mut params: Value) -> Request {
         params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
-            "io.modelcontextprotocol/clientInfo":{"name":"mydb-test","version":"1"},
+            "io.modelcontextprotocol/clientInfo":{"name":"wodenbase-test","version":"1"},
             "io.modelcontextprotocol/clientCapabilities":{}});
         let body = json!({"jsonrpc":"2.0","id":self.sequence.fetch_add(1,Ordering::Relaxed),"method":method,"params":params});
         let mut request = Request::builder()

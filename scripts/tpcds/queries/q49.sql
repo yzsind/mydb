@@ -1,4 +1,4 @@
--- TPC-DS Query 49 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 49 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  channel, item, return_ratio, return_rank, currency_rank from
  (select
  'web' as channel

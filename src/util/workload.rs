@@ -90,9 +90,9 @@ impl Config {
                 .unwrap_or(default)
         };
         Self {
-            enabled: !crate::util::env::is_disabled("MYDB_WORKLOAD_PRIORITY_ENABLED"),
-            high_limit: number("MYDB_WORKLOAD_HIGH_COST_LIMIT", 100.0),
-            normal_limit: number("MYDB_WORKLOAD_NORMAL_COST_LIMIT", 10_000.0),
+            enabled: !crate::util::env::is_disabled("WB_WORKLOAD_PRIORITY_ENABLED"),
+            high_limit: number("WB_WORKLOAD_HIGH_COST_LIMIT", 100.0),
+            normal_limit: number("WB_WORKLOAD_NORMAL_COST_LIMIT", 10_000.0),
         }
     }
 
@@ -310,7 +310,7 @@ pub fn global() -> &'static Arc<Scheduler> {
         let cpus = crate::util::thread_spawn::available_parallelism()
             .map(usize::from)
             .unwrap_or(4);
-        let degree = crate::util::env::var("MYDB_PARALLEL_DEGREE")
+        let degree = crate::util::env::var("WB_PARALLEL_DEGREE")
             .ok()
             .and_then(|s| s.parse().ok())
             .filter(|n| *n > 0)

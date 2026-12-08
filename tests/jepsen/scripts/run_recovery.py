@@ -40,7 +40,7 @@ def is_commit(data):
     if data[4:5] != b'\x03':
         return False
     sql = data[5:]
-    # Connector/J negotiates CLIENT_QUERY_ATTRIBUTES with mydb. This harness
+    # Connector/J negotiates CLIENT_QUERY_ATTRIBUTES with wodenbase. This harness
     # binds no attributes: parameter_count=0, parameter_set_count=1.
     if sql.startswith(b'\x00\x01'):
         sql = sql[2:]
@@ -176,7 +176,7 @@ class Server:
 
     def start(self):
         self.generation += 1
-        path = self.output / f'mydb-{self.generation:02d}.log'
+        path = self.output / f'wodenbase-{self.generation:02d}.log'
         with path.open('w') as log:
             self.process = subprocess.Popen(
                 [str(self.binary), '--host', '127.0.0.1', '--port', str(self.port)],
@@ -184,8 +184,8 @@ class Server:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
-                raise RuntimeError(f'mydb exited; see {path}')
-            if f'mydb listening on 127.0.0.1:{self.port}' in path.read_text(errors='replace'):
+                raise RuntimeError(f'wodenbase exited; see {path}')
+            if f'wodenbase listening on 127.0.0.1:{self.port}' in path.read_text(errors='replace'):
                 return
             time.sleep(.05)
         raise TimeoutError(f'recovery startup timeout; see {path}')
@@ -200,13 +200,13 @@ class Server:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/mydb', help='mydb binary (default: target/release/mydb)')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/wodenbase', help='wodenbase binary (default: target/release/wodenbase)')
     parser.add_argument('--lein', default=os.environ.get('LEIN', 'lein'))
     parser.add_argument('--output', type=Path, help='artifact directory (default: /tmp/mydb/jepsen/runs/<UTC timestamp>-recovery-<id>)')
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
-        parser.error('build mydb first: cargo build --release --bin mydb')
+        parser.error('build wodenbase first: cargo build --release --bin wodenbase')
     java, lein = shutil.which('java'), shutil.which(args.lein)
     if not java or not lein:
         parser.error('Java and Leiningen are required')
@@ -218,10 +218,10 @@ def main():
     classpath = subprocess.check_output([lein, 'classpath'], cwd=PROJECT, text=True, timeout=300).strip()
     classpath = os.pathsep.join(str((PROJECT / p).resolve()) if not Path(p).is_absolute() else p
                                for p in classpath.split(os.pathsep))
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MYDB_')}
-    env.update(MYDB_DATA_DIR=str(output / 'data'), MYDB_ROOT_PASSWORD='root',
-               MYDB_DURABILITY='strict', MYDB_MEMORY_TARGET='1000',
-               JEPSEN_MYDB_PASSWORD='root', RUST_BACKTRACE='1')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('WB_')}
+    env.update(WB_DATA_DIR=str(output / 'data'), WB_ROOT_PASSWORD='root',
+               WB_DURABILITY='strict', WB_MEMORY_TARGET='1000',
+               JEPSEN_WB_PASSWORD='root', RUST_BACKTRACE='1')
     with binary.open('rb') as file:
         binary_hash = hashlib.file_digest(file, 'sha256').hexdigest()
     manifest = {'binary': str(binary), 'binary_sha256': binary_hash, 'durability': 'strict',
@@ -245,7 +245,7 @@ def main():
         with (output / 'console.log').open('w') as log:
             worker = subprocess.Popen(
                 [java, '-Xmx2g', '-Djava.awt.headless=true', '-cp', classpath,
-                 'clojure.main', '-m', 'mydb.recovery', str(proxy.port), str(output)],
+                 'clojure.main', '-m', 'wodenbase.recovery', str(proxy.port), str(output)],
                 cwd=output, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=log, start_new_session=True)
             # Raw pipe reads avoid TextIO buffering hiding already-read control lines.

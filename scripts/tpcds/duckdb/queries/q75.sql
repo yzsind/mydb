@@ -1,4 +1,4 @@
--- TPC-DS Query 75 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 75 (adapted for DuckDB from the wodenbase suite)
 WITH all_sales AS (
  SELECT d_year
        ,i_brand_id

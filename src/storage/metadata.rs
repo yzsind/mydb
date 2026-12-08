@@ -20,7 +20,7 @@ fn limit(kind: u16) -> usize {
 
 fn crc(kind: u16, version: u16) -> crc32fast::Hasher {
     let mut crc = crc32fast::Hasher::new();
-    crc.update(b"MYDBMETA1\0");
+    crc.update(b"WBMETA1\0");
     crc.update(&kind.to_le_bytes());
     crc.update(&version.to_le_bytes());
     crc.update(&0u64.to_le_bytes());
@@ -54,7 +54,7 @@ pub(crate) fn write<W: Write, T: Serialize>(
     version: u16,
     value: &T,
 ) -> serde_json::Result<()> {
-    write!(out, "{{\"magic\":\"MYDBMETA1\",\"kind\":{kind},\"version\":{version},\"required_features\":0,\"payload\":")
+    write!(out, "{{\"magic\":\"WBMETA1\",\"kind\":{kind},\"version\":{version},\"required_features\":0,\"payload\":")
         .map_err(serde_json::Error::io)?;
     let mut payload = PayloadWriter {
         out: &mut out,
@@ -105,7 +105,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
     let envelope: Envelope<'_> = serde_json::from_slice(bytes)?;
     let mut checksum = crc(kind, version);
     checksum.update(envelope.payload.get().as_bytes());
-    if envelope.magic != "MYDBMETA1"
+    if envelope.magic != "WBMETA1"
         || envelope.kind != kind
         || envelope.version != version
         || envelope.required_features != 0
@@ -149,7 +149,12 @@ mod tests {
         .unwrap();
         golden!("replication-role", &bytes);
         assert_eq!(
-            decode::<crate::repl::role::RoleState>(ROLE, 3, &bytes).unwrap(),
+            decode::<crate::repl::role::RoleState>(
+                ROLE,
+                crate::storage::format_versions::NATIVE_REPLICATION_METADATA_VERSION as u16,
+                &bytes
+            )
+            .unwrap(),
             role
         );
         let progress = crate::repl::replica::progress::ReplicaProgress {
@@ -170,7 +175,12 @@ mod tests {
         .unwrap();
         golden!("replication-progress", &bytes);
         assert_eq!(
-            decode::<crate::repl::replica::progress::ReplicaProgress>(PROGRESS, 1, &bytes).unwrap(),
+            decode::<crate::repl::replica::progress::ReplicaProgress>(
+                PROGRESS,
+                crate::storage::format_versions::REPLICA_PROGRESS_VERSION,
+                &bytes
+            )
+            .unwrap(),
             progress
         );
         let slot = crate::repl::master::slot::SlotState::new(role.node_uuid, 17);
@@ -182,7 +192,12 @@ mod tests {
         .unwrap();
         golden!("replication-slot", &bytes);
         assert_eq!(
-            decode::<crate::repl::master::slot::SlotState>(SLOT, 1, &bytes).unwrap(),
+            decode::<crate::repl::master::slot::SlotState>(
+                SLOT,
+                crate::storage::format_versions::REPLICATION_SLOT_VERSION,
+                &bytes
+            )
+            .unwrap(),
             slot
         );
     }

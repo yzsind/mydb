@@ -62,10 +62,10 @@ pub const CLIENT_OPTIONAL_RESULTSET_METADATA: u32 = 0x0200_0000;
 pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x0400_0000;
 /// Each COM_QUERY / COM_STMT_EXECUTE carries a leading query-attribute
 /// block (parameter_count + null bitmap + types + values + names).
-/// mydb accepts and silently discards the attributes — Connector/J
+/// wodenbase accepts and silently discards the attributes — Connector/J
 /// 8.0.26+ advertises this bit unconditionally, and refusing it would
 /// force a connector downgrade; the values themselves (used by
-/// `mysql_query_attribute_string()`) have no SQL surface in mydb yet.
+/// `mysql_query_attribute_string()`) have no SQL surface in wodenbase yet.
 pub const CLIENT_QUERY_ATTRIBUTES: u32 = 0x0800_0000;
 pub const CLIENT_MULTI_FACTOR_AUTHENTICATION: u32 = 0x1000_0000;
 
@@ -264,7 +264,7 @@ pub const AUTH_PLUGIN_DATA_LEN: usize = 20;
 /// [`generate_auth_nonce`] stored on the session, so a captured scramble on
 /// one connection cannot be replayed on the next. Keeping a fixed value here
 /// lets the legacy verify-logic tests build a deterministic scramble.
-const LEGACY_TEST_AUTH_NONCE: &[u8] = b"mydb-auth-salt-12345";
+const LEGACY_TEST_AUTH_NONCE: &[u8] = b"wodenbase-auth-salt-12345";
 
 pub fn auth_plugin_data() -> &'static [u8] {
     LEGACY_TEST_AUTH_NONCE
@@ -404,7 +404,7 @@ pub fn server_capabilities(ssl_supported: bool) -> u32 {
     }
     // Compression capabilities are gated independently so an operator
     // can roll out zstd (mysql 8.4+ CLI default) without the legacy
-    // zlib path, or vice versa. `MYDB_COMPRESS_PROTOCOL=off` kills
+    // zlib path, or vice versa. `WB_COMPRESS_PROTOCOL=off` kills
     // both simultaneously and is the safe kill switch for any client
     // that misbehaves on the compressed path.
     if crate::mysql::packet::compression_protocol_enabled() {
@@ -2031,7 +2031,7 @@ pub struct ParsedQueryAttributes<'a> {
 /// returning the SQL byte slice. When the capability is negotiated, the
 /// wire layout is `[lenenc parameter_count][lenenc parameter_set_count]
 /// (+ optional null_bitmap / types / names / values when count > 0) +
-/// [SQL bytes]`. mydb has no SQL-surface for query attributes today, so
+/// [SQL bytes]`. wodenbase has no SQL-surface for query attributes today, so
 /// the block is parsed for protocol compliance and the values are
 /// dropped. `payload` must NOT include the leading `0x03` command byte.
 ///
@@ -2327,7 +2327,7 @@ pub(super) fn parse_stmt_execute_with_long_data(
     // Reading it whenever query attributes are negotiated matches both
     // clients; gating on 0x08 misreads the python connector's packet
     // (count byte parsed as the null bitmap → new_params_bound reads 0
-    // → spurious "without cached parameter types"). mydb has no SQL
+    // → spurious "without cached parameter types"). wodenbase has no SQL
     // surface for query attributes, so any extra params beyond the
     // statement's own appear as trailing values the bind loop discards.
     let effective_param_count = if with_query_attributes && cursor.remaining() != 0 {
@@ -2383,7 +2383,7 @@ pub(super) fn parse_stmt_execute_with_long_data(
             let unsigned = cursor.read_u8()? != 0;
             // CLIENT_QUERY_ATTRIBUTES adds a lenenc parameter_name per
             // param between the type pair and the value loop. We read
-            // and discard it (mydb has no `mysql_query_attribute_string`
+            // and discard it (wodenbase has no `mysql_query_attribute_string`
             // surface yet).
             if with_query_attributes {
                 let name = cursor.read_lenenc_bytes()?;
@@ -4039,7 +4039,7 @@ mod tests {
         // Clients advertising CLIENT_ZSTD_COMPRESSION_ALGORITHM append
         // a one-byte `zstd_compression_level` after the connection
         // attributes block. The level is what the *client* asks the
-        // server to use for its outbound stream; mydb honours it via
+        // server to use for its outbound stream; wodenbase honours it via
         // `enable_negotiated_compression`.
         let mut payload = Vec::new();
         let flags = CLIENT_PROTOCOL_41
@@ -4550,7 +4550,7 @@ mod tests {
         // Regression: mysql-connector-python negotiates CLIENT_QUERY_ATTRIBUTES
         // and sends the lenenc parameter_count in COM_STMT_EXECUTE *without*
         // setting the PARAMETER_COUNT_AVAILABLE flag bit (flags=0x00). The real
-        // MySQL server accepts this; mydb used to gate the count read on the
+        // MySQL server accepts this; wodenbase used to gate the count read on the
         // flag, misread the count byte as the null bitmap, decode
         // new_params_bound as 0, and reject with "without cached parameter
         // types" (error 1047) — breaking every connector prepared statement.

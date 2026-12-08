@@ -31,7 +31,7 @@ impl Database {
     }
     /// Refuse to silently reinterpret an existing vector index through a
     /// different storage backend. Vector backend files are format-specific;
-    /// changing `MYDB_VECTOR_STORAGE` requires an explicit DROP+CREATE so an
+    /// changing `WB_VECTOR_STORAGE` requires an explicit DROP+CREATE so an
     /// operator cannot accidentally orphan a large graph and trigger a cold
     /// rebuild under a new format.
     fn ensure_vector_backend_compatible(

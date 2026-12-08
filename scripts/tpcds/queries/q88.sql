@@ -1,4 +1,4 @@
--- TPC-DS Query 88 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 88 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  *
 from
  (select count(*) h8_30_to_9

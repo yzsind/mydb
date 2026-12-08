@@ -6,10 +6,10 @@ Examples are independent demonstrations. Use a disposable local instance and sch
 
 ```sql
 -- This reset permanently discards only the disposable example schema.
-SET SESSION mydb_recyclebin = OFF;
+SET SESSION wb_recyclebin = OFF;
 DROP DATABASE IF EXISTS statement_examples;
 CREATE DATABASE statement_examples;
-SET SESSION mydb_recyclebin = ON;
+SET SESSION wb_recyclebin = ON;
 USE statement_examples;
 CREATE TABLE customer (
   id BIGINT PRIMARY KEY, customer_id BIGINT UNIQUE,

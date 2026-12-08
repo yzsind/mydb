@@ -27,7 +27,7 @@ Modifies table structure, constraints, indexes, partitions, and table options.
 
 - `FORCE` performs a physical rebuild through the COPY generation pipeline. It preserves the logical definition and data; unsupported storage/lock combinations fail explicitly.
 - Supported actions are strictly validated by the executor; unknown actions return 1235/1064 and are never silently dropped.
-- Online DDL uses jobs to manage progress; COPY uses a shadow generation, and online index builds retain the heap while building private trees or ANN graphs. Progress can be monitored through information_schema.MYDB_DDL_JOBS.
+- Online DDL uses jobs to manage progress; COPY uses a shadow generation, and online index builds retain the heap while building private trees or ANN graphs. Progress can be monitored through information_schema.WB_DDL_JOBS.
 - `ADD INDEX` and `ADD UNIQUE INDEX` support a trailing `WHERE <expr>` for [partial membership](../../partial-indexes.md), including the supported special-index families. The index method still determines online/locking support. Renaming a predicate column rewrites its references; drop dependent indexes before dropping that column.
 - `ADD PRIMARY KEY` supports DML during the build phase by default and also accepts `ALGORITHM=INPLACE, LOCK=NONE`; prepare and publish use brief writer barriers that allow readers. It can be built together with regular and unique BTREE indexes, all published together once every validation passes.
 - `ADD PRIMARY KEY`, `ADD UNIQUE INDEX`, and `ADD INDEX` accept `GLOBAL` after the key list on a persistent partitioned table. A two-action `DROP INDEX ..., ADD INDEX ... GLOBAL` (or `LOCAL`) can replace the scope atomically. `DROP PRIMARY KEY, ADD PRIMARY KEY (...) GLOBAL` follows the same rule. The old index and its constraints apply until the replacement is published. [Global index maintenance](create-index.md#behavior-and-limitations)
@@ -69,7 +69,7 @@ INSTANT is only available for implemented metadata actions; it is not a synonym 
 
 Requires ALTER on the table. Foreign-key addition also requires REFERENCES; RENAME uses DROP on source and CREATE+INSERT on destination in addition to ALTER. The ordinary persistent ALTER is an implicit-commit boundary. All actions are checked before choosing an atomic publication path; an error does not establish that earlier user DML remains pending.
 
-DDL can wait for long transactions at preparation or publication even with LOCK=NONE. Online partition operations admit new reads and writes while waiting for a long-lived metadata lock holder to finish. Track supported jobs through information_schema.MYDB_DDL_JOBS and CANCEL DDL JOB. A cancellation accepted before finalization prevents publication; poll the job for its terminal result. Snapshot readers can receive 1412 after physical generation replacement and must reopen their transaction. See [limits](../../limits.md) for naming/enforcement boundaries.
+DDL can wait for long transactions at preparation or publication even with LOCK=NONE. Online partition operations admit new reads and writes while waiting for a long-lived metadata lock holder to finish. Track supported jobs through information_schema.WB_DDL_JOBS and CANCEL DDL JOB. A cancellation accepted before finalization prevents publication; poll the job for its terminal result. Snapshot readers can receive 1412 after physical generation replacement and must reopen their transaction. See [limits](../../limits.md) for naming/enforcement boundaries.
 
 ## Examples
 

@@ -22,7 +22,7 @@ pub(crate) fn with_failure<T>(stage: &'static str, action: impl FnOnce() -> T) -
 }
 #[cfg(test)]
 pub(crate) fn hit(stage: &str) -> Result<(), QueryError> {
-    if std::env::var("MYDB_AI_TEST_CRASH_STAGE").ok().as_deref() == Some(stage) {
+    if std::env::var("WB_AI_TEST_CRASH_STAGE").ok().as_deref() == Some(stage) {
         std::process::exit(74);
     }
     if FAILURE.with(|value| value.get() == stage) {

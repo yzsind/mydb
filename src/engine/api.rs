@@ -319,7 +319,7 @@ pub const SQL_MODE_NO_UNSIGNED_SUBTRACTION: u16 = 1 << 7;
 pub const SQL_MODE_NO_AUTO_VALUE_ON_ZERO: u16 = 1 << 8;
 /// `ANSI_QUOTES`: `"..."` becomes an identifier delimiter (like backticks)
 /// rather than a string literal. Parser-time bit — consumed by
-/// `MydbDialect` via the parser thread-local so the SQL text tokenizes
+/// `WbDialect` via the parser thread-local so the SQL text tokenizes
 /// differently from the moment sqlparser sees it.
 pub const SQL_MODE_ANSI_QUOTES: u16 = 1 << 9;
 /// `NO_BACKSLASH_ESCAPES`: backslash inside string literals is a literal
@@ -476,7 +476,7 @@ pub(crate) fn retain_statement_warnings(mut keep: impl FnMut(&SqlWarning) -> boo
 //
 // MySQL 8.0 guarantees NOW() / CURRENT_TIMESTAMP / CURDATE() / CURTIME()
 // / UNIX_TIMESTAMP() return the same value for every call within one
-// statement — mydb used to re-read `chrono::Utc::now()` on each call,
+// statement — wodenbase used to re-read `chrono::Utc::now()` on each call,
 // producing microsecond drift. We cache the first read in a
 // thread-local and invalidate at every statement boundary (same hook
 // as clear_statement_warnings). SYSDATE() bypasses the freeze, per
@@ -2140,7 +2140,7 @@ pub trait QueryEngine: Send + Sync + 'static {
     fn notify_lock_waiters_for_kill(&self) {}
 
     /// Snapshot of the engine's statement cache, if any. Used by
-    /// `SHOW ENGINE MYDB STATUS` for observability.
+    /// `SHOW ENGINE WB STATUS` for observability.
     fn statement_cache_stats(&self) -> Option<CacheStats> {
         None
     }
@@ -2406,7 +2406,7 @@ pub trait QueryEngine: Send + Sync + 'static {
     }
 
     fn protocol_temp_dir(&self) -> std::path::PathBuf {
-        std::env::temp_dir().join("mydb-protocol")
+        std::env::temp_dir().join("wodenbase-protocol")
     }
 
     fn shutdown(&self) -> Result<(), QueryError> {
@@ -2774,7 +2774,7 @@ pub struct SessionContext {
     /// child-side existence checks and parent-side cascades are skipped
     /// for this session's DML (re-enabling does not retro-validate).
     pub foreign_key_checks: bool,
-    /// MySQL `sql_log_off` session variable. mydb applies it to the
+    /// MySQL `sql_log_off` session variable. wodenbase applies it to the
     /// general query log only; diagnostic slow/error logs remain controlled
     /// by their own global switches.
     pub sql_log_off: bool,
@@ -2784,14 +2784,14 @@ pub struct SessionContext {
     /// so dumps can be loaded back without re-replicating; we need to
     /// honour that path. Default ON (true).
     pub sql_log_bin: bool,
-    /// mydb extension: when false, append-only writes to newly allocated
+    /// wodenbase extension: when false, append-only writes to newly allocated
     /// storage may use the crash-safe reduced-redo protocol. Transaction
     /// boundaries, undo and in-place page changes remain WAL protected.
     pub redo_enabled: bool,
     /// MySQL 8.0 `group_concat_max_len` session variable. Caps the byte
     /// length of `GROUP_CONCAT` output; the joined string is truncated
     /// at a UTF-8 codepoint boundary once it grows past this many bytes.
-    /// MySQL's documented default is 1024; mydb mirrors it. Setting this
+    /// MySQL's documented default is 1024; wodenbase mirrors it. Setting this
     /// per session lets BI tools and connectors raise the cap when they
     /// expect long concatenations.
     pub group_concat_max_len: u64,
@@ -2895,8 +2895,8 @@ pub struct SessionContext {
 #[derive(Debug, Clone)]
 pub struct SessionSysVarState {
     /// Explicit lossy, read-only heap export; never inherited by other sessions.
-    pub mydb_skip_corrupt_pages: bool,
-    pub mydb_recyclebin: Option<bool>,
+    pub wb_skip_corrupt_pages: bool,
+    pub wb_recyclebin: Option<bool>,
     pub max_error_count: u64,
     pub auto_increment_increment: u64,
     pub auto_increment_offset: u64,
@@ -2912,7 +2912,7 @@ pub struct SessionSysVarState {
     /// Per-session UNIQUE-key enforcement toggle (`SET unique_checks = 0`
     /// is the canonical bulk-load shortcut).
     pub unique_checks: bool,
-    /// `innodb_strict_mode` compatibility value. mydb has no InnoDB
+    /// `innodb_strict_mode` compatibility value. wodenbase has no InnoDB
     /// execution semantics, but clients expect this dynamic variable to be
     /// session-scoped and to round-trip after SET.
     pub innodb_strict_mode: bool,
@@ -2926,7 +2926,7 @@ pub struct SessionSysVarState {
     pub max_execution_time_ms: u64,
     /// `sql_quote_show_create`: backtick identifiers in SHOW CREATE.
     pub sql_quote_show_create: bool,
-    /// GIPK metadata visibility preference. mydb does not generate GIPKs;
+    /// GIPK metadata visibility preference. wodenbase does not generate GIPKs;
     /// explicit primary keys and invisible columns remain user metadata.
     pub show_gipk_in_create_table_and_information_schema: bool,
     /// `sql_notes`: accumulate NOTE-level warnings.
@@ -2938,12 +2938,12 @@ pub struct SessionSysVarState {
     /// Maximum estimated relation size when sql_big_selects is disabled.
     pub max_join_size: u64,
     /// `sql_buffer_result`: force materialisation of SELECT into tmp.
-    /// mydb advisory; default OFF.
+    /// wodenbase advisory; default OFF.
     pub sql_buffer_result: bool,
     /// `sql_auto_is_null`: legacy MySQL 4.x compat. Default OFF.
     pub sql_auto_is_null: bool,
     /// Prefer spill-backed implementations for internal temporary results.
-    /// Operators remain governed by MYDB_MEMORY_TARGET in either mode; this
+    /// Operators remain governed by WB_MEMORY_TARGET in either mode; this
     /// compatibility flag may force an earlier spill but never changes the
     /// selected physical plan or SQL result.
     pub big_tables: bool,
@@ -2958,7 +2958,7 @@ pub struct SessionSysVarState {
     /// substring scan on the hot path.
     pub use_invisible_indexes: bool,
     /// `optimizer_trace` / `optimizer_trace_offset` / `optimizer_trace_limit` —
-    /// session-level dump knobs. mydb keeps them as text only.
+    /// session-level dump knobs. wodenbase keeps them as text only.
     pub optimizer_trace: String,
     /// Session time zone — `SYSTEM` or `±HH:MM` or a named zone.
     /// Functions like `NOW()` honour it once Phase 2 time-zone work
@@ -2980,15 +2980,15 @@ pub struct SessionSysVarState {
     /// to `LOAD DATA` are interpreted. Default `binary`.
     pub character_set_filesystem: String,
     /// `default_storage_engine` / `default_tmp_storage_engine` — purely
-    /// for ORM compatibility (mydb has one engine).
+    /// for ORM compatibility (wodenbase has one engine).
     pub default_storage_engine: String,
     pub default_tmp_storage_engine: String,
     /// MySQL's choice between the TempTable and MEMORY implementations for
-    /// internal temporary tables. mydb's operators use their own governed
+    /// internal temporary tables. wodenbase's operators use their own governed
     /// spill implementation, but retaining the session value keeps the
     /// compatibility variable truthful and available for future routing.
     pub internal_tmp_mem_storage_engine: String,
-    /// `range_optimizer_max_mem_size` — advisory, mydb doesn't gate on it.
+    /// `range_optimizer_max_mem_size` — advisory, wodenbase doesn't gate on it.
     pub range_optimizer_max_mem_size: u64,
     /// Maximum age of INFORMATION_SCHEMA statistics in seconds. Metadata reads
     /// currently bypass any expiry cache and always consult the storage engine.
@@ -3053,53 +3053,53 @@ pub struct SessionSysVarState {
     /// `query_alloc_block_size` / `query_prealloc_size` — advisory.
     pub query_alloc_block_size: u64,
     pub query_prealloc_size: u64,
-    /// `mydb_hnsw_ef_search` — base candidate-pool size for KNN over an
+    /// `wb_hnsw_ef_search` — base candidate-pool size for KNN over an
     /// HNSW index. Effective value at plan time is
     /// `max(ef_search, k * ef_dynamic_factor)`. Per-query
     /// `/*+ HNSW_EF(n) */` overrides this. Default 64.
-    pub mydb_hnsw_ef_search: u64,
-    /// `mydb_hnsw_ef_dynamic_factor` — multiplier that scales `ef_search`
+    pub wb_hnsw_ef_search: u64,
+    /// `wb_hnsw_ef_dynamic_factor` — multiplier that scales `ef_search`
     /// with the user's `LIMIT k`. Set to 0 to disable scaling. Default 2.
-    pub mydb_hnsw_ef_dynamic_factor: u64,
-    /// `mydb_hnsw_iterative_scan` — filter-aware widening policy when a
+    pub wb_hnsw_ef_dynamic_factor: u64,
+    /// `wb_hnsw_iterative_scan` — filter-aware widening policy when a
     /// residual WHERE drops candidates below k:
     /// * `off` — single pass, accept short results.
     /// * `relaxed_order` — widen aggressively, do not preserve distance order beyond k.
     /// * `strict_order` — widen and re-sort to keep strict ascending distance order (default).
-    pub mydb_hnsw_iterative_scan: String,
-    /// Distinguishes an explicit `SET mydb_hnsw_ef_search = 64` from the
+    pub wb_hnsw_iterative_scan: String,
+    /// Distinguishes an explicit `SET wb_hnsw_ef_search = 64` from the
     /// untouched built-in default, so it can override a per-index `EF_SEARCH`.
-    pub mydb_hnsw_ef_search_explicit: bool,
-    /// `mydb_hnsw_max_scan_tuples` — iterative-scan upper bound on the
+    pub wb_hnsw_ef_search_explicit: bool,
+    /// `wb_hnsw_max_scan_tuples` — iterative-scan upper bound on the
     /// candidate pool. Default 20000.
-    pub mydb_hnsw_max_scan_tuples: u64,
-    /// `mydb_hnsw_brute_threshold` — table row-count threshold below
+    pub wb_hnsw_max_scan_tuples: u64,
+    /// `wb_hnsw_brute_threshold` — table row-count threshold below
     /// which the planner skips HNSW and falls back to brute (seq scan +
     /// sort). Default 10000.
-    pub mydb_hnsw_brute_threshold: u64,
-    /// `mydb_hnsw_brute_filter_rows` — estimated filter-output row
+    pub wb_hnsw_brute_threshold: u64,
+    /// `wb_hnsw_brute_filter_rows` — estimated filter-output row
     /// count below which the planner skips HNSW. Default 1000.
-    pub mydb_hnsw_brute_filter_rows: u64,
-    /// `mydb_ivf_nprobe` — number of inverted-file cells an IVF KNN query
+    pub wb_hnsw_brute_filter_rows: u64,
+    /// `wb_ivf_nprobe` — number of inverted-file cells an IVF KNN query
     /// probes. Query-time effort knob (the IVF analogue of `ef_search`).
     /// Per-query `/*+ IVF_NPROBE(n) */` and a per-index `NPROBE=` override
     /// this. Default 8.
-    pub mydb_ivf_nprobe: u64,
+    pub wb_ivf_nprobe: u64,
     /// Distinguishes an explicit `SET ... = 8` from the untouched built-in
     /// default, so it can override a per-index `NPROBE` of another value.
-    pub mydb_ivf_nprobe_explicit: bool,
+    pub wb_ivf_nprobe_explicit: bool,
     /// Exact heap rerank pool multiplier, independent of `nprobe`.
-    pub mydb_vector_query_cache: bool,
-    pub mydb_ivf_rerank_mult: u64,
-    pub mydb_ivf_rerank_mult_explicit: bool,
-    pub mydb_hnsw_rerank_mult: u64,
-    pub mydb_hnsw_rerank_mult_explicit: bool,
+    pub wb_vector_query_cache: bool,
+    pub wb_ivf_rerank_mult: u64,
+    pub wb_ivf_rerank_mult_explicit: bool,
+    pub wb_hnsw_rerank_mult: u64,
+    pub wb_hnsw_rerank_mult_explicit: bool,
     /// IVF-specific iterative widening policy.
-    pub mydb_ivf_iterative_scan: String,
+    pub wb_ivf_iterative_scan: String,
     /// IVF-specific tuple budget across iterative candidate widening.
-    pub mydb_ivf_max_scan_tuples: u64,
+    pub wb_ivf_max_scan_tuples: u64,
     /// Session override for executor worker parallelism.
-    pub mydb_parallel_degree: u64,
+    pub wb_parallel_degree: u64,
 }
 
 impl Default for SessionSysVarState {
@@ -3108,8 +3108,8 @@ impl Default for SessionSysVarState {
             crate::engine::sysvar::builtin::charset::server_charset_defaults();
         const RAND_MAX: u64 = 0x3FFF_FFFF;
         Self {
-            mydb_recyclebin: None,
-            mydb_skip_corrupt_pages: false,
+            wb_recyclebin: None,
+            wb_skip_corrupt_pages: false,
             max_error_count: crate::engine::sysvar::builtin::orm_stubs::max_error_count(),
             max_allowed_packet:
                 crate::engine::sysvar::builtin::connection::max_allowed_packet_bytes(),
@@ -3196,23 +3196,23 @@ impl Default for SessionSysVarState {
             // override so operators can pin defaults at startup and tests
             // can scope an override with `crate::util::env::with_vars`.
             // The env names match the GUC table in CLAUDE.md.
-            mydb_hnsw_ef_search: hnsw_env_u64("MYDB_HNSW_EF_SEARCH", 64),
-            mydb_hnsw_ef_dynamic_factor: hnsw_env_u64("MYDB_HNSW_EF_DYNAMIC_FACTOR", 2),
-            mydb_hnsw_iterative_scan: hnsw_env_iterative(),
-            mydb_hnsw_ef_search_explicit: false,
-            mydb_hnsw_max_scan_tuples: hnsw_env_u64("MYDB_HNSW_MAX_SCAN_TUPLES", 20_000),
-            mydb_hnsw_brute_threshold: hnsw_env_u64("MYDB_HNSW_BRUTE_THRESHOLD", 10_000),
-            mydb_hnsw_brute_filter_rows: hnsw_env_u64("MYDB_HNSW_BRUTE_FILTER_ROWS", 1_000),
-            mydb_ivf_nprobe: hnsw_env_u64("MYDB_IVF_NPROBE", 8),
-            mydb_ivf_nprobe_explicit: false,
-            mydb_vector_query_cache: true,
-            mydb_ivf_rerank_mult: 4,
-            mydb_ivf_rerank_mult_explicit: false,
-            mydb_hnsw_rerank_mult: 4,
-            mydb_hnsw_rerank_mult_explicit: false,
-            mydb_ivf_iterative_scan: vector_env_iterative("MYDB_IVF_ITERATIVE_SCAN"),
-            mydb_ivf_max_scan_tuples: hnsw_env_u64("MYDB_IVF_MAX_SCAN_TUPLES", 20_000),
-            mydb_parallel_degree: u64::from(crate::planner::default_parallel_degree()),
+            wb_hnsw_ef_search: hnsw_env_u64("WB_HNSW_EF_SEARCH", 64),
+            wb_hnsw_ef_dynamic_factor: hnsw_env_u64("WB_HNSW_EF_DYNAMIC_FACTOR", 2),
+            wb_hnsw_iterative_scan: hnsw_env_iterative(),
+            wb_hnsw_ef_search_explicit: false,
+            wb_hnsw_max_scan_tuples: hnsw_env_u64("WB_HNSW_MAX_SCAN_TUPLES", 20_000),
+            wb_hnsw_brute_threshold: hnsw_env_u64("WB_HNSW_BRUTE_THRESHOLD", 10_000),
+            wb_hnsw_brute_filter_rows: hnsw_env_u64("WB_HNSW_BRUTE_FILTER_ROWS", 1_000),
+            wb_ivf_nprobe: hnsw_env_u64("WB_IVF_NPROBE", 8),
+            wb_ivf_nprobe_explicit: false,
+            wb_vector_query_cache: true,
+            wb_ivf_rerank_mult: 4,
+            wb_ivf_rerank_mult_explicit: false,
+            wb_hnsw_rerank_mult: 4,
+            wb_hnsw_rerank_mult_explicit: false,
+            wb_ivf_iterative_scan: vector_env_iterative("WB_IVF_ITERATIVE_SCAN"),
+            wb_ivf_max_scan_tuples: hnsw_env_u64("WB_IVF_MAX_SCAN_TUPLES", 20_000),
+            wb_parallel_degree: u64::from(crate::planner::default_parallel_degree()),
         }
     }
 }
@@ -3248,7 +3248,7 @@ fn hnsw_env_u64_uncached(name: &str, default: u64) -> u64 {
 }
 
 fn hnsw_env_iterative() -> String {
-    vector_env_iterative("MYDB_HNSW_ITERATIVE_SCAN")
+    vector_env_iterative("WB_HNSW_ITERATIVE_SCAN")
 }
 
 fn vector_env_iterative(name: &str) -> String {
@@ -3261,16 +3261,16 @@ fn vector_env_iterative(name: &str) -> String {
 
 pub(crate) fn default_optimizer_switch() -> &'static str {
     // MySQL 8.0 flag list in canonical order. Honesty rule: a flag
-    // defaults to `on` only when mydb actually performs the behaviour —
+    // defaults to `on` only when wodenbase actually performs the behaviour —
     // skip_scan is not implemented yet and therefore remains honest `off`.
     // Index Merge is implemented by the planner/executor and follows the
     // MySQL 8.0 default-on surface. `index_condition_pushdown` is also real:
     // executor pre-filters index entries before the heap lookup
-    // (`read_plan_table_ids_range_icp`, gated by `MYDB_ICP_DISABLE`), so it
-    // is reported `on` to match both MySQL and mydb's actual behaviour.
+    // (`read_plan_table_ids_range_icp`, gated by `WB_ICP_DISABLE`), so it
+    // is reported `on` to match both MySQL and wodenbase's actual behaviour.
     // `use_invisible_indexes` is the only flag whose *toggle* the planner
     // consults (via `InvisibleIndexScope`); the rest describe capabilities
-    // mydb performs but does not expose a runtime on/off switch for.
+    // wodenbase performs but does not expose a runtime on/off switch for.
     "index_merge=on,index_merge_union=on,index_merge_sort_union=on,\
      index_merge_intersection=on,engine_condition_pushdown=on,\
      index_condition_pushdown=on,mrr=on,mrr_cost_based=on,block_nested_loop=on,\
@@ -3718,7 +3718,7 @@ impl SessionContext {
             foreign_key_checks: true,
             sql_log_off: false,
             sql_log_bin: true,
-            redo_enabled: crate::engine::sysvar::builtin::mydb_storage::global_redo_enabled(),
+            redo_enabled: crate::engine::sysvar::builtin::wb_storage::global_redo_enabled(),
             group_concat_max_len: 1024,
             sql_mode,
             temporal_sql_mode_bits,

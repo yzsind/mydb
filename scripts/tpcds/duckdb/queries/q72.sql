@@ -1,4 +1,4 @@
--- TPC-DS Query 72 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 72 (adapted for DuckDB from the wodenbase suite)
 select  i_item_desc
       ,w_warehouse_name
       ,d1.d_week_seq

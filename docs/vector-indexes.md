@@ -137,7 +137,7 @@ instead of widening the calibration for every other vector. Paged FLOAT32 HNSW
 indexes whose data fails that test navigate on a per-dimension 8-bit scan code
 instead (ranges clipped to the mean ± 8 standard deviations per axis); rows
 whose code residual is too large keep exact navigation, and the final candidate
-pool is always rescored exactly. `MYDB_HNSW_NAV_CODE=0` disables the scan code.
+pool is always rescored exactly. `WB_HNSW_NAV_CODE=0` disables the scan code.
 
 Eligible single-table distance ordering can use KNN truncation. JOIN,
 aggregation, DISTINCT and window queries retain their complete relational
@@ -163,22 +163,22 @@ This priority resolves the **base** HNSW ef. Dynamic scaling still applies
 after a hint, explicit SET, or index default has selected that base. With
 base ef=128, LIMIT 100 and the default dynamic factor of 2, the initial
 effective ef is 200. To keep the initial breadth at 128, set
-`mydb_hnsw_ef_dynamic_factor=0` as well as `mydb_hnsw_ef_search=128`.
+`wb_hnsw_ef_dynamic_factor=0` as well as `wb_hnsw_ef_search=128`.
 Filter/visibility-driven iterative scans can subsequently widen the search.
 Ef controls the retained search frontier; it is not a count or hard limit
 on all distance evaluations or physical page reads.
 
 | Session variable | Default | Effect |
 | --- | --- | --- |
-| `mydb_hnsw_ef_search` | 64 | Base HNSW search breadth |
-| `mydb_hnsw_ef_dynamic_factor` | 2 | Initial effective ef is `max(base ef, factor*k, k)`; 0 disables scaling |
-| `mydb_ivf_nprobe` | 8 | IVF lists to probe, clamped to `1..nlist` at execution |
-| `mydb_vector_query_cache` | ON | Allow this session to read and populate repeated-query candidate caches for IVF and HNSW |
-| `mydb_hnsw_rerank_mult`, `mydb_ivf_rerank_mult` | 4 | Candidate multiplier; explicit SET overrides index `rerank_mult`, range 1..1024 |
-| `mydb_hnsw_iterative_scan`, `mydb_ivf_iterative_scan` | strict_order | `off`, `relaxed_order`, or `strict_order`. Controls candidate widening after filters or visibility checks remove rows. SQL output follows `ORDER BY` in every mode |
-| `mydb_hnsw_max_scan_tuples`, `mydb_ivf_max_scan_tuples` | 20000 | Iterative candidate budget; 0 disables this configured cap |
-| `mydb_hnsw_brute_threshold` | 10000 | Small-table threshold for automatic exact scanning |
-| `mydb_hnsw_brute_filter_rows` | 1000 | Legacy filtered ANN row threshold; eligible `FilteredVectorTopK` queries use the adaptive cost model |
+| `wb_hnsw_ef_search` | 64 | Base HNSW search breadth |
+| `wb_hnsw_ef_dynamic_factor` | 2 | Initial effective ef is `max(base ef, factor*k, k)`; 0 disables scaling |
+| `wb_ivf_nprobe` | 8 | IVF lists to probe, clamped to `1..nlist` at execution |
+| `wb_vector_query_cache` | ON | Allow this session to read and populate repeated-query candidate caches for IVF and HNSW |
+| `wb_hnsw_rerank_mult`, `wb_ivf_rerank_mult` | 4 | Candidate multiplier; explicit SET overrides index `rerank_mult`, range 1..1024 |
+| `wb_hnsw_iterative_scan`, `wb_ivf_iterative_scan` | strict_order | `off`, `relaxed_order`, or `strict_order`. Controls candidate widening after filters or visibility checks remove rows. SQL output follows `ORDER BY` in every mode |
+| `wb_hnsw_max_scan_tuples`, `wb_ivf_max_scan_tuples` | 20000 | Iterative candidate budget; 0 disables this configured cap |
+| `wb_hnsw_brute_threshold` | 10000 | Small-table threshold for automatic exact scanning |
+| `wb_hnsw_brute_filter_rows` | 1000 | Legacy filtered ANN row threshold; eligible `FilteredVectorTopK` queries use the adaptive cost model |
 
 Here `k` includes LIMIT plus OFFSET. Candidate retention also has minimum
 pool sizes and memory limits, so `rerank_mult*k` alone does not describe the
@@ -193,13 +193,13 @@ an apparently sufficient row count. The same scan budget applies; an entirely
 tied pool does not trigger this widening.
 
 ```sql
-SET SESSION mydb_hnsw_ef_search = 200;
-SET SESSION mydb_hnsw_rerank_mult = 8;
+SET SESSION wb_hnsw_ef_search = 200;
+SET SESSION wb_hnsw_rerank_mult = 8;
 EXPLAIN SELECT /*+ HNSW_EF(400) */ id
 FROM embeddings
 ORDER BY COSINE_DISTANCE(embedding, TO_VECTOR('[...]')) LIMIT 10;
 
-SET SESSION mydb_ivf_nprobe = 32;
+SET SESSION wb_ivf_nprobe = 32;
 SELECT /*+ IVF_NPROBE(64) */ id FROM embeddings
 ORDER BY JACCARD_DISTANCE(signature, TO_VECTOR('[...]', 'BINARY')) LIMIT 10;
 ```
@@ -224,7 +224,7 @@ virtual extent is not its resident working set. Use [memory diagnostics](configu
 and the identified [benchmark conditions](vector-cohere-1m-hnsw-benchmark-2026-11-24.md)
 when sizing; these representations do not change the ANN recall contract.
 
-`MYDB_VECTOR_STORAGE=memory` keeps native or compressed payloads resident.
+`WB_VECTOR_STORAGE=memory` keeps native or compressed payloads resident.
 `paged` places payloads in the shared WAL-protected vector container.
 Unquantized FLOAT32 retains its established implementation. Quantized HNSW
 uses an admitted parallel topology builder when its temporary working set fits
@@ -270,7 +270,7 @@ rejects older persistent databases; there is no automatic historical migration.
 
 The existing MySQL vector wire type and array text output are retained.
 `VECTOR_TO_BINARY` and `VECTOR_FROM_BINARY` expose explicit native payload
-I/O. ROW/FULL binlog values use the versioned `MYDBVEC2` BLOB envelope to
+I/O. ROW/FULL binlog values use the versioned `WBVEC2` BLOB envelope to
 preserve datatype and dimension.
 
 See the [vector function reference](function/vector/README.md).
@@ -421,7 +421,7 @@ SELECT INDEX_NAME, ALGORITHM, DISTANCE_METRIC, QUANTIZATION, QUANTIZATION_STATE,
        IS_LOADED, RERANK_MULTIPLIER, QUANTIZER_BYTES, COMPRESSED_BYTES,
        QUANTIZATION_EXCEPTIONS, CANDIDATES_RETURNED, HEAP_RERANKS,
        EXACT_FALLBACKS
-FROM information_schema.MYDB_VECTOR_INDEXES
+FROM information_schema.WB_VECTOR_INDEXES
 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'embeddings';
 ```
 

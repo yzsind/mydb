@@ -1,6 +1,6 @@
 //! P0-A1 phase 1 — in-process keyring backend.
 //!
-//! mydb does not yet encrypt page files / WAL at rest, but applications
+//! wodenbase does not yet encrypt page files / WAL at rest, but applications
 //! that build on the MySQL Enterprise keyring component
 //! (KEYRING_KEY_GENERATE / FETCH / STORE / REMOVE …) need somewhere to
 //! park keys. This phase exposes the same SQL surface backed by a
@@ -11,7 +11,7 @@
 //!
 //! Threat model for phase 1: this gives applications a stable API and
 //! deterministic round-trip semantics so they can build / test
-//! encryption code paths against mydb. It is NOT a hardened keystore
+//! encryption code paths against wodenbase. It is NOT a hardened keystore
 //! — keys live in process memory and are lost on restart. Documented
 //! in docs/encryption-at-rest-roadmap.md once phase 2 lands.
 

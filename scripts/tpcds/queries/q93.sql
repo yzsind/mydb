@@ -1,4 +1,4 @@
--- TPC-DS Query 93 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 93 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  ss_customer_sk
             ,sum(act_sales) sumsales
       from (select ss_item_sk

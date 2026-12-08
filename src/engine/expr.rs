@@ -781,7 +781,7 @@ fn with_seq_ctx<R>(
 
 fn seq_no_context() -> QueryError {
     crate::storage::error(
-        crate::error::catalog::MYDB_ER_SEQUENCE_CONTEXT_UNSUPPORTED,
+        crate::error::catalog::WB_ER_SEQUENCE_CONTEXT_UNSUPPORTED,
         "sequence functions (nextval/currval/lastval/setval) cannot be evaluated in this context",
     )
 }
@@ -1267,7 +1267,7 @@ fn stored_function_exists(name: &str) -> bool {
     })
 }
 
-// Sequences are a mydb extension. Their values use the ordinary object ACL:
+// Sequences are a wodenbase extension. Their values use the ordinary object ACL:
 // UPDATE advances/resets, SELECT (or UPDATE) permits reading session currval.
 fn authorize_sequence_value(
     db: &crate::storage::Database,
@@ -1522,14 +1522,14 @@ pub(crate) fn eval_setval(name: &str, value: i64, is_called: bool) -> Result<Val
     .unwrap_or_else(|| Err(seq_no_context()))
 }
 
-/// Extract a sequence name from a `nextval('s')`-style argument. mydb supports
+/// Extract a sequence name from a `nextval('s')`-style argument. wodenbase supports
 /// the portable string form (PostgreSQL's `regclass` OID form is not accepted).
 fn seq_name_arg(v: &Value) -> Result<String, QueryError> {
     crate::types::value_str(v)
         .map(|s| s.to_string())
         .ok_or_else(|| {
             crate::storage::error(
-                crate::error::catalog::MYDB_ER_INVALID_SEQUENCE,
+                crate::error::catalog::WB_ER_INVALID_SEQUENCE,
                 "sequence name argument must be a string, e.g. nextval('seq')",
             )
         })
@@ -1727,22 +1727,22 @@ fn vector_search_config_from_session(
     use crate::engine::vector::session::{HnswSessionConfig, IterativeScan};
     let s = session;
     HnswSessionConfig {
-        ef_search: s.sysvars.mydb_hnsw_ef_search,
-        ef_search_explicit: s.sysvars.mydb_hnsw_ef_search_explicit,
-        ef_dynamic_factor: s.sysvars.mydb_hnsw_ef_dynamic_factor,
-        iterative_scan: IterativeScan::from_str(&s.sysvars.mydb_hnsw_iterative_scan),
-        max_scan_tuples: s.sysvars.mydb_hnsw_max_scan_tuples,
-        brute_threshold: s.sysvars.mydb_hnsw_brute_threshold,
-        brute_filter_rows: s.sysvars.mydb_hnsw_brute_filter_rows,
-        ivf_nprobe: s.sysvars.mydb_ivf_nprobe,
-        ivf_nprobe_explicit: s.sysvars.mydb_ivf_nprobe_explicit,
-        query_cache: s.sysvars.mydb_vector_query_cache,
-        ivf_rerank_mult: s.sysvars.mydb_ivf_rerank_mult,
-        ivf_rerank_mult_explicit: s.sysvars.mydb_ivf_rerank_mult_explicit,
-        hnsw_rerank_mult: s.sysvars.mydb_hnsw_rerank_mult,
-        hnsw_rerank_mult_explicit: s.sysvars.mydb_hnsw_rerank_mult_explicit,
-        ivf_iterative_scan: IterativeScan::from_str(&s.sysvars.mydb_ivf_iterative_scan),
-        ivf_max_scan_tuples: s.sysvars.mydb_ivf_max_scan_tuples,
+        ef_search: s.sysvars.wb_hnsw_ef_search,
+        ef_search_explicit: s.sysvars.wb_hnsw_ef_search_explicit,
+        ef_dynamic_factor: s.sysvars.wb_hnsw_ef_dynamic_factor,
+        iterative_scan: IterativeScan::from_str(&s.sysvars.wb_hnsw_iterative_scan),
+        max_scan_tuples: s.sysvars.wb_hnsw_max_scan_tuples,
+        brute_threshold: s.sysvars.wb_hnsw_brute_threshold,
+        brute_filter_rows: s.sysvars.wb_hnsw_brute_filter_rows,
+        ivf_nprobe: s.sysvars.wb_ivf_nprobe,
+        ivf_nprobe_explicit: s.sysvars.wb_ivf_nprobe_explicit,
+        query_cache: s.sysvars.wb_vector_query_cache,
+        ivf_rerank_mult: s.sysvars.wb_ivf_rerank_mult,
+        ivf_rerank_mult_explicit: s.sysvars.wb_ivf_rerank_mult_explicit,
+        hnsw_rerank_mult: s.sysvars.wb_hnsw_rerank_mult,
+        hnsw_rerank_mult_explicit: s.sysvars.wb_hnsw_rerank_mult_explicit,
+        ivf_iterative_scan: IterativeScan::from_str(&s.sysvars.wb_ivf_iterative_scan),
+        ivf_max_scan_tuples: s.sysvars.wb_ivf_max_scan_tuples,
     }
 }
 
@@ -1796,7 +1796,7 @@ pub(crate) fn session_time_locale() -> &'static crate::engine::time_locale::Time
 
 /// Temporal-relevant `sql_mode` bits (see `engine::api::TEMPORAL_MODE_*`)
 /// for the active session. `0` when no session is installed — matching
-/// mydb's permissive default sql_mode.
+/// wodenbase's permissive default sql_mode.
 pub(crate) fn session_auto_increment() -> (u64, u64) {
     with_session_view(|view| match view {
         Some(SessionView::Borrowed(s)) => (
@@ -1810,7 +1810,7 @@ pub(crate) fn session_auto_increment() -> (u64, u64) {
 
 /// Temporal-relevant `sql_mode` bits (see `engine::api::TEMPORAL_MODE_*`)
 /// for the active session. `0` when no session is installed — matching
-/// mydb's permissive default sql_mode.
+/// wodenbase's permissive default sql_mode.
 pub(crate) fn session_temporal_sql_mode_bits() -> u16 {
     with_session_view(|view| view.map(|v| v.temporal_sql_mode_bits()).unwrap_or(0))
 }
@@ -1826,7 +1826,7 @@ pub(crate) fn session_join_size_limit() -> Option<u64> {
 }
 
 /// Whether the active session's `sql_mode` enables `ONLY_FULL_GROUP_BY`
-/// (P2-C2). mydb's default sql_mode is empty (permissive, hidden-first-value
+/// (P2-C2). wodenbase's default sql_mode is empty (permissive, hidden-first-value
 /// semantics); the flag is enforced only when the user explicitly sets it,
 /// matching the "empty = permissive, explicit = honoured" convention already
 /// used for the temporal strict / division-by-zero bits. Defaults to `false`
@@ -1966,7 +1966,7 @@ pub(crate) fn session_div_precision_increment() -> u8 {
 }
 
 /// Whether division by zero should raise warning 1365. MySQL's *default*
-/// sql_mode includes `ERROR_FOR_DIVISION_BY_ZERO`, so mydb's default
+/// sql_mode includes `ERROR_FOR_DIVISION_BY_ZERO`, so wodenbase's default
 /// (empty) sql_mode warns too; an explicit sql_mode without the flag
 /// stays silent — same "empty = MySQL default posture" convention as the
 /// temporal strict bit.
@@ -5722,7 +5722,7 @@ pub(crate) fn bind_column_defaults(
 fn unsupported_parsed_sql(kind: &str) -> QueryError {
     error(
         crate::error::catalog::ER_NOT_SUPPORTED_YET,
-        format!("mydb parsed this SQL but does not execute it yet: {kind}"),
+        format!("wodenbase parsed this SQL but does not execute it yet: {kind}"),
     )
 }
 
@@ -6289,8 +6289,8 @@ pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Resul
         "VERSION" => expect_arg_count(name, args, 0),
         "DATABASE" | "SCHEMA" => expect_arg_count(name, args, 0),
         "USER" | "SESSION_USER" => expect_arg_count(name, args, 0),
-        "__MYDB_RLS_GUARD" => expect_arg_count(name, args, 2),
-        "__MYDB_RLS_SETTINGS" => expect_arg_count(name, args, 2),
+        "__WB_RLS_GUARD" => expect_arg_count(name, args, 2),
+        "__WB_RLS_SETTINGS" => expect_arg_count(name, args, 2),
         "RLS_CONTEXT" => expect_arg_count(name, args, 1),
         "CURRENT_USER" => expect_arg_count(name, args, 0),
         "CURRENT_ROLE" => expect_arg_count(name, args, 0),
@@ -6623,13 +6623,13 @@ fn eval_function_inner(
                 None => "root@localhost".to_string(),
             })))
         }
-        "__MYDB_RLS_GUARD" => {
+        "__WB_RLS_GUARD" => {
             expect_arg_count(name, args, 2)?;
             let id = uint_value(&eval_arg(&args[0])?)?;
             let _guard = crate::engine::rls::PolicyScope::enter(id)?;
             eval_arg(&args[1])
         }
-        "__MYDB_RLS_SETTINGS" => {
+        "__WB_RLS_SETTINGS" => {
             expect_arg_count(name, args, 2)?;
             let Expr::Literal(Literal::String(encoded)) = &args[0] else {
                 return Err(crate::engine::rls::violation(
@@ -7105,7 +7105,7 @@ fn eval_function_inner(
                         return Ok(Value::Null);
                     }
                 }
-                // Match mydb's extended UTC domain, including exact decimal
+                // Match wodenbase's extended UTC domain, including exact decimal
                 // rounding at the final microsecond of calendar year 9999.
                 let truncate_fractional = session_temporal_sql_mode_bits()
                     & crate::engine::api::TEMPORAL_MODE_TIME_TRUNCATE_FRACTIONAL
@@ -7702,7 +7702,7 @@ fn eval_function_inner(
         }
         "SPACE" => eval_space_value(eval_one(name, args, &mut eval_arg)?),
         // P2-B1 — MySQL 8.0 Enterprise data masking functions.
-        // mydb ships the OSS-equivalent so applications that target
+        // wodenbase ships the OSS-equivalent so applications that target
         // MySQL's `mysql.mask_*` family don't have to fall back to
         // hand-rolled CASE expressions. The defaults match MySQL: 'X'
         // is the masking character when one isn't provided.
@@ -9729,7 +9729,7 @@ where
                 // MySQL 8.0 TO_BASE64 inserts a `\n` every 76 output
                 // characters so the emitted payload is line-wrapped in
                 // the same way as the mysql client encodes/decodes. A
-                // single-line encoding round-trips through mydb's own
+                // single-line encoding round-trips through wodenbase's own
                 // FROM_BASE64 but not through the client's when the
                 // client's decoder is strict about line length.
                 let encoded =
@@ -10167,7 +10167,7 @@ where
                 let local_epoch = dt.and_utc().timestamp();
                 let utc_epoch = zones.utc_from_local(local_epoch);
                 // Preserve pre-epoch behavior, but extend future conversion
-                // through mydb's full TIMESTAMP domain.
+                // through wodenbase's full TIMESTAMP domain.
                 if utc_epoch < 0 {
                     return Ok(typed_textual_temporal_result(
                         dt,
@@ -14059,7 +14059,7 @@ pub(crate) fn find_position_bytes(haystack: &[u8], needle: &[u8], start: i64) ->
 }
 
 /// Detect `CONVERT(inner USING charset)` (parsed as the internal
-/// `CONVERT_USING` function) in an argument position. mydb stores all
+/// `CONVERT_USING` function) in an argument position. wodenbase stores all
 /// strings as UTF-8, so byte-sensitive functions (`LENGTH` / `HEX` /
 /// `ASCII` / …) applied directly to a CONVERT must re-encode the value
 /// into the *target* charset at this boundary instead of reading the
@@ -16334,7 +16334,7 @@ fn month_diff(dt1: NaiveDateTime, dt2: NaiveDateTime) -> i64 {
     diff
 }
 
-/// mydb-native STR_TO_DATE parser. Walks the format string in
+/// wodenbase-native STR_TO_DATE parser. Walks the format string in
 /// lockstep with the input, accumulating parts into `StrToDateBuilder`,
 /// then materialises a typed DATE / TIME / DATETIME value depending on what
 /// was actually consumed. Supports the full MySQL 8.0 specifier set
@@ -18470,7 +18470,7 @@ fn join_temporal_micros(secs: i64, frac: i64) -> Result<i64, QueryError> {
 }
 
 /// Convert a naive wall-clock DATETIME payload in `tz` into an absolute UTC
-/// TIMESTAMP payload. The supported year range intentionally follows mydb's
+/// TIMESTAMP payload. The supported year range intentionally follows wodenbase's
 /// DATETIME/i64 representation and is not capped at MySQL's 2038 boundary.
 pub(crate) fn local_datetime_to_utc_timestamp_micros_in_tz(
     micros: i64,
@@ -20944,7 +20944,7 @@ fn format_gtid_set(set: &GtidSet) -> String {
 /// 3 = system constant (`USER()` family), 4 = coercible (string
 /// literal), 5 = numeric/temporal, 6 = ignorable (NULL). Level 1
 /// ("no collation" — conflicting concat operands) never surfaces
-/// through this derivation; mydb resolves collation conflicts at
+/// through this derivation; wodenbase resolves collation conflicts at
 /// comparison time instead.
 fn derive_coercibility(expr: &Expr) -> i64 {
     match expr {
@@ -22510,7 +22510,7 @@ fn validate_constant_string_conversion(
 fn unsupported_function(name: &str) -> QueryError {
     error(
         crate::error::catalog::ER_NOT_SUPPORTED_YET,
-        format!("function '{name}' is recognized but not supported by mydb yet"),
+        format!("function '{name}' is recognized but not supported by wodenbase yet"),
     )
 }
 
@@ -24291,7 +24291,7 @@ fn fold_constant_subexprs_inner_checked(expr: &mut Expr) {
             fold_constant_subexprs_inner(e);
             fold_constant_subexprs_inner(pattern);
         }
-        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__MYDB_RLS_SETTINGS") => {
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__WB_RLS_SETTINGS") => {
             if let [Expr::Literal(Literal::String(encoded)), inner] = args.as_mut_slice() {
                 let _ = with_policy_expression_settings(encoded, || {
                     fold_constant_subexprs_inner(inner)
@@ -33168,7 +33168,7 @@ pub(crate) fn validate_password_strength(pwd: &str) -> i64 {
 }
 
 /// UUID_SHORT — a 64-bit monotonically increasing UUID.
-/// Layout: the high 8 bits hold the server_id (fixed to 1 in mydb), the middle 32 bits the
+/// Layout: the high 8 bits hold the server_id (fixed to 1 in wodenbase), the middle 32 bits the
 /// seconds since process start; the full counter is added on top of this base, carrying over naturally once the low 24 bits are exhausted.
 pub(crate) fn next_uuid_short() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};

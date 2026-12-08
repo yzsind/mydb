@@ -23,8 +23,10 @@ pub(in crate::parser) fn parse_show_engine(sql: &str) -> Result<Option<Statement
         return Ok(None);
     };
     c.finish()?;
-    if engine.eq_ignore_ascii_case("mydb") && kind == ShowEngineKind::Status {
-        Ok(Some(Statement::ShowEngineMydbStatus))
+    if (engine.eq_ignore_ascii_case("wodenbase") || engine.eq_ignore_ascii_case("WB"))
+        && kind == ShowEngineKind::Status
+    {
+        Ok(Some(Statement::ShowEngineWbStatus))
     } else {
         Ok(Some(Statement::ShowEngine { engine, kind }))
     }

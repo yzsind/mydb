@@ -118,42 +118,39 @@ fn default_channel_server_id(channel: &str) -> u32 {
 
 impl ReplicationChannelConfig {
     pub fn from_env() -> Option<Self> {
-        let source_host = crate::util::env::var("MYDB_REPL_SOURCE_HOST").ok()?;
+        let source_host = crate::util::env::var("WB_REPL_SOURCE_HOST").ok()?;
         let mut cfg = Self {
             source_host,
-            source_port: env_parse("MYDB_REPL_SOURCE_PORT", DEFAULT_REPL_PORT),
-            source_user: crate::util::env::var("MYDB_REPL_USER")
+            source_port: env_parse("WB_REPL_SOURCE_PORT", DEFAULT_REPL_PORT),
+            source_user: crate::util::env::var("WB_REPL_USER")
                 .unwrap_or_else(|_| "root".to_string()),
-            source_password: crate::util::env::var("MYDB_REPL_PASSWORD").unwrap_or_default(),
-            source_log_file: crate::util::env::var("MYDB_REPL_SOURCE_LOG_FILE").unwrap_or_default(),
-            source_log_pos: env_parse("MYDB_REPL_SOURCE_LOG_POS", 4),
-            auto_position: env_bool("MYDB_REPL_AUTO_POSITION"),
-            connect_retry_ms: env_parse("MYDB_REPL_CONNECT_RETRY_MS", DEFAULT_CONNECT_RETRY_MS),
-            channel: crate::util::env::var("MYDB_REPL_CHANNEL")
+            source_password: crate::util::env::var("WB_REPL_PASSWORD").unwrap_or_default(),
+            source_log_file: crate::util::env::var("WB_REPL_SOURCE_LOG_FILE").unwrap_or_default(),
+            source_log_pos: env_parse("WB_REPL_SOURCE_LOG_POS", 4),
+            auto_position: env_bool("WB_REPL_AUTO_POSITION"),
+            connect_retry_ms: env_parse("WB_REPL_CONNECT_RETRY_MS", DEFAULT_CONNECT_RETRY_MS),
+            channel: crate::util::env::var("WB_REPL_CHANNEL")
                 .unwrap_or_else(|_| DEFAULT_CHANNEL.to_string()),
             ..Self::default()
         };
-        cfg.server_id = env_parse(
-            "MYDB_REPL_SERVER_ID",
-            default_channel_server_id(&cfg.channel),
-        );
-        cfg.do_databases = env_csv("MYDB_REPL_DO_DB");
-        cfg.ignore_databases = env_csv("MYDB_REPL_IGNORE_DB");
-        if let Ok(mode) = crate::util::env::var("MYDB_REPL_SSL_MODE") {
+        cfg.server_id = env_parse("WB_REPL_SERVER_ID", default_channel_server_id(&cfg.channel));
+        cfg.do_databases = env_csv("WB_REPL_DO_DB");
+        cfg.ignore_databases = env_csv("WB_REPL_IGNORE_DB");
+        if let Ok(mode) = crate::util::env::var("WB_REPL_SSL_MODE") {
             if let Some(m) = ReplicationSslMode::from_label(&mode) {
                 cfg.ssl_mode = m;
             }
         }
-        cfg.ssl_ca = crate::util::env::var("MYDB_REPL_SSL_CA")
+        cfg.ssl_ca = crate::util::env::var("WB_REPL_SSL_CA")
             .ok()
             .filter(|s| !s.is_empty());
-        cfg.ssl_cert = crate::util::env::var("MYDB_REPL_SSL_CERT")
+        cfg.ssl_cert = crate::util::env::var("WB_REPL_SSL_CERT")
             .ok()
             .filter(|s| !s.is_empty());
-        cfg.ssl_key = crate::util::env::var("MYDB_REPL_SSL_KEY")
+        cfg.ssl_key = crate::util::env::var("WB_REPL_SSL_KEY")
             .ok()
             .filter(|s| !s.is_empty());
-        cfg.ssl_cipher = crate::util::env::var("MYDB_REPL_SSL_CIPHER")
+        cfg.ssl_cipher = crate::util::env::var("WB_REPL_SSL_CIPHER")
             .ok()
             .filter(|s| !s.is_empty());
         Some(cfg)
@@ -230,7 +227,7 @@ impl ReplicationStatus {
     }
 
     /// MySQL 8.0 `SHOW REPLICA STATUS` column layout — 60 fields in the
-    /// documented order. Columns mydb doesn't yet track ship as NULL /
+    /// documented order. Columns wodenbase doesn't yet track ship as NULL /
     /// empty string / 0 (the same shape MySQL uses for unconfigured
     /// channels) so orchestrator / mha / mysqldump consume the result
     /// without re-keying by ordinal.
@@ -241,7 +238,7 @@ impl ReplicationStatus {
     /// live on the config, not the status).
     fn row(&self, cfg: &ReplicationChannelConfig) -> Vec<Value> {
         let yes_no = |b: bool| Value::String(if b { "Yes" } else { "No" }.to_string());
-        // MySQL splits IO-thread vs SQL-thread errors. mydb classifies each
+        // MySQL splits IO-thread vs SQL-thread errors. wodenbase classifies each
         // failure by the phase it occurred in (connect/read/parse = IO,
         // apply = SQL) and surfaces the real MySQL error code + timestamp.
         let io_errno = self
@@ -281,7 +278,7 @@ impl ReplicationStatus {
         } else {
             (io_errno, io_error_msg.clone())
         };
-        // env-driven filter rules are global (not per-channel) in mydb; pull
+        // env-driven filter rules are global (not per-channel) in wodenbase; pull
         // them so SHOW REPLICA STATUS reflects what the IO thread actually
         // applies, instead of always reporting empty filters.
         // Filter columns must reflect the *effective* configuration
@@ -290,7 +287,7 @@ impl ReplicationStatus {
         // was previously invisible here, and table/wildcard filters were never
         // shown at all.
         let csv = |v: &[String]| Value::String(v.join(","));
-        // `Relay_Log_Space` = on-disk size of the channel's relay log. mydb's
+        // `Relay_Log_Space` = on-disk size of the channel's relay log. wodenbase's
         // relay log is a single JSON-Lines file per channel, so its byte length
         // is the total space consumed by retrieved-but-unpurged events.
         let relay_log_space = std::fs::metadata(&self.relay_log_file)
@@ -636,29 +633,26 @@ impl Default for ReplicationFlushPolicy {
 impl ReplicationFlushPolicy {
     fn from_env() -> Self {
         Self {
-            relay_sync_txns: env_parse("MYDB_REPL_RELAY_SYNC_TXNS", DEFAULT_RELAY_SYNC_TXNS).max(1),
+            relay_sync_txns: env_parse("WB_REPL_RELAY_SYNC_TXNS", DEFAULT_RELAY_SYNC_TXNS).max(1),
             relay_sync_interval: Duration::from_millis(
                 env_parse(
-                    "MYDB_REPL_RELAY_SYNC_INTERVAL_MS",
+                    "WB_REPL_RELAY_SYNC_INTERVAL_MS",
                     DEFAULT_RELAY_SYNC_INTERVAL_MS,
                 )
                 .max(1),
             ),
-            progress_sync_txns: env_parse(
-                "MYDB_REPL_PROGRESS_SYNC_TXNS",
-                DEFAULT_PROGRESS_SYNC_TXNS,
-            )
-            .max(1),
+            progress_sync_txns: env_parse("WB_REPL_PROGRESS_SYNC_TXNS", DEFAULT_PROGRESS_SYNC_TXNS)
+                .max(1),
             progress_sync_interval: Duration::from_millis(
                 env_parse(
-                    "MYDB_REPL_PROGRESS_SYNC_INTERVAL_MS",
+                    "WB_REPL_PROGRESS_SYNC_INTERVAL_MS",
                     DEFAULT_PROGRESS_SYNC_INTERVAL_MS,
                 )
                 .max(1),
             ),
-            apply_batch_txns: env_parse("MYDB_REPL_APPLY_BATCH_TXNS", DEFAULT_APPLY_BATCH_TXNS)
+            apply_batch_txns: env_parse("WB_REPL_APPLY_BATCH_TXNS", DEFAULT_APPLY_BATCH_TXNS)
                 .max(1),
-            apply_batch_bytes: env_parse("MYDB_REPL_APPLY_BATCH_BYTES", DEFAULT_APPLY_BATCH_BYTES)
+            apply_batch_bytes: env_parse("WB_REPL_APPLY_BATCH_BYTES", DEFAULT_APPLY_BATCH_BYTES)
                 .max(1),
         }
     }
@@ -752,7 +746,7 @@ pub(crate) fn change_replica_read_only(enabled: bool) -> Result<(), QueryError> 
                     }) {
                         return Err(error(
                             crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
-                            format!("cannot disable mydb_replica_read_only while channel '{channel}' has an active {thread} thread; run STOP REPLICA first"),
+                            format!("cannot disable wb_replica_read_only while channel '{channel}' has an active {thread} thread; run STOP REPLICA first"),
                         ));
                     }
                 }
@@ -804,7 +798,7 @@ pub fn enforce_replica_read_only(statement: &Statement) -> Result<(), QueryError
 pub(crate) fn replica_read_only_error(operation: &str) -> QueryError {
     error(
         crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
-        format!("{operation} is blocked by mydb_replica_read_only=ON; stop replication before disabling the guard"),
+        format!("{operation} is blocked by wb_replica_read_only=ON; stop replication before disabling the guard"),
     )
 }
 
@@ -830,14 +824,14 @@ pub fn maybe_start_from_env(manager: &Arc<ReplicationManager>) -> Result<(), Que
         {
             return Ok(());
         }
-        set_replica_read_only(env_bool_default("MYDB_REPLICA_READ_ONLY", true));
+        set_replica_read_only(env_bool_default("WB_REPLICA_READ_ONLY", true));
         manager.change_source(cfg.clone())?;
-        if env_bool("MYDB_REPL_ENABLE") || env_bool("MYDB_REPL_START") {
+        if env_bool("WB_REPL_ENABLE") || env_bool("WB_REPL_START") {
             manager.start_channel(&cfg.channel)?;
             started = true;
         }
     }
-    if !started && env_bool("MYDB_REPL_START") {
+    if !started && env_bool("WB_REPL_START") {
         manager.start_channel(DEFAULT_CHANNEL)?;
     }
     Ok(())
@@ -847,7 +841,7 @@ pub fn maybe_start_from_env(manager: &Arc<ReplicationManager>) -> Result<(), Que
 /// channels are loaded into memory (so they report in SHOW REPLICA STATUS) but
 /// not auto-started. Default OFF (auto-resume), matching MySQL.
 fn skip_replica_start() -> bool {
-    env_bool("MYDB_SKIP_REPLICA_START") || env_bool("MYDB_REPL_NO_AUTOSTART")
+    env_bool("WB_SKIP_REPLICA_START") || env_bool("WB_REPL_NO_AUTOSTART")
 }
 
 impl ReplicationManager {
@@ -998,7 +992,7 @@ impl ReplicationManager {
                 .map(|c| c.is_configured())
                 .unwrap_or(false);
             if configured && !skip_start {
-                if env_bool_default("MYDB_REPLICA_READ_ONLY", true) {
+                if env_bool_default("WB_REPLICA_READ_ONLY", true) {
                     set_replica_read_only(true);
                 }
                 if let Err(err) = self.start_channel(&channel) {
@@ -1054,7 +1048,7 @@ impl ReplicationManager {
         validate_existing_channel_metadata(&self.data_dir, &cfg.channel)?;
         ChannelDirectory::open(&self.data_dir, true)
             .map_err(|err| io_error("prepare replication directory", err))?;
-        if cfg.is_configured() && env_bool_default("MYDB_REPLICA_READ_ONLY", true) {
+        if cfg.is_configured() && env_bool_default("WB_REPLICA_READ_ONLY", true) {
             set_replica_read_only(true);
         }
         let channel = cfg.channel.clone();
@@ -1362,7 +1356,7 @@ impl ReplicationManager {
         // Clear the master stop only after cold recovery is safe. Individual
         // threads remain gated by their own io_stop/sql_stop flags.
         runtime.stop.store(false, Ordering::Release);
-        if env_bool_default("MYDB_REPLICA_READ_ONLY", true) {
+        if env_bool_default("WB_REPLICA_READ_ONLY", true) {
             set_replica_read_only(true);
         }
         if matches!(sel, ReplThreadSel::Both | ReplThreadSel::Io) {
@@ -2981,7 +2975,7 @@ impl ChannelRunner {
             mark_io_error_fatal();
             return Err(error(
                 crate::error::catalog::ER_SECURE_TRANSPORT_REQUIRED,
-                "MYDB_REPL_REQUIRE_SECURE_TRANSPORT is on but SOURCE_SSL is DISABLED",
+                "WB_REPL_REQUIRE_SECURE_TRANSPORT is on but SOURCE_SSL is DISABLED",
             ));
         }
         if let Some(ssl) = build_ssl_opts(cfg)? {
@@ -3026,7 +3020,7 @@ impl ChannelRunner {
             heartbeat_ns.max(1)
         ));
 
-        // Fail fast on a non-ROW source. mydb only replays row-based events;
+        // Fail fast on a non-ROW source. wodenbase only replays row-based events;
         // a STATEMENT/MIXED source emits INTVAR/RAND/USER_VAR and bare
         // QUERY_EVENT DML that we cannot apply. Detecting it here yields one
         // clear error at connect time instead of an opaque mid-stream 1235
@@ -3045,7 +3039,7 @@ impl ChannelRunner {
             })?;
         require_replication_source_setting("binlog_format", fmt.as_deref(), "ROW")?;
 
-        // mydb replays FULL row images only (see design boundary: no
+        // wodenbase replays FULL row images only (see design boundary: no
         // MINIMAL/NOBLOB). A MINIMAL/NOBLOB source omits unchanged columns from
         // the after-image and drops the before-image to key columns, which our
         // FULL-image apply path cannot reconstruct. Reject at connect time with
@@ -3550,7 +3544,7 @@ impl ChannelRunner {
                 mark_io_error_fatal();
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    format!("{kind} is not supported by mydb replication{hint}"),
+                    format!("{kind} is not supported by wodenbase replication{hint}"),
                 ));
             }
         }
@@ -4018,7 +4012,7 @@ impl ChannelRunner {
                 crate::binlog::gtid_subset(&set, &executed)
             }
             UntilCondition::SqlAfterMtsGaps => {
-                // mydb has a single applier, so "no gaps" is always true on
+                // wodenbase has a single applier, so "no gaps" is always true on
                 // the first transaction we observe.
                 gtid.is_some()
             }
@@ -4351,7 +4345,7 @@ impl ChannelRunner {
                     continue;
                 };
                 // User-management DDL targets the global auth catalog,
-                // which mydb owns per-instance; never replicate it.
+                // which wodenbase owns per-instance; never replicate it.
                 if is_user_management_ddl(sql) || is_local_flush_query(sql) {
                     self.update_status(|status| {
                         status.filtered_events = status.filtered_events.saturating_add(1);
@@ -4478,7 +4472,7 @@ impl ChannelRunner {
                 // a single Query event whose SQL text has a trailing
                 // ` START TRANSACTION` marker (that marker plus the row
                 // events are how the source-side atomicity is expressed on
-                // the wire). mydb's parser doesn't recognise the marker;
+                // the wire). wodenbase's parser doesn't recognise the marker;
                 // strip it here before executing the CREATE so the DDL is
                 // accepted verbatim, then fall through to the row-events
                 // (see atomic_ctas path above).
@@ -4836,7 +4830,7 @@ fn apply_update_rows(
 }
 
 /// Build a `KeylessRowIndex` when the table has no usable unique index and the
-/// HASH_SCAN optimisation is enabled (`MYDB_REPL_HASH_MATCH`, default on; `0`
+/// HASH_SCAN optimisation is enabled (`WB_REPL_HASH_MATCH`, default on; `0`
 /// keeps the per-row full-scan `find_matching_row` path as a differential
 /// oracle). Keyed tables return `None` — their index lookup is already fast.
 fn keyless_matcher<'a>(
@@ -4847,7 +4841,7 @@ fn keyless_matcher<'a>(
 ) -> Result<Option<KeylessRowIndex>, QueryError> {
     if schema.is_partitioned()
         || has_usable_unique_index(schema)
-        || !env_bool_default("MYDB_REPL_HASH_MATCH", true)
+        || !env_bool_default("WB_REPL_HASH_MATCH", true)
     {
         return Ok(None);
     }
@@ -5373,7 +5367,7 @@ fn convert_binlog_row(
                 "binlog row value was already taken",
             )
         })?;
-        let converted = binlog_value_to_mydb(
+        let converted = binlog_value_to_wodenbase(
             value,
             &column.data_type,
             column.unsigned,
@@ -5388,7 +5382,7 @@ fn convert_binlog_row(
     Ok(out)
 }
 
-fn binlog_value_to_mydb(
+fn binlog_value_to_wodenbase(
     value: &mysql::binlog::value::BinlogValue<'_>,
     target: &DataTypeKind,
     unsigned: bool,
@@ -5397,9 +5391,9 @@ fn binlog_value_to_mydb(
 ) -> Result<Value, QueryError> {
     match value {
         mysql::binlog::value::BinlogValue::Value(value) => {
-            mysql_value_to_mydb(value, target, unsigned, target_charset)
+            mysql_value_to_wodenbase(value, target, unsigned, target_charset)
         }
-        mysql::binlog::value::BinlogValue::Jsonb(json) => decode_jsonb_to_mydb(json),
+        mysql::binlog::value::BinlogValue::Jsonb(json) => decode_jsonb_to_wodenbase(json),
         mysql::binlog::value::BinlogValue::JsonDiff(diffs) => {
             if !matches!(target, DataTypeKind::Json) {
                 return Err(error(
@@ -5434,7 +5428,7 @@ fn binlog_value_to_mydb(
 
 /// Decode directly into native JSONB so rich scalar tags and DECIMAL
 /// precision survive both full row images and PARTIAL_JSON replacements.
-fn decode_jsonb_to_mydb(
+fn decode_jsonb_to_wodenbase(
     json: &mysql_common::binlog::jsonb::Value<'_>,
 ) -> Result<Value, QueryError> {
     Ok(Value::Json(decode_jsonb_node(json, 1)?))
@@ -5673,7 +5667,7 @@ fn render_json_string(s: &str, out: &mut String) -> std::fmt::Result {
 }
 
 /// Parse a TIMESTAMP2 binlog text form (`"<unix_secs>[.<frac>]"`) into
-/// mydb's absolute `Value::Timestamp` microsecond count. Returns `None` for shapes
+/// wodenbase's absolute `Value::Timestamp` microsecond count. Returns `None` for shapes
 /// we don't recognise so the caller can fall back to surfacing the raw
 /// text (avoiding silent corruption on malformed input).
 fn timestamp_text_to_datetime(s: &str) -> Option<i64> {
@@ -5697,7 +5691,7 @@ fn timestamp_text_to_datetime(s: &str) -> Option<i64> {
     Some(secs.checked_mul(1_000_000)?.checked_add(micros as i64)?)
 }
 
-/// Render a SET bit-mask as the comma-separated member-name string mydb
+/// Render a SET bit-mask as the comma-separated member-name string wodenbase
 /// stores in `Value::String`. Members at unset bits are skipped; an empty
 /// mask renders as the empty string.
 fn set_mask_to_csv(mask: u64, values: &[String]) -> String {
@@ -5749,7 +5743,7 @@ fn signed_extent_for(target: &DataTypeKind) -> Option<(u64, u32)> {
     }
 }
 
-fn mysql_value_to_mydb(
+fn mysql_value_to_wodenbase(
     value: &mysql::Value,
     target: &DataTypeKind,
     unsigned: bool,
@@ -5848,7 +5842,7 @@ fn mysql_value_to_mydb(
             }
             // SET column: source ROW image is the raw little-endian bit
             // mask (1–8 bytes depending on `set_max_len`). Translate
-            // bit positions into the comma-separated member list mydb
+            // bit positions into the comma-separated member list wodenbase
             // stores so `coerce_value`'s `Set` arm accepts it without a
             // round-trip through MySQL-style text parsing.
             DataTypeKind::Set { values } => {
@@ -5860,7 +5854,7 @@ fn mysql_value_to_mydb(
             }
             // TIMESTAMP: mysql_common surfaces TIMESTAMP2 as the text
             // form `"<unix_secs>[.<frac>]"` (an artefact of its single
-            // pre-typed value enum). Convert to mydb's `DateTime` so the
+            // pre-typed value enum). Convert to wodenbase's `DateTime` so the
             // storage-layer `Timestamp` arm accepts it directly.
             DataTypeKind::Timestamp { .. } => {
                 let s = String::from_utf8_lossy(bytes);
@@ -5872,7 +5866,7 @@ fn mysql_value_to_mydb(
             // raw byte (0..=255) as `(1900 + y).to_string()`, so the zero-year
             // (`YEAR "0000"`, raw byte = 0) shows up here as the *string*
             // `"1900"` — NOT `"0"`. We must map both `"0"` and `"1900"` to
-            // `Value::Year(0)` (the mydb zero-year sentinel), only years
+            // `Value::Year(0)` (the wodenbase zero-year sentinel), only years
             // strictly in `1901..=2155` become non-sentinel `Year(y-1900)`,
             // and anything outside the representable range keeps the raw
             // string so `coerce_value` can raise the right 1264/1265 warning
@@ -5894,7 +5888,7 @@ fn mysql_value_to_mydb(
                     .unwrap_or_else(|| Value::String(s.into_owned()))
             }
             // GEOMETRY: the row image carries MySQL's on-disk representation
-            // (`SRID(4 LE) + WKB`), which is byte-identical to mydb's
+            // (`SRID(4 LE) + WKB`), which is byte-identical to wodenbase's
             // `Value::Geometry` internal form. Preserve the raw bytes — the
             // `_` arm's `from_utf8_lossy` would replace any non-UTF-8 byte
             // (e.g. an IEEE-754 coordinate byte) with U+FFFD and corrupt the
@@ -5915,7 +5909,7 @@ fn mysql_value_to_mydb(
                         .fold(0u64, |value, byte| (value << 8) | u64::from(*byte)),
                 )
             }
-            // VECTOR(n): mydb producers use the versioned portable envelope;
+            // VECTOR(n): wodenbase producers use the versioned portable envelope;
             // legacy/raw producers remain accepted for backward compatibility.
             DataTypeKind::Vector { dim, datatype } => {
                 Value::Vector(crate::engine::vector::codec::coerce_value(
@@ -6070,7 +6064,7 @@ pub fn handle_admin_sql(sql: &str) -> Result<QueryResponse, QueryError> {
     let manager = global_manager().ok_or_else(|| {
         error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "replication manager is not initialized in this mydb process",
+            "replication manager is not initialized in this wodenbase process",
         )
     })?;
     if upper.starts_with("START REPLICA") || upper.starts_with("START SLAVE") {
@@ -6306,7 +6300,7 @@ fn parse_until_clause(body: &str) -> Result<UntilCondition, QueryError> {
             other => {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    format!("UNTIL option {other} is not supported by mydb"),
+                    format!("UNTIL option {other} is not supported by wodenbase"),
                 ))
             }
         }
@@ -6325,7 +6319,7 @@ fn parse_until_clause(body: &str) -> Result<UntilCondition, QueryError> {
     }
 }
 
-/// Emit a warning for a `CHANGE REPLICATION SOURCE TO` clause that mydb accepts
+/// Emit a warning for a `CHANGE REPLICATION SOURCE TO` clause that wodenbase accepts
 /// for wire compatibility but does not act on (advisory under its
 /// single-threaded, always-retry, always-ROW applier). Code 1287 matches the
 /// project convention for "accepted but has no effect" (never a silent no-op).
@@ -6585,7 +6579,7 @@ fn parse_change_source_onto(
                     )
                 })?;
             }
-            // MySQL expresses connect-retry in *seconds*; mydb stores ms. Honor
+            // MySQL expresses connect-retry in *seconds*; wodenbase stores ms. Honor
             // it so tools that send SOURCE_CONNECT_RETRY (orchestrator/MHA)
             // actually change the backoff instead of hitting a hard error.
             "SOURCE_CONNECT_RETRY" | "MASTER_CONNECT_RETRY" => {
@@ -6597,21 +6591,21 @@ fn parse_change_source_onto(
                 })?;
                 cfg.connect_retry_ms = secs.saturating_mul(1000).max(100);
             }
-            // Clauses mydb accepts for wire compatibility but that are advisory
+            // Clauses wodenbase accepts for wire compatibility but that are advisory
             // under its single-threaded, always-retry, always-ROW applier.
             // Accept + warn (never a silent no-op, never a hard error) so a
             // vanilla MySQL `CHANGE REPLICATION SOURCE TO` from an
-            // orchestrator drives mydb without breaking.
+            // orchestrator drives wodenbase without breaking.
             "SOURCE_RETRY_COUNT" | "MASTER_RETRY_COUNT" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb retries the source connection until STOP REPLICA; the retry count is not bounded",
+                    "wodenbase retries the source connection until STOP REPLICA; the retry count is not bounded",
                 );
             }
             "SOURCE_HEARTBEAT_PERIOD" | "MASTER_HEARTBEAT_PERIOD" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb requests a fixed long heartbeat period from the source; a custom period has no effect",
+                    "wodenbase requests a fixed long heartbeat period from the source; a custom period has no effect",
                 );
             }
             "GET_SOURCE_PUBLIC_KEY" | "GET_MASTER_PUBLIC_KEY" => {
@@ -6620,7 +6614,7 @@ fn parse_change_source_onto(
                 // channel, so this is effectively always satisfied.
                 advisory_change_source_clause(
                     &key,
-                    "mydb's replica client always retrieves the source public key when needed for caching_sha2_password over an unencrypted connection",
+                    "wodenbase's replica client always retrieves the source public key when needed for caching_sha2_password over an unencrypted connection",
                 );
             }
             "SOURCE_ZSTD_COMPRESSION_LEVEL"
@@ -6629,7 +6623,7 @@ fn parse_change_source_onto(
             | "MASTER_COMPRESSION_ALGORITHMS" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb's replica requests an uncompressed binlog stream; connection compression settings have no effect",
+                    "wodenbase's replica requests an uncompressed binlog stream; connection compression settings have no effect",
                 );
             }
             "SOURCE_PUBLIC_KEY_PATH"
@@ -6642,13 +6636,13 @@ fn parse_change_source_onto(
             | "NETWORK_NAMESPACE" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb's replica connection does not honor this transport option; it is accepted for compatibility only",
+                    "wodenbase's replica connection does not honor this transport option; it is accepted for compatibility only",
                 );
             }
             "IGNORE_SERVER_IDS" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb does not filter events by originating server id",
+                    "wodenbase does not filter events by originating server id",
                 );
             }
             "PRIVILEGE_CHECKS_USER"
@@ -6657,23 +6651,23 @@ fn parse_change_source_onto(
             | "GTID_ONLY" => {
                 advisory_change_source_clause(
                     &key,
-                    "mydb applies replicated rows with its own privilege and GTID handling; this clause is accepted but not separately enforced",
+                    "wodenbase applies replicated rows with its own privilege and GTID handling; this clause is accepted but not separately enforced",
                 );
             }
-            // mydb only ever applies row-based events, so REQUIRE_ROW_FORMAT is
+            // wodenbase only ever applies row-based events, so REQUIRE_ROW_FORMAT is
             // already satisfied — accept it as a silent success (its intent
             // holds), not a warning.
             "REQUIRE_ROW_FORMAT" => {
                 if !parse_replication_bool(&value, &key)? {
                     return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET.error(
-                        "REQUIRE_ROW_FORMAT=0 is not supported; mydb requires row-based replication",
+                        "REQUIRE_ROW_FORMAT=0 is not supported; wodenbase requires row-based replication",
                     ));
                 }
             }
             other => {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    format!("replication option {other} is not supported by mydb"),
+                    format!("replication option {other} is not supported by wodenbase"),
                 ))
             }
         }
@@ -6720,7 +6714,7 @@ fn parse_channel_only(sql: &str, prefixes: &[&str]) -> Result<Option<String>, Qu
     }
     Err(error(
         crate::error::catalog::ER_NOT_SUPPORTED_YET,
-        format!("replication command option '{rest}' is not supported by mydb"),
+        format!("replication command option '{rest}' is not supported by wodenbase"),
     ))
 }
 
@@ -6992,9 +6986,9 @@ pub(crate) fn filter_allows_table_rules(
         .any(|pat| like_match(&crate::storage::normalize_name(pat), &qual))
 }
 
-/// True for mydb-virtual tables under the `mysql` system schema that mydb
+/// True for wodenbase-virtual tables under the `mysql` system schema that wodenbase
 /// generates internally — replicating row changes or DDL on them would
-/// conflict with mydb's own representation. Vanilla MySQL writes
+/// conflict with wodenbase's own representation. Vanilla MySQL writes
 /// `TRUNCATE/INSERT mysql.time_zone*` to the binlog when the operator runs
 /// `mysql_tzinfo_to_sql` (e.g. on Docker image startup); a generic slave
 /// must tolerate that out of the box without forcing the operator to add a
@@ -7007,7 +7001,7 @@ pub(crate) fn is_replication_builtin_ignore(database: &str, table: &str) -> bool
     let tbl = crate::storage::normalize_name(table);
     matches!(
         tbl.as_str(),
-        // Time-zone catalog populated by mysql_tzinfo_to_sql; mydb reads the
+        // Time-zone catalog populated by mysql_tzinfo_to_sql; wodenbase reads the
         // host zoneinfo directly so these are no-ops.
         "time_zone"
             | "time_zone_name"
@@ -7024,7 +7018,7 @@ pub(crate) fn is_replication_builtin_ignore(database: &str, table: &str) -> bool
             | "innodb_table_stats"
             | "innodb_dynamic_metadata"
             | "innodb_ddl_log"
-            // Optimizer cost-model tables; mydb has its own CBO state.
+            // Optimizer cost-model tables; wodenbase has its own CBO state.
             | "server_cost"
             | "engine_cost"
             // Replication metadata the slave writes itself.
@@ -7032,10 +7026,10 @@ pub(crate) fn is_replication_builtin_ignore(database: &str, table: &str) -> bool
             | "slave_relay_log_info"
             | "slave_worker_info"
             | "gtid_executed"
-            // Logging tables; mydb stores these per `MYDB_LOG_OUTPUT`.
+            // Logging tables; wodenbase stores these per `WB_LOG_OUTPUT`.
             | "general_log"
             | "slow_log"
-            // Plugin/component registries — mydb has no plugin loader.
+            // Plugin/component registries — wodenbase has no plugin loader.
             | "component"
             | "plugin"
     )
@@ -7060,7 +7054,7 @@ pub(crate) fn like_match(pattern: &str, input: &str) -> bool {
 
 fn require_secure_transport_for_replication() -> bool {
     matches!(
-        crate::util::env::var("MYDB_REPL_REQUIRE_SECURE_TRANSPORT")
+        crate::util::env::var("WB_REPL_REQUIRE_SECURE_TRANSPORT")
             .ok()
             .as_deref(),
         Some("1") | Some("on") | Some("ON") | Some("true") | Some("TRUE")
@@ -7086,7 +7080,7 @@ fn require_replication_source_setting(
     Err(error(
         crate::error::catalog::ER_NOT_SUPPORTED_YET,
         format!(
-            "replication source has {name}={value}; mydb replica requires {name}={required} \
+            "replication source has {name}={value}; wodenbase replica requires {name}={required} \
              (set it on the source and restart its binary log)"
         ),
     ))
@@ -7282,7 +7276,7 @@ fn validate_row_query_event(sql: &str, sql_mode: u64) -> Result<(), QueryError> 
 }
 
 /// Identify user/role/privilege management DDL — these mutate the global
-/// authentication catalog, which mydb manages independently of any source
+/// authentication catalog, which wodenbase manages independently of any source
 /// it replicates from. Default-skip on the apply path. Operators who want
 /// to mirror upstream grants can do so out-of-band (mysqldump-style).
 /// Strip leading SQL comments before DDL prefix classification. Plain block
@@ -7341,7 +7335,7 @@ fn is_user_management_ddl(sql: &str) -> bool {
 /// flow through the row-level filter separately, so the only risk is
 /// mis-attributing a multi-table DROP. Acceptable for a fast-path.
 /// MySQL 8.0.21+ writes atomic CTAS (`CREATE TABLE … AS SELECT`) as a Query
-/// event ending in `<sql> START TRANSACTION`. mydb's SQL parser only sees the
+/// event ending in `<sql> START TRANSACTION`. wodenbase's SQL parser only sees the
 /// leading `CREATE TABLE` shape and rejects the trailing marker (1064).
 /// Return the CREATE portion with the marker stripped when we detect that
 /// exact shape; return `None` otherwise (caller uses the original SQL).
@@ -7867,7 +7861,7 @@ fn channel_path(data_dir: &Path, channel: &str) -> PathBuf {
 
 /// Map a `RelayOp` variant to the closest MySQL binlog event-type label so
 /// existing tooling (orchestrator, mha, mysqlbinlog) recognises the row
-/// shape. mydb's relay log is JSON-Lines, not the binary MySQL format —
+/// shape. wodenbase's relay log is JSON-Lines, not the binary MySQL format —
 /// the labels are a best-effort translation.
 fn relay_op_event_type(op: &RelayOp, gtid: &Option<String>) -> &'static str {
     if let RelayOp::RowsWithForeignKeyChecks { op, .. } = op {
@@ -7955,7 +7949,7 @@ fn relay_op_info(op: &RelayOp, gtid: &Option<String>) -> String {
 fn show_relaylog_events(sql: &str) -> Result<QueryResponse, QueryError> {
     let req = parse_show_relaylog_events_clause(sql)?;
     let columns = show_relaylog_events_columns();
-    // Resolve which channel(s) to scan. mydb's relay logs live at
+    // Resolve which channel(s) to scan. wodenbase's relay logs live at
     // `<data>/system/replication/<channel>.relay.jsonl`. Without an active
     // manager (or matching channel), MySQL returns an empty result set
     // rather than an error; we mirror that behaviour.
@@ -8056,7 +8050,7 @@ fn show_relaylog_events(sql: &str) -> Result<QueryResponse, QueryError> {
             Value::String(log_name.clone()),
             Value::UInt(start_pos),
             Value::String(event_type),
-            Value::Int(0), // Server_id (not tracked per-event in mydb relay)
+            Value::Int(0), // Server_id (not tracked per-event in wodenbase relay)
             Value::UInt(start_pos + line_len),
             Value::String(info),
         ]);
@@ -8768,9 +8762,9 @@ mod tests {
         assert!(take_io_error_fatal());
     }
 
-    /// P1-4 regression: mydb_replica_read_only must reject the same
+    /// P1-4 regression: wb_replica_read_only must reject the same
     /// physical-write DDL surface that Role::Replica already rejects on the
-    /// mydb→mydb path (P0-7). Previously RENAME/OPTIMIZE/REPAIR/SEQUENCE/
+    /// wodenbase→wodenbase path (P0-7). Previously RENAME/OPTIMIZE/REPAIR/SEQUENCE/
     /// TABLESPACE fell through the allowlist and silently mutated state under
     /// the row-based applier.
     #[test]
@@ -8992,13 +8986,13 @@ mod tests {
              SOURCE_PASSWORD='p', SOURCE_CONNECT_RETRY=7",
         )
         .unwrap();
-        // MySQL seconds → mydb milliseconds.
+        // MySQL seconds → wodenbase milliseconds.
         assert_eq!(cfg.connect_retry_ms, 7000);
     }
 
     #[test]
     fn change_source_accepts_advisory_mysql_clauses_without_error() {
-        // Clauses a vanilla MySQL orchestrator sends that mydb treats as
+        // Clauses a vanilla MySQL orchestrator sends that wodenbase treats as
         // advisory must parse successfully (accept + warning), NOT hard-error.
         let cfg = parse_change_source(
             "CHANGE REPLICATION SOURCE TO SOURCE_HOST='h', SOURCE_USER='u', SOURCE_PASSWORD='p', \
@@ -9475,7 +9469,7 @@ mod tests {
             "test bytes must be non-UTF-8"
         );
 
-        let converted = mysql_value_to_mydb(
+        let converted = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(bytes.clone()),
             &DataTypeKind::Geometry {
                 subtype: GeometrySubtype::Point,
@@ -9768,7 +9762,7 @@ mod tests {
         // BIT(8) = 53 arrives as the single big-endian byte 0x35. The old `_`
         // arm ran `from_utf8_lossy(b"\x35")` = "5" → coerced to 5 (silent data
         // corruption). Decode the same integer for inserts and row lookup.
-        let converted = mysql_value_to_mydb(
+        let converted = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(vec![0x35]),
             &DataTypeKind::Bit { len: Some(8) },
             false,
@@ -9779,7 +9773,7 @@ mod tests {
 
         // High-bit value 0x81 (129): the old path produced U+FFFD and broke
         // apply; now it survives as an integer.
-        let converted = mysql_value_to_mydb(
+        let converted = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(vec![0x81]),
             &DataTypeKind::Bit { len: Some(8) },
             false,
@@ -9802,7 +9796,7 @@ mod tests {
             let vector = crate::engine::vector::codec::parse_typed_text(text, datatype).unwrap();
             let mut envelope = crate::engine::vector::codec::VECTOR_BINLOG_MAGIC.to_vec();
             envelope.extend(vector.encode());
-            let converted = mysql_value_to_mydb(
+            let converted = mysql_value_to_wodenbase(
                 &mysql::Value::Bytes(envelope),
                 &DataTypeKind::Vector {
                     dim: Some(vector.dimension),
@@ -10229,7 +10223,7 @@ mod tests {
         };
         let path = channel_path(dir.path(), DEFAULT_CHANNEL);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = br#"{"magic":"MYDBMETA1","kind":3,"version":999,"required_features":0,"payload":{},"checksum":0}"#;
+        let bytes = br#"{"magic":"WBMETA1","kind":3,"version":999,"required_features":0,"payload":{},"checksum":0}"#;
         fs::write(&path, bytes).unwrap();
         let config = ReplicationChannelConfig {
             channel: DEFAULT_CHANNEL.into(),
@@ -10274,7 +10268,7 @@ mod tests {
 
     #[test]
     fn audit1022_channel_metadata_cannot_alias_native_replication_markers() {
-        std::env::set_var("MYDB_SKIP_REPLICA_START", "1");
+        std::env::set_var("WB_SKIP_REPLICA_START", "1");
         std::fs::create_dir_all("/tmp/mydb").unwrap();
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
@@ -10307,7 +10301,7 @@ mod tests {
         // C2: a channel configured via SQL must survive a restart — loaded
         // into memory (reported by SHOW REPLICA STATUS) with running=No, not
         // silently dropped. Skip auto-start so the test doesn't dial a source.
-        std::env::set_var("MYDB_SKIP_REPLICA_START", "1");
+        std::env::set_var("WB_SKIP_REPLICA_START", "1");
         let dir = tempfile::tempdir().unwrap();
 
         {
@@ -10352,7 +10346,7 @@ mod tests {
             .position(|c| c.name.eq_ignore_ascii_case("Replica_IO_Running"))
             .unwrap();
         assert_eq!(rs.rows[0][io_run], Value::String("No".to_string()));
-        std::env::remove_var("MYDB_SKIP_REPLICA_START");
+        std::env::remove_var("WB_SKIP_REPLICA_START");
     }
 
     #[test]
@@ -11292,7 +11286,7 @@ mod tests {
         .unwrap();
         db.commit_txn(txn.txn_id).unwrap();
         let mut wire_before = padded.clone();
-        wire_before[1] = mysql_value_to_mydb(
+        wire_before[1] = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(b"AB".to_vec()),
             &DataTypeKind::Binary { len: Some(4) },
             false,
@@ -11352,7 +11346,7 @@ mod tests {
 
     #[test]
     fn audit1127_char_images_are_compacted_without_changing_binary_padding() {
-        let c = mysql_value_to_mydb(
+        let c = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(b"abc  ".to_vec()),
             &DataTypeKind::Char { len: Some(5) },
             false,
@@ -11360,7 +11354,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c, Value::String("abc".into()));
-        let b = mysql_value_to_mydb(
+        let b = mysql_value_to_wodenbase(
             &mysql::Value::Bytes(vec![0, 255, 0, 0]),
             &DataTypeKind::Binary { len: Some(4) },
             false,
@@ -11369,7 +11363,7 @@ mod tests {
         .unwrap();
         assert_eq!(b, Value::Bytes(vec![0, 255, 0, 0]));
         assert_eq!(
-            mysql_value_to_mydb(
+            mysql_value_to_wodenbase(
                 &mysql::Value::Bytes(b"AB".to_vec()),
                 &DataTypeKind::Binary { len: Some(4) },
                 false,
@@ -12447,7 +12441,7 @@ mod audit1031_json_diff_tests {
         let diff: JsonDiff<'_> = ParseBuf(&bytes).parse(()).unwrap();
         let event = mysql::binlog::value::BinlogValue::JsonDiff(vec![diff]);
         let base = Value::Json(crate::engine::json::parse_text("{}", 1, "test").unwrap());
-        let err = binlog_value_to_mydb(&event, &DataTypeKind::Json, false, None, Some(&base))
+        let err = binlog_value_to_wodenbase(&event, &DataTypeKind::Json, false, None, Some(&base))
             .unwrap_err();
         assert!(err.message().contains("invalid UTF-8"));
     }

@@ -77,7 +77,7 @@ pub(super) fn register(sql: &str, extension: Extension) -> String {
             // synchronous parse, including nested fragment parses.
             let source = state.source.map(|ptr| unsafe { &*ptr }).unwrap_or(sql);
             fn collect_names(source: &str, names: &mut HashSet<usize>) {
-                const PREFIX: &[u8] = b"__mydb_extension_";
+                const PREFIX: &[u8] = b"__wb_extension_";
                 let bytes = source.as_bytes();
                 for start in memchr::memchr_iter(b'_', bytes) {
                     if !bytes
@@ -119,7 +119,7 @@ pub(super) fn register(sql: &str, extension: Extension) -> String {
             let index = state.next;
             state.next += 1;
             if !state.names.as_ref().unwrap().contains(&index) {
-                let name = format!("__mydb_extension_{index}");
+                let name = format!("__wb_extension_{index}");
                 state.unbound_graph_tables +=
                     usize::from(matches!(extension, Extension::GraphTable(_)));
                 state.generated.insert(name.clone(), extension);

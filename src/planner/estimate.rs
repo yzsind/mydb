@@ -2528,7 +2528,7 @@ pub(super) fn estimate_index_nlj_operator_cost(
                 batched_lookup.total = floor;
             }
         } else if primary_like && coverage_floor_weight > 0.0 {
-            // mydb's PRIMARY index is not clustered: the leaf stores a RowId
+            // wodenbase's PRIMARY index is not clustered: the leaf stores a RowId
             // and projected non-key columns still require the separate heap.
             // Consequently a broad residual-free PK join is no more covering
             // than a broad PK join with a residual. Each fixed planning chunk

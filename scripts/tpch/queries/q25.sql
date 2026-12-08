@@ -1,4 +1,4 @@
--- mydb TPC-H extension Query 25: Zone Map DATE Equality
+-- wodenbase TPC-H extension Query 25: Zone Map DATE Equality
 -- o_orderkey follows load order, making skipped zones observable; the DATE
 -- equality remains a residual predicate and validates combined pruning.
 SELECT /*+ ZONE_MAP(o) */

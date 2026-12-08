@@ -28,7 +28,7 @@ cargo nextest run -E 'test(release_format) | test(zone_map_page_header_golden_an
 ```
 
 To propose a deliberate format revision, run those tests with
-`MYDB_FORMAT_GOLDEN_OUTPUT=/tmp/mydb/format-candidates`, inspect the byte
+`WB_FORMAT_GOLDEN_OUTPUT=/tmp/mydb/format-candidates`, inspect the byte
 changes alongside the canonical version constants and format documentation,
 then explicitly replace the approved fixture files. Ordinary tests never
 rewrite the references. A mismatch is not a reason to regenerate them without

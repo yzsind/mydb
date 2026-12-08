@@ -14,9 +14,9 @@ fn scalar(engine: &StorageQueryEngine, sql: &str) -> String {
 fn release1106_vector_load_is_query_ready_and_recovers_all_element_types() {
     for backend in ["paged", "memory"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let path = dir.path().join("vectors.tsv");
@@ -166,9 +166,9 @@ fn native_index_matrix(backend: &str) {
     use crate::engine::vector::{Metric, VectorSearchEffort, VectorSearchRequest};
     use crate::vector::VectorDataType;
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8", "BINARY"] {
         let binary = datatype == "BINARY";
@@ -394,10 +394,10 @@ fn vector_datatypes_native_paged_restart_snapshot_and_mapping() {
     use crate::engine::vector::graph::VectorGraph;
     for mapped in ["0", "1"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", "paged"),
-            ("MYDB_HNSW_MAPPED_NAVIGATION", mapped),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", "paged"),
+            ("WB_HNSW_MAPPED_NAVIGATION", mapped),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let mut queries = Vec::new();
@@ -574,7 +574,7 @@ fn vector_datatypes_prepared_result_domains_follow_runtime_bindings() {
 
 #[test]
 fn vector_datatypes_cosine_index_rejects_preexisting_zero_rows() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8"] {
         for algo in ["HNSW", "IVF"] {
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -603,7 +603,7 @@ fn vector_datatypes_cosine_index_rejects_preexisting_zero_rows() {
 
 #[test]
 fn vector_datatypes_ivf_numeric_centers_allow_wide_native_dimensions() {
-    let _env = super::vector_type::HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _env = super::vector_type::HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
     let dimension = 16384usize;
@@ -691,9 +691,9 @@ fn physical_vector_replication_matrix(quantization: Option<&str>) {
     };
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let source = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let target = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -938,7 +938,7 @@ fn physical_vector_replication_matrix(quantization: Option<&str>) {
 
 #[test]
 fn vector_datatypes_maximum_payload_heap_overflow_round_trip() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
     let payload = "00".repeat(65532);
@@ -992,9 +992,9 @@ fn vector_datatypes_duplicate_hnsw_postings_survive_mutations_and_restart() {
     use crate::vector::VectorDataType;
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = open_strict_test_engine(dir.path());
@@ -1083,10 +1083,10 @@ fn vector_datatypes_duplicate_hnsw_postings_survive_mutations_and_restart() {
 fn every_vector_backend_loads_persistent_structure_without_heap_builds() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-            ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_HNSW_COMPACT_DISABLE", "1"),
         ]);
         let mut cases = Vec::new();
         for datatype in ["FLOAT32", "FLOAT16", "BFLOAT16", "INT8", "BINARY"] {
@@ -1197,13 +1197,13 @@ fn vector_index_crash_replays_committed_deltas_without_heap_builds() {
     let table_name = |(datatype, algorithm, quantization): &(&str, &str, &str)| {
         format!("items_{datatype}_{algorithm}_{quantization}")
     };
-    if let Ok(root) = std::env::var("MYDB_VECTOR_CRASH_CHILD") {
-        let backend = std::env::var("MYDB_VECTOR_CRASH_BACKEND").unwrap();
-        let phase = std::env::var("MYDB_VECTOR_CRASH_PHASE")
+    if let Ok(root) = std::env::var("WB_VECTOR_CRASH_CHILD") {
+        let backend = std::env::var("WB_VECTOR_CRASH_BACKEND").unwrap();
+        let phase = std::env::var("WB_VECTOR_CRASH_PHASE")
             .unwrap()
             .parse::<u64>()
             .unwrap();
-        let selection = std::env::var("MYDB_VECTOR_CRASH_CASE").unwrap();
+        let selection = std::env::var("WB_VECTOR_CRASH_CASE").unwrap();
         let selected = if selection == "all" {
             None
         } else {
@@ -1211,10 +1211,10 @@ fn vector_index_crash_replays_committed_deltas_without_heap_builds() {
         };
         assert!(selected.is_none_or(|i| i < CASES.len()));
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", &backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-            ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+            ("WB_VECTOR_STORAGE", &backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_HNSW_COMPACT_DISABLE", "1"),
         ]);
         let engine = open_strict_test_engine(std::path::Path::new(&root));
         let mut writer = SessionContext::default();
@@ -1244,10 +1244,10 @@ fn vector_index_crash_replays_committed_deltas_without_heap_builds() {
     }
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-            ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_HNSW_COMPACT_DISABLE", "1"),
         ]);
         let base = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let preparation = crate::platform::fs::FixtureSyncBatch::new(base.path()).unwrap();
@@ -1303,13 +1303,13 @@ fn vector_index_crash_replays_committed_deltas_without_heap_builds() {
                 crate::util::file::copy_fixture_tree(base.path(), dir.path()).unwrap();
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", NAME, "--nocapture"])
-                    .env("MYDB_VECTOR_CRASH_CHILD", dir.path())
-                    .env("MYDB_VECTOR_CRASH_BACKEND", backend)
+                    .env("WB_VECTOR_CRASH_CHILD", dir.path())
+                    .env("WB_VECTOR_CRASH_BACKEND", backend)
                     .env(
-                        "MYDB_VECTOR_CRASH_CASE",
+                        "WB_VECTOR_CRASH_CASE",
                         selected.map_or_else(|| "all".to_owned(), |i| i.to_string()),
                     )
-                    .env("MYDB_VECTOR_CRASH_PHASE", phase.to_string())
+                    .env("WB_VECTOR_CRASH_PHASE", phase.to_string())
                     .output()
                     .unwrap();
                 assert_eq!(
@@ -1441,12 +1441,12 @@ fn vector_index_crash_replays_committed_deltas_without_heap_builds() {
 #[test]
 fn hnsw_retirements_survive_checkpoint_with_old_reader_and_process_exit() {
     const NAME: &str = "engine::executor::tests::vector_datatypes::hnsw_retirements_survive_checkpoint_with_old_reader_and_process_exit";
-    if let Ok(root) = std::env::var("MYDB_RETIREMENT_CRASH_CHILD") {
-        let backend = std::env::var("MYDB_RETIREMENT_CRASH_BACKEND").unwrap();
+    if let Ok(root) = std::env::var("WB_RETIREMENT_CRASH_CHILD") {
+        let backend = std::env::var("WB_RETIREMENT_CRASH_BACKEND").unwrap();
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", &backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", &backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let engine = open_strict_test_engine(std::path::Path::new(&root));
         engine
@@ -1495,8 +1495,8 @@ fn hnsw_retirements_survive_checkpoint_with_old_reader_and_process_exit() {
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture"])
-            .env("MYDB_RETIREMENT_CRASH_CHILD", dir.path())
-            .env("MYDB_RETIREMENT_CRASH_BACKEND", backend)
+            .env("WB_RETIREMENT_CRASH_CHILD", dir.path())
+            .env("WB_RETIREMENT_CRASH_BACKEND", backend)
             .output()
             .unwrap();
         assert_eq!(
@@ -1506,9 +1506,9 @@ fn hnsw_retirements_survive_checkpoint_with_old_reader_and_process_exit() {
             String::from_utf8_lossy(&status.stderr)
         );
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let scans = crate::storage::Database::vector_build_heap_scans_for_test();
         let engine = open_strict_test_engine(dir.path());
@@ -1554,10 +1554,10 @@ fn vector_checkpoint_publication_failures_preserve_wal_and_committed_results() {
             ("FLOAT32", "IVF", "pq"),
         ] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-                ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_HNSW_COMPACT_DISABLE", "1"),
             ]);
             let prepare = |path: &std::path::Path| {
                 let preparation = crate::platform::fs::FixtureSyncBatch::new(path).unwrap();
@@ -1674,10 +1674,10 @@ fn prepared_vector_decision_after_snapshot_recovers_all_persistent_backends() {
     ] {
         for backend in ["memory", "paged"] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-                ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_HNSW_COMPACT_DISABLE", "1"),
             ]);
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let open = || {
@@ -1902,10 +1902,10 @@ fn vector_source_images_survive_partial_transfer_restartpoints_without_heap_buil
     for backend in ["memory", "paged"] {
         for algorithm in ["HNSW", "IVF"] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-                ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_HNSW_COMPACT_DISABLE", "1"),
             ]);
             let source = tempfile::tempdir_in("/tmp/mydb").unwrap();
             let target = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -2122,9 +2122,9 @@ fn copy_checkpoint_between_decision_and_graph_transfer_preserves_index_journal()
         crate::util::file::copy_fixture_tree(source, target).unwrap();
     }
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     for (algorithm, quantization) in [
         ("HNSW", "none"),
@@ -2237,10 +2237,10 @@ fn copy_checkpoint_between_decision_and_graph_transfer_preserves_index_journal()
 #[test]
 fn failed_vector_rebuild_keeps_old_index_and_resumes_its_durable_job_after_restart() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -2365,10 +2365,10 @@ fn checkpoint_during_committed_vector_batch_never_overstates_snapshot_coverage()
         crate::util::file::copy_fixture_tree(source, target).unwrap();
     }
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     for (datatype, algorithm, quantization) in [
         ("FLOAT32", "HNSW", "none"),
@@ -2461,7 +2461,14 @@ fn checkpoint_during_committed_vector_batch_never_overstates_snapshot_coverage()
             query_rows(&recovered, &format!("SELECT {tail}")),
             query_rows(&recovered, &format!("SELECT /*+ NO_VECTOR_INDEX */ {tail}"))
         );
-        assert_eq!(scalar(&recovered,"SELECT LIVE_NODES FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='vx'"),"20","a partial retirement collector left live superseded versions");
+        assert_eq!(
+            scalar(
+                &recovered,
+                "SELECT LIVE_NODES FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='vx'"
+            ),
+            "20",
+            "a partial retirement collector left live superseded versions"
+        );
         assert_eq!(
             crate::storage::Database::vector_build_heap_scans_for_test(),
             scans
@@ -2475,9 +2482,9 @@ fn committed_vector_maintenance_outlives_statement_cancellation() {
     use crate::engine::cancel::{self, QueryCancelToken};
 
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_UPDATE_INPLACE", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_UPDATE_INPLACE", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let check = |engine: &StorageQueryEngine| {
@@ -2534,9 +2541,9 @@ fn storage_single_insert_uses_durable_deferred_vector_maintenance() {
     for backend in ["memory", "paged"] {
         for (datatype, algorithm) in [("FLOAT32", "HNSW"), ("FLOAT16", "HNSW"), ("INT8", "IVF")] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
             ]);
             let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
             {
@@ -2634,11 +2641,11 @@ fn storage_single_insert_uses_durable_deferred_vector_maintenance() {
 fn pinned_readers_keep_linear_vector_retirement_obligations() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-            ("MYDB_HNSW_UPDATE_INPLACE", "0"),
-            ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_HNSW_UPDATE_INPLACE", "0"),
+            ("WB_HNSW_COMPACT_DISABLE", "1"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = open_strict_test_engine(dir.path());
@@ -2689,7 +2696,13 @@ fn pinned_readers_keep_linear_vector_retirement_obligations() {
                 .pending_vector_retirement_versions_for_test(),
             0
         );
-        assert_eq!(scalar(&engine,"SELECT LIVE_NODES FROM information_schema.MYDB_VECTOR_INDEXES WHERE INDEX_NAME='vx'"),"1");
+        assert_eq!(
+            scalar(
+                &engine,
+                "SELECT LIVE_NODES FROM information_schema.WB_VECTOR_INDEXES WHERE INDEX_NAME='vx'"
+            ),
+            "1"
+        );
         assert_eq!(
             scalar(
                 &engine,
@@ -2716,9 +2729,9 @@ fn resident_checkpoint_retirements_stay_bounded_without_background_workers() {
             .sum()
     }
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let preparation = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();
@@ -2802,7 +2815,7 @@ fn resident_checkpoint_retirements_stay_bounded_without_background_workers() {
         }
     }
     for (name, _, _, _) in &fixtures {
-        let coverage = scalar(&engine, &format!("SELECT LAST_PERSISTED_LSN FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME='{name}' AND INDEX_NAME='vx'"));
+        let coverage = scalar(&engine, &format!("SELECT LAST_PERSISTED_LSN FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME='{name}' AND INDEX_NAME='vx'"));
         assert!(
             coverage.parse::<u64>().unwrap() > 0,
             "resident coverage must be observable: {name}"
@@ -2871,9 +2884,9 @@ fn resident_checkpoint_retirements_stay_bounded_without_background_workers() {
 fn physical_replica_explain_preserves_authoritative_statistics_and_index_state() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         for (datatype, algorithm) in [("FLOAT32", "HNSW"), ("FLOAT16", "HNSW"), ("FLOAT32", "IVF")]
         {

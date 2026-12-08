@@ -1,4 +1,4 @@
--- TPC-DS Query 18 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 18 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_item_id,
         ca_country,
         ca_state,

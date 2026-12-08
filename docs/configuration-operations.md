@@ -16,8 +16,8 @@ uses client-supplied data and is controlled separately by `local_infile`.
 
 ## Backup Resource Budgets
 
-The following startup options also accept the corresponding `MYDB_` environment
-variable (uppercase option name, for example `MYDB_BACKUP_COPY_THREADS`). Values
+The following startup options also accept the corresponding `WB_` environment
+variable (uppercase option name, for example `WB_BACKUP_COPY_THREADS`). Values
 are fixed for the process lifetime; restart after changing them. These nine
 options accept unsigned decimal integers; use raw byte counts for byte-valued
 limits rather than `M`/`G` suffixes.

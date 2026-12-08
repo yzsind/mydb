@@ -1,6 +1,6 @@
 # HINT Syntax and Behavior
 
-This document describes the query hints supported by mydb, including
+This document describes the query hints supported by wodenbase, including
 conflict handling, diagnostics, and their effects on query execution.
 "Supported" in this document falls into two categories:
 
@@ -14,7 +14,7 @@ conflict handling, diagnostics, and their effects on query execution.
 
 ## 1. Support Overview
 
-mydb supports two hint syntaxes:
+wodenbase supports two hint syntaxes:
 
 1. MySQL table-level index hints, written after the table reference:
 
@@ -113,7 +113,7 @@ INTO TABLE t;
 
 Except for `MAX_EXECUTION_TIME`, hints only affect execution strategy and
 do not change query results. When the preconditions for a physical path
-do not hold, mydb falls back to an executable regular plan. For example:
+do not hold, wodenbase falls back to an executable regular plan. For example:
 
 - `HASH_JOIN` cannot build a hash join when the join has no extractable
   equi-join keys;
@@ -446,7 +446,7 @@ SELECT /*+ PARALLEL(0) */ * FROM t;
 ```
 
 The query-side default degree of parallelism comes from
-`MYDB_PARALLEL_DEGREE`, which is 4 when unset. The requested value is
+`WB_PARALLEL_DEGREE`, which is 4 when unset. The requested value is
 still constrained by operator applicability, ordering-safety checks, the
 CPU worker cap, and forced-serial scopes. Parallelizable objects include
 qualified scans, hash aggregates, sorts, and other plan nodes.
@@ -467,7 +467,7 @@ Written as `/*+ PARALLEL(8) NO_PARALLEL */`, execution is still forced
 serial and a conflict warning is reported.
 
 In addition, the process environment variable
-`MYDB_PARALLEL_DISABLE=1|true|on` suppresses `PARALLEL` requests on
+`WB_PARALLEL_DISABLE=1|true|on` suppresses `PARALLEL` requests on
 `SELECT`. `LOAD DATA/XML` also supports `PARALLEL` and `NO_PARALLEL`;
 its small-file detection may still choose the synchronous path.
 
@@ -482,10 +482,10 @@ ALTER /*+ PARALLEL(8) */ TABLE t ADD INDEX ix_a(a), ADD INDEX ix_b(b);
 CREATE /*+ PARALLEL(8) */ FULLTEXT INDEX ft_body ON articles(body);
 ```
 
-`PARALLEL` / `PARALLEL()` / `PARALLEL(0)` use `MYDB_PARALLEL_DEGREE`;
+`PARALLEL` / `PARALLEL()` / `PARALLEL(0)` use `WB_PARALLEL_DEGREE`;
 `PARALLEL(1)` and `NO_PARALLEL` force serial execution. The precedence is
-`MYDB_PARALLEL_DISABLE`, `NO_PARALLEL`, `PARALLEL(n)`,
-`MYDB_PARALLEL_DEGREE`, and the built-in default of 2. The effective
+`WB_PARALLEL_DISABLE`, `NO_PARALLEL`, `PARALLEL(n)`,
+`WB_PARALLEL_DEGREE`, and the built-in default of 2. The effective
 degree of parallelism is further limited by the number of physical pages,
 the number of indexes, file descriptors, and `StorageScratch` reservations
 already acquired; multi-index builds share one worker budget and never
@@ -574,12 +574,12 @@ LIMIT 10;
 
 Valid values are positive integers. `0` means no override. The initial
 effective search breadth is
-`max(base ef, mydb_hnsw_ef_dynamic_factor × k, k)`.
+`max(base ef, wb_hnsw_ef_dynamic_factor × k, k)`.
 
 The precedence of the base value is:
 
 1. `HNSW_EF(n)`;
-2. the session `mydb_hnsw_ef_search` when explicitly SET (even to 64), or
+2. the session `wb_hnsw_ef_search` when explicitly SET (even to 64), or
    configured away from the built-in default;
 3. `ef_search` in the index WITH options;
 4. the built-in default of 64.
@@ -626,7 +626,7 @@ Valid values are positive integers, clamped at execution time to
 recall and higher scan cost. The precedence is:
 
 1. `IVF_NPROBE(n)`;
-2. the session `mydb_ivf_nprobe` when explicitly SET (even to 8), or
+2. the session `wb_ivf_nprobe` when explicitly SET (even to 8), or
    configured away from the built-in default;
 3. `nprobe` in the index WITH options;
 4. the built-in default of 8.
@@ -678,7 +678,7 @@ the `FULL_SCAN`, `INDEX_FFS(...)`, `USE_INDEX(...)`, and table-level
 ## 10. DML Compatibility Boundaries
 
 MySQL allows optimizer comments after the keywords of `INSERT`, `UPDATE`,
-and `DELETE`. mydb currently handles these statements with the compatible
+and `DELETE`. wodenbase currently handles these statements with the compatible
 behavior "parse and accept, but do not consume":
 
 ```sql

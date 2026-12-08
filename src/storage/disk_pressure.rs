@@ -61,7 +61,7 @@ impl DiskPressure {
         sampled_free: Option<u64>,
     ) -> Result<Option<Self>, QueryError> {
         let reserve_file = root.join(RESERVE_FILE);
-        let reserve = config_bytes("MYDB_DISK_RECOVERY_RESERVE_BYTES")?
+        let reserve = config_bytes("WB_DISK_RECOVERY_RESERVE_BYTES")?
             .unwrap_or(DEFAULT_RECOVERY_RESERVE_BYTES);
         if reserve == 0 {
             // Changing the startup configuration must not strand reserved
@@ -96,7 +96,7 @@ impl DiskPressure {
                 }
             }
         }
-        let low = config_bytes("MYDB_DISK_WRITE_MIN_FREE_BYTES")?
+        let low = config_bytes("WB_DISK_WRITE_MIN_FREE_BYTES")?
             .unwrap_or_else(|| wal_segment.saturating_mul(2).saturating_add(32 * MIB));
         if low < wal_segment.saturating_add(32 * MIB) {
             return Err(ER_WRONG_VALUE
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn report1204_failed_disk_sample_keeps_allocated_recovery_reserve() {
-        std::env::set_var("MYDB_DISK_RECOVERY_RESERVE_BYTES", (2 * MIB).to_string());
+        std::env::set_var("WB_DISK_RECOVERY_RESERVE_BYTES", (2 * MIB).to_string());
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         fs::create_dir(dir.path().join("system")).unwrap();
         let path = dir.path().join(RESERVE_FILE);
@@ -327,7 +327,7 @@ mod tests {
             .unwrap();
         assert!(!protection.is_armed());
         assert!(!path.exists());
-        std::env::remove_var("MYDB_DISK_RECOVERY_RESERVE_BYTES");
+        std::env::remove_var("WB_DISK_RECOVERY_RESERVE_BYTES");
     }
 
     #[test]
@@ -351,7 +351,7 @@ mod tests {
 pub(crate) fn limited_error(message: impl std::fmt::Display) -> QueryError {
     ER_DISK_FULL_NOWAIT.diagnostic(
         format!("Disk space protection: {message}"),
-        "MYDB-DIAG-DISK-PRESSURE",
+        "WB-DIAG-DISK-PRESSURE",
         "free space on the data volume or request an eligible single-object cleanup",
     )
 }

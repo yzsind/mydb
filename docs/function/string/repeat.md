@@ -24,13 +24,13 @@ Returns text/binary content repeated count times. A nonpositive count returns an
 ## Examples
 
 ```sql
-SELECT REPEAT('mydb', 2);
+SELECT REPEAT('wodenbase', 2);
 ```
 
 Result:
 
 ```text
-mydbmydb
+wodenbasewodenbase
 ```
 
 ## Notes

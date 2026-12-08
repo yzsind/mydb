@@ -3,7 +3,7 @@
 
 Validated dependency: pip install 'PyMySQL[rsa]==1.1.1'
 
-Start mydb separately, then run:
+Start wodenbase separately, then run:
     python3 scripts/ft_bench.py --host 127.0.0.1 --port 4837
 
 Each run owns a uniquely named database, dropped unless --keep-data is set.

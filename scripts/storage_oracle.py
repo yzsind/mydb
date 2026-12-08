@@ -40,7 +40,7 @@ def metadata_payload(path, kind, version):
     require(isinstance(envelope, dict) and set(envelope) == {
         "magic", "kind", "version", "required_features", "payload", "checksum"
     }, (path, "invalid metadata envelope"))
-    require(envelope["magic"] == "MYDBMETA1", (path, "metadata magic"))
+    require(envelope["magic"] == "WBMETA1", (path, "metadata magic"))
     for field, expected in (("kind", kind), ("version", version), ("required_features", 0)):
         require(type(envelope[field]) is int and envelope[field] == expected, (path, "unsupported metadata", field))
     # The other envelope fields have fixed scalar domains, so the first
@@ -48,7 +48,7 @@ def metadata_payload(path, kind, version):
     member = re.search(r'"payload"\s*:\s*', raw)
     require(member is not None, (path, "missing metadata payload"))
     _, end = json.JSONDecoder().raw_decode(raw, member.end())
-    prefix = b"MYDBMETA1\0" + struct.pack("<HHQ", kind, version, 0)
+    prefix = b"WBMETA1\0" + struct.pack("<HHQ", kind, version, 0)
     require(zlib.crc32(prefix + raw[member.end():end].encode("utf-8")) == envelope["checksum"], (path, "metadata checksum"))
     return envelope["payload"]
 
@@ -56,7 +56,7 @@ def metadata_payload(path, kind, version):
 def _read_wal_frames(root):
     for path in sorted((root / "system/wal").glob("*.log")):
         raw = path.read_bytes()
-        require(len(raw) >= WAL_HEADER_BYTES and raw[:8] == b"MYDBWAL1", (path, "invalid WAL header"))
+        require(len(raw) >= WAL_HEADER_BYTES and raw[:8] == b"WBWAL1\0\0", (path, "invalid WAL header"))
         require(struct.unpack_from("<I", raw, 8)[0] == WAL_VERSION, (path, "unsupported WAL version"))
         require(struct.unpack_from("<II", raw, 52) == (WAL_HEADER_BYTES, 0), (path, "invalid WAL header size or flags"))
         require(zlib.crc32(raw[:60]) == struct.unpack_from("<I", raw, 60)[0], (path, "WAL header CRC"))

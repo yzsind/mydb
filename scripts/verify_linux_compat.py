@@ -79,8 +79,8 @@ def free_port():
 
 def connect(port, tls=False):
     kwargs = {'ssl': {'check_hostname': False, 'verify_mode': False}} if tls else {}
-    return pymysql.connect(host='127.0.0.1', port=port, user=os.environ.get('MYDB_TEST_USER','root'),
-                           password=os.environ.get('MYDB_TEST_PASSWORD','root'),
+    return pymysql.connect(host='127.0.0.1', port=port, user=os.environ.get('WB_TEST_USER','root'),
+                           password=os.environ.get('WB_TEST_PASSWORD','root'),
                            database='test', charset='utf8mb4', autocommit=True,
                            connect_timeout=3, read_timeout=60, ssl_disabled=not tls, **kwargs)
 
@@ -101,7 +101,7 @@ def backup_base(port, repository):
     request = query(port, f"BACKUP DATABASE TO 'file://{repository}'")
     job_id = request[0][0]
     for _ in range(360):
-        jobs = query(port, 'SHOW MYDB BACKUP JOBS')
+        jobs = query(port, 'SHOW WB BACKUP JOBS')
         job = next((row for row in jobs if row[0] == job_id), None)
         if job is None:
             raise RuntimeError(f'backup job {job_id} disappeared: {jobs!r}')
@@ -122,14 +122,14 @@ class Case:
         self.folder.mkdir()
         self.storage = self.folder / 'storage'
         self.storage.mkdir()
-        self.prefix = 'mydb-compat-' + uuid.uuid4().hex[:12]
+        self.prefix = 'wodenbase-compat-' + uuid.uuid4().hex[:12]
         self.names = []
         self.port = free_port()
         self.result = {'image': image, 'checks': {}, 'passed': False}
         self.volume = None
         if getattr(args, 'storage_mode', 'bind') == 'volume':
             self.volume = self.prefix + '-data'
-            checked(['docker', 'volume', 'create', '--label', 'mydb.local-release=true', self.volume])
+            checked(['docker', 'volume', 'create', '--label', 'wodenbase.local-release=true', self.volume])
         self.result['storage_mode'] = 'volume' if self.volume else 'bind'
 
     def storage_mount(self):
@@ -156,18 +156,18 @@ class Case:
         network = ['-p', f'127.0.0.1:{port}:{port}'] if mode == 'publish' else ['--network', 'host']
         bind = '0.0.0.0' if mode == 'publish' else '127.0.0.1'
         reserve = getattr(self.args, 'temp_disk_reserve_pct', None)
-        budget = ['-e', f'MYDB_TEMP_DISK_RESERVE_PCT={reserve}'] if reserve is not None else []
+        budget = ['-e', f'WB_TEMP_DISK_RESERVE_PCT={reserve}'] if reserve is not None else []
         self.result['runtime_config'] = {'network': mode, 'temp_disk_reserve_pct': reserve,
                                          'timezone': configured_timezone}
         checked(['docker', 'run', '-d', '--name', name, *network, '--platform', 'linux/amd64',
                  '--user', '10001:10001', '--cpus', '2', '--memory', '1g',
-                 '-v', f'{self.args.binary}:/opt/mydb/mydb:ro',
-                 '-v', f'{self.args.backup_binary}:/opt/mydb/mydb-backup:ro',
-                 '-v', f'{self.args.cli_binary}:/opt/mydb/mydb-cli:ro',
+                 '-v', f'{self.args.binary}:/opt/wodenbase/wodenbase:ro',
+                 '-v', f'{self.args.backup_binary}:/opt/wodenbase/wodenbase-backup:ro',
+                 '-v', f'{self.args.cli_binary}:/opt/wodenbase/wodenbase-cli:ro',
                  *mounts, *timezone, *budget,
-                 '-e', 'MYDB_ROOT_PASSWORD=root',
-                 '-e', 'MYDB_MEMORY_TARGET=256M', '-e', 'MYDB_DURABILITY=strict',
-                 '-e', 'TMPDIR=/tmp/mydb', self.image, '/opt/mydb/mydb',
+                 '-e', 'WB_ROOT_PASSWORD=root',
+                 '-e', 'WB_MEMORY_TARGET=256M', '-e', 'WB_DURABILITY=strict',
+                 '-e', 'TMPDIR=/tmp/mydb', self.image, '/opt/wodenbase/wodenbase',
                  '--host', bind, '--port', str(port), *startup])
         if getattr(self.args, 'bootstrap_client_image', None):
             self.bootstrap_loopback(name, port)
@@ -214,12 +214,12 @@ class Case:
         self.result.update(image_id=info['Id'], image_digests=info['RepoDigests'],
                            architecture=info['Architecture'], image_os=info['Os'])
         loader = run(['docker', 'run', '--rm', '--platform', 'linux/amd64',
-                      '-v', f'{self.args.binary}:/opt/mydb/mydb:ro', self.image,
+                      '-v', f'{self.args.binary}:/opt/wodenbase/wodenbase:ro', self.image,
                       'sh', '-ec',
                       'for release in /etc/os-release /etc/system-release /etc/neokylin-release /etc/redhat-release; do '
                       'if [ -r "$release" ]; then cat "$release"; break; fi; done; '
                       '(getconf GNU_LIBC_VERSION || ldd --version) 2>&1 || true; '
-                      'ldd /opt/mydb/mydb 2>&1 || true; /opt/mydb/mydb --help'])
+                      'ldd /opt/wodenbase/wodenbase 2>&1 || true; /opt/wodenbase/wodenbase --help'])
         (self.folder / 'loader.log').write_text(loader.stdout + loader.stderr)
         if loader.returncode:
             raise RuntimeError(loader.stdout + loader.stderr)
@@ -227,12 +227,12 @@ class Case:
         checked(['docker', 'run', '--rm', *self.storage_mount(), self.image,
                  'sh', '-ec', 'chown 10001:10001 /tmp/mydb; chmod 0755 /tmp/mydb'])
         name = self.start('server', self.port)
-        cli_output = checked(['docker', 'exec', name, '/opt/mydb/mydb-cli', '--no-config',
+        cli_output = checked(['docker', 'exec', name, '/opt/wodenbase/wodenbase-cli', '--no-config',
                               '-h127.0.0.1', f'-P{self.port}', '-uroot', '-proot', 'test', '-N',
                               '-e', 'SELECT 42'])
         if cli_output.strip() != '42':
             raise AssertionError('native CLI returned unexpected rows: ' + repr(cli_output))
-        self.result['checks']['mydb_cli_tls_query'] = True
+        self.result['checks']['wb_cli_tls_query'] = True
         self.result['version'] = repr(query(self.port, 'SELECT VERSION(),@@version_compile_machine'))
         query(self.port, 'CREATE TABLE compat(id BIGINT PRIMARY KEY,n DECIMAL(12,2),txt VARCHAR(100),j JSON,b VARBINARY(20),dt DATETIME(6));')
         query(self.port, 'CREATE INDEX idx_n ON compat(n)')
@@ -358,7 +358,7 @@ class Case:
         job = backup_base(self.port, repository)
         self.result['backup_job'] = repr(job)
         base = job[4]
-        cli = ['docker', 'exec', source, '/opt/mydb/mydb-backup']
+        cli = ['docker', 'exec', source, '/opt/wodenbase/wodenbase-backup']
         checked([*cli, 'verify', '--repository', repository, '--base', base], 120)
         clone_port = free_port()
         clone = self.start('snapshot', clone_port, repository='snapshot', base=base)
@@ -417,7 +417,7 @@ class Case:
             command[2:2] = ['-e', f'TZ={configured_timezone}']
         reserve = getattr(self.args, 'temp_disk_reserve_pct', None)
         if reserve is not None:
-            command[2:2] = ['-e', f'MYDB_TEMP_DISK_RESERVE_PCT={reserve}']
+            command[2:2] = ['-e', f'WB_TEMP_DISK_RESERVE_PCT={reserve}']
         with (self.folder / 'nextest.log').open('w') as log:
             print('Running full nextest suite in ' + self.image, flush=True)
             result = subprocess.run(list(map(str, command)), stdout=log, stderr=subprocess.STDOUT)
@@ -495,8 +495,8 @@ def main():
     if args.bootstrap_client_image:
         if not re.fullmatch(r'(?:[^\s@]+@)?sha256:[0-9a-f]{64}',args.bootstrap_client_image):
             parser.error('--bootstrap-client-image must be immutable')
-        os.environ['MYDB_TEST_USER']='release_matrix'
-        os.environ['MYDB_TEST_PASSWORD']='matrix-password'
+        os.environ['WB_TEST_USER']='release_matrix'
+        os.environ['WB_TEST_PASSWORD']='matrix-password'
     ROOT = args.source.resolve()
     if args.performance and not (ROOT / 'scripts-internal/perf_regression.py').is_file():
         parser.error('--performance requires local scripts-internal/ tools; '
@@ -524,9 +524,9 @@ def main():
         return 0
     args.build = args.build.resolve()
     args.output = args.output.resolve()
-    args.binary = args.build / 'bin/mydb'
-    args.backup_binary = args.build / 'bin/mydb-backup'
-    args.cli_binary = args.build / 'bin/mydb-cli'
+    args.binary = args.build / 'bin/wodenbase'
+    args.backup_binary = args.build / 'bin/wodenbase-backup'
+    args.cli_binary = args.build / 'bin/wodenbase-cli'
     args.test_archive = args.build / 'tests.tar.zst' if args.full_tests else None
     args.nextest = (args.nextest or args.build / 'tools/cargo-nextest').resolve()
     manifest = json.loads((args.build / 'build-manifest.json').read_text())

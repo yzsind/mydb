@@ -20,8 +20,8 @@ Samples table statistics, or creates/drops column histograms.
 
 - The plain form re-samples each table and updates optimizer statistics; the histogram form allows only one table at a time.
 - Background automatic statistics checks run every 60 seconds by default; the check interval can be adjusted
-  via the environment variable `MYDB_AUTO_ANALYZE_INTERVAL_S`
-  or at runtime with `SET GLOBAL mydb_auto_analyze_interval_s = 60` (minimum 1 second).
+  via the environment variable `WB_AUTO_ANALYZE_INTERVAL_S`
+  or at runtime with `SET GLOBAL wb_auto_analyze_interval_s = 60` (minimum 1 second).
   The check interval does not include statistics collection time; whether collection actually runs still
   depends on trigger conditions such as the amount of table modification.
 - Column value frequencies and histogram buckets are stored independently: `buckets=[]` does not mean there

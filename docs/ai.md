@@ -1,6 +1,6 @@
 # LLM and Embedding Calls
 
-mydb calls text-generation and text/image embedding services through SQL. It supports
+wodenbase calls text-generation and text/image embedding services through SQL. It supports
 Ollama, OpenAI Responses, OpenAI Chat Completions-compatible deployments,
 OpenAI Embeddings-compatible deployments, DashScope multimodal embeddings, and
 vLLM Chat Embeddings deployments. Model weights and inference processes
@@ -28,17 +28,17 @@ The Ollama examples below work with the default settings.
 Optional startup settings:
 
 ```ini
-[mydb]
+[wodenbase]
 # ai_enabled = OFF
-# ai_local_config = /etc/mydb/ai-local.json
+# ai_local_config = /etc/wodenbase/ai-local.json
 ai_max_inflight = 32
 ai_max_queue = 128
 ai_memory_limit_mb = 128
 ```
 
-Equivalent startup environment variables are `MYDB_AI_ENABLED`,
-`MYDB_AI_LOCAL_CONFIG`, `MYDB_AI_MAX_INFLIGHT`, `MYDB_AI_MAX_QUEUE`, and
-`MYDB_AI_MEMORY_LIMIT_MB`. Capacity settings are startup settings.
+Equivalent startup environment variables are `WB_AI_ENABLED`,
+`WB_AI_LOCAL_CONFIG`, `WB_AI_MAX_INFLIGHT`, `WB_AI_MAX_QUEUE`, and
+`WB_AI_MEMORY_LIMIT_MB`. Capacity settings are startup settings.
 
 ## Optional node policy
 
@@ -86,8 +86,8 @@ settings, including the policy file path, require a restart to change.
 The node switch is available regardless of whether a policy file is configured:
 
 ```sql
-SET GLOBAL mydb_ai_enabled = OFF;
-SET GLOBAL mydb_ai_enabled = ON;
+SET GLOBAL wb_ai_enabled = OFF;
+SET GLOBAL wb_ai_enabled = ON;
 ```
 
 The node switch requires `AI_ADMIN` and the normal authorization for setting
@@ -141,7 +141,7 @@ not make an unsupported provider parameter work. Ollama requests use
 
 ## Image embeddings
 
-Image inputs use the OceanBase-style `type` option while retaining mydb model
+Image inputs use the OceanBase-style `type` option while retaining wodenbase model
 configuration, fixed dimensions, and native VECTOR results:
 
 ```sql
@@ -178,7 +178,7 @@ unless declared on an embedding model using an image-capable adapter. Without
 object; integer dimension arguments and a fourth parameter are unsupported.
 
 Image strings must be HTTP/HTTPS URLs of at most 2048 UTF-8 bytes without URL
-credentials or whitespace. The model service fetches the image: mydb does not
+credentials or whitespace. The model service fetches the image: wodenbase does not
 download it or apply its local egress policy to the provider's image fetch.
 Local paths, other schemes and caller-supplied Base64/Data URI strings are rejected.
 Use a binary column, binary bound parameter or `FROM_BASE64` for image bytes.
@@ -186,7 +186,7 @@ Choose MEDIUMBLOB/LONGBLOB when images exceed the SQL BLOB column size limit.
 JPEG, PNG, WebP, BMP and TIFF signatures are recognized and encoded as a Data URI;
 image decoding and content validation occur at the model service.
 `max_image_bytes` defaults to 5 MiB and cannot exceed 5 MiB. Remote URL image
-sizes are checked by the provider, not by mydb. Text byte limits are unchanged.
+sizes are checked by the provider, not by wodenbase. Text byte limits are unchanged.
 
 `AI_EMBED_DETAIL` accepts a homogeneous URL array with `type=image`; binary
 batches use row calls over BLOB columns. Results preserve order and duplicate
@@ -227,15 +227,15 @@ uses a new random data key and AES-256-GCM authenticated encryption. The data
 key is wrapped with the instance master key using AES-256-KWP. The payload
 is bound to the catalog encryption identity, Secret ID, and generation.
 
-The preferred master-key source is `MYDB_AI_ENCRYPT_KEY`. Accepted formats:
+The preferred master-key source is `WB_AI_ENCRYPT_KEY`. Accepted formats:
 
 - `base64:` followed by the standard Base64 encoding of exactly 32 random bytes.
 - `hex:` followed by exactly 64 hexadecimal characters.
 
-For example, provision a random environment key before starting mydb:
+For example, provision a random environment key before starting wodenbase:
 
 ```bash
-export MYDB_AI_ENCRYPT_KEY="base64:$(openssl rand -base64 32)"
+export WB_AI_ENCRYPT_KEY="base64:$(openssl rand -base64 32)"
 ```
 
 An empty or malformed environment value is an error and never falls back to a
@@ -243,9 +243,9 @@ file. Short passwords are not padded, repeated, truncated, or hashed into keys.
 Do not place the master key in SQL or ordinary configuration files.
 
 Without the environment variable, first-time Secret initialization creates a
-random master key in `<data_dir>/apikey.mydb`, using restrictive Unix file
-permissions. Platforms without Unix permission enforcement require the environment key provider. `apikey.mydb` is a filename, not a shared default password.
-If encrypted metadata already exists and its key is missing, mydb never
+random master key in `<data_dir>/apikey.wodenbase`, using restrictive Unix file
+permissions. Platforms without Unix permission enforcement require the environment key provider. `apikey.wodenbase` is a filename, not a shared default password.
+If encrypted metadata already exists and its key is missing, wodenbase never
 creates a replacement key automatically. Ordinary SQL remains available,
 while calls requiring the missing key fail explicitly.
 
@@ -257,7 +257,7 @@ import mysql.connector
 
 connection = mysql.connector.connect(
     host="127.0.0.1", port=8738, user="root",
-    password=os.environ["MYDB_PASSWORD"], database="test",
+    password=os.environ["WB_PASSWORD"], database="test",
     ssl_disabled=False,
 )
 cursor = connection.cursor(prepared=True)
@@ -291,7 +291,7 @@ trusted API gateways. Authentication headers cannot be supplied as fixed
 connection headers or call options. Fixed header names must be unique without
 regard to case and cannot conflict with the configured authentication header.
 Transport-owned headers such as Content-Type, Content-Length, Connection, and
-Transfer-Encoding are managed by mydb and cannot be configured as fixed or
+Transfer-Encoding are managed by wodenbase and cannot be configured as fixed or
 authentication headers. SQL has no function to export decrypted
 Secrets, including for administrators. SHOW and system views expose metadata
 and readiness, without key bytes or ciphertext.
@@ -299,7 +299,7 @@ and readiness, without key bytes or ciphertext.
 Catalog, WAL, native replication, and physical backups contain encrypted
 Secret envelopes. They never contain the master key, plaintext data key, or
 plaintext Secret VALUE. Physical backup and native base-backup file sets
-exclude `apikey.mydb`; back up the keyring separately with appropriate access
+exclude `apikey.wodenbase`; back up the keyring separately with appropriate access
 controls. A generic filesystem copy of the entire data directory may include
 both keys and ciphertext, so it does not provide that separation.
 
@@ -463,7 +463,7 @@ disconnect, or local cancellation cannot undo a provider's work or charges.
 Some rows can arrive before a later SQL error; consume the final statement
 status before treating the whole result as successful. Queries and writes
 that call a model while holding transaction locks can extend the lock wait
-seen by other sessions. MyDB refuses a lock-wait replay after an AI request
+seen by other sessions. wodenbase refuses a lock-wait replay after an AI request
 attempt (`ER_AI_REPLAY_FORBIDDEN`). For bulk writes, consider computing
 values first and writing them in a short transaction, checking content
 versions to avoid storing embeddings for stale text.
@@ -484,7 +484,7 @@ Receive buffers are reserved before dispatch; parsing and result storage are
 reserved from the actual response size and JSON structure before decoding.
 Memory reservations, result-window limits, model limits, and provider limits
 can reject a smaller request. Embedding dimensions and normalization are
-model properties, not per-call overrides. Inputs are never truncated by mydb;
+model properties, not per-call overrides. Inputs are never truncated by wodenbase;
 provider-side text context policies still require deployment validation.
 
 Each statement has a 60-second AI deadline; individual calls default to
@@ -553,8 +553,8 @@ from sending superseded credentials or routing settings. Requests already
 received upstream may still execute and incur charges. Referenced Secrets and
 connections cannot be dropped.
 
-Read-only metadata is available in `information_schema.MYDB_AI_MODELS`,
-`MYDB_AI_CONNECTIONS`, `MYDB_AI_SECRETS`, and `MYDB_AI_RUNTIME_STATUS`. Models are filtered by
+Read-only metadata is available in `information_schema.WB_AI_MODELS`,
+`WB_AI_CONNECTIONS`, `WB_AI_SECRETS`, and `WB_AI_RUNTIME_STATUS`. Models are filtered by
 model privileges; sensitive management metadata requires AI_ADMIN. AI SQL is
 redacted in server SQL logs, process metadata, prepared-statement snapshots,
 and optimizer trace. The server never automatically executes generated SQL,

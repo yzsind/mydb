@@ -283,7 +283,7 @@ fn runtime() -> Result<&'static Runtime, QueryError> {
                 .map_err(|error| error.to_string())?;
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .thread_name("mydb-http-io")
+                .thread_name("wodenbase-http-io")
                 .enable_all()
                 .build()
                 .map(|rt| Runtime {

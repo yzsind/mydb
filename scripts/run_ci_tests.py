@@ -11,9 +11,9 @@ from build_linux_glibc217 import ROOT, runtime_nextest_config
 
 def archived_seed_binary(metadata, extraction):
     candidates = [binary for binary in metadata['rust-binaries'].values()
-                  if binary['binary-name'] == 'mydb' and binary['kind'] == 'lib']
+                  if binary['binary-name'] == 'wodenbase' and binary['kind'] == 'lib']
     if len(candidates) != 1:
-        raise ValueError('archive must contain exactly one mydb library test binary')
+        raise ValueError('archive must contain exactly one wodenbase library test binary')
     build = metadata['rust-build-meta']
     original = Path(build.get('build-directory', build['target-directory']))
     relative = Path(candidates[0]['binary-path']).relative_to(original)

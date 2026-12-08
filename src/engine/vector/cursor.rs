@@ -300,7 +300,7 @@ impl VectorSearchCursor {
         let dim = graph.dim();
         if dim != 0 && dim != query.dimension as usize {
             return Err(
-                crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH.error(format!(
+                crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH.error(format!(
                     "query vector has {} dimensions but index has {}",
                     query.dimension, dim
                 )),
@@ -430,7 +430,7 @@ mod tests {
         let err = VectorSearchCursor::new(graph, &query, 1, None)
             .err()
             .unwrap();
-        assert!(err.is(crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH));
+        assert!(err.is(crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH));
     }
 
     #[test]
@@ -600,7 +600,7 @@ mod tests {
             let failure = VectorSearchCursor::new(graph.clone(), &bad_query, 7, None)
                 .err()
                 .expect("dimension mismatch");
-            assert!(failure.is(crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH));
+            assert!(failure.is(crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH));
             let query = super::super::codec::from_f32(&[35.125, 1.0]);
             let mut selection = RowSelection::new().unwrap();
             let ids: Vec<_> = (0..ROWS)

@@ -1,8 +1,8 @@
-# mydb Backup and Recovery Guide
+# wodenbase Backup and Recovery Guide
 
-This guide covers creating, inspecting, querying, restoring, archiving, and retaining native physical backups in mydb. It is intended for database administrators and operations staff. Current repository, image, bundle, and catalog versions are listed in the generated [storage format registry](storage-format-versions.md).
+This guide covers creating, inspecting, querying, restoring, archiving, and retaining native physical backups in wodenbase. It is intended for database administrators and operations staff. Current repository, image, bundle, and catalog versions are listed in the generated [storage format registry](storage-format-versions.md).
 
-MyDB is a public preview. See the [Feature Overview](feature-overview.md) for release maturity and boundaries. Rehearse recovery in the target deployment environment before using these procedures. For recovery across versions, check the [storage format versions](storage-format-versions.md); the product version alone does not establish physical format compatibility.
+wodenbase is a public preview. See the [Feature Overview](feature-overview.md) for release maturity and boundaries. Rehearse recovery in the target deployment environment before using these procedures. For recovery across versions, check the [storage format versions](storage-format-versions.md); the product version alone does not establish physical format compatibility.
 
 ## 1. Capabilities and Recovery Scope
 
@@ -11,8 +11,8 @@ MyDB is a public preview. See the [Feature Overview](feature-overview.md) for re
 | Online full backup | `BACKUP DATABASE` | Creates a sealed physical base in a local, S3, or OSS repository for subsequent recovery |
 | Manual WAL archiving | `WAL_ARCHIVE=MANUAL`, `BACKUP WAL` | Retains unarchived WAL on the source; an administrator or external scheduler triggers transfer |
 | Continuous WAL archiving | `WAL_ARCHIVE=CONTINUOUS` | Automatically transfers subsequent WAL without periodic archive SQL commands |
-| Point-in-time recovery (PITR) | `mydb-backup restore` | Uses a full base and continuous WAL to recover to a specified time, LSN, or latest confirmed position |
-| Direct backup queries | `mydb --backup-repository ... --base ...` | Starts a read-only instance from a local, S3-compatible, or OSS repository at the base's fixed position |
+| Point-in-time recovery (PITR) | `wodenbase-backup restore` | Uses a full base and continuous WAL to recover to a specified time, LSN, or latest confirmed position |
+| Direct backup queries | `wodenbase --backup-repository ... --base ...` | Starts a read-only instance from a local, S3-compatible, or OSS repository at the base's fixed position |
 | Independent writable recovery | `restore --writable` or `promote` | Creates an independent instance for service recovery or development validation |
 | Offline migration and retention management | `export`, `import`, `prune` | Creates a self-contained bundle, imports it into a local repository, or removes local history according to a recovery window |
 
@@ -22,7 +22,7 @@ A full base contains the catalog, table and LOB data, undo, indexes, sequences, 
 
 Persisted SQL variables are copied as a full-base configuration snapshot. WAL continuation does not reconstruct later `SET PERSIST` or `SET PERSIST_ONLY` changes; retain configuration history separately when recovering to a later target time.
 
-Sequences retain their durable reservation high-water marks. With SQL `CACHE 1`, recovery may skip up to `MYDB_SEQUENCE_WAL_BATCH` additional values (32 by default). Larger session caches can cause further gaps. The WAL look-ahead is separate from SQL `CACHE`; sequence numbering is not gapless.
+Sequences retain their durable reservation high-water marks. With SQL `CACHE 1`, recovery may skip up to `WB_SEQUENCE_WAL_BATCH` additional values (32 by default). Larger session caches can cause further gaps. The WAL look-ahead is separate from SQL `CACHE`; sequence numbering is not gapless.
 
 Native images and their state pointers have separate format versions; earlier development formats are incompatible. Promotion of a restored image commits through a single state pointer replacement, leaving the completed manifest immutable. See [storage format versions](storage-format-versions.md) for the authoritative version list.
 
@@ -32,14 +32,14 @@ Native images and their state pointers have separate format versions; earlier de
 
 ### 2.1 Tools and Privileges
 
-The server executes online backup SQL. Use `mydb backup` to inspect repositories and perform offline recovery without starting the server. The `mydb-backup` launcher accepts the same commands and uses the `mydb` executable installed alongside it. On Windows, keep `mydb-backup.exe` and `mydb.exe` in the same directory. To build both executables from source:
+The server executes online backup SQL. Use `wodenbase backup` to inspect repositories and perform offline recovery without starting the server. The `wodenbase-backup` launcher accepts the same commands and uses the `wodenbase` executable installed alongside it. On Windows, keep `wodenbase-backup.exe` and `wodenbase.exe` in the same directory. To build both executables from source:
 
 ```bash
-cargo build --release --locked --features tools --bin mydb --bin mydb-backup
-./target/release/mydb-backup --help
+cargo build --release --locked --features tools --bin wodenbase --bin wodenbase-backup
+./target/release/wodenbase-backup --help
 ```
 
-The examples below use `mydb-backup` from `PATH`. You can substitute `mydb backup` in any of these commands. When running from the source directory, use `./target/release/mydb backup` or `./target/release/mydb-backup`. On Windows, run `mydb.exe backup` directly if a supervisor needs to track or terminate the recovery process by PID.
+The examples below use `wodenbase-backup` from `PATH`. You can substitute `wodenbase backup` in any of these commands. When running from the source directory, use `./target/release/wodenbase backup` or `./target/release/wodenbase-backup`. On Windows, run `wodenbase.exe backup` directly if a supervisor needs to track or terminate the recovery process by PID.
 
 Accounts executing backup administration SQL need `BACKUP_ADMIN` or equivalent administrative privileges. An administrator with grant authority can grant it to an existing account:
 
@@ -75,11 +75,11 @@ Most data-copying stages allow concurrent DML. Initial and final capture barrier
 
 ### 2.4 Amazon S3 and Alibaba Cloud OSS
 
-Set `MYDB_OBJECT_STORE_CONFIG` to the absolute path of a JSON file on the source
+Set `WB_OBJECT_STORE_CONFIG` to the absolute path of a JSON file on the source
 and each recovery host. The source also needs an absolute
-`MYDB_BACKUP_REMOTE_SPOOL_DIR` outside its data directory for online full backups.
+`WB_BACKUP_REMOTE_SPOOL_DIR` outside its data directory for online full backups.
 The source seals the physical image there before uploading it. Keep enough
-local space for the existing capture budget. During restore, MyDB needs space
+local space for the existing capture budget. During restore, wodenbase needs space
 for the downloaded baseline, the restored image, and the verified WAL and plan
 files beside the destination. The backup spool limit applies to this temporary
 work.
@@ -89,14 +89,14 @@ work.
   "buckets": [
     {
       "service": "s3",
-      "bucket": "mydb-s3-backups",
+      "bucket": "wodenbase-s3-backups",
       "region": "us-east-1",
       "endpoint": "https://s3.us-east-1.amazonaws.com",
       "allowed_prefixes": ["prod"]
     },
     {
       "service": "oss",
-      "bucket": "mydb-oss-backups",
+      "bucket": "wodenbase-oss-backups",
       "region": "cn-hangzhou",
       "endpoint": "https://oss-cn-hangzhou.aliyuncs.com",
       "allowed_prefixes": ["prod"]
@@ -105,7 +105,7 @@ work.
 }
 ```
 
-Use the regional service endpoint without a bucket name or path. MyDB uses virtual
+Use the regional service endpoint without a bucket name or path. wodenbase uses virtual
 host addressing by default. Set `"path_style": true` for an S3 endpoint that requires
 path-style requests. Restore hosts may use different authorized credentials and
 regional endpoints for the same repository. Each URI must include a nonempty
@@ -114,15 +114,15 @@ Prefix components use ASCII letters, digits, periods, hyphens, and underscores.
 The allowed prefixes authorize the exact path and slash-delimited descendants.
 On Unix, the configuration file must be writable only by its owner.
 
-For an endpoint that uses a private CA, set `"ca_file": "/etc/mydb/minio-ca.pem"`
+For an endpoint that uses a private CA, set `"ca_file": "/etc/wodenbase/minio-ca.pem"`
 inside its bucket entry. This absolute path names a readable PEM file containing
-one or more CA certificates. MyDB adds them to the built-in trust roots for
+one or more CA certificates. wodenbase adds them to the built-in trust roots for
 this bucket's HTTPS requests. The endpoint certificate must match the
 configured hostname, including the bucket subdomain when virtual-host
 addressing is used. Configure the file on each host that accesses the bucket
-and restart MyDB after replacing its contents.
+and restart wodenbase after replacing its contents.
 
-MyDB selects credentials independently for each configured bucket in this order.
+wodenbase selects credentials independently for each configured bucket in this order.
 
 1. Use the bucket's `credentials` or `credentials_env` entry. Choose one entry per bucket.
 2. When the bucket has no credential entry, read the service-specific variables
@@ -151,7 +151,7 @@ A `credentials` entry uses the same fields with literal values. Both shapes
 accept an optional `session_token`. On Unix, store inline credentials in a file
 with owner-only permissions, such as `0600`. Set variables in the environment
 of the database service for SQL backups and in the environment of the offline
-tool for verification or restore. MyDB checks explicit credential groups when
+tool for verification or restore. wodenbase checks explicit credential groups when
 loading the configuration and rejects missing or blank values. Restart the
 server after updating its configuration or static credentials.
 
@@ -162,25 +162,25 @@ versioning inspection for writing. The OSS bucket must **never have enabled
 versioning**. Enabled and suspended states both disable the server's
 no-overwrite condition. Keep this setting fixed during the repository's
 lifetime. Bucket-level encryption can protect native baseline objects.
-The MyDB WAL key applies to archived WAL only.
+The wodenbase WAL key applies to archived WAL only.
 
 A repository uses immutable object data and numbered catalog commits.
-Give MyDB write access for conditional creates, and protect active repository
+Give wodenbase write access for conditional creates, and protect active repository
 prefixes from lifecycle expiry, external overwrites, and deletion. Interrupted uploads
 can leave unreferenced objects. GC, pruning, manual checkpoint, bundle
 operations, and diagnostic records require a local repository. Each remote
 catalog is internally checkpointed as it grows.
 
 ```sql
-ALTER MYDB BACKUP TO 'oss://mydb-oss-backups/prod' SET WAL_ARCHIVE=CONTINUOUS;
-BACKUP DATABASE TO 'oss://mydb-oss-backups/prod';
-SHOW MYDB BACKUPS FROM 'oss://mydb-oss-backups/prod';
+ALTER WB BACKUP TO 'oss://wodenbase-oss-backups/prod' SET WAL_ARCHIVE=CONTINUOUS;
+BACKUP DATABASE TO 'oss://wodenbase-oss-backups/prod';
+SHOW WB BACKUPS FROM 'oss://wodenbase-oss-backups/prod';
 ```
 
 ```bash
-mydb-backup list --repository oss://mydb-oss-backups/prod
-mydb-backup verify --repository oss://mydb-oss-backups/prod
-mydb-backup restore --repository oss://mydb-oss-backups/prod \
+wodenbase-backup list --repository oss://wodenbase-oss-backups/prod
+wodenbase-backup verify --repository oss://wodenbase-oss-backups/prod
+wodenbase-backup restore --repository oss://wodenbase-oss-backups/prod \
   --target latest --data-dir /tmp/mydb/restored
 ```
 
@@ -207,12 +207,12 @@ Execute the following SQL:
 
 ```sql
 BACKUP DATABASE TO 'file:///tmp/mydb/repository';
-SHOW MYDB BACKUP JOBS;
+SHOW WB BACKUP JOBS;
 ```
 
 A missing or empty repository can be initialized automatically. The default WAL encoding is `ADAPTIVE_LZ4`, WAL encryption is disabled, and the archive policy is `DISABLED`. An ordinary nonempty directory will not be overwritten as a repository. To specify encoding or a key, initialize it first as described in Section 9.
 
-`BACKUP DATABASE` returns a job row asynchronously. Record its `Job_ID` and run `SHOW MYDB BACKUP JOBS` repeatedly to find the same job:
+`BACKUP DATABASE` returns a job row asynchronously. Record its `Job_ID` and run `SHOW WB BACKUP JOBS` repeatedly to find the same job:
 
 | `State` | Meaning and action |
 | --- | --- |
@@ -224,11 +224,11 @@ A missing or empty repository can be initialized automatically. The default WAL 
 A returned `Job_ID` or preallocated `Base_ID` does not mean the backup succeeded. Require a `COMPLETED` job and a base that can be listed in the repository:
 
 ```sql
-SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repository';
-SHOW MYDB BACKUP STATUS;
+SHOW WB BACKUPS FROM 'file:///tmp/mydb/repository';
+SHOW WB BACKUP STATUS;
 ```
 
-`SHOW MYDB BACKUPS` returns `Base_ID`, `Source_ID`, `Stream_ID`, `Source_End_LSN`, and `Source_End_Time`. An independent base created with archiving disabled may have no `Stream_ID`. Time fields contain source time in Unix microseconds, not formatted local time.
+`SHOW WB BACKUPS` returns `Base_ID`, `Source_ID`, `Stream_ID`, `Source_End_LSN`, and `Source_End_Time`. An independent base created with archiving disabled may have no `Stream_ID`. Time fields contain source time in Unix microseconds, not formatted local time.
 
 `BASE_ID`, `STREAM_ID`, and `JOB_ID` below are placeholders; replace them with actual output values. Each full backup creates an independent base. Creating another full backup does not automatically reset the progress of an existing archive stream.
 
@@ -239,12 +239,12 @@ SHOW MYDB BACKUP STATUS;
 For ongoing PITR, configure the policy before creating a full backup:
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=CONTINUOUS;
-SHOW MYDB BACKUP STATUS;
+SHOW WB BACKUP STATUS;
 
 BACKUP DATABASE TO 'file:///tmp/mydb/repository';
-SHOW MYDB BACKUP JOBS;
+SHOW WB BACKUP JOBS;
 ```
 
 Enabling the policy initially enters `WAITING_BASE`; no base ready for WAL continuation exists yet. Wait for the full backup job to reach `COMPLETED`, confirm `Lifecycle=ACTIVE`, and record `Stream_ID`. Before releasing the capture write barrier, the first base transfers responsibility for retaining WAL after its end position to the archive stream.
@@ -259,7 +259,7 @@ If previous full backups were created with archiving disabled, create another fu
 ### 4.2 Manual Archiving
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=MANUAL;
 BACKUP DATABASE TO 'file:///tmp/mydb/repository';
 ```
@@ -268,7 +268,7 @@ After the full backup completes, run the following according to the backup sched
 
 ```sql
 BACKUP WAL TO 'file:///tmp/mydb/repository';
-SHOW MYDB BACKUP JOBS;
+SHOW WB BACKUP JOBS;
 ```
 
 `MANUAL` retains unarchived WAL on the source but does not transfer it automatically. `BACKUP WAL` fixes the coverage boundary for this request and returns an asynchronous job. After the job reaches `COMPLETED`, check `Durable_Through_LSN`, `Covered_Time`, and `Catalog_Generation`, and save the archive completion receipt. Writes after job submission are not necessarily included in that archive operation.
@@ -279,15 +279,15 @@ SHOW MYDB BACKUP JOBS;
 
 An active stream can switch directly between `MANUAL` and `CONTINUOUS` while preserving the same stream and existing progress. Each source instance permits only one enabled WAL archive destination at a time.
 
-The policy, repository binding, and WAL retention information are persisted on the source and reloaded at restart. **Do not use `--backup-repository` to enable automatic archiving on the source.** That option starts direct backup queries as described in Section 5. Restarting an encrypted archive source still requires `MYDB_BACKUP_KEY_FILE`.
+The policy, repository binding, and WAL retention information are persisted on the source and reloaded at restart. **Do not use `--backup-repository` to enable automatic archiving on the source.** That option starts direct backup queries as described in Section 5. Restarting an encrypted archive source still requires `WB_BACKUP_KEY_FILE`.
 
 ### 4.4 Stop Archiving Safely
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=DISABLED;
-SHOW MYDB BACKUP JOBS;
-SHOW MYDB BACKUP STATUS;
+SHOW WB BACKUP JOBS;
+SHOW WB BACKUP STATUS;
 ```
 
 A normal stop fixes the final archive boundary, enters `DRAINING`, and runs a `STOP` job. WAL retention is released only after archiving through that boundary and committing a closure record. Confirm job completion, `Effective_Policy=DISABLED`, and `Lifecycle=CLOSED`. If stopping fails, protection remains in place; resolve the error and repeat the stop command for the same repository.
@@ -295,7 +295,7 @@ A normal stop fixes the final archive boundary, enters `DRAINING`, and runs a `S
 If the repository cannot be made usable again and an administrator explicitly accepts abandoning the unarchived tail, run:
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET WAL_ARCHIVE=DISABLED, DISCARD_PENDING=TRUE;
 ```
 
@@ -304,8 +304,8 @@ This releases the retention obligation for unarchived WAL; **recovery to the aba
 ### 4.5 Cancel a Job
 
 ```sql
-CANCEL MYDB BACKUP 'JOB_ID';
-SHOW MYDB BACKUP JOBS;
+CANCEL WB BACKUP 'JOB_ID';
+SHOW WB BACKUP JOBS;
 ```
 
 Whether cancellation is allowed depends on the job phase; publication may explicitly reject it. Cancelling one job does not automatically disable the archive policy. Check job status and protection status separately.
@@ -315,20 +315,20 @@ Whether cancellation is allowed depends on the job phase; publication may explic
 Start an instance on a separate port using the actual ID of a completed base:
 
 ```bash
-mydb --backup-repository /tmp/mydb/repository \
+wodenbase --backup-repository /tmp/mydb/repository \
   --base BASE_ID --runtime-dir /tmp/mydb/query-runtime \
   --host 127.0.0.1 --port 4838
 ```
 
 For MinIO or Amazon S3, pass the `s3://bucket/prefix` URI. For Alibaba Cloud
-OSS, pass the `oss://bucket/prefix` URI. Set `MYDB_OBJECT_STORE_CONFIG` as in
+OSS, pass the `oss://bucket/prefix` URI. Set `WB_OBJECT_STORE_CONFIG` as in
 [the object storage setup](#24-amazon-s3-and-alibaba-cloud-oss). The query
 process can use bucket credentials with list and read permissions only.
 
 ```bash
-MYDB_OBJECT_STORE_CONFIG=/etc/mydb/object-store.json \
-  mydb --backup-repository oss://mydb-oss-backups/prod \
-    --base BASE_ID --runtime-dir /var/tmp/mydb-query \
+WB_OBJECT_STORE_CONFIG=/etc/wodenbase/object-store.json \
+  wodenbase --backup-repository oss://wodenbase-oss-backups/prod \
+    --base BASE_ID --runtime-dir /tmp/mydb/query-runtime \
     --host 127.0.0.1 --port 4838
 ```
 
@@ -356,13 +356,13 @@ orderly shutdown. Multiple query processes can share a base using separate
 ports and runtime directories. Remote prefixes must retain all committed
 objects for as long as any process queries them.
 
-For a remote base, `SHOW MYDB BACKUP STATUS` includes
+For a remote base, `SHOW WB BACKUP STATUS` includes
 `Object_Bootstrap_Bytes` and `Object_Deferred_Bytes`, the logical sizes of the
 staged and on-demand files. `Object_Query_Read_Bytes` and
 `Object_Query_Read_Chunks` count verified data fetched on demand since opening
 the base, including reads during startup and repeat downloads after eviction.
 
-`--backup-repository`, `--base`, and `--runtime-dir` must be supplied together and cannot be combined with `--data-dir` or an inherited `MYDB_DATA_DIR`. Remove `MYDB_DATA_DIR` from the query process's environment if it is set. Do not pass the repository's internal `bases/BASE_ID/data` directory to an ordinary `--data-dir` startup.
+`--backup-repository`, `--base`, and `--runtime-dir` must be supplied together and cannot be combined with `--data-dir` or an inherited `WB_DATA_DIR`. Remove `WB_DATA_DIR` from the query process's environment if it is set. Do not pass the repository's internal `bases/BASE_ID/data` directory to an ordinary `--data-dir` startup.
 
 ### 5.1 FULLTEXT Queries
 
@@ -383,8 +383,8 @@ independent content digests in recovery acceptance to check query results too.
 Offline tools can read published backups while the source remains running; stopping the source is unnecessary. Prepare a fresh recovery target and confirm disk capacity, binary format compatibility, and key availability:
 
 ```bash
-mydb-backup list --repository /tmp/mydb/repository
-mydb-backup verify --repository /tmp/mydb/repository
+wodenbase-backup list --repository /tmp/mydb/repository
+wodenbase-backup verify --repository /tmp/mydb/repository
 ```
 
 `list` outputs one base's JSON metadata per line, commonly including `id`, `stream_id`, `source_end_lsn`, and `source_end_time`. For encrypted repositories, add `--key-file /absolute/path` to operations that decrypt WAL, such as `verify`.
@@ -394,7 +394,7 @@ Recovery modifies only its private workspace and target directory, never overwri
 ### 6.2 Restore to a Full Base
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --base BASE_ID --data-dir /tmp/mydb/restored
 ```
 
@@ -403,7 +403,7 @@ Specifying `--base` without a recovery target restores exactly to that base posi
 ### 6.3 Restore to the Latest Archived Position
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --stream STREAM_ID --target latest \
   --data-dir /tmp/mydb/restored-latest
 ```
@@ -415,7 +415,7 @@ If neither `--base` nor a target is specified, the default is the latest coverag
 ### 6.4 Recover by Time
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --stream STREAM_ID \
   --target-time '2026-10-19T12:30:00+08:00' \
   --data-dir /tmp/mydb/restored-time
@@ -428,7 +428,7 @@ The base must be no later than the target time, and the archive must confirm cov
 ### 6.5 Recover by LSN
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --stream STREAM_ID --target-lsn 12345 \
   --data-dir /tmp/mydb/restored-lsn
 ```
@@ -454,14 +454,14 @@ On successful recovery, the tool outputs a JSON report:
 The default result is a read-only image that can be started as an ordinary data directory:
 
 ```bash
-mydb --data-dir /tmp/mydb/restored \
+wodenbase --data-dir /tmp/mydb/restored \
   --host 127.0.0.1 --port 4839
 ```
 
 If the tool reports that the complete recovery directory is visible but final publication durability is uncertain, retain that directory. Stop any instance using it, then run:
 
 ```bash
-mydb-backup confirm --data-dir /tmp/mydb/restored
+wodenbase-backup confirm --data-dir /tmp/mydb/restored
 ```
 
 `confirm` takes exclusive access to the directory, checks the original recovery manifest and all contents, and synchronizes files, directories, and the parent directory. It neither replays recovery nor overwrites data. It applies only to complete independent recovery images that have not accepted subsequent business changes. Repository bases, running instances, incomplete images, and modified images are rejected. Restoring over a nonempty target remains unsupported.
@@ -482,7 +482,7 @@ On the source, prepared XA commit and rollback decisions attempted during a back
 If writes are already required when creating the recovery image, add `--writable` directly:
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --stream STREAM_ID --target latest \
   --data-dir /tmp/mydb/restored-writable --writable
 ```
@@ -490,8 +490,8 @@ mydb-backup restore --repository /tmp/mydb/repository \
 To validate the image read-only first, complete the Section 6 checks, stop the instance using that recovery directory, and then run:
 
 ```bash
-mydb-backup promote --data-dir /tmp/mydb/restored
-mydb --data-dir /tmp/mydb/restored \
+wodenbase-backup promote --data-dir /tmp/mydb/restored
+wodenbase --data-dir /tmp/mydb/restored \
   --host 127.0.0.1 --port 4839
 ```
 
@@ -504,7 +504,7 @@ The first writable startup creates independent node and source identities. It ne
 ### 8.1 Integrity Checks
 
 ```bash
-mydb-backup verify --repository /tmp/mydb/repository
+wodenbase-backup verify --repository /tmp/mydb/repository
 ```
 
 This operation verifies published bases and archive records, data checksums, and coverage relationships. Add `--base BASE_ID` to limit which base is checked. Repository archives and coverage relationships are still checked; other archive errors are not ignored.
@@ -512,7 +512,7 @@ This operation verifies published bases and archive records, data checksums, and
 ### 8.2 Actual Recovery Checks
 
 ```bash
-mydb-backup verify --repository /tmp/mydb/repository \
+wodenbase-backup verify --repository /tmp/mydb/repository \
   --base BASE_ID --recover-check \
   --work-dir /tmp/mydb/verify-work
 ```
@@ -530,7 +530,7 @@ Include integrity checks and actual business recovery rehearsals in the backup p
 To explicitly initialize an unencrypted repository:
 
 ```bash
-mydb-backup init --repository /tmp/mydb/repository \
+wodenbase-backup init --repository /tmp/mydb/repository \
   --wal-encoding ADAPTIVE_LZ4
 ```
 
@@ -548,7 +548,7 @@ This illustrates the format; do not use the placeholder as an actual key. Key ID
 
 ```bash
 chmod 600 /tmp/mydb/secure/backup.keys
-mydb-backup init --repository /tmp/mydb/encrypted-repository \
+wodenbase-backup init --repository /tmp/mydb/encrypted-repository \
   --wal-encoding ADAPTIVE_LZ4 --wal-key-id daily \
   --key-file /tmp/mydb/secure/backup.keys
 ```
@@ -556,16 +556,16 @@ mydb-backup init --repository /tmp/mydb/encrypted-repository \
 Supply the key file path when starting the source server:
 
 ```bash
-MYDB_BACKUP_KEY_FILE=/tmp/mydb/secure/backup.keys \
-  mydb --data-dir /tmp/mydb/source --host 127.0.0.1 --port 4837
+WB_BACKUP_KEY_FILE=/tmp/mydb/secure/backup.keys \
+  wodenbase --data-dir /tmp/mydb/source --host 127.0.0.1 --port 4837
 ```
 
-Then configure archiving and create a full backup in the encrypted repository as described in Section 4. The server reads the key ID from the repository header; no `backup_key_id` or `MYDB_BACKUP_KEY_ID` setting is needed. Key contents are not written to SQL or repository metadata.
+Then configure archiving and create a full backup in the encrypted repository as described in Section 4. The server reads the key ID from the repository header; no `backup_key_id` or `WB_BACKUP_KEY_ID` setting is needed. Key contents are not written to SQL or repository metadata.
 
 Explicitly supply the key file for offline operations, for example:
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/encrypted-repository \
+wodenbase-backup restore --repository /tmp/mydb/encrypted-repository \
   --base BASE_ID --target latest \
   --data-dir /tmp/mydb/restored-encrypted \
   --key-file /tmp/mydb/secure/backup.keys
@@ -580,7 +580,7 @@ Keep keys securely and separately from repositories, and include them in disaste
 ### 10.1 Export a Recovery Target
 
 ```bash
-mydb-backup export --repository /tmp/mydb/repository \
+wodenbase-backup export --repository /tmp/mydb/repository \
   --base BASE_ID --target latest \
   --output /tmp/mydb/offline.bundle
 ```
@@ -590,7 +590,7 @@ A bundle contains the required original base, sealing information, and archived 
 ### 10.2 Export a PITR Window
 
 ```bash
-mydb-backup export --repository /tmp/mydb/repository \
+wodenbase-backup export --repository /tmp/mydb/repository \
   --stream STREAM_ID --retain-pitr 7d \
   --output /tmp/mydb/window.bundle
 ```
@@ -602,11 +602,11 @@ A window export saves the bases and continuous WAL needed to cover that period. 
 Transfer the bundle to the target host using an existing file transfer method, then run:
 
 ```bash
-mydb-backup import --repository /tmp/mydb/imported \
+wodenbase-backup import --repository /tmp/mydb/imported \
   --input /tmp/mydb/offline.bundle
-mydb-backup verify --repository /tmp/mydb/imported
-mydb-backup list --repository /tmp/mydb/imported
-mydb-backup restore --repository /tmp/mydb/imported \
+wodenbase-backup verify --repository /tmp/mydb/imported
+wodenbase-backup list --repository /tmp/mydb/imported
+wodenbase-backup restore --repository /tmp/mydb/imported \
   --base BASE_ID --target latest --data-dir /tmp/mydb/offline-restored
 ```
 
@@ -619,14 +619,14 @@ Bundle checksums establish content integrity, not the authenticity of the produc
 First preview the pruning plan:
 
 ```bash
-mydb-backup prune --repository /tmp/mydb/repository \
+wodenbase-backup prune --repository /tmp/mydb/repository \
   --stream STREAM_ID --retain-pitr 7d
 ```
 
 After confirming that the plan meets retention requirements, apply it:
 
 ```bash
-mydb-backup prune --repository /tmp/mydb/repository \
+wodenbase-backup prune --repository /tmp/mydb/repository \
   --stream STREAM_ID --retain-pitr 7d --apply
 ```
 
@@ -643,9 +643,9 @@ Pruning uses a durable plan. After interruption, repeating `prune --apply` conti
 ### 12.1 Monitoring Entry Points
 
 ```sql
-SHOW MYDB BACKUP STATUS;
-SHOW MYDB BACKUP JOBS;
-SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repository';
+SHOW WB BACKUP STATUS;
+SHOW WB BACKUP JOBS;
+SHOW WB BACKUPS FROM 'file:///tmp/mydb/repository';
 ```
 
 Status is returned as `Name` / `Value` rows. Focus on the following fields:
@@ -673,7 +673,7 @@ Status counters may change concurrently and are not a transactional snapshot. Re
 The default unarchived WAL budget is 16 GiB. It can be adjusted explicitly, for example to 32 GiB:
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository'
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository'
   SET MAX_PENDING_WAL_BYTES=34359738368;
 ```
 
@@ -711,27 +711,27 @@ WAL protection also fixes the temporal history retention window at capture time.
 Before recovery, run a complete preflight check that shares the selection rules used by actual recovery:
 
 ```bash
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --base BASE_ID --target-lsn 12345 --data-dir /tmp/mydb/planned-image --dry-run
-mydb-backup recoverability --repository /tmp/mydb/repository
-mydb-backup recoverability --repository /tmp/mydb/repository --verify
-mydb-backup verify --repository /tmp/mydb/repository --record
-mydb-backup diagnostics --repository /tmp/mydb/repository
+wodenbase-backup recoverability --repository /tmp/mydb/repository
+wodenbase-backup recoverability --repository /tmp/mydb/repository --verify
+wodenbase-backup verify --repository /tmp/mydb/repository --record
+wodenbase-backup diagnostics --repository /tmp/mydb/repository
 ```
 
 `--dry-run` pins the catalog generation/digest and reports the source/timeline/stream, base, requested and actual target, prepared XA, WAL dependency summary, validation level, and lower bound on space. It creates neither the target nor missing parent directories. It reads and verifies base digests and required WAL, which may incur substantial I/O. When the space upper bound is unknown, it reports a null value with an explanation; the lower bound is not a promise of the capacity needed to finish recovery. Actual recovery pins its own catalog again.
 
 `recoverability` validates only metadata by default and lists recoverable intervals based on retained bases and continuous WAL; it does not prove payload integrity. `--verify` validates base and WAL payloads. Closure or abandonment records include the last confirmed position. `verify --record` explicitly saves the latest verification result; add `--recover-check --work-dir /tmp/mydb/drill` to save an independent rehearsal result. `diagnostics` shows each result's catalog, errors, and a stale flag relative to the current catalog. An old success record does not validate newly published objects.
 
-`SHOW MYDB BACKUP JOBS` lists the most recent jobs first, adding creation/start/end times, failure classification, per-phase durations, actual target repository ID, completed file count, and bytes remaining in the current copy phase. Phases that cannot be estimated report NULL, and existing field order is preserved. Automatic archiving also runs through a bounded job queue. `SHOW MYDB BACKUP STATUS` distinguishes BROKEN, resource pressure, error retries, waiting for manual action, and closed states, and reports source time lag, consecutive errors, resource settings, and process-lifetime I/O counters. These count logical operations in that process, not all kernel physical I/O; child processes are counted separately. The full manifest's `capture_stats` records both freezes and their subphases, bytes successfully read stably, file counts, and sealing resource settings.
+`SHOW WB BACKUP JOBS` lists the most recent jobs first, adding creation/start/end times, failure classification, per-phase durations, actual target repository ID, completed file count, and bytes remaining in the current copy phase. Phases that cannot be estimated report NULL, and existing field order is preserved. Automatic archiving also runs through a bounded job queue. `SHOW WB BACKUP STATUS` distinguishes BROKEN, resource pressure, error retries, waiting for manual action, and closed states, and reports source time lag, consecutive errors, resource settings, and process-lifetime I/O counters. These count logical operations in that process, not all kernel physical I/O; child processes are counted separately. The full manifest's `capture_stats` records both freezes and their subphases, bytes successfully read stably, file counts, and sealing resource settings.
 
 ```bash
-mydb-backup inspect-operation --path /tmp/mydb/restored --kind restore-work
-mydb-backup inspect-operation --path /tmp/mydb/restored --kind restore-work --apply
-mydb-backup confirm --data-dir /tmp/mydb/restored
-mydb-backup confirm --repository /tmp/mydb/repository
-mydb-backup gc --repository /tmp/mydb/repository --apply
-mydb-backup checkpoint --repository /tmp/mydb/repository --gc
+wodenbase-backup inspect-operation --path /tmp/mydb/restored --kind restore-work
+wodenbase-backup inspect-operation --path /tmp/mydb/restored --kind restore-work --apply
+wodenbase-backup confirm --data-dir /tmp/mydb/restored
+wodenbase-backup confirm --repository /tmp/mydb/repository
+wodenbase-backup gc --repository /tmp/mydb/repository --apply
+wodenbase-backup checkpoint --repository /tmp/mydb/repository --gc
 ```
 
 `inspect-operation` checks the ownership journal with its digest and the OS lock. `--apply` cleans only private workspaces with proven ownership and no active holder; it neither skips object validation nor deletes arbitrary unknown files. Other kinds include `repository-init`, `control-init`, `import-work`, `export-work`, `range-work`, `generation-pins`, `wal-pins`, and `catalog-checkpoint`. `confirm` fully verifies an installed image or repository and reconfirms synchronization; it does not advance archive ACKs for the source. `gc` cleans committed deletion intents and leftover artifacts with proven ownership, without implicitly setting a retention window. `checkpoint --gc` compacts the cold catalog chain into history packs backed by digest proofs and removes packed loose files under an exclusive GC lease. Old source receipts must still pass membership proofs for their original generation/digest. Automatic checkpoints run every 1024 generations.
@@ -743,11 +743,11 @@ After repairing missing or corrupt objects, explicitly reapply the original MANU
 ## 14. Fixed-Input Resumption, Resources, and Keys
 
 ```bash
-mydb-backup import --repository /tmp/mydb/imported \
+wodenbase-backup import --repository /tmp/mydb/imported \
   --input /tmp/mydb/offline.bundle --resume
-mydb-backup restore --repository /tmp/mydb/repository \
+wodenbase-backup restore --repository /tmp/mydb/repository \
   --base BASE_ID --target-lsn 12345 --data-dir /tmp/mydb/restored --resume
-mydb-backup keys --repository /tmp/mydb/repository --key-file /absolute/path/key
+wodenbase-backup keys --repository /tmp/mydb/repository --key-file /absolute/path/key
 ```
 
 Start the initial operation with `--resume` to retain resumable progress. A plain restore does not register a resumable input identity; after interrupting one, inspect and clean its private workspace before starting again. Private payloads from failed operations are retained only with explicit `--resume`. Import binds ownership to the complete bundle identity, rereads and verifies each block against the input, and finally checks per-object SHA-256, the bundle transcript digest, and object counts. Unknown objects, duplicate paths, and workspace link substitutions fail. The transcript covers, in order, the magic, object paths and lengths, verified object SHA-256 values, terminator, and counts. Payloads are bound through object SHA-256 to avoid recomputing an overall digest for the same payload. Exported base payloads also match the original manifest's chunk digests. Restore requires `--base` and a fixed base/LSN/time target, rejecting `latest`. It reuses only immutable base cache blocks validated against the original manifest, recopies bad blocks, and regenerates the WAL plan and recovery image each time. Writable resumption files must be private regular files with a single link; symbolic links, reparse points, external hard links, and special files are rejected. Cache repair cannot rewrite the same inode outside the workspace. Resumption neither reuses a changing online capture bitmap nor continues modifying a previously modified recovery image. Successful reports include `reused_base_bytes`.
@@ -762,18 +762,18 @@ The generated [storage format registry](storage-format-versions.md) lists reposi
 
 | Entry point | Description |
 | --- | --- |
-| `mydb-backup init` | Initialize repository encoding and optional key binding |
-| `mydb-backup list` | List published bases |
-| `mydb-backup verify` | Check integrity, optionally including actual recovery |
-| `mydb-backup restore` | Create an independent read-only or writable recovery image |
-| `mydb-backup promote` | Make a stopped, independent recovery image writable |
-| `mydb-backup confirm` | Verify and confirm installation durability for a complete independent image or repository |
-| `mydb-backup recoverability` / `keys` / `diagnostics` | Recoverable intervals, key dependencies, and latest verification or rehearsal results |
-| `mydb-backup inspect-operation` / `gc` / `checkpoint` | Ownership diagnostics, physical garbage collection, and catalog snapshots/cold history compaction |
-| `mydb-backup prune` | Preview or apply retention pruning |
-| `mydb-backup export` / `import` | Export a self-contained bundle or import into an empty target repository |
+| `wodenbase-backup init` | Initialize repository encoding and optional key binding |
+| `wodenbase-backup list` | List published bases |
+| `wodenbase-backup verify` | Check integrity, optionally including actual recovery |
+| `wodenbase-backup restore` | Create an independent read-only or writable recovery image |
+| `wodenbase-backup promote` | Make a stopped, independent recovery image writable |
+| `wodenbase-backup confirm` | Verify and confirm installation durability for a complete independent image or repository |
+| `wodenbase-backup recoverability` / `keys` / `diagnostics` | Recoverable intervals, key dependencies, and latest verification or rehearsal results |
+| `wodenbase-backup inspect-operation` / `gc` / `checkpoint` | Ownership diagnostics, physical garbage collection, and catalog snapshots/cold history compaction |
+| `wodenbase-backup prune` | Preview or apply retention pruning |
+| `wodenbase-backup export` / `import` | Export a self-contained bundle or import into an empty target repository |
 
-See `mydb-backup --help` for complete arguments. Unknown commands, duplicate options, missing arguments, and mutually exclusive targets produce errors. The tool exits with code 0 on success and 1 on failure; failures include an error message, SQLSTATE, and available diagnostics on standard error.
+See `wodenbase-backup --help` for complete arguments. Unknown commands, duplicate options, missing arguments, and mutually exclusive targets produce errors. The tool exits with code 0 on success and 1 on failure; failures include an error message, SQLSTATE, and available diagnostics on standard error.
 
 Related documentation:
 

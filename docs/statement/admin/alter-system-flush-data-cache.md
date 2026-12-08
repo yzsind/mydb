@@ -17,7 +17,7 @@ Reclaims evictable data page cache.
 
 ## Privileges, Transaction, and Result Details
 
-Requires global SYSTEM_VARIABLES_ADMIN and returns OK/error after the engine flush/reclamation attempt; it does not implicitly commit the caller's DML transaction. Pinned/non-evictable pages can remain, so OK does not promise a zero-byte pool. Compare the same accounted components in SHOW MYDB MEMORY before/after, allowing for concurrent reads warming the cache.
+Requires global SYSTEM_VARIABLES_ADMIN and returns OK/error after the engine flush/reclamation attempt; it does not implicitly commit the caller's DML transaction. Pinned/non-evictable pages can remain, so OK does not promise a zero-byte pool. Compare the same accounted components in SHOW WB MEMORY before/after, allowing for concurrent reads warming the cache.
 
 ## Examples
 

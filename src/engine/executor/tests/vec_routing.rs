@@ -2142,7 +2142,7 @@ fn bounded_unique_inner_join_skips_hash_state_and_preserves_residual() {
 #[test]
 fn vec_hash_join_matches_legacy_for_inner_equi_join() {
     let _guard = super::test_env_lock();
-    let _restore = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _restore = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2193,7 +2193,7 @@ fn vec_hash_join_matches_legacy_for_inner_equi_join() {
 #[test]
 fn vec_hash_join_matches_legacy_with_residual() {
     let _guard = super::test_env_lock();
-    let _restore = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _restore = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE l (id INT, t INT)").unwrap();
@@ -2218,7 +2218,7 @@ fn vec_hash_join_matches_legacy_with_residual() {
 #[test]
 fn vec_hash_join_matches_legacy_for_right_join() {
     let _guard = super::test_env_lock();
-    let _restore = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _restore = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE l (id INT, v INT)").unwrap();
@@ -2243,7 +2243,7 @@ fn vec_hash_join_matches_legacy_for_right_join() {
 #[test]
 fn vec_hash_join_matches_legacy_for_null_safe_eq() {
     let _guard = super::test_env_lock();
-    let _restore = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _restore = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE l (id INT, v INT)").unwrap();
@@ -2269,7 +2269,7 @@ fn vec_hash_join_matches_legacy_for_null_safe_eq() {
 #[test]
 fn vec_hash_join_matches_legacy_for_left_with_residual() {
     let _guard = super::test_env_lock();
-    let _restore = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _restore = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine.execute("CREATE TABLE l (id INT, t INT)").unwrap();
@@ -2322,7 +2322,7 @@ fn vec_path_handles_empty_input() {
 }
 
 /// Regression test for a performance cliff that hit expression
-/// aggregate fallback when `MYDB_VECTORIZED=1` was enabled.
+/// aggregate fallback when `WB_VECTORIZED=1` was enabled.
 ///
 /// Shape:
 ///   SELECT SUM(price * discount) FROM rows
@@ -2492,7 +2492,7 @@ fn vec_off_selects_scalar_kernels_in_the_same_batch_pipeline() {
 fn vec_left_join_matches_legacy() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE orders (id INT PRIMARY KEY, cust_id INT)")
         .unwrap();
@@ -2521,7 +2521,7 @@ fn vec_left_join_matches_legacy() {
 fn vec_left_join_all_match() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE a (id INT PRIMARY KEY, v INT)")
         .unwrap();
@@ -2548,7 +2548,7 @@ fn vec_left_join_all_match() {
 fn vec_semi_join_matches_legacy() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE orders (id INT PRIMARY KEY, cust_id INT)")
         .unwrap();
@@ -2576,7 +2576,7 @@ fn vec_semi_join_matches_legacy() {
 fn vec_anti_join_matches_legacy() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE orders (id INT PRIMARY KEY, cust_id INT)")
         .unwrap();
@@ -2602,7 +2602,7 @@ fn vec_anti_join_matches_legacy() {
 fn vec_anti_join_residual_pair_batches_match_scalar_oracle() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE ar_probe (id INT PRIMARY KEY, k INT, amount INT)")
         .unwrap();
@@ -2643,7 +2643,7 @@ fn vec_anti_join_residual_pair_batches_match_scalar_oracle() {
 fn vec_anti_join_empty_build() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE orders (id INT PRIMARY KEY, cust_id INT)")
         .unwrap();
@@ -2666,7 +2666,7 @@ fn vec_anti_join_empty_build() {
 fn vec_semi_empty_build_does_not_open_probe_scan() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    let _vhj = set_env_for_test("MYDB_VEC_HASH_JOIN", "1");
+    let _vhj = set_env_for_test("WB_VEC_HASH_JOIN", "1");
     engine
         .execute("CREATE TABLE empty_probe (id INT PRIMARY KEY, k INT)")
         .unwrap();

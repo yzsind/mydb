@@ -1,4 +1,4 @@
--- TPC-DS Query 18 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 18 (adapted for PostgreSQL from the wodenbase suite)
 select  i_item_id,
         ca_country,
         ca_state,

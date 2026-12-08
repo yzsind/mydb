@@ -531,7 +531,7 @@ pub(super) fn execute_locked_single_table_select(
     }
 
     if !stmt.order_by.is_empty() {
-        // Resolve NULL placement (which reads the MYDB_ORDER_BY_NULLS env
+        // Resolve NULL placement (which reads the WB_ORDER_BY_NULLS env
         // default) exactly once per sort, not once per comparison.
         let mut sort_fields = crate::engine::executor::sort::fields_from_order_by(&stmt.order_by);
         for (field, item) in sort_fields.iter_mut().zip(&stmt.order_by) {
@@ -2973,7 +2973,7 @@ pub(super) fn unique_row_ids_for_exact_delete(
 
 // Private lexical name for outer columns captured from a stored view body.
 // It cannot collide with a base-table alias introduced by a subquery.
-pub(in crate::engine::executor) const VIEW_CHECK_ROW_ALIAS: &str = "\0mydb_view_check_row";
+pub(in crate::engine::executor) const VIEW_CHECK_ROW_ALIAS: &str = "\0wb_view_check_row";
 
 /// Materialize only row-independent subqueries once per statement. Correlated
 /// checks are evaluated against each candidate's post-image instead.

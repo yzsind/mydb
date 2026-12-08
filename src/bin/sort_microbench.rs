@@ -23,8 +23,8 @@
 use std::env;
 use std::time::{Duration, Instant};
 
-use mydb::engine::api::QueryResponse;
-use mydb::engine::StorageQueryEngine;
+use wodenbase::engine::api::QueryResponse;
+use wodenbase::engine::StorageQueryEngine;
 
 fn main() {
     let rows: usize = arg_value("--rows").unwrap_or(100_000);
@@ -33,7 +33,7 @@ fn main() {
     let groups: usize = arg_value("--groups").unwrap_or(50);
 
     let tmp_path =
-        std::env::temp_dir().join(format!("mydb-sort-microbench-{}", std::process::id()));
+        std::env::temp_dir().join(format!("wodenbase-sort-microbench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_path);
     std::fs::create_dir_all(&tmp_path).expect("create tmpdir");
     // RAII cleanup at the end.
@@ -113,14 +113,12 @@ fn main() {
         );
     }
 
-    // A/B comparison: PARALLEL(4) hinted query, with MYDB_PARALLEL_SORT_DISABLE
+    // A/B comparison: PARALLEL(4) hinted query, with WB_PARALLEL_SORT_DISABLE
     // toggled to compare serial-TopK vs. ParallelTopK on the same input.
     // This isolates the speedup contribution of #D (LIMIT pushdown into a
     // parallel sort path) from the other improvements.
     println!();
-    println!(
-        "--- A/B: ParallelTopK on vs. off (same query, MYDB_PARALLEL_SORT_DISABLE toggled) ---"
-    );
+    println!("--- A/B: ParallelTopK on vs. off (same query, WB_PARALLEL_SORT_DISABLE toggled) ---");
     let ab_sql = "SELECT /*+ PARALLEL(4) */ id FROM t WHERE x > 100 ORDER BY x LIMIT 100";
     let ab_sql_no_limit = "SELECT /*+ PARALLEL(4) */ id FROM t WHERE x > 100 ORDER BY x";
     for (toggle_label, disable) in [("ParallelTopK ON", false), ("ParallelTopK OFF", true)] {
@@ -160,14 +158,14 @@ fn run_once(engine: &StorageQueryEngine, sql: &str) -> Duration {
     t.elapsed()
 }
 
-/// Optionally toggle `MYDB_PARALLEL_SORT_DISABLE` so the same query
+/// Optionally toggle `WB_PARALLEL_SORT_DISABLE` so the same query
 /// shape runs serial vs. parallel for an inline A/B comparison.
 #[allow(dead_code)]
 fn set_disable_parallel_sort(disable: bool) {
     if disable {
-        std::env::set_var("MYDB_PARALLEL_SORT_DISABLE", "1");
+        std::env::set_var("WB_PARALLEL_SORT_DISABLE", "1");
     } else {
-        std::env::remove_var("MYDB_PARALLEL_SORT_DISABLE");
+        std::env::remove_var("WB_PARALLEL_SORT_DISABLE");
     }
 }
 

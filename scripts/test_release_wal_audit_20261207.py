@@ -32,12 +32,12 @@ class Cluster:
         environment = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith("MYDB_")
+            if not key.startswith("WB_")
         }
         environment.update(
-            MYDB_REPL_AUTH_TOKEN="local-audit-regression-token-20261207",
-            MYDB_REPL_BIND_HOST="127.0.0.1",
-            MYDB_REPL_PORT=str(repl),
+            WB_REPL_AUTH_TOKEN="local-audit-regression-token-20261207",
+            WB_REPL_BIND_HOST="127.0.0.1",
+            WB_REPL_PORT=str(repl),
         )
         environment.update({key: str(value) for key, value in settings.items()})
         with (self.root / f"node-{node}.log").open("ab") as log:
@@ -91,10 +91,10 @@ class Cluster:
         raise AssertionError(f"condition timed out: {last}")
 
     def master(self, node):
-        return self.query(node, "SHOW MYDB MASTER STATUS")[0]
+        return self.query(node, "SHOW WB MASTER STATUS")[0]
 
     def replica(self, node):
-        return self.query(node, "SHOW MYDB REPLICA STATUS")[0]
+        return self.query(node, "SHOW WB REPLICA STATUS")[0]
 
     def caught_up(self, source, target):
         lsn = self.master(source)["Durable_LSN"]
@@ -132,7 +132,7 @@ def protocol_checks(cluster):
                 assert name in wire, (sql, name, wire)
     with cluster.connect(1) as owner, cluster.connect(1) as observer:
         with owner.cursor() as cursor:
-            cursor.execute("SET GLOBAL mydb_cursor_max_idle_ms=100")
+            cursor.execute("SET GLOBAL wb_cursor_max_idle_ms=100")
             cursor.execute("SELECT CONNECTION_ID() AS id")
             identity = cursor.fetchone()["id"]
             cursor.execute("DECLARE audit_idle CURSOR FOR SELECT 1")
@@ -140,7 +140,7 @@ def protocol_checks(cluster):
         def count():
             with observer.cursor() as cursor:
                 cursor.execute(
-                    f"SELECT COUNT(*) AS n FROM information_schema.MYDB_CURSORS WHERE CONNECTION_ID={identity}"
+                    f"SELECT COUNT(*) AS n FROM information_schema.WB_CURSORS WHERE CONNECTION_ID={identity}"
                 )
                 return cursor.fetchone()["n"]
 
@@ -296,7 +296,7 @@ def logical_checks(cluster, mysql_socket, mysql_port):
         assert "checksum mismatch" in status["Last_SQL_Error"], status
         path.write_bytes(original)
         execute(target, "RESET REPLICA ALL FOR CHANNEL 'audit_logical'")
-        execute(target, "SET GLOBAL mydb_replica_read_only=OFF")
+        execute(target, "SET GLOBAL wb_replica_read_only=OFF")
         execute(source, "DROP DATABASE audit_logical")
         execute(source, "DROP USER 'audit_repl'@'localhost'")
         execute(target, "DROP DATABASE audit_logical")
@@ -311,9 +311,9 @@ def native_checks(cluster):
     cluster.query(1, "INSERT INTO audit_native VALUES(0,'seed')")
     cluster.launch(
         2,
-        MYDB_ROLE="replica",
-        MYDB_REPL_MASTER_HOST="127.0.0.1",
-        MYDB_REPL_MASTER_PORT=cluster.ports[1][1],
+        WB_ROLE="replica",
+        WB_REPL_MASTER_HOST="127.0.0.1",
+        WB_REPL_MASTER_PORT=cluster.ports[1][1],
     )
     cluster.caught_up(1, 2)
     before = cluster.master(1)
@@ -344,10 +344,10 @@ def native_checks(cluster):
         cluster.master(1)["Semi_Sync_Degraded_Commits"]
         == before["Semi_Sync_Degraded_Commits"] + 1
     )
-    cluster.launch(2, MYDB_ROLE="auto")
+    cluster.launch(2, WB_ROLE="auto")
     cluster.caught_up(1, 2)
-    cluster.query(2, "STOP MYDB REPLICATION")
-    cluster.query(2, "START MYDB REPLICATION FORCE_RESYNC")
+    cluster.query(2, "STOP WB REPLICATION")
+    cluster.query(2, "START WB REPLICATION FORCE_RESYNC")
     cluster.caught_up(1, 2)
     for old, new, identity in ((1, 2, 8), (2, 1, 9)):
         fence = cluster.query(old, "STOP MASTER WRITES WAIT 30")[0]
@@ -373,9 +373,9 @@ def native_checks(cluster):
     cluster.stop(1, crash=True)
     cluster.launch(
         1,
-        MYDB_ROLE="auto",
-        MYDB_REPL_MODE="semi_sync",
-        MYDB_REPL_SEMI_SYNC_TIMEOUT_MS=1000,
+        WB_ROLE="auto",
+        WB_REPL_MODE="semi_sync",
+        WB_REPL_SEMI_SYNC_TIMEOUT_MS=1000,
     )
     assert expected == cluster.query(
         1, "SELECT id, MD5(payload) AS fp FROM audit_native ORDER BY id"
@@ -395,7 +395,7 @@ def native_checks(cluster):
 
 def missing_wal_check(cluster):
     cluster.caught_up(1, 2)
-    cluster.query(2, "STOP MYDB REPLICATION")
+    cluster.query(2, "STOP WB REPLICATION")
     cluster.until(lambda: cluster.master(1)["Connected_Senders"] == 0)
     missing = cluster.replica(2)["Durable_Applied_LSN"] + 1
     cluster.query(1, "INSERT INTO audit_native VALUES(100,'missing-frame-injection')")
@@ -422,7 +422,7 @@ def missing_wal_check(cluster):
         file.seek(offset)
         file.write(bytes(length))
         os.fsync(file.fileno())
-    cluster.query(2, "START MYDB REPLICATION")
+    cluster.query(2, "START WB REPLICATION")
     status = cluster.until(
         lambda: (
             (row if row["Resync_Required"] else None)
@@ -437,7 +437,7 @@ def missing_wal_check(cluster):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default="target/debug/mydb")
+    parser.add_argument("--binary", default="target/debug/wodenbase")
     parser.add_argument("--mysql-socket")
     parser.add_argument("--mysql-port", type=int, default=14938)
     arguments = parser.parse_args()
@@ -449,9 +449,9 @@ def main():
     try:
         cluster.launch(
             1,
-            MYDB_ROLE="master",
-            MYDB_REPL_MODE="semi_sync",
-            MYDB_REPL_SEMI_SYNC_TIMEOUT_MS=1000,
+            WB_ROLE="master",
+            WB_REPL_MODE="semi_sync",
+            WB_REPL_SEMI_SYNC_TIMEOUT_MS=1000,
         )
         protocol_checks(cluster)
         auth_checks(cluster)

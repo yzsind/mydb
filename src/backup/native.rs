@@ -29,7 +29,7 @@ pub(crate) fn enforce_statement(statement: &Statement) -> Result<(), QueryError>
             Statement::SelectIntoFile { .. }
                 | Statement::LockTables(_)
                 | Statement::ReplicationAdmin { .. }
-                | Statement::MydbReplicationAdmin { .. }
+                | Statement::WbReplicationAdmin { .. }
                 | Statement::BinlogAdmin { .. }
                 | Statement::FlushLogs { .. }
         )
@@ -178,7 +178,7 @@ fn verify_file_contents(path: &Path, snapshot: &Snapshot) -> Result<(), QueryErr
 /// Lock the existing inode without changing any byte in the backup.
 #[cfg(any(unix, windows))]
 pub(crate) fn exclusive_lock(path: &Path) -> Result<File, QueryError> {
-    let file = File::open(path.join("system/mydb.lock"))
+    let file = File::open(path.join("system/wodenbase.lock"))
         .map_err(|err| io_err("open native snapshot lock", err))?;
     #[cfg(unix)]
     {
@@ -326,7 +326,7 @@ impl Staging {
             ));
         }
         cleanup_abandoned_staging(&source)?;
-        let path = parent.join(format!(".mydb-native-{id}"));
+        let path = parent.join(format!(".wodenbase-native-{id}"));
         if path.exists() {
             return Err(backup_err("native staging directory already exists"));
         }
@@ -428,32 +428,32 @@ pub(super) fn finish(
     // Forward resolved resource settings, including option-file overlays.
     // Source connection/role/SQL startup settings are deliberately excluded.
     for key in [
-        "MYDB_PROCESS_MEM_LIMIT_MB",
-        "MYDB_MEMORY_TARGET",
-        "MYDB_BUFFER_POOL_PAGES",
-        "MYDB_BUFFER_POOL_PCT",
-        "MYDB_BUFFER_POOL_DECODED_CACHE",
-        "MYDB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
-        "MYDB_EXECUTOR_MEMORY_TARGET",
-        "MYDB_EXECUTOR_MEMORY_PCT",
-        "MYDB_QUERY_MEM_LIMIT_MB",
-        "MYDB_UNDO_MEM_SOFT_LIMIT",
-        "MYDB_TEMP_DISK_LIMIT",
-        "MYDB_TEMP_DISK_RESERVE_PCT",
-        "MYDB_BACKUP_WORKERS",
-        "MYDB_BACKUP_QUEUE_CAPACITY",
-        "MYDB_BACKUP_OPEN_FILES",
-        "MYDB_BACKUP_CHUNK_MEMORY_BYTES",
-        "MYDB_BACKUP_SPOOL_LIMIT_BYTES",
-        "MYDB_BACKUP_BANDWIDTH_BYTES_PER_SEC",
-        "MYDB_BACKUP_FREEZE_BUDGET_MS",
-        "MYDB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
+        "WB_PROCESS_MEM_LIMIT_MB",
+        "WB_MEMORY_TARGET",
+        "WB_BUFFER_POOL_PAGES",
+        "WB_BUFFER_POOL_PCT",
+        "WB_BUFFER_POOL_DECODED_CACHE",
+        "WB_BUFFER_POOL_DECODED_CACHE_MAX_PCT",
+        "WB_EXECUTOR_MEMORY_TARGET",
+        "WB_EXECUTOR_MEMORY_PCT",
+        "WB_QUERY_MEM_LIMIT_MB",
+        "WB_UNDO_MEM_SOFT_LIMIT",
+        "WB_TEMP_DISK_LIMIT",
+        "WB_TEMP_DISK_RESERVE_PCT",
+        "WB_BACKUP_WORKERS",
+        "WB_BACKUP_QUEUE_CAPACITY",
+        "WB_BACKUP_OPEN_FILES",
+        "WB_BACKUP_CHUNK_MEMORY_BYTES",
+        "WB_BACKUP_SPOOL_LIMIT_BYTES",
+        "WB_BACKUP_BANDWIDTH_BYTES_PER_SEC",
+        "WB_BACKUP_FREEZE_BUDGET_MS",
+        "WB_BACKUP_FOREGROUND_COMMIT_TARGET_US",
     ] {
         if let Some(value) = crate::startup_config::var_os(key) {
             command.env(key, value);
         }
     }
-    command.env("MYDB_BACKUP_COPY_THREADS", grants.len().to_string());
+    command.env("WB_BACKUP_COPY_THREADS", grants.len().to_string());
     #[cfg(not(test))]
     command
         .arg("--seal-worker")
@@ -467,22 +467,22 @@ pub(super) fn finish(
             "backup::native::tests::prepare_worker_entry",
             "--nocapture",
         ])
-        .env("MYDB_NATIVE_TEST_PREPARE", &stage.path)
+        .env("WB_NATIVE_TEST_PREPARE", &stage.path)
         .env(
-            "MYDB_NATIVE_TEST_MEMORY_LIMIT",
+            "WB_NATIVE_TEST_MEMORY_LIMIT",
             crate::engine::executor::mem_budget::effective_memory_limit_bytes().to_string(),
         );
     #[cfg(test)]
-    match crate::util::env::var_os("MYDB_NATIVE_TEST_FAIL_PRIVATE_SYNC") {
-        Some(value) => command.env("MYDB_NATIVE_TEST_FAIL_PRIVATE_SYNC", value),
-        None => command.env_remove("MYDB_NATIVE_TEST_FAIL_PRIVATE_SYNC"),
+    match crate::util::env::var_os("WB_NATIVE_TEST_FAIL_PRIVATE_SYNC") {
+        Some(value) => command.env("WB_NATIVE_TEST_FAIL_PRIVATE_SYNC", value),
+        None => command.env_remove("WB_NATIVE_TEST_FAIL_PRIVATE_SYNC"),
     };
     // Inherited service configuration must not turn an isolated preparation
     // into a replica/archiver or redirect it to the source instance.
-    command.env_remove("MYDB_ROLE");
-    command.env_remove("MYDB_BACKUP_REPOSITORY");
-    command.env_remove("MYDB_WAL_FORCE_RECOVER");
-    command.env_remove("MYDB_UNDO_FORCE_RECOVER");
+    command.env_remove("WB_ROLE");
+    command.env_remove("WB_BACKUP_REPOSITORY");
+    command.env_remove("WB_WAL_FORCE_RECOVER");
+    command.env_remove("WB_UNDO_FORCE_RECOVER");
     let diagnostics = ScratchDirectory::new(
         stage
             .path
@@ -817,11 +817,11 @@ mod tests {
 
     #[test]
     fn prepare_worker_entry() {
-        if let Some(path) = std::env::var_os("MYDB_NATIVE_TEST_PREPARE") {
-            if std::env::var_os("MYDB_NATIVE_TEST_FAIL_PRIVATE_SYNC").is_some() {
+        if let Some(path) = std::env::var_os("WB_NATIVE_TEST_PREPARE") {
+            if std::env::var_os("WB_NATIVE_TEST_FAIL_PRIVATE_SYNC").is_some() {
                 super::super::faults::fail("native_private_sync", std::path::Path::new(&path));
             }
-            if let Ok(limit) = std::env::var("MYDB_NATIVE_TEST_MEMORY_LIMIT") {
+            if let Ok(limit) = std::env::var("WB_NATIVE_TEST_MEMORY_LIMIT") {
                 let limit = limit.parse().unwrap();
                 crate::engine::executor::mem_budget::with_test_effective_memory_limit(
                     limit,
@@ -846,9 +846,8 @@ mod tests {
         source.execute("INSERT INTO t VALUES(7)").unwrap();
         preparation.finish().unwrap();
         let failed = root.path().join("failed");
-        let error = crate::util::env::with_vars(
-            &[("MYDB_NATIVE_TEST_FAIL_PRIVATE_SYNC", Some("1"))],
-            || {
+        let error =
+            crate::util::env::with_vars(&[("WB_NATIVE_TEST_FAIL_PRIVATE_SYNC", Some("1"))], || {
                 create_backup(
                     source.db_handle(),
                     &BackupRequest {
@@ -858,9 +857,8 @@ mod tests {
                     &AtomicBool::new(false),
                     |_, _, _| {},
                 )
-            },
-        )
-        .unwrap_err();
+            })
+            .unwrap_err();
         assert!(
             error.message().contains("injected native_private_sync"),
             "{error:?}"
@@ -871,7 +869,7 @@ mod tests {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".mydb-native-")));
+            .starts_with(".wodenbase-native-")));
         let retry = root.path().join("retry");
         create_backup(
             source.db_handle(),
@@ -989,7 +987,7 @@ mod tests {
         assert!(!snapshot.join("scratch").exists());
         let external_temp = root.path().join("external-temp");
         fs::create_dir(&external_temp).unwrap();
-        std::os::unix::fs::symlink(&snapshot, external_temp.join("mydb")).unwrap();
+        std::os::unix::fs::symlink(&snapshot, external_temp.join("wodenbase")).unwrap();
         assert!(SnapshotRuntime::open_with_temp_dir(&snapshot, &external_temp).is_err());
         fs::write(snapshot.join(ID_FILE), b"immutable-test").unwrap();
         let guard = SnapshotRuntime::open(&snapshot).unwrap();
@@ -1036,7 +1034,7 @@ mod tests {
         let registration = stage.registration.clone();
         assert!(registration.exists());
         std::mem::forget(stage);
-        let unrelated = root.path().join(".mydb-native-user-files");
+        let unrelated = root.path().join(".wodenbase-native-user-files");
         fs::create_dir(&unrelated).unwrap();
         fs::write(unrelated.join("keep"), b"keep").unwrap();
         cleanup_abandoned_staging(&source).unwrap();
@@ -1087,7 +1085,7 @@ mod tests {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".mydb-native-")));
+            .starts_with(".wodenbase-native-")));
         source.shutdown().unwrap();
     }
 
@@ -1144,7 +1142,7 @@ mod tests {
         let snapshot = StorageQueryEngine::open(&destination).unwrap();
         let QueryResponse::ResultSet(result) = snapshot
             .execute(&format!(
-                "SELECT id,LENGTH(v) FROM __mydb_recyclebin__.{name}"
+                "SELECT id,LENGTH(v) FROM __wb_recyclebin__.{name}"
             ))
             .unwrap()
         else {
@@ -1433,7 +1431,7 @@ fn copy_source_files(source: &Path, destination: &Path) -> Result<Snapshot, Quer
         .map_err(|e| io_err("create image system directory", e))?;
     // The final tree barrier persists this empty lock; no completion marker
     // is published for the intermediate source-shaped copy.
-    fs::File::create(destination.join("system/mydb.lock"))
+    fs::File::create(destination.join("system/wodenbase.lock"))
         .map_err(|e| io_err("create image lock", e))?;
     Ok(image)
 }
@@ -1706,8 +1704,8 @@ pub(super) fn cache_base(source: &Path, cache: &Path) -> Result<u64, QueryError>
     write_sync(&cache.join(ID_FILE), image.manifest.backup_id.as_bytes())?;
     fs::create_dir_all(cache.join("system"))
         .map_err(|e| io_err("create cached image system", e))?;
-    if !cache.join("system/mydb.lock").exists() {
-        std::fs::File::create(cache.join("system/mydb.lock"))
+    if !cache.join("system/wodenbase.lock").exists() {
+        std::fs::File::create(cache.join("system/wodenbase.lock"))
             .map_err(|e| io_err("create cached image lock", e))?;
     }
     validate_inventory(cache, &image)?;

@@ -14,7 +14,7 @@
 //!     crash-safe via physical WAL; the file itself is the durable graph, so
 //!     the snapshot/serialize machinery is a no-op for it.
 //!
-//! Selection is per-process via `MYDB_VECTOR_STORAGE` (resolved in
+//! Selection is per-process via `WB_VECTOR_STORAGE` (resolved in
 //! `vector_index.rs`); the default is `memory`. Every backend is an important persistent object. The executor re-checks
 //! heap MVCC visibility and exact distances for returned candidates; this does
 //! not excuse failed maintenance or permit silent loss of index state.
@@ -70,7 +70,7 @@ pub(crate) struct VectorSearchResult {
 
 /// Runtime stats for a single vector index, aggregated across whichever
 /// per-partition graphs are currently warm in `Database::vector_indexes`.
-/// Powers `information_schema.MYDB_VECTOR_INDEXES` and the `SHOW ENGINE MYDB
+/// Powers `information_schema.WB_VECTOR_INDEXES` and the `SHOW ENGINE WB
 /// STATUS` HNSW section. A cold (never-queried) index has no row here — the
 /// view falls back to catalog-only metadata with `IS_LOADED = 0`.
 #[derive(Debug, Default, Clone)]
@@ -326,7 +326,7 @@ impl VectorGraph {
         }
     }
 
-    /// Backend tag for `information_schema.MYDB_VECTOR_INDEXES` / SHOW ENGINE.
+    /// Backend tag for `information_schema.WB_VECTOR_INDEXES` / SHOW ENGINE.
     pub(crate) fn backend_name(&self) -> &'static str {
         match self {
             VectorGraph::NativeHnsw(g) => g.backend_name(),

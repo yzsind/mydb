@@ -93,12 +93,12 @@ fn deadlock_detect_global_alias_scope_and_validation() {
     let engine = open_test_engine(dir.path());
     let mut admin = SessionContext::default();
     let mut existing = SessionContext::default();
-    let query = "SELECT @@global.innodb_deadlock_detect, @@mydb_deadlock_detect";
+    let query = "SELECT @@global.innodb_deadlock_detect, @@wb_deadlock_detect";
     let enabled = vec![Value::Int(1), Value::Int(1)];
     let disabled = vec![Value::Int(0), Value::Int(0)];
     assert_eq!(one_row(&engine, &mut existing, query), enabled);
     engine
-        .execute_with_session(&mut admin, "SET GLOBAL mydb_deadlock_detect=OFF")
+        .execute_with_session(&mut admin, "SET GLOBAL wb_deadlock_detect=OFF")
         .unwrap();
     assert_eq!(one_row(&engine, &mut existing, query), disabled);
     assert_eq!(
@@ -112,7 +112,7 @@ fn deadlock_detect_global_alias_scope_and_validation() {
             Value::String("OFF".into())
         ]
     );
-    for name in ["innodb_deadlock_detect", "mydb_deadlock_detect"] {
+    for name in ["innodb_deadlock_detect", "wb_deadlock_detect"] {
         for prefix in ["SET", "SET SESSION"] {
             assert_eq!(
                 engine
@@ -176,7 +176,7 @@ fn deadlock_detect_alias_privileges_and_persistence() {
     user.login_user = "deadlock_admin".into();
     user.authenticated_as = crate::engine::auth::AccountKey::new("deadlock_admin", "%");
     user.current_user_is_system = false;
-    for name in ["innodb_deadlock_detect", "mydb_deadlock_detect"] {
+    for name in ["innodb_deadlock_detect", "wb_deadlock_detect"] {
         assert_eq!(
             engine
                 .execute_with_session(&mut user, &format!("SET GLOBAL {name}=OFF"))
@@ -193,11 +193,11 @@ fn deadlock_detect_alias_privileges_and_persistence() {
         )
         .unwrap();
     engine
-        .execute_with_session(&mut user, "SET GLOBAL mydb_deadlock_detect=OFF")
+        .execute_with_session(&mut user, "SET GLOBAL wb_deadlock_detect=OFF")
         .unwrap();
     assert!(!engine.database().deadlock_detection_enabled());
     engine
-        .execute_with_session(&mut root, "SET PERSIST_ONLY mydb_deadlock_detect=ON")
+        .execute_with_session(&mut root, "SET PERSIST_ONLY wb_deadlock_detect=ON")
         .unwrap();
     assert!(!engine.database().deadlock_detection_enabled());
     let persisted = engine.database().persisted_variables().snapshot();
@@ -211,12 +211,12 @@ fn deadlock_detect_alias_privileges_and_persistence() {
         .unwrap();
     assert!(!engine.database().deadlock_detection_enabled());
     engine
-        .execute_with_session(&mut root, "SET PERSIST mydb_deadlock_detect=ON")
+        .execute_with_session(&mut root, "SET PERSIST wb_deadlock_detect=ON")
         .unwrap();
     assert!(engine.database().deadlock_detection_enabled());
     assert_eq!(engine.database().persisted_variables().snapshot().len(), 1);
     engine
-        .execute_with_session(&mut root, "RESET PERSIST mydb_deadlock_detect")
+        .execute_with_session(&mut root, "RESET PERSIST wb_deadlock_detect")
         .unwrap();
     assert!(engine
         .database()
@@ -723,12 +723,12 @@ fn server_version_includes_product_version_and_build_date() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
-    let build_date = env!("MYDB_BUILD_DATE");
+    let build_date = env!("WB_BUILD_DATE");
     assert_eq!(build_date.len(), 8);
     assert!(build_date.bytes().all(|byte| byte.is_ascii_digit()));
     chrono::NaiveDate::parse_from_str(build_date, "%Y%m%d").expect("valid build date");
     let expected = Value::String(format!(
-        "8.0.46-mydb-{}-{build_date}",
+        "8.0.46-wodenbase-{}-{build_date}",
         env!("CARGO_PKG_VERSION")
     ));
 
@@ -755,28 +755,28 @@ fn server_version_includes_product_version_and_build_date() {
 }
 
 #[test]
-fn mydb_redo_enabled_scope_inheritance_and_transaction_freeze() {
-    crate::engine::sysvar::builtin::mydb_storage::set_global_redo_enabled(true);
+fn wb_redo_enabled_scope_inheritance_and_transaction_freeze() {
+    crate::engine::sysvar::builtin::wb_storage::set_global_redo_enabled(true);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut existing = SessionContext::default();
 
     assert_eq!(
-        one_row(&engine, &mut existing, "SELECT @@session.mydb_redo_enabled")[0],
+        one_row(&engine, &mut existing, "SELECT @@session.wb_redo_enabled")[0],
         Value::Int(1)
     );
     engine
-        .execute_with_session(&mut existing, "SET GLOBAL mydb_redo_enabled=OFF")
+        .execute_with_session(&mut existing, "SET GLOBAL wb_redo_enabled=OFF")
         .unwrap();
     // GLOBAL is a connection default; it must not mutate existing sessions.
     assert_eq!(
-        one_row(&engine, &mut existing, "SELECT @@session.mydb_redo_enabled")[0],
+        one_row(&engine, &mut existing, "SELECT @@session.wb_redo_enabled")[0],
         Value::Int(1)
     );
     let mut inherited = SessionContext::default();
     assert!(!inherited.redo_enabled);
     engine
-        .execute_with_session(&mut inherited, "SET SESSION mydb_redo_enabled=ON")
+        .execute_with_session(&mut inherited, "SET SESSION wb_redo_enabled=ON")
         .unwrap();
     assert!(inherited.redo_enabled);
 
@@ -786,17 +786,17 @@ fn mydb_redo_enabled_scope_inheritance_and_transaction_freeze() {
     // Disabling autocommit alone leaves the transaction idle. Its redo
     // setting is mutable until a transaction actually starts.
     engine
-        .execute_with_session(&mut inherited, "SET SESSION mydb_redo_enabled=OFF")
+        .execute_with_session(&mut inherited, "SET SESSION wb_redo_enabled=OFF")
         .unwrap();
     assert!(!inherited.redo_enabled);
     engine
-        .execute_with_session(&mut inherited, "SET SESSION mydb_redo_enabled=ON")
+        .execute_with_session(&mut inherited, "SET SESSION wb_redo_enabled=ON")
         .unwrap();
     engine
         .execute_with_session(&mut inherited, "BEGIN")
         .unwrap();
     let err = engine
-        .execute_with_session(&mut inherited, "SET SESSION mydb_redo_enabled=OFF")
+        .execute_with_session(&mut inherited, "SET SESSION wb_redo_enabled=OFF")
         .unwrap_err();
     assert_eq!(err.code(), 1568);
     engine
@@ -807,10 +807,10 @@ fn mydb_redo_enabled_scope_inheritance_and_transaction_freeze() {
         .unwrap();
 
     let err = engine
-        .execute_with_session(&mut inherited, "SET SESSION mydb_redo_enabled=2")
+        .execute_with_session(&mut inherited, "SET SESSION wb_redo_enabled=2")
         .unwrap_err();
     assert_eq!(err.code(), 1231);
-    crate::engine::sysvar::builtin::mydb_storage::set_global_redo_enabled(true);
+    crate::engine::sysvar::builtin::wb_storage::set_global_redo_enabled(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1563,9 +1563,9 @@ fn innodb_stub_variables_round_trip() {
 // M7: runtime-adjustable LOB GUCs.
 // ---------------------------------------------------------------------------
 
-/// Read a numeric information_schema.MYDB_ENGINE_STATUS metric: first column key, second value.
+/// Read a numeric information_schema.WB_ENGINE_STATUS metric: first column key, second value.
 fn lob_status_metric(engine: &StorageQueryEngine, key: &str) -> u64 {
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected status result set");
     };
@@ -1581,7 +1581,7 @@ fn lob_status_metric(engine: &StorageQueryEngine, key: &str) -> u64 {
 }
 
 #[test]
-fn mydb_lob_inline_max_runtime_tunable_changes_externalization() {
+fn wb_lob_inline_max_runtime_tunable_changes_externalization() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();
@@ -1590,7 +1590,7 @@ fn mydb_lob_inline_max_runtime_tunable_changes_externalization() {
         .unwrap();
 
     // Default inline_max=4096 keeps a 2000B value inline without externalization.
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_lob_inline_max");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_lob_inline_max");
     assert_eq!(row[0], Value::UInt(4096), "The default must be 4096");
     let ext0 = lob_status_metric(&engine, "dml_lob_chains_externalized");
     engine
@@ -1604,13 +1604,13 @@ fn mydb_lob_inline_max_runtime_tunable_changes_externalization() {
 
     // Lowering the runtime threshold to 1024 externalizes the same 2000B value.
     engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_lob_inline_max = 1024")
+        .execute_with_session(&mut s, "SET GLOBAL wb_lob_inline_max = 1024")
         .unwrap();
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_lob_inline_max");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_lob_inline_max");
     assert_eq!(row[0], Value::UInt(1024), "SET must expose the new value");
     // SHOW VARIABLES must reflect the change too.
     let QueryResponse::ResultSet(vars) = engine
-        .execute_with_session(&mut s, "SHOW VARIABLES LIKE 'mydb_lob_inline_max'")
+        .execute_with_session(&mut s, "SHOW VARIABLES LIKE 'wb_lob_inline_max'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -1643,13 +1643,13 @@ fn mydb_lob_inline_max_runtime_tunable_changes_externalization() {
 }
 
 #[test]
-fn mydb_lob_inline_max_rejects_out_of_range() {
+fn wb_lob_inline_max_rejects_out_of_range() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();
     // UInt sysvars reject negative and nonnumeric values.
     let err = engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_lob_inline_max = -5")
+        .execute_with_session(&mut s, "SET GLOBAL wb_lob_inline_max = -5")
         .unwrap_err();
     assert!(
         err.code() != 0,
@@ -1659,18 +1659,18 @@ fn mydb_lob_inline_max_rejects_out_of_range() {
 }
 
 #[test]
-fn mydb_lob_compression_runtime_tunable() {
+fn wb_lob_compression_runtime_tunable() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();
     // Default off is zero.
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_lob_compression");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_lob_compression");
     assert_eq!(row[0], Value::UInt(0), "Compression defaults to off=0");
     // Enable at runtime with 1 for LZ4.
     engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_lob_compression = 1")
+        .execute_with_session(&mut s, "SET GLOBAL wb_lob_compression = 1")
         .unwrap();
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_lob_compression");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_lob_compression");
     assert_eq!(row[0], Value::UInt(1), "The value must be 1 after SET");
     // Compressible large LOBs written after enabling must round-trip transparently byte-for-byte.
     engine
@@ -1688,18 +1688,18 @@ fn mydb_lob_compression_runtime_tunable() {
 }
 
 #[test]
-fn mydb_lob_other_knobs_round_trip() {
+fn wb_lob_other_knobs_round_trip() {
     // Other runtime LOB GUCs round-trip through SET GLOBAL and @@global.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();
     for (var, val) in [
-        ("mydb_lob_reuse_unchanged", "0"),
-        ("mydb_lob_shrink_disable", "1"),
-        ("mydb_lob_shrink_min_free_pages", "8"),
-        ("mydb_lob_extent_min_pages", "16"),
-        ("mydb_lob_prefetch_disable", "1"),
-        ("mydb_lob_compress_min_bytes", "512"),
+        ("wb_lob_reuse_unchanged", "0"),
+        ("wb_lob_shrink_disable", "1"),
+        ("wb_lob_shrink_min_free_pages", "8"),
+        ("wb_lob_extent_min_pages", "16"),
+        ("wb_lob_prefetch_disable", "1"),
+        ("wb_lob_compress_min_bytes", "512"),
     ] {
         engine
             .execute_with_session(&mut s, &format!("SET GLOBAL {var} = {val}"))
@@ -1713,7 +1713,7 @@ fn mydb_lob_other_knobs_round_trip() {
     }
     // Boolean value 2 is out of range and rejected by DataType min=0/max=1.
     let err = engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_lob_reuse_unchanged = 2")
+        .execute_with_session(&mut s, "SET GLOBAL wb_lob_reuse_unchanged = 2")
         .unwrap_err();
     assert!(
         err.code() != 0,
@@ -1722,38 +1722,34 @@ fn mydb_lob_other_knobs_round_trip() {
 }
 
 #[test]
-fn mydb_group_commit_knobs_round_trip() {
+fn wb_group_commit_knobs_round_trip() {
     // M3: group-commit window/adaptive switch are runtime-adjustable via SET GLOBAL and @@global.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut s = SessionContext::default();
 
     engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_group_commit_us = 250")
+        .execute_with_session(&mut s, "SET GLOBAL wb_group_commit_us = 250")
         .unwrap();
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_group_commit_us");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_group_commit_us");
     assert_eq!(row[0], Value::UInt(250));
 
     // Zero means natural batching and is valid.
     engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_group_commit_us = 0")
+        .execute_with_session(&mut s, "SET GLOBAL wb_group_commit_us = 0")
         .unwrap();
-    let row = one_row(&engine, &mut s, "SELECT @@global.mydb_group_commit_us");
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_group_commit_us");
     assert_eq!(row[0], Value::UInt(0));
 
     engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_group_commit_adaptive = 1")
+        .execute_with_session(&mut s, "SET GLOBAL wb_group_commit_adaptive = 1")
         .unwrap();
-    let row = one_row(
-        &engine,
-        &mut s,
-        "SELECT @@global.mydb_group_commit_adaptive",
-    );
+    let row = one_row(&engine, &mut s, "SELECT @@global.wb_group_commit_adaptive");
     assert_eq!(row[0], Value::UInt(1));
 
     // Boolean value 2 must be rejected.
     let err = engine
-        .execute_with_session(&mut s, "SET GLOBAL mydb_group_commit_adaptive = 2")
+        .execute_with_session(&mut s, "SET GLOBAL wb_group_commit_adaptive = 2")
         .unwrap_err();
     assert!(
         err.code() != 0,
@@ -2008,7 +2004,7 @@ fn show_gipk_in_create_table_and_information_schema_compatibility() {
     );
 
     // Explicit invisible primary keys, even with MySQL's GIPK column name
-    // and type, are user metadata in mydb and must remain visible.
+    // and type, are user metadata in wodenbase and must remain visible.
     engine.execute_with_session(&mut session,
         "CREATE TABLE gipk_metadata (my_row_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT INVISIBLE, v INT, PRIMARY KEY (my_row_id))"
     ).unwrap();
@@ -2300,7 +2296,7 @@ fn information_schema_stats_expiry_compatibility() {
 }
 
 #[test]
-fn mydb_wal_write_buffer_sql_round_trip() {
+fn wb_wal_write_buffer_sql_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
@@ -2308,13 +2304,13 @@ fn mydb_wal_write_buffer_sql_round_trip() {
         engine
             .execute_with_session(
                 &mut session,
-                &format!("SET GLOBAL mydb_wal_write_buffer_bytes = {bytes}"),
+                &format!("SET GLOBAL wb_wal_write_buffer_bytes = {bytes}"),
             )
             .unwrap();
         let row = one_row(
             &engine,
             &mut session,
-            "SELECT @@global.mydb_wal_write_buffer_bytes",
+            "SELECT @@global.wb_wal_write_buffer_bytes",
         );
         assert_eq!(row[0], Value::UInt(bytes));
     }
@@ -2322,14 +2318,14 @@ fn mydb_wal_write_buffer_sql_round_trip() {
         assert!(engine
             .execute_with_session(
                 &mut session,
-                &format!("SET GLOBAL mydb_wal_write_buffer_bytes = {value}"),
+                &format!("SET GLOBAL wb_wal_write_buffer_bytes = {value}"),
             )
             .is_err());
     }
     let row = one_row(
         &engine,
         &mut session,
-        "SELECT @@global.mydb_wal_write_buffer_bytes",
+        "SELECT @@global.wb_wal_write_buffer_bytes",
     );
     assert_eq!(row[0], Value::UInt(1048576));
 }

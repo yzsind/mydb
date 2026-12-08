@@ -283,8 +283,8 @@ pub(crate) type FixtureSyncBatch = PrivateTreeSyncBatch;
 pub(crate) fn inherit_fixture_sync_batch(_command: &mut std::process::Command, _path: &Path) {
     #[cfg(target_os = "macos")]
     if let Some((root, device)) = private_sync::root_for(_path) {
-        _command.env("MYDB_TEST_SYNC_BATCH_ROOT", root);
-        _command.env("MYDB_TEST_SYNC_BATCH_DEVICE", device.to_string());
+        _command.env("WB_TEST_SYNC_BATCH_ROOT", root);
+        _command.env("WB_TEST_SYNC_BATCH_DEVICE", device.to_string());
     }
 }
 
@@ -338,8 +338,8 @@ mod private_sync {
         static ROOT: OnceLock<Option<(PathBuf, u64)>> = OnceLock::new();
         ROOT.get_or_init(|| {
             Some((
-                std::env::var_os("MYDB_TEST_SYNC_BATCH_ROOT")?.into(),
-                std::env::var("MYDB_TEST_SYNC_BATCH_DEVICE")
+                std::env::var_os("WB_TEST_SYNC_BATCH_ROOT")?.into(),
+                std::env::var("WB_TEST_SYNC_BATCH_DEVICE")
                     .ok()?
                     .parse()
                     .ok()?,

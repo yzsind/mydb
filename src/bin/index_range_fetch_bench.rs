@@ -2,18 +2,18 @@
 //!
 //! Usage:
 //! ```bash
-//! MYDB_MRR_SORT=off cargo run --release --bin index_range_fetch_bench
-//! MYDB_MRR_SORT=on  cargo run --release --bin index_range_fetch_bench
+//! WB_MRR_SORT=off cargo run --release --bin index_range_fetch_bench
+//! WB_MRR_SORT=on  cargo run --release --bin index_range_fetch_bench
 //! ```
 //!
 //! Deliberately decorrelate secondary index order from PK/RowId order using `bucket = (id * 7919) % NB`.
 //! RowIds become nearly random within a bucket-key range, defeating heap page batching.
-//! `MYDB_MRR_SORT=on` sorts chunks by (page_id, slot) before heap reads,
+//! `WB_MRR_SORT=on` sorts chunks by (page_id, slot) before heap reads,
 //! making `with_cached_heap_page` run once per page rather than once per row.
 //!
 //! Example output:
 //! ```
-//! MYDB_MRR_SORT=on  rows=98000 q1=12.4ms q2=11.9ms q3=12.1ms ...
+//! WB_MRR_SORT=on  rows=98000 q1=12.4ms q2=11.9ms q3=12.1ms ...
 //! ```
 //!
 //! Run twice on the same host and compare medians.
@@ -23,8 +23,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mydb::engine::{QueryResponse, StorageQueryEngine};
-use mydb::types::QueryError;
+use wodenbase::engine::{QueryResponse, StorageQueryEngine};
+use wodenbase::types::QueryError;
 
 const ROWS: i64 = 200_000;
 const BUCKETS: i64 = 200;
@@ -34,9 +34,9 @@ fn apply_env_defaults() {
     // Memory mode and a small buffer pool amplify non-covering heap-fetch cache misses.
     // Users can override these defaults by exporting the same environment variables.
     for (k, v) in [
-        ("MYDB_DURABILITY", "memory"),
-        ("MYDB_BUFFER_POOL_PAGES", "4096"),
-        ("MYDB_STARTUP_VALIDATION", "off"),
+        ("WB_DURABILITY", "memory"),
+        ("WB_BUFFER_POOL_PAGES", "4096"),
+        ("WB_STARTUP_VALIDATION", "off"),
     ] {
         if env::var(k).is_err() {
             env::set_var(k, v);
@@ -50,7 +50,7 @@ fn scratch_dir() -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let pid = std::process::id();
-    std::env::temp_dir().join(format!("mydb-index-range-bench-{pid}-{unique}"))
+    std::env::temp_dir().join(format!("wodenbase-index-range-bench-{pid}-{unique}"))
 }
 
 fn run(engine: &StorageQueryEngine, sql: &str) -> Result<Duration, QueryError> {
@@ -67,8 +67,8 @@ fn run(engine: &StorageQueryEngine, sql: &str) -> Result<Duration, QueryError> {
 }
 
 fn main() -> Result<(), QueryError> {
-    let mrr_sort = env::var("MYDB_MRR_SORT").unwrap_or_else(|_| "off".into());
-    eprintln!("[setup] ROWS={ROWS}, BUCKETS={BUCKETS}, MYDB_MRR_SORT={mrr_sort}");
+    let mrr_sort = env::var("WB_MRR_SORT").unwrap_or_else(|_| "off".into());
+    eprintln!("[setup] ROWS={ROWS}, BUCKETS={BUCKETS}, WB_MRR_SORT={mrr_sort}");
 
     apply_env_defaults();
     let dir = scratch_dir();
@@ -146,7 +146,7 @@ fn main() -> Result<(), QueryError> {
     let max = *micros.last().unwrap();
 
     println!(
-        "MYDB_MRR_SORT={mrr_sort}  rows={rows_seen}  median={median}us  min={min}us  max={max}us  raw={micros:?}"
+        "WB_MRR_SORT={mrr_sort}  rows={rows_seen}  median={median}us  min={min}us  max={max}us  raw={micros:?}"
     );
     Ok(())
 }

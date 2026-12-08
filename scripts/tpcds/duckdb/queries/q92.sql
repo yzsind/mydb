@@ -1,4 +1,4 @@
--- TPC-DS Query 92 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 92 (adapted for DuckDB from the wodenbase suite)
 select
    sum(ws_ext_discount_amt)  as "Excess Discount Amount"
 from

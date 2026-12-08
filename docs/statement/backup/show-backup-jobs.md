@@ -1,22 +1,22 @@
-# `SHOW MYDB BACKUP JOBS`
+# `SHOW WB BACKUP JOBS`
 
 ## Syntax
 
 ```ebnf
-<show-backup-jobs> ::= 'SHOW MYDB BACKUP JOBS'
+<show-backup-jobs> ::= 'SHOW WB BACKUP JOBS'
 ```
 
 ## Behavior
 
 ```sql
-SHOW MYDB BACKUP JOBS;
+SHOW WB BACKUP JOBS;
 ```
 
 Lists running and recent durable job history, ordered newest sequence first. Completed history retains up to 256 WAL jobs and, independently, 256 other jobs, so continuous WAL archiving cannot evict recent database-backup results. Running work returns immediately; completion must be observed explicitly. Read-only images expose an empty local job list. Reading does not copy data files.
 
 A RUNNING job restored after process interruption becomes FAILED with Failure_Class=PROCESS_INTERRUPTED; committed repository artifacts are reconciled independently. Retrying is a new request and must take the current publication state into account.
 
-Use Job_ID with [CANCEL MYDB BACKUP](cancel-backup.md).
+Use Job_ID with [CANCEL WB BACKUP](cancel-backup.md).
 
 ## Result Columns
 
@@ -50,8 +50,8 @@ Columns are shared by BACKUP DATABASE, BACKUP WAL and ALTER results that start a
 Requires global BACKUP_ADMIN, including read-only SHOW. Read repeatedly until the requested Job_ID is COMPLETED, FAILED or CANCELLED. Do not mistake an empty Error field on a RUNNING row for success.
 
 ```sql
-SHOW MYDB BACKUP JOBS;
-SHOW MYDB BACKUP STATUS;
+SHOW WB BACKUP JOBS;
+SHOW WB BACKUP STATUS;
 ```
 
 Publishing/QUERY_READY phases reject cancellation; see [CANCEL](cancel-backup.md). Phase is diagnostic progress, not a second terminal-state enum.

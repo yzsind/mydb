@@ -2,7 +2,7 @@
 //! external source receipts; ordinary planning reads a checkpoint plus suffix.
 use super::*;
 use std::io::{Read, Write};
-const MAGIC: &[u8; 8] = b"MYDBCC1\n";
+const MAGIC: &[u8; 8] = b"WBCC1\n\0\0";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pointer {

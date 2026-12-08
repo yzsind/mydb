@@ -515,7 +515,7 @@ fn spill_sort_at(
 /// Run-generation phase shared by the materialising (`spill_sort_at`)
 /// and streaming (`sort_plan_rows_stream`) spill paths: consume `rows`
 /// into sorted on-disk runs and reduce them to at most
-/// `MYDB_SORT_MERGE_FANIN` via intermediate merge passes, leaving the
+/// `WB_SORT_MERGE_FANIN` via intermediate merge passes, leaving the
 /// final merge to the caller.
 #[cfg(test)]
 fn spill_to_runs(
@@ -966,7 +966,7 @@ fn merge_stream_run_pass(
                 handles.push(
                     crate::util::thread_spawn::Builder::new()
                         .stack_size(2 * 1024 * 1024)
-                        .name("mydb-sort-spill".into())
+                        .name("wodenbase-sort-spill".into())
                         .spawn_scoped(scope, move || {
                             let _cancel = cancel.enter();
                             let _tuning = crate::engine::executor::tuning::enter(tuning);
@@ -2174,12 +2174,12 @@ mod tests {
     }
 
     /// P0-3 — an external sort whose run files would exceed
-    /// `MYDB_TEMP_DISK_LIMIT` must fail with 1041 rather than writing
+    /// `WB_TEMP_DISK_LIMIT` must fail with 1041 rather than writing
     /// unbounded spill files. (nextest runs each test in its own
     /// process, so the env / OnceLock cache is isolated.)
     #[test]
     fn spill_to_runs_respects_temp_disk_limit() {
-        std::env::set_var("MYDB_TEMP_DISK_LIMIT", "65536"); // 64 KiB
+        std::env::set_var("WB_TEMP_DISK_LIMIT", "65536"); // 64 KiB
         let dir = tempfile::tempdir().unwrap();
         let n = 6_000i64;
         let rows: Vec<PlanRow> = (0..n)
@@ -2212,7 +2212,7 @@ mod tests {
     /// charged bytes are released once the runs are consumed / dropped.
     #[test]
     fn spill_to_runs_releases_under_generous_limit() {
-        std::env::set_var("MYDB_TEMP_DISK_LIMIT", "1073741824"); // 1 GiB
+        std::env::set_var("WB_TEMP_DISK_LIMIT", "1073741824"); // 1 GiB
         let dir = tempfile::tempdir().unwrap();
         // Only multiple live runs are needed to verify quota release.
         let n = 64i64;

@@ -103,7 +103,7 @@ pub(in crate::engine::executor) fn prove(
     keys: &[String],
     dependencies: &[HashSet<String>],
 ) -> Option<Domain> {
-    if crate::util::env::var("MYDB_GROUPED_CTE_DOMAIN")
+    if crate::util::env::var("WB_GROUPED_CTE_DOMAIN")
         .is_ok_and(|s| matches!(s.as_str(), "0" | "off" | "false"))
     {
         return None;
@@ -420,7 +420,7 @@ mod tests {
         sql: &str,
         mode: &str,
     ) -> crate::engine::ResultSet {
-        crate::util::env::with_vars(&[("MYDB_GROUPED_CTE_DOMAIN", Some(mode))], || {
+        crate::util::env::with_vars(&[("WB_GROUPED_CTE_DOMAIN", Some(mode))], || {
             let QueryResponse::ResultSet(result) = engine
                 .execute_with_session(session, sql)
                 .unwrap()

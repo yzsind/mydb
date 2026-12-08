@@ -523,7 +523,7 @@ fn computed_stream_chunks_share_charged_result_metadata() {
 /// MySQL 8.0.46 evaluates the integer arguments of `ROUND`/`TRUNCATE` (`D`),
 /// `FORMAT` (`D`) and `CONV` (both bases) through `Item::val_int()`: exact
 /// DECIMAL values round half away from zero, approximate DOUBLE values round
-/// ties to even, and strings truncate toward zero. mydb truncated every type,
+/// ties to even, and strings truncate toward zero. wodenbase truncated every type,
 /// so `ROUND(123.456, 0.5)` returned 123 instead of 123.5.
 #[test]
 fn mysql_integer_argument_coercion_for_round_truncate_format_and_conv() {

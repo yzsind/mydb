@@ -1,4 +1,4 @@
--- TPC-DS Query 6 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 6 (adapted for PostgreSQL from the wodenbase suite)
 select  a.ca_state state, count(*) cnt
  from customer_address a
      ,customer c

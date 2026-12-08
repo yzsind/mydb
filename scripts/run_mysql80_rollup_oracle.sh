@@ -6,22 +6,22 @@ cd "$ROOT_DIR"
 
 
 IMAGE="${MYSQL80_IMAGE:-mysql:8.0.46}"
-MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-mydb}"
-mydb_container_init "mydb-rollup" "${MYSQL80_CONTAINER:-}"
+MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-wodenbase}"
+wb_container_init "wodenbase-rollup" "${MYSQL80_CONTAINER:-}"
 PORT="${MYSQL80_PORT:-33818}"
 
 cleanup() {
-  mydb_container_cleanup
+  wb_container_cleanup
 }
 trap cleanup EXIT
 
-mydb_container_run \
+wb_container_run \
   -e MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
   -e MYSQL_DATABASE=test \
   -p "127.0.0.1:${PORT}:3306" \
   -d "$IMAGE" >/dev/null
 
-mydb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
+wb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
 
 docker exec -i "$CONTAINER" mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" \
   --batch --raw --skip-column-names test <<'SQL'

@@ -2,7 +2,7 @@
 
 ## Description
 
-Configures a MySQL→mydb row replica channel; CHANGE MASTER TO is a deprecated alias.
+Configures a MySQL→wodenbase row replica channel; CHANGE MASTER TO is a deprecated alias.
 
 ## Syntax
 

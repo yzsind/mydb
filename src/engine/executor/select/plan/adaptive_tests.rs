@@ -157,10 +157,10 @@ fn candidate_switches_reuse_inputs_and_match_nested_loop_oracle() {
                             for bloom in ["0", "10000"] {
                                 crate::util::env::with_vars(
                                     &[
-                                        ("MYDB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1")),
-                                        ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("5")),
-                                        ("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some(bloom)),
-                                        ("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
+                                        ("WB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1")),
+                                        ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("5")),
+                                        ("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some(bloom)),
+                                        ("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
                                     ],
                                     || {
                                         let (stats, actual) = analyze_stats::with_collector(|| {
@@ -218,7 +218,7 @@ fn candidate_switches_reuse_inputs_and_match_nested_loop_oracle() {
         },
     ];
     crate::util::env::with_vars(
-        &[("MYDB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1"))],
+        &[("WB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1"))],
         || {
             let (stats, rows) = analyze_stats::with_collector(|| {
                 execute_adaptive_join(
@@ -280,12 +280,12 @@ fn reused_vector_input_preserves_collations_unsigned_decimal_and_payloads() {
     }
     crate::util::env::with_vars(
         &[
-            ("MYDB_ADAPTIVE_JOIN", Some("1")),
-            ("MYDB_VEC_HASH_JOIN", Some("on")),
-            ("MYDB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1")),
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("1")),
-            ("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("10000")),
-            ("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
+            ("WB_ADAPTIVE_JOIN", Some("1")),
+            ("WB_VEC_HASH_JOIN", Some("on")),
+            ("WB_ADAPTIVE_JOIN_INLJ_MAX_LEFT_ROWS", Some("1")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("1")),
+            ("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("10000")),
+            ("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
         ],
         || {
             for (data_type, keys) in [

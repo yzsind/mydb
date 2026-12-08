@@ -212,11 +212,11 @@ fn row_hot_join_output_honors_budget_without_strict_materialization_mode() {
     }
     crate::util::env::with_vars(
         &[
-            ("MYDB_VEC_HASH_JOIN", Some("off")),
-            ("MYDB_HASH_JOIN_STREAM", Some("off")),
-            ("MYDB_HASH_JOIN_PARALLELISM", Some("1")),
-            ("MYDB_HASH_JOIN_MAX_BUILD_ROWS", Some("16")),
-            ("MYDB_HASH_JOIN_GRACE_MAX_DEPTH", Some("1")),
+            ("WB_VEC_HASH_JOIN", Some("off")),
+            ("WB_HASH_JOIN_STREAM", Some("off")),
+            ("WB_HASH_JOIN_PARALLELISM", Some("1")),
+            ("WB_HASH_JOIN_MAX_BUILD_ROWS", Some("16")),
+            ("WB_HASH_JOIN_GRACE_MAX_DEPTH", Some("1")),
         ],
         || {
             let budget = Arc::new(MemBudget::new(1024 * 1024));

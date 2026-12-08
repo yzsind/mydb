@@ -54,11 +54,11 @@ class Servers:
         return connection
 
     def start(self, name, port, extra=None):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-        env.update(MYDB_DATA_DIR=str(self.root / name), MYDB_DURABILITY="strict",
-                   MYDB_MEMORY_TARGET="512M", MYDB_WAL_SEGMENT_BYTES="1048576",
-                   MYDB_CHECKPOINT_INTERVAL_MS="2000", MYDB_SHUTDOWN_TIMEOUT_MS="1000",
-                   MYDB_ROOT_PASSWORD="root", MYDB_REPL_AUTH_TOKEN=self.repl_auth_token,
+        env = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+        env.update(WB_DATA_DIR=str(self.root / name), WB_DURABILITY="strict",
+                   WB_MEMORY_TARGET="512M", WB_WAL_SEGMENT_BYTES="1048576",
+                   WB_CHECKPOINT_INTERVAL_MS="2000", WB_SHUTDOWN_TIMEOUT_MS="1000",
+                   WB_ROOT_PASSWORD="root", WB_REPL_AUTH_TOKEN=self.repl_auth_token,
                    TMPDIR="/tmp/mydb")
         env.update(extra or {})
         log = self.root / (name + ".log")
@@ -96,10 +96,10 @@ class Servers:
 
 
 def catch_up(master, replica):
-    target = int(status(master, "SHOW MYDB MASTER STATUS")["Current_LSN"])
+    target = int(status(master, "SHOW WB MASTER STATUS")["Current_LSN"])
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        current = status(replica, "SHOW MYDB REPLICA STATUS")
+        current = status(replica, "SHOW WB REPLICA STATUS")
         if int(current["Durable_Applied_LSN"]) >= target:
             return current
         time.sleep(0.05)
@@ -111,13 +111,13 @@ def replica_case(binary, root, buffered, commit):
     ports = [free_port() for _ in range(4)]
     result = {"buffered": buffered, "commit": commit}
     try:
-        wal = {} if buffered else {"MYDB_WAL_TXN_BUFFER": "0"}
-        _, master = servers.start("master", ports[0], dict(wal, MYDB_ROLE="master", MYDB_REPL_PORT=str(ports[2])))
+        wal = {} if buffered else {"WB_WAL_TXN_BUFFER": "0"}
+        _, master = servers.start("master", ports[0], dict(wal, WB_ROLE="master", WB_REPL_PORT=str(ports[2])))
         query(master, "CREATE TABLE t(id INT PRIMARY KEY,v INT,d DECIMAL(20,4),b VARBINARY(16),dt DATETIME(6),KEY kv(v),KEY kd(d))")
         query(master, "INSERT INTO t VALUES(1,10,7.2500,X'FF00','2026-10-13 12:34:56.123456'),(2,20,9.5000,X'8001',NULL),(3,30,NULL,NULL,NULL),(4,40,NULL,NULL,NULL)")
         query(master, "CREATE TABLE filler(id INT PRIMARY KEY,pad VARCHAR(900))")
-        replica_env = dict(wal, MYDB_ROLE="replica", MYDB_REPL_PORT=str(ports[3]),
-                           MYDB_REPL_MASTER_HOST="127.0.0.1", MYDB_REPL_MASTER_PORT=str(ports[2]))
+        replica_env = dict(wal, WB_ROLE="replica", WB_REPL_PORT=str(ports[3]),
+                           WB_REPL_MASTER_HOST="127.0.0.1", WB_REPL_MASTER_PORT=str(ports[2]))
         process, replica = servers.start("replica", ports[1], replica_env)
         writer = servers.connect(ports[0])
         before = query(master, "SELECT * FROM t ORDER BY id")
@@ -150,8 +150,8 @@ def replica_case(binary, root, buffered, commit):
             replica.close()
             process.kill()
             process.wait()
-            process, replica = servers.start("replica", ports[1], dict(replica_env, MYDB_ROLE="auto"))
-            result[f"restart_status_{restart}"] = status(replica, "SHOW MYDB REPLICA STATUS")
+            process, replica = servers.start("replica", ports[1], dict(replica_env, WB_ROLE="auto"))
+            result[f"restart_status_{restart}"] = status(replica, "SHOW WB REPLICA STATUS")
             rows = query(replica, "SELECT * FROM t ORDER BY id")
             result[f"after_restart_{restart}"] = rows
             assert rows == before, ("restart changed source transaction", rows, before)
@@ -219,7 +219,7 @@ def aggregate_case(binary, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path("target/release/mydb"))
+    parser.add_argument("--binary", type=Path, default=Path("target/release/wodenbase"))
     parser.add_argument("--case", choices=("all", "replica", "aggregate"), default="all")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

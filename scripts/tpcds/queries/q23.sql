@@ -1,4 +1,4 @@
--- TPC-DS Query 23 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 23 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with frequent_ss_items as
  (select substr(i_item_desc,1,30) itemdesc,i_item_sk item_sk,d_date solddate,count(*) cnt
   from store_sales

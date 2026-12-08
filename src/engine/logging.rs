@@ -163,16 +163,16 @@ impl SessionSlowLogConfig {
 impl SqlLogConfig {
     pub fn from_env(data_dir: &Path, query_log: &QueryLogConfig) -> Self {
         let logs_dir = logs_dir(data_dir);
-        let default_general = logs_dir.join("mydb.log");
-        let default_slow = logs_dir.join("mydb-slow.log");
-        let default_error = logs_dir.join("mydb.err");
-        let general_log = env_bool("MYDB_GENERAL_LOG").unwrap_or(false);
-        let slow_query_log = env_bool("MYDB_SLOW_QUERY_LOG").unwrap_or(true);
-        let log_output = env_value("MYDB_LOG_OUTPUT")
+        let default_general = logs_dir.join("wodenbase.log");
+        let default_slow = logs_dir.join("wodenbase-slow.log");
+        let default_error = logs_dir.join("wodenbase.err");
+        let general_log = env_bool("WB_GENERAL_LOG").unwrap_or(false);
+        let slow_query_log = env_bool("WB_SLOW_QUERY_LOG").unwrap_or(true);
+        let log_output = env_value("WB_LOG_OUTPUT")
             .ok()
             .and_then(|raw| LogOutput::parse(&raw).ok())
             .unwrap_or_default();
-        let (long_query_time, long_query_time_seconds) = env_value("MYDB_LONG_QUERY_TIME")
+        let (long_query_time, long_query_time_seconds) = env_value("WB_LONG_QUERY_TIME")
             .ok()
             .and_then(|raw| parse_seconds(&raw).ok())
             .map_or_else(
@@ -184,15 +184,15 @@ impl SqlLogConfig {
                 },
                 |seconds| (seconds_duration(seconds), seconds),
             );
-        let min_examined_row_limit = env_value("MYDB_MIN_EXAMINED_ROW_LIMIT")
+        let min_examined_row_limit = env_value("WB_MIN_EXAMINED_ROW_LIMIT")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(0);
-        let log_timestamps = env_value("MYDB_LOG_TIMESTAMPS")
+        let log_timestamps = env_value("WB_LOG_TIMESTAMPS")
             .ok()
             .and_then(|raw| LogTimestampMode::parse(&raw))
             .unwrap_or(LogTimestampMode::System);
-        let log_error_verbosity = env_value("MYDB_LOG_ERROR_VERBOSITY")
+        let log_error_verbosity = env_value("WB_LOG_ERROR_VERBOSITY")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .filter(|value| (1..=3).contains(value))
@@ -202,23 +202,23 @@ impl SqlLogConfig {
             general_log,
             slow_query_log,
             log_output,
-            general_log_file: env_value("MYDB_GENERAL_LOG_FILE")
+            general_log_file: env_value("WB_GENERAL_LOG_FILE")
                 .ok()
                 .map(PathBuf::from)
                 .unwrap_or(default_general),
-            slow_query_log_file: env_value("MYDB_SLOW_QUERY_LOG_FILE")
+            slow_query_log_file: env_value("WB_SLOW_QUERY_LOG_FILE")
                 .ok()
                 .map(PathBuf::from)
                 .unwrap_or(default_slow),
-            error_log_file: env_value("MYDB_LOG_ERROR")
+            error_log_file: env_value("WB_LOG_ERROR")
                 .ok()
                 .map(PathBuf::from)
                 .unwrap_or(default_error),
             long_query_time,
             long_query_time_seconds,
             min_examined_row_limit,
-            log_slow_admin_statements: env_bool("MYDB_LOG_SLOW_ADMIN_STATEMENTS").unwrap_or(false),
-            log_queries_not_using_indexes: env_bool("MYDB_LOG_QUERIES_NOT_USING_INDEXES")
+            log_slow_admin_statements: env_bool("WB_LOG_SLOW_ADMIN_STATEMENTS").unwrap_or(false),
+            log_queries_not_using_indexes: env_bool("WB_LOG_QUERIES_NOT_USING_INDEXES")
                 .unwrap_or(false),
             log_timestamps,
             log_error_verbosity,
@@ -594,9 +594,9 @@ impl LogFiles {
         // Table-only logging does not use general/slow file outputs. Explicit
         // startup paths are still opened eagerly to preserve IO validation.
         let general = (config.general_log && config.log_output.has_file())
-            || env_value("MYDB_GENERAL_LOG_FILE").is_ok();
+            || env_value("WB_GENERAL_LOG_FILE").is_ok();
         let slow = (config.slow_query_log && config.log_output.has_file())
-            || env_value("MYDB_SLOW_QUERY_LOG_FILE").is_ok();
+            || env_value("WB_SLOW_QUERY_LOG_FILE").is_ok();
         Ok(Self {
             general: if general {
                 Some(append_file(&config.general_log_file)?)
@@ -689,9 +689,9 @@ pub(crate) fn compiled_variable_default(name: &str) -> SysVarValue {
         "log_error_services" => "log_filter_internal; log_sink_internal".into(),
         "general_log_file" | "slow_query_log_file" | "log_error" => {
             let file = match name {
-                "general_log_file" => "mydb.log",
-                "slow_query_log_file" => "mydb-slow.log",
-                _ => "mydb.err",
+                "general_log_file" => "wodenbase.log",
+                "slow_query_log_file" => "wodenbase-slow.log",
+                _ => "wodenbase.err",
             };
             active_service()
                 .map(|service| logs_dir(&service.data_dir).join(file))
@@ -929,7 +929,7 @@ fn read_json_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>, 
     }
     if invalid_rows > 0 {
         eprintln!(
-            "mydb: skipped {invalid_rows} malformed JSONL row(s) while reading {}",
+            "wodenbase: skipped {invalid_rows} malformed JSONL row(s) while reading {}",
             path.display()
         );
     }
@@ -1287,12 +1287,12 @@ mod file_output_tests {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         crate::util::env::with_vars(
             &[
-                ("MYDB_GENERAL_LOG", Some("off")),
-                ("MYDB_SLOW_QUERY_LOG", Some("on")),
-                ("MYDB_LOG_OUTPUT", Some("TABLE")),
-                ("MYDB_GENERAL_LOG_FILE", None),
-                ("MYDB_SLOW_QUERY_LOG_FILE", None),
-                ("MYDB_LOG_ERROR", None),
+                ("WB_GENERAL_LOG", Some("off")),
+                ("WB_SLOW_QUERY_LOG", Some("on")),
+                ("WB_LOG_OUTPUT", Some("TABLE")),
+                ("WB_GENERAL_LOG_FILE", None),
+                ("WB_SLOW_QUERY_LOG_FILE", None),
+                ("WB_LOG_ERROR", None),
             ],
             || {
                 let service = SqlLogService::open(dir.path(), &QueryLogConfig::default()).unwrap();
@@ -1318,7 +1318,7 @@ mod file_output_tests {
                     service.config_snapshot().general_log_file,
                     config.general_log_file
                 );
-                crate::util::env::with_vars(&[("MYDB_GENERAL_LOG_FILE", invalid.to_str())], || {
+                crate::util::env::with_vars(&[("WB_GENERAL_LOG_FILE", invalid.to_str())], || {
                     assert!(SqlLogService::open(
                         dir.path().join("explicit"),
                         &QueryLogConfig::default()

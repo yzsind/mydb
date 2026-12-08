@@ -12,7 +12,6 @@ pub mod cbo;
 pub mod charset;
 pub mod connection;
 pub mod logging;
-pub mod mydb_storage;
 pub mod orm_stubs;
 pub mod performance_schema;
 pub mod query;
@@ -20,6 +19,7 @@ pub mod replication;
 pub mod server;
 pub mod transaction;
 pub mod tz;
+pub mod wb_storage;
 
 pub(crate) fn register_all(reg: &mut Registry) {
     server::register(reg);
@@ -33,6 +33,6 @@ pub(crate) fn register_all(reg: &mut Registry) {
     logging::register(reg);
     binlog::register(reg);
     cbo::register(reg);
-    mydb_storage::register(reg);
+    wb_storage::register(reg);
     orm_stubs::register(reg);
 }

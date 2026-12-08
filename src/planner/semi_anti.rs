@@ -147,7 +147,7 @@ fn try_rewrite_subquery_predicate(
     match predicate {
         // `x IN (uncorrelated simple subquery)` — Phase 3.
         //
-        // mydb's planner has a specialised `IndexInLookup` path for the
+        // wodenbase's planner has a specialised `IndexInLookup` path for the
         // shape `WHERE a = X AND b IN (SELECT b FROM small)` that uses a
         // composite `(a, b)` index to drive per-subquery-row probes —
         // generally cheaper than building a hash of the subquery and

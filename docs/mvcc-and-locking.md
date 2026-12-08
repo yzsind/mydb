@@ -39,7 +39,7 @@ Two kinds of reads must be distinguished:
 The absence of InnoDB-style gap/next-key locks in RR is an intentional concurrency
 design choice. Such locks can block concurrent inserts into scanned index ranges,
 increase lock contention, and introduce deadlock cycles involving range locks
-and inserts. mydb instead combines MVCC transaction snapshots for stable
+and inserts. wodenbase instead combines MVCC transaction snapshots for stable
 consistent reads with locks on actual heap rows and unique keys for writes and
 constraint enforcement. This design avoids gap-lock overhead and the deadlock
 patterns caused by those locks, favoring concurrency without locking index gaps.
@@ -113,14 +113,14 @@ Deadlock detection covers transactional row, table, and unique-key locks.
 A detected deadlock returns 1213/40001; retry the transaction. MDL has separate
 wait handling.
 
-`innodb_deadlock_detect` (alias `mydb_deadlock_detect`) is a dynamic GLOBAL
+`innodb_deadlock_detect` (alias `wb_deadlock_detect`) is a dynamic GLOBAL
 boolean, default `ON`. Both names control the same detector for all sessions,
 including transactions and lock waits that already exist:
 
 ```sql
-SELECT @@global.innodb_deadlock_detect, @@global.mydb_deadlock_detect;
+SELECT @@global.innodb_deadlock_detect, @@global.wb_deadlock_detect;
 SET GLOBAL innodb_deadlock_detect = OFF;
-SET GLOBAL mydb_deadlock_detect = ON;
+SET GLOBAL wb_deadlock_detect = ON;
 ```
 
 With detection `OFF`, transactional locks still enforce their normal conflict
@@ -132,7 +132,7 @@ the next lock-acquisition retry; setting the variable itself does not choose or
 roll back a victim. MDL deadlock detection is independent and remains enabled.
 `NOWAIT`, `SKIP LOCKED`, and lock-wait timeout settings retain their behavior.
 
-Data-lock waits of ordinary SQL sessions are governed by `innodb_lock_wait_timeout`, default 50 seconds; the direct storage API falls back to `MYDB_LOCK_WAIT_MS`, default 30000 ms, when no session override is installed. MDL uses `lock_wait_timeout`, default 31536000 seconds. Cancellation/KILL is checked between short wait slices, so it never has to wait for the full timeout.
+Data-lock waits of ordinary SQL sessions are governed by `innodb_lock_wait_timeout`, default 50 seconds; the direct storage API falls back to `WB_LOCK_WAIT_MS`, default 30000 ms, when no session override is installed. MDL uses `lock_wait_timeout`, default 31536000 seconds. Cancellation/KILL is checked between short wait slices, so it never has to wait for the full timeout.
 
 A 1213 deadlock rolls back and ends the current transaction. A 1205 lock timeout or 1317 query interruption rolls back the current statement in an explicit transaction; earlier successful statements remain pending. An autocommit statement failure ends its implicit transaction. A 3572 NOWAIT failure only rolls back the current statement and is not one of the transaction-terminating errors above.
 
@@ -156,7 +156,7 @@ binary logging disabled does not silently discard it.
 
 ## Undo Retention, Purge, and Space Reclamation
 
-`mydb_undo_retention_ms=0` disables an extra time-travel window; it does not
+`wb_undo_retention_ms=0` disables an extra time-travel window; it does not
 disable undo. Active writes, prepared transactions, and consistent snapshots
 still retain the versions required for rollback and visibility. Long-running
 readers can delay cleanup and increase storage use.
@@ -164,7 +164,7 @@ readers can delay cleanup and increase storage use.
 Purge reclaims eligible old versions and large values only after they are no
 longer needed. Segment compaction can reclaim partially used space. Eviction
 from the in-memory undo cache does not itself remove retained history from disk.
-An unavailable required version returns `MYDB_ER_SNAPSHOT_TOO_OLD`
+An unavailable required version returns `WB_ER_SNAPSHOT_TOO_OLD`
 (50043/HY000); corruption returns an explicit error rather than a current value
 in place of an old one.
 
@@ -172,18 +172,18 @@ The commonly used parameters follow. Unless stated otherwise, `0` means no limit
 
 | Parameter | Default | Purpose |
 | --- | ---: | --- |
-| `mydb_undo_retention_ms` | 0 | Extra historical window retained beyond the normal safety horizon; also the `FOR SYSTEM_TIME` window |
-| `mydb_undo_segment_bytes` | 64 MiB | Target size of a single undo segment |
-| `mydb_undo_buffer_bytes` | 1 MiB | Frame buffer per write shard; 0 means write-through |
-| `mydb_undo_purge_interval_ms` | 1000 | Background purge period |
-| `mydb_undo_purge_batch_records` | 4096 | Maximum number of records cleaned per batch |
-| `mydb_undo_mem_cache_limit` | 64 MiB | Cap of the resident payload cache; payloads are evicted in batches of one eighth of the cap, so the cap is soft by one batch; the metadata floor is non-evictable, cold payloads are read from disk |
-| `mydb_undo_txn_max_bytes` | 0 | Logical undo cap per transaction; exceeding it returns 50021 |
-| `mydb_undo_tablespace_max_bytes` | 0 | Shared disk pressure threshold |
-| `mydb_undo_retention_guarantee` | 0 | When 1, the disk threshold is a retention guarantee; failed admission returns 50020 |
-| `mydb_undo_disk_cap_softfail_warn` | 0 | Whether crossing the disk threshold issues a warning when the guarantee is off |
+| `wb_undo_retention_ms` | 0 | Extra historical window retained beyond the normal safety horizon; also the `FOR SYSTEM_TIME` window |
+| `wb_undo_segment_bytes` | 64 MiB | Target size of a single undo segment |
+| `wb_undo_buffer_bytes` | 1 MiB | Frame buffer per write shard; 0 means write-through |
+| `wb_undo_purge_interval_ms` | 1000 | Background purge period |
+| `wb_undo_purge_batch_records` | 4096 | Maximum number of records cleaned per batch |
+| `wb_undo_mem_cache_limit` | 64 MiB | Cap of the resident payload cache; payloads are evicted in batches of one eighth of the cap, so the cap is soft by one batch; the metadata floor is non-evictable, cold payloads are read from disk |
+| `wb_undo_txn_max_bytes` | 0 | Logical undo cap per transaction; exceeding it returns 50021 |
+| `wb_undo_tablespace_max_bytes` | 0 | Shared disk pressure threshold |
+| `wb_undo_retention_guarantee` | 0 | When 1, the disk threshold is a retention guarantee; failed admission returns 50020 |
+| `wb_undo_disk_cap_softfail_warn` | 0 | Whether crossing the disk threshold issues a warning when the guarantee is off |
 
-The resident undo catalog reserves allocation capacity with the unified memory governor. When the payload cache exceeds its limit, it evicts already-persisted before images first; when non-reclaimable memory needed by metadata and rollback cannot be admitted within the relevant operational or compensation hard budget, 1037/HY001 is returned. `MYDB_MEMORY_TARGET` sizes working sets and is not a hard allocation ceiling.
+The resident undo catalog reserves allocation capacity with the unified memory governor. When the payload cache exceeds its limit, it evicts already-persisted before images first; when non-reclaimable memory needed by metadata and rollback cannot be admitted within the relevant operational or compensation hard budget, 1037/HY001 is returned. `WB_MEMORY_TARGET` sizes working sets and is not a hard allocation ceiling.
 
 ## Diagnostics and Troubleshooting
 
@@ -208,7 +208,7 @@ SELECT *
 FROM performance_schema.data_lock_waits;
 ```
 
-`performance_schema.data_locks` reports `ENGINE='MYDB'`. Row locks appear as heap `RECORD` with `INDEX_NAME` NULL and `LOCK_DATA` as the physical `page:slot`; unique-key reservations report the corresponding index name. `ENGINE_TRANSACTION_ID` is the real storage-transaction identity, and the PFS producer then maps `THREAD_ID` through the session registry.
+`performance_schema.data_locks` reports `ENGINE='WB'`. Row locks appear as heap `RECORD` with `INDEX_NAME` NULL and `LOCK_DATA` as the physical `page:slot`; unique-key reservations report the corresponding index name. `ENGINE_TRANSACTION_ID` is the real storage-transaction identity, and the PFS producer then maps `THREAD_ID` through the session registry.
 
 ### Inspecting MDL
 
@@ -228,17 +228,17 @@ When a DDL waits for a long time, check transaction-duration MDL, explicit `LOCK
 ```sql
 SELECT txn_id, table_id, record_count, UNDO_BYTES,
        chain_depth, oldest_created_unix_ms
-FROM information_schema.MYDB_UNDO_HISTORY
+FROM information_schema.WB_UNDO_HISTORY
 ORDER BY record_count DESC;
 
-SHOW ENGINE MYDB STATUS;
+SHOW ENGINE WB STATUS;
 SHOW GLOBAL STATUS LIKE 'Innodb_row_lock%';
 SHOW GLOBAL STATUS LIKE 'Table_locks%';
-SHOW MYDB MEMORY;
+SHOW WB MEMORY;
 ```
 
-The `SHOW ENGINE MYDB STATUS` report summarizes transactions, locks and undo.
-Exact metric names below are available in `information_schema.MYDB_ENGINE_STATUS`:
+The `SHOW ENGINE WB STATUS` report summarizes transactions, locks and undo.
+Exact metric names below are available in `information_schema.WB_ENGINE_STATUS`:
 
 - `active_transactions`, `oldest_snapshot_scn`, `oldest_active_txn_ms`;
 - `lock_waits`, `active_lock_waits`, `oldest_lock_wait_ms`, `deadlocks`, `lock_wait_histogram_ms`;
@@ -246,7 +246,7 @@ Exact metric names below are available in `information_schema.MYDB_ENGINE_STATUS
 - `undo_disk_bytes`, `undo_resident_bytes`, `undo_evicted_records`, `undo_largest_txn_id`, `undo_largest_txn_bytes`, `undo_retention_pressure`, `undo_purge_*`;
 - `snapshot_too_old_count`, `index_page_max_trx_shortcut_hits`, `index_page_max_trx_shortcut_misses`.
 
-Setting `MYDB_LOCK_DIAGNOSTICS=1` at startup makes 1205 timeout logs include active transactions, lock counts, wait-for edges, and a row-FIFO summary. `MYDB_MAX_LOCKS=N` caps the instance-wide number of row + unique-key locks, default 0 (unlimited); exceeding it returns 1206, and table/MDL tickets do not count toward the cap.
+Setting `WB_LOCK_DIAGNOSTICS=1` at startup makes 1205 timeout logs include active transactions, lock counts, wait-for edges, and a row-FIFO summary. `WB_MAX_LOCKS=N` caps the instance-wide number of row + unique-key locks, default 0 (unlimited); exceeding it returns 1206, and table/MDL tickets do not count toward the cap.
 
 ## Common Concurrency Patterns
 

@@ -34,13 +34,13 @@ class Gate:
                       # A syscall fault must not borrow another process's
                       # successful device-cache barrier through the cache.
                       'TMPDIR': str(temporary.resolve()),
-                      'MYDB_PUBLICATION_ROOT': str((root / 'server').resolve()),
-                      'MYDB_PUBLICATION_MARKER': str(self.marker),
-                      'MYDB_PUBLICATION_HIT': str(self.hit),
-                      'MYDB_PUBLICATION_TRACE': str(root / 'trace.jsonl'),
-                      'MYDB_UNDO_PURGE_INTERVAL_MS': '3600000',
-                      'MYDB_WAL_SYNC_METHOD': 'fullfsync',
-                      'MYDB_WAL_WRITE_BUFFER_BYTES': '65536'}
+                      'WB_PUBLICATION_ROOT': str((root / 'server').resolve()),
+                      'WB_PUBLICATION_MARKER': str(self.marker),
+                      'WB_PUBLICATION_HIT': str(self.hit),
+                      'WB_PUBLICATION_TRACE': str(root / 'trace.jsonl'),
+                      'WB_UNDO_PURGE_INTERVAL_MS': '3600000',
+                      'WB_WAL_SYNC_METHOD': 'fullfsync',
+                      'WB_WAL_WRITE_BUFFER_BYTES': '65536'}
 
     def arm(self, target, action):
         assert not self.marker.exists() and not self.hit.exists()
@@ -108,7 +108,7 @@ def rollback_case(binary, library, root, mode, action, result, segment_bytes=104
     gate = Gate(root, library)
     pool = ThreadPoolExecutor(max_workers=1)
     try:
-        extra = dict(gate.extra, MYDB_WAL_TXN_BUFFER='0', MYDB_WAL_SEGMENT_BYTES=str(segment_bytes))
+        extra = dict(gate.extra, WB_WAL_TXN_BUFFER='0', WB_WAL_SEGMENT_BYTES=str(segment_bytes))
         result['wal_segment_bytes'] = segment_bytes
         process, admin, port = start(servers, extra)
         expected = setup(admin, 9000)
@@ -301,7 +301,7 @@ def gap_case(binary, library, root, action, result):
     servers = StorageServers(binary, root)
     gate = Gate(root, library)
     pool = ThreadPoolExecutor(max_workers=1)
-    extra = dict(gate.extra, MYDB_UNDO_SEGMENT_BYTES='32768')
+    extra = dict(gate.extra, WB_UNDO_SEGMENT_BYTES='32768')
     try:
         process, admin, port = start(servers, extra)
         expected = setup(admin, 400)
@@ -399,7 +399,7 @@ def device_case(binary, library, root, action, result):
     try:
         with (root / 'hdiutil.log').open('wb') as log:
             subprocess.run(['hdiutil','create','-size','96m','-type','SPARSE','-fs','APFS',
-                            '-volname','MydbPublicationGate','-o',str(image)], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
+                            '-volname','WbPublicationGate','-o',str(image)], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
             subprocess.run(['hdiutil','attach','-nobrowse','-mountpoint',str(mount),str(image)],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
         mounted = True
@@ -410,7 +410,7 @@ def device_case(binary, library, root, action, result):
             location, fault = action.split('-', 1)
             assert location in ('heap','index')
             device = (root / 'server' if location == 'heap' else mount).stat().st_dev
-            gate.extra['MYDB_PUBLICATION_FAULT_DEVICE'] = str(device)
+            gate.extra['WB_PUBLICATION_FAULT_DEVICE'] = str(device)
         process, admin, port = start(servers, gate.extra)
         expected = setup(admin, 80)
         if action != 'observe':

@@ -1,4 +1,4 @@
--- TPC-DS Query 16 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 16 (adapted for PostgreSQL from the wodenbase suite)
 select
    count(distinct cs_order_number) as "order count"
   ,sum(cs_ext_ship_cost) as "total shipping cost"

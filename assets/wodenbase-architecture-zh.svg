@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1200" height="1244" viewBox="0 0 1200 1244" role="img" aria-labelledby="title description">
+  <title id="title">wodenbase 产品架构</title>
+  <desc id="description">wodenbase 中文简版产品架构。MySQL、可选 REST SQL 和 MCP 接入共享查询、权限与事务服务；REST SQL 与 MCP 共用 HTTP 监听器。SQL 与 GQL 引擎支持优化、并行与向量化执行、在线 DDL、混合检索、外部 AI 模型调用，以及属性图和 GraphRAG。属性图支持 GQL 子集、有界路径遍历和最短路径查询，图与关系数据共用原生存储及事务；GraphRAG 在同一事务中串联向量检索、图扩展和文档回查。原生存储包含 Heap 堆表、B-tree、JSON、全文、空间、图邻接索引、自动 Zone Map 和 HNSW/IVF 向量索引。会话、安全、元数据与统一内存管理提供共享支撑。底层支持 MVCC、Undo、WAL、时间旅行、在线备份、原生主备复制及 MySQL ROW/FULL binlog 集成。绿色突出重点能力。在线 DDL 发布仍需锁协调，原生主备切换由人工控制且需隔离旧主，不含自动选主。</desc>
+  <defs>
+    <style>
+      svg { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', Arial, sans-serif; }
+      text { fill: #172e43; }
+      .canvas { fill: #ffffff; }
+      .panel { fill: #f2f5f8; }
+      .tile { fill: #ffffff; }
+      .feature { fill: #e1f3ef; }
+      .brand { font-size: 34px; font-weight: 700; letter-spacing: -1px; }
+      .subtitle { font-size: 20px; fill: #52697d; }
+      .heading { font-size: 23px; font-weight: 650; }
+      .subhead { font-size: 20px; font-weight: 600; }
+      .detail { font-size: 18px; fill: #52697d; }
+      .small { font-size: 17px; fill: #52697d; }
+      .note { font-size: 16px; fill: #52697d; }
+      .accent { fill: #006d63; }
+      .rule { stroke: #d5dfe8; stroke-width: 1; }
+      .feature-rule { stroke: #bbdcd3; stroke-width: 1; }
+      .flow { fill: none; stroke: #8197aa; stroke-width: 1.6; marker-end: url(#arrow); }
+      .connector { fill: none; stroke: #8197aa; stroke-width: 1.6; }
+      .support { fill: none; stroke: #a2b2c0; stroke-width: 1.3; stroke-dasharray: 3 4; }
+      .arrowhead { fill: none; stroke: #8197aa; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+      @media (prefers-color-scheme: dark) {
+        text { fill: #eaf2f8; }
+        .canvas { fill: #101b26; }
+        .panel { fill: #1b2b3a; }
+        .tile { fill: #243747; }
+        .feature { fill: #123e3b; }
+        .subtitle, .detail, .small, .note { fill: #b4c5d4; }
+        .accent { fill: #7addc6; }
+        .rule { stroke: #364d60; }
+        .feature-rule { stroke: #2d6258; }
+        .flow, .connector, .arrowhead { stroke: #90a9bd; }
+        .support { stroke: #647f94; }
+      }
+    </style>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M1 1 L7 4 L1 7"/>
+    </marker>
+  </defs>
+  <rect class="canvas" x="0" y="0" width="1200" height="1244" rx="20"/>
+  <text class="brand" x="36" y="56">wodenbase</text>
+  <text class="subtitle" x="236" y="55">产品架构</text>
+  <rect class="feature" x="1004" y="27" width="160" height="36" rx="8"/>
+  <text class="subhead accent" x="1084" y="51" text-anchor="middle">公测预览</text>
+  <text class="subtitle" x="36" y="88">事务分析 · 智能检索 · 图数据 · MySQL 兼容</text>
+
+  <!-- REST and MCP are optional and share one HTTP listener. -->
+  <g data-module="client-access">
+    <text class="note" x="56" y="113">应用与数据库客户端</text>
+    <text class="note" x="440" y="113">REST / MCP 可选启用，共享 HTTP 接入</text>
+    <rect class="panel" x="36" y="124" width="360" height="96" rx="12"/>
+    <text class="heading" x="56" y="160">MySQL 协议</text>
+    <text class="detail" x="56" y="193">TLS · 预处理语句 · 游标</text>
+    <rect class="feature" x="420" y="124" width="360" height="96" rx="12"/>
+    <text class="heading accent" x="440" y="160">REST SQL</text>
+    <text class="detail" x="440" y="193">API 密钥 · 事务 · 流式结果</text>
+    <rect class="feature" x="804" y="124" width="360" height="96" rx="12"/>
+    <text class="heading accent" x="824" y="160">MCP 服务</text>
+    <text class="detail" x="824" y="193">AI 工具 · 流式 HTTP</text>
+  </g>
+  <path class="connector" d="M216 224 V240 H600 M600 240 H984 V224 M600 224 V240"/>
+  <path class="flow" d="M600 240 V256"/>
+
+  <!-- Session state is shared by the query services. -->
+  <g data-module="sessions">
+    <rect class="panel" x="36" y="264" width="216" height="154" rx="12"/>
+    <text class="heading" x="56" y="300">会话管理</text>
+    <text class="detail" x="56" y="338">连接 · 会话变量</text>
+    <text class="detail" x="56" y="370">超时 · 查询取消</text>
+  </g>
+
+  <!-- Keep row-level security highlighted independently of other security controls. -->
+  <g data-module="security">
+    <rect class="panel" x="36" y="438" width="216" height="214" rx="12"/>
+    <text class="heading" x="56" y="474">安全与权限</text>
+    <text class="detail" x="56" y="510">账户 · 角色 · 授权</text>
+    <rect class="feature" x="48" y="524" width="192" height="32" rx="6"/>
+    <text class="subhead accent" x="56" y="547">行级权限</text>
+    <text class="detail" x="56" y="582">TLS / mTLS · 密钥</text>
+    <text class="detail" x="56" y="614">密码策略 · 审计</text>
+  </g>
+
+  <!-- Catalog and diagnostics are supporting services rather than execution stages. -->
+  <g data-module="metadata">
+    <rect class="panel" x="36" y="672" width="216" height="370" rx="12"/>
+    <text class="heading" x="56" y="708">元数据</text>
+    <text class="detail" x="56" y="748">目录 · Schema 版本</text>
+    <text class="detail" x="56" y="780">统计信息 · 直方图</text>
+    <text class="detail" x="56" y="812">图定义 · 属性索引</text>
+    <path class="rule" d="M56 840 H232"/>
+    <text class="subhead" x="56" y="880">诊断与观测</text>
+    <text class="detail" x="56" y="916">执行计划</text>
+    <text class="detail" x="56" y="948">运行指标 · 慢查询</text>
+    <text class="detail" x="56" y="980">审计日志 · 内存诊断</text>
+  </g>
+  <path class="support" d="M256 341 H272 M256 545 H272 M256 857 H272"/>
+
+  <!-- The graph and AI cards are optional query capabilities, not pipeline stages. -->
+  <g data-module="query-engine">
+    <rect class="panel" x="276" y="264" width="648" height="420" rx="12"/>
+    <text class="heading" x="300" y="300">SQL 与 GQL 引擎</text>
+    <rect class="tile" x="296" y="322" width="186" height="78" rx="8"/>
+    <text class="subhead" x="312" y="350">解析与绑定</text>
+    <text class="small" x="312" y="379">语法 · 类型 · 参数</text>
+    <rect class="feature" x="506" y="322" width="186" height="78" rx="8"/>
+    <text class="subhead accent" x="522" y="350">查询优化</text>
+    <text class="small" x="522" y="379">CBO · 重写 · 缓存</text>
+    <rect class="feature" x="716" y="322" width="188" height="78" rx="8"/>
+    <text class="subhead accent" x="732" y="350">查询执行</text>
+    <text class="small" x="732" y="379">并行 · 向量化 · SIMD</text>
+    <path class="flow" d="M486 361 H502"/>
+    <path class="flow" d="M696 361 H712"/>
+    <rect class="feature" x="296" y="416" width="608" height="58" rx="8"/>
+    <text class="subhead accent" x="312" y="440">在线 DDL</text>
+    <text class="small" x="312" y="463">并发建索引 · 版本化变更</text>
+    <rect class="feature" x="296" y="490" width="294" height="76" rx="8"/>
+    <text class="subhead accent" x="312" y="516">混合检索</text>
+    <text class="small" x="312" y="545">全文 + 向量 · RRF 融合</text>
+    <rect class="feature" x="606" y="490" width="298" height="76" rx="8"/>
+    <text class="subhead accent" x="622" y="516">AI 模型调用</text>
+    <text class="small" x="622" y="545">生成 · 嵌入 · 外部推理</text>
+
+    <!-- GraphRAG combines separate SQL and GQL statements in one transaction. -->
+    <g data-module="property-graphs">
+      <rect class="feature" x="296" y="582" width="608" height="82" rx="8"/>
+      <text class="subhead accent" x="312" y="608">属性图与 GraphRAG</text>
+      <text class="small accent" x="622" y="608">节点 · 边 · 属性</text>
+      <text class="small" x="312" y="638">GQL 匹配 · 图更新 · 路径遍历</text>
+      <text class="small" x="622" y="638">向量 → 图 → 文档 · 共享事务</text>
+    </g>
+  </g>
+  <path class="flow" d="M600 688 V708"/>
+
+  <!-- Graphs, scalar data, and vectors share the native transactional storage. -->
+  <g data-module="storage-engine">
+    <rect class="panel" x="276" y="716" width="648" height="182" rx="12"/>
+    <text class="heading" x="300" y="752">原生存储与索引</text>
+    <rect class="feature" x="296" y="770" width="608" height="40" rx="8"/>
+    <text class="subhead accent" x="312" y="796">Heap 堆表</text>
+    <text class="small" x="446" y="796">B-tree · JSON · 全文 · 空间 · 图邻接</text>
+    <rect class="feature" x="296" y="822" width="294" height="56" rx="8"/>
+    <text class="subhead accent" x="312" y="846">自动 Zone Map</text>
+    <text class="small" x="312" y="870">块统计 · 扫描裁剪</text>
+    <rect class="feature" x="606" y="822" width="298" height="56" rx="8"/>
+    <text class="subhead accent" x="622" y="846">HNSW / IVF</text>
+    <text class="small" x="622" y="870">原生向量 · 量化 · 重排</text>
+  </g>
+  <path class="flow" d="M600 902 V922"/>
+
+  <!-- Time travel uses retained history; READ COMMITTED remains the default. -->
+  <g data-module="transactions">
+    <rect class="panel" x="276" y="930" width="648" height="112" rx="12"/>
+    <text class="heading" x="300" y="966">事务与持久化</text>
+    <text class="detail" x="300" y="999">MVCC · Undo · WAL · 默认 RC</text>
+    <text class="small" x="300" y="1025">时间旅行 · 保存点 · XA · 组提交</text>
+  </g>
+
+  <!-- Memory targets guide the working set and are distinct from admission limits. -->
+  <g data-module="unified-memory">
+    <rect class="feature" x="948" y="264" width="216" height="778" rx="12"/>
+    <text class="heading accent" x="968" y="300">统一内存管理</text>
+    <text class="small" x="968" y="332">SQL · 存储 · 图查询</text>
+    <path class="feature-rule" d="M968 354 H1144"/>
+    <text class="subhead accent" x="968" y="390">预算与准入</text>
+    <text class="small" x="968" y="426">全局核算 · 查询预算</text>
+    <text class="small" x="968" y="454">预留回滚空间</text>
+    <path class="feature-rule" d="M968 490 H1144"/>
+    <text class="subhead accent" x="968" y="526">缓存与回收</text>
+    <text class="small" x="968" y="562">缓冲池 · 计划缓存</text>
+    <text class="small" x="968" y="590">协同淘汰 · 算子落盘</text>
+    <path class="feature-rule" d="M968 626 H1144"/>
+    <text class="subhead accent" x="968" y="662">图查询工作区</text>
+    <text class="small" x="968" y="698">遍历预算 · 投影缓存</text>
+    <text class="small" x="968" y="726">按需预留 · 共享核算</text>
+    <path class="feature-rule" d="M968 762 H1144"/>
+    <text class="subhead accent" x="968" y="798">流式结果</text>
+    <text class="small" x="968" y="834">结果缓冲 · 流控</text>
+    <text class="small" x="968" y="862">REST / MCP 共享</text>
+    <rect class="tile" x="964" y="912" width="184" height="106" rx="8"/>
+    <text class="subhead accent" x="980" y="944">内存目标</text>
+    <text class="note" x="980" y="974">非进程内存硬上限</text>
+    <text class="note" x="980" y="998">准入限额独立控制</text>
+  </g>
+  <path class="support" d="M928 474 H944 M928 807 H944 M928 986 H944"/>
+  <path class="connector" d="M600 1046 V1062 H216 M600 1062 H984"/>
+  <path class="flow" d="M216 1062 V1070"/>
+  <path class="flow" d="M600 1062 V1070"/>
+  <path class="flow" d="M984 1062 V1070"/>
+
+  <!-- Queryable physical backups are independent of replication topology. -->
+  <g data-module="backup-recovery">
+    <rect class="panel" x="36" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading" x="56" y="1114">备份与恢复</text>
+    <text class="detail" x="56" y="1147">在线备份 · 日志归档 · 时间点恢复</text>
+    <rect class="feature" x="52" y="1164" width="328" height="30" rx="6"/>
+    <text class="detail accent" x="68" y="1186">备份可直接查询</text>
+  </g>
+
+  <!-- Native role changes require operator control and fencing. -->
+  <g data-module="native-replication">
+    <rect class="feature" x="420" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading accent" x="440" y="1114">原生主备复制</text>
+    <text class="detail" x="440" y="1147">WAL 复制 · 异步 / 半同步</text>
+    <text class="small" x="440" y="1180">人工切换 · 需隔离旧主</text>
+  </g>
+
+  <!-- MySQL binlog integration is separate from native WAL replication. -->
+  <g data-module="mysql-replication">
+    <rect class="panel" x="804" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading" x="824" y="1114">MySQL 复制集成</text>
+    <text class="detail" x="824" y="1147">源端 / 接收端 · ROW / FULL</text>
+    <text class="small" x="824" y="1180">GTID · 顺序回放</text>
+  </g>
+</svg>

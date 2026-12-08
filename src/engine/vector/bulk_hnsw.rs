@@ -1182,7 +1182,7 @@ impl BulkHnsw {
             error.map_or(Ok(()), Err)
         })?;
         self.symmetrize_refinement(threads)?;
-        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
             eprintln!(
                 "[hnsw] topology refined: rows={} elapsed={:?}",
                 self.rows.len(),
@@ -1292,7 +1292,7 @@ impl BulkHnsw {
         }
         let cursor = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let started = std::time::Instant::now();
         let cancellation = crate::engine::cancel::CancellationSnapshot::capture();
         crate::util::thread_spawn::scope(|scope| -> Result<(), QueryError> {
@@ -1419,7 +1419,7 @@ impl BulkHnsw {
             return Ok(0);
         }
         let started = std::time::Instant::now();
-        let timing = std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some();
+        let timing = std::env::var_os("WB_HNSW_BUILD_TIMING").is_some();
         // 0 = unseen, 1 = discovery-tree leaf, 2 = internal vertex.
         let mut seen = vec![0u8; self.rows.len()];
         let mut pending = Vec::with_capacity(self.rows.len());

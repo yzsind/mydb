@@ -251,11 +251,11 @@ def main() -> int:
                     )
                 if (
                     case.get("comparison") != "offline_contract"
-                    and case.get("mydb_probe", {}).get("status") == "ok"
-                    and not case.get("mydb_probe", {}).get("columns")
+                    and case.get("wb_probe", {}).get("status") == "ok"
+                    and not case.get("wb_probe", {}).get("columns")
                 ):
                     errors.append(
-                        f"{name}/{case.get('id')}: missing captured mydb column metadata"
+                        f"{name}/{case.get('id')}: missing captured wodenbase column metadata"
                     )
 
     print(

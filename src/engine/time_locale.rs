@@ -1,6 +1,6 @@
 //! `lc_time_names` month/day name tables for DAYNAME() / MONTHNAME() /
 //! DATE_FORMAT's `%M %W %a %b` specifiers. MySQL sources these from its
-//! built-in locale list; mydb ships the common subset below and falls
+//! built-in locale list; wodenbase ships the common subset below and falls
 //! back to `en_US` only for internal callers. SQL assignments validate the
 //! supported locale set before storing the value.
 

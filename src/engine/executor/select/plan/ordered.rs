@@ -330,7 +330,7 @@ pub(super) fn compare_compact_window_entries_i64(
 }
 
 pub(super) fn compact_topwindow_parallel_enabled() -> bool {
-    crate::util::env::var("MYDB_COMPACT_TOPWINDOW_PARALLEL")
+    crate::util::env::var("WB_COMPACT_TOPWINDOW_PARALLEL")
         .map(|v| matches!(v.as_str(), "1" | "on" | "ON" | "true" | "TRUE"))
         .unwrap_or(false)
 }
@@ -340,7 +340,7 @@ pub(super) fn compact_topwindow_parallel_degree() -> usize {
     if configured <= 1 {
         return 1;
     }
-    crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n >= 1)
@@ -483,7 +483,7 @@ pub(in crate::engine::executor::select) fn execute_topk(
         return Ok(rows);
     }
 
-    // Phase 7 streaming fast path: when `MYDB_VECTORIZED` allows it and the
+    // Phase 7 streaming fast path: when `WB_VECTORIZED` allows it and the
     // input shape is one the vec engine can handle, fold TopK and any
     // wrapped HashAggregate / Sort into a single streaming pass. The
     // bridge returns `None` for unsupported shapes (HAVING, complex

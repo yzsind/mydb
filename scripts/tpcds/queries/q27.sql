@@ -1,4 +1,4 @@
--- TPC-DS Query 27 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 27 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_item_id,
         s_state, grouping(s_state) g_state,
         avg(ss_quantity) agg1,

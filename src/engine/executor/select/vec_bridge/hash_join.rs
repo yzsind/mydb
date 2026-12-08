@@ -171,7 +171,7 @@ pub(in crate::engine::executor::select) fn try_vec_hash_join(
     // The default remains capability-first vector execution; only an explicit
     // off value keeps the finalized HashJoin on the row implementation.
     if matches!(
-        crate::util::env::var("MYDB_VEC_HASH_JOIN")
+        crate::util::env::var("WB_VEC_HASH_JOIN")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -767,7 +767,7 @@ pub(super) fn vec_hash_join_admission_cap(
         // resident-memory authority for vector joins and grows only inside the
         // executor target/fair share, so do not let a parent's conservative
         // query-budget reservation force this child to disk. Explicit
-        // MYDB_HASH_JOIN_MEM_LIMIT_MB remains a hard operator cap.
+        // WB_HASH_JOIN_MEM_LIMIT_MB remains a hard operator cap.
         max_bytes: if work_area_registered && !mem_limit_explicit {
             0
         } else {
@@ -2611,7 +2611,7 @@ pub(super) fn try_build_vec_hash_join_input<'a>(
     use crate::parser::JoinType;
 
     if matches!(
-        crate::util::env::var("MYDB_VEC_HASH_JOIN")
+        crate::util::env::var("WB_VEC_HASH_JOIN")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),

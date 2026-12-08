@@ -126,7 +126,7 @@ pub(super) fn share(
     ctes: &mut Vec<CteDef>,
     body: &mut Statement,
 ) {
-    if crate::util::env::var("MYDB_CTE_CONSUMER_SPOOL")
+    if crate::util::env::var("WB_CTE_CONSUMER_SPOOL")
         .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false"))
     {
         return;
@@ -259,7 +259,7 @@ pub(super) fn share(
     }
     let domains = find.domains;
     let Some(name) = (0..64)
-        .map(|i| format!("__mydb_consumer_domain_{i}"))
+        .map(|i| format!("__wb_consumer_domain_{i}"))
         .find(|n| !names.contains(n) && db.table_in_database(current_db, n).is_err())
     else {
         return;
@@ -507,7 +507,7 @@ mod tests {
     fn rows(engine: &StorageQueryEngine, sql: &str, enabled: bool) -> crate::engine::ResultSet {
         crate::util::env::with_vars(
             &[(
-                "MYDB_CTE_CONSUMER_SPOOL",
+                "WB_CTE_CONSUMER_SPOOL",
                 Some(if enabled { "on" } else { "off" }),
             )],
             || {
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(before_rows, after_rows);
         let plan = rows(&engine, &format!("EXPLAIN FORMAT=TREE {QUERY}"), true);
         assert!(
-            format!("{:?}", plan.rows).contains("__mydb_consumer_domain_"),
+            format!("{:?}", plan.rows).contains("__wb_consumer_domain_"),
             "{:?}",
             plan.rows
         );
@@ -568,7 +568,7 @@ mod tests {
         ] {
             let plan = rows(&engine, &format!("EXPLAIN FORMAT=TREE {query}"), true);
             assert!(
-                !format!("{:?}", plan.rows).contains("__mydb_consumer_domain_"),
+                !format!("{:?}", plan.rows).contains("__wb_consumer_domain_"),
                 "{query}"
             );
         }

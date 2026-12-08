@@ -24,13 +24,13 @@ Returns the last len characters of text, or len bytes of binary input. Nonpositi
 ## Examples
 
 ```sql
-SELECT RIGHT('mydb', 2);
+SELECT RIGHT('wodenbase', 4);
 ```
 
 Result:
 
 ```text
-db
+base
 ```
 
 ## Notes

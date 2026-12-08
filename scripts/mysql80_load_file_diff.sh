@@ -10,17 +10,17 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mysql_prefix="${MYSQL80_PREFIX:-/opt/homebrew/opt/mysql@8.0}"
 mysql_bin="${MYSQL_BIN:-$mysql_prefix/bin/mysql}"
 mysqld_bin="${MYSQLD_BIN:-$mysql_prefix/bin/mysqld}"
-mydb_bin="${MYDB_BIN:-$repo_dir/target/debug/mydb}"
+wb_bin="${WB_BIN:-$repo_dir/target/debug/wodenbase}"
 mysql_port="${MYSQL_PORT:-34180}"
-mydb_port="${MYDB_PORT:-34179}"
+wb_port="${WB_PORT:-34179}"
 work_dir="$(mktemp -d /tmp/mydb/load-file-diff.XXXXXX)"
 
 mysql_pid=""
-mydb_pid=""
+wb_pid=""
 cleanup() {
-    if [[ -n "$mydb_pid" ]] && kill -0 "$mydb_pid" 2>/dev/null; then
-        kill "$mydb_pid" 2>/dev/null || true
-        wait "$mydb_pid" 2>/dev/null || true
+    if [[ -n "$wb_pid" ]] && kill -0 "$wb_pid" 2>/dev/null; then
+        kill "$wb_pid" 2>/dev/null || true
+        wait "$wb_pid" 2>/dev/null || true
     fi
     if [[ -n "$mysql_pid" ]] && kill -0 "$mysql_pid" 2>/dev/null; then
         kill "$mysql_pid" 2>/dev/null || true
@@ -34,7 +34,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for executable in "$mysql_bin" "$mysqld_bin" "$mydb_bin"; do
+for executable in "$mysql_bin" "$mysqld_bin" "$wb_bin"; do
     if [[ ! -x "$executable" ]]; then
         printf 'missing executable: %s\n' "$executable" >&2
         exit 1
@@ -47,7 +47,7 @@ if [[ "$oracle_version" != *"Ver 8.0.46"* ]]; then
     exit 1
 fi
 
-mkdir -p "$work_dir/mysql-data" "$work_dir/mydb-data" \
+mkdir -p "$work_dir/mysql-data" "$work_dir/wodenbase-data" \
     "$work_dir/files/allowed" "$work_dir/files/outside"
 printf 'a\0b\377\n' >"$work_dir/files/allowed/binary.bin"
 : >"$work_dir/files/allowed/empty.bin"
@@ -60,17 +60,17 @@ chmod -R a+rX "$work_dir/files"
     --datadir="$work_dir/mysql-data" \
     --log-error="$work_dir/mysql-init.log"
 
-MYDB_DATA_DIR="$work_dir/mydb-data" "$mydb_bin" \
-    --host 127.0.0.1 --port "$mydb_port" \
-    >"$work_dir/mydb.log" 2>&1 &
-mydb_pid=$!
+WB_DATA_DIR="$work_dir/wodenbase-data" "$wb_bin" \
+    --host 127.0.0.1 --port "$wb_port" \
+    >"$work_dir/wodenbase.log" 2>&1 &
+wb_pid=$!
 
 mysql_args=(
     "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$mysql_port" -uroot
     --batch --raw --skip-column-names
 )
-mydb_args=(
-    env MYSQL_PWD=root "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$mydb_port" -uroot
+wb_args=(
+    env MYSQL_PWD=root "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$wb_port" -uroot
     --ssl-mode=DISABLED --batch --raw --skip-column-names
 )
 
@@ -87,7 +87,7 @@ wait_for_server() {
     printf '%s did not become ready\n' "$label" >&2
     return 1
 }
-wait_for_server mydb "${mydb_args[@]}"
+wait_for_server wodenbase "${wb_args[@]}"
 
 start_mysql() {
     local mode="$1"
@@ -122,18 +122,18 @@ stop_mysql() {
 compare_sql() {
     local label="$1"
     local sql="$2"
-    local mysql_out mydb_out
+    local mysql_out wb_out
     mysql_out="$("${mysql_args[@]}" -e "$sql" 2>&1)" || {
         printf 'MySQL failed for %s:\n%s\n' "$label" "$mysql_out" >&2
         return 1
     }
-    mydb_out="$("${mydb_args[@]}" -e "$sql" 2>&1)" || {
-        printf 'mydb failed for %s:\n%s\n' "$label" "$mydb_out" >&2
+    wb_out="$("${wb_args[@]}" -e "$sql" 2>&1)" || {
+        printf 'wodenbase failed for %s:\n%s\n' "$label" "$wb_out" >&2
         return 1
     }
-    if [[ "$mysql_out" != "$mydb_out" ]]; then
+    if [[ "$mysql_out" != "$wb_out" ]]; then
         printf 'LOAD_FILE differential mismatch: %s\n' "$label" >&2
-        diff -u <(printf '%s\n' "$mysql_out") <(printf '%s\n' "$mydb_out") >&2 || true
+        diff -u <(printf '%s\n' "$mysql_out") <(printf '%s\n' "$wb_out") >&2 || true
         return 1
     fi
 }
@@ -141,23 +141,23 @@ compare_sql() {
 compare_error() {
     local label="$1"
     local sql="$2"
-    local mysql_out mydb_out mysql_status mydb_status
+    local mysql_out wb_out mysql_status wb_status
     set +e
     mysql_out="$("${mysql_args[@]}" -e "$sql" 2>&1)"
     mysql_status=$?
-    mydb_out="$("${mydb_args[@]}" -e "$sql" 2>&1)"
-    mydb_status=$?
+    wb_out="$("${wb_args[@]}" -e "$sql" 2>&1)"
+    wb_status=$?
     set -e
-    if [[ "$mysql_status" == 0 || "$mydb_status" == 0 ]]; then
+    if [[ "$mysql_status" == 0 || "$wb_status" == 0 ]]; then
         printf 'expected both servers to fail for %s\n' "$label" >&2
         return 1
     fi
     # mysql CLI may append an input line number depending on build options.
     mysql_out="$(printf '%s' "$mysql_out" | sed -E 's/ at line [0-9]+//')"
-    mydb_out="$(printf '%s' "$mydb_out" | sed -E 's/ at line [0-9]+//')"
-    if [[ "$mysql_out" != "$mydb_out" ]]; then
+    wb_out="$(printf '%s' "$wb_out" | sed -E 's/ at line [0-9]+//')"
+    if [[ "$mysql_out" != "$wb_out" ]]; then
         printf 'LOAD_FILE error differential mismatch: %s\n' "$label" >&2
-        diff -u <(printf '%s\n' "$mysql_out") <(printf '%s\n' "$mydb_out") >&2 || true
+        diff -u <(printf '%s\n' "$mysql_out") <(printf '%s\n' "$wb_out") >&2 || true
         return 1
     fi
 }
@@ -171,11 +171,11 @@ over="$work_dir/files/allowed/over.bin"
 for mode in empty directory null; do
     start_mysql "$mode"
     case "$mode" in
-        empty) mydb_secure="" ;;
-        directory) mydb_secure="$work_dir/files/allowed" ;;
-        null) mydb_secure="NULL" ;;
+        empty) wb_secure="" ;;
+        directory) wb_secure="$work_dir/files/allowed" ;;
+        null) wb_secure="NULL" ;;
     esac
-    "${mydb_args[@]}" -e "SET GLOBAL secure_file_priv='$mydb_secure'"
+    "${wb_args[@]}" -e "SET GLOBAL secure_file_priv='$wb_secure'"
     compare_sql "$mode path matrix" \
         "SELECT IFNULL(HEX(LOAD_FILE('$inside')),'NULL'),
                 IFNULL(LENGTH(LOAD_FILE('$empty')),'NULL'),
@@ -185,7 +185,7 @@ for mode in empty directory null; do
 done
 
 start_mysql empty
-"${mydb_args[@]}" -e "SET GLOBAL secure_file_priv=''"
+"${wb_args[@]}" -e "SET GLOBAL secure_file_priv=''"
 compare_sql "NULL and missing" \
     "SELECT LOAD_FILE(NULL) IS NULL,
             LOAD_FILE('$work_dir/files/missing') IS NULL;"
@@ -194,7 +194,7 @@ compare_error "non-regular 1085" "SELECT LOAD_FILE('$work_dir/files/allowed')"
 
 # Both servers apply max_allowed_packet to a newly established session.
 "${mysql_args[@]}" -e "SET GLOBAL max_allowed_packet=1024"
-"${mydb_args[@]}" -e "SET GLOBAL max_allowed_packet=1024"
+"${wb_args[@]}" -e "SET GLOBAL max_allowed_packet=1024"
 compare_sql "packet exact and overflow warning" \
     "SELECT LENGTH(LOAD_FILE('$exact'));
      SELECT LOAD_FILE('$over') IS NULL;
@@ -210,25 +210,25 @@ compare_sql "prepared reload" \
 "${mysql_args[@]}" -e \
     "CREATE USER IF NOT EXISTS 'load_diff'@'%' IDENTIFIED BY 'pw';
      REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'load_diff'@'%';"
-"${mydb_args[@]}" -e \
+"${wb_args[@]}" -e \
     "CREATE USER IF NOT EXISTS 'load_diff'@'%' IDENTIFIED BY 'pw';
      REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'load_diff'@'%';"
 mysql_user_args=(
     env MYSQL_PWD=pw "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$mysql_port" -uload_diff
     --batch --raw --skip-column-names
 )
-mydb_user_args=(
-    env MYSQL_PWD=pw "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$mydb_port" -uload_diff
+wb_user_args=(
+    env MYSQL_PWD=pw "$mysql_bin" --protocol=TCP -h127.0.0.1 -P"$wb_port" -uload_diff
     --ssl-mode=DISABLED --batch --raw --skip-column-names
 )
 mysql_no_file="$("${mysql_user_args[@]}" -e "SELECT LOAD_FILE('$inside') IS NULL")"
-mydb_no_file="$("${mydb_user_args[@]}" -e "SELECT LOAD_FILE('$inside') IS NULL")"
-[[ "$mysql_no_file" == "$mydb_no_file" && "$mysql_no_file" == "1" ]]
+wb_no_file="$("${wb_user_args[@]}" -e "SELECT LOAD_FILE('$inside') IS NULL")"
+[[ "$mysql_no_file" == "$wb_no_file" && "$mysql_no_file" == "1" ]]
 "${mysql_args[@]}" -e "GRANT FILE ON *.* TO 'load_diff'@'%'"
-"${mydb_args[@]}" -e "GRANT FILE ON *.* TO 'load_diff'@'%'"
+"${wb_args[@]}" -e "GRANT FILE ON *.* TO 'load_diff'@'%'"
 mysql_has_file="$("${mysql_user_args[@]}" -e "SELECT HEX(LOAD_FILE('$inside'))")"
-mydb_has_file="$("${mydb_user_args[@]}" -e "SELECT HEX(LOAD_FILE('$inside'))")"
-[[ "$mysql_has_file" == "$mydb_has_file" ]]
+wb_has_file="$("${wb_user_args[@]}" -e "SELECT HEX(LOAD_FILE('$inside'))")"
+[[ "$mysql_has_file" == "$wb_has_file" ]]
 
 stop_mysql
 printf 'LOAD_FILE differential passed against MySQL 8.0.46\n'

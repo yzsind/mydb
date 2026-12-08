@@ -1,7 +1,7 @@
 //! P1-C3: implement actual CHECKSUM TABLE behavior.
 //!
 //! Previously CHECKSUM TABLE t returned 1064.
-//! pt-table-checksum and mydb-replica-diff need stable row digests to compare
+//! pt-table-checksum and wodenbase-replica-diff need stable row digests to compare
 //! primary/replica data; add CRC32-based checksums. These tests establish:
 //!
 //! Two output columns, Table and Checksum.

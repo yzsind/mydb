@@ -16,10 +16,10 @@ fn vector_audit_duplicate_cluster_preserves_distinct_directions() {
         ("paged", "auto", true),
     ] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BULK_MODE", mode),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BULK_MODE", mode),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let preparation = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();
@@ -60,10 +60,10 @@ fn vector_audit_duplicate_cluster_preserves_distinct_directions() {
         preparation.finish().unwrap();
         let mut session = SessionContext::default();
         engine
-            .execute_with_session(&mut session, "SET mydb_hnsw_ef_search=256")
+            .execute_with_session(&mut session, "SET wb_hnsw_ef_search=256")
             .unwrap();
         engine
-            .execute_with_session(&mut session, "SET mydb_hnsw_ef_dynamic_factor=0")
+            .execute_with_session(&mut session, "SET wb_hnsw_ef_dynamic_factor=0")
             .unwrap();
         let check = |engine: &StorageQueryEngine, session: &mut SessionContext, stage: &str| {
             for (metric, distance) in metrics {
@@ -320,11 +320,11 @@ fn vector_audit_checkpoint_skips_index_dropped_after_capture() {
 
 fn environment(backend: &str, cold: bool) -> HnswEnv {
     HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
-        ("MYDB_HNSW_BUILD_ON_DDL", if cold { "0" } else { "1" }),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_HNSW_BUILD_ON_DDL", if cold { "0" } else { "1" }),
     ])
 }
 
@@ -786,7 +786,7 @@ fn partition_fanout_respects_one_global_candidate_budget() {
     engine.database().evict_table_vector_graphs(table.id);
     let mut session = SessionContext::default();
     engine
-        .execute_with_session(&mut session, "SET mydb_hnsw_max_scan_tuples=16")
+        .execute_with_session(&mut session, "SET wb_hnsw_max_scan_tuples=16")
         .unwrap();
     let found = id_list_session(
         &engine,

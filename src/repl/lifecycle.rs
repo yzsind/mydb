@@ -1,7 +1,7 @@
-//! Receiver task lifecycle for the mydb-native physical-replication
+//! Receiver task lifecycle for the wodenbase-native physical-replication
 //! replica.
 //!
-//! `START MYDB REPLICATION` / `STOP MYDB REPLICATION` / boot-time
+//! `START WB REPLICATION` / `STOP WB REPLICATION` / boot-time
 //! auto-start all funnel through this module. The runtime is owned by
 //! the application (`#[tokio::main]` in `src/main.rs`), but the SQL
 //! handlers run inside `spawn_blocking`, so we can't call
@@ -32,7 +32,7 @@ use crate::util::logging::log_message;
 
 /// State shared between the SQL admin handlers and the running
 /// receiver task. Held inside an `Arc<PlMutex<...>>` on
-/// [`crate::repl::MydbReplManager`].
+/// [`crate::repl::WbReplManager`].
 #[derive(Default)]
 pub struct ReceiverLifecycle {
     /// The shutdown signal handed to the running outer loop. Notifying
@@ -331,7 +331,7 @@ async fn run_reconnect_loop(
             .await;
         if let Some(ReceiverEvent::ResyncRequired { reason, .. }) = last_event {
             log_message(format_args!(
-                "mydb-repl receiver: resync required ({reason}); flagged for base-backup re-seed on next restart"
+                "wodenbase-repl receiver: resync required ({reason}); flagged for base-backup re-seed on next restart"
             ));
             // Persist the flag so the next process start re-seeds via
             // `repl::maybe_bootstrap_replica` without operator surgery.
@@ -339,7 +339,7 @@ async fn run_reconnect_loop(
                 crate::repl::replica::progress::write_resync_marker(&data_dir, &reason)
             {
                 log_message(format_args!(
-                    "mydb-repl receiver: failed to write resync marker: {err}"
+                    "wodenbase-repl receiver: failed to write resync marker: {err}"
                 ));
             }
             resync_required = true;
@@ -361,7 +361,7 @@ async fn run_reconnect_loop(
             if err.is_internal(crate::error::InternalErrorKind::ReplicaApplyFailure) {
                 apply_failures += 1;
                 if apply_failures >= MAX_POISON_FAILURES {
-                    *status.lock() = format!("stopped: repeated apply failure at LSN {}: {}; repair the cause and START MYDB REPLICATION", db.replica_applied_lsn(), err.message());
+                    *status.lock() = format!("stopped: repeated apply failure at LSN {}: {}; repair the cause and START WB REPLICATION", db.replica_applied_lsn(), err.message());
                     return;
                 }
             }
@@ -371,7 +371,7 @@ async fn run_reconnect_loop(
                 poison_failures = poison_failures.saturating_add(1);
                 if poison_failures >= MAX_POISON_FAILURES {
                     log_message(format_args!(
-                        "mydb-repl receiver: {poison_failures} consecutive deterministic apply \
+                        "wodenbase-repl receiver: {poison_failures} consecutive deterministic apply \
                          failures at LSN {last_applied_seen} (last: {}); tripping circuit breaker \
                          and flagging resync for re-seed on next restart",
                         err.message()
@@ -383,7 +383,7 @@ async fn run_reconnect_loop(
                         *status.lock() = format!(
                             "stopped: poison frame; failed to persist resync marker: {marker_err}"
                         );
-                        log_message(format_args!("mydb-repl receiver: {}", status.lock()));
+                        log_message(format_args!("wodenbase-repl receiver: {}", status.lock()));
                         return;
                     }
                     *status.lock() = format!("stopped: poison frame at LSN {last_applied_seen}");
@@ -394,11 +394,11 @@ async fn run_reconnect_loop(
         if let Err(err) = outcome {
             *status.lock() = format!("error: {}", err.message());
             log_message(format_args!(
-                "mydb-repl receiver: run_once failed: {}",
+                "wodenbase-repl receiver: run_once failed: {}",
                 err.message()
             ));
         }
-        // Quick path: did someone call STOP MYDB REPLICATION?
+        // Quick path: did someone call STOP WB REPLICATION?
         // The Notify alone is unreliable across loop iterations
         // (notify_waiters does not buffer), so consult the sticky
         // flag.
@@ -408,12 +408,12 @@ async fn run_reconnect_loop(
         if resync_required {
             // Without item-3 base-backup support, looping is wasteful
             // — the master will reject every reconnect for the same
-            // reason. Exit gracefully; START MYDB REPLICATION restarts
+            // reason. Exit gracefully; START WB REPLICATION restarts
             // us after the operator clears state.
             return;
         }
         // Reconnect backoff. Bail early if shutdown fires while we
-        // sleep so STOP MYDB REPLICATION is snappy.
+        // sleep so STOP WB REPLICATION is snappy.
         tokio::select! {
             _ = shutdown.notified() => return,
             _ = tokio::time::sleep(retry_delay.mul_f64(0.8 + rand::random::<f64>() * 0.4)) => {}

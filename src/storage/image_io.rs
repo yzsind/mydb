@@ -18,8 +18,8 @@ pub(crate) use remote::{
     remote_file, remote_image, ImageChunkSource, RemoteImage, RemoteImageFile, REMOTE_MARKER,
 };
 
-pub(crate) const MODE_FILE: &str = "mydb-image-mode.json";
-pub(crate) const MODE_PENDING: &str = "mydb-image-mode.pending";
+pub(crate) const MODE_FILE: &str = "wodenbase-image-mode.json";
+pub(crate) const MODE_PENDING: &str = "wodenbase-image-mode.pending";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Mode {
@@ -29,7 +29,7 @@ pub(crate) struct Mode {
     pub marker_digest: String,
 }
 fn backup_err(s: impl Into<String>) -> QueryError {
-    crate::storage::error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, s)
+    crate::storage::error(crate::error::catalog::WB_ER_BACKUP_FAILED, s)
 }
 fn io_err(stage: &str, e: std::io::Error) -> QueryError {
     crate::storage::error(crate::error::catalog::ER_GET_ERRNO, format!("{stage}: {e}"))
@@ -143,7 +143,7 @@ impl SnapshotRuntime {
 
     pub(crate) fn open_with_temp_dir(root: &Path, temp_dir: &Path) -> Result<Self, QueryError> {
         let root = fs::canonicalize(root).map_err(|err| io_err("resolve snapshot", err))?;
-        let base = temp_dir.join("mydb");
+        let base = temp_dir.join("wodenbase");
         let ancestor = existing_ancestor(&base)
             .ok_or_else(|| backup_err("cannot resolve snapshot runtime parent"))?;
         let protected = repository_ancestor(&root).unwrap_or_else(|| root.clone());
@@ -210,7 +210,9 @@ pub(crate) fn immutable_path(path: &Path) -> bool {
                 _ => true,
             };
         }
-        if root.join("mydb-snapshot.id").exists() || root.join("mydb-snapshot.json").exists() {
+        if root.join("wodenbase-snapshot.id").exists()
+            || root.join("wodenbase-snapshot.json").exists()
+        {
             return true;
         }
     }

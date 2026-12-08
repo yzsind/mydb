@@ -6,7 +6,7 @@
 use super::*;
 
 fn rows(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {
@@ -20,7 +20,7 @@ fn rows(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
 }
 
 fn explain_with_setup(setup: &[&str], sql: &str) -> String {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for statement in setup {
@@ -73,7 +73,7 @@ fn not_in_with_not_null_columns_returns_correct_rows() {
 fn not_in_with_nullable_inner_does_not_rewrite() {
     // Inner column nullable — rewriter must NOT convert to Anti join.
     // Strict SQL semantics would drop every outer row when the inner
-    // produces a NULL, but mydb's legacy eval-time NOT IN path has a
+    // produces a NULL, but wodenbase's legacy eval-time NOT IN path has a
     // pre-existing departure from that strict semantics (it returns
     // rows where the comparison happens to be definitionally false
     // instead of unknown). The point of this test is to confirm we
@@ -233,7 +233,7 @@ fn tpch_q16_shape_decorrelates() {
 // Issue #69: NOT IN subquery NULL three-valued logic.
 
 fn rows_mode(mode: Option<&str>, setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", mode)], || {
+    with_test_env(&[("WB_DECORRELATE", mode)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for s in setup {

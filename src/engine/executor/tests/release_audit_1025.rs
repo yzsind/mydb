@@ -201,7 +201,7 @@ fn build_preserved_hash_join_emits_rows_without_matches() {
     let q = vec![vec![Value::String("q".into())]];
     let sql = "SELECT DISTINCT COALESCE(e2.s, 'q') FROM e1 LEFT JOIN e2 ON e2.k = e1.a";
     let mirrored = "SELECT DISTINCT COALESCE(e2.s, 'q') FROM e2 RIGHT JOIN e1 ON e2.k = e1.a";
-    for env in [None, Some(("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1"))] {
+    for env in [None, Some(("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1"))] {
         let run = || {
             assert_eq!(query_rows(&engine, sql), q, "{sql} {env:?}");
             assert_eq!(query_rows(&engine, mirrored), q, "{mirrored} {env:?}");

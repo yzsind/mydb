@@ -188,7 +188,7 @@ fn bind_source(
         });
     }
     let mut columns = super::select::single_table_result_columns(&query, &table, Some(&alias))?;
-    let token = format!("\0mydb_lock_origin_{}", sources.len());
+    let token = format!("\0wb_lock_origin_{}", sources.len());
     columns.push(Column {
         name: token.clone(),
         column_type: ColumnType::LongLong,

@@ -1,4 +1,4 @@
--- TPC-DS schema for mydb (adapted from the official tpcds-kit tpcds.sql).
+-- TPC-DS schema for wodenbase (adapted from the official tpcds-kit tpcds.sql).
 -- Column order matches dsdgen .dat output exactly.
 CREATE DATABASE IF NOT EXISTS tpcds;
 USE tpcds;

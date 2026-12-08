@@ -1,4 +1,4 @@
--- TPC-DS Query 26 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 26 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_item_id,
         avg(cs_quantity) agg1,
         avg(cs_list_price) agg2,

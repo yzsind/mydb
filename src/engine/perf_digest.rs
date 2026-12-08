@@ -4,7 +4,7 @@
 //! MySQL's digest table aggregates one row per `(SCHEMA_NAME, DIGEST)` pair,
 //! where the DIGEST is a hash over the *normalized* statement text (literals
 //! folded to `?`). It is the single most-used performance_schema table for
-//! "which query shape is hot / slow", so mydb collects the columns it can
+//! "which query shape is hot / slow", so wodenbase collects the columns it can
 //! source honestly from the statement-execution path:
 //!
 //! * `COUNT_STAR`, `SUM/MIN/AVG/MAX_TIMER_WAIT` — from each statement's wall
@@ -16,7 +16,7 @@
 //! * Latency histograms and quantiles from the recorded timers.
 //! * `FIRST_SEEN` / `LAST_SEEN` and a longest-seen `QUERY_SAMPLE_*`.
 //!
-//! Counters mydb does not instrument (the `SUM_CREATED_TMP_*` / `SUM_SELECT_*`
+//! Counters wodenbase does not instrument (the `SUM_CREATED_TMP_*` / `SUM_SELECT_*`
 //! / `SUM_SORT_*` / `NO_INDEX_USED` family, CPU time and memory high-water
 //! marks) are reported as `0` rather
 //! than fabricated — honest "not measured", consistent with CLAUDE.md.
@@ -953,7 +953,7 @@ fn now_us() -> i64 {
     crate::util::coarse_clock::coarse_unix_us()
 }
 
-/// `timestamp(6)` string in the server's local time, matching mydb's
+/// `timestamp(6)` string in the server's local time, matching wodenbase's
 /// `NOW()` / `CURRENT_TIMESTAMP` convention (see `expr.rs`).
 fn format_ts6(us: i64) -> String {
     chrono::Local

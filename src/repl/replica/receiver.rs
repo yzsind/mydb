@@ -4,7 +4,7 @@
 //! master's slot.acked_lsn keeps advancing.
 //!
 //! Failures and disconnects are reported through the returned future;
-//! the calling layer (`MydbReplManager`) handles backoff and reconnect.
+//! the calling layer (`WbReplManager`) handles backoff and reconnect.
 
 use crate::repl::now_ms;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,7 +119,9 @@ impl Receiver {
         // Disable Nagle so acks/handshake go out immediately rather than
         // waiting on Nagle × delayed-ACK (Pf2).
         if let Err(e) = stream.set_nodelay(true) {
-            log_message(format_args!("mydb-repl replica: set_nodelay failed: {e}"));
+            log_message(format_args!(
+                "wodenbase-repl replica: set_nodelay failed: {e}"
+            ));
         }
         let stream = crate::repl::tls::connect(stream, &self.config, &self.master_host)
             .await
@@ -157,7 +159,7 @@ impl Receiver {
             cluster_uuid: uuid_string_to_bytes(&initial_progress.cluster_uuid).unwrap_or([0; 16]),
             last_known_timeline_uuid: uuid_string_to_bytes(&initial_progress.timeline_uuid)
                 .unwrap_or([0; 16]),
-            client_version: format!("mydb-replica/{}", env!("CARGO_PKG_VERSION")),
+            client_version: format!("wodenbase-replica/{}", env!("CARGO_PKG_VERSION")),
             // Item 3: streaming base backup is driven through
             // `crate::repl::base_backup::perform_base_backup_into`
             // BEFORE the receiver runs, so by the time we get here
@@ -435,7 +437,7 @@ impl Receiver {
                             }
                             other => {
                                 log_message(format_args!(
-                                    "mydb-repl replica: unexpected master message {:?}",
+                                    "wodenbase-repl replica: unexpected master message {:?}",
                                     other.msg_type()
                                 ));
                             }
@@ -698,7 +700,7 @@ mod tests {
         .await
         .expect("receiver should finish after the invalid WAL body")
         .expect_err("invalid WAL bytes must reach the applier");
-        assert_eq!(err.diagnostic_id(), Some("MYDB-DIAG-REPL-POISON"));
+        assert_eq!(err.diagnostic_id(), Some("WB-DIAG-REPL-POISON"));
         assert!(
             err.diagnostic_detail()
                 .is_some_and(|detail| detail.contains("apply decode: replication frame: bad magic")),

@@ -540,7 +540,7 @@ pub(super) fn restore_at(
     native::rename_new_directory(&image_dir, &destination)?;
     #[cfg(test)]
     super::faults::hit("restore_installed", &destination)?;
-    sync_dir(parent).map_err(|error| backup_err(format!("complete restored image is visible at {}; publication durability is uncertain: {}; use mydb-backup confirm --data-dir PATH", destination.display(), error_detail(&error))))?;
+    sync_dir(parent).map_err(|error| backup_err(format!("complete restored image is visible at {}; publication durability is uncertain: {}; use wodenbase-backup confirm --data-dir PATH", destination.display(), error_detail(&error))))?;
     let report = Report {
         base_id: base.id.clone(),
         stream_id: base.stream_id.clone(),
@@ -749,7 +749,7 @@ pub(super) fn validate_destination(
                     && image.state == native::State::ReadOnly
             })
         {
-            return Err(backup_err("restore target already contains a read-only recovery image; run mydb-backup confirm to verify it, then start it or promote it if it is the intended recovery; use a different empty directory for another restore"));
+            return Err(backup_err("restore target already contains a read-only recovery image; run wodenbase-backup confirm to verify it, then start it or promote it if it is the intended recovery; use a different empty directory for another restore"));
         }
         return Err(backup_err("restore target must be empty or absent"));
     }

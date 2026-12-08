@@ -3,7 +3,7 @@
 //! Everything here is engine-independent string manipulation so it stays
 //! trivially testable; the stateful interpreter loop (with live SQL execution,
 //! includes, and control flow) lives in `super` (`mod.rs`), which owns the
-//! engine handle. See `doc_old/design/mysql-mtr-port-plan.md`.
+//! engine handle.
 
 use std::collections::HashMap;
 
@@ -19,7 +19,7 @@ pub(super) enum Expected {
 }
 
 /// Parse one `--error` spec token: decimal errno, `S<sqlstate>`, or `ER_name`
-/// (resolved against mydb's error catalog).
+/// (resolved against wodenbase's error catalog).
 pub(super) fn parse_error_spec(spec: &str) -> Result<Expected, String> {
     if spec.is_empty() {
         return Err("empty --error spec".to_string());

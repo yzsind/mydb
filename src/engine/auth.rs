@@ -607,7 +607,7 @@ pub use failed_login::{
 
 /// N1/N2/N6: server-side RSA keypair for `caching_sha2_password` /
 /// `sha256_password` full-authentication when the client can't or won't
-/// send the password over a TLS link. Loaded from `MYDB_AUTH_RSA_*` env
+/// send the password over a TLS link. Loaded from `WB_AUTH_RSA_*` env
 /// vars if present; otherwise an ephemeral RSA-2048 pair is generated
 /// once per process. Public key is exposed as PKCS#1 PEM (the format
 /// MySQL clients expect from the `AuthMoreData(public_key)` frame).
@@ -647,12 +647,12 @@ pub mod rsa_keys {
         if openssl::version::number() < 0x3020_0000 {
             return Err("authentication RSA requires OpenSSL 3.2 or newer".to_string());
         }
-        let pem = if let Ok(value) = crate::util::env::var("MYDB_AUTH_RSA_PRIVATE_KEY_INLINE") {
+        let pem = if let Ok(value) = crate::util::env::var("WB_AUTH_RSA_PRIVATE_KEY_INLINE") {
             Some(value)
-        } else if let Ok(path) = crate::util::env::var("MYDB_AUTH_RSA_PRIVATE_KEY") {
+        } else if let Ok(path) = crate::util::env::var("WB_AUTH_RSA_PRIVATE_KEY") {
             Some(
                 std::fs::read_to_string(&path)
-                    .map_err(|e| format!("MYDB_AUTH_RSA_PRIVATE_KEY '{path}' read failed: {e}"))?,
+                    .map_err(|e| format!("WB_AUTH_RSA_PRIVATE_KEY '{path}' read failed: {e}"))?,
             )
         } else {
             None
@@ -1987,8 +1987,7 @@ impl AuthCatalog {
     }
 
     pub fn ensure_bootstrap_root(&mut self) {
-        let password =
-            crate::util::env::var("MYDB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into());
+        let password = crate::util::env::var("WB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into());
         let root = AccountKey::new("root", "localhost");
         self.accounts.entry(account_id(&root)).or_insert_with(|| {
             let plugin = default_auth_plugin();
@@ -3007,7 +3006,7 @@ pub fn default_auth_plugin() -> String {
     static PLUGIN: OnceLock<String> = OnceLock::new();
     PLUGIN
         .get_or_init(|| {
-            crate::util::env::var("MYDB_DEFAULT_AUTH_PLUGIN")
+            crate::util::env::var("WB_DEFAULT_AUTH_PLUGIN")
                 .ok()
                 .filter(|plugin| is_supported_auth_plugin(plugin))
                 .unwrap_or_else(|| "caching_sha2_password".to_string())
@@ -3247,7 +3246,7 @@ pub fn current_time_ms() -> u64 {
 ///      reverse-DNS hostname; literal compare hits if either matches.
 ///   3. `'1.2.3.0/255.255.255.0'` netmask: parse pattern as IPv4/mask,
 ///      apply mask to peer IPv4, compare. Mask must be a valid IPv4.
-///   4. IPv6 literal — verbatim string compare (mydb does not currently
+///   4. IPv6 literal — verbatim string compare (wodenbase does not currently
 ///      do canonicalization; if the peer string differs in case/zero
 ///      compression it will not match).
 ///   5. SQL LIKE-style `%`/`_` (legacy hostname pattern).
@@ -3259,7 +3258,7 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
         return true;
     }
     // `'user'@'localhost'`. In stock MySQL this account is reached only via the
-    // Unix domain socket; mydb is TCP-only, so a local client connects over
+    // Unix domain socket; wodenbase is TCP-only, so a local client connects over
     // loopback and presents its numeric peer IP ("127.0.0.1", "::1", …), never
     // the literal string "localhost". Without special-casing this, every
     // `@'localhost'` account — including ones users naturally create — would be
@@ -3912,7 +3911,7 @@ fn like_match(pattern: &[u8], value: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// Predeterministic RSA-2048 PEM injected via `MYDB_AUTH_RSA_PRIVATE_KEY_INLINE`
+    /// Predeterministic RSA-2048 PEM injected via `WB_AUTH_RSA_PRIVATE_KEY_INLINE`
     /// so the per-process keyset() skips ~12s of OsRng RSA-2048 keygen. The
     /// PEM was generated once via `openssl genpkey` and is exclusively for
     /// unit tests; production paths still generate ephemeral keys.
@@ -3959,7 +3958,7 @@ mod tests {
                 .join("\n");
             // SAFETY: set before any code in this test process touches
             // `rsa_keys::keyset()`. No other thread is reading env here.
-            unsafe { std::env::set_var("MYDB_AUTH_RSA_PRIVATE_KEY_INLINE", cleaned) };
+            unsafe { std::env::set_var("WB_AUTH_RSA_PRIVATE_KEY_INLINE", cleaned) };
         });
     }
 
@@ -4089,7 +4088,7 @@ mod tests {
 
     #[test]
     fn mysql_native_scramble_verifies_password() {
-        let seed = b"mydb-auth-salt-12345";
+        let seed = b"wodenbase-auth-salt-12345";
         let password = "root";
         let stage1 = Sha1::digest(password.as_bytes());
         let stage2 = Sha1::digest(stage1);
@@ -4143,7 +4142,7 @@ mod tests {
 
     #[test]
     fn localhost_pattern_matches_loopback_peers() {
-        // mydb is TCP-only: a local client presents a numeric loopback IP, so a
+        // wodenbase is TCP-only: a local client presents a numeric loopback IP, so a
         // `@'localhost'` account must match those peers or it is unusable.
         assert!(host_matches("localhost", "127.0.0.1"));
         assert!(host_matches("localhost", "127.0.0.53"));
@@ -4548,7 +4547,7 @@ pub(crate) mod test_faults {
         f()
     }
     pub fn hit(stage: &str) -> Result<(), QueryError> {
-        if std::env::var("MYDB_AUTH_TEST_CRASH_STAGE").ok().as_deref() == Some(stage) {
+        if std::env::var("WB_AUTH_TEST_CRASH_STAGE").ok().as_deref() == Some(stage) {
             std::process::exit(73);
         }
         if FAIL.with(|p| p.get() == stage) {

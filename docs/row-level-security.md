@@ -40,7 +40,7 @@ CREATE POLICY tenant_access ON accounts
 ALTER POLICY tenant_access ON accounts
     USING (tenant_id = 42) WITH CHECK (tenant_id = 42);
 SHOW CREATE POLICY tenant_access ON accounts;
-SELECT * FROM information_schema.MYDB_ROW_SECURITY_POLICIES;
+SELECT * FROM information_schema.WB_ROW_SECURITY_POLICIES;
 ALTER POLICY tenant_access ON accounts RENAME TO account_access;
 DROP POLICY account_access ON accounts;
 ALTER TABLE accounts DISABLE ROW LEVEL SECURITY;
@@ -81,7 +81,7 @@ documented boundary; see [Validation status](#validation-status).
 Policy administration uses the existing MySQL-style DDL implicit-commit
 behavior. Its dictionary publication is atomic; it does not rewrite business
 table data. Policy DDL is emitted as query events when MySQL binlogging is
-enabled. MySQL receivers do not understand this extension; use native mydb
+enabled. MySQL receivers do not understand this extension; use native wodenbase
 replication when policy enforcement must follow the replica.
 
 Table owners have no implicit exemption, so FORCE/NO FORCE ROW LEVEL SECURITY

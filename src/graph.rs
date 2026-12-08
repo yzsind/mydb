@@ -8,7 +8,7 @@ pub(crate) mod layout;
 mod syntax;
 pub(crate) use syntax::{parse, parse_table};
 
-pub(crate) const TABLE_PREFIX: &str = "__mydb_graph_";
+pub(crate) const TABLE_PREFIX: &str = "__wb_graph_";
 pub(crate) const STORAGE_TYPE: &str = "GRAPH STORAGE";
 pub(crate) const MAX_HOPS: u8 = 16;
 

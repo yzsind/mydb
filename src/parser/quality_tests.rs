@@ -1001,7 +1001,7 @@ fn quality_table_query_lowering_matches_select_without_reparse() {
             "ORDER BY SUM(id) OVER missing",
         ] {
             let sql = format!("SELECT * FROM {name} {tail}");
-            let mut parsed = adapter::parse_sql(&MydbDialect::default(), &sql).unwrap();
+            let mut parsed = adapter::parse_sql(&WbDialect::default(), &sql).unwrap();
             let SqlStatement::Query(mut query) = parsed.pop().unwrap() else {
                 panic!("query")
             };
@@ -1641,7 +1641,7 @@ fn refactor_grouping_rewrites_preserve_quoted_text_and_sql_modes() {
     let sql = "SELECT 1 FROM t GROUP BY GROUPING_SETS ((a /* ) */), ())";
     assert!(rewrite::rewrite_empty_grouping_set_tuples(sql)
         .unwrap()
-        .contains("__mydb_extension_"));
+        .contains("__wb_extension_"));
 }
 
 #[test]

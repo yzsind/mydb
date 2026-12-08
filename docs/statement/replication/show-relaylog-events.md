@@ -16,7 +16,7 @@ Shows the event frames of a specified channel's relay log.
 
 ## Behavior, Prerequisites, and Limitations
 
-- The mydb relay log uses JSON-Lines framing, so Pos/End_log_pos are file offsets within that framing, not MySQL binary relay log offsets.
+- The wodenbase relay log uses JSON-Lines framing, so Pos/End_log_pos are file offsets within that framing, not MySQL binary relay log offsets.
 - Returns a compatible empty result when the manager is not initialized.
 
 ## Privileges, Results, and Operational Details

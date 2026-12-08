@@ -25,7 +25,7 @@ Returns integer 1 for a match, 0 for no match, or SQL NULL for SQL NULL input.
 ## Examples
 
 ```sql
-SELECT REGEXP_LIKE('mydb', '^my');
+SELECT REGEXP_LIKE('wodenbase', '^woden');
 ```
 
 Result: 1

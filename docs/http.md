@@ -1,6 +1,6 @@
 # HTTP SQL Functions
 
-mydb can call HTTP and HTTPS endpoints from SQL expressions. These functions
+wodenbase can call HTTP and HTTPS endpoints from SQL expressions. These functions
 return native JSON and require the global `HTTP_USE` privilege. HTTP calls are
 enabled by default. Without an explicit egress policy, public destinations are
 permitted, while loopback, private, link-local and other reserved destinations
@@ -69,7 +69,7 @@ embedded body fields; use a positional body for larger raw or JSON payloads. Num
 other SQL types must be converted explicitly.
 
 Each multipart part has `name` and exactly one of `text` or `base64`, with
-optional `filename` and `content_type`. Filenames are metadata; mydb never
+optional `filename` and `content_type`. Filenames are metadata; wodenbase never
 opens a server file for an HTTP upload.
 
 JSON objects do not express an insertion-order contract. The original URL's
@@ -146,7 +146,7 @@ DNS, connection, TLS, timeout, transport, and response-decoding failures
 normally raise SQL errors. With `on_error='return'`, these failures produce an
 error object containing `code`, `stage`, and `may_have_executed`; unavailable
 response fields are null. The latter flag means the upstream may have applied
-the request even though mydb could not obtain a complete result.
+the request even though wodenbase could not obtain a complete result.
 
 Argument, authorization, policy, resource, KILL, and SQL deadline failures
 always raise errors. An HTTP request deadline can be returned as data; a SQL
@@ -177,7 +177,7 @@ locked rows.
 
 An external side effect cannot be undone by ROLLBACK, a savepoint rollback,
 constraint failure, connection loss, or KILL. No HTTP request is automatically
-retried. After a request has been sent, mydb does not automatically replay the
+retried. After a request has been sent, wodenbase does not automatically replay the
 owning SQL statement. A lock conflict requiring a full replay returns
 `ER_HTTP_REPLAY_FORBIDDEN`; callers must inspect the external outcome before
 choosing to retry. Use endpoint idempotency keys when the business operation
@@ -191,9 +191,9 @@ definitions does not execute them.
 ## Node configuration
 
 ```ini
-[mydb]
+[wodenbase]
 http_enabled = ON
-# http_local_config = /etc/mydb/http-local.json
+# http_local_config = /etc/wodenbase/http-local.json
 http_max_inflight = 32
 http_max_queue = 128
 http_memory_limit_mb = 128
@@ -204,12 +204,12 @@ http_max_calls_per_statement = 1024
 ```
 
 Each setting has the equivalent uppercase environment variable, for example
-`MYDB_HTTP_MAX_INFLIGHT`. Capacity settings are startup settings. Per-call
+`WB_HTTP_MAX_INFLIGHT`. Capacity settings are startup settings. Per-call
 options can only tighten the applicable ceilings. The default account
 concurrency limit is four. Redirects count against the statement send limit.
 HTTP and AI have separate policy, permission, admission, and enable controls.
 
-HTTP grants are mydb extensions. With MySQL binlogging enabled, issue such
+HTTP grants are wodenbase extensions. With MySQL binlogging enabled, issue such
 grants with session `sql_log_bin=OFF`; attempting to binlog them returns an
 explicit unsupported-context error. Native replication still carries catalog
 changes.
@@ -262,8 +262,8 @@ have no body or body Content-Type. Every destination is checked again.
 ```sql
 GRANT HTTP_ADMIN ON *.* TO 'operator'@'localhost';
 ALTER SYSTEM RELOAD HTTP CONFIG;
-SET GLOBAL mydb_http_enabled = OFF;
-SET GLOBAL mydb_http_enabled = ON;
+SET GLOBAL wb_http_enabled = OFF;
+SET GLOBAL wb_http_enabled = ON;
 SHOW HTTP STATUS;
 ```
 

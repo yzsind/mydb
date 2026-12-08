@@ -781,7 +781,7 @@ impl TraversalProfile {
     fn new(connection: u64) -> Self {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let enabled = *ENABLED.get_or_init(|| {
-            std::env::var_os("MYDB_GRAPH_PROFILE").as_deref() == Some(std::ffi::OsStr::new("1"))
+            std::env::var_os("WB_GRAPH_PROFILE").as_deref() == Some(std::ffi::OsStr::new("1"))
         });
         Self {
             connection,
@@ -3429,7 +3429,7 @@ mod snapshot_tests {
     fn property_graph_shared_read_cache_requires_a_read_only_transaction_slot() {
         let path = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let db = Arc::new(Database::open(path.path()).unwrap());
-        let name = "test.__mydb_graph_visibility";
+        let name = "test.__wb_graph_visibility";
         create(&db, name).unwrap();
         let table = db.graph_descriptor(name).unwrap();
         let read = db.begin_read_only_txn().unwrap();

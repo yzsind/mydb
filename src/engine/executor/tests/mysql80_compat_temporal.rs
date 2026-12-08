@@ -246,7 +246,7 @@ fn invalid_prepared_date_comparison_returns_null_with_runtime_warnings() {
 #[test]
 fn timestamp_column_converts_at_session_boundary_within_mysql_range() {
     for mode in ["off", "on"] {
-        std::env::set_var("MYDB_VECTORIZED", mode);
+        std::env::set_var("WB_VECTORIZED", mode);
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut s = SessionContext::default();
@@ -397,7 +397,7 @@ fn timestamp_column_converts_at_session_boundary_within_mysql_range() {
         assert_eq!(as_text(&copied_utc[0]), "2037-12-31 15:59:59.123456");
         assert_eq!(as_text(&copied_utc[1]), "2037-12-31 15:59:59.123456");
     }
-    std::env::remove_var("MYDB_VECTORIZED");
+    std::env::remove_var("WB_VECTORIZED");
 }
 
 #[test]
@@ -776,7 +776,7 @@ fn invalid_calendar_dates_follow_strictness() {
     assert_eq!(err.code(), 1292);
 
     // Explicit non-strict sql_mode stores zero with a warning, matching MySQL.
-    // Empty sql_mode is mydb's default historical strict behavior; an explicitly
+    // Empty sql_mode is wodenbase's default historical strict behavior; an explicitly
     // non-strict mode is required to enter MySQL's permissive path.
     engine
         .execute_with_session(&mut s, "SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'")
@@ -787,7 +787,7 @@ fn invalid_calendar_dates_follow_strictness() {
     let row = one_row_s(&engine, &mut s, "SELECT d FROM ivd WHERE id = 2");
     assert_eq!(as_text(&row[0]), "0000-00-00");
 
-    // Explicitly empty sql_mode is MySQL non-strict mode: warn and store zero. Only mydb's
+    // Explicitly empty sql_mode is MySQL non-strict mode: warn and store zero. Only wodenbase's
     // never-set default sql_mode retains the historical strict behavior.
     engine
         .execute_with_session(&mut s, "SET SESSION sql_mode = ''")
@@ -1897,7 +1897,7 @@ fn vectorized_temporal_range_filter_matches_row_engine() {
         .unwrap();
     // Force vector execution and compare with rows.
     for mode in ["on", "off"] {
-        std::env::set_var("MYDB_VECTORIZED", mode);
+        std::env::set_var("WB_VECTORIZED", mode);
         let c_dt = match engine
             .execute("SELECT COUNT(*) FROM t WHERE dt > '2020-01-01 00:00:30'")
             .unwrap()
@@ -1915,7 +1915,7 @@ fn vectorized_temporal_range_filter_matches_row_engine() {
         assert_eq!(c_dt, "290", "dt>...:30 count wrong in mode {mode}");
         assert_eq!(c_d, "350", "d>=2020-06-01 count wrong in mode {mode}");
     }
-    std::env::remove_var("MYDB_VECTORIZED");
+    std::env::remove_var("WB_VECTORIZED");
 }
 
 // ---------- M3 INT-2: compact integer dates and two-digit year pivot ----------
@@ -2949,7 +2949,7 @@ fn phase3_b25_year_beyond_9999_rejected_in_strict_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let engine = open_test_engine(tmp.path());
     let mut s = SessionContext::default();
-    // mydb's default empty sql_mode is treated as strict, matching the documented temporal contract.
+    // wodenbase's default empty sql_mode is treated as strict, matching the documented temporal contract.
     engine
         .execute_with_session(&mut s, "CREATE TABLE y9k (id INT PRIMARY KEY, d DATE)")
         .unwrap();

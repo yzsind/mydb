@@ -1,4 +1,4 @@
--- mydb TPC-H extension Query 26: Zone Map DATE Range
+-- wodenbase TPC-H extension Query 26: Zone Map DATE Range
 SELECT 
     l_shipinstruct,
     l_shipdate,

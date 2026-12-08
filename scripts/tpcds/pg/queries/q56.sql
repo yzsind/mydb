@@ -1,4 +1,4 @@
--- TPC-DS Query 56 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 56 (adapted for PostgreSQL from the wodenbase suite)
 with ss as (
  select i_item_id,sum(ss_ext_sales_price) total_sales
  from

@@ -1,4 +1,4 @@
--- TPC-DS Query 70 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 70 (adapted for DuckDB from the wodenbase suite)
 select
     sum(ss_net_profit) as total_sum
    ,s_state

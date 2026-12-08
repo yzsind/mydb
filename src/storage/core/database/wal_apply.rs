@@ -1,4 +1,4 @@
-// Online WAL apply for the mydb-native physical-replication replica.
+// Online WAL apply for the wodenbase-native physical-replication replica.
 //
 // `Database::apply_wal_record` is invoked by the replica's
 // `crate::repl::replica::applier::Applier` immediately after the frame
@@ -64,7 +64,7 @@ struct OnlineHeapRedoFiles {
 
 /// Scratch state shared by every physical WAL frame in one receiver chunk.
 ///
-/// The receiver caps chunks at `MYDB_REPL_CHUNK_BYTES` (1 MiB by default), and
+/// The receiver caps chunks at `WB_REPL_CHUNK_BYTES` (1 MiB by default), and
 /// the heap-file cache is independently bounded at 64 entries. The context is
 /// dropped after the chunk, so it neither retains file descriptors nor adds a
 /// long-lived resident-memory category to the database.
@@ -1438,7 +1438,7 @@ impl Database {
                             Ok(table) => loaded.push((object_id, table)),
                             Err(err) => {
                                 crate::util::logging::log_message(format_args!(
-                                "mydb-repl applier: catalog delta object_id={object_id} failed: {}",
+                                "wodenbase-repl applier: catalog delta object_id={object_id} failed: {}",
                                 err.message()
                             ));
                                 self.quarantine_mvcc(format!(
@@ -1690,7 +1690,7 @@ impl Database {
                     }
                     Err(err) => {
                         crate::util::logging::log_message(format_args!(
-                        "mydb-repl applier: catalog reload after commit_scn={commit_scn} failed: {}",
+                        "wodenbase-repl applier: catalog reload after commit_scn={commit_scn} failed: {}",
                         err.message()
                     ));
                         self.quarantine_mvcc(format!(

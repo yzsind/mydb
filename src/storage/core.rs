@@ -149,7 +149,7 @@ impl IndexBuildOptions {
     }
 
     pub fn from_environment() -> Self {
-        let disabled = crate::util::env::var("MYDB_PARALLEL_DISABLE")
+        let disabled = crate::util::env::var("WB_PARALLEL_DISABLE")
             .ok()
             .is_some_and(|value| {
                 value == "1"
@@ -159,7 +159,7 @@ impl IndexBuildOptions {
         let degree = if disabled {
             1
         } else {
-            crate::util::env::var("MYDB_PARALLEL_DEGREE")
+            crate::util::env::var("WB_PARALLEL_DEGREE")
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
                 .filter(|degree| *degree >= 1)
@@ -295,7 +295,7 @@ const DEFAULT_LOCK_WAIT_MS: u64 = 30_000;
 /// appenders that arrive before/during the fsync are covered by the WAL
 /// high-water mark without adding a timer delay to every autocommit. Storage
 /// with an unusually expensive sync can opt into a bounded intentional wait
-/// through `MYDB_GROUP_COMMIT_US` / `mydb_group_commit_us`.
+/// through `WB_GROUP_COMMIT_US` / `wb_group_commit_us`.
 const DEFAULT_GROUP_COMMIT_US: u64 = 0;
 const DEFAULT_WAL_SEGMENT_BYTES: u64 = 256 * 1024 * 1024;
 // Compile-time fallback for recovery/test constructors that do not parse the
@@ -326,8 +326,8 @@ const MIN_BUFFER_POOL_PREFETCH_PAGES: usize = 1;
 /// default on a modern multi-core box.
 const MAX_BUFFER_POOL_IO_THREADS: usize = 16;
 /// N-2 - background page-cleaner start/stop watermarks (percent of buffer
-/// pool capacity). These are *defaults*; `MYDB_BUFFER_POOL_DIRTY_HIGH_PCT`
-/// and `MYDB_BUFFER_POOL_DIRTY_TARGET_PCT` override them at startup.
+/// pool capacity). These are *defaults*; `WB_BUFFER_POOL_DIRTY_HIGH_PCT`
+/// and `WB_BUFFER_POOL_DIRTY_TARGET_PCT` override them at startup.
 ///
 /// The cleaner is a backstop: it starts flushing once dirty crosses the high
 /// water and trickles it back down to the target so a burst of dirtying does
@@ -348,7 +348,7 @@ const BUFFER_POOL_DIRTY_TARGET_PCT: u64 = 25;
 /// Number of oldest dirty pages each IO worker retires per 25 ms tick even
 /// below the count high-watermark. This advances the redo recovery floor under
 /// a steady random-write workload instead of letting a small, stable dirty set
-/// pin old WAL segments forever. `MYDB_BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK=0`
+/// pin old WAL segments forever. `WB_BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK=0`
 /// disables this maintenance path for diagnostics.
 const BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK: u64 = 4;
 /// B1 - the per-shard `dirty_oldest` min-heap accumulates one entry per
@@ -379,7 +379,7 @@ const BUFFER_POOL_FLUSH_BATCH_PAGES: usize = 32;
 const BUFFER_POOL_BULK_FLUSH_RANGES: usize = 64;
 /// Absolute high/target watermarks on dirty page count, applied as an
 /// additional cap on top of `BUFFER_POOL_DIRTY_*_PCT`. A large buffer
-/// pool (e.g. `MYDB_BUFFER_POOL_PAGES=865536`, ~14 GiB) configured for
+/// pool (e.g. `WB_BUFFER_POOL_PAGES=865536`, ~14 GiB) configured for
 /// a smaller dataset never crosses the 75 %-of-capacity threshold and
 /// therefore never runs background flush — so the entire dirty
 /// backlog (e.g. all of TPC-H sf=5 lineitem, ~310K pages) lands on the
@@ -403,7 +403,7 @@ const BUFFER_POOL_DIRTY_ABS_SCALE_DIV: u64 = 4;
 const BUFFER_POOL_DIRTY_ABS_TARGET_SCALE_DIV: u64 = 8;
 /// P0-2 - how long after a completed write-back a re-dirtied frame is
 /// deferred by the background pressure cleaners, in milliseconds.
-/// `MYDB_BUFFER_POOL_FLUSH_COOLDOWN_MS` overrides; 0 disables.
+/// `WB_BUFFER_POOL_FLUSH_COOLDOWN_MS` overrides; 0 disables.
 const BUFFER_POOL_FLUSH_COOLDOWN_MS: u64 = 1_000;
 /// P5 - automatic-checkpoint preflush budget. The background checkpointer
 /// uses this before taking the checkpoint mutex so the eventual checkpoint
@@ -466,7 +466,7 @@ struct TempTableFileSnapshot {
 fn startup_progress_logging_enabled() -> bool {
     #[cfg(test)]
     {
-        std::env::var("MYDB_TEST_STARTUP_LOG")
+        std::env::var("WB_TEST_STARTUP_LOG")
             .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
             .unwrap_or(false)
     }
@@ -477,13 +477,13 @@ fn startup_progress_logging_enabled() -> bool {
 }
 
 /// Per-thread cap on the MVCC visibility cache, configurable via
-/// `MYDB_TXN_VISIBILITY_CACHE`. Default 65536 entries (~3 MiB per
+/// `WB_TXN_VISIBILITY_CACHE`. Default 65536 entries (~3 MiB per
 /// thread). Smaller values reduce per-thread memory at the cost of
 /// hit rate; larger values smooth out long scans over hot rows.
 fn txn_visibility_cache_limit() -> NonZeroUsize {
     static CAP: std::sync::OnceLock<NonZeroUsize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        let raw = std::env::var("MYDB_TXN_VISIBILITY_CACHE")
+        let raw = std::env::var("WB_TXN_VISIBILITY_CACHE")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n > 0)
@@ -1080,7 +1080,7 @@ pub struct Database {
     #[cfg(test)]
     lazy_fixture_heaps: Option<crate::util::file::LazyFixtureHeaps>,
     /// Exclusive lock on `data_dir`, held for this handle's lifetime so no
-    /// second `mydb` process can open the same directory concurrently (see
+    /// second `wodenbase` process can open the same directory concurrently (see
     /// [`crate::storage::dir_lock`]). Released when the `Database` drops.
     _dir_lock: crate::storage::dir_lock::DataDirLock,
     catalog: CatalogManager,
@@ -1229,7 +1229,7 @@ pub struct Database {
     vector_snapshot_dirty: parking_lot::Mutex<HashSet<u64>>,
     recovered_vector_completion: parking_lot::Mutex<()>,
     /// Number of deferred tombstones discarded by rollback/savepoint rollback.
-    /// Surfaced in SHOW ENGINE MYDB STATUS.
+    /// Surfaced in SHOW ENGINE WB STATUS.
     hnsw_tombstones_rolled_back: AtomicU64,
     /// In-memory HNSW graphs for vector (HNSW) indexes, keyed by
     /// `(table_id, partition_storage_id, normalized_index_name)`. For an
@@ -1249,7 +1249,7 @@ pub struct Database {
     /// The inner `Arc<VectorGraph>` is the per-graph handle, abstracting the
     /// in-memory slab backend ([`crate::engine::vector::HnswIndex`]) and the
     /// buffer-pool paged backend (`PagedHnsw`, `.hvec`) behind one enum
-    /// (selected per-process by `MYDB_VECTOR_STORAGE`, default `memory`).
+    /// (selected per-process by `WB_VECTOR_STORAGE`, default `memory`).
     /// Either backend is internally concurrent (per-node latches / per-page
     /// latches, atomic counters) — so multiple INSERT/SEARCH threads can drive
     /// the same index without any outer RwLock. The map's own `RwLock` only
@@ -1426,7 +1426,7 @@ pub struct Database {
     // scan chunk that resolves visibility via a leaf's `page_max_trx_id`
     // upper bound (InnoDB-style) bumps `hits`; every chunk that had to fall
     // back to the heap-header path bumps `misses`. Surfaced through
-    // `SHOW ENGINE MYDB STATUS` so operators can validate whether a
+    // `SHOW ENGINE WB STATUS` so operators can validate whether a
     // deployment's covering-scan traffic is actually cashing in the
     // no-`ANALYZE`-required fast path.
     pub(crate) index_page_max_trx_shortcut_hits: AtomicU64,
@@ -1465,7 +1465,7 @@ pub struct Database {
     pub(crate) table_locks_sharded: ShardedTableLocks,
     // P3 — row-lock store, sharded by (table_id,row_id), split out of the
     // global `lock_manager`. Active only when `row_lock_sharding_enabled()`
-    // (MYDB_ROW_LOCK_SHARDS); otherwise the legacy single-latch path is used.
+    // (WB_ROW_LOCK_SHARDS); otherwise the legacy single-latch path is used.
     pub(crate) row_locks_sharded: Arc<ShardedRowLocks>,
     /// Number of threads currently parked in `wait_for_specific_row` on a row
     /// shard condvar. Gates the 256-shard `row_lock_signals.notify_all`
@@ -1478,12 +1478,12 @@ pub struct Database {
     /// Enables internal online-DDL worker/catch-up paths. The SQL connection
     /// still waits for Public, failure or cancellation; this flag must never
     /// change statement completion semantics. Initial value comes from
-    /// `MYDB_DDL_ASYNC=1`; tests and runtime `set_async_ddl` may toggle it on
+    /// `WB_DDL_ASYNC=1`; tests and runtime `set_async_ddl` may toggle it on
     /// a per-engine basis without touching the env var.
     async_ddl: AtomicBool,
     /// Active ALTER TABLE COPY rewrites. Synchronous COPY registers
     /// here while it scans/converts/rebuilds the table; future async
-    /// COPY uses the same tracker so `information_schema.MYDB_DDL_JOBS`
+    /// COPY uses the same tracker so `information_schema.WB_DDL_JOBS`
     /// has one table-copy progress surface.
     alter_copy_jobs: Mutex<HashMap<u64, Arc<AlterCopyJob>>>,
     /// Bounded terminal history so a fast failure/cancellation remains
@@ -1515,12 +1515,12 @@ pub struct Database {
     /// PREPARED branch up via `XA COMMIT` / `XA ROLLBACK`. Rebuilt at
     /// startup from the WAL `PrepareTxn` records.
     prepared_xa: parking_lot::RwLock<HashMap<crate::xa::Xid, crate::xa::PreparedXa>>,
-    /// XA counters surfaced via `SHOW ENGINE MYDB STATUS`.
+    /// XA counters surfaced via `SHOW ENGINE WB STATUS`.
     xa_prepared_active: AtomicUsize,
     xa_commits_total: AtomicU64,
     xa_rollbacks_total: AtomicU64,
     /// rowid-6bytes M2 — slot-reclaim counters surfaced via
-    /// `SHOW ENGINE MYDB STATUS`.
+    /// `SHOW ENGINE WB STATUS`.
     ///
     /// `slot_reclaim_total_atomic`: cumulative slots flipped
     /// `ROW_FLAG_DELETED → ROW_FLAG_FREE` since startup.
@@ -1556,10 +1556,10 @@ pub struct Database {
     pub(crate) slot_reclaim_quarantine:
         parking_lot::Mutex<std::collections::HashMap<(u64, RowId), u8>>,
     /// Cumulative slots given up on after `SLOT_RECLAIM_MAX_ATTEMPTS`.
-    /// Surfaced via `SHOW ENGINE MYDB STATUS` as
+    /// Surfaced via `SHOW ENGINE WB STATUS` as
     /// `slot_reclaim_permanent_failures`.
     pub(crate) slot_reclaim_permanent_failures_atomic: AtomicU64,
-    /// Current quarantine size, surfaced via `SHOW ENGINE MYDB STATUS`
+    /// Current quarantine size, surfaced via `SHOW ENGINE WB STATUS`
     /// as `slot_reclaim_quarantine_size`. Lock-free read; the writer
     /// path updates it under the quarantine mutex.
     pub(crate) slot_reclaim_quarantine_size_atomic: AtomicU64,
@@ -1569,7 +1569,7 @@ pub struct Database {
     lob_reclaim_spool: parking_lot::Mutex<LobReclaimSpool>,
     /// DML row counters + atomicity / IGNORE / LOB lifecycle metrics
     /// (M1.A2 / A3 / A4 / D1). Cheap relaxed atomics; surfaced via
-    /// `SHOW ENGINE MYDB STATUS`.
+    /// `SHOW ENGINE WB STATUS`.
     dml_stats: DmlStats,
     /// Lock-free per-table "modified rows since last ANALYZE" delta.
     /// Updated by `record_table_modifications` on the DML hot path
@@ -1652,7 +1652,7 @@ const ACTIVE_SNAPSHOT_SHARDS: usize = 64;
 const ACTIVE_SNAPSHOT_SHARDS: usize = 4;
 
 /// Process-wide DML counters. Cheap `Relaxed` atomics so the hot DML
-/// path takes no contention; the SHOW ENGINE MYDB STATUS surface
+/// path takes no contention; the SHOW ENGINE WB STATUS surface
 /// snapshots them via `dml_stats_snapshot`.
 #[derive(Debug, Default)]
 pub(crate) struct DmlStats {
@@ -1923,7 +1923,7 @@ pub struct DmlStatsSnapshot {
     pub rollback_inserted_rows: u64,
     pub lob_leaks_recovered: u64,
     /// M5.C3 — UPSERT rows that took the fast path. Surfaced via
-    /// SHOW ENGINE MYDB STATUS for forensics / perf-regression tests.
+    /// SHOW ENGINE WB STATUS for forensics / perf-regression tests.
     pub upsert_fast_path_hits: u64,
     pub upsert_batch_attempts: u64,
     pub upsert_batch_rows: u64,
@@ -3172,9 +3172,9 @@ struct RuntimeStorageConfig {
     undo_txn_max_bytes: u64,
     undo_retention_guarantee: bool,
     /// Group-commit leader wait window, microseconds. `0` = natural batching
-    /// (leader fsyncs immediately). Settable via `mydb_group_commit_us`.
+    /// (leader fsyncs immediately). Settable via `wb_group_commit_us`.
     group_commit_us: u64,
-    /// Adaptive-window policy toggle. Settable via `mydb_group_commit_adaptive`.
+    /// Adaptive-window policy toggle. Settable via `wb_group_commit_adaptive`.
     group_commit_adaptive: bool,
 }
 
@@ -3426,7 +3426,7 @@ struct Frame {
     /// the next statement boundary, so the pins cannot overlap indefinitely.
     /// Cleared by the next successful write-back.
     flush_wanted: AtomicBool,
-    /// Transaction-local WAL buffering (`MYDB_WAL_TXN_BUFFER`): count of
+    /// Transaction-local WAL buffering (`WB_WAL_TXN_BUFFER`): count of
     /// in-flight transactions that have dirtied this page but have NOT yet
     /// written its WAL record (the record sits in a thread-local buffer to be
     /// appended in one lock acquisition at commit). While this is > 0 the page
@@ -3671,7 +3671,7 @@ struct CachedFile {
     /// B3 - second-chance ("clock") bit for the bounded file-handle cache.
     /// Set on every cache hit (a cheap Relaxed store, no timestamp / clock
     /// syscall on the hot IO path) and cleared by the idle-handle sweep
-    /// when the cache exceeds `MYDB_BUFFER_POOL_FILE_CACHE_MAX`. A handle
+    /// when the cache exceeds `WB_BUFFER_POOL_FILE_CACHE_MAX`. A handle
     /// is only closed once its bit is clear AND it has no pending fsync
     /// (`needs_sync == false`), so an evicted handle never drops an
     /// unsynced write obligation.
@@ -3884,10 +3884,10 @@ struct BufferPool {
     /// Queued or running MRR helpers; bounded by the existing I/O degree.
     ordered_read_helpers: AtomicUsize,
     /// Configured base prefetch window — the construction-time value
-    /// surfaced as `buffer_pool_prefetch_pages` in SHOW ENGINE MYDB
+    /// surfaced as `buffer_pool_prefetch_pages` in SHOW ENGINE WB
     /// STATUS. N-1 introduces an adaptive window on top of this; see
     /// `effective_prefetch_pages`. CFG-1 makes it runtime-settable
-    /// (`SET GLOBAL mydb_buffer_pool_prefetch_pages`), hence atomic; a
+    /// (`SET GLOBAL wb_buffer_pool_prefetch_pages`), hence atomic; a
     /// write also reseeds `effective_prefetch_pages` so the new base
     /// takes effect on the next scan.
     prefetch_pages: AtomicUsize,
@@ -4052,7 +4052,7 @@ struct BufferPool {
     /// the ref_bit / usage_count grace (the scan-origin treatment), so
     /// e.g. a LOB streaming flood stops evicting the index working set.
     /// Defaults: heap 0, index 0, LOB 30 — overridable via
-    /// `MYDB_BUFFER_POOL_QUOTA_{HEAP,INDEX,LOB}_PCT`.
+    /// `WB_BUFFER_POOL_QUOTA_{HEAP,INDEX,LOB}_PCT`.
     kind_quota_pct: [AtomicU64; BUFFER_PAGE_KIND_COUNT],
     /// Q-1 - evictions taken via the over-quota preference.
     quota_evictions: AtomicU64,
@@ -4355,7 +4355,7 @@ pub struct StorageStatus {
     pub active_lock_waits: usize,
     pub oldest_lock_wait_ms: u64,
     pub deadlocks: u64,
-    /// Configured lock wait timeout, retained for SHOW ENGINE MYDB STATUS.
+    /// Configured lock wait timeout, retained for SHOW ENGINE WB STATUS.
     pub lock_wait_ms: u64,
     pub lock_wait_time_ms: u64,
     pub lock_wait_time_avg_ms: u64,
@@ -4423,8 +4423,7 @@ pub struct StorageStatus {
     pub snapshot_too_old_count: u64,
     pub read_only_txn_count: u64,
     pub min_retained_txn_id: u64,
-    /// Phase 4 — PAGE_MAX_TRX_ID visibility shortcut telemetry
-    /// (`doc_old/design/index-page-max-trx-2026-07.md`). Each covering
+    /// PAGE_MAX_TRX_ID visibility shortcut telemetry. Each covering
     /// scan chunk that proves visibility via a leaf's page-level
     /// upper-bound writer id bumps `hits`; every chunk that had to
     /// fall back to the heap-header path bumps `misses`. A
@@ -4479,7 +4478,7 @@ pub struct StorageStatus {
     pub wal_archived_segment_count: u64,
     pub wal_archive_enabled: bool,
     // P0-1 - extended buffer pool observability for the buffer
-    // optimization roadmap. Surfaced via SHOW ENGINE MYDB STATUS as
+    // optimization roadmap. Surfaced via SHOW ENGINE WB STATUS as
     // buffer_pool_<name>.
     pub buffer_pool_read_ios_normal: u64,
     pub buffer_pool_read_ios_scan: u64,
@@ -4864,7 +4863,7 @@ impl Drop for Database {
 /// writer). 256 buckets keep false-sharing rare (random workload
 /// collision probability ≈ 1/256 per page).
 /// Default per-page latch count. Overridable at process start via
-/// `MYDB_BTREE_PAGE_LATCH_COUNT` (see [`resolved_page_latch_count`]);
+/// `WB_BTREE_PAGE_LATCH_COUNT` (see [`resolved_page_latch_count`]);
 /// heap and index files share the resolved value.
 pub(crate) const PAGE_LATCH_COUNT: usize = 1024;
 /// Upper bound on the runtime latch count. Fixes the stack size of the
@@ -4884,7 +4883,7 @@ pub(crate) fn resolved_page_latch_count() -> usize {
     use std::sync::OnceLock;
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| {
-        match std::env::var("MYDB_BTREE_PAGE_LATCH_COUNT")
+        match std::env::var("WB_BTREE_PAGE_LATCH_COUNT")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
         {
@@ -4918,7 +4917,7 @@ pub(crate) fn new_page_latch_array() -> (Box<[CachePadded<Mutex<()>>]>, u64) {
 pub(crate) fn new_heap_page_latch_array() -> (Box<[CachePadded<Mutex<()>>]>, u64) {
     static COUNT: OnceLock<usize> = OnceLock::new();
     let count = *COUNT.get_or_init(|| {
-        crate::util::env::var("MYDB_HEAP_PAGE_LATCH_COUNT")
+        crate::util::env::var("WB_HEAP_PAGE_LATCH_COUNT")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .map(|value| value.clamp(MIN_PAGE_LATCH_COUNT, MAX_PAGE_LATCH_COUNT))
@@ -4952,7 +4951,7 @@ pub(crate) mod btree_logical_wal {
         static BULK_SYNC_DEFERRED: Cell<bool> = const { Cell::new(false) };
         /// Deferred-index collection buffer. `Some` ⇒ the index-batch fast path
         /// running on this thread is parking its WAL record for a single
-        /// batched append at commit (`MYDB_WAL_TXN_BUFFER`). Each dirtied leaf
+        /// batched append at commit (`WB_WAL_TXN_BUFFER`). Each dirtied leaf
         /// frame stamps its `PageKey` here (after taking a `deferred_pin` so the
         /// frame stays un-flushable) instead of the record being appended
         /// eagerly. The collected keys are `finalize_deferred`'d — real LSN

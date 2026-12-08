@@ -2519,7 +2519,7 @@ fn rank_bounded_prefix_len(
 }
 
 fn window_bounded_topk_enabled() -> bool {
-    crate::util::env::var("MYDB_WINDOW_BOUNDED_TOPK")
+    crate::util::env::var("WB_WINDOW_BOUNDED_TOPK")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
 }
@@ -2650,16 +2650,16 @@ fn trim_partition_to_rank_candidate_set(
 /// returned partitions, so the caller must emit only the surviving indices.
 /// O3 (q51): worker count for the window operator's per-partition fan-out
 /// (sort in `compute_window_partitions`, eval in `try_vec_window_fast_path`).
-/// Returns 1 (serial) below `MYDB_WINDOW_PARALLEL_MIN_ROWS` rows or with too
-/// few partitions to split. `MYDB_WINDOW_PARALLEL=off` forces serial.
+/// Returns 1 (serial) below `WB_WINDOW_PARALLEL_MIN_ROWS` rows or with too
+/// few partitions to split. `WB_WINDOW_PARALLEL=off` forces serial.
 pub(crate) fn window_parallel_degree(total_rows: usize, num_partitions: usize) -> usize {
-    if crate::util::env::var("MYDB_WINDOW_PARALLEL")
+    if crate::util::env::var("WB_WINDOW_PARALLEL")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"))
         .unwrap_or(false)
     {
         return 1;
     }
-    let min_rows = crate::util::env::var("MYDB_WINDOW_PARALLEL_MIN_ROWS")
+    let min_rows = crate::util::env::var("WB_WINDOW_PARALLEL_MIN_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(50_000);
@@ -2881,7 +2881,7 @@ pub(crate) fn compute_window_partitions(
             .collect::<Result<Vec<_>, _>>()?;
         // Precompute SortField once per ORDER BY key. `SortField::from_order_by`
         // resolves NULL placement via `order_by_nulls_default_high()`, which
-        // reads `MYDB_ORDER_BY_NULLS` through the libc env lock; calling it
+        // reads `WB_ORDER_BY_NULLS` through the libc env lock; calling it
         // inside the comparator made every comparison take that global lock
         // (O(N·log N) per partition). Hoist it out — same fix already applied
         // to the row/vector sort paths.
@@ -3532,7 +3532,7 @@ fn try_whole_partition_window_fast_path(
 /// Fold a window-function integer argument (NTILE bucket count, LAG/LEAD
 /// offset, NTH_VALUE position) to a constant `i64`.
 ///
-/// mydb also accepts integer constant expressions beyond MySQL's literal /
+/// wodenbase also accepts integer constant expressions beyond MySQL's literal /
 /// parameter syntax. Evaluate once per statement, resolve runtime parameters,
 /// and reject fractional values instead of truncating them. Column references
 /// and other non-constant arguments are rejected by `eval_const_runtime`.

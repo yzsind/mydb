@@ -113,8 +113,8 @@ def main():
     database = 'json_protocol_' + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix='json-protocol-', dir='/tmp/mydb') as temporary:
         with pymysql.connect(host='127.0.0.1', port=args.port,
-                user=os.environ.get('MYDB_TEST_USER', 'root'),
-                password=os.environ.get('MYDB_TEST_PASSWORD', 'root'),
+                user=os.environ.get('WB_TEST_USER', 'root'),
+                password=os.environ.get('WB_TEST_PASSWORD', 'root'),
                 charset='utf8mb4', autocommit=True, local_infile=True,
                 connect_timeout=10, read_timeout=30, write_timeout=30) as connection:
             with connection.cursor() as cursor:

@@ -598,20 +598,20 @@ fn read_varint_u64(buf: &[u8], off: &mut usize) -> Option<u64> {
     None
 }
 
-/// FULLTEXT payload configuration (process-wide, `MYDB_FT_*`, cached on first access).
+/// FULLTEXT payload configuration (process-wide, `WB_FT_*`, cached on first access).
 #[derive(Debug, Clone, Copy)]
 pub struct FtPayloadConfig {
-    /// Whether positions are stored in inverted entries (when off, phrases fall back to row lookup). `MYDB_FT_POSITIONS`, default on.
+    /// Whether positions are stored in inverted entries (when off, phrases fall back to row lookup). `WB_FT_POSITIONS`, default on.
     pub positions: bool,
-    /// Position increment between columns of a multi-column FULLTEXT, preventing cross-column phrase hits. `MYDB_FT_POSITION_GAP`, default 100.
+    /// Position increment between columns of a multi-column FULLTEXT, preventing cross-column phrase hits. `WB_FT_POSITION_GAP`, default 100.
     pub position_gap: u32,
 }
 
 impl FtPayloadConfig {
     fn from_env() -> Self {
         FtPayloadConfig {
-            positions: parse_env_bool("MYDB_FT_POSITIONS", true),
-            position_gap: parse_env_u32("MYDB_FT_POSITION_GAP", 100).max(1),
+            positions: parse_env_bool("WB_FT_POSITIONS", true),
+            position_gap: parse_env_u32("WB_FT_POSITION_GAP", 100).max(1),
         }
     }
 }

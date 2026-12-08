@@ -1,4 +1,4 @@
--- TPC-DS Query 8 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 8 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  s_store_name
       ,sum(ss_net_profit)
  from store_sales

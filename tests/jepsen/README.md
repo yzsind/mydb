@@ -1,6 +1,6 @@
-# mydb Jepsen: READ COMMITTED
+# wodenbase Jepsen: READ COMMITTED
 
-Tests mydb's READ COMMITTED through the real MySQL protocol. A standalone
+Tests wodenbase's READ COMMITTED through the real MySQL protocol. A standalone
 Clojure project: it adds no Rust runtime dependencies and does not change
 Cargo build configuration. It covers single-node fault-free concurrency, plus
 process crashes, COMMIT disconnects, and recovery history checks through a
@@ -33,7 +33,7 @@ configure your shell as Homebrew suggested and reopen the terminal.
 From the repository root:
 
 ```bash
-cargo build --release --bin mydb
+cargo build --release --bin wodenbase
 cd tests/jepsen
 lein test
 cd ../..
@@ -55,11 +55,11 @@ LEIN=/path/to/lein python3 tests/jepsen/scripts/run_local.py \
   --time-limit 60 --concurrency 32 --rate 300 --seed 42
 
 python3 tests/jepsen/scripts/run_local.py \
-  --binary target/release/mydb --workload append \
+  --binary target/release/wodenbase --workload append \
   --time-limit 60 --concurrency 32 --key-count 4 --rate 300 --seed 7
 ```
 
-Both local scripts default to `target/release/mydb`; use `--binary` to point
+Both local scripts default to `target/release/wodenbase`; use `--binary` to point
 at another build. The binary must be built beforehand; the scripts do not
 build it and do not guarantee an existing binary matches the current working
 tree. `rc-probe` uses two connections per worker; `append` one. Each
@@ -74,7 +74,7 @@ transactions.
 Run the standalone fault suite from the repository root:
 
 ```bash
-cargo build --release --bin mydb
+cargo build --release --bin wodenbase
 python3 -m unittest discover -s tests/jepsen/scripts -p 'test_recovery_proxy.py'
 python3 tests/jepsen/scripts/run_recovery.py
 ```
@@ -119,7 +119,7 @@ does not simulate power loss or disk failures.
 
 Artifacts land in `/tmp/mydb/jepsen/runs/<timestamp>-recovery-<id>/`:
 `manifest.json`, the harness source snapshot `harness/`,
-`working-tree.patch`, per-start logs `mydb-*.log`, `console.log`, the
+`working-tree.patch`, per-start logs `wodenbase-*.log`, `console.log`, the
 retained `data/`, per-group `history.edn`, `test.edn`, `results.edn`, and the
 overall `results.edn` / `results.json`. `results.json` also stores the actual
 fault evidence; the exit code is `0` only when all checks pass and every
@@ -137,9 +137,9 @@ environment under `/tmp/mydb` for Python dependencies. From the repository root:
 python3 -m venv /tmp/mydb/jepsen-venv
 /tmp/mydb/jepsen-venv/bin/python -m pip install 'pymysql==1.1.2' cryptography mysql-connector-python
 PYTHONDONTWRITEBYTECODE=1 /tmp/mydb/jepsen-venv/bin/python -m unittest discover -s tests/jepsen/scripts -p 'test_*.py'
-cargo build --locked --bin mydb
+cargo build --locked --bin wodenbase
 /tmp/mydb/jepsen-venv/bin/python tests/jepsen/scripts/run_fault_matrix.py \
-  --binary target/debug/mydb --output /tmp/mydb/jepsen-matrix \
+  --binary target/debug/wodenbase --output /tmp/mydb/jepsen-matrix \
   --seed 20261115 --rounds 1 --operations 16
 ```
 
@@ -162,13 +162,13 @@ Decimal, Unicode, binary/LOB, DATETIME, JSON and vector values.
   new writes, a checkpoint and restart. This matrix uses strict local durability,
   asynchronous replication and disabled replication TLS.
 - Semi-sync cases (`--case semi-sync`) run the same ledger with
-  `MYDB_REPL_MODE=semi_sync` and wait count 1. Acknowledged commits must keep
+  `WB_REPL_MODE=semi_sync` and wait count 1. Acknowledged commits must keep
   advancing while one of two ack replicas is partitioned, degrade to local
   durability (timeout/degraded counters advance, acked counter frozen) while
   every ack replica is cut, survive a primary crash with **no** async-loss
   exemption, and still pass the source-fenced planned promotion and demotion.
 
-Python readback checks run first; `mydb.fault-history` then runs final-state,
+Python readback checks run first; `wodenbase.fault-history` then runs final-state,
 unknown-transaction atomicity and Elle RC analysis on the saved histories.
 During the forced lagging promotion, only the explicitly recorded acknowledged
 transactions after the candidate's unchanged durable-applied boundary may be
@@ -188,7 +188,7 @@ multi-host nemesis.
 
 `run_io.py` compiles `scripts/fixtures/storage_io_fault.c` and injects it with
 `DYLD_INSERT_LIBRARIES` on macOS or `LD_PRELOAD` on Linux (the interposer gates
-`fsync`, Linux `fdatasync`, `write` and `pwrite`, because mydb syncs the WAL
+`fsync`, Linux `fdatasync`, `write` and `pwrite`, because wodenbase syncs the WAL
 with `fdatasync` on Linux). Each scenario arms one fault (`fsync-eio`,
 `fsync-enospc`, `write-enospc`, `write-short`) against an owned `system/wal` or
 `objects/tables` directory with WAL buffering on and off: the SQL error must
@@ -198,20 +198,20 @@ heap and index must agree, and a second restart must be stable.
 
 ```bash
 /tmp/mydb/jepsen-venv/bin/python tests/jepsen/scripts/run_io.py \
-  --binary target/debug/mydb --output /tmp/mydb/jepsen-io
+  --binary target/debug/wodenbase --output /tmp/mydb/jepsen-io
 ```
 
 ## MySQL ROW/FULL receiver regression
 
 `run_mysql_receiver_local.py` owns a fresh local mysqld (ROW/FULL row image and
 metadata, GTID on) and drives `scripts/test_mysql_receiver_regressions.py`
-against a locally built mydb receiver: crash restarts, XA prepared recovery,
+against a locally built wodenbase receiver: crash restarts, XA prepared recovery,
 delay, error-1032 handling and GTID/position progress. It needs a mysqld 8.0
 binary path; it never attaches to an existing instance.
 
 ```bash
 /tmp/mydb/jepsen-venv/bin/python tests/jepsen/scripts/run_mysql_receiver_local.py \
-  --mysqld /path/to/mysqld --binary target/debug/mydb \
+  --mysqld /path/to/mysqld --binary target/debug/wodenbase \
   --output /tmp/mydb/jepsen-receiver
 ```
 
@@ -233,11 +233,11 @@ are Git-ignored and are not distributed with a clean checkout.
 Run from the `tests/jepsen` directory:
 
 ```bash
-JEPSEN_MYDB_PASSWORD=root lein run test \
+JEPSEN_WB_PASSWORD=root lein run test \
   --host 127.0.0.1 --port 3307 --db-user root \
   --workload rc-probe --concurrency 8 --time-limit 30 --rate 100
 
-JEPSEN_MYDB_PASSWORD=root lein run test \
+JEPSEN_WB_PASSWORD=root lein run test \
   --host 127.0.0.1 --port 3307 --db-user root \
   --workload append --concurrency 32 --time-limit 60 --rate 300 \
   --key-count 16 --max-txn-length 4 --abort-percent 20 --seed 42
@@ -246,7 +246,7 @@ JEPSEN_MYDB_PASSWORD=root lein run test \
 Each run creates a unique `jepsen_rc_<uuid>` schema and needs
 create-database, create-table, and DML privileges; it never reuses or drops
 existing schemas. The schema name is stored in `test.jepsen` and also printed
-to `console.log`. The password is read only from `JEPSEN_MYDB_PASSWORD`,
+to `console.log`. The password is read only from `JEPSEN_WB_PASSWORD`,
 defaulting to `root`, and never written into test parameters. `--password`
 is Jepsen's own SSH option and is **not** the database password. The
 management connection does not use SSH; node lifecycle is managed externally.
@@ -316,7 +316,7 @@ The first six classes each have commit/rollback endings, 12 classes total.
 `performance_schema.data_lock_waits` must show the actual wait edge between
 the two specified connections before the checker releases the blocker;
 merely starting two threads does not count as coverage. A racing INSERT may
-return 1062 or mydb's retryable 1213 abort, but the rollback must be
+return 1062 or wodenbase's retryable 1213 abort, but the rollback must be
 confirmed and the failed transaction verified to leave no write residue; no
 automatic retry happens, and unknown COMMITs, timeouts, or other SQL errors
 are never accepted as normal endings.
@@ -483,7 +483,7 @@ Artifact layout of the local workload script:
 manifest.json             # git state, binary SHA-256, Java version, run parameters
 working-tree.patch        # working-tree diff of tracked files at run time
 harness/                  # source snapshot of this test harness
-mydb.log
+wodenbase.log
 data/                     # full database retained for review
 results.json              # per-workload exit codes and total duration
 rc-probe/console.log
@@ -494,7 +494,7 @@ append/store/latest/      # same; elle/ holds applicable anomaly evidence
 
 Artifacts from a direct `lein run test` default to
 `/tmp/mydb/jepsen/store/`; override with the JVM property
-`-Dmydb.jepsen.store=<dir>`. The Leiningen build cache lives in
+`-Dwodenbase.jepsen.store=<dir>`. The Leiningen build cache lives in
 `/tmp/mydb/jepsen/target/`. These paths do not depend on symlinks inside the
 project directory. Existing Jepsen test files can be re-analyzed:
 
@@ -515,4 +515,4 @@ existing OLTP/sysbench tooling for benchmarking.
 
 References: [Jepsen](https://github.com/jepsen-io/jepsen),
 [Elle](https://github.com/jepsen-io/elle),
-[mydb MVCC and locking](../../docs/mvcc-and-locking.md).
+[wodenbase MVCC and locking](../../docs/mvcc-and-locking.md).

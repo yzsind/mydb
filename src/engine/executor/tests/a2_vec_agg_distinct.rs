@@ -6,7 +6,7 @@
 //! `DistinctReducer<AvgAcc>`) are the correctness oracle. Each query runs
 //! twice — the oracle with `with_vec_mode(VecMode::Off, …)` (forced row
 //! path) and the comparison with `with_vec_mode(VecMode::On, …)` (forced
-//! columnar path). Forcing both sides is required because `MYDB_VECTORIZED`
+//! columnar path). Forcing both sides is required because `WB_VECTORIZED`
 //! is cached in a `OnceLock` (env changes don't take effect per-test) and
 //! `Auto` would route by row-count.
 //!
@@ -192,7 +192,7 @@ fn distinct_spill_round_trip_matches_row() {
 /// collation the same way row-side ValueKey (`with_default_string_key`)
 /// does; otherwise the vec path silently splits 'foo' / 'FOO' into
 /// distinct groups on any query touching ≥1024 rows (default
-/// MYDB_VECTORIZED=auto route). This is the direct differential that
+/// WB_VECTORIZED=auto route). This is the direct differential that
 /// would have caught the bug.
 #[test]
 fn p0_2_vec_group_by_string_matches_row_default_collation() {

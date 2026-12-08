@@ -308,9 +308,9 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
         | S::SetCharsetOptions(_)
         | S::ShowCountDiagnostics { .. }
         | S::ShowEngines
-        | S::ShowEngineMydbStatus
-        | S::ShowMydbMemory
-        | S::ShowMydbMemorySessions
+        | S::ShowEngineWbStatus
+        | S::ShowWbMemory
+        | S::ShowWbMemorySessions
         | S::ShowEngine { .. }
         | S::ShowPlugins
         | S::ShowOpenTables { .. }
@@ -335,7 +335,7 @@ pub(crate) fn statement_effects(statement: &Statement) -> StatementEffects {
         | S::FlushQueryCache
         | S::FlushLogs { .. }
         | S::ReplicationAdmin { .. }
-        | S::MydbReplicationAdmin { .. }
+        | S::WbReplicationAdmin { .. }
         | S::BackupAdmin { .. }
         | S::BinlogAdmin { .. }
         | S::Noop { .. }

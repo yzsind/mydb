@@ -708,7 +708,7 @@ fn storage_runtime_variables_are_visible_and_settable() {
     let mut session = SessionContext::default();
 
     let QueryResponse::ResultSet(vars) = engine
-        .execute_with_session(&mut session, "SHOW VARIABLES LIKE 'mydb_buffer_pool_pages'")
+        .execute_with_session(&mut session, "SHOW VARIABLES LIKE 'wb_buffer_pool_pages'")
         .unwrap()
     else {
         panic!("expected result set");
@@ -716,16 +716,16 @@ fn storage_runtime_variables_are_visible_and_settable() {
     assert_eq!(
         vars.rows,
         vec![vec![
-            Value::String("mydb_buffer_pool_pages".into()),
+            Value::String("wb_buffer_pool_pages".into()),
             Value::String("512".into())
         ]]
     );
 
     engine
-        .execute_with_session(&mut session, "SET GLOBAL mydb_buffer_pool_pages = 8")
+        .execute_with_session(&mut session, "SET GLOBAL wb_buffer_pool_pages = 8")
         .unwrap();
     let QueryResponse::ResultSet(selected) = engine
-        .execute_with_session(&mut session, "SELECT @@global.mydb_buffer_pool_pages")
+        .execute_with_session(&mut session, "SELECT @@global.wb_buffer_pool_pages")
         .unwrap()
     else {
         panic!("expected result set");
@@ -733,14 +733,14 @@ fn storage_runtime_variables_are_visible_and_settable() {
     assert_eq!(selected.rows, vec![vec![Value::UInt(8)]]);
 
     let QueryResponse::ResultSet(status) = engine
-        .execute_with_session(&mut session, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS")
+        .execute_with_session(&mut session, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS")
         .unwrap()
     else {
         panic!("expected result set");
     };
     assert!(status.rows.iter().any(|row| {
         row == &vec![
-            Value::String("mydb".into()),
+            Value::String("wodenbase".into()),
             Value::String("buffer_pool_pages".into()),
             Value::String("8".into()),
         ]
@@ -1166,13 +1166,13 @@ fn cbo_model_is_read_only_v2() {
 }
 
 #[test]
-fn session_scope_mydb_runtime_variable_is_rejected() {
+fn session_scope_wb_runtime_variable_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
 
     let err = engine
-        .execute_with_session(&mut session, "SET SESSION mydb_buffer_pool_pages = 8")
+        .execute_with_session(&mut session, "SET SESSION wb_buffer_pool_pages = 8")
         .unwrap_err();
 
     assert_eq!(err.code(), 1229);
@@ -2499,7 +2499,7 @@ fn performance_schema_core_tables_are_queryable() {
 
     // `@@performance_schema` reports 1 since PS tables carry real data.
     // (MySQL convention: SHOW VARIABLES renders bool as ON/OFF; the
-    // `@@var` form returns the underlying 1/0 — matching mydb's
+    // `@@var` form returns the underlying 1/0 — matching wodenbase's
     // sysvar registry.)
     let QueryResponse::ResultSet(ps) = engine
         .execute_with_session(&mut s, "SELECT @@performance_schema")
@@ -2569,7 +2569,7 @@ fn performance_schema_setup_tables_are_writable() {
             &mut s,
             "INSERT INTO performance_schema.setup_objects \
              (OBJECT_TYPE,OBJECT_SCHEMA,OBJECT_NAME,ENABLED,TIMED) \
-             VALUES ('TABLE','mydb','t1','YES','YES')",
+             VALUES ('TABLE','wodenbase','t1','YES','YES')",
         )
         .unwrap();
     assert_eq!(count(&mut s, "setup_objects"), before + 1);
@@ -3258,10 +3258,10 @@ fn performance_schema_data_locks_reflect_held_locks() {
         !locks.rows.is_empty(),
         "held locks must appear in data_locks while the transaction is open"
     );
-    // Every row is a granted MYDB lock on the table we just updated, with a
+    // Every row is a granted WB lock on the table we just updated, with a
     // real transaction id.
     for r in &locks.rows {
-        assert_eq!(r[0], Value::String("MYDB".to_string()), "ENGINE");
+        assert_eq!(r[0], Value::String("WB".to_string()), "ENGINE");
         assert!(
             matches!(&r[1], Value::UInt(t) if *t > 0),
             "ENGINE_TRANSACTION_ID is a real txn id, got {:?}",
@@ -3391,7 +3391,7 @@ fn performance_schema_global_status_exposes_real_counters() {
         })
         .collect();
     // Counters with a genuine data source (process uptime + connection metrics +
-    // InnoDB-style buffer pool / log / row-lock counters + mydb-native
+    // InnoDB-style buffer pool / log / row-lock counters + wodenbase-native
     // transaction / WAL / plan-cache observability — P1-D2).
     for expected in [
         "Uptime",
@@ -3420,22 +3420,22 @@ fn performance_schema_global_status_exposes_real_counters() {
         "Innodb_row_lock_current_waits",
         "Innodb_row_lock_time",
         "Innodb_deadlocks",
-        "Mydb_active_transactions",
-        "Mydb_undo_bytes",
-        "Mydb_undo_records",
-        "Mydb_wal_bytes",
-        "Mydb_wal_syncs",
-        "Mydb_checkpoints_total",
-        "Mydb_buffer_pool_evictions",
-        "Mydb_plan_cache_hits",
-        "Mydb_plan_cache_misses",
-        "Mydb_txn_admission_waits",
-        "Mydb_txn_admission_wait_us",
-        "Mydb_mixed_admission_waits",
-        "Mydb_mixed_admission_wait_us",
-        "Mydb_parallel_read_pressure_entries",
-        "Mydb_parallel_read_pressure_suppressed_rw_txn",
-        "Mydb_parallel_read_pressure_active",
+        "Wb_active_transactions",
+        "Wb_undo_bytes",
+        "Wb_undo_records",
+        "Wb_wal_bytes",
+        "Wb_wal_syncs",
+        "Wb_checkpoints_total",
+        "Wb_buffer_pool_evictions",
+        "Wb_plan_cache_hits",
+        "Wb_plan_cache_misses",
+        "Wb_txn_admission_waits",
+        "Wb_txn_admission_wait_us",
+        "Wb_mixed_admission_waits",
+        "Wb_mixed_admission_wait_us",
+        "Wb_parallel_read_pressure_entries",
+        "Wb_parallel_read_pressure_suppressed_rw_txn",
+        "Wb_parallel_read_pressure_active",
     ] {
         assert!(
             names.contains(&expected),
@@ -3991,7 +3991,7 @@ fn shutdown_runs_final_checkpoint() {
             .collect::<Vec<_>>()
     );
 
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected status result set");
     };
@@ -4011,7 +4011,7 @@ fn alter_system_checkpoint_runs_checkpoint() {
     engine.execute("INSERT INTO t VALUES (1)").unwrap();
     engine.execute("ALTER SYSTEM CHECKPOINT").unwrap();
 
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected status result set");
     };
@@ -4040,7 +4040,7 @@ fn alter_system_flush_data_cache_evicts_unpinned_buffer_pages() {
     assert!(status.buffer_pool_flush_data_cache_pages > 0);
     assert!(status.buffer_pool_flush_data_cache_us > 0);
 
-    let QueryResponse::ResultSet(rows) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap() else {
+    let QueryResponse::ResultSet(rows) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap() else {
         panic!("expected status result set");
     };
     for metric in [
@@ -4051,7 +4051,7 @@ fn alter_system_flush_data_cache_evicts_unpinned_buffer_pages() {
             rows.rows
                 .iter()
                 .any(|row| row[1] == Value::String(metric.into())),
-            "information_schema.MYDB_ENGINE_STATUS should expose {metric}"
+            "information_schema.WB_ENGINE_STATUS should expose {metric}"
         );
     }
 }
@@ -4109,7 +4109,7 @@ fn show_engine_status_exposes_connection_management_metrics() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
 
-    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(status) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected status result set");
     };
@@ -4136,7 +4136,7 @@ fn show_engine_status_exposes_connection_management_metrics() {
                 .rows
                 .iter()
                 .any(|row| row[1] == Value::String(metric.into())),
-            "information_schema.MYDB_ENGINE_STATUS should expose {metric}"
+            "information_schema.WB_ENGINE_STATUS should expose {metric}"
         );
     }
 }

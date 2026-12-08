@@ -1,6 +1,6 @@
 # Security Deployment
 
-MyDB is a public preview for controlled evaluation. See the
+wodenbase is a public preview for controlled evaluation. See the
 [Feature Overview](feature-overview.md) for release maturity. Keep the default quick-start
 commands unchanged: the MySQL listener binds all IPv4 interfaces on port 8738.
 Account matching and listener binding are separate controls. A fresh root account
@@ -8,7 +8,7 @@ accepts loopback connections; Docker bridge connections need a separate account.
 
 ## Initialize and connect
 
-Set MYDB_ROOT_PASSWORD through a protected environment on the first start of a
+Set WB_ROOT_PASSWORD through a protected environment on the first start of a
 fresh data directory. It does not change existing passwords. Use ALTER USER for
 an initialized account. Configure a persistent certificate/key and
 `require_secure_transport=ON`; connect with VERIFY_IDENTITY and the issuing CA.

@@ -122,7 +122,7 @@ pub(crate) struct HnswChunkBuildStats {
 }
 
 /// Whether SQ8 graph-navigation quantization is enabled for the paged cold
-/// build. Mirrors the in-memory backend's `MYDB_HNSW_QUANTIZE` toggle (default
+/// build. Mirrors the in-memory backend's `WB_HNSW_QUANTIZE` toggle (default
 /// on); only ever consulted for the L2 metric.
 fn paged_quant_enabled() -> bool {
     #[cfg(not(test))]
@@ -138,13 +138,13 @@ fn paged_quant_enabled_uncached() -> bool {
     super::hnsw_core::quant_enabled_uncached()
 }
 
-/// `MYDB_HNSW_NAV_CODE=0` keeps FLOAT32 indexes that fail global SQ8
+/// `WB_HNSW_NAV_CODE=0` keeps FLOAT32 indexes that fail global SQ8
 /// calibration on exact navigation instead of a per-dimension scan code.
 fn navigation_code_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_HNSW_NAV_CODE").as_deref(),
+            std::env::var("WB_HNSW_NAV_CODE").as_deref(),
             Ok("0" | "off" | "OFF" | "false" | "FALSE")
         )
     })
@@ -305,7 +305,7 @@ impl QueryNavCache {
     }
 
     pub(crate) fn with_capacity(max_k: usize, entries: usize) -> Self {
-        let enabled = crate::startup_config::var("MYDB_HNSW_QUERY_MEMO")
+        let enabled = crate::startup_config::var("WB_HNSW_QUERY_MEMO")
             .ok()
             .and_then(|value| crate::util::env::parse_bool(&value))
             .unwrap_or(true);
@@ -2201,7 +2201,7 @@ impl PagedHnsw {
         let dim = (meta.dim as usize).max(1);
         // Byte budget for the build-time resident vector cache (default 256
         // MiB), translated to a max entry count for this index's dimension.
-        let cache_mb: usize = std::env::var("MYDB_HNSW_BUILD_CACHE_MB")
+        let cache_mb: usize = std::env::var("WB_HNSW_BUILD_CACHE_MB")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(256);
@@ -2430,7 +2430,7 @@ impl PagedHnsw {
     }
 
     pub(crate) fn query_navigation_limit_bytes() -> usize {
-        std::env::var("MYDB_HNSW_QUERY_CACHE_MB")
+        std::env::var("WB_HNSW_QUERY_CACHE_MB")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .map(|mb| mb.saturating_mul(1024 * 1024))
@@ -2907,7 +2907,7 @@ impl PagedHnsw {
         graph: &HnswIndex,
         threads: usize,
     ) -> Result<(), QueryError> {
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let started = std::time::Instant::now();
         self.file.bulk_build_direct_parallel(
             graph.build_node_count(),
@@ -2937,7 +2937,7 @@ impl PagedHnsw {
     where
         F: FnMut(usize, RowId, &mut Vec<f32>) -> Result<(), QueryError>,
     {
-        let timing = std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok();
+        let timing = std::env::var("WB_HNSW_BUILD_TIMING").is_ok();
         let started = std::time::Instant::now();
         self.file.bulk_build_direct(
             graph.build_node_count(),
@@ -4274,7 +4274,7 @@ impl PagedHnsw {
     ) -> Result<VecId, QueryError> {
         if vector.len() != self.dim() {
             return Err(crate::storage::error(
-                crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                 format!(
                     "HNSW vector dimension mismatch: expected {}, got {}",
                     self.dim(),
@@ -4537,7 +4537,7 @@ impl PagedHnsw {
             return Ok(());
         }
         let dim = self.dim();
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!(
                 "[paged] chunk append: rows={} nodes={} private={:?}",
                 n,
@@ -4571,7 +4571,7 @@ impl PagedHnsw {
         // reads miss across chunk boundaries. The chunk budget includes f32.
         let rows: &[(RowId, Vec<f32>)] = rows;
         let arena = Arc::new(arena);
-        if std::env::var("MYDB_HNSW_BUILD_TIMING").is_ok() {
+        if std::env::var("WB_HNSW_BUILD_TIMING").is_ok() {
             eprintln!(
                 "[paged] chunk link: nodes={} private={:?}",
                 self.node_count(),
@@ -4628,7 +4628,7 @@ impl PagedHnsw {
                         first_error.get_or_insert(
                             crate::error::catalog::ER_UNKNOWN_ERROR.diagnostic(
                                 "Unknown error",
-                                "MYDB-DIAG-HNSW-WORKER-PANIC",
+                                "WB-DIAG-HNSW-WORKER-PANIC",
                                 "HNSW chunked build worker panicked",
                             ),
                         );

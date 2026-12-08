@@ -36,7 +36,7 @@ Result:
 ## Notes
 
 - See [temporal inputs and precision](README.md#temporal-inputs-and-precision) for SQL mode, input conversion, fractional seconds, and range diagnostics.
-- mydb supports nonnegative epoch seconds through `253402300799.999999`
+- wodenbase supports nonnegative epoch seconds through `253402300799.999999`
   (`9999-12-31 23:59:59.999999` UTC). A TIMESTAMP argument is already UTC;
   DATETIME and text arguments use the session time zone. Exact decimal output
   preserves microseconds. Out-of-range datetime arguments return zero.

@@ -23,13 +23,13 @@ fn require(condition: bool, message: &str) -> Result<()> {
 fn connect() -> Result<Conn> {
     Ok(Conn::new(
         OptsBuilder::new()
-            .ip_or_hostname(Some(env_or("MYDB_HOST", "127.0.0.1")))
-            .tcp_port(env_or("MYDB_PORT", "8738").parse()?)
-            .user(Some(env_or("MYDB_USER", "root")))
-            .pass(Some(env_or("MYDB_PASSWORD", "root")))
-            .db_name(Some(env_or("MYDB_DB", "test")))
+            .ip_or_hostname(Some(env_or("WB_HOST", "127.0.0.1")))
+            .tcp_port(env_or("WB_PORT", "8738").parse()?)
+            .user(Some(env_or("WB_USER", "root")))
+            .pass(Some(env_or("WB_PASSWORD", "root")))
+            .db_name(Some(env_or("WB_DB", "test")))
             .prefer_socket(false)
-            // Local examples accept mydb's temporary self-signed certificate and require TLS.
+            // Local examples accept wodenbase's temporary self-signed certificate and require TLS.
             .ssl_opts(Some(
                 SslOpts::default()
                     .with_danger_accept_invalid_certs(true)

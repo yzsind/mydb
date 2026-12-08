@@ -1,6 +1,6 @@
 # Reporting Issues
 
-Report bugs at [MyDB GitHub Issues](https://github.com/yzsind/mydb/issues).
+Report bugs at [wodenbase GitHub Issues](https://github.com/yzsind/mydb/issues).
 Search existing issues first, then open one issue per problem with a descriptive
 title. Reports may be written in English or Chinese.
 
@@ -8,7 +8,7 @@ title. Reports may be written in English or Chinese.
 
 Every bug report must include:
 
-- **Exact MyDB version:** release version and package or container image used.
+- **Exact wodenbase version:** release version and package or container image used.
   For a source build, include the Git commit (`git rev-parse HEAD`), build command,
   enabled Cargo features, and any local changes. Include `SELECT VERSION();`
   output if the server can accept connections; otherwise use the package or build
@@ -63,7 +63,7 @@ reproduction scripts and logs if they are too large to include inline.
 ### Summary
 Describe the problem and its impact.
 
-### MyDB version
+### wodenbase version
 Release/package/container image:
 Git commit, build command, Cargo features, and local changes (source builds):
 SELECT VERSION() output (if available):

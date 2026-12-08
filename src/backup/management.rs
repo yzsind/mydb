@@ -384,7 +384,7 @@ pub(crate) fn export(
         write_sync(&root.join(name), b"")?;
     }
     let mut private_header = source.header.clone();
-    private_header.format = "MYDB_PRIVATE_EXPORT/1".into();
+    private_header.format = "WB_PRIVATE_EXPORT/1".into();
     write_sync(&root.join("repository.json"), &json(&private_header)?)?;
     write_sync(
         &root.join("catalog/CURRENT"),
@@ -837,10 +837,10 @@ pub(crate) fn import_with_resume(
                     unexpected.remove(&format!("bases/{}/{name}", base.id));
                 }
                 for name in [
-                    "mydb-snapshot.json",
-                    "mydb-snapshot.id",
-                    "mydb-image-mode.json",
-                    "system/mydb.lock",
+                    "wodenbase-snapshot.json",
+                    "wodenbase-snapshot.id",
+                    "wodenbase-image-mode.json",
+                    "system/wodenbase.lock",
                 ] {
                     unexpected.remove(&format!("bases/{}/data/{name}", base.id));
                 }

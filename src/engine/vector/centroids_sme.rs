@@ -8,16 +8,16 @@ std::arch::global_asm!(
     r#"
     .text
     .p2align 2
-    .globl _mydb_ivf_sme_lanes
-_mydb_ivf_sme_lanes:
+    .globl _wb_ivf_sme_lanes
+_wb_ivf_sme_lanes:
     .arch_extension sme
     rdsvl x0, #1
     lsr x0, x0, #2
     ret
 
     .p2align 2
-    .globl _mydb_ivf_sme_dot
-_mydb_ivf_sme_dot:
+    .globl _wb_ivf_sme_dot
+_wb_ivf_sme_dot:
     .arch_extension sme
     // Private non-streaming entry: Rust has no live ZA state. SMSTART clears
     // the Z aliases of the callee-saved D8-D15, so preserve them explicitly.
@@ -60,8 +60,8 @@ _mydb_ivf_sme_dot:
 );
 
 unsafe extern "C" {
-    fn mydb_ivf_sme_lanes() -> usize;
-    fn mydb_ivf_sme_dot(
+    fn wb_ivf_sme_lanes() -> usize;
+    fn wb_ivf_sme_dot(
         rows: *const f32,
         centers: *const f32,
         dim: usize,
@@ -97,7 +97,7 @@ impl SmeCenters {
             return None;
         }
         // SAFETY: Darwin advertises and manages SME F32 state.
-        let lanes = unsafe { mydb_ivf_sme_lanes() };
+        let lanes = unsafe { wb_ivf_sme_lanes() };
         if !(4..=64).contains(&lanes) {
             return None;
         }
@@ -133,7 +133,7 @@ impl SmeCenters {
         // SAFETY: preparation proved SME support and the slices bound every
         // panel load/store, including padded rows and centroids.
         unsafe {
-            mydb_ivf_sme_dot(
+            wb_ivf_sme_dot(
                 packed.as_ptr(),
                 self.data.as_ptr(),
                 dim,

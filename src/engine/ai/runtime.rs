@@ -831,12 +831,12 @@ fn runtime() -> Result<&'static Runtime, QueryError> {
                 .map_err(|error| error.to_string())?;
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .thread_name("mydb-ai-io")
+                .thread_name("wodenbase-ai-io")
                 .enable_all()
                 .build()
                 .map(|rt| Runtime {
                     rt,
-                    max_inflight: env_limit("MYDB_AI_MAX_INFLIGHT", 32).min(256),
+                    max_inflight: env_limit("WB_AI_MAX_INFLIGHT", 32).min(256),
                     clients: tokio::sync::Mutex::new(HashMap::new()),
                 })
                 .map_err(|_| "cannot start AI runtime".into())
@@ -1208,7 +1208,7 @@ fn start_pending(
     }
     let runtime = runtime()?;
     let limit =
-        env_limit("MYDB_AI_MAX_QUEUE", 128).saturating_add(env_limit("MYDB_AI_MAX_INFLIGHT", 32));
+        env_limit("WB_AI_MAX_QUEUE", 128).saturating_add(env_limit("WB_AI_MAX_INFLIGHT", 32));
     PENDING
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             n.checked_add(1).filter(|v| *v <= limit)
@@ -2250,7 +2250,7 @@ pub(crate) fn admit_coordinator() -> Result<tokio::sync::OwnedSemaphorePermit, Q
     ADMISSION
         .get_or_init(|| {
             Arc::new(tokio::sync::Semaphore::new(
-                env_limit("MYDB_AI_MAX_QUEUE", 128) + 8,
+                env_limit("WB_AI_MAX_QUEUE", 128) + 8,
             ))
         })
         .clone()

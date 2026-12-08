@@ -41,7 +41,7 @@ impl Hasher for PrehashedU64Hasher {
 
 type PrehashedU64Map<V> = hashbrown::HashMap<u64, V, BuildHasherDefault<PrehashedU64Hasher>>;
 
-/// Default per-column TOP-K size. Overridable via `MYDB_ANALYZE_TOPK`.
+/// Default per-column TOP-K size. Overridable via `WB_ANALYZE_TOPK`.
 pub(crate) const TOP_VALUE_LIMIT_DEFAULT: usize = 128;
 pub(crate) const ANALYZE_EXACT_ROW_LIMIT: u64 = 4096;
 /// Distinct sketch size. NOT a GUC: the sample-merge invariant (HLL-style
@@ -61,7 +61,7 @@ const ANALYZE_RANDOM_SAMPLE_THRESHOLD_BYTES_DEFAULT: u64 = 64 * 1024 * 1024;
 // remains a separate synchronous full-heap pass, so reducing the statistics
 // sample changes neither visibility coverage nor data-skipping correctness.
 // Both remain
-// operator-overridable through MYDB_ANALYZE_SAMPLE_{THRESHOLD_MB,PAGES}.
+// operator-overridable through WB_ANALYZE_SAMPLE_{THRESHOLD_MB,PAGES}.
 const ANALYZE_RANDOM_SAMPLE_BLOCKS_DEFAULT: usize = 512;
 /// Approximate TOP-K is substantially more expensive than the KMV and
 /// min/max summaries because it probes and occasionally maintains a hash map
@@ -81,24 +81,24 @@ fn env_usize(key: &str, default: usize, min: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// Per-column TOP-K size (`MYDB_ANALYZE_TOPK`, >= 1).
+/// Per-column TOP-K size (`WB_ANALYZE_TOPK`, >= 1).
 pub(crate) fn top_value_limit() -> usize {
     static V: OnceLock<usize> = OnceLock::new();
-    *V.get_or_init(|| env_usize("MYDB_ANALYZE_TOPK", TOP_VALUE_LIMIT_DEFAULT, 1))
+    *V.get_or_init(|| env_usize("WB_ANALYZE_TOPK", TOP_VALUE_LIMIT_DEFAULT, 1))
 }
 
-/// Equi-depth histogram bucket count (`MYDB_HISTOGRAM_BUCKETS`, >= 1).
+/// Equi-depth histogram bucket count (`WB_HISTOGRAM_BUCKETS`, >= 1).
 fn histogram_bucket_count() -> usize {
     static V: OnceLock<usize> = OnceLock::new();
-    *V.get_or_init(|| env_usize("MYDB_HISTOGRAM_BUCKETS", HISTOGRAM_BUCKET_COUNT_DEFAULT, 1))
+    *V.get_or_init(|| env_usize("WB_HISTOGRAM_BUCKETS", HISTOGRAM_BUCKET_COUNT_DEFAULT, 1))
 }
 
-/// Random-sampling page budget (`MYDB_ANALYZE_SAMPLE_PAGES`, >= 1).
+/// Random-sampling page budget (`WB_ANALYZE_SAMPLE_PAGES`, >= 1).
 fn analyze_random_sample_blocks() -> usize {
     static V: OnceLock<usize> = OnceLock::new();
     *V.get_or_init(|| {
         env_usize(
-            "MYDB_ANALYZE_SAMPLE_PAGES",
+            "WB_ANALYZE_SAMPLE_PAGES",
             ANALYZE_RANDOM_SAMPLE_BLOCKS_DEFAULT,
             1,
         )
@@ -106,11 +106,11 @@ fn analyze_random_sample_blocks() -> usize {
 }
 
 /// Byte threshold above which ANALYZE switches to random sampling
-/// (`MYDB_ANALYZE_SAMPLE_THRESHOLD_MB`).
+/// (`WB_ANALYZE_SAMPLE_THRESHOLD_MB`).
 fn analyze_random_sample_threshold_bytes() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_ANALYZE_SAMPLE_THRESHOLD_MB")
+        std::env::var("WB_ANALYZE_SAMPLE_THRESHOLD_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(|mb| mb.saturating_mul(1024 * 1024))
@@ -127,7 +127,7 @@ fn analyze_top_value_candidates() -> usize {
 fn histogram_min_distinct() -> usize {
     // Raising the persisted heavy-hitter budget must not suppress histograms
     // for ordinary medium-NDV columns. Keep the historical 32-value ceiling;
-    // a deliberately smaller MYDB_ANALYZE_TOPK may still lower the threshold.
+    // a deliberately smaller WB_ANALYZE_TOPK may still lower the threshold.
     top_value_limit().min(16) * 2
 }
 

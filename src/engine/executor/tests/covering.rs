@@ -1401,7 +1401,7 @@ fn explain_tree_for_ungrouped_count_drops_temporary_qualifier() {
     // MySQL's `format=tree` writes "Aggregate using temporary" only
     // when the aggregate materialises a hash table for grouping. An
     // ungrouped aggregate (no GROUP BY) emits exactly one row, so
-    // mydb should also drop the qualifier and report rows=1 — the
+    // wodenbase should also drop the qualifier and report rows=1 — the
     // earlier behaviour reported "Aggregate using temporary
     // (... rows=N*0.25)" which leaked into downstream cost estimates.
     let (_dir, engine) = open_engine();

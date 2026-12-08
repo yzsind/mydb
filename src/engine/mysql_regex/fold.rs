@@ -101,7 +101,7 @@ pub(super) struct Plan {
 
 pub(super) fn prepare(pattern: &str, insensitive: bool) -> Option<Plan> {
     let mut ast = ast::parse::Parser::new().parse(pattern).ok()?;
-    let mut prefix = "__mydb_full_fold_".to_owned();
+    let mut prefix = "__wb_full_fold_".to_owned();
     while pattern.contains(&prefix) {
         prefix.push('_');
     }

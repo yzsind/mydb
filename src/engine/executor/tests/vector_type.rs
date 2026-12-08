@@ -100,7 +100,7 @@ fn explain_mentions_vector_index(engine: &StorageQueryEngine, query: &str) -> bo
 /// disabled and *keep* it disabled until the returned guard drops.
 /// Required because `StorageQueryEngine::execute` instantiates a fresh
 /// `SessionContext::default()` per call, so a one-shot
-/// `SET SESSION mydb_hnsw_brute_threshold = 0` would not survive across
+/// `SET SESSION wb_hnsw_brute_threshold = 0` would not survive across
 /// statements. The env-var override is honoured by
 /// `SessionSysVarState::default`.
 fn open_hnsw_test_engine(dir: &std::path::Path) -> HnswTestEngine {
@@ -117,8 +117,8 @@ fn open_strict_hnsw_test_engine(dir: &std::path::Path) -> HnswTestEngine {
 
 fn disable_brute_fallback_env() -> HnswEnv {
     HnswEnv::set(&[
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ])
 }
 
@@ -481,7 +481,7 @@ fn dot_index_supports_pgvector_and_max_inner_product_ordering() {
 
 #[test]
 fn auto_parameterized_knn_limit_keeps_constant_offset_in_runtime_k() {
-    let _auto = HnswEnv::set(&[("MYDB_AUTO_PARAMETERIZE", "select")]);
+    let _auto = HnswEnv::set(&[("WB_AUTO_PARAMETERIZE", "select")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -950,17 +950,17 @@ fn find_hnsw_files(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn hnsw_persisted_after_checkpoint_loads_on_restart() {
     // `.hnsw` checkpoint-snapshot persistence is memory-backend only; pin it.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     // Force opportunistic persist on every checkpoint regardless of how few
     // rows we inserted (default dirty-ratio gate is 10%, which a 20-row
     // table with 20 inserts trivially clears, but spelling it out keeps the
     // test robust to future default tweaks). Also disable the M5.3 brute
     // fallback so the post-restart KNN keeps asserting on the HNSW path.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 4;
@@ -992,7 +992,7 @@ fn hnsw_persisted_after_checkpoint_loads_on_restart() {
     );
     let snapshot_bytes = std::fs::read(&snapshots[0]).unwrap();
     // Header sanity: magic "HNW1" + version 2 in little-endian.
-    assert_eq!(&snapshot_bytes[..8], b"MYDBIDX2");
+    assert_eq!(&snapshot_bytes[..8], b"WBIDX2\0\0");
     assert_eq!(&snapshot_bytes[44..48], b"1WNH"); // "HNW1" little-endian: 0x484E5731 → 31 57 4E 48 → reversed string
     assert_eq!(
         u16::from_le_bytes(snapshot_bytes[48..50].try_into().unwrap()),
@@ -1018,11 +1018,11 @@ fn switching_vector_backend_requires_drop_and_create() {
     let dir = tempfile::tempdir().unwrap();
     {
         let _memory = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", "memory"),
-            ("MYDB_HNSW_PERSIST", "on"),
-            ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0"),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", "memory"),
+            ("WB_HNSW_PERSIST", "on"),
+            ("WB_HNSW_PERSIST_DIRTY_RATIO", "0"),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let engine = open_strict_test_engine(dir.path());
         engine
@@ -1040,9 +1040,9 @@ fn switching_vector_backend_requires_drop_and_create() {
     }
     {
         let _paged = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", "paged"),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-            ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+            ("WB_VECTOR_STORAGE", "paged"),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
         ]);
         let engine = open_strict_test_engine(dir.path());
         let err = engine
@@ -1063,12 +1063,12 @@ fn hnsw_catch_up_picks_up_rows_inserted_after_persist() {
     // catch-up walk must add them to the loaded graph so KNN still sees
     // every row.
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
         // M5.3 — keep the post-restart KNN on the HNSW path.
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 4;
@@ -1109,13 +1109,13 @@ fn hnsw_catch_up_picks_up_rows_inserted_after_persist() {
 fn hnsw_corrupt_snapshot_returns_error_and_preserves_evidence() {
     // `.hnsw` snapshot semantics are memory-backend only; pin the backend so
     // this test is independent of the default (paged has no snapshot file).
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
         // M5.3 — keep the post-restart KNN on the HNSW path.
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 4;
@@ -1154,9 +1154,9 @@ fn hnsw_corrupt_snapshot_returns_error_and_preserves_evidence() {
 fn hnsw_persist_disable_cannot_remove_required_durability() {
     // `.hnsw` snapshot toggling is memory-backend only; pin the backend so the
     // assertion tests what it claims (paged is WAL-durable regardless).
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     // The obsolete environment flag cannot disable required index snapshots.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_PERSIST", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_PERSIST", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 4;
     let n = 10;
@@ -1175,7 +1175,7 @@ fn hnsw_persist_disable_cannot_remove_required_durability() {
     }
     assert!(
         !find_hnsw_files(dir.path()).is_empty(),
-        "MYDB_HNSW_PERSIST=off cannot disable mandatory persistent objects"
+        "WB_HNSW_PERSIST=off cannot disable mandatory persistent objects"
     );
 
     // Reopen still works via the rebuild fallback.
@@ -1192,10 +1192,10 @@ fn hnsw_persist_disable_cannot_remove_required_durability() {
 #[test]
 fn hnsw_drop_index_removes_snapshot_file() {
     // `.hnsw` snapshot is memory-backend only; pin the backend.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 3;
@@ -1235,16 +1235,16 @@ fn hnsw_drop_index_removes_snapshot_file() {
 #[test]
 fn hnsw_drop_table_removes_snapshot_file() {
     // `.hnsw` snapshot is memory-backend only; pin the backend.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine
         .execute("CREATE TABLE items (id INT PRIMARY KEY, emb VECTOR(3) NOT NULL)")
@@ -1279,8 +1279,8 @@ fn hnsw_drop_table_removes_snapshot_file() {
 fn hnsw_eager_preload_warms_graph_at_startup() {
     // M5.3 — keep KNN on the HNSW path even at this fixture's row count.
     let _env_outer = HnswEnv::set(&[
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 4;
@@ -1288,8 +1288,8 @@ fn hnsw_eager_preload_warms_graph_at_startup() {
     let vectors = gen_vectors(n, dim, 0x5555_4444_3333_2222);
     {
         let _env = HnswEnv::set(&[
-            ("MYDB_HNSW_PERSIST", "on"),
-            ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+            ("WB_HNSW_PERSIST", "on"),
+            ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
         ]);
         let engine = open_strict_test_engine(dir.path());
         engine
@@ -1305,7 +1305,7 @@ fn hnsw_eager_preload_warms_graph_at_startup() {
     // Check the graph before any SQL accessor can load the lazy descriptor.
     // Then verify KNN results against brute force. Corrupt/absent snapshot
     // fallback is covered by the separate persistence tests above.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_PERSIST", "on"), ("MYDB_HNSW_PRELOAD", "eager")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_PERSIST", "on"), ("WB_HNSW_PRELOAD", "eager")]);
     let reopened = open_strict_test_engine(dir.path());
     assert_eq!(
         reopened
@@ -1338,7 +1338,7 @@ fn hnsw_create_index_on_populated_table_builds_graph_eagerly() {
     // "CREATE INDEX takes effect immediately": building the index on a table
     // that already holds rows must warm the HNSW graph at DDL time, so the
     // first KNN query doesn't pay the cold-build cost. We assert the graph is
-    // warm *without* running any query first (default MYDB_HNSW_BUILD_ON_DDL).
+    // warm *without* running any query first (default WB_HNSW_BUILD_ON_DDL).
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1410,7 +1410,7 @@ fn hnsw_create_index_on_empty_table_is_finalized_and_survives_restart() {
 #[test]
 fn hnsw_build_disable_cannot_publish_an_unpersisted_index() {
     // The obsolete flag cannot publish an index without its durable structure.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1447,9 +1447,9 @@ fn hnsw_delete_tombstones_warm_graph() {
     // DELETE must mark every node keyed by the dropped row_id as a
     // tombstone: `stale_count` rises, `live` falls, `node_count` stays
     // the same (graph rebuild is deferred to the next checkpoint).
-    // MYDB_HNSW_COMPACT_DISABLE pins the tombstones in place so the
+    // WB_HNSW_COMPACT_DISABLE pins the tombstones in place so the
     // assertions are stable regardless of which checkpoints fire.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_COMPACT_DISABLE", "1")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_COMPACT_DISABLE", "1")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1493,7 +1493,7 @@ fn hnsw_delete_tombstones_warm_graph() {
 
 #[test]
 fn vector_delete_maintenance_obeys_rollback_savepoint_xa_and_autocommit() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_COMPACT_DISABLE", "1")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_COMPACT_DISABLE", "1")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1555,7 +1555,7 @@ fn vector_delete_maintenance_obeys_rollback_savepoint_xa_and_autocommit() {
     // Autocommit DELETE is applied at its commit hook.
     engine.execute("DELETE FROM items WHERE id=3").unwrap();
     assert_eq!(hnsw_stats(&engine), Some((4, 3, 1)));
-    let status = rows(&engine, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS");
+    let status = rows(&engine, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS");
     assert!(status.iter().any(|r| {
         r[1].to_display_string() == "hnsw_tombstones_rolled_back"
             && r[2].to_display_string().parse::<u64>().unwrap_or(0) >= 3
@@ -1564,7 +1564,7 @@ fn vector_delete_maintenance_obeys_rollback_savepoint_xa_and_autocommit() {
 
 #[test]
 fn hnsw_update_marks_old_node_and_adds_new() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_COMPACT_DISABLE", "1")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_COMPACT_DISABLE", "1")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1608,7 +1608,7 @@ fn hnsw_update_marks_old_node_and_adds_new() {
 
 #[test]
 fn hnsw_update_unchanged_vector_does_not_tombstone() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_COMPACT_DISABLE", "1")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_COMPACT_DISABLE", "1")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -1644,12 +1644,12 @@ fn hnsw_update_unchanged_vector_does_not_tombstone() {
 fn hnsw_compaction_triggers_at_ratio_during_checkpoint() {
     // Compaction (tombstone-stat gating) is a memory-backend behaviour; the
     // paged backend leaves tombstones in place. Pin the backend.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     // Aggressive ratio gate (1%): any tombstone triggers compaction.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"), // isolate compaction from persist
-        ("MYDB_HNSW_COMPACT_RATIO", "0.01"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "0"),
+        ("WB_HNSW_PERSIST", "off"), // isolate compaction from persist
+        ("WB_HNSW_COMPACT_RATIO", "0.01"),
+        ("WB_HNSW_COMPACT_DISABLE", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -1698,11 +1698,11 @@ fn hnsw_compaction_triggers_at_ratio_during_checkpoint() {
 #[test]
 fn hnsw_compaction_disabled_keeps_tombstones() {
     // Even with a 0% ratio gate, compaction must skip when explicitly
-    // disabled via `MYDB_HNSW_COMPACT_DISABLE=1`.
+    // disabled via `WB_HNSW_COMPACT_DISABLE=1`.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_COMPACT_RATIO", "0.0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_COMPACT_RATIO", "0.0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -1726,7 +1726,7 @@ fn hnsw_compaction_disabled_keeps_tombstones() {
         .unwrap();
     engine.checkpoint().unwrap();
     let (nodes, live, stale) = hnsw_stats(&engine).unwrap();
-    assert_eq!(stale, 3, "MYDB_HNSW_COMPACT_DISABLE pins tombstones");
+    assert_eq!(stale, 3, "WB_HNSW_COMPACT_DISABLE pins tombstones");
     assert_eq!(live, 7);
     assert_eq!(nodes, 10);
 }
@@ -1734,13 +1734,13 @@ fn hnsw_compaction_disabled_keeps_tombstones() {
 #[test]
 fn hnsw_compaction_absolute_gate_independently_of_ratio() {
     // Compaction gating is memory-backend behaviour; pin the backend.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     // Ratio gate set unreachably high so only the absolute gate
-    // (`MYDB_HNSW_COMPACT_ABSOLUTE=1`) can fire compaction.
+    // (`WB_HNSW_COMPACT_ABSOLUTE=1`) can fire compaction.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_COMPACT_RATIO", "2.0"),
-        ("MYDB_HNSW_COMPACT_ABSOLUTE", "1"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_COMPACT_RATIO", "2.0"),
+        ("WB_HNSW_COMPACT_ABSOLUTE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -1821,7 +1821,7 @@ fn knn_recall_vs_bruteforce(
 fn cosine_hnsw_parallel_registry_scan_covers_rows_and_rejects_zero_vectors() {
     // 960-d rows stay inline at ~3 per page, so 400 rows span well over the
     // 64-page threshold of the parallel registry scan.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_THREADS", "4")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_THREADS", "4")]);
     let dir = tempfile::tempdir().unwrap();
     // Strict durability takes the direct offline scan used in production.
     let engine = open_strict_hnsw_test_engine(dir.path());
@@ -1857,7 +1857,7 @@ fn cosine_hnsw_parallel_registry_scan_covers_rows_and_rejects_zero_vectors() {
 
 #[test]
 fn native_cosine_bulk_creation_rejects_existing_int8_zero_rows() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_THREADS", "4")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_THREADS", "4")]);
     std::fs::create_dir_all("/tmp/mydb").unwrap();
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_hnsw_test_engine(dir.path());
@@ -1887,7 +1887,7 @@ fn native_cosine_bulk_creation_rejects_existing_int8_zero_rows() {
 
 #[test]
 fn hnsw_parallel_build_matches_brute_force_recall() {
-    // M4: with MYDB_HNSW_BUILD_THREADS>1 the cold-build path splits the
+    // M4: with WB_HNSW_BUILD_THREADS>1 the cold-build path splits the
     // heap into disjoint page ranges and concurrent workers each call
     // graph.insert(&self) under the M3 per-node latches. The resulting
     // graph topology depends on slab append order — which is now
@@ -1896,12 +1896,12 @@ fn hnsw_parallel_build_matches_brute_force_recall() {
     // recall test (`recall_matches_brute_force_l2`) which is the actual
     // user-visible guarantee.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_BUILD_ON_DDL", "off"),
-        ("MYDB_HNSW_BUILD_THREADS", "4"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_BUILD_ON_DDL", "off"),
+        ("WB_HNSW_BUILD_THREADS", "4"),
         // Force the parallel branch even on a small test heap so we
         // genuinely exercise std::thread::scope + per-node latches.
-        ("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
@@ -1954,9 +1954,9 @@ fn hnsw_build_threads_one_uses_serial_path_and_still_correct() {
     // Belt-and-braces: with threads=1 we must use the original serial
     // scan (no std::thread::scope spawn), and the build still works.
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_BUILD_THREADS", "1"),
-        ("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_BUILD_THREADS", "1"),
+        ("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
@@ -1989,13 +1989,13 @@ fn hnsw_build_threads_one_uses_serial_path_and_still_correct() {
 
 #[test]
 fn hnsw_build_threads_zero_falls_back_to_serial() {
-    // Empty / unparseable / zero MYDB_HNSW_BUILD_THREADS must take the
+    // Empty / unparseable / zero WB_HNSW_BUILD_THREADS must take the
     // serial path. Zero is reserved as "off"; an unparseable value
     // falls back to the auto default (>=1).
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_BUILD_THREADS", "0"),
-        ("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_BUILD_THREADS", "0"),
+        ("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
@@ -2021,7 +2021,7 @@ fn hnsw_build_threads_zero_falls_back_to_serial() {
 #[test]
 fn hnsw_parallel_build_picks_up_persisted_snapshot_delta() {
     // `.hnsw` snapshot + catch-up is memory-backend only; pin the backend.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     // Composes M1 + M4: a persisted .hnsw snapshot pins half the rows,
     // and the catch-up walk for the other half runs through the
     // parallel page-range workers. The graph after warm must contain
@@ -2029,10 +2029,10 @@ fn hnsw_parallel_build_picks_up_persisted_snapshot_delta() {
     // being re-inserted by the parallel pass (the `known` dedup set
     // is shared across workers as a &HashSet<RowId>).
     let _env = HnswEnv::set(&[
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
-        ("MYDB_HNSW_BUILD_THREADS", "4"),
-        ("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_BUILD_THREADS", "4"),
+        ("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 6;
@@ -2092,7 +2092,7 @@ fn hnsw_parallel_build_picks_up_persisted_snapshot_delta() {
 // M5 — query path completions (docs/hnsw-production-design.md §M5).
 // =============================================================================
 
-/// M5.1 — `mydb_hnsw_ef_search` session variable advertises through the
+/// M5.1 — `wb_hnsw_ef_search` session variable advertises through the
 /// sysvar registry with the documented default, and round-trips through
 /// `SET SESSION` for runtime tuning.
 #[test]
@@ -2100,34 +2100,34 @@ fn m5_ef_search_sysvar_registered_with_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     // Default values from `SessionSysVarState::default()`.
-    assert_eq!(cell(&engine, "SELECT @@SESSION.mydb_hnsw_ef_search"), "64");
+    assert_eq!(cell(&engine, "SELECT @@SESSION.wb_hnsw_ef_search"), "64");
     assert_eq!(
-        cell(&engine, "SELECT @@SESSION.mydb_hnsw_ef_dynamic_factor"),
+        cell(&engine, "SELECT @@SESSION.wb_hnsw_ef_dynamic_factor"),
         "2"
     );
     assert_eq!(
-        cell(&engine, "SELECT @@SESSION.mydb_hnsw_iterative_scan"),
+        cell(&engine, "SELECT @@SESSION.wb_hnsw_iterative_scan"),
         "strict_order"
     );
     assert_eq!(
-        cell(&engine, "SELECT @@SESSION.mydb_hnsw_max_scan_tuples"),
+        cell(&engine, "SELECT @@SESSION.wb_hnsw_max_scan_tuples"),
         "20000"
     );
     assert_eq!(
-        cell(&engine, "SELECT @@SESSION.mydb_hnsw_brute_threshold"),
+        cell(&engine, "SELECT @@SESSION.wb_hnsw_brute_threshold"),
         "10000"
     );
     assert_eq!(
-        cell(&engine, "SELECT @@SESSION.mydb_hnsw_brute_filter_rows"),
+        cell(&engine, "SELECT @@SESSION.wb_hnsw_brute_filter_rows"),
         "1000"
     );
     // SET SESSION must update the visible value and reject obviously bad
     // values for the typed knobs.
     engine
-        .execute("SET SESSION mydb_hnsw_iterative_scan = 'relaxed_order'")
+        .execute("SET SESSION wb_hnsw_iterative_scan = 'relaxed_order'")
         .unwrap();
     assert!(engine
-        .execute("SET SESSION mydb_hnsw_iterative_scan = 'wrong'")
+        .execute("SET SESSION wb_hnsw_iterative_scan = 'wrong'")
         .is_err());
 }
 
@@ -2212,9 +2212,7 @@ fn m5_iterative_scan_strict_order_default_returns_full_topk() {
     // Tight base ef. Without iterative widening the residual filter could
     // drop below k=5. With strict_order (the default), we must still get
     // exactly 5 rows.
-    engine
-        .execute("SET SESSION mydb_hnsw_ef_search = 8")
-        .unwrap();
+    engine.execute("SET SESSION wb_hnsw_ef_search = 8").unwrap();
     let knn = "SELECT id FROM items WHERE tag = 1 ORDER BY DISTANCE(emb, '[0,0,0,0]') LIMIT 5";
     let got = id_list(&engine, knn);
     assert_eq!(got.len(), 5, "iterative scan must surface all 5 rows");
@@ -2267,7 +2265,7 @@ fn hnsw_topk_candidates_widen_for_snapshot_visibility_and_keep_transaction_delta
         engine
             .execute_with_session(
                 &mut snapshot,
-                &format!("SET SESSION mydb_hnsw_iterative_scan = '{policy}'"),
+                &format!("SET SESSION wb_hnsw_iterative_scan = '{policy}'"),
             )
             .unwrap();
         assert_eq!(
@@ -2282,7 +2280,7 @@ fn hnsw_topk_candidates_widen_for_snapshot_visibility_and_keep_transaction_delta
     engine
         .execute_with_session(
             &mut snapshot,
-            "SET SESSION mydb_hnsw_iterative_scan = 'strict_order'",
+            "SET SESSION wb_hnsw_iterative_scan = 'strict_order'",
         )
         .unwrap();
     engine.execute_with_session(&mut snapshot, "BEGIN").unwrap();
@@ -2339,7 +2337,7 @@ fn m5_brute_fallback_under_threshold_skips_hnsw() {
     // `NO_VECTOR_INDEX` forces brute even when the threshold is lowered
     // via env (which survives the per-`execute` `SessionContext::default()`
     // rebuild, unlike `SET SESSION`).
-    crate::util::env::with_vars(&[("MYDB_HNSW_BRUTE_THRESHOLD", Some("0"))], || {
+    crate::util::env::with_vars(&[("WB_HNSW_BRUTE_THRESHOLD", Some("0"))], || {
         // With threshold=0 the small-table gate no longer fires → HNSW is
         // back in play.
         assert!(explain_mentions_vector_index(&engine, knn));
@@ -2527,7 +2525,7 @@ fn m5_partitioned_table_dml_routes_to_matching_partition_graph() {
     assert_ne!(got, vec![99], "warm partition graph must reflect delete");
 }
 
-/// Run `sql` under an explicit `MYDB_VECTORIZED` mode, returning the first
+/// Run `sql` under an explicit `WB_VECTORIZED` mode, returning the first
 /// column of every row as a string (or the error message). `with_vec_mode`
 /// uses a thread-local override so it composes with the process-wide
 /// `OnceLock` mode cache — no env mutation, safe for parallel tests.
@@ -2680,11 +2678,11 @@ fn brute_knn_no_index_parallel_matches_bruteforce() {
     // dropping the per-worker page floor to 1. Multi-page + multi-core =>
     // the BruteTopK merge path is exercised; the result must still be exact.
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_VECTOR_BRUTE_MIN_PAGES_PER_WORKER", "1"),
         // On SME-capable ARM this exercises the production batch kernel; on
         // every other target the runtime capability check safely falls back.
-        ("MYDB_VECTOR_BRUTE_SME", "on"),
-        ("MYDB_VECTOR_BRUTE_SME_BATCH_ROWS", "64"),
+        ("WB_VECTOR_BRUTE_SME", "on"),
+        ("WB_VECTOR_BRUTE_SME_BATCH_ROWS", "64"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -2811,10 +2809,10 @@ fn brute_vector_bulk_reader_sees_dirty_updates_deletes_and_nulls() {
     assert_eq!(id_list(&engine, query), vec![1, 3]);
 }
 
-// ===================== Paged HNSW backend (MYDB_VECTOR_STORAGE=paged) ========
+// ===================== Paged HNSW backend (WB_VECTOR_STORAGE=paged) ========
 //
 // These exercise the buffer-pool-resident `.hvec` backend through the full SQL
-// engine, behind the `MYDB_VECTOR_STORAGE=paged` routing GUC. They assert the
+// engine, behind the `WB_VECTOR_STORAGE=paged` routing GUC. They assert the
 // paged graph answers KNN identically to brute force, is maintained on
 // DELETE/UPDATE, survives a restart purely from its durable on-disk graph
 // (no heap rebuild needed), and is reclaimed on DROP INDEX.
@@ -2824,9 +2822,9 @@ fn brute_vector_bulk_reader_sees_dirty_updates_deletes_and_nulls() {
 /// restores prior env on drop.
 fn paged_index_env() -> HnswEnv {
     HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ])
 }
 
@@ -2979,10 +2977,10 @@ fn paged_hnsw_missing_stats_after_restart_uses_physical_row_estimate() {
     // and the first unhinted KNN chose an O(n) brute heap scan without ever
     // opening the finalized `.hvec` file.
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "32"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_EF_SEARCH", "1"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "32"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_EF_SEARCH", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     {
@@ -3041,9 +3039,9 @@ fn ivf_corrupt_native_file_returns_error_without_rebuilding() {
     // self-heal. The heap is the durable record, so the fix discards the
     // unusable file and rebuilds from the heap instead of failing.
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 8;
@@ -3107,9 +3105,9 @@ fn paged_ivf_rebuilds_after_restart() {
     // Native IVF rebuilds from committed heap values on cold open. Its paged
     // payloads remain governed by the buffer pool and physical WAL.
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let dim = 16;
@@ -3211,8 +3209,8 @@ fn col_strings(engine: &StorageQueryEngine, sql: &str) -> Vec<String> {
 }
 
 #[test]
-fn mydb_vector_indexes_view_reports_catalog_and_runtime() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+fn wb_vector_indexes_view_reports_catalog_and_runtime() {
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -3226,7 +3224,7 @@ fn mydb_vector_indexes_view_reports_catalog_and_runtime() {
         .unwrap();
 
     // Cold (never queried): catalog metadata present, IS_LOADED = 0, runtime NULL.
-    let base = "FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
+    let base = "FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
     assert_eq!(
         col_strings(&engine, &format!("SELECT DISTANCE_METRIC {base}")),
         vec!["COSINE"]
@@ -3322,7 +3320,7 @@ fn vector_with_validation_show_create_roundtrip_and_json_explain() {
         col_strings(
             &engine,
             "SELECT CONCAT(DISTANCE_METRIC, ':', M, ':', EF_CONSTRUCTION, ':', DEFAULT_EF_SEARCH) \
-             FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME='items_copy'",
+             FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME='items_copy'",
         ),
         vec!["COSINE:20:96:48"]
     );
@@ -3390,7 +3388,7 @@ fn load_data_vector_text_and_base64_and_ctas_warning() {
     assert_eq!(cell(&engine, "SELECT COUNT(*) FROM copied"), "3");
     drop(engine);
 
-    let _base64 = HnswEnv::set(&[("MYDB_LOAD_DATA_VECTOR_FORMAT", "base64")]);
+    let _base64 = HnswEnv::set(&[("WB_LOAD_DATA_VECTOR_FORMAT", "base64")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -3619,7 +3617,7 @@ fn hnsw_metric_mismatch_warns_vector_fallback() {
 }
 
 #[test]
-fn show_engine_mydb_status_includes_hnsw_section() {
+fn show_engine_wb_status_includes_hnsw_section() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -3628,16 +3626,16 @@ fn show_engine_mydb_status_includes_hnsw_section() {
     engine
         .execute("CREATE INDEX idx_emb ON items(emb) USING HNSW")
         .unwrap();
-    let status = rows(&engine, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS");
+    let status = rows(&engine, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS");
     // Variable_name is the 2nd column (Type, Name, Status).
     let names: Vec<String> = status.iter().map(|r| r[1].to_display_string()).collect();
     assert!(
         names.iter().any(|n| n == "hnsw_indexes"),
-        "information_schema.MYDB_ENGINE_STATUS must include an hnsw_indexes header"
+        "information_schema.WB_ENGINE_STATUS must include an hnsw_indexes header"
     );
     assert!(
         names.iter().any(|n| n == "hnsw.test.items.idx_emb"),
-        "information_schema.MYDB_ENGINE_STATUS must list the index; got {names:?}"
+        "information_schema.WB_ENGINE_STATUS must list the index; got {names:?}"
     );
 }
 
@@ -3733,7 +3731,7 @@ fn pgvector_dot_form_alias_sets_ef_search() {
         .execute_with_session(&mut session, "SET hnsw.ef_search = 123")
         .expect("SET hnsw.ef_search should resolve via the pgvector dot-form alias");
     let resp = engine
-        .execute_with_session(&mut session, "SELECT @@mydb_hnsw_ef_search")
+        .execute_with_session(&mut session, "SELECT @@wb_hnsw_ef_search")
         .unwrap();
     let got = match resp {
         QueryResponse::ResultSet(rs) => rs.rows[0][0].to_display_string(),
@@ -3748,7 +3746,7 @@ fn pgvector_dot_form_alias_sets_ef_search() {
 fn optimize_table_compacts_hnsw_tombstones() {
     // Tombstone reclamation drops dead nodes only on the memory backend (the
     // paged backend keeps skipping on-disk tombstones); pin memory.
-    let _mem = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _mem = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_hnsw_test_engine(dir.path());
     engine
@@ -3772,7 +3770,7 @@ fn optimize_table_compacts_hnsw_tombstones() {
     let _ = id_list(&engine, knn);
     engine.execute("DELETE FROM items WHERE id <= 10").unwrap();
 
-    let base = "FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
+    let base = "FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
     assert_eq!(
         col_strings(&engine, &format!("SELECT STALE_NODES {base}")),
         vec!["10"],
@@ -3808,8 +3806,8 @@ fn optimize_table_compacts_hnsw_tombstones() {
 #[test]
 fn optimize_table_rebuilds_paged_hnsw_and_reclaims_tombstones() {
     let _paged = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_hnsw_test_engine(dir.path());
@@ -3832,7 +3830,7 @@ fn optimize_table_rebuilds_paged_hnsw_and_reclaims_tombstones() {
     // apples-to-apples. Automatic checkpoint compaction is disabled above;
     // explicit OPTIMIZE must be the operation that reclaims tombstones.
     engine.checkpoint().unwrap();
-    let base = "FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME='items'";
+    let base = "FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME='items'";
     assert_eq!(
         col_strings(&engine, &format!("SELECT TOMBSTONES_ON_DISK {base}")),
         vec!["24"]
@@ -3920,7 +3918,7 @@ fn warm_all_vector_graphs_preloads_cold_indexes() {
     // freshly-promoted master answers its first KNN without a cold-build stall.
     // Here we exercise that primitive directly: a never-queried index is cold
     // (IS_LOADED=0); after warming it is hot with all rows present.
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -3942,7 +3940,7 @@ fn warm_all_vector_graphs_preloads_cold_indexes() {
 
     let table = engine.database().table("items").unwrap();
     engine.database().evict_table_vector_graphs(table.id);
-    let base = "FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
+    let base = "FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
     // Cold: the index has never been queried, so no graph is warm.
     assert_eq!(
         col_strings(&engine, &format!("SELECT IS_LOADED {base}")),
@@ -4115,9 +4113,9 @@ fn ivf_knn_matches_bruteforce_full_probe() {
 #[test]
 fn paged_ivf_bulk_build_and_mapped_scan_match_bruteforce() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let cosine = |a: &[f32], b: &[f32]| -> f64 {
         let dot: f64 = a.iter().zip(b).map(|(&x, &y)| x as f64 * y as f64).sum();
@@ -4236,7 +4234,7 @@ fn ivf_explain_shows_algo_and_nprobe() {
 
 #[test]
 fn knn_planner_enumerates_same_column_vector_indexes_and_honors_algorithm_hint() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_hnsw_test_engine(dir.path());
     engine
@@ -4448,7 +4446,7 @@ fn ivf_transaction_delta_is_read_your_writes_and_rollback_safe() {
     // The old postings still put row 2 first at its former coordinates.
     // Its replacement must not displace a nearer, previously unseen row.
     engine
-        .execute_with_session(&mut tx, "SET SESSION mydb_ivf_rerank_mult=1")
+        .execute_with_session(&mut tx, "SET SESSION wb_ivf_rerank_mult=1")
         .unwrap();
     assert_eq!(
         id_list_session(
@@ -4575,7 +4573,7 @@ fn ivf_optimize_retrains_and_stays_correct() {
 
 #[test]
 fn ivf_information_schema_reports_algo_and_nlist() {
-    let _env = HnswEnv::set(&[("MYDB_HNSW_BUILD_ON_DDL", "off")]);
+    let _env = HnswEnv::set(&[("WB_HNSW_BUILD_ON_DDL", "off")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_hnsw_test_engine(dir.path());
     engine
@@ -4584,7 +4582,7 @@ fn ivf_information_schema_reports_algo_and_nlist() {
     engine
         .execute("CREATE INDEX idx_emb ON items(emb) USING IVF WITH (nlist=5)")
         .unwrap();
-    let base = "FROM information_schema.MYDB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
+    let base = "FROM information_schema.WB_VECTOR_INDEXES WHERE TABLE_NAME = 'items'";
     // ALGORITHM is available even when cold.
     assert_eq!(
         col_strings(&engine, &format!("SELECT ALGORITHM {base}")),
@@ -4618,7 +4616,7 @@ fn ivf_information_schema_reports_algo_and_nlist() {
         "SELECT /*+ IVF_NPROBE(5) */ id FROM items ORDER BY DISTANCE(emb, '[0,0,0,0]') LIMIT 3",
     );
     // Backend is the IVF memory (`ivf_native`) or paged (`ivf_paged_native`) sub-backend
-    // depending on MYDB_VECTOR_STORAGE (default: paged).
+    // depending on WB_VECTOR_STORAGE (default: paged).
     let backend = col_strings(&engine, &format!("SELECT BACKEND {base}"));
     assert!(
         backend == vec!["ivf_native"] || backend == vec!["ivf_paged_native"],
@@ -4667,9 +4665,9 @@ fn online_type_copy_vector_generations_allow_tail_writes() {
     ] {
         for backend in ["memory", "paged"] {
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-                ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
             ]);
             for algo in ["HNSW", "IVF"] {
                 for partitioned in [false, true] {
@@ -4899,7 +4897,7 @@ fn ivf_replica_wal_dml_refreshes_warm_directory() {
 
 // Source audit 2026-09-27: reject malformed indexed rows before heap commit.
 fn source_audit_dimension_rejection(backend: &str) {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -4983,11 +4981,11 @@ fn source_audit_b3_alter_vector_index_requires_not_null() {
 #[test]
 fn source_audit_b5_restart_reconciles_snapshot_vectors() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
-        ("MYDB_HNSW_BUILD_THREADS", "4"),
-        ("MYDB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_BUILD_THREADS", "4"),
+        ("WB_HNSW_BUILD_MIN_PAGES_PER_WORKER", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let (snapshot_path, snapshot_bytes);
@@ -5046,7 +5044,7 @@ fn source_audit_b5_restart_reconciles_snapshot_vectors() {
 
 #[test]
 fn source_audit_variable_vector_requires_declared_index_dimension() {
-    let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", "memory")]);
+    let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", "memory")]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     engine
@@ -5128,11 +5126,11 @@ fn insert_vector_rows(engine: &StorageQueryEngine, rows: &[(i64, Vec<f32>)]) {
 /// rows remain reachable.
 fn assert_clustered_tombstones_do_not_truncate_knn(backend: &str) {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -5175,11 +5173,11 @@ fn paged_hnsw_clustered_tombstones_do_not_truncate_knn() {
 /// before publication) must still reach the published graph.
 fn assert_cold_build_keeps_concurrent_commit(backend: &str) {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_PERSIST", "off"),
-        ("MYDB_HNSW_BUILD_ON_DDL", "0"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_PERSIST", "off"),
+        ("WB_HNSW_BUILD_ON_DDL", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = Arc::new(open_strict_test_engine(dir.path()));
@@ -5248,9 +5246,9 @@ fn paged_hnsw_cold_build_keeps_concurrent_commit() {
 #[test]
 fn paged_hnsw_dml_while_cold_after_restart_is_indexed() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let rows: Vec<(i64, Vec<f32>)> = (1..=40)
@@ -5288,10 +5286,10 @@ fn paged_hnsw_dml_while_cold_after_restart_is_indexed() {
 #[test]
 fn hnsw_selective_filter_returns_k_rows_and_empty_filter_terminates() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_MAX_SCAN_TUPLES", "64"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_MAX_SCAN_TUPLES", "64"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -5375,12 +5373,12 @@ fn paged_hnsw_failed_write_returns_error_and_durably_fences_index() {
 #[test]
 fn hnsw_snapshot_reload_tombstones_rows_deleted_after_persist() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "memory"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_PERSIST", "on"),
-        ("MYDB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", "memory"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_PERSIST", "on"),
+        ("WB_HNSW_PERSIST_DIRTY_RATIO", "0.0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let rows: Vec<(i64, Vec<f32>)> = (1..=60).map(|i| (i, vec![i as f32, 0.0, 0.0])).collect();
@@ -5409,10 +5407,10 @@ fn hnsw_snapshot_reload_tombstones_rows_deleted_after_persist() {
 /// keep finding it through the index until that snapshot ends.
 fn assert_old_snapshot_keeps_superseded_versions(backend: &str) {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_VECTOR_STORAGE", backend),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -5471,10 +5469,10 @@ fn paged_hnsw_old_snapshot_keeps_superseded_versions() {
 #[test]
 fn paged_hnsw_maintenance_detaches_tombstones() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_RATIO", "0.1"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_RATIO", "0.1"),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
@@ -5632,7 +5630,7 @@ fn hnsw_replica_case(backend: &str, partitioned: bool) {
         }
     }
     let _env = paged_index_env();
-    let _backend = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+    let _backend = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
     {
@@ -5782,9 +5780,9 @@ fn vector_indexes_reject_retired_algorithm_in_all_ddl_forms() {
 #[test]
 fn release1106_unfinished_vector_maintenance_uses_exact_heap_results() {
     let _env = HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", "paged"),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", "paged"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_strict_test_engine(dir.path());

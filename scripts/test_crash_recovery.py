@@ -71,11 +71,11 @@ class Server:
             self.port = probe.getsockname()[1]
         self.starts += 1
         self.log = self.root / f"server-{self.starts}.log"
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-        env.update(TMPDIR="/tmp/mydb", MYDB_DATA_DIR=str(self.root / "data"),
-                   MYDB_ROOT_PASSWORD="root", MYDB_DURABILITY="strict", MYDB_MEMORY_TARGET="512M",
-                   MYDB_TEMP_DISK_RESERVE_PCT="0", MYDB_CHECKPOINT_INTERVAL_MS="0",
-                   MYDB_CHECKPOINT_WAL_BYTES="0", MYDB_WAL_TXN_BUFFER=str(self.buffering))
+        env = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+        env.update(TMPDIR="/tmp/mydb", WB_DATA_DIR=str(self.root / "data"),
+                   WB_ROOT_PASSWORD="root", WB_DURABILITY="strict", WB_MEMORY_TARGET="512M",
+                   WB_TEMP_DISK_RESERVE_PCT="0", WB_CHECKPOINT_INTERVAL_MS="0",
+                   WB_CHECKPOINT_WAL_BYTES="0", WB_WAL_TXN_BUFFER=str(self.buffering))
         with self.log.open("wb") as output:
             self.process = subprocess.Popen([str(self.binary), "--host", "127.0.0.1", "--port", str(self.port)],
                                             stdout=output, stderr=output, env=env)

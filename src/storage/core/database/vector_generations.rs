@@ -338,7 +338,7 @@ impl Database {
                 let _reclaim_scope = reclaim_database
                     .as_ref()
                     .map(crate::engine::executor::mem_budget::ReclaimDatabaseScope::enter);
-                if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+                if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
                     eprintln!(
                         "[paged] wal encoder reclaim_context={}",
                         reclaim_database.is_some()
@@ -419,7 +419,7 @@ impl Database {
         let appended = started.elapsed();
         crate::wal::LogManager::sync_durable_to(&self.log, last)?;
         persist_vector_image_receipt(path, last)?;
-        if std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some() {
+        if std::env::var_os("WB_HNSW_BUILD_TIMING").is_some() {
             eprintln!(
                 "[paged] wal image: bytes={total} append={appended:?} total={:?}",
                 started.elapsed()

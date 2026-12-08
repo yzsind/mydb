@@ -51,7 +51,7 @@ fn vector_release_dropped_maintenance_handle_cannot_fence_replacement() {
     let engine = engine(dir.path());
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     engine.execute("CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(2) NOT NULL, INDEX ix(v) USING HNSW WITH(quantization=sq8))").unwrap();
     let db = engine.database();
@@ -209,7 +209,7 @@ impl Database {
         };
         assert_eq!(
             err.diagnostic_id(),
-            Some("MYDB-DIAG-VECTOR-MAINTENANCE-PENDING")
+            Some("WB-DIAG-VECTOR-MAINTENANCE-PENDING")
         );
     }
 }

@@ -1,56 +1,79 @@
-//! High-performance spatial (GIS) support for the MySQL-compatible
-//! `GEOMETRY` family of data types.
-//!
-//! MySQL stores a geometry on disk as a 4-byte little-endian SRID followed by
-//! standard WKB, and only converts to text when a client calls `ST_AsText`.
-//! mydb follows the same model: on disk and inside
-//! [`crate::types::Value::Geometry`] a value is the raw `SRID + WKB` byte
-//! string, so reading a geometry column off the heap costs zero parsing. The
-//! bytes are parsed into a [`Geom`] tree only when a spatial function needs to
-//! compute over the geometry (area, relate, …), mirroring how the JSON type
-//! keeps documents binary and parses lazily.
-//!
-//! Submodules:
-//!   * [`types`]  — the [`Geom`] DOM, [`Geometry`] (SRID + tree) and [`Mbr`].
-//!   * [`wkb`]    — WKB / internal-format codec.
-//!   * [`wkt`]    — WKT text parser / serializer.
-//!   * [`geojson`]— GeoJSON in/out.
-//!   * [`algo`]   — area / length / distance / centroid / envelope / hull.
-//!   * [`relate`] — MBR predicates and topological predicates.
+//! Database GIS adapters: SQL values/errors, admitted SRS lookup and storage constraints.
 
-mod algo;
-mod geojson;
-mod relate;
 pub(crate) mod sql;
 pub(crate) mod srs;
-pub(crate) mod types;
-mod wkb;
-mod wkt;
+use crate::types::QueryError;
+use std::cmp::Ordering;
+pub(crate) use wodenbase_geo::types;
+pub(crate) use wodenbase_geo::types::Mbr;
+use wodenbase_geo::{algo, relate};
+pub(crate) use wodenbase_geo::{write_wkb, write_wkt};
 
 #[cfg(test)]
 mod tests;
 
-use std::cmp::Ordering;
+fn query_error(error: wodenbase_geo::Error) -> QueryError {
+    use crate::error::catalog::*;
+    use wodenbase_geo::ErrorKind;
+    let spec = match error.kind() {
+        ErrorKind::InvalidGisData => ER_GIS_INVALID_DATA,
+        ErrorKind::InvalidGeoJson => ER_INVALID_GEOJSON_UNSPECIFIED,
+        ErrorKind::GeoJsonCrsNotTopLevel => ER_INVALID_GEOJSON_CRS_NOT_TOP_LEVEL,
+        ErrorKind::GeoJsonMissingMember => ER_INVALID_GEOJSON_MISSING_MEMBER,
+        ErrorKind::DimensionUnsupported => ER_DIMENSION_UNSUPPORTED,
+    };
+    spec.error(error.into_message())
+}
 
-use crate::types::QueryError;
+fn codec_error(error: wodenbase_geo::CodecError<QueryError>) -> QueryError {
+    match error {
+        wodenbase_geo::CodecError::Geometry(error) => query_error(error),
+        wodenbase_geo::CodecError::Context(error) => error,
+    }
+}
 
-pub(crate) use types::Mbr;
+#[inline]
+pub(crate) fn parse_wkt(text: &str) -> Result<types::Geom, QueryError> {
+    wodenbase_geo::parse_wkt(text).map_err(query_error)
+}
 
-#[cfg(test)]
-pub(crate) use algo::{
-    area, centroid, convex_hull, distance, distance_sphere, envelope, length, DEFAULT_SPHERE_RADIUS,
-};
-#[cfg(test)]
-pub(crate) use relate::{mbr_predicate, st_predicate, MbrOp, StOp};
+#[inline]
+pub(crate) fn read_wkb(bytes: &[u8]) -> Result<types::Geom, QueryError> {
+    wodenbase_geo::read_wkb(bytes).map_err(query_error)
+}
 
-// Re-export the codec / format surface the expression evaluator and storage
-// layer build on.
-#[cfg(test)]
-pub(crate) use geojson::from_geojson;
-#[cfg(test)]
-pub(crate) use geojson::to_geojson;
-pub(crate) use wkb::{read_geometry, read_wkb, write_geometry, write_wkb};
-pub(crate) use wkt::{parse_wkt, write_wkt};
+#[inline]
+pub(crate) fn read_geometry(bytes: &[u8]) -> Result<types::Geometry, QueryError> {
+    wodenbase_geo::read_geometry(bytes, internal_axis_swap).map_err(codec_error)
+}
+
+#[inline]
+pub(crate) fn write_geometry(geometry: &types::Geometry) -> Result<Vec<u8>, QueryError> {
+    wodenbase_geo::write_geometry(geometry, internal_axis_swap).map_err(codec_error)
+}
+
+// SQL algorithms use SRS-defined axes. MySQL's internal geographic bytes use longitude/latitude.
+fn internal_axis_swap(srid: u32) -> Result<bool, QueryError> {
+    if srid == 0 {
+        return Ok(false);
+    }
+    Ok(srs::find(srid)?.is_some_and(|srs| {
+        srs.kind == srs::SrsKind::Geographic && srs.axis_order == srs::AxisOrder::LatLong
+    }))
+}
+
+mod geojson {
+    use super::*;
+    pub(super) use wodenbase_geo::geojson::geom_json;
+    pub(super) fn from_geojson_sql(
+        text: &str,
+        explicit_srid: Option<u32>,
+        strip_extra: bool,
+    ) -> Result<Option<types::Geometry>, QueryError> {
+        wodenbase_geo::geojson::from_geojson_sql(text, explicit_srid, strip_extra)
+            .map_err(query_error)
+    }
+}
 
 /// Build a [`QueryError`] for a GIS failure. Centralised so the SQLSTATE and
 /// error-code conventions stay consistent with MySQL across the module.
@@ -67,35 +90,8 @@ pub(crate) fn invalid_gis_data(func: &str) -> QueryError {
     )
 }
 
-/// Syntactic well-formedness shared by all geometry input codecs. Topological
-/// validity (self intersections, hole placement) remains ST_IsValid's job.
 pub(super) fn validate_shape(geom: &types::Geom) -> Result<(), QueryError> {
-    use types::Geom;
-    let line_ok = |cs: &[types::Coord]| cs.len() >= 2;
-    let polygon_ok = |rings: &[Vec<types::Coord>]| {
-        rings
-            .iter()
-            .all(|ring| ring.len() >= 4 && ring.first() == ring.last())
-    };
-    let valid = match geom {
-        Geom::Point(_) | Geom::MultiPoint(_) => true,
-        Geom::LineString(cs) => cs.is_empty() || line_ok(cs),
-        Geom::Polygon(rings) => polygon_ok(rings),
-        Geom::MultiLineString(lines) => lines.iter().all(|cs| line_ok(cs)),
-        Geom::MultiPolygon(polygons) => polygons.iter().all(|rings| polygon_ok(rings)),
-        Geom::GeometryCollection(geoms) => {
-            for child in geoms {
-                validate_shape(child)?;
-            }
-            return Ok(());
-        }
-    };
-    let mut finite = true;
-    geom.for_each_coord(&mut |c| finite &= c.x.is_finite() && c.y.is_finite());
-    if !valid || !finite {
-        return Err(invalid_gis_data("geometry input"));
-    }
-    Ok(())
+    wodenbase_geo::validate_shape(geom).map_err(query_error)
 }
 
 /// MySQL error 3617: SRID mismatch between two geometry arguments.

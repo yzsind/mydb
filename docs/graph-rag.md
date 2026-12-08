@@ -1,6 +1,6 @@
 # Property graphs and GraphRAG
 
-mydb supports an open property graph in an existing MySQL database. Use the
+wodenbase supports an open property graph in an existing MySQL database. Use the
 same MySQL connection for GQL, SQL, and transaction control. A graph contains
 nodes, directed and undirected edges, labels, and scalar properties. Parallel
 edges and self-loops have distinct identities. Graph names are
@@ -37,13 +37,13 @@ feature error.
 | Traversal | Bounded `{n}` or `{lower,upper}` quantifiers after an edge pattern. `WALK` allows repeated elements, `TRAIL` forbids repeated edges, and `ACYCLIC` forbids repeated nodes. `ANY SHORTEST` returns one path of minimum hop count per endpoint pair. Path predicates are applied before selecting the shortest paths. The matching clause's trailing `WHERE` filters the selected paths. |
 | Input and results | Scalar literals, graph properties, comparisons, Boolean predicates, `FOR name IN [values]` with scalars or records, `RETURN`, `DISTINCT`, `ORDER BY`, `LIMIT`, `ELEMENT_ID`, `PATH_LENGTH`, and `CAST` to `STRING`, `INT64`, `FLOAT64`, or `BOOLEAN`. |
 
-MySQL prepared statements accept positional `?` markers. mydb returns dynamic
+MySQL prepared statements accept positional `?` markers. wodenbase returns dynamic
 properties and composite graph values as JSON. Use a scalar `CAST` for a typed
 MySQL column. Element IDs are opaque strings scoped to one graph generation.
 Use a business key to join graph results to document tables. Paths contain
 ordered `nodes` and `edges` arrays of element IDs.
 
-mydb adds `CREATE [UNIQUE] GRAPH INDEX name ON graph NODE LABEL label (property STRING)`
+wodenbase adds `CREATE [UNIQUE] GRAPH INDEX name ON graph NODE LABEL label (property STRING)`
 and `DROP GRAPH INDEX name ON graph`. A graph index targets one property on
 nodes with the specified label. Indexes accept UTF-8 strings up to 512 bytes
 or signed `INT64` values. A missing or null property has no index entry.
@@ -96,7 +96,7 @@ The server uses the database-level SQL privileges for the equivalent
 operations, including `CREATE`, `DROP`, `INDEX`, `SELECT`, `INSERT`,
 `UPDATE`, and `DELETE`. Combined graph statements need the privileges for
 each clause. Graph writes require the session's MySQL binary logging to
-be off. mydb stores graph data in the same heap, index, WAL, and undo formats
+be off. wodenbase stores graph data in the same heap, index, WAL, and undo formats
 as other transactional data.
 
 Each path pattern can examine up to 16 hops. A statement fails when it exceeds
@@ -142,7 +142,7 @@ for a single statement that also searches text and vectors.
 
 ## Retrieve passages in one snapshot
 
-Start mydb against a fresh local data directory. Install
+Start wodenbase against a fresh local data directory. Install
 `mysql-connector-python` in a Python environment and run the example:
 
 ```sh
@@ -159,7 +159,7 @@ database.
 
 ## Offline graph import
 
-Use `mydb graph-import` to initialize a new data directory from delimited
+Use `wodenbase graph-import` to initialize a new data directory from delimited
 node and edge files. The importer builds the graph and its indexes before
 publishing the store. Start the server on the directory after the import exits
 successfully.
@@ -174,8 +174,8 @@ use four bytes when they fit, with a wider layout for larger IDs. Graphs
 created with the earlier storage layout need to be re-imported.
 
 ```sh
-mydb graph-import graph.json --data-dir /srv/mydb/graph-data --workers 8
-mydb --data-dir /srv/mydb/graph-data
+wodenbase graph-import graph.json --data-dir /srv/wodenbase/graph-data --workers 8
+wodenbase --data-dir /srv/wodenbase/graph-data
 ```
 
 The destination directory must be new and its parent must exist. File paths

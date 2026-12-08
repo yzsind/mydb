@@ -1,5 +1,10 @@
 # MyDB 1.0.8 — Public Preview
 
+> Historical release: this page describes MyDB before the wodenbase rename.
+> Its commands, configuration names and physical formats apply to that release.
+> For this checkout, use [current source changes](current-source.md) and the
+> [namespace and storage boundary](wodenbase-renaming.md).
+
 ## Downloads
 
 | Platform or file | GitHub | Fast download in China |
@@ -160,7 +165,7 @@ complete session and query restrictions.
   See [startup logging](configuration.md#startup-log).
 - `mydb-cli` normalizes CRLF from scripts and standard input, including inside
   SQL string literals. Direct `-e` arguments retain their line endings. See
-  [client input](mydb-cli.md).
+  [client input](wodenbase-cli.md).
 
 ## Native prime factorization
 

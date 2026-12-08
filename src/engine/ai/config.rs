@@ -307,7 +307,7 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 fn local_config_path() -> Result<Option<String>, QueryError> {
-    match crate::util::env::var("MYDB_AI_LOCAL_CONFIG") {
+    match crate::util::env::var("WB_AI_LOCAL_CONFIG") {
         Ok(path) if !path.is_empty() => Ok(Some(path)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         _ => Err(error(
@@ -321,7 +321,7 @@ pub(crate) fn enabled() -> bool {
     match ENABLED.load(std::sync::atomic::Ordering::Acquire) {
         0 => false,
         1 => true,
-        _ => crate::util::env::flag("MYDB_AI_ENABLED", true),
+        _ => crate::util::env::flag("WB_AI_ENABLED", true),
     }
 }
 pub(crate) fn dispatch_enabled() -> bool {
@@ -343,9 +343,9 @@ pub(crate) fn env_limit(name: &str, default: usize) -> usize {
 }
 pub(crate) fn validate_runtime_limits() -> Result<(), QueryError> {
     for (name, maximum) in [
-        ("MYDB_AI_MAX_INFLIGHT", 256),
-        ("MYDB_AI_MAX_QUEUE", 4096),
-        ("MYDB_AI_MEMORY_LIMIT_MB", 65536),
+        ("WB_AI_MAX_INFLIGHT", 256),
+        ("WB_AI_MAX_QUEUE", 4096),
+        ("WB_AI_MEMORY_LIMIT_MB", 65536),
     ] {
         match crate::util::env::var(name) {
             Ok(value)

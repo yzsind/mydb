@@ -86,8 +86,8 @@ fn filtered_vector_adaptive_rounds_preserve_results_and_explicit_pool_settings()
     }
     for explicit in [false, true] {
         let mut session = crate::engine::api::SessionContext::default();
-        session.sysvars.mydb_hnsw_rerank_mult = 4;
-        session.sysvars.mydb_hnsw_rerank_mult_explicit = explicit;
+        session.sysvars.wb_hnsw_rerank_mult = 4;
+        session.sysvars.wb_hnsw_rerank_mult_explicit = explicit;
         let txn = engine.db_for_tests().begin_read_only_txn().unwrap();
         let (measured, actual) = crate::engine::expr::with_session_expr_info(&session, || {
             super::super::analyze_stats::with_collector(|| {
@@ -397,7 +397,7 @@ fn filtered_vector_covering_selection_completes_with_exact_heap_scores() {
         *projected_columns = Some(Arc::new(vec![0]));
     }
     let mut session = crate::engine::api::SessionContext::default();
-    session.sysvars.mydb_hnsw_max_scan_tuples = 1;
+    session.sysvars.wb_hnsw_max_scan_tuples = 1;
     let txn = db.begin_read_only_txn().unwrap();
     let (measured, actual) = crate::engine::expr::with_session_expr_info(&session, || {
         super::super::analyze_stats::with_collector(|| {
@@ -454,8 +454,8 @@ fn filtered_vector_budget_and_frontier_exhaustion_complete_reranking_exactly() {
                 *projected_columns = Some(Arc::new(vec![0]));
             }
             let mut session = crate::engine::api::SessionContext::default();
-            session.sysvars.mydb_hnsw_max_scan_tuples = budget;
-            session.sysvars.mydb_ivf_max_scan_tuples = budget;
+            session.sysvars.wb_hnsw_max_scan_tuples = budget;
+            session.sysvars.wb_ivf_max_scan_tuples = budget;
             let txn = engine.db_for_tests().begin_read_only_txn().unwrap();
             let (measurements, actual) =
                 crate::engine::expr::with_session_expr_info(&session, || {
@@ -519,8 +519,8 @@ fn filtered_vector_incomplete_navigation_keeps_off_mode_budget_semantics() {
     let txn = engine.db_for_tests().begin_read_only_txn().unwrap();
     for mode in ["strict_order", "off"] {
         let mut session = crate::engine::api::SessionContext::default();
-        session.sysvars.mydb_hnsw_iterative_scan = mode.into();
-        session.sysvars.mydb_hnsw_max_scan_tuples = 7;
+        session.sysvars.wb_hnsw_iterative_scan = mode.into();
+        session.sysvars.wb_hnsw_max_scan_tuples = 7;
         let (stats, actual) = crate::engine::expr::with_session_expr_info(&session, || {
             super::super::analyze_stats::with_collector(|| {
                 filtered_vector::execute_filtered_vector_topk(engine.db_for_tests(), txn, &leaf)
@@ -1317,9 +1317,9 @@ fn filtered_vector_exact_parallel_hints_and_disable_are_honored() {
     crate::engine::cbo::consts::set_variable("cbo_parallel_setup_cost", 0.0).unwrap();
     crate::util::env::with_vars(
         &[
-            ("MYDB_PARALLEL_DEGREE", Some("4")),
-            ("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4")),
-            ("MYDB_PARALLEL_DISABLE", Some("0")),
+            ("WB_PARALLEL_DEGREE", Some("4")),
+            ("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4")),
+            ("WB_PARALLEL_DISABLE", Some("0")),
         ],
         || {
             let (_dir, engine) = open();
@@ -1348,7 +1348,7 @@ fn filtered_vector_exact_parallel_hints_and_disable_are_honored() {
             assert_eq!(degree("NO_PARALLEL"), 1);
             assert_eq!(degree("PARALLEL(2)"), 2);
             assert_eq!(degree("PARALLEL(4) NO_PARALLEL"), 1);
-            crate::util::env::with_vars(&[("MYDB_PARALLEL_DISABLE", Some("1"))], || {
+            crate::util::env::with_vars(&[("WB_PARALLEL_DISABLE", Some("1"))], || {
                 assert_eq!(degree(""), 1);
                 assert_eq!(degree("PARALLEL(4)"), 1);
             });

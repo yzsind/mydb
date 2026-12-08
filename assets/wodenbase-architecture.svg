@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" width="1200" height="1244" viewBox="0 0 1200 1244" role="img" aria-labelledby="title description">
+  <title id="title">wodenbase product architecture</title>
+  <desc id="description">wodenbase product architecture for HTAP, AI agents, property graphs, and MySQL-compatible access. MySQL, optional REST SQL, and MCP share query, security, and transaction services; REST and MCP share an HTTP listener. The SQL and GQL engine supports cost-based optimization, parallel and vectorized execution, online DDL, hybrid retrieval, external AI model calls, and property graphs with a supported GQL subset and bounded traversals. GraphRAG combines vector retrieval, graph expansion, and document lookups in one transaction. Graph and relational data share heap storage, indexes, MVCC, Undo, and WAL. Native storage includes B-tree, JSON, full-text, spatial and graph adjacency indexes, automatic Zone Maps, and HNSW/IVF vector indexes. Sessions, security, metadata, diagnostics, and unified memory management support the engine. Durability and integration include time travel over retained history, online queryable backups, native primary-replica WAL replication, and MySQL ROW/FULL binlog source and receiver support. Green panels highlight key capabilities. DDL publication still coordinates locks. Native role changes require operator control and fencing, without automatic leader election.</desc>
+  <defs>
+    <style>
+      svg { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', Arial, sans-serif; }
+      text { fill: #172e43; }
+      .canvas { fill: #ffffff; }
+      .panel { fill: #f2f5f8; }
+      .tile { fill: #ffffff; }
+      .feature { fill: #e1f3ef; }
+      .brand { font-size: 34px; font-weight: 700; letter-spacing: -1px; }
+      .subtitle { font-size: 20px; fill: #52697d; }
+      .heading { font-size: 23px; font-weight: 650; }
+      .subhead { font-size: 20px; font-weight: 600; }
+      .detail { font-size: 18px; fill: #52697d; }
+      .small { font-size: 17px; fill: #52697d; }
+      .note { font-size: 16px; fill: #52697d; }
+      .accent { fill: #006d63; }
+      .rule { stroke: #d5dfe8; stroke-width: 1; }
+      .feature-rule { stroke: #bbdcd3; stroke-width: 1; }
+      .flow { fill: none; stroke: #8197aa; stroke-width: 1.6; marker-end: url(#arrow); }
+      .connector { fill: none; stroke: #8197aa; stroke-width: 1.6; }
+      .support { fill: none; stroke: #a2b2c0; stroke-width: 1.3; stroke-dasharray: 3 4; }
+      .arrowhead { fill: none; stroke: #8197aa; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+      @media (prefers-color-scheme: dark) {
+        text { fill: #eaf2f8; }
+        .canvas { fill: #101b26; }
+        .panel { fill: #1b2b3a; }
+        .tile { fill: #243747; }
+        .feature { fill: #123e3b; }
+        .subtitle, .detail, .small, .note { fill: #b4c5d4; }
+        .accent { fill: #7addc6; }
+        .rule { stroke: #364d60; }
+        .feature-rule { stroke: #2d6258; }
+        .flow, .connector, .arrowhead { stroke: #90a9bd; }
+        .support { stroke: #647f94; }
+      }
+    </style>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M1 1 L7 4 L1 7"/>
+    </marker>
+  </defs>
+  <rect class="canvas" x="0" y="0" width="1200" height="1244" rx="20"/>
+  <text class="brand" x="36" y="56">wodenbase</text>
+  <text class="subtitle" x="236" y="55">Product architecture</text>
+  <rect class="feature" x="1004" y="27" width="160" height="36" rx="8"/>
+  <text class="subhead accent" x="1084" y="51" text-anchor="middle">Public preview</text>
+  <text class="subtitle" x="36" y="88">HTAP · AI agents · Property graphs · MySQL compatibility</text>
+
+  <!-- REST and MCP are optional and share one HTTP listener. -->
+  <g data-module="client-access">
+    <text class="note" x="56" y="113">Applications &amp; clients</text>
+    <text class="note" x="440" y="113">Optional REST / MCP · Shared HTTP access</text>
+    <rect class="panel" x="36" y="124" width="360" height="96" rx="12"/>
+    <text class="heading" x="56" y="160">MySQL classic protocol</text>
+    <text class="detail" x="56" y="193">TLS · Prepared statements · Cursors</text>
+    <rect class="feature" x="420" y="124" width="360" height="96" rx="12"/>
+    <text class="heading accent" x="440" y="160">REST SQL</text>
+    <text class="detail" x="440" y="193">API keys · Transactions · Streams</text>
+    <rect class="feature" x="804" y="124" width="360" height="96" rx="12"/>
+    <text class="heading accent" x="824" y="160">MCP server</text>
+    <text class="detail" x="824" y="193">AI tools · Streamable HTTP</text>
+  </g>
+  <path class="connector" d="M216 224 V240 H600 M600 240 H984 V224 M600 224 V240"/>
+  <path class="flow" d="M600 240 V256"/>
+
+  <!-- Session state is shared by the query services. -->
+  <g data-module="sessions">
+    <rect class="panel" x="36" y="264" width="216" height="154" rx="12"/>
+    <text class="heading" x="56" y="300">Sessions</text>
+    <text class="detail" x="56" y="338">Connections · State</text>
+    <text class="detail" x="56" y="370">Timeout · Cancel</text>
+  </g>
+
+  <!-- Keep row-level security highlighted independently of other security controls. -->
+  <g data-module="security">
+    <rect class="panel" x="36" y="438" width="216" height="214" rx="12"/>
+    <text class="heading" x="56" y="474">Security</text>
+    <text class="detail" x="56" y="510">Users · Roles · Grants</text>
+    <rect class="feature" x="48" y="524" width="192" height="32" rx="6"/>
+    <text class="subhead accent" x="56" y="547">Row-level security</text>
+    <text class="detail" x="56" y="582">TLS / mTLS · Keys</text>
+    <text class="detail" x="56" y="614">Passwords · Audit</text>
+  </g>
+
+  <!-- Catalog and diagnostics are supporting services rather than execution stages. -->
+  <g data-module="metadata">
+    <rect class="panel" x="36" y="672" width="216" height="370" rx="12"/>
+    <text class="heading" x="56" y="708">Metadata</text>
+    <text class="detail" x="56" y="748">Catalog · Schema</text>
+    <text class="detail" x="56" y="780">Stats · Histograms</text>
+    <text class="detail" x="56" y="812">Graphs · Indexes</text>
+    <path class="rule" d="M56 840 H232"/>
+    <text class="subhead" x="56" y="880">Observability</text>
+    <text class="detail" x="56" y="916">Query plans</text>
+    <text class="detail" x="56" y="948">Metrics · Slow log</text>
+    <text class="detail" x="56" y="980">Audit · Memory</text>
+  </g>
+  <path class="support" d="M256 341 H272 M256 545 H272 M256 857 H272"/>
+
+  <!-- The graph and AI cards are optional query capabilities, not pipeline stages. -->
+  <g data-module="query-engine">
+    <rect class="panel" x="276" y="264" width="648" height="420" rx="12"/>
+    <text class="heading" x="300" y="300">SQL &amp; GQL engine</text>
+    <rect class="tile" x="296" y="322" width="186" height="78" rx="8"/>
+    <text class="subhead" x="312" y="350">Parse &amp; bind</text>
+    <text class="small" x="312" y="379">Syntax · Types</text>
+    <rect class="feature" x="506" y="322" width="186" height="78" rx="8"/>
+    <text class="subhead accent" x="522" y="350">Optimizer</text>
+    <text class="small" x="522" y="379">CBO · Plan cache</text>
+    <rect class="feature" x="716" y="322" width="188" height="78" rx="8"/>
+    <text class="subhead accent" x="732" y="350">Executor</text>
+    <text class="small" x="732" y="379">Parallel · Vector</text>
+    <path class="flow" d="M486 361 H502"/>
+    <path class="flow" d="M696 361 H712"/>
+    <rect class="feature" x="296" y="416" width="608" height="58" rx="8"/>
+    <text class="subhead accent" x="312" y="440">Online DDL</text>
+    <text class="small" x="312" y="463">Concurrent index builds · Schema versions</text>
+    <rect class="feature" x="296" y="490" width="294" height="76" rx="8"/>
+    <text class="subhead accent" x="312" y="516">Hybrid retrieval</text>
+    <text class="small" x="312" y="545">Text + vector · RRF</text>
+    <rect class="feature" x="606" y="490" width="298" height="76" rx="8"/>
+    <text class="subhead accent" x="622" y="516">AI model calls</text>
+    <text class="small" x="622" y="545">Text · Embeddings · External calls</text>
+
+    <!-- GraphRAG combines separate SQL and GQL statements in one transaction. -->
+    <g data-module="property-graphs">
+      <rect class="feature" x="296" y="582" width="608" height="82" rx="8"/>
+      <text class="subhead accent" x="312" y="608">Property graphs &amp; GraphRAG</text>
+      <text class="small accent" x="622" y="608">Nodes · Edges · Properties</text>
+      <text class="small" x="312" y="638">GQL · Updates · Bounded paths</text>
+      <text class="small" x="622" y="638">Vector → Graph → Docs · One txn</text>
+    </g>
+  </g>
+  <path class="flow" d="M600 688 V708"/>
+
+  <!-- Graphs, scalar data, and vectors share the native transactional storage. -->
+  <g data-module="storage-engine">
+    <rect class="panel" x="276" y="716" width="648" height="182" rx="12"/>
+    <text class="heading" x="300" y="752">Native storage &amp; indexes</text>
+    <rect class="feature" x="296" y="770" width="608" height="40" rx="8"/>
+    <text class="subhead accent" x="312" y="796">Heap tables</text>
+    <text class="small" x="446" y="796">B-tree · JSON · Text · Spatial · Adjacency</text>
+    <rect class="feature" x="296" y="822" width="294" height="56" rx="8"/>
+    <text class="subhead accent" x="312" y="846">Automatic Zone Map</text>
+    <text class="small" x="312" y="870">Block stats · Scan pruning</text>
+    <rect class="feature" x="606" y="822" width="298" height="56" rx="8"/>
+    <text class="subhead accent" x="622" y="846">HNSW / IVF</text>
+    <text class="small" x="622" y="870">Vectors · Quantization · Re-rank</text>
+  </g>
+  <path class="flow" d="M600 902 V922"/>
+
+  <!-- Time travel uses retained history; READ COMMITTED remains the default. -->
+  <g data-module="transactions">
+    <rect class="panel" x="276" y="930" width="648" height="112" rx="12"/>
+    <text class="heading" x="300" y="966">Transactions &amp; durability</text>
+    <text class="detail" x="300" y="999">MVCC · Undo · WAL · Default RC</text>
+    <text class="small" x="300" y="1025">Time travel · Savepoints · XA · Group commit</text>
+  </g>
+
+  <!-- Memory targets guide the working set and are distinct from admission limits. -->
+  <g data-module="unified-memory">
+    <rect class="feature" x="948" y="264" width="216" height="778" rx="12"/>
+    <text class="heading accent" x="968" y="300">Unified memory</text>
+    <text class="small" x="968" y="332">SQL · Storage · Graph</text>
+    <path class="feature-rule" d="M968 354 H1144"/>
+    <text class="subhead accent" x="968" y="390">Admission</text>
+    <text class="small" x="968" y="426">Global query budgets</text>
+    <text class="small" x="968" y="454">Rollback reserves</text>
+    <path class="feature-rule" d="M968 490 H1144"/>
+    <text class="subhead accent" x="968" y="526">Cache &amp; reclaim</text>
+    <text class="small" x="968" y="562">Buffer pool · Plans</text>
+    <text class="small" x="968" y="590">Eviction · Operator spill</text>
+    <path class="feature-rule" d="M968 626 H1144"/>
+    <text class="subhead accent" x="968" y="662">Graph work areas</text>
+    <text class="small" x="968" y="698">Traversal · Projections</text>
+    <text class="small" x="968" y="726">Shared accounting</text>
+    <path class="feature-rule" d="M968 762 H1144"/>
+    <text class="subhead accent" x="968" y="798">Result streaming</text>
+    <text class="small" x="968" y="834">Buffers · Backpressure</text>
+    <text class="small" x="968" y="862">Shared REST / MCP</text>
+    <rect class="tile" x="964" y="912" width="184" height="106" rx="8"/>
+    <text class="subhead accent" x="980" y="944">Memory target</text>
+    <text class="note" x="980" y="974">Not a hard RSS cap</text>
+    <text class="note" x="980" y="998">Separate admission</text>
+  </g>
+  <path class="support" d="M928 474 H944 M928 807 H944 M928 986 H944"/>
+  <path class="connector" d="M600 1046 V1062 H216 M600 1062 H984"/>
+  <path class="flow" d="M216 1062 V1070"/>
+  <path class="flow" d="M600 1062 V1070"/>
+  <path class="flow" d="M984 1062 V1070"/>
+
+  <!-- Queryable physical backups are independent of replication topology. -->
+  <g data-module="backup-recovery">
+    <rect class="panel" x="36" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading" x="56" y="1114">Backup &amp; recovery</text>
+    <text class="detail" x="56" y="1147">Online backup · WAL archive · PITR</text>
+    <rect class="feature" x="52" y="1164" width="328" height="30" rx="6"/>
+    <text class="detail accent" x="68" y="1186">Query backups directly</text>
+  </g>
+
+  <!-- Native role changes require operator control and fencing. -->
+  <g data-module="native-replication">
+    <rect class="feature" x="420" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading accent" x="440" y="1114">Native replication</text>
+    <text class="detail" x="440" y="1147">WAL · Async / Semi-sync</text>
+    <text class="small" x="440" y="1180">Manual switching · Fencing</text>
+  </g>
+
+  <!-- MySQL binlog integration is separate from native WAL replication. -->
+  <g data-module="mysql-replication">
+    <rect class="panel" x="804" y="1078" width="360" height="130" rx="12"/>
+    <text class="heading" x="824" y="1114">MySQL replication</text>
+    <text class="detail" x="824" y="1147">Source / Receiver · ROW / FULL</text>
+    <text class="small" x="824" y="1180">GTID · Ordered apply</text>
+  </g>
+</svg>

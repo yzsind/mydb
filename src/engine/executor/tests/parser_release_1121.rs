@@ -53,7 +53,7 @@ fn parser_release_1121_between_uses_runtime_numeric_literal_provenance() {
     )
     .unwrap();
     for mode in ["off", "on"] {
-        crate::util::env::with_vars(&[("MYDB_VECTORIZED", Some(mode))], || {
+        crate::util::env::with_vars(&[("WB_VECTORIZED", Some(mode))], || {
             for bound in ["n", "ABS(n)", "n+0.5"] {
                 let sql = format!("SELECT 'a' BETWEEN b'1' AND {bound} FROM bounds ORDER BY n");
                 assert_eq!(

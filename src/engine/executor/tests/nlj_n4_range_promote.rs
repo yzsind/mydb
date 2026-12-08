@@ -5,7 +5,7 @@
 //! from bailing out on plan.range.is_some().
 //!
 //! Right PK is (id,ts); o.id=r.id AND r.ts<'2024-06-01'
-//! uses equality prefix id and constant range ts. Compare MYDB_INLJ_BATCH_RANGE_PROMOTE
+//! uses equality prefix id and constant range ts. Compare WB_INLJ_BATCH_RANGE_PROMOTE
 //! on/off results and require activation counters on.
 
 use super::support::query_sorted_rows as sorted_rows;
@@ -59,7 +59,7 @@ fn const_range_promote_matches_legacy() {
                rng_o.oid, rng_r.ts, rng_r.v \
                FROM rng_o JOIN rng_r ON rng_o.id = rng_r.id AND rng_r.ts < 50";
 
-    let off = with_test_env(&[("MYDB_INLJ_BATCH_RANGE_PROMOTE", Some("off"))], || {
+    let off = with_test_env(&[("WB_INLJ_BATCH_RANGE_PROMOTE", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let on = sorted_rows(&engine, sql);
@@ -90,7 +90,7 @@ fn const_range_promote_counter_advances() {
 
     // The disabled-path counter must not increase.
     let before_off = after;
-    with_test_env(&[("MYDB_INLJ_BATCH_RANGE_PROMOTE", Some("off"))], || {
+    with_test_env(&[("WB_INLJ_BATCH_RANGE_PROMOTE", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let after_off =

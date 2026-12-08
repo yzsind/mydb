@@ -52,7 +52,7 @@ fail the run.
 scripts-internal/run_clickbench.sh --queries-only --check
 
 # First generate the missing cache entries from an existing DuckDB hits table,
-# then verify. That database must already hold the same data as mydb; the
+# then verify. That database must already hold the same data as wodenbase; the
 # script only reads it.
 CLICKBENCH_DUCKDB_DATABASE=/path/to/hits.duckdb \
   scripts-internal/run_clickbench.sh --queries-only --check
@@ -77,7 +77,7 @@ default for tie verification, and stale entries are regenerated when
 seconds). A failed generation never publishes an incomplete cache, and old
 stale caches are never treated as valid results.
 
-The cache can also be prepared standalone, without starting mydb:
+The cache can also be prepared standalone, without starting wodenbase:
 
 ```bash
 python3 scripts/clickbench_check_results.py generate \
@@ -97,26 +97,26 @@ automatically.
 ## Unified comparison semantics and legacy data migration
 
 From format v2 on, table creation explicitly uses `utf8mb4_0900_bin`
-(case-sensitive, accent-sensitive, no trailing-space padding) and mydb LOAD
+(case-sensitive, accent-sensitive, no trailing-space padding) and wodenbase LOAD
 DATA uses `ESCAPED BY ''`, matching DuckDB's raw TSV reading; NULL is marked
 as the full field `NULL` on both sides. Import and query connections are
 pinned to UTC, while MySQL SQL strings still use default backslash
 interpretation. This is only the cross-engine benchmark configuration — it
-does not change mydb's default MySQL collation or import semantics. The 43
+does not change wodenbase's default MySQL collation or import semantics. The 43
 timed SQL statements are unchanged. **Timings under the new semantics must not
 be compared directly with the old ai_ci / escaped-import timings.**
 
-Older mydb data may have lost backslashes and been indexed under the old
+Older wodenbase data may have lost backslashes and been indexed under the old
 collation; changing only the query session cannot repair that. The runner
 validates the import contract through `.clickbench-load.json` and fails
 explicitly on mismatch instead of overwriting existing tables. Use a fresh
-`MYDB_DATA_DIR`, or explicitly re-import with the commands below (this
+`WB_DATA_DIR`, or explicitly re-import with the commands below (this
 rebuilds the test database):
 
 ```bash
 scripts/prepare_clickbench_expected.sh
-MYDB_MEMORY_TARGET=90G MYDB_PARALLEL_DEGREE=16 scripts-internal/run_clickbench.sh --load-only
-MYDB_MEMORY_TARGET=90G MYDB_PARALLEL_DEGREE=16 scripts-internal/run_clickbench.sh --queries-only --check
+WB_MEMORY_TARGET=90G WB_PARALLEL_DEGREE=16 scripts-internal/run_clickbench.sh --load-only
+WB_MEMORY_TARGET=90G WB_PARALLEL_DEGREE=16 scripts-internal/run_clickbench.sh --queries-only --check
 ```
 
 The new DuckDB default path is `duckdb/hits-v2.duckdb`; the old database is
@@ -129,13 +129,13 @@ responsibility.
 ## Verification boundaries
 
 - The dataset identity defaults to the download URL and the expected archive
-  size, and DuckDB/mydb row counts are checked for equality. This is not a
+  size, and DuckDB/wodenbase row counts are checked for equality. This is not a
   hash proof of content: callers must ensure both databases hold the same
   data; when using custom data or refreshing an existing table, set a new
   `CLICKBENCH_DATASET_ID` (a content SHA256 is recommended).
 - The cache binds the full query set, the create-table file, the dataset
   identity, and the row count. Regenerate after any change; never mix.
-- mydb query results use MySQL **escaped batch TSV** — no longer `--raw` — to
+- wodenbase query results use MySQL **escaped batch TSV** — no longer `--raw` — to
   preserve tabs, newlines, NUL, and backslashes inside text. Old raw results
   cannot be fed to this checker directly.
 - Integers and DECIMALs compare exactly; text is not trimmed and

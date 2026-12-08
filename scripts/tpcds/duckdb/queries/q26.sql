@@ -1,4 +1,4 @@
--- TPC-DS Query 26 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 26 (adapted for DuckDB from the wodenbase suite)
 select  i_item_id,
         avg(cs_quantity) agg1,
         avg(cs_list_price) agg2,

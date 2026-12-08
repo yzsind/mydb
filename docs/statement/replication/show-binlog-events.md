@@ -16,7 +16,7 @@ Shows the binlog event catalog by file and position.
 ## Behavior, Prerequisites, and Limitations
 
 - FROM values below the binlog header position are normalized to 4; invalid numbers or trailing tokens return an error.
-- When the current mydb binlog manager has no enumerable events, a MySQL-compatible empty column shape is returned; events are never fabricated.
+- When the current wodenbase binlog manager has no enumerable events, a MySQL-compatible empty column shape is returned; events are never fabricated.
 - A single result reads at most 100,000 events and 64 MiB of raw event data; exceeding the limit returns an error, and `LIMIT` and `FROM` can be used to query in segments.
 
 ## Privileges, Results, and Operational Details
@@ -26,7 +26,7 @@ Requires REPLICATION SLAVE. Columns are Log_name, Pos, Event_type, Server_id, En
 ## Examples
 
 ```sql
-SHOW BINLOG EVENTS IN 'mydb-bin.000001' FROM 4 LIMIT 0, 100;
+SHOW BINLOG EVENTS IN 'wodenbase-bin.000001' FROM 4 LIMIT 0, 100;
 ```
 
 ## See Also

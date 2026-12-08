@@ -2,7 +2,7 @@
 //!
 //! Used by:
 //! - [`super::external_sort::merge_runs`] — k-way merge across sorted
-//!   spill runs (fan-in = `MYDB_SORT_MERGE_FANIN`, default 32).
+//!   spill runs (fan-in = `WB_SORT_MERGE_FANIN`, default 32).
 //! - [`super::parallel::k_way_merge_sorted`] — merge per-worker outputs
 //!   of `ParallelSort` (one input per worker, fan-in = degree).
 //!

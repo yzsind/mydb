@@ -24,10 +24,10 @@ Returns text in the named character set, or binary bytes for USING binary. SQL N
 ## Examples
 
 ```sql
-SELECT CONVERT('mydb' USING utf8mb4);
+SELECT CONVERT('wodenbase' USING utf8mb4);
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

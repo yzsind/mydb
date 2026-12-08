@@ -1,7 +1,7 @@
 //! Cost of spilling intermediate state to disk when an in-memory
 //! algorithm exceeds its memory budget.
 //!
-//! mydb's executor today spills under three conditions:
+//! wodenbase's executor today spills under three conditions:
 //!
 //! 1. **Grace hash join** ([`crate::engine::executor::select::grace`]):
 //!    when the build side overflows the per-query memory budget the
@@ -59,9 +59,9 @@ pub fn hash_join_spill_cost_with_probe(
     if build_bytes <= 0.0 || (budget_bytes > 0.0 && build_bytes <= budget_bytes) {
         return 0.0;
     }
-    // mydb's grace path defaults to 16 partitions and a max recursion
-    // depth of 4 (see `MYDB_HASH_JOIN_GRACE_PARTITIONS` /
-    // `MYDB_HASH_JOIN_GRACE_MAX_DEPTH`). We compute the *expected*
+    // wodenbase's grace path defaults to 16 partitions and a max recursion
+    // depth of 4 (see `WB_HASH_JOIN_GRACE_PARTITIONS` /
+    // `WB_HASH_JOIN_GRACE_MAX_DEPTH`). We compute the *expected*
     // recursion depth as ceil(log_partitions(overflow / budget)).
     let partitions = 16.0;
     let effective_budget = budget_bytes.max(page_size_bytes() as f64);

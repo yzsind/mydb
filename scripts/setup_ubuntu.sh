@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Configure an Ubuntu development environment for mydb.
+# Configure an Ubuntu development environment for wodenbase.
 # Supported targets: Ubuntu 22.04 LTS, 24.04 LTS, and 26.04 LTS.
 
 # Ubuntu's /bin/sh is normally dash. If the script was invoked as
@@ -39,14 +39,14 @@ Options:
   -h, --help      Show this help.
 
 Optional nextest environment variables:
-  MYDB_NEXTEST_ARCHIVE=/path/to/archive.tar.gz
+  WB_NEXTEST_ARCHIVE=/path/to/archive.tar.gz
       Install a pre-downloaded pinned official nextest archive (SHA-256 checked).
-  MYDB_NEXTEST_URL=https://mirror.example/archive.tar.gz
+  WB_NEXTEST_URL=https://mirror.example/archive.tar.gz
       Mirror of the pinned official release; the same SHA-256 check applies.
-  MYDB_DOWNLOAD_TIMEOUT=90
+  WB_DOWNLOAD_TIMEOUT=90
       Per-attempt download timeout in seconds (default: 90).
 
-The script is idempotent and does not read, create, or modify mydb's data/.
+The script is idempotent and does not read, create, or modify wodenbase's data/.
 Run it as your normal login user; it invokes sudo only for apt packages.
 EOF
 }
@@ -198,27 +198,27 @@ elif ((SKIP_NEXTEST)); then
 else
   echo "==> Installing cargo-nextest"
   mkdir -p "${CARGO_BIN_DIR}"
-  CUSTOM_NEXTEST_URL="${MYDB_NEXTEST_URL:-}"
-  mydb_nextest_asset "$(uname -m)" || true
+  CUSTOM_NEXTEST_URL="${WB_NEXTEST_URL:-}"
+  wb_nextest_asset "$(uname -m)" || true
   NEXTEST_URL="${CUSTOM_NEXTEST_URL:-$NEXTEST_URL}"
-  NEXTEST_ARCHIVE="${MYDB_NEXTEST_ARCHIVE:-}"
+  NEXTEST_ARCHIVE="${WB_NEXTEST_ARCHIVE:-}"
   if [[ -n "$NEXTEST_ARCHIVE" ]]; then
     if [[ ! -r "$NEXTEST_ARCHIVE" || -z "$NEXTEST_SHA256" ]]; then
-      echo "Cannot verify MYDB_NEXTEST_ARCHIVE for $(uname -m): $NEXTEST_ARCHIVE" >&2
+      echo "Cannot verify WB_NEXTEST_ARCHIVE for $(uname -m): $NEXTEST_ARCHIVE" >&2
       exit 1
     fi
   else
     if [[ -n "${NEXTEST_URL}" ]]; then
       NEXTEST_ARCHIVE="${TEMP_DIR}/cargo-nextest.tar.gz"
-      DOWNLOAD_TIMEOUT="${MYDB_DOWNLOAD_TIMEOUT:-90}"
+      DOWNLOAD_TIMEOUT="${WB_DOWNLOAD_TIMEOUT:-90}"
       echo "    source: ${NEXTEST_URL}"
       if ! curl --proto '=https' --tlsv1.2 -LsSf \
         --connect-timeout 10 --max-time "${DOWNLOAD_TIMEOUT}" \
         --speed-limit 10240 --speed-time 30 --retry 1 --retry-all-errors \
         "${NEXTEST_URL}" -o "${NEXTEST_ARCHIVE}"; then
         echo "Warning: cargo-nextest download failed or was too slow; continuing without it." >&2
-        echo "Retry later with --skip-nextest, MYDB_NEXTEST_URL, or" >&2
-        echo "MYDB_NEXTEST_ARCHIVE. cargo build is unaffected." >&2
+        echo "Retry later with --skip-nextest, WB_NEXTEST_URL, or" >&2
+        echo "WB_NEXTEST_ARCHIVE. cargo build is unaffected." >&2
         NEXTEST_ARCHIVE=""
       fi
     else
@@ -227,7 +227,7 @@ else
   fi
 
   if [[ -n "${NEXTEST_ARCHIVE}" ]]; then
-    mydb_verify_nextest_archive "$NEXTEST_ARCHIVE" "$NEXTEST_SHA256"
+    wb_verify_nextest_archive "$NEXTEST_ARCHIVE" "$NEXTEST_SHA256"
     tar -xzf "${NEXTEST_ARCHIVE}" -C "${CARGO_BIN_DIR}"
     if cargo nextest --version >/dev/null 2>&1; then
       NEXTEST_AVAILABLE=1
@@ -249,7 +249,7 @@ fi
 mysql --version
 
 if ((!SKIP_BUILD)); then
-  echo "==> Fetching dependencies and building mydb"
+  echo "==> Fetching dependencies and building wodenbase"
   cd "${REPO_ROOT}"
   cargo fetch --locked
   cargo build --locked
@@ -258,11 +258,11 @@ fi
 
 cat <<EOF
 
-mydb development environment is ready.
+wodenbase development environment is ready.
 
 Start a disposable development server:
   cd ${REPO_ROOT}
-  MYDB_DATA_DIR=/tmp/mydb/data cargo run -- --host 127.0.0.1 --port 3307
+  WB_DATA_DIR=/tmp/mydb/data cargo run -- --host 127.0.0.1 --port 3307
 
 In another terminal:
   mysql -h127.0.0.1 -P3307 -uroot -proot --ssl-mode=DISABLED test

@@ -15,7 +15,7 @@ is sealed once for both direct read-only queries and source WAL continuation.
 BACKUP DATABASE TO 'file:///tmp/mydb/repository';
 ```
 
-The asynchronous result returns a Job_ID. Poll `SHOW MYDB BACKUP JOBS` until
+The asynchronous result returns a Job_ID. Poll `SHOW WB BACKUP JOBS` until
 COMPLETED; Base_ID identifies the published image. Existing archive policy is
 preserved. A new repository defaults to DISABLED, so this command alone does not
 start ongoing WAL retention or transfer. Prepared XA is retained but invisible.
@@ -28,7 +28,7 @@ Repository initialization configures WAL encoding and keys through the offline
 CLI. Native baseline files are directly queryable and are not WAL-encrypted.
 
 See [Backup and Recovery](../../backup-and-recovery.md) and
-[ALTER MYDB BACKUP](alter-backup.md).
+[ALTER WB BACKUP](alter-backup.md).
 
 ## Repository and Results
 
@@ -36,15 +36,15 @@ Repository is an absolute server-side path, optionally prefixed with `file://`, 
 
 ## Consistency and Completion
 
-The capture includes a final writer barrier/checkpoint; long conflicting work and resource/freeze budgets can prevent completion. Most copying is online. The writer barriers include checkpoint and durable filesystem work, so the freeze budget is a completion threshold rather than a hard wall-clock bound on write pauses. Prepared XA is retained for recovery and remains invisible to ordinary baseline queries. Only a sealed published baseline is returned by SHOW MYDB BACKUPS; staging bytes do not establish recoverability.
+The capture includes a final writer barrier/checkpoint; long conflicting work and resource/freeze budgets can prevent completion. Most copying is online. The writer barriers include checkpoint and durable filesystem work, so the freeze budget is a completion threshold rather than a hard wall-clock bound on write pauses. Prepared XA is retained for recovery and remains invisible to ordinary baseline queries. Only a sealed published baseline is returned by SHOW WB BACKUPS; staging bytes do not establish recoverability.
 
 For ongoing protection:
 
 ```sql
-ALTER MYDB BACKUP TO 'file:///tmp/mydb/repository' SET WAL_ARCHIVE=MANUAL;
+ALTER WB BACKUP TO 'file:///tmp/mydb/repository' SET WAL_ARCHIVE=MANUAL;
 BACKUP DATABASE TO 'file:///tmp/mydb/repository';
-SHOW MYDB BACKUP JOBS; -- Wait for the DATABASE job to complete.
-SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repository';
+SHOW WB BACKUP JOBS; -- Wait for the DATABASE job to complete.
+SHOW WB BACKUPS FROM 'file:///tmp/mydb/repository';
 BACKUP WAL TO 'file:///tmp/mydb/repository';
 ```
 

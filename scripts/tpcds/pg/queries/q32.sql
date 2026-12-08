@@ -1,4 +1,4 @@
--- TPC-DS Query 32 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 32 (adapted for PostgreSQL from the wodenbase suite)
 select  sum(cs_ext_discount_amt)  as "excess discount amount"
 from
    catalog_sales

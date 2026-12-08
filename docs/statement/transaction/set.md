@@ -39,7 +39,7 @@ SELECT @x; -- 1: the earlier user assignment remains.
 ```sql
 SET @batch_id := 42, sql_mode = 'STRICT_TRANS_TABLES';
 SET GLOBAL max_connections = 200;
-SET PERSIST mydb_buffer_pool_pages = 8192;
+SET PERSIST wb_buffer_pool_pages = 8192;
 ```
 
 ## See Also

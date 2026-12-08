@@ -3,7 +3,7 @@
 //! This is a drop-in replacement for the row-based `execute_hash_aggregate`
 //! path with partition-based spilling: when the per-query memory budget signals overflow, the operator
 //! picks its largest partition, serialises its current per-group state to
-//! a spill file under `<MYDB_DATA_DIR>/tmp/hashagg-<pid>-<seq>/`, then
+//! a spill file under `<WB_DATA_DIR>/tmp/hashagg-<pid>-<seq>/`, then
 //! clears that partition's in-memory buckets. On `finalize` the spilled
 //! partial states are read back and merged with whatever in-memory state
 //! has since accumulated for the same key, producing identical results to
@@ -5072,7 +5072,7 @@ impl FixedWidthStateArena {
                 }
                 _ => false,
             })
-            && crate::util::env::flag("MYDB_AGG_DENSE_INTEGER_KEYS", true)
+            && crate::util::env::flag("WB_AGG_DENSE_INTEGER_KEYS", true)
             && DenseIntegerTupleLookup::supports_batch(group_columns, batch)
     }
 
@@ -5516,7 +5516,7 @@ impl FixedWidthStateArena {
                     .key_kinds
                     .iter()
                     .all(|k| matches!(k, CompactKeyKind::I64))
-                && crate::util::env::flag("MYDB_AGG_DENSE_INTEGER_KEYS", true)
+                && crate::util::env::flag("WB_AGG_DENSE_INTEGER_KEYS", true)
             {
                 let ordered = if group_columns.len() == 1 {
                     let column = &batch.columns()[group_columns[0]];
@@ -7386,7 +7386,7 @@ impl HashAggregateCore {
         // Worker layout admission may depend on batch size/domain density.
         // Every worker and spill epoch must nevertheless use the same radix
         // hash, including a short/all-NULL worker that retains generic buckets.
-        if crate::util::env::flag("MYDB_AGG_DENSE_INTEGER_KEYS", true)
+        if crate::util::env::flag("WB_AGG_DENSE_INTEGER_KEYS", true)
             && FixedWidthStateArena::exact_integer_average_domain(
                 &self.group_columns,
                 &self.aggs,
@@ -8851,7 +8851,7 @@ impl HashAggregateCore {
             if self.spill_depth + 1 > SPILL_DEPTH_LIMIT {
                 return Err(crate::engine::executor::mem_budget::allocation_error(
                     format!(
-                        "hash-aggregate spill depth exceeded {} (raise MYDB_EXECUTOR_MEMORY_TARGET or shard input)",
+                        "hash-aggregate spill depth exceeded {} (raise WB_EXECUTOR_MEMORY_TARGET or shard input)",
                         SPILL_DEPTH_LIMIT
                     ),
                 ));
@@ -9004,7 +9004,7 @@ impl HashAggOutputStream {
             if self.spill_depth + 1 > SPILL_DEPTH_LIMIT {
                 return Err(crate::engine::executor::mem_budget::allocation_error(
                     format!(
-                        "hash-aggregate spill depth exceeded {} (raise MYDB_EXECUTOR_MEMORY_TARGET or shard input)",
+                        "hash-aggregate spill depth exceeded {} (raise WB_EXECUTOR_MEMORY_TARGET or shard input)",
                         SPILL_DEPTH_LIMIT
                     ),
                 ));
@@ -9440,7 +9440,7 @@ impl HashAggregateCore {
         if self.spill_depth + 1 > SPILL_DEPTH_LIMIT {
             return Err(crate::engine::executor::mem_budget::allocation_error(
                 format!(
-                    "hash-aggregate spill depth exceeded {} (raise MYDB_EXECUTOR_MEMORY_TARGET or shard input)",
+                    "hash-aggregate spill depth exceeded {} (raise WB_EXECUTOR_MEMORY_TARGET or shard input)",
                     SPILL_DEPTH_LIMIT
                 ),
             ));
@@ -10577,7 +10577,7 @@ fn numeric_or_zero(v: &Value) -> f64 {
 }
 
 fn default_spill_root() -> PathBuf {
-    crate::util::env::var("MYDB_DATA_DIR")
+    crate::util::env::var("WB_DATA_DIR")
         .ok()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("./data"))
@@ -12007,7 +12007,7 @@ mod tests {
         );
         for keys in [vec![0], vec![0, 1]] {
             let run = |gate| {
-                crate::util::env::with_vars(&[("MYDB_AGG_DENSE_INTEGER_KEYS", Some(gate))], || {
+                crate::util::env::with_vars(&[("WB_AGG_DENSE_INTEGER_KEYS", Some(gate))], || {
                     let budget = Arc::new(MemBudget::new(128 << 20));
                     crate::engine::executor::mem_budget::with_query_budget(budget, || {
                         let specs = [
@@ -15281,7 +15281,7 @@ mod tests {
         }];
         let root = temp_root();
         // Above COMPACT_WORK_AREA_LIMIT so this exercises the same resident
-        // dictionary layout selected by a large MYDB_MEMORY_TARGET.
+        // dictionary layout selected by a large WB_MEMORY_TARGET.
         let budget = Arc::new(MemBudget::new(512 * 1024 * 1024));
         let shared = Arc::new(SharedHashAggSpill::new(
             root.clone(),
@@ -16672,7 +16672,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("mydb-hashagg-test-{pid}-{nanos}"));
+        let p = std::env::temp_dir().join(format!("wodenbase-hashagg-test-{pid}-{nanos}"));
         std::fs::create_dir_all(&p).unwrap();
         p
     }

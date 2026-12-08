@@ -13,7 +13,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use mydb::types::Value;
+use wodenbase::types::Value;
 
 const ROWS: usize = 10_000_000;
 const ITERS: usize = 7;
@@ -303,7 +303,7 @@ fn main() {
     // first iteration via `ColumnVector::from_values`, then the hot
     // loop only measures the kernel.
     // ---------------------------------------------------------------
-    use mydb::engine::vec_bench_api::{
+    use wodenbase::engine::vec_bench_api::{
         sum_decimal_column, sum_i128_simd, sum_i32_simd, sum_i64_simd, ColumnVector,
     };
 
@@ -475,11 +475,11 @@ fn main() {
     // the legacy `Value::Decimal(String)` path so we can quantify the
     // realistic TPC-H Q1-shape speedup.
     // ---------------------------------------------------------------
-    use mydb::engine::vec_bench_api::{
+    use std::sync::Arc;
+    use wodenbase::engine::vec_bench_api::{
         AggregateKind, AggregateSpec, Batch, BatchField, BatchSchema, HashAggregateCore,
     };
-    use mydb::types::ColumnType;
-    use std::sync::Arc;
+    use wodenbase::types::ColumnType;
 
     const N5: usize = 1_000_000;
     const GROUPS: i64 = 100;

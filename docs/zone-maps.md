@@ -61,11 +61,11 @@ capacity. A hot zone need not block maintenance of other zones. `ANALYZE TABLE`
 can explicitly rebuild summaries while refreshing statistics, subject to its
 locking and resource boundaries.
 
-The node switch `mydb_zone_map_enabled` defaults to ON and supports GLOBAL and
-persistence operations. `mydb_zone_map_maintenance` controls automatic
+The node switch `wb_zone_map_enabled` defaults to ON and supports GLOBAL and
+persistence operations. `wb_zone_map_maintenance` controls automatic
 maintenance separately. Turning off the master switch preserves stored files
 and subordinate settings; it does not drop summaries or change query results.
-`mydb_buffer_pool_quota_zone_map_pct` defaults to `0`, meaning no special category
+`wb_buffer_pool_quota_zone_map_pct` defaults to `0`, meaning no special category
 eviction preference. Zone Map pages still use the shared buffer pool; the quota
 is not a separate memory reservation or hard cap.
 
@@ -77,15 +77,15 @@ startup names, quiet/retry periods, and rebuild thresholds.
 ## Verify and diagnose
 
 ```sql
-SELECT @@GLOBAL.mydb_zone_map_enabled;
-SELECT * FROM information_schema.MYDB_ZONE_MAP_STORAGE;
-SELECT * FROM information_schema.MYDB_ZONE_MAPS;
-SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS
+SELECT @@GLOBAL.wb_zone_map_enabled;
+SELECT * FROM information_schema.WB_ZONE_MAP_STORAGE;
+SELECT * FROM information_schema.WB_ZONE_MAPS;
+SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS
 WHERE METRIC_NAME LIKE 'zone_map_%';
 ```
 
 `PENDING` and Unknown summaries can mean coverage is awaiting maintenance.
-Inspect `MYDB_ZONE_MAP_STORAGE.LAST_ERROR` and the maintenance settings before
+Inspect `WB_ZONE_MAP_STORAGE.LAST_ERROR` and the maintenance settings before
 assuming a table has useful pruning. Metadata queries are diagnostic snapshots,
 not catch-up barriers.
 

@@ -3,7 +3,7 @@
 
 This is a checked-in-code generator, not a build-time dependency.  It only
 replaces constants referenced by MySQL 8.0 Community registry entries and
-leaves legacy/plugin/mydb extension definitions untouched.
+leaves legacy/plugin/wodenbase extension definitions untouched.
 """
 
 from __future__ import annotations

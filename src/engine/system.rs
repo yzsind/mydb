@@ -34,7 +34,7 @@ impl QueryEngine for StubQueryEngine {
             // comment doesn't prevent the stub from matching the real
             // statement; `normalize_sql` strips them next.
             return Err(crate::error::catalog::ER_PARSE_ERROR
-                .error(format!("mydb does not support this query yet: {sql}")));
+                .error(format!("wodenbase does not support this query yet: {sql}")));
         }
         let normalized = normalize_sql(sql);
         let upper = normalized.to_ascii_uppercase();
@@ -42,7 +42,7 @@ impl QueryEngine for StubQueryEngine {
         if is_runtime_storage_set(&upper) {
             return Err(error(
                 crate::error::catalog::ER_UNKNOWN_SYSTEM_VARIABLE,
-                "runtime mydb variables require the storage engine",
+                "runtime wodenbase variables require the storage engine",
             ));
         }
 
@@ -52,7 +52,7 @@ impl QueryEngine for StubQueryEngine {
             // the storage engine's generic SET/sysvar path. Keep the same
             // distinction as `execute_set_statement`: an explicit empty
             // sql_mode requests MySQL's non-strict assignment semantics,
-            // whereas the compiled empty default retains mydb's historical
+            // whereas the compiled empty default retains wodenbase's historical
             // strict posture.
             session.temporal_sql_mode_bits = crate::engine::api::TEMPORAL_MODE_EXPLICIT;
             session.mark_pfs_variables_dirty();
@@ -141,7 +141,7 @@ impl QueryEngine for StubQueryEngine {
         }
 
         Err(crate::error::catalog::ER_PARSE_ERROR
-            .error(format!("mydb does not support this query yet: {sql}")))
+            .error(format!("wodenbase does not support this query yet: {sql}")))
     }
 }
 
@@ -469,26 +469,26 @@ fn variable_result(rows: Vec<(&'static str, String)>) -> ResultSet {
 fn is_runtime_storage_set(upper: &str) -> bool {
     upper.starts_with("SET ")
         && ([
-            "MYDB_BUFFER_POOL_PAGES",
-            "MYDB_UNDO_RETENTION_MS",
-            "MYDB_UNDO_SEGMENT_BYTES",
-            "MYDB_UNDO_PURGE_INTERVAL_MS",
-            "MYDB_UNDO_PURGE_BATCH_RECORDS",
-            "MYDB_UNDO_TABLESPACE_MAX_BYTES",
-            "MYDB_UNDO_RETENTION_GUARANTEE",
-            "MYDB_CHECKPOINT_WAL_BYTES",
-            "MYDB_MEMORY_TARGET",
-            "MYDB_EXECUTOR_MEMORY_TARGET",
-            "MYDB_QUERY_MEM_LIMIT_MB",
-            "MYDB_PROCESS_MEM_LIMIT_MB",
-            "MYDB_TEMP_DISK_LIMIT",
-            "MYDB_TEMP_FILE_LIMIT_PER_QUERY",
-            "MYDB_TEMP_DISK_RESERVE_PCT",
-            "MYDB_WORK_AREA_OVERSUBSCRIBE_PCT",
-            "MYDB_REPLICA_READ_ONLY",
-            "MYDB_CURSOR_PER_SESSION_MAX",
-            "MYDB_CURSOR_GLOBAL_MAX",
-            "MYDB_CURSOR_MAX_IDLE_MS",
+            "WB_BUFFER_POOL_PAGES",
+            "WB_UNDO_RETENTION_MS",
+            "WB_UNDO_SEGMENT_BYTES",
+            "WB_UNDO_PURGE_INTERVAL_MS",
+            "WB_UNDO_PURGE_BATCH_RECORDS",
+            "WB_UNDO_TABLESPACE_MAX_BYTES",
+            "WB_UNDO_RETENTION_GUARANTEE",
+            "WB_CHECKPOINT_WAL_BYTES",
+            "WB_MEMORY_TARGET",
+            "WB_EXECUTOR_MEMORY_TARGET",
+            "WB_QUERY_MEM_LIMIT_MB",
+            "WB_PROCESS_MEM_LIMIT_MB",
+            "WB_TEMP_DISK_LIMIT",
+            "WB_TEMP_FILE_LIMIT_PER_QUERY",
+            "WB_TEMP_DISK_RESERVE_PCT",
+            "WB_WORK_AREA_OVERSUBSCRIBE_PCT",
+            "WB_REPLICA_READ_ONLY",
+            "WB_CURSOR_PER_SESSION_MAX",
+            "WB_CURSOR_GLOBAL_MAX",
+            "WB_CURSOR_MAX_IDLE_MS",
         ]
         .iter()
         .any(|name| upper.contains(name))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential Table-DDL smoke suite for mydb vs MySQL 8.0.46.
+"""Differential Table-DDL smoke suite for wodenbase vs MySQL 8.0.46.
 
 The runner compares result/error shape, errno, SQLSTATE, warnings and explicit
 metadata/data probes. It never uses implementation-specific catalog tables.
@@ -231,24 +231,24 @@ def add_endpoint(parser: argparse.ArgumentParser, prefix: str, default_port: int
     parser.add_argument(f"--{prefix}-host", default="127.0.0.1")
     parser.add_argument(f"--{prefix}-port", type=int, default=default_port)
     parser.add_argument(f"--{prefix}-user", default="root")
-    parser.add_argument(f"--{prefix}-password", default="root" if prefix == "mydb" else "")
+    parser.add_argument(f"--{prefix}-password", default="root" if prefix == "wodenbase" else "")
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     add_endpoint(parser, "mysql", 3306)
-    add_endpoint(parser, "mydb", 3307)
-    parser.add_argument("--database", default="mydb_table_ddl_diff")
+    add_endpoint(parser, "wodenbase", 3307)
+    parser.add_argument("--database", default="wb_table_ddl_diff")
     parser.add_argument("--json")
     args = parser.parse_args(argv)
     mysql = endpoint_from_args(args, "mysql")
-    mydb = endpoint_from_args(args, "mydb")
+    wodenbase = endpoint_from_args(args, "wodenbase")
 
     report: dict[str, Any] = {"scenarios": {}}
     failed = 0
     for scenario in SCENARIOS:
         oracle = run(mysql, args.database, scenario)
-        actual = run(mydb, args.database, scenario)
+        actual = run(wodenbase, args.database, scenario)
         exact_matches = oracle == actual
         matches = comparable_run(oracle, scenario) == comparable_run(actual, scenario)
         failed += int(not matches)
@@ -256,7 +256,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             "matches": matches,
             "exact_matches": exact_matches,
             "mysql": oracle,
-            "mydb": actual,
+            "wodenbase": actual,
         }
         print(f"{'PASS' if matches else 'FAIL'} {scenario.name}")
 

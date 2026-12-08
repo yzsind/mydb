@@ -29,8 +29,8 @@ NODE_LOCAL_OBJECTS = {
     "PROCESSLIST", "OPTIMIZER_TRACE", "INNODB_TRX",
     "INNODB_LOCK_WAITS", "INNODB_BUFFER_PAGE", "INNODB_BUFFER_PAGE_LRU",
     "INNODB_BUFFER_POOL_STATS", "INNODB_CACHED_INDEXES", "INNODB_METRICS",
-    "MYDB_CURSORS", "MYDB_CACHES", "MYDB_ENGINE_STATUS", "MYDB_PLAN_CACHE_ENTRIES",
-    "MYDB_MEMORY_ADVISOR", "MYDB_UNDO_HISTORY",
+    "WB_CURSORS", "WB_CACHES", "WB_ENGINE_STATUS", "WB_PLAN_CACHE_ENTRIES",
+    "WB_MEMORY_ADVISOR", "WB_UNDO_HISTORY",
     "GLOBAL_VARIABLES", "SESSION_VARIABLES",
 }
 PROCESS_OBJECTS = {
@@ -98,12 +98,12 @@ def main() -> int:
             "empty_def": "mysql80_community",
             "legacy_def": "mysql_legacy_compat",
             "plugin_empty_def": "mysql_optional_plugin_compat",
-            "mydb_def": "mydb_native",
+            "wb_def": "wb_native",
         }.get(function)
         if compatibility_class is None:
             raise SystemExit(f"unknown registry constructor {function}")
-        if compatibility_class == "mydb_native" and not re.fullmatch(
-            r"MYDB_[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*", name
+        if compatibility_class == "wb_native" and not re.fullmatch(
+            r"WB_[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*", name
         ):
             raise SystemExit(f"invalid native metadata name: {name}")
         producer = "honest_empty" if "empty_def" in function else "real_producer"
@@ -135,27 +135,27 @@ def main() -> int:
                 surface["data_source"] = "auth_catalog"
                 surface["replication_semantics"] = "replicated_catalog"
                 surface["visibility"] = "current_account_and_roles"
-            elif upper.startswith("MYDB_AI_"):
+            elif upper.startswith("WB_AI_"):
                 surface["data_source"] = (
-                    "ai_runtime" if upper == "MYDB_AI_RUNTIME_STATUS" else "ai_catalog"
+                    "ai_runtime" if upper == "WB_AI_RUNTIME_STATUS" else "ai_catalog"
                 )
                 surface["replication_semantics"] = (
-                    "node_local" if upper == "MYDB_AI_RUNTIME_STATUS"
+                    "node_local" if upper == "WB_AI_RUNTIME_STATUS"
                     else "replicated_catalog_with_node_local_key_availability"
                 )
                 surface["visibility"] = (
-                    "ai_use_or_model_use_or_ai_admin" if upper == "MYDB_AI_MODELS"
+                    "ai_use_or_model_use_or_ai_admin" if upper == "WB_AI_MODELS"
                     else "ai_admin"
                 )
-            elif upper == "MYDB_RECYCLEBIN":
+            elif upper == "WB_RECYCLEBIN":
                 surface["data_source"] = "transactional_recycle_bin_catalog"
                 surface["replication_semantics"] = "source_owned_physical_replication"
                 surface["visibility"] = "recyclebin_admin"
-            elif upper == "MYDB_ROW_SECURITY_POLICIES":
+            elif upper == "WB_ROW_SECURITY_POLICIES":
                 surface["data_source"] = "row_security_catalog"
                 surface["replication_semantics"] = "replicated_catalog"
                 surface["visibility"] = "object_policy"
-            elif upper == "MYDB_PREPARED_XA_TRANSACTIONS":
+            elif upper == "WB_PREPARED_XA_TRANSACTIONS":
                 surface["data_source"] = "prepared_xa_transactions"
                 surface["replication_semantics"] = "node_local_recoverable_state"
                 surface["visibility"] = "xa_recover_admin"
@@ -163,23 +163,23 @@ def main() -> int:
                 surface["data_source"] = "node_runtime"
                 surface["replication_semantics"] = "node_local"
                 surface["visibility"] = (
-                    "self_or_process" if upper in {"PROCESSLIST", "MYDB_CURSORS"}
+                    "self_or_process" if upper in {"PROCESSLIST", "WB_CURSORS"}
                     else "process"
                 )
             elif upper.startswith("INNODB_") or upper in {"FILES", "TABLESPACES", "TABLESPACES_EXTENSIONS"}:
                 surface["data_source"] = "storage_catalog_mapping"
                 surface["replication_semantics"] = "derived_physical"
                 surface["visibility"] = "process"
-            elif upper.startswith("MYDB_"):
-                surface["data_source"] = "mydb_catalog_or_runtime"
+            elif upper.startswith("WB_"):
+                surface["data_source"] = "wb_catalog_or_runtime"
                 surface["replication_semantics"] = "classified_by_row"
             else:
                 surface["data_source"] = "data_dictionary_catalog"
                 surface["replication_semantics"] = "replicated_catalog"
             surface["pushdown"] = ["TABLE_SCHEMA", "TABLE_NAME"] if upper in {
-                "TABLES", "COLUMNS", "STATISTICS", "MYDB_ZONE_MAPS"
+                "TABLES", "COLUMNS", "STATISTICS", "WB_ZONE_MAPS"
             } else []
-            if upper in {"COLUMNS", "MYDB_ZONE_MAPS"}:
+            if upper in {"COLUMNS", "WB_ZONE_MAPS"}:
                 surface["pushdown"].append("COLUMN_NAME")
             surface["test_coverage"] = ["registry_contract", "producer_scenario"]
         surfaces.append(surface)
@@ -202,7 +202,7 @@ def main() -> int:
         "oracle_mysql_baseline": "8.0.46 Community",
         "description": (
             "Per-object information_schema compatibility matrix. Extra legacy, "
-            "optional-plugin and mydb-native views do not weaken the 76-table supported core gate."
+            "optional-plugin and wodenbase-native views do not weaken the 76-table supported core gate."
         ),
         "counts": class_counts,
         "surfaces": surfaces,

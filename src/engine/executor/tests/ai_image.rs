@@ -229,7 +229,7 @@ fn ai_image_limits_memory_errors_and_recovery() {
             &format!("ALTER AI MODEL test.images WITH CONFIG '{model}'"),
             ER_AI_INVALID_ARGUMENT,
         );
-        crate::util::env::with_vars(&[("MYDB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
             let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
             data.resize(5 * 1024 * 1024, 0);
             let model = json!({"kind":"embedding","remote_model":"generic-vision","model_revision":"v1","capabilities":{"image":true},"limits":{"max_batch_items":5},"embedding":{"dimensions":3,"request_dimensions":true}});
@@ -327,10 +327,7 @@ fn ai_image_model_configuration_survives_restart() {
     let mock = Mock::responding(provider);
     let dir = temp();
     crate::util::env::with_vars(
-        &[
-            ("MYDB_AI_ENABLED", Some("ON")),
-            ("MYDB_AI_LOCAL_CONFIG", None),
-        ],
+        &[("WB_AI_ENABLED", Some("ON")), ("WB_AI_LOCAL_CONFIG", None)],
         || {
             let mut session = SessionContext::default();
             session.current_database = "test".into();

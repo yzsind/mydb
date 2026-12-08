@@ -107,7 +107,7 @@ fn insert_select_into_same_table_is_halloween_safe() {
 /// REPLACE…SELECT from the same table is Halloween-safe too: the SELECT
 /// side runs under the pinned snapshot, so it reads only the pre-statement
 /// rows even though each REPLACE deletes the conflicting original and
-/// inserts a fresh row. mydb deliberately supports this (MySQL rejects it
+/// inserts a fresh row. wodenbase deliberately supports this (MySQL rejects it
 /// with 1093 — an intentional superset, same as INSERT…SELECT self-ref).
 #[test]
 fn replace_select_into_same_table_is_halloween_safe() {

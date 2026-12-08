@@ -265,7 +265,7 @@ impl Database {
         if let Some(hook) = hook {
             hook.pause();
         }
-        if std::env::var("MYDB_COPY_PUBLISH_CRASH")
+        if std::env::var("WB_COPY_PUBLISH_CRASH")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
             == Some(phase)

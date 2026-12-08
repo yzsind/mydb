@@ -4,13 +4,15 @@
 [Docker Hub](https://hub.docker.com/r/ninedata/mydb) ·
 [Releases](https://github.com/yzsind/mydb/releases)
 
-Pull the prebuilt `ninedata/mydb:latest` image from Docker Hub to get started.
+Build this checkout locally and tag the result `wodenbase:local` as shown below.
+Historical images at `ninedata/mydb` use the pre-rename configuration and formats;
+see the [namespace and storage boundary](wodenbase-renaming.md).
 The image enables TLS, `fast-alloc`, and `zstd-compression` by default, and the
 database process runs as the non-root user with UID/GID `10001:10001`. It contains
-the server, `mydb-backup`, the native Rust `mydb-cli`, a MySQL-compatible SQL
+the server, `wodenbase-backup`, the native Rust `wodenbase-cli`, a MySQL-compatible SQL
 client, timezone data, and third-party license/source notices.
 
-MyDB is a public preview for feature validation and evaluation in
+wodenbase is a public preview for feature validation and evaluation in
 controlled environments. See the [product introduction](../README.md) for
 current capabilities and published performance results. The `latest` image tag
 can change; record `SELECT VERSION()` and pin an image digest for repeatable
@@ -19,17 +21,20 @@ reusing an existing volume with another image version.
 
 ## Quick start
 
+Run the following commands from the repository root. They build and use the
+local image; they do not download or publish a replacement Docker Hub image.
+
 ```bash
-docker pull ninedata/mydb:latest
+docker build -t wodenbase:local .
 
-docker volume create mydb-data
-docker run -d --name mydb \
+docker volume create wodenbase-data
+docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
-  -v mydb-data:/var/lib/mydb \
-  -e MYDB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  -v wodenbase-data:/var/lib/wodenbase \
+  -e WB_ROOT_PASSWORD='change-me' \
+  wodenbase:local
 
-docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl
+docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```
 
 Enter the configured initial password at the prompt. The initial administrator
@@ -44,10 +49,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP ON test.* TO 'a
 
 ```bash
 mysql -h127.0.0.1 -P8738 -uapp -p test -e 'SELECT 1'
-docker exec mydb mydb-backup --help
+docker exec wodenbase wodenbase-backup --help
 ```
 
-On a fresh volume, MyDB creates the `test` database. `MYDB_ROOT_PASSWORD` sets
+On a fresh volume, wodenbase creates the `test` database. `WB_ROOT_PASSWORD` sets
 the initial administrator password only; it does not change accounts in an
 existing volume. If omitted on first start, the initial password is `root`.
 
@@ -59,28 +64,28 @@ a trusted certificate and use identity verification as described in
 
 ## Configuration and storage
 
-The image automatically reads `/etc/mydb/mydb.cnf`. A complete config file can
+The image automatically reads `/etc/wodenbase/wodenbase.cnf`. A complete config file can
 be read-only mounted at that path to replace the image's default configuration:
 
 ```bash
-cat > ./mydb.cnf <<'EOF'
-[mydb]
+cat > ./wodenbase.cnf <<'EOF'
+[wodenbase]
 host = 0.0.0.0
 port = 8738
-data_dir = /var/lib/mydb
+data_dir = /var/lib/wodenbase
 durability = strict
 EOF
-chmod 0644 ./mydb.cnf
-docker run -d --name mydb-custom \
+chmod 0644 ./wodenbase.cnf
+docker run -d --name wodenbase-custom \
   -p 127.0.0.1:8739:8738 \
-  -v mydb-custom-data:/var/lib/mydb \
-  -v "$(pwd)/mydb.cnf:/etc/mydb/mydb.cnf:ro" \
-  -e MYDB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  -v wodenbase-custom-data:/var/lib/wodenbase \
+  -v "$(pwd)/wodenbase.cnf:/etc/wodenbase/wodenbase.cnf:ro" \
+  -e WB_ROOT_PASSWORD='change-me' \
+  wodenbase:local
 ```
 
 A custom configuration in a container must listen on `0.0.0.0` and should set
-`data_dir` to `/var/lib/mydb`; otherwise the port may be unreachable from
+`data_dir` to `/var/lib/wodenbase`; otherwise the port may be unreachable from
 outside the container or the data may not be written to the declared volume.
 The config file must be a plain UTF-8 file and must not allow group/other
 writes; `0644` is the recommended permission. To use another path inside the
@@ -89,24 +94,24 @@ loading of the fixed path:
 
 ```bash
 docker run --rm \
-  -v "$(pwd)/custom.cnf:/run/mydb/custom.cnf:ro" \
-  ninedata/mydb:latest --config /run/mydb/custom.cnf
+  -v "$(pwd)/custom.cnf:/run/wodenbase/custom.cnf:ro" \
+  wodenbase:local --config /run/wodenbase/custom.cnf
 ```
 
-All existing `MYDB_*` environment variables can be passed directly via `-e` or
+All existing `WB_*` environment variables can be passed directly via `-e` or
 `--env-file`. For example:
 
 ```bash
-docker run -d --name mydb \
+docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
-  -v mydb-data:/var/lib/mydb \
-  --env-file ./mydb.env \
-  -e MYDB_MEMORY_TARGET=1G \
-  ninedata/mydb:latest --slow-sql-ms 250
+  -v wodenbase-data:/var/lib/wodenbase \
+  --env-file ./wodenbase.env \
+  -e WB_MEMORY_TARGET=1G \
+  wodenbase:local --slow-sql-ms 250
 ```
 
 Configuration precedence inside the container is: image default or mounted
-config < `MYDB_*` environment variables < CLI arguments in the container
+config < `WB_*` environment variables < CLI arguments in the container
 command. For supported persisted global variables, values saved by `SET PERSIST`
 are loaded after these startup inputs and can override them on an existing
 volume. Inspect `performance_schema.persisted_variables` and
@@ -114,7 +119,7 @@ volume. Inspect `performance_schema.persisted_variables` and
 override for the next restart. See
 [configuration precedence](configuration.md#precedence-and-when-settings-take-effect).
 
-`MYDB_MEMORY_TARGET` is an advisory working-set target for caches and spill
+`WB_MEMORY_TARGET` is an advisory working-set target for caches and spill
 watermarks, not a hard process memory limit.
 
 A named volume is the recommended default; if you bind mount a host
@@ -124,28 +129,28 @@ volumes. Transient hard-link lookup failures were observed on shared host
 folders during release testing; those folders are outside the accepted storage path.
 The database retains its generation/EOF checks and fails an affected backup
 instead of publishing it.
-`docker stop` sends `SIGTERM`, and mydb runs its existing connection drain,
+`docker stop` sends `SIGTERM`, and wodenbase runs its existing connection drain,
 checkpoint, and graceful shutdown procedures.
 
 ```bash
-docker stop mydb
-docker start mydb
-docker logs --tail 100 mydb
+docker stop wodenbase
+docker start wodenbase
+docker logs --tail 100 wodenbase
 ```
 
-## Optional: build from source
+## Cross-platform source build
 
-The repository root also provides a Dockerfile for optional source builds.
+The repository root provides the Dockerfile used above.
 To build a local Linux AMD64 image on an Apple Silicon Mac:
 
 ```bash
-git clone https://github.com/yzsind/mydb.git
-cd mydb
+git clone https://github.com/yzsind/mydb.git wodenbase
+cd wodenbase
 
 docker buildx build \
   --platform linux/amd64 \
   --progress=plain \
-  -t mydb:local \
+  -t wodenbase:local \
   --load \
   .
 ```
@@ -173,9 +178,6 @@ RAM, start with a 16 GiB VM allocation for release source builds; the required
 headroom varies with the source revision, target architecture, and other
 workloads. This is a build resource setting, not a database runtime memory
 requirement. See the [Docker Desktop resource settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced).
-
-The published image is amd64-only and has been verified locally; for other
-architectures, use the source-build instructions above.
 
 `--progress=plain` distinguishes image download, system dependency installation,
 and Cargo download/compile durations. The first build still downloads the Rust

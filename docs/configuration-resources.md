@@ -28,15 +28,15 @@ It appends validated source frames without re-encoding transaction backlinks.
 Strict senders read only the durable prefix without draining unrelated pending
 writes; batch framing is validated without materializing its row/key payloads.
 
-`wal_write_buffer_bytes` (alias `mydb_wal_write_buffer_bytes`) controls the WAL
+`wal_write_buffer_bytes` (alias `wb_wal_write_buffer_bytes`) controls the WAL
 write-coalescing buffer. The default is 256 KiB (262144 bytes); the allowed range
 is 0 through 1 GiB. Zero writes frames directly to the WAL file. This threshold
 is separate from WAL segment size and does not cap total WAL-related memory.
 
-Set it at startup using `MYDB_WAL_WRITE_BUFFER_BYTES=4M`, or in the config file:
+Set it at startup using `WB_WAL_WRITE_BUFFER_BYTES=4M`, or in the config file:
 
 ```ini
-[mydb]
+[wodenbase]
 wal_write_buffer_bytes = 4M
 ```
 
@@ -45,8 +45,8 @@ Invalid values fail startup. The environment takes precedence over the file.
 The live value is also readable and writable through SQL (in bytes):
 
 ```sql
-SHOW GLOBAL VARIABLES LIKE 'mydb_wal_write_buffer_bytes';
-SET GLOBAL mydb_wal_write_buffer_bytes = 4194304;
+SHOW GLOBAL VARIABLES LIKE 'wb_wal_write_buffer_bytes';
+SET GLOBAL wb_wal_write_buffer_bytes = 4194304;
 ```
 
 A runtime change drains pending WAL writes before resizing the buffer and is
@@ -66,15 +66,15 @@ not control this buffer.
 
 ### Lossy heap export
 
-`mydb_skip_corrupt_pages` is a session-only, nonpersistent Boolean, default
+`wb_skip_corrupt_pages` is a session-only, nonpersistent Boolean, default
 `OFF`. Changing it requires `SYSTEM_VARIABLES_ADMIN` (or equivalent),
 autocommit, no active transaction, and no explicit table locks.
 
 ```sql
-SET SESSION mydb_skip_corrupt_pages = ON;
+SET SESSION wb_skip_corrupt_pages = ON;
 SELECT * FROM damaged_table;
 SHOW WARNINGS;
-SET SESSION mydb_skip_corrupt_pages = OFF;
+SET SESSION wb_skip_corrupt_pages = OFF;
 ```
 
 This is an explicitly lossy export mode for an isolated copy of damaged data.
@@ -98,19 +98,19 @@ and literal assignments to this session variable are accepted.
 I/O failures, unsupported storage versions, page identity mismatches, row
 decoding errors, undo/LOB corruption and failures while following forwarded
 rows remain errors. The mode cannot make an otherwise unrecoverable instance
-start; `MYDB_STARTUP_VALIDATION=off` only disables the optional startup scan,
+start; `WB_STARTUP_VALIDATION=off` only disables the optional startup scan,
 not recovery, catalog or demand-read checks. If no complete source exists,
 records on skipped pages can be permanently lost.
 
 The config file supports the following stable surface:
 
-- All server, TLS, log, and binlog options listed in `mydb --help`;
+- All server, TLS, log, and binlog options listed in `wodenbase --help`;
 - The persistence, memory, execution, vector, connection, authentication, and
   replication startup options documented on this page and in the
-  [configuration template](../mydb.cnf.example);
+  [configuration template](../wodenbase.cnf.example);
 - Registered system variables in `SHOW GLOBAL VARIABLES` that have a GLOBAL value
   and are writable, using their formal names, for example `max_connections`,
-  `mydb_checkpoint_wal_bytes`, `mydb_zone_map_maintenance`.
+  `wb_checkpoint_wal_bytes`, `wb_zone_map_maintenance`.
 
 The CLI currently exposed by `--help` is an intentionally lean startup entry
 point:
@@ -126,13 +126,13 @@ point:
 
 The SQL service listens on `0.0.0.0` by default (all IPv4 interfaces). This can
 be overridden with `--host`, the `host` option in the config file (alias
-`bind_address`), or the environment variable `MYDB_HOST`; to allow only local
+`bind_address`), or the environment variable `WB_HOST`; to allow only local
 connections, set `--host 127.0.0.1`.
 
 The default administrator for a fresh data directory is `'root'@'localhost'`,
 which may only log in through the loopback address; this does not affect remote
 connections from other authorized accounts. The default password is `root`; the
-initial password can be set with `MYDB_ROOT_PASSWORD`. This default does not
+initial password can be set with `WB_ROOT_PASSWORD`. This default does not
 modify accounts already stored in an existing data directory. Change the default
 password before exposing the listener beyond loopback; see
 [Security Deployment](security-deployment.md).
@@ -140,24 +140,24 @@ password before exposing the listener beyond loopback; see
 The slow query log is enabled by default (`slow_query_log=ON`) and writes to the
 `mysql.slow_log` table (`log_output=TABLE`), with a default threshold of 1 second
 (`long_query_time=1`). It can be overridden through the config file, the
-environment variables `MYDB_SLOW_QUERY_LOG` / `MYDB_LOG_OUTPUT` /
-`MYDB_LONG_QUERY_TIME`, or `SET GLOBAL`; `log_output` controls the output
+environment variables `WB_SLOW_QUERY_LOG` / `WB_LOG_OUTPUT` /
+`WB_LONG_QUERY_TIME`, or `SET GLOBAL`; `log_output` controls the output
 destination of both the general log and the slow log, and the general log remains
 disabled by default. When `long_query_time` is not set, the threshold falls back
 to `slow_sql_ms` (default 1000 milliseconds).
 
 Finer-grained storage, memory, execution, vector, and replication configuration
-uses the option file, `MYDB_*` environment variables, or writable sysvars. The
-MySQL→mydb replica receiver is a core capability included in every build. Build
+uses the option file, `WB_*` environment variables, or writable sysvars. The
+MySQL→wodenbase replica receiver is a core capability included in every build. Build
 features are not runtime configuration; tool binaries use `--features tools`.
 
-`MYDB_EVENT_SCHEDULER` sets the startup state to `on` (default), `off`, or
+`WB_EVENT_SCHEDULER` sets the startup state to `on` (default), `off`, or
 `disabled`. ON/OFF can be toggled dynamically with `SET GLOBAL event_scheduler`;
 starting with DISABLED creates no scheduler thread, runtime modification returns
 1290, and changing it requires updating the environment variable and restarting.
 There is currently no `--event-scheduler` command line option.
 
-`event_workers` / `MYDB_EVENT_WORKERS` controls the fixed number of event
+`event_workers` / `WB_EVENT_WORKERS` controls the fixed number of event
 scheduler workers (1–32); the default is the smaller of the available CPU count
 and 4. Pending events enter a bounded queue with twice as many slots as workers;
 queue entries are charged to the unified memory budget as `SystemMetadata`; when
@@ -171,7 +171,7 @@ Recurring events may overlap when an earlier invocation is still running;
 worker and queue limits bound concurrency. Use an application lock when an
 event requires serialization.
 
-`plan_cache` / `MYDB_PLAN_CACHE` controls the execution plan cache, default `ON`.
+`plan_cache` / `WB_PLAN_CACHE` controls the execution plan cache, default `ON`.
 When set to `OFF`, shared SELECT physical plans, prepared SELECT/DML memos, text
 DML plans, and in-statement subquery plans are no longer produced or reused; the
 parsed statement cache remains enabled. The parameter is read at process startup,
@@ -185,8 +185,8 @@ larger than its cache ceiling executes normally without being retained. Byte est
 include AST payloads and compiled-plan structures, so entry-count caps cannot
 retain an unbounded number of large SQL statements.
 
-Automatic checkpoints are triggered by `MYDB_CHECKPOINT_INTERVAL_MS` or
-`MYDB_CHECKPOINT_WAL_BYTES`. Setting the interval to zero disables only the
+Automatic checkpoints are triggered by `WB_CHECKPOINT_INTERVAL_MS` or
+`WB_CHECKPOINT_WAL_BYTES`. Setting the interval to zero disables only the
 periodic time trigger; WAL-size and explicit checkpoints remain enabled.
 Automatic checkpoints use fuzzy semantics: they persist a fixed-size
 explicit `redo_lsn` recovery floor, reclaim only sealed WAL segments, and never
@@ -197,25 +197,25 @@ restartpoints whose trim point is always
 `min(replica_applied_lsn, wal_durable_lsn)`, and all applied data files are
 synced first.
 
-`redo_enabled` / `MYDB_REDO_ENABLED` / `mydb_redo_enabled` defaults to `ON`. It
+`redo_enabled` / `WB_REDO_ENABLED` / `wb_redo_enabled` defaults to `ON`. It
 is a safe reduction switch aimed at bulk imports and offline index builds, not an
 absolute zero-WAL mode: `OFF` omits per-row data redo for newly allocated heap
 extents but still logs transaction boundaries, undo, file growth intent, and the
 redo required for old/reused pages, and syncs data files written directly before
-the commit record is published. Use `SET SESSION mydb_redo_enabled=OFF` to
+the commit record is published. Use `SET SESSION wb_redo_enabled=OFF` to
 control subsequent transactions on the current connection, or
 `SET GLOBAL`/`SET PERSIST` to change the default for new connections; it cannot
 be switched while a transaction is in progress. MySQL binlog is unaffected. XA
-and mydb physical replication require this value to be `ON`. The
-`reduced_redo_*` metrics in `information_schema.MYDB_ENGINE_STATUS` show the skipped volume,
+and wodenbase physical replication require this value to be `ON`. The
+`reduced_redo_*` metrics in `information_schema.WB_ENGINE_STATUS` show the skipped volume,
 necessary fallbacks, and pre-commit fsync overhead. `strict` mode provides the
 full commit crash-recovery guarantee; `relaxed`/`memory` still inherit their
 respective weaker durability semantics.
 
 On macOS, the default WAL sync method is `fsync`, including in `strict` mode.
 It protects against process crashes but does not force the device write cache
-to stable media on power loss. Set `MYDB_WAL_SYNC_METHOD=fullfsync` (or
-`SET GLOBAL mydb_wal_sync_method='fullfsync'`) when that stronger guarantee is
+to stable media on power loss. Set `WB_WAL_SYNC_METHOD=fullfsync` (or
+`SET GLOBAL wb_wal_sync_method='fullfsync'`) when that stronger guarantee is
 required. This stronger flush can increase commit latency substantially. Linux
 defaults to `fdatasync`; storage hardware must honor the selected flush method.
 
@@ -234,15 +234,15 @@ writer has obtained durability confirmation; unconfirmed commits can still be
 lost if a crash occurs within that window. A commit that returned successfully
 must be recoverable.
 
-Startup-only names use the lowercase form with the `MYDB_` prefix removed; for
-example, the environment variable `MYDB_BUFFER_POOL_PAGES` corresponds to
+Startup-only names use the lowercase form with the `WB_` prefix removed; for
+example, the environment variable `WB_BUFFER_POOL_PAGES` corresponds to
 `buffer_pool_pages`. Compatibility aliases include `datadir`/`data_dir` and
 `bind-address`/`host`. The allowlist is maintained explicitly; new source-code
 environment variables do not automatically become config options.
 
 The decoded cache has been removed. If `buffer_pool_decoded_cache`,
-`buffer_pool_decoded_cache_max_pct`, `MYDB_BUFFER_POOL_DECODED_CACHE`, or
-`MYDB_BUFFER_POOL_DECODED_CACHE_MAX_PCT` appears in the config file or the
+`buffer_pool_decoded_cache_max_pct`, `WB_BUFFER_POOL_DECODED_CACHE`, or
+`WB_BUFFER_POOL_DECODED_CACHE_MAX_PCT` appears in the config file or the
 environment, startup fails; it is not silently ignored. `buffer_pool_pages` only
 bounds the number of raw pages; short-lived storage scratch needed for page
 rearrangement is charged separately to the unified process hard budget at its
@@ -252,12 +252,12 @@ When not configured explicitly, the raw buffer pool is derived smoothly between
 20% and 60% of the total target: small targets use at least 20%, the growth
 phase reserves 512 MiB preferentially for catalog/zone metadata, protocol
 buffers, undo, storage scratch, thread stacks, and the allocator, and the ratio
-holds once 60% is reached. For example, with `MYDB_MEMORY_TARGET=1000` the
+holds once 60% is reached. For example, with `WB_MEMORY_TARGET=1000` the
 default pool is 488 MiB, without a discontinuity at the 1 GiB boundary.
-`MYDB_BUFFER_POOL_PCT` or `MYDB_BUFFER_POOL_PAGES` can still override it
+`WB_BUFFER_POOL_PCT` or `WB_BUFFER_POOL_PAGES` can still override it
 explicitly.
 
-`open_files_limit` / `MYDB_OPEN_FILES_LIMIT` defaults to `65535` and is the
+`open_files_limit` / `WB_OPEN_FILES_LIMIT` defaults to `65535` and is the
 process file descriptor soft limit requested at startup. The writable
 `open_files_limit` SQL compatibility variable is advisory: changing it at runtime
 does not change the OS limit. The effective OS value is
@@ -284,22 +284,22 @@ semantics.
 
 See [time travel queries](time-travel.md) for a complete historical-read example.
 
-`mydb_undo_retention_ms` is both the undo retention window and the history
+`wb_undo_retention_ms` is both the undo retention window and the history
 retention window for `FOR SYSTEM_TIME AS OF`; the default is `0` (reading past
 points in time is not allowed). It can be adjusted dynamically with
-`SET GLOBAL mydb_undo_retention_ms=N`; shrinking the window makes earlier targets
-immediately return `MYDB_ER_SYSTEM_TIME_TOO_OLD`, while extending it only affects
+`SET GLOBAL wb_undo_retention_ms=N`; shrinking the window makes earlier targets
+immediately return `WB_ER_SYSTEM_TIME_TOO_OLD`, while extending it only affects
 history that has not yet been purged and cannot restore data that has already
 been cleaned up. Enabling it from `0` persists the transaction visibility
 baseline at that moment, and targets before the baseline explicitly return
-`MYDB_ER_SYSTEM_TIME_TOO_OLD`; to keep the baseline atomic, 1205 is returned
+`WB_ER_SYSTEM_TIME_TOO_OLD`; to keep the baseline atomic, 1205 is returned
 while active write transactions exist, and retrying once they finish is
 sufficient. Before a history query starts, the entire query graph is validated
 once and a snapshot is registered; ordinary queries do not read the commit
 timeline. Structural DDL, index DDL, RENAME, and TRUNCATE open a new structure
 epoch; ANALYZE does not.
 
-`memory_target` / `MYDB_MEMORY_TARGET` is an advisory working-set soft target for
+`memory_target` / `WB_MEMORY_TARGET` is an advisory working-set soft target for
 buffers, caches, and executor spill; when not set explicitly it equals 50% of the
 smaller of the host's physical memory and the cgroup `memory.max`, rounded down
 to whole MiB (falling back to 1 GiB if memory detection fails). An explicit value is
@@ -325,10 +325,10 @@ reservation still cannot be obtained does it return 1037/HY001. Performance
 Schema history and aggregation are optional state, capped at 5% of effective
 memory by default; beyond the limit, samples are dropped rather than squeezing
 memory needed for transaction progress. The per-query budget defaults to 42% of
-the executor budget (`query_mem_quota_pct` / `MYDB_QUERY_MEM_QUOTA_PCT`), and
+the executor budget (`query_mem_quota_pct` / `WB_QUERY_MEM_QUOTA_PCT`), and
 this derived value has a floor of 8 MiB; `query_mem_limit_mb` /
-`MYDB_QUERY_MEM_LIMIT_MB` can override the derived value directly. For example,
-with `MYDB_MEMORY_TARGET=1G` and the default ratios, the executor budget is about
+`WB_QUERY_MEM_LIMIT_MB` can override the derived value directly. For example,
+with `WB_MEMORY_TARGET=1G` and the default ratios, the executor budget is about
 307 MiB and the per-query soft watermark is about 129 MiB (42% of 307 MiB). Buffer raw pages,
 short-lived storage scratch, undo, SQL caches, protocol/background buffers, and
 executor batch memory must each obtain a categorized reservation first; the
@@ -337,7 +337,7 @@ rollback/compensation critical scope may enter the 80%–90% band. MySQL inbound
 packets, outbound batches, streamed encoded results, and pending binlog row
 images are charged to `ProtocolTransient` / `BinlogTransient` respectively; they
 can be verified through the `controlled_memory_*_transient_bytes` and
-corresponding rejection metrics in `information_schema.MYDB_ENGINE_STATUS`. The executor,
+corresponding rejection metrics in `information_schema.WB_ENGINE_STATUS`. The executor,
 query, and process work-memory values are soft watermarks for operator spill; the
 `force` path may only cross these soft watermarks, never the SQL hard boundary of
 80% of effective memory. When a non-reclaimable allocation still cannot obtain
@@ -351,7 +351,7 @@ reclaims caches, buffers, and the allocator in order and returns 1037 only if
 still short. An explicit buffer pool may not exceed the SQL hard limit. The
 `controlled_memory_{managed,operational}_limit_bytes` and
 `controlled_memory_performance_schema_limit_bytes` values in
-`information_schema.MYDB_ENGINE_STATUS` can be used to verify the three boundaries;
+`information_schema.WB_ENGINE_STATUS` can be used to verify the three boundaries;
 `executor_terminal_oom_cancellations` and `physical_memory_pressure_rejections`
 record SQL-level OOM terminations and actual process pressure rejections
 respectively.
@@ -386,22 +386,22 @@ This is a best-effort eviction policy, not an additional SQL error threshold. Ex
 `memory_reclaim_attempts` and `memory_reclaim_buffer_bytes` include this work.
 
 The default ceiling of the catalog descriptor cache is 2% when
-`MYDB_MEMORY_TARGET<=1GiB` and 5% for larger targets, never exceeding 4 GiB;
-the startup environment variable `MYDB_CATALOG_CACHE_MB` can override the value,
-and at runtime it can be adjusted with `SET GLOBAL mydb_catalog_cache_mb=N`. At
+`WB_MEMORY_TARGET<=1GiB` and 5% for larger targets, never exceeding 4 GiB;
+the startup environment variable `WB_CATALOG_CACHE_MB` can override the value,
+and at runtime it can be adjusted with `SET GLOBAL wb_catalog_cache_mb=N`. At
 v46 startup only object headers and the ID→name index are resident; column,
 index, constraint, and statistics descriptors are assembled from the
 transactional DD by object ID when a table is first resolved.
-`information_schema.MYDB_ENGINE_STATUS` exposes `catalog_cache_limit_bytes`, the catalog epoch,
+`information_schema.WB_ENGINE_STATUS` exposes `catalog_cache_limit_bytes`, the catalog epoch,
 and the counts of transaction commits/rollbacks and DD mutation rows.
 
-`idle_memory_reclaim` / `MYDB_IDLE_MEMORY_RECLAIM` is enabled by default. After
+`idle_memory_reclaim` / `WB_IDLE_MEMORY_RECLAIM` is enabled by default. After
 all client SQL execution and result sending have been idle for 250 ms, if macOS
-`phys_footprint` or Linux private RSS exceeds 110% of `MYDB_MEMORY_TARGET`, a
+`phys_footprint` or Linux private RSS exceeds 110% of `WB_MEMORY_TARGET`, a
 background thread releases pages the allocator has already freed. This idle
 allocator policy does not purge query threads or evict valid raw buffer pages
-just to meet its threshold. The `process_private_footprint` row of `SHOW MYDB MEMORY` and the
-`idle_memory_reclaim_*` metrics in `information_schema.MYDB_ENGINE_STATUS` can be used to
+just to meet its threshold. The `process_private_footprint` row of `SHOW WB MEMORY` and the
+`idle_memory_reclaim_*` metrics in `information_schema.WB_ENGINE_STATUS` can be used to
 verify the effect.
 
 `buffer_pool_small_scan_pct` accepts `0..=100`, default `20`. When the actual
@@ -411,23 +411,23 @@ still enters the cache as cold pages and only the second scan is promoted to the
 low-heat working set (usage cap 6). `0` disables this policy; large table scans,
 prefetch reads, and maintenance scans such as ANALYZE/index builds keep using the
 cold-scan policy. At runtime it can be adjusted with
-`SET GLOBAL mydb_buffer_pool_small_scan_pct = N`; the change only affects scans
+`SET GLOBAL wb_buffer_pool_small_scan_pct = N`; the change only affects scans
 that start afterwards.
 
-Cold builds of paged HNSW default to `MYDB_HNSW_BULK_MODE=auto`, choosing among
+Cold builds of paged HNSW default to `WB_HNSW_BULK_MODE=auto`, choosing among
 `full-memory → chunked-paged` for unquantized FLOAT32 indexes, based on the
 actual visible row count, dimensionality, adjacency capacity, and worker
 scratch. Quantized HNSW shares the parallel topology builder when its temporary
 construction graph is admitted; only compressed payloads survive publication. The available build controls are:
 
-- `MYDB_HNSW_BULK_MODE=auto|memory|chunked`; `stream` is a compatibility alias
+- `WB_HNSW_BULK_MODE=auto|memory|chunked`; `stream` is a compatibility alias
   for `chunked`. `memory` forces the full in-memory graph but still may not cross
   the SQL hard limit of 80% of effective memory; insufficient budget returns
   1037/HY001.
-- `MYDB_HNSW_BULK_MEMORY_MB` is the soft ceiling of the build working set; when
+- `WB_HNSW_BULK_MEMORY_MB` is the soft ceiling of the build working set; when
   unset it is 80% of the total memory target. It does not enlarge the unified
   governor's hard target.
-- `MYDB_HNSW_BUILD_CACHE_MB` is the soft ceiling of the vector LRU cache shared
+- `WB_HNSW_BUILD_CACHE_MB` is the soft ceiling of the vector LRU cache shared
   by all workers on the chunked path; the actual value is further constrained by
   the build lease.
 - Finalized file-backed HNSW indexes whose `.hvec` image fits the configured
@@ -450,7 +450,7 @@ construction graph is admitted; only compressed payloads survive publication. Th
   bounded by 1/256 of the working-set target and 64 MiB. It uses four bytes per
   addressable node slot and is revoked with the mapping; admission failure keeps
   the original distance path. Cached norms preserve the existing SIMD reduction.
-- `MYDB_HNSW_QUERY_MEMO` / `hnsw_query_memo` defaults to `ON`. Set it to `OFF`
+- `WB_HNSW_QUERY_MEMO` / `hnsw_query_memo` defaults to `ON`. Set it to `OFF`
   to measure graph searches without candidate-memo hits or publication. Index
   mappings, navigation payloads, exact row norms, and heap caching remain enabled.
   This diagnostic switch does not change search effort or the rerank pool.
@@ -466,13 +466,13 @@ construction graph is admitted; only compressed payloads survive publication. Th
   or `ivf_native`. These native backend names do not distinguish mapping from
   page access. The FLOAT32 reverse RowId lookup is initialized on first DML
   after reopen rather than persisted separately.
-- `MYDB_HNSW_MAPPED_NAVIGATION=0` disables direct mapping for differential
+- `WB_HNSW_MAPPED_NAVIGATION=0` disables direct mapping for differential
   diagnostics. Memory-only durability also bypasses mapping.
-- `MYDB_HNSW_NAV_CODE=0` keeps unquantized FLOAT32 HNSW indexes whose data
+- `WB_HNSW_NAV_CODE=0` keeps unquantized FLOAT32 HNSW indexes whose data
   cannot use one global SQ8 step on exact navigation instead of a
   per-dimension 8-bit scan code. It applies when an index is built or
   recalibrated; final candidates are always rescored exactly.
-- `MYDB_HNSW_QUERY_CACHE_MB` controls optional HNSW navigation caches, not the
+- `WB_HNSW_QUERY_CACHE_MB` controls optional HNSW navigation caches, not the
   direct file mapping. Compact graph and payload caches default to two thirds
   of the memory target, capped at 1 GiB per index; aggregate admission still
   follows the shared process limits. Dense navigation may replace raw buffer
@@ -482,7 +482,7 @@ construction graph is admitted; only compressed payloads survive publication. Th
   `quantization=none`, while retaining original index vectors and exact heap
   reranking. Native compressed HNSW can cache its existing encoded payloads
   together with adjacency; this cache never changes the requested encoding.
-- `MYDB_HNSW_PRELOAD=eager|lazy` controls startup opening, default `lazy`.
+- `WB_HNSW_PRELOAD=eager|lazy` controls startup opening, default `lazy`.
   `eager` opens Public vector indexes and prepares the admitted query paths
   before accepting connections; it does not fault every mapped page into RAM.
 - The scratch lease on the chunked path obtains at most 30% of the soft target by
@@ -490,14 +490,14 @@ construction graph is admitted; only compressed payloads survive publication. Th
   lease first shrinks the buffer pool in a bounded way, then requests from the
   unified governor atomically, and the combined actual residency of the two still
   may not cross the SQL hard limit of 80% of effective memory.
-- `MYDB_HNSW_BUILD_TIMING=1` prints statistics, encoding, linking,
+- `WB_HNSW_BUILD_TIMING=1` prints statistics, encoding, linking,
   flush-to-disk, and total durations. The corresponding HNSW lines in
-  `information_schema.MYDB_ENGINE_STATUS` also show the most recent build mode, row count,
+  `information_schema.WB_ENGINE_STATUS` also show the most recent build mode, row count,
   per-phase durations, peak scratch reservation, cache hits/misses, and the chunk
   count.
 
 HNSW/IVF reclamation and requested rebuilds run on the
-`mydb-vector-maintenance` background worker (once per second). Commit-time
+`wodenbase-vector-maintenance` background worker (once per second). Commit-time
 incremental maintenance still keeps the candidate structures current:
 
 - DELETE and re-linking UPDATE keep the superseded graph versions searchable
@@ -505,17 +505,17 @@ incremental maintenance still keeps the candidate structures current:
   versions. Unquantized FLOAT32 HNSW can update small vector moves in place;
   native and quantized indexes use deletion and reinsertion. Queries whose
   snapshot predates an accelerator's coverage use exact scanning.
-- Tombstones are reclaimed once they reach `MYDB_HNSW_COMPACT_RATIO` (default
-  0.2) of a graph or `MYDB_HNSW_COMPACT_ABSOLUTE` (default 100000) nodes;
-  `MYDB_HNSW_COMPACT_DISABLE=1` turns reclamation off. The memory backend
+- Tombstones are reclaimed once they reach `WB_HNSW_COMPACT_RATIO` (default
+  0.2) of a graph or `WB_HNSW_COMPACT_ABSOLUTE` (default 100000) nodes;
+  `WB_HNSW_COMPACT_DISABLE=1` turns reclamation off. The memory backend
   rebuilds the unquantized FLOAT32 graph with the parallel cold-build path and
   replays DML that arrives meanwhile; the corresponding paged backend detaches
   tombstones in place (WAL-logged). Native and quantized HNSW/IVF rebuild from
   committed heap values. `OPTIMIZE TABLE` explicitly reconstructs vector indexes
   and reclaims `.hvec` file space.
 - A KNN whose residual filter leaves fewer than `k` rows after the
-  `mydb_hnsw_max_scan_tuples` candidate budget finishes with an exact scan
-  instead of returning a short result; `mydb_hnsw_iterative_scan = off` keeps
+  `wb_hnsw_max_scan_tuples` candidate budget finishes with an exact scan
+  instead of returning a short result; `wb_hnsw_iterative_scan = off` keeps
   the single approximate pass.
 - Required index loading, persistence and maintenance failures return explicit
   errors. These failures do not trigger an exact scan. A failed private
@@ -542,26 +542,26 @@ Stable startup options for Hash Join include:
 
 Hash Join grant, peak charge, spill bytes read/written, Grace
 depth/repartitioning, hot partition chunking, and memory rejection sources can be
-inspected with `information_schema.MYDB_ENGINE_STATUS`. After a query completes, fails,
+inspected with `information_schema.WB_ENGINE_STATUS`. After a query completes, fails,
 or is canceled, operator charges should return to zero; temporary spill files are
 cleaned up by the query lifecycle.
 
-`temp_disk_reserve_pct` (`MYDB_TEMP_DISK_RESERVE_PCT`) defaults to `2` and
+`temp_disk_reserve_pct` (`WB_TEMP_DISK_RESERVE_PCT`) defaults to `2` and
 accepts `0..=90`. Spill admission keeps that percentage of the filesystem's
 total capacity free.
-The global SQL variable `mydb_temp_disk_reserve_pct` changes the reserve at
+The global SQL variable `wb_temp_disk_reserve_pct` changes the reserve at
 runtime. An explicit spill-byte limit remains subject to this free-space check.
 
 The stable boundaries for large results and protocol buffers are as follows:
-`MYDB_PACKET_WRITE_BUFFER_MAX_BYTES` defaults to 16 MiB; when exceeded it flushes
+`WB_PACKET_WRITE_BUFFER_MAX_BYTES` defaults to 16 MiB; when exceeded it flushes
 first, and a single oversized plaintext packet is written out directly in frames
-without being copied once more into a batch. `MYDB_INBOUND_READ_BUFFER_BYTES`
+without being copied once more into a batch. `WB_INBOUND_READ_BUFFER_BYTES`
 defaults to 16 KiB. The blocking-pool hand-off for streaming cursors is
-constrained by both `MYDB_STREAM_OFFLOAD_BATCH_ROWS` (default 256 rows) and
-`MYDB_STREAM_OFFLOAD_BATCH_BYTES` (default 8 MiB, minimum 64 KiB). A single row
+constrained by both `WB_STREAM_OFFLOAD_BATCH_ROWS` (default 256 rows) and
+`WB_STREAM_OFFLOAD_BATCH_BYTES` (default 8 MiB, minimum 64 KiB). A single row
 may exceed the byte threshold but then occupies a batch of its own; client rows
 from `COM_STMT_FETCH` are consumed in fixed blocks, so `u32::MAX` does not drive
-a preallocation of equal capacity. `MYDB_STREAM_BLOCKING_OFFLOAD=0` restores the
+a preallocation of equal capacity. `WB_STREAM_BLOCKING_OFFLOAD=0` restores the
 row-by-row oracle path. Per-connection `BufReader`, OK scratch, and compression
 inflate/scratch/output are all charged to `ProtocolTransient` by allocation
 capacity. On non-Unix platforms, `LOAD DATA LOCAL` retains at most 1 MiB of
@@ -580,14 +580,14 @@ Soft thread affinity is enabled by default when a connection submits blocking
 tasks: an idle worker that last ran a task for that connection is woken first;
 when the previous worker is busy, another worker takes over. Tasks can always be
 taken from the shared queue; no thread is waited on for affinity's sake, and no
-CPU core is pinned. `MYDB_BLOCKING_AFFINITY=0` (or `off/false/no`) disables it at
+CPU core is pinned. `WB_BLOCKING_AFFINITY=0` (or `off/false/no`) disables it at
 startup; this setting does not change Tokio inline execution or intra-query
 parallel scheduling.
 
 Synchronous execution uses a CPU-scaled blocking worker pool.
-`MYDB_BLOCKING_POOL_SIZE` controls the number of pre-started workers,
-`MYDB_BLOCKING_POOL_MAX` controls the on-demand growth ceiling, and
-`MYDB_BLOCKING_STACK_MB` controls each worker's stack capacity (default 8 MiB,
+`WB_BLOCKING_POOL_SIZE` controls the number of pre-started workers,
+`WB_BLOCKING_POOL_MAX` controls the on-demand growth ceiling, and
+`WB_BLOCKING_STACK_MB` controls each worker's stack capacity (default 8 MiB,
 range 2..=512 MiB). Whether configured explicitly or derived automatically, the
 ordinary worker ceiling is limited by a stack-capacity allowance of 5% of
 effective OS/cgroup memory, with a minimum of one worker. With automatic pool
@@ -597,8 +597,8 @@ transaction admission; this reservation is limited by available headroom and
 stack allowance. Raising the connection count does not create an equal number
 of permanently resident large-stack threads. Inspect the effective sizes with
 `blocking_pool_base_workers`, `blocking_pool_max_workers`, and
-`blocking_pool_managed_stack_bytes` in `information_schema.MYDB_ENGINE_STATUS`.
-`MYDB_TXN_ADMISSION` bounds the number of transactions that are open
+`blocking_pool_managed_stack_bytes` in `information_schema.WB_ENGINE_STATUS`.
+`WB_TXN_ADMISSION` bounds the number of transactions that are open
 concurrently and may hold row locks; when unset the requested value is 4 times
 the logical CPU count (minimum 8), and the final value is additionally capped
 below the blocking worker ceiling to ensure a worker is always available to run
@@ -617,11 +617,11 @@ optimizer coefficients, physical plans, transaction isolation, or durability.
 
 | Startup option | Environment | Default |
 | --- | --- | --- |
-| `workload_priority_enabled` | `MYDB_WORKLOAD_PRIORITY_ENABLED` | `ON` |
-| `workload_high_cost_limit` | `MYDB_WORKLOAD_HIGH_COST_LIMIT` | `100` |
-| `workload_normal_cost_limit` | `MYDB_WORKLOAD_NORMAL_COST_LIMIT` | `10000` |
+| `workload_priority_enabled` | `WB_WORKLOAD_PRIORITY_ENABLED` | `ON` |
+| `workload_high_cost_limit` | `WB_WORKLOAD_HIGH_COST_LIMIT` | `100` |
+| `workload_normal_cost_limit` | `WB_WORKLOAD_NORMAL_COST_LIMIT` | `10000` |
 
-Use these options in the `[mydb]` section of the explicit startup option file.
+Use these options in the `[wodenbase]` section of the explicit startup option file.
 The thresholds must be finite, non-negative, and strictly increasing. Invalid
 values fail startup. They are startup settings, not SESSION or dynamic GLOBAL
 system variables. Cost at or below the first threshold is `HIGH`; cost above
@@ -685,8 +685,8 @@ a new scheduling dependency that prevents them from releasing locks. The
 not assigned HIGH merely because it writes.
 
 Inspect `workload_{high,normal,low}_{classified,queued,active,waits,wait_us,completed,cancelled}`
-and `workload_progress_bypasses` in `information_schema.MYDB_ENGINE_STATUS`;
-`SHOW GLOBAL STATUS` exposes the corresponding `Mydb_workload_*` counters.
+and `workload_progress_bypasses` in `information_schema.WB_ENGINE_STATUS`;
+`SHOW GLOBAL STATUS` exposes the corresponding `Wb_workload_*` counters.
 Active counts describe ordinary governed execution leases. The extended
 PROCESSLIST diagnostics include `Workload_priority`; JSON EXPLAIN includes
 estimated workload priority, cost and a fallback reason when applicable.
@@ -703,11 +703,11 @@ read pressure; new lock-taking transactions pass a CPU-scaled start gate and a
 2 ms delay. Its idle grace grows with the preceding parallel busy period, up
 to 2 seconds. Read-write connections' own scans do not renew that pressure;
 explicit read-only transactions remain eligible. Legacy
-`Mydb_txn_admission_*`, `Mydb_mixed_admission_*`, and
-`Mydb_parallel_read_pressure_*` counters remain available. The transaction
+`Wb_txn_admission_*`, `Wb_mixed_admission_*`, and
+`Wb_parallel_read_pressure_*` counters remain available. The transaction
 admission safety caps described above apply in either mode.
 
-LOB extent allocation scans at most `MYDB_LOB_EXTENT_SCAN_PAGES=8192` page
+LOB extent allocation scans at most `WB_LOB_EXTENT_SCAN_PAGES=8192` page
 descriptors of the free list to find a contiguous run; beyond that bounded effort
 it safely falls back to ordinary allocation, so a fragmented free list cannot
 amplify one large-object write into an unbounded scan. Contiguous chains record a
@@ -715,12 +715,12 @@ flag on the head page, making free-count and uncompressed-range lookups O(1);
 older non-contiguous chains keep being validated by walking next pointers.
 
 `ALTER TABLE ... ALGORITHM=COPY` on non-partitioned tables defaults to a
-build-then-swap streaming rewrite. `MYDB_DDL_COPY_BATCH_PAGES` controls the
+build-then-swap streaming rewrite. `WB_DDL_COPY_BATCH_PAGES` controls the
 number of source heap pages scanned per batch, default `256`, minimum `1`; under
 memory pressure the executor halves it automatically down to a single page, and
 if a single page still cannot obtain a reservation from the unified governor's
 `DdlCopy` category, 1037/HY001 is returned. Index sorting continues to use
-`MYDB_PARALLEL_DEGREE` / `MYDB_PARALLEL_DISABLE` and external-sorts when the work
+`WB_PARALLEL_DEGREE` / `WB_PARALLEL_DISABLE` and external-sorts when the work
 area reaches its watermark. The same variables also govern BTREE `CREATE INDEX`
 and `ALTER TABLE ... ADD INDEX`: the default degree of parallelism is 4, and DDL
 can be overridden per statement with `/*+ PARALLEL(n) */` or `/*+ NO_PARALLEL */`
@@ -735,9 +735,9 @@ shards and merges by foreign key prefix; under concurrent writes, snapshot
 projection and sort run generation proceed in parallel as page tasks while
 preserving the same MVCC snapshot. The effective parallelism is limited by CPU,
 index/heap page counts, and the query memory budget, and is reduced automatically
-when short, never enlarging the memory ceiling. `MYDB_PARALLEL_DISABLE=1` forces
+when short, never enlarging the memory ceiling. `WB_PARALLEL_DISABLE=1` forces
 serial execution. Work sets and worker stacks are charged to `DdlOnlineLog`. In
-`information_schema.MYDB_ENGINE_STATUS`, `online_constraint_index_merge_workers_peak` and
+`information_schema.WB_ENGINE_STATUS`, `online_constraint_index_merge_workers_peak` and
 `online_constraint_baseline_workers_peak` report the peak worker counts of the two
 paths respectively; check the corresponding `*_parallel_runs` to see whether they
 actually ran in parallel.
@@ -749,7 +749,7 @@ such indexes uses the same path; explicit `LOCK=SHARED` uses the same private
 bulk builder, allowing reads and blocking writes during the scan phase;
 `LOCK=EXCLUSIVE` keeps exclusive access. The index incremental log is charged to
 `StorageScratch` with a per-physical-index ceiling of 64 MiB, and exceeding it
-aborts the DDL. This path does not depend on `MYDB_DDL_ASYNC`. Partition
+aborts the DDL. This path does not depend on `WB_DDL_ASYNC`. Partition
 REORGANIZE, HASH/KEY scaling, repartitioning, REMOVE PARTITIONING, REBUILD, and
 OPTIMIZE allow concurrent reads and writes by default for tables containing only
 BTREE/vector indexes and also accept `LOCK=NONE`; the private heap and bulk index
@@ -766,29 +766,29 @@ truncation uses an empty shadow generation and does not reset the whole table's
 AUTO_INCREMENT; ordinary tables cannot run TRUNCATE PARTITION ALL. Background
 maintenance reclaims old files asynchronously; failures retain a persistent intent
 for retry, and the jobs table shows a pending-cleanup state.
-`MYDB_PARTITION_REORG_STREAMING=0` keeps the old path only in test builds;
+`WB_PARTITION_REORG_STREAMING=0` keeps the old path only in test builds;
 production always uses shadow reorganization. Design, concurrency/recovery
 verification, and performance data are archived in the project's engineering
 records.
 
-`MYDB_DDL_COPY_STREAMING=0` is used only as a differential oracle in test builds;
+`WB_DDL_COPY_STREAMING=0` is used only as a differential oracle in test builds;
 production builds always use shadow COPY. Offline COPY also covers LOBs, vectors,
 and partitions; the Memory backend publishes private memory handles to avoid
 reopening empty indexes. Progress is visible in
-`information_schema.MYDB_DDL_JOBS`; cumulative scan/convert/index/replay/swap
+`information_schema.WB_DDL_JOBS`; cumulative scan/convert/index/replay/swap
 durations, source/shadow/spill bytes, direct heap build counts, and peak batch
-bytes are provided by the `ddl_copy_*` lines of `information_schema.MYDB_ENGINE_STATUS`.
+bytes are provided by the `ddl_copy_*` lines of `information_schema.WB_ENGINE_STATUS`.
 
-`MYDB_DDL_ASYNC=1` still controls the internal worker/change-log path of other
+`WB_DDL_ASYNC=1` still controls the internal worker/change-log path of other
 existing DDL. It does not change MySQL statement completion semantics: the
 connection still waits for the final catalog publish, and a background build
 failure or cancellation is returned as an error of the original DDL. In strict
 mode, disk tables support online column type changes (including LOBs, partitions,
 and HNSW/IVF indexes), preferring online by default and also accepting
-`ALGORITHM=COPY, LOCK=NONE`; this is a mydb extension and does not require
+`ALGORITHM=COPY, LOCK=NONE`; this is a wodenbase extension and does not require
 enabling asynchronous DDL. Unsupported action combinations, non-strict mode, and
 Memory durability explicitly requesting `LOCK=NONE` still return 1846. The final
-tail replay budget is controlled by `MYDB_DDL_COPY_MAX_FINAL_MS`, default 1000 ms
+tail replay budget is controlled by `WB_DDL_COPY_MAX_FINAL_MS`, default 1000 ms
 (maximum 60000 ms); system I/O provides no hard real-time ceiling.
 See [Online Column Type Change](online-column-type-change.md) for details.
 
@@ -804,34 +804,34 @@ implementation yet, return 1846 before any modification. Verification background
 is archived in the project's engineering records.
 
 Constraint-specific CHECK/FK ALTERs are online by default and do not depend on
-`MYDB_DDL_ASYNC`. Validation state is jointly bounded by the query memory quota
+`WB_DDL_ASYNC`. Validation state is jointly bounded by the query memory quota
 and a 256 MiB ceiling, returning 1037 when exceeded; the transactional
 incremental log reuses the online DDL spill capability. The final tail uses the
-`MYDB_DDL_COPY_MAX_FINAL_MS` time budget and is additionally limited to 1024
+`WB_DDL_COPY_MAX_FINAL_MS` time budget and is additionally limited to 1024
 dirty rows, 4 MiB of row data, and 4096 entries / 1 MiB of index changes; it
 fails explicitly when it cannot converge. The `online_constraint_*` lines of
-`information_schema.MYDB_ENGINE_STATUS` report scan, recomputation, and barrier durations;
-progress and cancellation use `information_schema.MYDB_DDL_JOBS` /
+`information_schema.WB_ENGINE_STATUS` report scan, recomputation, and barrier durations;
+progress and cancellation use `information_schema.WB_DDL_JOBS` /
 `CANCEL DDL JOB`. Design and verification background is archived in the
 project's engineering records.
 
 Vector retrieval separates persisted index configuration from query-time settings:
 
-- `MYDB_VECTOR_STORAGE=memory|paged` selects the HNSW/IVF backend, default
+- `WB_VECTOR_STORAGE=memory|paged` selects the HNSW/IVF backend, default
   `paged`;
-- `MYDB_HNSW_*` controls graph building and initial session query settings;
-  runtime query controls use `mydb_hnsw_*` session variables;
-- `MYDB_IVF_NLIST`, `MYDB_IVF_KMEANS_ITERS`, and `MYDB_IVF_TRAIN_SAMPLE`
-  supply IVF build defaults. `MYDB_IVF_NPROBE`, `MYDB_IVF_ITERATIVE_SCAN`, and
-  `MYDB_IVF_MAX_SCAN_TUPLES` initialize the corresponding session variables;
+- `WB_HNSW_*` controls graph building and initial session query settings;
+  runtime query controls use `wb_hnsw_*` session variables;
+- `WB_IVF_NLIST`, `WB_IVF_KMEANS_ITERS`, and `WB_IVF_TRAIN_SAMPLE`
+  supply IVF build defaults. `WB_IVF_NPROBE`, `WB_IVF_ITERATIVE_SCAN`, and
+  `WB_IVF_MAX_SCAN_TUPLES` initialize the corresponding session variables;
 - `USING HNSW|IVF WITH (...)` stores validated index configuration independently
   from COMMENT. Build defaults are captured when the index is created.
   `quantization=none` is the default; `sq8`, `sq4`, `pq`, and `bq` are explicit
-  per-index choices. `MYDB_HNSW_QUANTIZE` has been removed and causes a startup
+  per-index choices. `WB_HNSW_QUANTIZE` has been removed and causes a startup
   error. See [vector indexes](vector-indexes.md) for parameters and limitations.
 - Query hints `HNSW_EF` / `IVF_NPROBE` override explicitly set session values,
-  which override index defaults. Explicit `mydb_hnsw_rerank_mult` /
-  `mydb_ivf_rerank_mult` session values override the index `rerank_mult`.
+  which override index defaults. Explicit `wb_hnsw_rerank_mult` /
+  `wb_ivf_rerank_mult` session values override the index `rerank_mult`.
   An explicit SET to the built-in default also takes precedence. See
   [query tuning](vector-indexes.md#query-tuning) for defaults and examples.
 
@@ -858,20 +858,20 @@ following GLOBAL sysvars adjust the maintenance policy dynamically:
 
 | Variable | Default | Meaning |
 | --- | ---: | --- |
-| `mydb_zone_map_maintenance` | `ON` | Enables automatic maintenance. |
-| `mydb_zone_map_rebuild_ratio` | `0.20` | Schedules a rebuild when the stale change count reaches `max(64, ceil(row_count_estimate × ratio))`; range `0..1`. |
-| `mydb_buffer_pool_quota_zone_map_pct` | `0` | Category soft quota for Zone Map in the unified buffer pool, range `0..100`; the default disables the category eviction preference but not the caching. |
+| `wb_zone_map_maintenance` | `ON` | Enables automatic maintenance. |
+| `wb_zone_map_rebuild_ratio` | `0.20` | Schedules a rebuild when the stale change count reaches `max(64, ceil(row_count_estimate × ratio))`; range `0..1`. |
+| `wb_buffer_pool_quota_zone_map_pct` | `0` | Category soft quota for Zone Map in the unified buffer pool, range `0..100`; the default disables the category eviction preference but not the caching. |
 
 Zone Map directories and summaries use standard 16 KiB pages and share the buffer
 pool with heap, index, and LOB pages. The soft quota reserves no memory and is not
 a hard cap; dynamic changes take effect at subsequent eviction decisions. The same
-percentage can be set at startup via `MYDB_BUFFER_POOL_QUOTA_ZONE_MAP_PCT`.
+percentage can be set at startup via `WB_BUFFER_POOL_QUOTA_ZONE_MAP_PCT`.
 Example:
 
 ```sql
-SET GLOBAL mydb_buffer_pool_quota_zone_map_pct = 0;
-SHOW GLOBAL VARIABLES LIKE 'mydb_buffer_pool_quota_zone_map_pct';
-SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS;
+SET GLOBAL wb_buffer_pool_quota_zone_map_pct = 0;
+SHOW GLOBAL VARIABLES LIKE 'wb_buffer_pool_quota_zone_map_pct';
+SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS;
 ```
 
 Page memory is accounted for solely by the buffer pool; lightweight storage
@@ -879,7 +879,7 @@ handles and short-lived rebuild/encoding scratch are accounted separately. There
 is no longer a separate whole-table decoded summary cache.
 `buffer_pool_pages_zone_map` is the resident page count; multiply it by 16384 to
 get the corresponding page bytes; it does not represent handles, scratch, on-disk
-file size, or process RSS. `information_schema.MYDB_ENGINE_STATUS` also exposes cumulative
+file size, or process RSS. `information_schema.WB_ENGINE_STATUS` also exposes cumulative
 pages read by shared-pool file type: `buffer_pool_read_ios_heap`,
 `buffer_pool_read_ios_index`, `buffer_pool_read_ios_overflow`,
 `buffer_pool_read_ios_vector`, and `buffer_pool_read_ios_zone_map`. They use the
@@ -891,7 +891,7 @@ system cache, so they must not be treated as physical disk read counts. When
 comparing heap pages read before and after filtering, use the difference of counts
 taken under equivalent cache conditions.
 
-The `zone_map_resident_pages/bytes` values in `information_schema.MYDB_ENGINE_STATUS` likewise
+The `zone_map_resident_pages/bytes` values in `information_schema.WB_ENGINE_STATUS` likewise
 read the shared-pool residency statistics; `zone_map_handles`,
 `zone_map_handle_bytes`, and `zone_map_handle_charged_bytes` denote the number of
 cached lightweight handles, the estimated size, and the size actually charged by
@@ -900,8 +900,8 @@ and is not a data page hit rate. Reading these metrics loads no cold summaries
 and walks no entire zone. The old `zone_map_cache_*`, `zone_map_frame_cache_*`,
 and the old frame compaction/defragmentation metrics have been removed.
 
-The old variables `mydb_zone_map_cache_mb`, `mydb_zone_map_compact_ratio`, and
-`mydb_zone_map_max_frame_versions` have been removed; setting them returns an
+The old variables `wb_zone_map_cache_mb`, `wb_zone_map_compact_ratio`, and
+`wb_zone_map_max_frame_versions` have been removed; setting them returns an
 unknown system variable error, and old MB parameters are not reinterpreted as
 percentages. The old append-frame compaction-ratio/version-count policy no longer
 applies.
@@ -919,7 +919,7 @@ is invalidated. Explicit ANALYZE still performs a full rebuild in bounded batche
 Progress updates by covered zone; queries read summary pages on demand and never
 rescan the whole table because of a cache miss. When cache admission fails or page
 contents cannot be verified, queries fall back conservatively. A per-table
-maintenance failure is recorded in `information_schema.MYDB_ZONE_MAP_STORAGE.LAST_ERROR`,
+maintenance failure is recorded in `information_schema.WB_ZONE_MAP_STORAGE.LAST_ERROR`,
 retried after a default 30 seconds from the end of the failure, while other tables
 keep being maintained. A rebuild error is not cleared by later successful sidecar
 writes.
@@ -933,16 +933,16 @@ file roles and recovery boundaries.
 
 ### Zone Map Maintenance and Diagnostics Supplement
 
-`mydb_zone_map_enabled` is the master Zone Map switch, default `ON`, supporting
+`wb_zone_map_enabled` is the master Zone Map switch, default `ON`, supporting
 dynamic GLOBAL and `SET PERSIST` / `SET PERSIST_ONLY`. At startup use
-`MYDB_ZONE_MAP_ENABLED=OFF`, or configure `zone_map_enabled=OFF` (alias
-`mydb_zone_map_enabled`) in `[mydb]` / `[mysqld]`. The configuration precedence
+`WB_ZONE_MAP_ENABLED=OFF`, or configure `zone_map_enabled=OFF` (alias
+`wb_zone_map_enabled`) in `[wodenbase]` / `[mysqld]`. The configuration precedence
 described in this document applies; SESSION settings are not supported.
 
 ```sql
-SET GLOBAL mydb_zone_map_enabled = OFF;
-SELECT @@GLOBAL.mydb_zone_map_enabled;
-SET PERSIST mydb_zone_map_enabled = ON;
+SET GLOBAL wb_zone_map_enabled = OFF;
+SELECT @@GLOBAL.wb_zone_map_enabled;
+SET PERSIST wb_zone_map_enabled = ON;
 ```
 
 Once disabled, all tables (including existing tables, partitions, and tables with
@@ -951,7 +951,7 @@ maintenance, and summary file writes; neither new plans nor cached plans use Zon
 Map pruning, and even a forced `ZONE_MAP` hint cannot bypass this. `ANALYZE TABLE`
 still updates ordinary statistics, and background partition cleanup keeps
 running. Table-level configuration, `optimizer_switch`, and
-`mydb_zone_map_maintenance` keep their values and jointly constrain the
+`wb_zone_map_maintenance` keep their values and jointly constrain the
 corresponding features again after re-enabling.
 
 A dynamic disable waits for admitted summary tasks to finish, durably revokes
@@ -960,7 +960,7 @@ maintenance. Existing summary files may remain but cannot be used to restore old
 boundaries. After re-enabling, full scans are used first and pruning resumes only
 once a safe rebuild completes; uncommitted transactions spanning the switch miss
 no rows. min/max and membership are not computed while disabled. The
-`zone_map_enabled` value in `information_schema.MYDB_ENGINE_STATUS` reports the master switch;
+`zone_map_enabled` value in `information_schema.WB_ENGINE_STATUS` reports the master switch;
 when off, the Zone Map diagnostics table is empty.
 
 
@@ -976,16 +976,16 @@ when off, the Zone Map diagnostics table is empty.
   `OBSOLETE_BYTES` is a diagnostic measure of stale space and does not mean space
   has been returned to the file system. Repeating ANALYZE at the same scale should
   not keep appending to the whole directory.
-- The trigger condition of `mydb_zone_map_rebuild_ratio` is the stale change count
+- The trigger condition of `wb_zone_map_rebuild_ratio` is the stale change count
   reaching `max(64, ceil(row_count_estimate * ratio))`; even set to `0`, the floor
   of 64 changes remains. Maintenance replacement of a stable zone resets the
   estimate to the visible scanned row count; conservative merges never shrink the
   estimate.
-- `MYDB_ZONE_MAP_REBUILD_THREADS` is a startup environment variable; when unset it
-  follows `MYDB_PARALLEL_DEGREE` (which defaults to 4). The actual rebuild
+- `WB_ZONE_MAP_REBUILD_THREADS` is a startup environment variable; when unset it
+  follows `WB_PARALLEL_DEGREE` (which defaults to 4). The actual rebuild
   parallelism is chosen from the page count and the memory budget; changing the
   environment variable at runtime has no effect.
-- `mydb_zone_map_maintenance_quiet_ms` and `mydb_zone_map_maintenance_retry_ms`
+- `wb_zone_map_maintenance_quiet_ms` and `wb_zone_map_maintenance_retry_ms`
   are dynamic GLOBAL variables controlling the quiet window and the failure retry
   interval respectively; both default to 30000 ms with a range of `0..86400000`.
   Setting 0 schedules the next maintenance round immediately, but the snapshot and
@@ -998,21 +998,21 @@ when off, the Zone Map diagnostics table is empty.
   round it waits 10 seconds. The batch sizes and scheduling interval are currently
   source constants and are not controlled by the quiet-window or failure-retry
   variables above.
-- `information_schema.MYDB_ZONE_MAP_STORAGE.MEMORY_FALLBACKS_GLOBAL` is a
+- `information_schema.WB_ZONE_MAP_STORAGE.MEMORY_FALLBACKS_GLOBAL` is a
   process-cumulative counter; the diagnostics row of every table shows the same
   global value and must not be summed per table. The remaining storage usage
   columns are still accounted per storage object.
-- `information_schema.MYDB_ZONE_MAP_STORAGE.STATE=PENDING` means the trusted sidecar
-  has Unknown zones awaiting maintenance. `MYDB_ZONE_MAPS` outputs `Unknown` and NULL
+- `information_schema.WB_ZONE_MAP_STORAGE.STATE=PENDING` means the trusted sidecar
+  has Unknown zones awaiting maintenance. `WB_ZONE_MAPS` outputs `Unknown` and NULL
   bounds for columns not yet built and no longer misreports imported data as zero
   summaries; `READY` means the base is trusted but does not guarantee a prunable
   summary for every column.
-- `mydb_zone_maps.page_start/page_end` is a half-open interval `[start,end)` in pages;
+- `wb_zone_maps.page_start/page_end` is a half-open interval `[start,end)` in pages;
   `page_end` is the zone's theoretical upper bound and may exceed the heap's
   actual page count, truncated to the actual count at execution. Time bounds are
   shown by column type, with TIMESTAMP diagnostic values in UTC; text bounds
   remain sort weights.
-- `zone_map_zones_skipped` in `information_schema.MYDB_ENGINE_STATUS` accumulates zones excluded
+- `zone_map_zones_skipped` in `information_schema.WB_ENGINE_STATUS` accumulates zones excluded
   during candidate generation, including planning probes;
   `zone_map_scan_pages_skipped` accumulates pages excluded at runtime. The two
   must not be directly subtracted from each other or treated as a hit rate in the
@@ -1027,10 +1027,10 @@ when off, the Zone Map diagnostics table is empty.
 A MySQL binlog replica group-fsyncs the relay log at most every 32 source
 transactions or 100 ms by default, and atomally persists channel metadata at most
 every 64 progress updates or 100 ms. The corresponding startup options are
-`repl_relay_sync_txns` / `MYDB_REPL_RELAY_SYNC_TXNS`,
-`repl_relay_sync_interval_ms` / `MYDB_REPL_RELAY_SYNC_INTERVAL_MS`,
-`repl_progress_sync_txns` / `MYDB_REPL_PROGRESS_SYNC_TXNS`, and
-`repl_progress_sync_interval_ms` / `MYDB_REPL_PROGRESS_SYNC_INTERVAL_MS`. All four
+`repl_relay_sync_txns` / `WB_REPL_RELAY_SYNC_TXNS`,
+`repl_relay_sync_interval_ms` / `WB_REPL_RELAY_SYNC_INTERVAL_MS`,
+`repl_progress_sync_txns` / `WB_REPL_PROGRESS_SYNC_TXNS`, and
+`repl_progress_sync_interval_ms` / `WB_REPL_PROGRESS_SYNC_INTERVAL_MS`. All four
 have a minimum of `1`. The in-memory `SHOW REPLICA STATUS` still updates per
 event; the on-disk metadata publishes only IO positions already covered by a relay
 fsync, and crash recovery replays idempotently from an earlier safe position
@@ -1045,8 +1045,8 @@ highest LSN. DDL, `START REPLICA UNTIL`, `SOURCE_DELAY`, apply errors, and the
 tail of the current durable relay window all flush the existing group first, so
 the replication position never advances across these boundaries. The
 corresponding startup options are `repl_apply_batch_txns` /
-`MYDB_REPL_APPLY_BATCH_TXNS` and `repl_apply_batch_bytes` /
-`MYDB_REPL_APPLY_BATCH_BYTES`; both have a minimum of `1`, and setting
+`WB_REPL_APPLY_BATCH_TXNS` and `repl_apply_batch_bytes` /
+`WB_REPL_APPLY_BATCH_BYTES`; both have a minimum of `1`, and setting
 `repl_apply_batch_txns` to `1` restores a per-source-transaction durability
 barrier as a differential oracle. The byte cap counts the actual encoded bytes of
 relay records rather than estimating by row count and forms no long-term memory
@@ -1055,12 +1055,12 @@ and is bounded by the durable relay window, the transaction count, and the byte
 cap.
 
 Row events of the binlog source are split at
-`MYDB_BINLOG_ROW_EVENT_MAX_BYTES=67108864` (64 MiB) by default; only the last
+`WB_BINLOG_ROW_EVENT_MAX_BYTES=67108864` (64 MiB) by default; only the last
 chunk of a statement carries `STMT_END_F`. A single row is never split, but both
 the event size and the file position go through checked u32 conversions. Before
-commit, `MYDB_BINLOG_ROTATE_BYTES` pre-judges whether the whole transaction
+commit, `WB_BINLOG_ROTATE_BYTES` pre-judges whether the whole transaction
 crosses the configured threshold, defaulting to 1 GiB when unset; when
-`MYDB_BINLOG_RETENTION_BYTES` is configured, it also caps the rotation threshold.
+`WB_BINLOG_RETENTION_BYTES` is configured, it also caps the rotation threshold.
 A single transaction is never split across two files, so actual files may exceed
 the soft threshold; rotation is still forced before approaching the 4 GiB file
 position limit. A transaction that cannot fit into a single binlog file by itself
@@ -1069,7 +1069,7 @@ returns an explicit error and never truncates `event_size` / `log_pos`.
 The MySQL relay stores raw row events, parsed by the SQL applier after preceding
 DDL completes; errors such as a missing table or a column mismatch stop the SQL
 thread while the IO thread keeps receiving. Heterogeneous-charset replication
-should enable `binlog_row_metadata=FULL` on the source; mydb decodes using the
+should enable `binlog_row_metadata=FULL` on the source; wodenbase decodes using the
 source charset carried in TABLE_MAP. When `MINIMAL` carries no source charset,
 both ends must have identical schemas; invalid character bytes return an explicit
 error instead of U+FFFD replacement. After fixing the replica schema,
@@ -1082,12 +1082,12 @@ unfinished reclaim. When the SQL thread lags or stops, unapplied events must sti
 be retained, so disk demand depends on the replication backlog.
 
 `binlog_expire_logs_seconds` defaults to 2592000 (30 days).
-`MYDB_BINLOG_RETENTION_HOURS` overrides the startup default, and
+`WB_BINLOG_RETENTION_HOURS` overrides the startup default, and
 `SET GLOBAL binlog_expire_logs_seconds` changes it until the next process restart. Zero disables
 time-based expiry. The background task checks at least every 60 seconds while
 binary logging is enabled and wakes when the expiry setting changes. Age-based
 cleanup keeps the active writer file and files still being streamed by a dump.
-`MYDB_BINLOG_RETENTION_BYTES` separately controls the byte limit. After a semi-sync
+`WB_BINLOG_RETENTION_BYTES` separately controls the byte limit. After a semi-sync
 wait times out, the source temporarily degrades to asynchronous to keep later
 commits from waiting repeatedly; semi-sync resumes once enough replica ACKs cover
 the timed-out position, and `Rpl_semi_sync_source_status` reflects the degraded
@@ -1099,7 +1099,7 @@ when syncing is enabled. `SET GLOBAL max_binlog_size` changes the soft rotation
 threshold immediately (4096–1073741824 bytes); one transaction is never split
 across files. `expire_logs_days`, `max_binlog_cache_size`, and
 `max_binlog_stmt_cache_size` are read-only. `expire_logs_days` reports the
-current expiry interval in whole days. Transaction memory uses mydb's memory
+current expiry interval in whole days. Transaction memory uses wodenbase's memory
 governor rather than an independent MySQL binlog cache limit.
 
 With `rpl_semi_sync_source_wait_no_replica=ON`, a commit waits for the configured
@@ -1139,43 +1139,43 @@ send `COM_REGISTER_SLAVE`. Unrecoverable append/publication failures stop
 subsequent binlog commits and wake ordering waiters with an error; restart
 reconciles the surviving history against WAL.
 
-mydb→mydb native physical replication uses a separate protocol v3. The default
+wodenbase→wodenbase native physical replication uses a separate protocol v5. The default
 listener is `127.0.0.1:3316`; both peers require the same
-`MYDB_REPL_AUTH_TOKEN` (16–4096 bytes), and non-loopback requires mTLS. See
+`WB_REPL_AUTH_TOKEN` (16–4096 bytes), and non-loopback requires mTLS. See
 [`native-replication.md`](native-replication.md) for configuration, watermarks,
 base backup, and manual controlled switchover procedures.
 
 Online backup and WAL archiving are configured through `BACKUP DATABASE` and
-`ALTER MYDB BACKUP ... SET WAL_ARCHIVE=DISABLED|MANUAL|CONTINUOUS`. A full backup
+`ALTER WB BACKUP ... SET WAL_ARCHIVE=DISABLED|MANUAL|CONTINUOUS`. A full backup
 does not enable archiving. Archive policy, repository binding and WAL retention
 are persisted by the source and reloaded on restart.
 
-For S3 and OSS repositories, `object_store_config` / `MYDB_OBJECT_STORE_CONFIG`
+For S3 and OSS repositories, `object_store_config` / `WB_OBJECT_STORE_CONFIG`
 points to an absolute JSON configuration file with allowed buckets, prefixes,
 regional endpoints, addressing options, and optional per-bucket credentials and CA certificates.
 The offline backup CLI reads the same environment setting. Online full backup
 to object storage also requires
-`backup_remote_spool_dir` / `MYDB_BACKUP_REMOTE_SPOOL_DIR`, an absolute local
+`backup_remote_spool_dir` / `WB_BACKUP_REMOTE_SPOOL_DIR`, an absolute local
 temporary directory outside the source data directory. See
 [the object storage setup](backup-and-recovery.md#24-amazon-s3-and-alibaba-cloud-oss).
 
-`backup_repository` / `MYDB_BACKUP_REPOSITORY` selects the direct read-only
+`backup_repository` / `WB_BACKUP_REPOSITORY` selects the direct read-only
 baseline query entry point and accepts a local path, `s3://bucket/prefix`, or
-`oss://bucket/prefix`. It requires `base` / `MYDB_BACKUP_BASE` and an external
-`runtime_dir` / `MYDB_BACKUP_RUNTIME_DIR`, and cannot be combined with `data_dir` /
-`MYDB_DATA_DIR`. Remote readers use the configured object store and stage
+`oss://bucket/prefix`. It requires `base` / `WB_BACKUP_BASE` and an external
+`runtime_dir` / `WB_BACKUP_RUNTIME_DIR`, and cannot be combined with `data_dir` /
+`WB_DATA_DIR`. Remote readers use the configured object store and stage
 startup files under the runtime directory. The source archive configuration is
-set through `ALTER MYDB BACKUP`. WAL encoding and the
-optional key ID are fixed by `mydb-backup init`; the server obtains the key ID
+set through `ALTER WB BACKUP`. WAL encoding and the
+optional key ID are fixed by `wodenbase-backup init`; the server obtains the key ID
 from the repository header. Key material is supplied through the sensitive
-startup option `MYDB_BACKUP_KEY_FILE`, which must also be provided on encrypted
+startup option `WB_BACKUP_KEY_FILE`, which must also be provided on encrypted
 archive source restarts, and never appears in the non-sensitive CLI help values.
 WAL encryption does not encrypt the queryable baseline. See
 [`backup-and-recovery.md`](backup-and-recovery.md) for the full procedures.
 
 ### Data File I/O Modes
 
-On Linux, the startup environment variable `MYDB_DATA_FILE_DIRECT_IO` controls
+On Linux, the startup environment variable `WB_DATA_FILE_DIRECT_IO` controls
 the Direct I/O path for buffer pool data files (heap, indexes, LOBs, and so on);
 it is off by default. Setting `0`, `off`, `false`, or `no` (case-insensitive)
 disables it and uses buffered I/O with the operating system page cache; setting
@@ -1188,10 +1188,10 @@ bulk paths may still fall back to buffered I/O, and there is no guarantee that
 every disk operation uses Direct I/O. When disabled, no Direct I/O handles are
 opened and their aligned staging copies are not performed. This variable changes
 neither the I/O strategy for WAL, undo, or binlog nor the durability guarantees of
-`MYDB_DURABILITY`. macOS still uses the separate `MYDB_DATA_FILE_NOCACHE` (off by
+`WB_DURABILITY`. macOS still uses the separate `WB_DATA_FILE_NOCACHE` (off by
 default), unaffected by this Linux switch.
 
-Set `MYDB_DATA_FILE_DIRECT_IO=0` for buffered I/O or `1` to enable Direct I/O
+Set `WB_DATA_FILE_DIRECT_IO=0` for buffered I/O or `1` to enable Direct I/O
 at server startup. Compare both settings with your workload and file system.
 
 ### Memory Used by WAL Startup Recovery
@@ -1231,7 +1231,7 @@ not a physical replica, indexes may be rebuilt from heap data based on cost,
 including indexes whose structure is not yet damaged. This path first writes a
 persistent rebuild marker and then skips the logical replay of that tree; the
 marker requires a later rebuild from the authoritative heap data and must not be
-treated as repair via skipped replay. Setting `MYDB_RECOVERY_INDEX_REBUILD=0`
+treated as repair via skipped replay. Setting `WB_RECOVERY_INDEX_REBUILD=0`
 disables this cost-based choice. Zone Map recovery merges compatible increments;
 summaries whose trusted state was revoked do not become trusted again by
 replaying increments.
@@ -1242,41 +1242,41 @@ reports `No space left on device`, free space outside the database's data/WAL
 files and retry startup. Do not delete database files or expose an incompletely
 recovered directory for reads; a failed startup does not mean committed data
 has been lost.
-`MYDB_MEMORY_TARGET` is a working-set target; system-level hard limits should still be set through
+`WB_MEMORY_TARGET` is a working-set target; system-level hard limits should still be set through
 cgroups or the like, and it must not be taken as a guarantee that any historical
 WAL can be recovered within a fixed amount of memory.
 
 ## Sequence Persistence
 
-Sequence persistence uses `sequence_wal_batch` (`MYDB_SEQUENCE_WAL_BATCH`, default
+Sequence persistence uses `sequence_wal_batch` (`WB_SEQUENCE_WAL_BATCH`, default
 32 extra steps). The bootstrap settings `sequence_sync_policy`
-(`MYDB_SEQUENCE_SYNC_POLICY`, `local|remote_apply`) and `sequence_sync_replicas`
-(`MYDB_SEQUENCE_SYNC_REPLICAS`, comma-separated UUIDs) initialize a durable catalog
+(`WB_SEQUENCE_SYNC_POLICY`, `local|remote_apply`) and `sequence_sync_replicas`
+(`WB_SEQUENCE_SYNC_REPLICAS`, comma-separated UUIDs) initialize a durable catalog
 configuration. Existing configuration changes require a fenced native master and
-`CHANGE MYDB SEQUENCE SYNC TO '<JSON>'`; they cannot silently replace catalog
+`CHANGE WB SEQUENCE SYNC TO '<JSON>'`; they cannot silently replace catalog
 state through environment variables. See [Sequences](sequences.md) for candidate
 membership, configuration epochs, acknowledgement and failover requirements.
 
 ## Performance Schema
 
-`performance_schema` is enabled by default. `MYDB_PERFORMANCE_SCHEMA=off`
+`performance_schema` is enabled by default. `WB_PERFORMANCE_SCHEMA=off`
 disables all PFS runtime collection and optional caches at startup. The MySQL
 8.0.46 `performance_schema_*` sizing variables are exposed as GLOBAL READ ONLY
 variables; at startup, positive capacities can be overridden with the same-name
-uppercase `MYDB_` environment variables, for example:
+uppercase `WB_` environment variables, for example:
 
 ```bash
-MYDB_PERFORMANCE_SCHEMA_DIGESTS_SIZE=20000
-MYDB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_SIZE=20
-MYDB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_LONG_SIZE=20000
-MYDB_PERFORMANCE_SCHEMA_EVENTS_WAITS_HISTORY_SIZE=20
-MYDB_PERFORMANCE_SCHEMA_EVENTS_WAITS_HISTORY_LONG_SIZE=20000
+WB_PERFORMANCE_SCHEMA_DIGESTS_SIZE=20000
+WB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_SIZE=20
+WB_PERFORMANCE_SCHEMA_EVENTS_STATEMENTS_HISTORY_LONG_SIZE=20000
+WB_PERFORMANCE_SCHEMA_EVENTS_WAITS_HISTORY_SIZE=20
+WB_PERFORMANCE_SCHEMA_EVENTS_WAITS_HISTORY_LONG_SIZE=20000
 ```
 
 All of these long-term capacities are reserved from the unified memory governor's
 `PerformanceSchema` category, capped by default at 5% of effective memory within
 the managed limits. When the budget cannot be obtained, the corresponding
-optional collection is skipped. `MYDB_MEMORY_TARGET` is an advisory sizing
+optional collection is skipped. `WB_MEMORY_TARGET` is an advisory sizing
 target. See [`performance-schema.md`](performance-schema.md) for the full
 surface and data sources.
 

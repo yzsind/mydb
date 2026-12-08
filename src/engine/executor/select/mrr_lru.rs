@@ -4,7 +4,7 @@
 //!
 //! Why a dedicated type instead of a third-party crate: the cache lives in
 //! one hot function (`execute_index_nested_loop_join_from_left_rows`),
-//! mydb already has `hashbrown`, and avoiding the extra crate keeps the
+//! wodenbase already has `hashbrown`, and avoiding the extra crate keeps the
 //! dependency budget tight. The implementation is a standard intrusive
 //! doubly-linked-list-of-nodes inside a `Vec` indexed by free slot,
 //! paired with a `HashMap<K, NodeIdx>` for O(1) lookup. No `unsafe` and

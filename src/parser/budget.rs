@@ -94,11 +94,11 @@ pub(super) fn with_parser_stack<T>(f: impl FnOnce() -> T) -> Result<T, ParseErro
     })
 }
 
-pub(super) const STACK_OOM: &str = "[mydb-parser-stack-1037] ";
-pub(super) const STACK_INTERRUPTED: &str = "[mydb-parser-stack-1317] ";
-pub(super) const STACK_TIMEOUT: &str = "[mydb-parser-stack-3024] ";
+pub(super) const STACK_OOM: &str = "[wodenbase-parser-stack-1037] ";
+pub(super) const STACK_INTERRUPTED: &str = "[wodenbase-parser-stack-1317] ";
+pub(super) const STACK_TIMEOUT: &str = "[wodenbase-parser-stack-3024] ";
 /// Token-level complexity rejection that maps to ER_STACK_OVERRUN_NEED_MORE.
-pub(super) const STACK_DEPTH: &str = "[mydb-parser-stack-1436] ";
+pub(super) const STACK_DEPTH: &str = "[wodenbase-parser-stack-1436] ";
 
 /// The dialect hook runs before upstream prefix parsing consumes a token.
 /// Re-enter only that prefix on a charged stack segment; the caller retains

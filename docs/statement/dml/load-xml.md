@@ -23,7 +23,7 @@ Extracts fields from row elements in an XML file and bulk-inserts them into a ta
 - The default row element is `<row>`. ROWS IDENTIFIED BY chooses the row element name; the attribute, child-element and named-field forms are described below.
 - LOCAL, the FILE privilege, `secure_file_priv`, REPLACE/IGNORE, type conversion, and trigger semantics are identical to LOAD DATA.
 - This is a row-element loader, not a general validating XML/XSD processor. It extracts recognized row elements; no matching row elements produces no imported rows. An incomplete trailing row is not imported and does not fail the statement; validate input XML and compare source record counts against the result counters as described below.
-- XML loading currently retains the complete document before row extraction, unlike the record-streaming LOAD DATA path. Input growth and batches are subject to unified memory admission; MYDB_MEMORY_TARGET is an advisory working-set target, not a hard allocation ceiling.
+- XML loading currently retains the complete document before row extraction, unlike the record-streaming LOAD DATA path. Input growth and batches are subject to unified memory admission; WB_MEMORY_TARGET is an advisory working-set target, not a hard allocation ceiling.
 
 ## Privileges, Results, and Boundaries
 
@@ -42,7 +42,7 @@ Map the fields to a target with matching names or an explicit column/user-variab
 ## Examples
 
 ```sql
-LOAD XML INFILE '/var/lib/mydb-files/customer.xml'
+LOAD XML INFILE '/var/lib/wodenbase-files/customer.xml'
 INTO TABLE customer
 ROWS IDENTIFIED BY '<customer>';
 

@@ -25,7 +25,7 @@
 | [`JSON_SCHEMA_VALIDATION_REPORT`](json_schema_validation_report.md) | Returns the JSON Schema validation result and failure details. |
 | [`JSON_SEARCH`](json_search.md) | Searches a JSON document for a string and returns the matching paths. |
 | [`JSON_SET`](json_set.md) | Sets JSON path values, creating the path when it does not exist. |
-| [`JSON_STORAGE_FREE`](json_storage_free.md) | Returns 0 for valid non-NULL JSON; mydb does not track MySQL partial-update free space. |
+| [`JSON_STORAGE_FREE`](json_storage_free.md) | Returns 0 for valid non-NULL JSON; wodenbase does not track MySQL partial-update free space. |
 | [`JSON_STORAGE_SIZE`](json_storage_size.md) | Returns the MySQL binary-JSON encoded byte count, separate from internal JSONB storage. |
 | [`JSON_TYPE`](json_type.md) | Returns the type name of a JSON value. |
 | [`JSON_UNQUOTE`](json_unquote.md) | Removes JSON string quoting and processes escape sequences. |
@@ -75,7 +75,7 @@ nesting and governed-memory limits; oversized/deep input raises a diagnostic.
 | JSON_MERGE_PATCH | JSON null in an object patch deletes that key; arrays replace |
 | JSON_MERGE_PRESERVE | Preserve conflicting values by array wrapping/concatenation |
 
-JSON_STORAGE_SIZE reports MySQL binary-JSON encoding size, not mydb heap/JSONB
+JSON_STORAGE_SIZE reports MySQL binary-JSON encoding size, not wodenbase heap/JSONB
 allocation. JSON_STORAGE_FREE is a compatibility value of zero for valid input;
 it does not measure reusable storage. JSON schemas use the Draft 4 subset supported
 by the validator; see the two schema-function pages for success/failure forms.

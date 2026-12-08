@@ -14,7 +14,7 @@
 //!
 //! ## Tokenizer consistency
 //! Indexing and querying must use the same tokenization rules, or matches are missed. At DDL time
-//! the current process's `MYDB_FT_*` settings are snapshotted into the index's
+//! the current process's `WB_FT_*` settings are snapshotted into the index's
 //! [`crate::storage::schema::FulltextMeta`] (ngram_size / min/max token size / stopwords);
 //! the query side then uses [`tokenizer::build_tokenizer_from_meta`] to rebuild a same-rules
 //! tokenizer from that snapshot — env changes across restarts can no longer mismatch historical indexes. Old indexes deserialize to `None` and use global defaults.

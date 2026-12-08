@@ -4,7 +4,7 @@
 //! prepares one templated SELECT, then executes it N times with varying
 //! parameters.
 //!
-//! Verifies that mydb's prepared statement path (touched by round-2 via
+//! Verifies that wodenbase's prepared statement path (touched by round-2 via
 //! `normalize_sql` for cache key and `parse_statement` for template
 //! parsing) keeps returning correct rows under concurrent execute load.
 //!

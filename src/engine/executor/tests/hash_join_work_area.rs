@@ -1,8 +1,8 @@
 //! WS-P0-2: integrate hash join with the WorkAreaManager PGA arbiter.
 //!
 //! Previously hash joins used cooperative mem_budget::try_charge accounting;
-//! N concurrent joins each used MYDB_HASH_JOIN_MEM_LIMIT_MB, potentially exceeding the total budget.
-//! `MYDB_EXECUTOR_MEMORY_TARGET`。
+//! N concurrent joins each used WB_HASH_JOIN_MEM_LIMIT_MB, potentially exceeding the total budget.
+//! `WB_EXECUTOR_MEMORY_TARGET`。
 //!
 //! Hash join now shares the PGA pool with sort/hash_agg/distinct and charges
 //! through WorkAreaHandle::try_charge from build start. When the arbiter returns
@@ -100,11 +100,11 @@ fn work_area_inner_equivalent() {
     setup_equivalence(&engine);
 
     let sql = "SELECT b.id, p.id FROM b JOIN p ON b.k=p.k ORDER BY b.id, p.id";
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_WORK_AREA", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_WORK_AREA", "on");
     let with_workarea = sorted(rows_of(&engine, sql));
     drop(_g_on);
 
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_WORK_AREA", "off");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_WORK_AREA", "off");
     let without_workarea = sorted(rows_of(&engine, sql));
     assert_eq!(
         with_workarea, without_workarea,
@@ -119,10 +119,10 @@ fn work_area_left_join_equivalent() {
     setup_equivalence(&engine);
 
     let sql = "SELECT b.id, p.id FROM b LEFT JOIN p ON b.k=p.k ORDER BY b.id, p.id";
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_WORK_AREA", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_WORK_AREA", "on");
     let with_workarea = sorted(rows_of(&engine, sql));
     drop(_g_on);
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_WORK_AREA", "off");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_WORK_AREA", "off");
     let without_workarea = sorted(rows_of(&engine, sql));
     assert_eq!(
         with_workarea, without_workarea,
@@ -140,9 +140,9 @@ fn work_area_active_handles_observed_during_hash_join() {
 
     // Disable streaming-inner and vector paths to force materialization through
     // execute_hash_join_from_rows, where the WorkArea handle is registered.
-    let _g_si = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
-    let _g_vec = ScopedEnv::set("MYDB_VEC_HASH_JOIN", "0");
-    let _g_wa = ScopedEnv::set("MYDB_HASH_JOIN_WORK_AREA", "on");
+    let _g_si = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
+    let _g_vec = ScopedEnv::set("WB_VEC_HASH_JOIN", "0");
+    let _g_wa = ScopedEnv::set("WB_HASH_JOIN_WORK_AREA", "on");
     // Each side has about 2 MiB payload; build crosses the 1 MiB registration threshold.
     let before = snapshot();
     let _ = rows_of(

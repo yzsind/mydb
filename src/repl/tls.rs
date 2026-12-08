@@ -1,4 +1,4 @@
-//! mTLS transport for mydb-native replication.
+//! mTLS transport for wodenbase-native replication.
 
 use std::io::{BufReader as StdBufReader, Error, ErrorKind, Result as IoResult};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -119,7 +119,7 @@ fn should_use_tls(config: &ReplConfig, host: &str) -> IoResult<bool> {
     if any && !complete {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            "MYDB_REPL_TLS_CA, CERT and KEY must be configured together",
+            "WB_REPL_TLS_CA, CERT and KEY must be configured together",
         ));
     }
     match config.tls_mode {
@@ -158,7 +158,7 @@ pub async fn accept(
         });
     }
     let roots = load_roots(config.tls_ca.as_deref().expect("validated"))?;
-    // Both AWS-LC (SQL server TLS) and ring are compiled into MyDB. Native
+    // Both AWS-LC (SQL server TLS) and ring are compiled into wodenbase. Native
     // replication retains its existing provider without a process-wide default.
     let provider = Arc::new(default_provider());
     let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())

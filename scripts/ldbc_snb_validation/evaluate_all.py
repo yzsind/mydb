@@ -1,4 +1,4 @@
-"""Replay captured mydb changes and compare every validation operation."""
+"""Replay captured wodenbase changes and compare every validation operation."""
 
 import argparse
 from collections import Counter

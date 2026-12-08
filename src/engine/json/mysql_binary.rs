@@ -33,7 +33,7 @@ struct EncodedValue {
     payload: Vec<u8>,
 }
 
-/// Convert mydb's canonical JSON representation to the byte format carried
+/// Convert wodenbase's canonical JSON representation to the byte format carried
 /// by a MySQL `MYSQL_TYPE_JSON` row event.
 pub(crate) fn encode(bytes: &[u8]) -> Result<Vec<u8>, QueryError> {
     let node = JsonbRef::new(bytes)?;

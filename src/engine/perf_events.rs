@@ -2460,7 +2460,7 @@ mod tests {
             );
         }
         assert!(statement_instrument_enabled(statement_event_class(
-            "MYDB_EXTENSION something"
+            "WB_EXTENSION something"
         )));
     }
 

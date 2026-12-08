@@ -38,7 +38,7 @@ pub(crate) enum BruteSmeMode {
 
 #[inline]
 pub(crate) fn brute_sme_mode() -> BruteSmeMode {
-    match std::env::var("MYDB_VECTOR_BRUTE_SME") {
+    match std::env::var("WB_VECTOR_BRUTE_SME") {
         Ok(v) if v.eq_ignore_ascii_case("on") || v == "1" || v.eq_ignore_ascii_case("true") => {
             BruteSmeMode::On
         }
@@ -99,8 +99,8 @@ std::arch::global_asm!(
     r#"
     .text
     .p2align 2
-    .globl _mydb_sme_l2_batch
-_mydb_sme_l2_batch:
+    .globl _wb_sme_l2_batch
+_wb_sme_l2_batch:
     .arch_extension sme
     // SMSTART/SMSTOP zero Z0-Z31 / P0-P15, which alias the low 64 bits of
     // V8-V15 — callee-saved under AAPCS64. Preserve them across streaming mode.
@@ -140,8 +140,8 @@ _mydb_sme_l2_batch:
     ldp d8, d9, [sp], #64
     ret
     .p2align 2
-    .globl _mydb_sme_cntw
-_mydb_sme_cntw:
+    .globl _wb_sme_cntw
+_wb_sme_cntw:
     stp d8, d9, [sp, #-64]!
     stp d10, d11, [sp, #16]
     stp d12, d13, [sp, #32]
@@ -162,9 +162,9 @@ std::arch::global_asm!(
     r#"
     .text
     .p2align 2
-    .globl mydb_sme_l2_batch
-    .type mydb_sme_l2_batch,%function
-mydb_sme_l2_batch:
+    .globl wb_sme_l2_batch
+    .type wb_sme_l2_batch,%function
+wb_sme_l2_batch:
     .arch_extension sme
     // SMSTART/SMSTOP zero Z0-Z31 / P0-P15, which alias the low 64 bits of
     // V8-V15 — callee-saved under AAPCS64. Preserve them across streaming mode.
@@ -203,11 +203,11 @@ mydb_sme_l2_batch:
     ldp d14, d15, [sp, #48]
     ldp d8, d9, [sp], #64
     ret
-    .size mydb_sme_l2_batch, .-mydb_sme_l2_batch
+    .size wb_sme_l2_batch, .-wb_sme_l2_batch
     .p2align 2
-    .globl mydb_sme_cntw
-    .type mydb_sme_cntw,%function
-mydb_sme_cntw:
+    .globl wb_sme_cntw
+    .type wb_sme_cntw,%function
+wb_sme_cntw:
     stp d8, d9, [sp, #-64]!
     stp d10, d11, [sp, #16]
     stp d12, d13, [sp, #32]
@@ -220,20 +220,20 @@ mydb_sme_cntw:
     ldp d14, d15, [sp, #48]
     ldp d8, d9, [sp], #64
     ret
-    .size mydb_sme_cntw, .-mydb_sme_cntw
+    .size wb_sme_cntw, .-wb_sme_cntw
 "#
 );
 
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 extern "C" {
-    fn mydb_sme_l2_batch(
+    fn wb_sme_l2_batch(
         query: *const f32,
         rows: *const f32,
         row_count: usize,
         dim: usize,
         out: *mut f32,
     );
-    fn mydb_sme_cntw() -> usize;
+    fn wb_sme_cntw() -> usize;
 }
 
 /// Score a packed row-major candidate block with SME. Returns `false` without
@@ -248,7 +248,7 @@ pub(crate) fn l2_sq_sme_batch(query: &[u8], rows: &[u8], out: &mut [f32]) -> boo
     }
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
     unsafe {
-        let lanes = mydb_sme_cntw();
+        let lanes = wb_sme_cntw();
         if lanes == 0 || lanes > 64 {
             return false;
         }
@@ -260,7 +260,7 @@ pub(crate) fn l2_sq_sme_batch(query: &[u8], rows: &[u8], out: &mut [f32]) -> boo
         PARTIALS.with(|cell| {
             let mut partials = cell.borrow_mut();
             partials.resize(out.len() * lanes, 0.0);
-            mydb_sme_l2_batch(
+            wb_sme_l2_batch(
                 query.as_ptr().cast(),
                 rows.as_ptr().cast(),
                 out.len(),
@@ -544,7 +544,7 @@ unsafe fn wide_ordering_distance_ptr(
 // consecutive little-endian f32s. These score a stored row directly, skipping
 // the per-row `Vec<f32>` decode. The pointer kernels use unaligned loads, so a
 // non-4-aligned `&[u8]` is fine; on little-endian targets (x86-64, aarch64,
-// every platform mydb runs on) the in-memory bytes already match.
+// every platform wodenbase runs on) the in-memory bytes already match.
 
 /// Element count shared by two byte vectors (`min` of the two, in f32s).
 #[inline]

@@ -1,4 +1,4 @@
--- TPC-DS Query 53 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 53 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  * from
 (select i_manufact_id,
 sum(ss_sales_price) sum_sales,

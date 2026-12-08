@@ -1203,7 +1203,7 @@ fn blob_column_value_is_not_auto_coerced_to_numeric() {
         .unwrap();
 
     // Adding two BLOB column values together — both are Value::Bytes WITHOUT
-    // Literal provenance — should NOT coerce. mydb falls through to its
+    // Literal provenance — should NOT coerce. wodenbase falls through to its
     // existing arithmetic semantics for Bytes (numeric() converts).
     // This is a regression guard: if the coercion fires when it shouldn't,
     // the read of HEX(b) would still print the original 8-hex-digit form.

@@ -1,6 +1,6 @@
 # SHOW STATUS and Compatibility
 
-This document records how mydb `SHOW [GLOBAL|SESSION|LOCAL] STATUS` is
+This document records how wodenbase `SHOW [GLOBAL|SESSION|LOCAL] STATUS` is
 collected, aggregated, and mapped to the Performance Schema. The compatibility baseline is MySQL Community 8.0.46.
 
 ## Counters and Reset Behavior
@@ -15,18 +15,18 @@ An implemented but disabled subsystem may report `0` or `OFF`.
 | Connections, aborts, peak usage, and uptime | Reset behavior follows the corresponding MySQL counter |
 | Buffer pool, WAL, undo, transaction, lock, and DML totals | Engine cumulative values are not reset by `FLUSH STATUS` |
 | Binlog, semi-sync, and replica totals | Cumulative over the subsystem lifetime |
-| Native `Mydb_*` counters | Reset behavior depends on the subsystem |
+| Native `Wb_*` counters | Reset behavior depends on the subsystem |
 
 Account, host, and user aggregation retains disconnected-session totals within
 a bounded memory budget and a maximum of 4096 groups. When optional groups
-cannot be retained, `Mydb_status_aggregation_dropped` increases.
+cannot be retained, `Wb_status_aggregation_dropped` increases.
 
 Audit logging exposes `Audit_log_enabled` (0 or 1),
 `Audit_log_dropped_events` (serialization or write failures), and
 `Audit_log_open_errors` (failed attempts to open the configured log).
 These process-lifetime counters are not reset by `FLUSH STATUS`. Auditing
 remains fail-open: SQL continues on audit IO errors, so monitor the failure
-counters as well as the enabled state when `MYDB_AUDIT_LOG` is configured.
+counters as well as the enabled state when `WB_AUDIT_LOG` is configured.
 
 ## Scope and Related Surfaces
 
@@ -39,7 +39,7 @@ counters as well as the enabled state when `MYDB_AUDIT_LOG` is configured.
 - `performance_schema.global_status/session_status` reuse the same
   snapshot but, following MySQL rules, do not collect SQL/protocol
   `Com_*` command counters; `Com_stmt_reprepare` is a special MySQL
-  global variable, and mydb has no reprepare subsystem yet, so it is not
+  global variable, and wodenbase has no reprepare subsystem yet, so it is not
   provided.
 - `status_by_thread` contains only active foreground connections;
   `status_by_account/host/user` merge active connections with
@@ -64,12 +64,12 @@ counters as well as the enabled state when `MYDB_AUDIT_LOG` is configured.
   `Created_tmp_files`/`Sort_merge_passes`,
   `Table_locks_{immediate,waited}`. Set operation external sorts are
   reported through
-  `Mydb_setop_spill_{count,bytes_written,bytes_read,partitions,repartitions,max_depth,file_opens,merge_passes}`;
+  `Wb_setop_spill_{count,bytes_written,bytes_read,partitions,repartitions,max_depth,file_opens,merge_passes}`;
   these are process-lifetime cumulative values that share their source
   of truth with the lowercase items of the same names in
-  `information_schema.MYDB_ENGINE_STATUS`.
+  `information_schema.WB_ENGINE_STATUS`.
 - Replication: source/master semi-sync compatible names, replica/slave
-  status, and stable `Mydb_*` channel/binlog metrics.
+  status, and stable `Wb_*` channel/binlog metrics.
 
 `Sort_rows`, `Select_*`, the remaining Handler read breakdowns, and
 complete temporary-table counters are not implemented; they are omitted

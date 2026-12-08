@@ -143,7 +143,7 @@ impl Drop for LoadDataProgressGuard<'_> {
 
 /// D2 — Helper called from inside each LOAD DATA execute_* variant after
 /// the storage layer ingests a row chunk; bumps the cumulative
-/// `load_data_rows_loaded` counter for SHOW ENGINE MYDB STATUS.
+/// `load_data_rows_loaded` counter for SHOW ENGINE WB STATUS.
 fn bump_load_data_rows(db: &Database, n: u64) {
     db.dml_stats().record_load_data_rows(n);
     crate::engine::cancel::add_stage_work(Some("load_data"), "rows_loaded", n);
@@ -398,7 +398,7 @@ pub(super) fn execute_load_data_with_reader(
     // input charset transcoding, and — crucially for G4 — non-strict
     // sql_mode, where type-conversion failures must become warnings +
     // fallback values (via the storage `coerce_row` single source)
-    // instead of the fast path's hard errors. Strict sql_mode (mydb's
+    // instead of the fast path's hard errors. Strict sql_mode (wodenbase's
     // default posture) keeps the untouched fast path: its hard errors
     // already match strict semantics, so performance never regresses for
     // the common bulk-import case.
@@ -592,7 +592,7 @@ pub(super) fn execute_load_data_with_reader(
     // with no active statement, which that workload never provides; glibc can
     // consequently retain every table's already-freed parser/index-sort arenas
     // until RSS exceeds the host limit even though governor accounting is
-    // back below MYDB_MEMORY_TARGET. All LOAD-owned batches/builders are gone
+    // back below WB_MEMORY_TARGET. All LOAD-owned batches/builders are gone
     // here. Trim only when the measured process footprint has actually crossed
     // the hard target, so the ordinary low-pressure path pays no allocator
     // collection cost.
@@ -649,7 +649,7 @@ fn load_is_strict() -> bool {
 }
 
 fn load_data_shadow_disabled() -> bool {
-    std::env::var("MYDB_LOAD_DATA_SHADOW_DISABLE").is_ok_and(|value| {
+    std::env::var("WB_LOAD_DATA_SHADOW_DISABLE").is_ok_and(|value| {
         matches!(
             value.to_ascii_lowercase().as_str(),
             "1" | "on" | "true" | "yes"
@@ -1754,7 +1754,7 @@ fn load_data_parallel_degree(hints: &[crate::parser::QueryHint]) -> usize {
     // Honour an explicit `/*+ PARALLEL(n) */` first; otherwise fall through
     // to the auto-parallel default. Mirrors planner SELECT behaviour: large
     // CPU-bound work runs in parallel unless the user opts out via
-    // `MYDB_PARALLEL_DISABLE=1` or `/*+ NO_PARALLEL */`.
+    // `WB_PARALLEL_DISABLE=1` or `/*+ NO_PARALLEL */`.
     //
     // Why default-on: profile (TPC-H SF=1 lineitem, 2026-06-03) showed the
     // serial path's writer thread saturated at ~525K rows/s while the
@@ -1774,14 +1774,14 @@ fn load_data_parallel_degree(hints: &[crate::parser::QueryHint]) -> usize {
 fn default_load_data_parallel_degree() -> u32 {
     // Global parallel kill switch (matches the planner's parser at
     // `src/planner.rs:3651`). Accepts `1` / `true` / `on` case-insensitive.
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
+    if crate::util::env::var("WB_PARALLEL_DISABLE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&n| n >= 1)
@@ -1798,7 +1798,7 @@ fn parallel_load_chunk_size(
     // result channel, the coordinator/writer and workers can collectively own
     // up to roughly two batches per worker plus one batch at each end of the
     // pipeline.  Dividing by that actual fan-out prevents otherwise-safe
-    // batches from jointly exhausting MYDB_MEMORY_TARGET once the buffer pool
+    // batches from jointly exhausting WB_MEMORY_TARGET once the buffer pool
     // is resident.
     //
     // The fixed per-row estimate covers raw line offsets/payload and encoded
@@ -1857,7 +1857,7 @@ fn parallel_load_observed_chunk_rows(
 }
 
 fn load_data_zone_map_observe_enabled() -> bool {
-    crate::util::env::var("MYDB_ZONE_MAP_LOAD_OBSERVE").as_deref() == Ok("1")
+    crate::util::env::var("WB_ZONE_MAP_LOAD_OBSERVE").as_deref() == Ok("1")
 }
 
 /// Only generated identities must be assigned before index-key preparation.
@@ -2879,7 +2879,7 @@ fn execute_load_data_fast_parallel_inner(
                             db.check_not_null_constraints(&table, values_ref)?;
                             db.check_check_constraints(&table, values_ref, None)?;
                             // LOAD-path zone-map observation is opt-in
-                            // (`MYDB_ZONE_MAP_LOAD_OBSERVE=1`). The default
+                            // (`WB_ZONE_MAP_LOAD_OBSERVE=1`). The default
                             // skips per-row observe/compare on the worker,
                             // and `apply_worker_batch` marks the touched
                             // zones Unknown so the next query conservatively
@@ -4532,7 +4532,7 @@ impl CompiledLoadRowProgram {
         num_fields: usize,
         prepared_indexes: &[PreparedLoadIndex],
     ) -> Option<Self> {
-        if std::env::var("MYDB_LOAD_DATA_DIRECT_DECODE_DISABLE").is_ok_and(|value| {
+        if std::env::var("WB_LOAD_DATA_DIRECT_DECODE_DISABLE").is_ok_and(|value| {
             matches!(
                 value.to_ascii_lowercase().as_str(),
                 "1" | "on" | "true" | "yes"
@@ -6204,7 +6204,7 @@ fn build_coercion_plan(table: &TableSchema, column_indexes: &[usize]) -> Vec<Coe
                 // and coerced to internal form by the column constraint path.
                 DataTypeKind::Geometry { .. } => CoercionOp::PassThroughString,
                 DataTypeKind::Vector { dim, datatype } => {
-                    if std::env::var("MYDB_LOAD_DATA_VECTOR_FORMAT")
+                    if std::env::var("WB_LOAD_DATA_VECTOR_FORMAT")
                         .is_ok_and(|v| v.eq_ignore_ascii_case("base64"))
                     {
                         CoercionOp::VectorBase64 {
@@ -6924,7 +6924,7 @@ fn coerce_field_strict(field_bytes: &[u8], op: &CoercionOp) -> Result<Value, Que
                 .decode(clean)
                 .map_err(|_| {
                     error(
-                        crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                        crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                         "invalid base64 VECTOR value in LOAD DATA",
                     )
                 })?;
@@ -9043,7 +9043,7 @@ mod tests {
             }
         }
         let _reset = BatchRowsReset(TEST_BULK_CHUNK_ROWS.replace(32));
-        let response = crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("64"))], || {
+        let response = crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("64"))], || {
             engine.execute_load_data_statement_from_reader(
                 &mut session,
                 statement,
@@ -9099,7 +9099,7 @@ mod tests {
             .collect::<String>();
         let sql = "LOAD DATA LOCAL INFILE 'client-only' INTO TABLE local_json FIELDS TERMINATED BY '|' ESCAPED BY '' (id,@doc) SET doc=@doc";
         let mut session = SessionContext::default();
-        let result = crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("64"))], || {
+        let result = crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("64"))], || {
             engine.execute_load_data_statement_from_reader(
                 &mut session,
                 crate::parser::parse_statement(sql).unwrap(),
@@ -9163,7 +9163,7 @@ mod tests {
         let mut session = SessionContext::default();
         engine.execute_with_session(&mut session, "BEGIN").unwrap();
         let input = (0..256).map(|id| format!("{id}\n")).collect::<String>();
-        let result = crate::util::env::with_vars(&[("MYDB_MAX_LOCKS", Some("64"))], || {
+        let result = crate::util::env::with_vars(&[("WB_MAX_LOCKS", Some("64"))], || {
             engine.execute_load_data_statement_from_reader(
                 &mut session,
                 crate::parser::parse_statement(
@@ -9771,13 +9771,13 @@ mod tests {
 
     #[test]
     fn test_load_data_zone_map_observe_option_is_statement_level() {
-        crate::util::env::with_vars(&[("MYDB_ZONE_MAP_LOAD_OBSERVE", None)], || {
+        crate::util::env::with_vars(&[("WB_ZONE_MAP_LOAD_OBSERVE", None)], || {
             assert!(!load_data_zone_map_observe_enabled());
         });
-        crate::util::env::with_vars(&[("MYDB_ZONE_MAP_LOAD_OBSERVE", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_ZONE_MAP_LOAD_OBSERVE", Some("1"))], || {
             assert!(load_data_zone_map_observe_enabled());
         });
-        crate::util::env::with_vars(&[("MYDB_ZONE_MAP_LOAD_OBSERVE", Some("true"))], || {
+        crate::util::env::with_vars(&[("WB_ZONE_MAP_LOAD_OBSERVE", Some("true"))], || {
             assert!(!load_data_zone_map_observe_enabled());
         });
     }

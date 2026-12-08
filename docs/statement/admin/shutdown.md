@@ -17,7 +17,7 @@ Requests a controlled server shutdown.
 
 ## Privileges, Transaction, and Result Details
 
-Requires global SHUTDOWN. The server stops accepting connections, drains/cancels work and performs its final checkpoint. MYDB_SHUTDOWN_TIMEOUT_MS controls the connection wait (default 60000 ms; 0 skips waiting). Checkpoint/drain failure causes a nonzero exit; an earlier SQL OK is not proof of a clean final checkpoint. Uncommitted ordinary session work is not committed by closing clients; prepared XA decisions remain recoverable. See [shutdown configuration](../../configuration.md#shutdown-corruption-recovery-and-replication-initialization).
+Requires global SHUTDOWN. The server stops accepting connections, drains/cancels work and performs its final checkpoint. WB_SHUTDOWN_TIMEOUT_MS controls the connection wait (default 60000 ms; 0 skips waiting). Checkpoint/drain failure causes a nonzero exit; an earlier SQL OK is not proof of a clean final checkpoint. Uncommitted ordinary session work is not committed by closing clients; prepared XA decisions remain recoverable. See [shutdown configuration](../../configuration.md#shutdown-corruption-recovery-and-replication-initialization).
 
 ## Examples
 

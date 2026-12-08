@@ -1,4 +1,4 @@
--- TPC-DS Query 21 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 21 (adapted for PostgreSQL from the wodenbase suite)
 select  *
  from(select w_warehouse_name
             ,i_item_id

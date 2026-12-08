@@ -1,5 +1,10 @@
 # MyDB 1.0.3 — Public Preview
 
+> Historical release: this page describes MyDB before the wodenbase rename.
+> Its commands, configuration names and physical formats apply to that release.
+> For this checkout, use [current source changes](current-source.md) and the
+> [namespace and storage boundary](wodenbase-renaming.md).
+
 ## Overview
 
 MyDB 1.0.3 adds **partial indexes and transactional full-text scoring statistics**,

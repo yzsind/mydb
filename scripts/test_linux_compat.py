@@ -77,7 +77,7 @@ class SnapshotStartupTests(unittest.TestCase):
                 with patch.object(case, 'ready'):
                     case.start('snapshot', 4837, repository='repository', base='pinned-base')
             command = checked.call_args.args[0]
-            self.assertIn('/tmp/mydb/client:/opt/mydb/mydb-cli:ro', command)
+            self.assertIn('/tmp/mydb/client:/opt/wodenbase/wodenbase-cli:ro', command)
             self.assertIn(f'{case.volume}:/tmp/mydb', command)
             self.assertIn(f'type=volume,src={case.volume},dst=/tmp/mydb/repository,readonly,volume-subpath=repository', command)
             self.assertEqual(case.result['storage_mode'], 'volume')
@@ -91,7 +91,7 @@ class SnapshotStartupTests(unittest.TestCase):
                 case.start('snapshot', 4837, repository='repository', base='pinned-base')
             command = checked.call_args.args[0]
             self.assertNotIn('--data-dir', command)
-            self.assertFalse(any(str(arg).startswith('MYDB_DATA_DIR=') for arg in command))
+            self.assertFalse(any(str(arg).startswith('WB_DATA_DIR=') for arg in command))
             self.assertIn(f'{case.storage}/repository:/tmp/mydb/repository:ro', command)
             self.assertEqual(command[command.index('--base') + 1], 'pinned-base')
             self.assertEqual(command[command.index('--runtime-dir') + 1],

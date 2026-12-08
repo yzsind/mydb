@@ -546,14 +546,14 @@ fn static_explain_is_allowed_but_analyze_is_rejected_in_read_only_transaction() 
 }
 
 #[test]
-#[ignore = "requires a running local mydb server; set MYDB_EXPLAIN_PROTOCOL_TEST_PORT"]
+#[ignore = "requires a running local wodenbase server; set WB_EXPLAIN_PROTOCOL_TEST_PORT"]
 fn mysql_protocol_prepared_dml_explain_metadata_and_repeat_execute() {
-    let port = std::env::var("MYDB_EXPLAIN_PROTOCOL_TEST_PORT")
-        .expect("set MYDB_EXPLAIN_PROTOCOL_TEST_PORT to a running local mydb server's port");
+    let port = std::env::var("WB_EXPLAIN_PROTOCOL_TEST_PORT")
+        .expect("set WB_EXPLAIN_PROTOCOL_TEST_PORT to a running local wodenbase server's port");
     let port: u16 = port
         .parse()
-        .expect("MYDB_EXPLAIN_PROTOCOL_TEST_PORT must be a TCP port from 1 to 65535");
-    assert_ne!(port, 0, "MYDB_EXPLAIN_PROTOCOL_TEST_PORT must not be zero");
+        .expect("WB_EXPLAIN_PROTOCOL_TEST_PORT must be a TCP port from 1 to 65535");
+    assert_ne!(port, 0, "WB_EXPLAIN_PROTOCOL_TEST_PORT must not be zero");
     use ::mysql::prelude::Queryable;
 
     let opts: ::mysql::Opts = ::mysql::OptsBuilder::new()

@@ -48,10 +48,10 @@ fn audit_insert_values_rejects_query_tails() {
 #[test]
 fn audit_user_identifiers_cannot_inject_extension_semantics() {
     for name in [
-        "__MYDB_EMPTY_ROW__",
-        "`__MYDB_EMPTY_ROW__`",
-        "__mydb_extension_0",
-        "`__mydb_extension_1`",
+        "__WB_EMPTY_ROW__",
+        "`__WB_EMPTY_ROW__`",
+        "__wb_extension_0",
+        "`__wb_extension_1`",
     ] {
         let Statement::Insert(insert) =
             parse_statement(&format!("INSERT INTO t VALUES ({name})")).unwrap()
@@ -65,7 +65,7 @@ fn audit_user_identifiers_cannot_inject_extension_semantics() {
         assert!(matches!(&rows[0][0], Expr::Identifier(_)));
     }
     let Statement::Insert(insert) = parse_statement(
-        "INSERT INTO t VALUES () RETURNING 5 AS __mydb_returning_old_78, 6 AS __mydb_extension_0",
+        "INSERT INTO t VALUES () RETURNING 5 AS __wb_returning_old_78, 6 AS __wb_extension_0",
     )
     .unwrap() else {
         panic!()
@@ -74,7 +74,7 @@ fn audit_user_identifiers_cannot_inject_extension_semantics() {
     assert_eq!(returning.projection.len(), 2);
     assert_eq!(returning.old_alias, None);
     assert!(matches!(insert.source, InsertSource::Values(ref rows) if rows == &[vec![]]));
-    let Statement::Insert(insert) = parse_statement("INSERT INTO t VALUES (1) RETURNING WITH (OLD AS before_row, NEW AS after_row) 5 AS __mydb_returning_old_78, after_row.*").unwrap() else { panic!() };
+    let Statement::Insert(insert) = parse_statement("INSERT INTO t VALUES (1) RETURNING WITH (OLD AS before_row, NEW AS after_row) 5 AS __wb_returning_old_78, after_row.*").unwrap() else { panic!() };
     let returning = insert.returning.unwrap();
     assert_eq!(returning.projection.len(), 2);
     assert_eq!(returning.old_alias.as_deref(), Some("before_row"));
@@ -394,11 +394,11 @@ fn audit_plain_query_route_matches_canonical_semantics() {
 
 #[test]
 fn audit_nested_tail_scope_cannot_collide_with_user_names() {
-    let sql = "(SELECT 1 AS a ORDER BY a LIMIT 1) ORDER BY __mydb_extension_0.a LIMIT 1";
+    let sql = "(SELECT 1 AS a ORDER BY a LIMIT 1) ORDER BY __wb_extension_0.a LIMIT 1";
     let Statement::Select(select) = parse_statement(sql).unwrap() else {
         panic!()
     };
-    assert_ne!(select.from[0].alias.as_deref(), Some("__mydb_extension_0"));
+    assert_ne!(select.from[0].alias.as_deref(), Some("__wb_extension_0"));
 }
 
 #[test]
@@ -431,7 +431,7 @@ fn audit_large_hex_payload_is_not_counted_as_ast_nodes() {
 
 #[test]
 fn audit_extension_reservation_does_not_depend_on_shallow_token_boundaries() {
-    let sql="INSERT INTO t VALUES(1) RETURNING WITH (OLD AS o) 1e+2 AS __mydb_extension_0, 5 AS __mydb_returning_old_78";
+    let sql="INSERT INTO t VALUES(1) RETURNING WITH (OLD AS o) 1e+2 AS __wb_extension_0, 5 AS __wb_returning_old_78";
     let Statement::Insert(insert) = parse_statement(sql).unwrap() else {
         panic!()
     };
@@ -690,7 +690,7 @@ fn audit_plain_explain_target_matches_upstream_lowering() {
     ] {
         let fast = parse_statement(sql).unwrap();
         let _raw = ParserRawSqlGuard::activate(sql);
-        let mut parsed = adapter::parse_sql(&MydbDialect::default(), sql).unwrap();
+        let mut parsed = adapter::parse_sql(&WbDialect::default(), sql).unwrap();
         let slow = convert_statement(sql, parsed.pop().unwrap()).unwrap();
         assert_eq!(fast, slow, "{sql}");
     }

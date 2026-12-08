@@ -2435,9 +2435,9 @@ fn optimizer1108_nlj_inner_comparison_domains() {
 fn optimizer1108_low_memory_domains() {
     with_test_env(
         &[
-            ("MYDB_EXECUTOR_MEMORY_TARGET", Some("16")),
-            ("MYDB_QUERY_MEM_LIMIT_MB", Some("8")),
-            ("MYDB_HASH_JOIN_MEM_LIMIT_MB", Some("1")),
+            ("WB_EXECUTOR_MEMORY_TARGET", Some("16")),
+            ("WB_QUERY_MEM_LIMIT_MB", Some("8")),
+            ("WB_HASH_JOIN_MEM_LIMIT_MB", Some("1")),
         ],
         || {
             optimizer1108_b03_spill_agg_minmax_collation();
@@ -2513,7 +2513,7 @@ fn optimizer1108_temporal_enum_numeric_domain() {
 #[test]
 fn optimizer1108_year_literal_and_cached_domains() {
     for mode in ["off", "on"] {
-        with_test_env(&[("MYDB_PLAN_CACHE", Some(mode))], || {
+        with_test_env(&[("WB_PLAN_CACHE", Some(mode))], || {
             let (_dir, engine) = fixture(&[
                 "CREATE TABLE y (id INT PRIMARY KEY, yr YEAR, KEY(yr))",
                 "INSERT INTO y VALUES (1,0),(2,2000),(3,1999),(4,2069),(5,1970)",
@@ -2657,9 +2657,9 @@ fn optimizer1108_cross_join_cardinality_is_product() {
 fn optimizer1108_forced_parallel_cost_invariants() {
     with_test_env(
         &[
-            ("MYDB_PARALLEL_THRESHOLD_ROWS", Some("1")),
-            ("MYDB_PARALLEL_MIN_PAGES", Some("0")),
-            ("MYDB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("1")),
+            ("WB_PARALLEL_THRESHOLD_ROWS", Some("1")),
+            ("WB_PARALLEL_MIN_PAGES", Some("0")),
+            ("WB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("1")),
         ],
         || {
             let (_dir, engine) = fixture(&[
@@ -2814,7 +2814,7 @@ fn optimizer1108_year_between_constant_bounds_follow_year_domain() {
 #[test]
 fn optimizer1108_lifted_enum_set_keeps_numeric_and_string_domains() {
     for mode in ["on", "off"] {
-        with_test_env(&[("MYDB_SUBQUERY_PLAN_CACHE", Some(mode))], || {
+        with_test_env(&[("WB_SUBQUERY_PLAN_CACHE", Some(mode))], || {
             let (_dir, engine) = fixture(&[
                 "CREATE TABLE eb(id INT PRIMARY KEY,i INT,tu TINYINT UNSIGNED,e ENUM('a','b','c'))",
                 "INSERT INTO eb VALUES (1,3,1,'a'),(2,NULL,2,'b'),(3,7,NULL,'c')",

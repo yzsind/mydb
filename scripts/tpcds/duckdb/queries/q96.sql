@@ -1,4 +1,4 @@
--- TPC-DS Query 96 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 96 (adapted for DuckDB from the wodenbase suite)
 select  count(*)
 from store_sales
     ,household_demographics

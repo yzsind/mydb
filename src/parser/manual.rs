@@ -107,7 +107,7 @@ pub(super) fn try_parse_do_statement(sql: &str) -> Result<Option<Statement>, Par
     }
     // DO shares the native expression grammar through the dialect below.
     let rewritten = format!("SELECT {}", body);
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let mut statements = adapter::parse_sql(&dialect, &rewritten)
         .map_err(|err| ParseError::from_sqlparser(&rewritten, err))?;
     if statements.len() != 1 {
@@ -819,21 +819,17 @@ impl Drop for BulkParseWorkerPermits {
 }
 
 /// Worker count for one bulk-INSERT tuple parse, given how many bulk parses are
-/// active right now. `MYDB_PARALLEL_DISABLE=1` forces serial. The cap is the host
-/// cores (overridable via `MYDB_BULK_INSERT_PARALLELISM`); the *effective* degree
+/// active right now. `WB_PARALLEL_DISABLE=1` forces serial. The cap is the host
+/// cores (overridable via `WB_BULK_INSERT_PARALLELISM`); the *effective* degree
 /// is that cap divided by the active parse count, so a lone bulk load uses the
 /// whole machine while concurrent loads fall back toward one core each. This
 /// phase is CPU-bound and embarrassingly parallel (float text → `f32`), and is
-/// governed independently of the query-execution `MYDB_PARALLEL_DEGREE`.
+/// governed independently of the query-execution `WB_PARALLEL_DEGREE`.
 fn bulk_insert_parse_degree(active: usize) -> usize {
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::util::env::var("WB_PARALLEL_DISABLE").ok().as_deref() == Some("1") {
         return 1;
     }
-    let cap = crate::util::env::var("MYDB_BULK_INSERT_PARALLELISM")
+    let cap = crate::util::env::var("WB_BULK_INSERT_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .map(|d| d.max(1))
@@ -1055,7 +1051,7 @@ fn parse_bulk_value_tuples_from_source(
                 break;
             }
             let spawn = crate::util::thread_spawn::Builder::new()
-                .name("mydb-sql-parser".to_string())
+                .name("wodenbase-sql-parser".to_string())
                 .stack_size(PARSER_WORKER_STACK_BYTES)
                 .spawn_scoped(s, parse_chunk);
             if spawn.is_err() {
@@ -1985,7 +1981,7 @@ fn parse_admin_object_name_list(sql: &str) -> Option<Vec<String>> {
     }
 }
 
-pub(super) fn reject_invalid_show_mydb_memory(sql: &str) -> Result<(), ParseError> {
+pub(super) fn reject_invalid_show_wb_memory(sql: &str) -> Result<(), ParseError> {
     if !first_keyword_in(sql, &[b"SHOW"]) {
         return Ok(());
     }
@@ -1995,9 +1991,9 @@ pub(super) fn reject_invalid_show_mydb_memory(sql: &str) -> Result<(), ParseErro
     let normalized = normalize_admin_spacing(cleaned.trim().trim_end_matches(';').trim(), mode)
         .ok_or_else(|| parse_error_at_zero("invalid administrative statement"))?;
     let upper = normalized.to_ascii_uppercase();
-    if upper.starts_with("SHOW MYDB MEMORY ") && upper != "SHOW MYDB MEMORY SESSIONS" {
+    if upper.starts_with("SHOW WB MEMORY ") && upper != "SHOW WB MEMORY SESSIONS" {
         return Err(parse_error_at_zero(
-            "You have an error in your SQL syntax near SHOW MYDB MEMORY; expected end of statement or SESSIONS",
+            "You have an error in your SQL syntax near SHOW WB MEMORY; expected end of statement or SESSIONS",
         ));
     }
     Ok(())
@@ -2091,8 +2087,8 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
             sql: sql.trim().trim_end_matches(';').trim().to_string(),
         });
     }
-    if crate::repl::is_mydb_repl_admin_sql(sql) {
-        return Some(Statement::MydbReplicationAdmin {
+    if crate::repl::is_wb_repl_admin_sql(sql) {
+        return Some(Statement::WbReplicationAdmin {
             sql: sql.trim().trim_end_matches(';').trim().to_string(),
         });
     }
@@ -2119,9 +2115,9 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
         "SHUTDOWN" => return Some(Statement::Shutdown),
         "RESTART" => return Some(Statement::Restart),
         "SHOW ENGINES" | "SHOW STORAGE ENGINES" => return Some(Statement::ShowEngines),
-        "SHOW ENGINE MYDB STATUS" => return Some(Statement::ShowEngineMydbStatus),
-        "SHOW MYDB MEMORY" => return Some(Statement::ShowMydbMemory),
-        "SHOW MYDB MEMORY SESSIONS" => return Some(Statement::ShowMydbMemorySessions),
+        "SHOW ENGINE WB STATUS" => return Some(Statement::ShowEngineWbStatus),
+        "SHOW WB MEMORY" => return Some(Statement::ShowWbMemory),
+        "SHOW WB MEMORY SESSIONS" => return Some(Statement::ShowWbMemorySessions),
         "SHOW PROCESSLIST" => return Some(Statement::ShowProcesslist { full: false }),
         "SHOW FULL PROCESSLIST" => return Some(Statement::ShowProcesslist { full: true }),
         "SHOW GRANTS" => return Some(Statement::ShowGrants),
@@ -2443,7 +2439,7 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
     }
 
     // P2-B3 — TABLESPACE / UNDO TABLESPACE DDL.
-    // mydb accepts the syntax + tracks names in an in-memory catalog
+    // wodenbase accepts the syntax + tracks names in an in-memory catalog
     // so mysqldump output replays cleanly; backing storage is the
     // regular per-table heap so the statement is metadata-only.
     if let Some(rest) = upper.strip_prefix("CREATE TABLESPACE ") {
@@ -2814,7 +2810,7 @@ pub(super) fn try_parse_create_database(sql: &str) -> Result<Option<Statement>, 
             return Ok(None);
         }
     }
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let parsed = (|| -> Result<Statement, ParserError> {
         let mut parser = SqlParser::new(&dialect).try_with_sql(sql)?;
         parser.expect_keyword(if alter {
@@ -3389,7 +3385,7 @@ pub(super) fn parse_manual_reset_persist_statement(
 ///
 /// Bare `SET TRANSACTION` (no SESSION/GLOBAL) affects only the *next*
 /// transaction in this session (MySQL 8.0 semantics).
-/// `SET RESOURCE GROUP grp [FOR tid [, tid]*]`. mydb has no resource-group
+/// `SET RESOURCE GROUP grp [FOR tid [, tid]*]`. wodenbase has no resource-group
 /// machinery; the dispatcher emits warning 1287 and returns OK.
 pub(super) fn parse_manual_set_resource_group(sql: &str) -> Result<Option<Statement>, ParseError> {
     // P3: cheap head gate before the full-body uppercase allocation.
@@ -3436,7 +3432,7 @@ pub(super) fn parse_manual_set_resource_group(sql: &str) -> Result<Option<Statem
 ///
 /// MySQL returns a plain OK packet for such a query, and the `mysql` CLI
 /// forwards the bare `--` banner lines that mysqldump emits verbatim to the
-/// server (confirmed against MySQL 8.0's general log). mydb must therefore
+/// server (confirmed against MySQL 8.0's general log). wodenbase must therefore
 /// treat a comment-only COM_QUERY as a successful no-op rather than raising a
 /// 1064 parse error — otherwise `mysql < dump.sql` aborts on the very first
 /// `--` line.
@@ -3485,7 +3481,7 @@ fn strip_leading_sql_comments(sql: &str) -> &str {
 /// xid = gtrid_lit [, bqual_lit [, format_id_num]]
 /// Returns `None` if the statement isn't an XA command. Returns
 /// `Some(Statement::Unsupported)` if it's clearly XA syntax but a
-/// branch mydb doesn't implement (e.g. JOIN/RESUME/SUSPEND).
+/// branch wodenbase doesn't implement (e.g. JOIN/RESUME/SUSPEND).
 pub(crate) fn parse_xa_statement(sql: &str) -> Option<Statement> {
     // Head guard — running the sqlparser tokenizer on a 1 MB INSERT just
     // to discover it isn't an `XA …` command would dominate the parse
@@ -3495,7 +3491,7 @@ pub(crate) fn parse_xa_statement(sql: &str) -> Option<Statement> {
     }
     use sqlparser::tokenizer::{Token, Tokenizer};
 
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let tokens = Tokenizer::new(&dialect, sql).tokenize().ok()?;
     let mut tokens: Vec<Token> = tokens
         .into_iter()
@@ -4883,7 +4879,7 @@ fn parse_routine_param(sql: &str, kind: RoutineKind) -> Result<RoutineParam, Par
 fn parse_routine_data_type(sql: &str) -> Result<(DataType, bool), ParseError> {
     // Column conversion supplies legacy default widths. Routine declarations
     // must validate the explicit type before that conversion loses the syntax.
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let mut parser = SqlParser::new(&dialect)
         .try_with_sql(sql)
         .map_err(|err| ParseError::from_sqlparser(sql, err))?;
@@ -4902,7 +4898,7 @@ fn parse_routine_data_type(sql: &str) -> Result<(DataType, bool), ParseError> {
             "variable-length routine data types require a length",
         ));
     }
-    let ddl = format!("CREATE TABLE __mydb_routine_type (x {sql})");
+    let ddl = format!("CREATE TABLE __wb_routine_type (x {sql})");
     let statement = parse_statement(&ddl)?;
     let Statement::CreateTable(table) = statement else {
         return Err(parse_error_at_zero("expected data type"));

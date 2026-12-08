@@ -9,7 +9,7 @@
 //! that monitoring stacks (mysqld_exporter, PMM, custom dashboards) scrape
 //! most. Every counter here has a genuine data source and is incremented at
 //! a real event site; we never fabricate a zero-valued counter for
-//! instrumentation mydb has not built.
+//! instrumentation wodenbase has not built.
 //!
 //! The single reader is [`crate::engine::perf_schema::global_status_pairs`].
 
@@ -185,12 +185,9 @@ impl SessionStatusValues {
             ("Queries", SessionCounter::Queries),
             ("Slow_queries", SessionCounter::SlowQueries),
             ("Sort_merge_passes", SessionCounter::SortMergePasses),
-            ("Mydb_sequence_values", SessionCounter::SequenceValues),
-            (
-                "Mydb_sequence_cache_hits",
-                SessionCounter::SequenceCacheHits,
-            ),
-            ("Mydb_sequence_refills", SessionCounter::SequenceRefills),
+            ("Wb_sequence_values", SessionCounter::SequenceValues),
+            ("Wb_sequence_cache_hits", SessionCounter::SequenceCacheHits),
+            ("Wb_sequence_refills", SessionCounter::SequenceRefills),
         ];
         COUNTERS
             .into_iter()
@@ -365,13 +362,13 @@ pub(crate) fn bytes_sent() -> u64 {
 }
 
 // --- Command counters (Com_xxx) ----------------------------------------
-// One counter per SQL command / protocol command that mydb can classify.
+// One counter per SQL command / protocol command that wodenbase can classify.
 // Statement-level kinds (`Com_select` … `Com_truncate`) are classified from
 // the leading keyword of a COM_QUERY once per statement; protocol-command
 // kinds (`Com_ping`, `Com_stmt_*`, …) are bumped at the COM dispatch match.
 // Both stay MySQL-named so existing exporter scripts read them verbatim.
 
-/// Command kinds mydb tracks. The discriminant is the array index; the
+/// Command kinds wodenbase tracks. The discriminant is the array index; the
 /// MySQL status name is in [`COM_NAMES`] at the same index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComKind {
@@ -501,7 +498,7 @@ pub(crate) enum StatusSourceGroup {
     Connection,
     Session,
     Replication,
-    Mydb,
+    Wb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,26 +508,25 @@ pub(crate) struct StatusVarDef {
     pub reset: StatusReset,
     pub source: StatusSourceGroup,
     pub pfs_visible: bool,
-    pub mydb_extension: bool,
+    pub wb_extension: bool,
 }
 
 /// Canonical status catalog for the implemented MySQL-compatible core and
-/// mydb extensions. Values remain in their owning subsystems; this registry is
+/// wodenbase extensions. Values remain in their owning subsystems; this registry is
 /// the single metadata authority for scope, reset and surface visibility.
 pub(crate) fn status_var_defs() -> &'static [StatusVarDef] {
     static DEFS: std::sync::LazyLock<Vec<StatusVarDef>> = std::sync::LazyLock::new(|| {
         let mut defs = Vec::new();
-        let mut add =
-            |names: &[&'static str], scope, reset, source, pfs_visible, mydb_extension| {
-                defs.extend(names.iter().copied().map(|name| StatusVarDef {
-                    name,
-                    scope,
-                    reset,
-                    source,
-                    pfs_visible,
-                    mydb_extension,
-                }));
-            };
+        let mut add = |names: &[&'static str], scope, reset, source, pfs_visible, wb_extension| {
+            defs.extend(names.iter().copied().map(|name| StatusVarDef {
+                name,
+                scope,
+                reset,
+                source,
+                pfs_visible,
+                wb_extension,
+            }));
+        };
         add(
             &[
                 "Innodb_buffer_pool_read_requests",
@@ -675,9 +671,9 @@ pub(crate) fn status_var_defs() -> &'static [StatusVarDef] {
         );
         add(
             &[
-                "Mydb_sequence_values",
-                "Mydb_sequence_cache_hits",
-                "Mydb_sequence_refills",
+                "Wb_sequence_values",
+                "Wb_sequence_cache_hits",
+                "Wb_sequence_refills",
             ],
             StatusScope::Both,
             StatusReset::Never,
@@ -690,102 +686,102 @@ pub(crate) fn status_var_defs() -> &'static [StatusVarDef] {
                 "Audit_log_enabled",
                 "Audit_log_dropped_events",
                 "Audit_log_open_errors",
-                "Mydb_recyclebin_pressure",
-                "Mydb_recyclebin_pressure_purges",
-                "Mydb_recyclebin_cleanup_failures",
-                "Mydb_disk_write_limited",
-                "Mydb_disk_available_bytes",
-                "Mydb_disk_recovery_reserve_armed",
-                "Mydb_active_transactions",
-                "Mydb_undo_bytes",
-                "Mydb_undo_records",
-                "Mydb_wal_bytes",
-                "Mydb_wal_syncs",
-                "Mydb_sequence_wal_records",
-                "Mydb_sequence_checkpoint_rows",
-                "Mydb_sequence_local_sync_us",
-                "Mydb_sequence_remote_sync_us",
-                "Mydb_sequence_remote_failures",
-                "Mydb_sequence_dirty_generations",
-                "Mydb_checkpoints_total",
-                "Mydb_buffer_pool_evictions",
-                "Mydb_buffer_pool_prefetches",
-                "Mydb_buffer_pool_prefetch_hits",
-                "Mydb_plan_cache_hits",
-                "Mydb_plan_cache_misses",
-                "Mydb_select_parse_cache_hits",
-                "Mydb_select_compiled_plan_hits",
-                "Mydb_select_operator_compiles",
-                "Mydb_prepared_plan_reuses",
-                "Mydb_prepared_plan_compiles",
-                "Mydb_snapshot_too_old",
-                "Mydb_undo_peak_bytes",
-                "Mydb_setop_spill_count",
-                "Mydb_setop_spill_bytes_written",
-                "Mydb_setop_spill_bytes_read",
-                "Mydb_setop_spill_partitions",
-                "Mydb_setop_spill_repartitions",
-                "Mydb_setop_spill_max_depth",
-                "Mydb_setop_spill_file_opens",
-                "Mydb_setop_spill_merge_passes",
-                "Mydb_status_aggregation_dropped",
-                "Mydb_workload_high_classified",
-                "Mydb_workload_high_queued",
-                "Mydb_workload_high_active",
-                "Mydb_workload_high_waits",
-                "Mydb_workload_high_wait_us",
-                "Mydb_workload_high_completed",
-                "Mydb_workload_high_cancelled",
-                "Mydb_workload_normal_classified",
-                "Mydb_workload_normal_queued",
-                "Mydb_workload_normal_active",
-                "Mydb_workload_normal_waits",
-                "Mydb_workload_normal_wait_us",
-                "Mydb_workload_normal_completed",
-                "Mydb_workload_normal_cancelled",
-                "Mydb_workload_low_classified",
-                "Mydb_workload_low_queued",
-                "Mydb_workload_low_active",
-                "Mydb_workload_low_waits",
-                "Mydb_workload_low_wait_us",
-                "Mydb_workload_low_completed",
-                "Mydb_workload_low_cancelled",
-                "Mydb_workload_progress_bypasses",
-                "Mydb_txn_admission_waits",
-                "Mydb_txn_admission_wait_us",
-                "Mydb_mixed_admission_waits",
-                "Mydb_mixed_admission_wait_us",
-                "Mydb_parallel_read_pressure_entries",
-                "Mydb_parallel_read_pressure_suppressed_rw_txn",
-                "Mydb_parallel_read_pressure_active",
-                "Mydb_parallel_read_gate_waits",
-                "Mydb_parallel_read_gate_wait_us",
-                "Mydb_replica_channels_running",
-                "Mydb_replica_channels_total",
-                "Mydb_like_btree_selected",
-                "Mydb_like_zone_selected",
-                "Mydb_like_ngram_selected",
-                "Mydb_like_ngram_no_safe_token",
-                "Mydb_like_ngram_posting_rows",
-                "Mydb_like_ngram_candidate_rows",
-                "Mydb_like_runtime_reclassify",
-                "Mydb_fulltext_multi_intersection",
-                "Mydb_fulltext_aware_full_scan",
-                "Mydb_binlog_group_sync_requests",
-                "Mydb_binlog_group_sync_batches",
-                "Mydb_binlog_group_sync_avg_batch_size",
-                "Mydb_binlog_group_sync_batch_max",
-                "Mydb_binlog_cached_events",
-                "Mydb_binlog_cached_payload_bytes",
-                "Mydb_binlog_file_opens",
-                "Mydb_binlog_write_calls",
-                "Mydb_binlog_write_bytes",
-                "Mydb_binlog_sync_total_us",
-                "Mydb_binlog_sync_max_us",
+                "Wb_recyclebin_pressure",
+                "Wb_recyclebin_pressure_purges",
+                "Wb_recyclebin_cleanup_failures",
+                "Wb_disk_write_limited",
+                "Wb_disk_available_bytes",
+                "Wb_disk_recovery_reserve_armed",
+                "Wb_active_transactions",
+                "Wb_undo_bytes",
+                "Wb_undo_records",
+                "Wb_wal_bytes",
+                "Wb_wal_syncs",
+                "Wb_sequence_wal_records",
+                "Wb_sequence_checkpoint_rows",
+                "Wb_sequence_local_sync_us",
+                "Wb_sequence_remote_sync_us",
+                "Wb_sequence_remote_failures",
+                "Wb_sequence_dirty_generations",
+                "Wb_checkpoints_total",
+                "Wb_buffer_pool_evictions",
+                "Wb_buffer_pool_prefetches",
+                "Wb_buffer_pool_prefetch_hits",
+                "Wb_plan_cache_hits",
+                "Wb_plan_cache_misses",
+                "Wb_select_parse_cache_hits",
+                "Wb_select_compiled_plan_hits",
+                "Wb_select_operator_compiles",
+                "Wb_prepared_plan_reuses",
+                "Wb_prepared_plan_compiles",
+                "Wb_snapshot_too_old",
+                "Wb_undo_peak_bytes",
+                "Wb_setop_spill_count",
+                "Wb_setop_spill_bytes_written",
+                "Wb_setop_spill_bytes_read",
+                "Wb_setop_spill_partitions",
+                "Wb_setop_spill_repartitions",
+                "Wb_setop_spill_max_depth",
+                "Wb_setop_spill_file_opens",
+                "Wb_setop_spill_merge_passes",
+                "Wb_status_aggregation_dropped",
+                "Wb_workload_high_classified",
+                "Wb_workload_high_queued",
+                "Wb_workload_high_active",
+                "Wb_workload_high_waits",
+                "Wb_workload_high_wait_us",
+                "Wb_workload_high_completed",
+                "Wb_workload_high_cancelled",
+                "Wb_workload_normal_classified",
+                "Wb_workload_normal_queued",
+                "Wb_workload_normal_active",
+                "Wb_workload_normal_waits",
+                "Wb_workload_normal_wait_us",
+                "Wb_workload_normal_completed",
+                "Wb_workload_normal_cancelled",
+                "Wb_workload_low_classified",
+                "Wb_workload_low_queued",
+                "Wb_workload_low_active",
+                "Wb_workload_low_waits",
+                "Wb_workload_low_wait_us",
+                "Wb_workload_low_completed",
+                "Wb_workload_low_cancelled",
+                "Wb_workload_progress_bypasses",
+                "Wb_txn_admission_waits",
+                "Wb_txn_admission_wait_us",
+                "Wb_mixed_admission_waits",
+                "Wb_mixed_admission_wait_us",
+                "Wb_parallel_read_pressure_entries",
+                "Wb_parallel_read_pressure_suppressed_rw_txn",
+                "Wb_parallel_read_pressure_active",
+                "Wb_parallel_read_gate_waits",
+                "Wb_parallel_read_gate_wait_us",
+                "Wb_replica_channels_running",
+                "Wb_replica_channels_total",
+                "Wb_like_btree_selected",
+                "Wb_like_zone_selected",
+                "Wb_like_ngram_selected",
+                "Wb_like_ngram_no_safe_token",
+                "Wb_like_ngram_posting_rows",
+                "Wb_like_ngram_candidate_rows",
+                "Wb_like_runtime_reclassify",
+                "Wb_fulltext_multi_intersection",
+                "Wb_fulltext_aware_full_scan",
+                "Wb_binlog_group_sync_requests",
+                "Wb_binlog_group_sync_batches",
+                "Wb_binlog_group_sync_avg_batch_size",
+                "Wb_binlog_group_sync_batch_max",
+                "Wb_binlog_cached_events",
+                "Wb_binlog_cached_payload_bytes",
+                "Wb_binlog_file_opens",
+                "Wb_binlog_write_calls",
+                "Wb_binlog_write_bytes",
+                "Wb_binlog_sync_total_us",
+                "Wb_binlog_sync_max_us",
             ],
             StatusScope::Global,
             StatusReset::Never,
-            StatusSourceGroup::Mydb,
+            StatusSourceGroup::Wb,
             true,
             true,
         );
@@ -825,7 +821,7 @@ pub(crate) fn com_counter_by_name(name: &str) -> Option<u64> {
 
 /// Classify a COM_QUERY into its statement-level [`ComKind`] from the
 /// leading SQL keyword, mirroring what MySQL bumps for the equivalent
-/// command. Returns `None` for statements mydb does not surface a dedicated
+/// command. Returns `None` for statements wodenbase does not surface a dedicated
 /// `Com_*` counter for (the vast majority of DDL/admin verbs), so the caller
 /// simply skips them rather than inventing a name.
 ///
@@ -1153,39 +1149,39 @@ pub(crate) fn record_like_ngram_rows(posting_rows: u64, candidate_rows: u64) {
 pub(crate) fn like_access_counters() -> [(&'static str, u64); 9] {
     [
         (
-            "Mydb_like_btree_selected",
+            "Wb_like_btree_selected",
             LIKE_BTREE_SELECTED.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_zone_selected",
+            "Wb_like_zone_selected",
             LIKE_ZONE_SELECTED.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_ngram_selected",
+            "Wb_like_ngram_selected",
             LIKE_NGRAM_SELECTED.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_ngram_no_safe_token",
+            "Wb_like_ngram_no_safe_token",
             LIKE_NGRAM_NO_SAFE_TOKEN.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_ngram_posting_rows",
+            "Wb_like_ngram_posting_rows",
             LIKE_NGRAM_POSTING_ROWS.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_ngram_candidate_rows",
+            "Wb_like_ngram_candidate_rows",
             LIKE_NGRAM_CANDIDATE_ROWS.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_like_runtime_reclassify",
+            "Wb_like_runtime_reclassify",
             LIKE_RUNTIME_RECLASSIFY.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_fulltext_multi_intersection",
+            "Wb_fulltext_multi_intersection",
             FULLTEXT_MULTI_INTERSECTION.load(Ordering::Relaxed),
         ),
         (
-            "Mydb_fulltext_aware_full_scan",
+            "Wb_fulltext_aware_full_scan",
             FULLTEXT_AWARE_FULL_SCAN.load(Ordering::Relaxed),
         ),
     ]
@@ -1327,7 +1323,7 @@ mod tests {
         assert!(defs.windows(2).all(|pair| pair[0].name < pair[1].name));
         assert!(status_var_def("Questions").is_some());
         assert!(status_var_def("Com_show_status").is_some());
-        assert!(status_var_def("Mydb_status_aggregation_dropped").is_some());
+        assert!(status_var_def("Wb_status_aggregation_dropped").is_some());
     }
 
     #[test]

@@ -28,10 +28,10 @@ Returns text after replacing the selected matches. No match preserves the source
 ## Examples
 
 ```sql
-SELECT REGEXP_REPLACE('mydb', 'my', 'your');
+SELECT REGEXP_REPLACE('wodenbase', 'woden', 'your');
 ```
 
-Result: yourdb
+Result: yourbase
 
 ## Notes
 

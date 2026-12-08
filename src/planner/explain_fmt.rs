@@ -1087,7 +1087,7 @@ pub(super) fn collect_explain_rows(
                 // of a hash join `Using join buffer (hash join)` in the
                 // traditional format (the TREE format shows the explicit
                 // `Hash join` operator). Emit the standard phrase first, then
-                // mydb's richer build-side/keys/residual diagnostic.
+                // wodenbase's richer build-side/keys/residual diagnostic.
                 append_extra(&mut row.extra, "Using join buffer (hash join)");
                 append_extra(
                     &mut row.extra,

@@ -274,13 +274,13 @@ fn hnsw_end_to_end_bench() {
     let k = 10;
     let force_ann = env_or("VB_FORCE_ANN", 1u8) != 0;
     let _env = [
-        ("MYDB_VECTOR_STORAGE", backend.as_str()),
+        ("WB_VECTOR_STORAGE", backend.as_str()),
         (
-            "MYDB_HNSW_BRUTE_THRESHOLD",
+            "WB_HNSW_BRUTE_THRESHOLD",
             if force_ann { "0" } else { "10000" },
         ),
         (
-            "MYDB_HNSW_BRUTE_FILTER_ROWS",
+            "WB_HNSW_BRUTE_FILTER_ROWS",
             if force_ann { "0" } else { "1000" },
         ),
     ]
@@ -688,9 +688,9 @@ fn vector_datatypes_end_to_end_bench() {
     let nq: usize = env_or("VDB_QUERIES", 128);
     let k = 10usize;
     let _env = super::vector_type::HnswEnv::set(&[
-        ("MYDB_VECTOR_STORAGE", backend.as_str()),
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_VECTOR_STORAGE", backend.as_str()),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
     ]);
     let mut config = memory_test_storage_config();
     config.durability = crate::storage::DurabilityMode::Relaxed;

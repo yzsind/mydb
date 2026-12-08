@@ -25,10 +25,10 @@ Returns the one-based match position in str, searching from pos (default 1). No 
 ## Examples
 
 ```sql
-SELECT LOCATE('db', 'mydb');
+SELECT LOCATE('base', 'wodenbase');
 ```
 
-Result: 3
+Result: 6
 
 ## Notes
 

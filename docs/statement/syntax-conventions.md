@@ -1,6 +1,6 @@
 # SQL Syntax Notation and Conventions
 
-This manual describes the user-visible SQL syntax currently implemented by mydb. "Supported" means a statement can be parsed and executed within its documented
+This manual describes the user-visible SQL syntax currently implemented by wodenbase. "Supported" means a statement can be parsed and executed within its documented
 boundaries. Syntax acceptance alone does not imply support for every option.
 
 ## EBNF Notation

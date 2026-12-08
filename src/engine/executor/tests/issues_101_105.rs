@@ -324,13 +324,13 @@ fn issue102_derived_sources_enforce_rls_privileges_spill_and_snapshot() {
     impl Drop for Restore {
         fn drop(&mut self) {
             match &self.0 {
-                Some(v) => std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", v),
-                None => std::env::remove_var("MYDB_CTE_SPILL_THRESHOLD_MB"),
+                Some(v) => std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", v),
+                None => std::env::remove_var("WB_CTE_SPILL_THRESHOLD_MB"),
             }
         }
     }
-    let _restore = Restore(std::env::var_os("MYDB_CTE_SPILL_THRESHOLD_MB"));
-    std::env::set_var("MYDB_CTE_SPILL_THRESHOLD_MB", "0");
+    let _restore = Restore(std::env::var_os("WB_CTE_SPILL_THRESHOLD_MB"));
+    std::env::set_var("WB_CTE_SPILL_THRESHOLD_MB", "0");
     modes(|e, root| {
         for sql in [
             "CREATE TABLE dst(id INT PRIMARY KEY,v INT)",

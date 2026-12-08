@@ -1,4 +1,10 @@
-# Changing MyDB Versions
+# Changing wodenbase Versions
+
+The wodenbase rename requires a fresh data directory and backup repository even
+when the product version remains 1.0.8. All pre-rename MyDB physical data and
+native replication peers are incompatible. See [the namespace boundary](wodenbase-renaming.md)
+and [current formats](storage-format-versions.md). The version comparisons below
+describe historical MyDB releases before this rename.
 
 Public previews do not promise backward physical-format compatibility. Pin a
 release archive/checksum or an image digest; `latest` can change and is unsuitable

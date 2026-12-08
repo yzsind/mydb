@@ -6,7 +6,7 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.Properties;
 
-/** Probe a disposable MyDB instance; the runner verifies the ServerHello group. */
+/** Probe a disposable wodenbase instance; the runner verifies the ServerHello group. */
 public class JdbcPostQuantumTls {
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);

@@ -4,7 +4,7 @@
 //! A1 SHOW PLUGINS: column shape and truthful built-in plugin listing.
 //! A2 SHOW OPEN TABLES: FROM/LIKE/WHERE filters and column shape.
 //! A3 SHOW MASTER LOGS aliases SHOW BINARY LOGS.
-//! A5 SHOW ENGINE name STATUS/MUTEX: MYDB/INNODB monitor aliases and errors.
+//! A5 SHOW ENGINE name STATUS/MUTEX: WB/INNODB monitor aliases and errors.
 //! - A6/A7 `SHOW EXTENDED COLUMNS/TABLES`（accept+ignore）
 //! Synonyms: SHOW FIELDS, SHOW INDEXES, SHOW KEYS, and SHOW SCHEMAS.
 //! SHOW LOCAL VARIABLES/STATUS aliases SESSION.
@@ -46,11 +46,11 @@ fn show_plugins_returns_mysql_8_column_shape() {
         "MySQL 8.0 mandates these five column names in this order"
     );
 
-    // mydb's compiled-in plugins surface here: the storage engine + the
-    // three authentication plugins mydb actually implements.
+    // wodenbase's compiled-in plugins surface here: the storage engine + the
+    // three authentication plugins wodenbase actually implements.
     let names: Vec<String> = rs.rows.iter().map(|r| r[0].to_display_string()).collect();
     for required in [
-        "mydb",
+        "wodenbase",
         "mysql_native_password",
         "sha256_password",
         "caching_sha2_password",
@@ -165,7 +165,7 @@ fn show_master_logs_is_alias_of_show_binary_logs_and_carries_encrypted() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn show_engine_mydb_status_via_generalised_parse() {
+fn show_engine_wb_status_via_generalised_parse() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
@@ -173,31 +173,26 @@ fn show_engine_mydb_status_via_generalised_parse() {
     // Both spellings (the dedicated fast path + the generalised parse) must
     // produce the same Type/Name/Status column shape.
     let QueryResponse::ResultSet(rs) =
-        exec(&engine, &mut session, "SHOW ENGINE MYDB STATUS").unwrap()
+        exec(&engine, &mut session, "SHOW ENGINE WB STATUS").unwrap()
     else {
         panic!("expected result set");
     };
     assert_eq!(column_names(&rs), vec!["Type", "Name", "Status"]);
-    assert_eq!(
-        rs.rows.len(),
-        1,
-        "MYDB status must return one monitor report"
-    );
+    assert_eq!(rs.rows.len(), 1, "WB status must return one monitor report");
 }
 
 #[test]
-fn show_engine_mydb_mutex_returns_empty_three_column_shape() {
+fn show_engine_wb_mutex_returns_empty_three_column_shape() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
 
-    let QueryResponse::ResultSet(rs) =
-        exec(&engine, &mut session, "SHOW ENGINE MYDB MUTEX").unwrap()
+    let QueryResponse::ResultSet(rs) = exec(&engine, &mut session, "SHOW ENGINE WB MUTEX").unwrap()
     else {
         panic!("expected result set");
     };
     assert_eq!(column_names(&rs), vec!["Type", "Name", "Status"]);
-    // mydb does not produce per-latch counters — empty rather than fake.
+    // wodenbase does not produce per-latch counters — empty rather than fake.
     assert!(rs.rows.is_empty());
 }
 
@@ -209,7 +204,9 @@ fn show_engine_innodb_status_is_native_monitor_alias() {
     for (sql, engine_type) in [
         ("SHOW ENGINE INNODB STATUS", "InnoDB"),
         ("show /* monitor */ engine `InnoDB` status;", "InnoDB"),
-        ("show engine mydb status;", "mydb"),
+        ("show engine wodenbase status;", "wodenbase"),
+        ("show engine wb status;", "wodenbase"),
+        ("show /* monitor */ engine `WB` status;", "wodenbase"),
     ] {
         let QueryResponse::ResultSet(rs) = exec(&engine, &mut session, sql).unwrap() else {
             panic!("expected result set");
@@ -219,9 +216,9 @@ fn show_engine_innodb_status_is_native_monitor_alias() {
         assert_eq!(rs.rows[0][0], Value::String(engine_type.into()));
         assert_eq!(rs.rows[0][1], Value::String(String::new()));
         let report = rs.rows[0][2].to_display_string();
-        assert!(report.contains("MYDB MONITOR OUTPUT"));
+        assert!(report.contains("WB MONITOR OUTPUT"));
         assert!(report.contains("WAL AND CHECKPOINT"));
-        assert!(report.contains("END OF MYDB MONITOR OUTPUT"));
+        assert!(report.contains("END OF WB MONITOR OUTPUT"));
     }
     let err = exec(&engine, &mut session, "SHOW ENGINE missing_engine STATUS").unwrap_err();
     assert_eq!(err.code(), 1286);
@@ -244,7 +241,7 @@ fn show_extended_columns_and_tables_are_accepted() {
     )
     .unwrap();
 
-    // EXTENDED on COLUMNS/TABLES is silently legal in MySQL — mydb has no
+    // EXTENDED on COLUMNS/TABLES is silently legal in MySQL — wodenbase has no
     // hidden columns/tables, so the shape matches the plain form.
     let QueryResponse::ResultSet(plain) =
         exec(&engine, &mut session, "SHOW COLUMNS FROM t").unwrap()
@@ -395,7 +392,7 @@ fn show_privileges_lists_full_mysql_8_catalog() {
     };
     assert_eq!(column_names(&rs), vec!["Privilege", "Context", "Comment"]);
 
-    // MySQL 8.0 ships ~33 static privileges. mydb's catalogue must cover
+    // MySQL 8.0 ships ~33 static privileges. wodenbase's catalogue must cover
     // every static name a client may match on; the dynamic privileges then
     // pad the row count further. Pin a representative subset.
     let names: Vec<String> = rs.rows.iter().map(|r| r[0].to_display_string()).collect();
@@ -1224,13 +1221,13 @@ fn show_global_status_exposes_extended_counter_set() {
         "Slow_queries",
         "Table_locks_immediate",
         "Prepared_stmt_count",
-        "Mydb_txn_admission_waits",
-        "Mydb_txn_admission_wait_us",
-        "Mydb_mixed_admission_waits",
-        "Mydb_mixed_admission_wait_us",
-        "Mydb_parallel_read_pressure_entries",
-        "Mydb_parallel_read_pressure_suppressed_rw_txn",
-        "Mydb_parallel_read_pressure_active",
+        "Wb_txn_admission_waits",
+        "Wb_txn_admission_wait_us",
+        "Wb_mixed_admission_waits",
+        "Wb_mixed_admission_wait_us",
+        "Wb_parallel_read_pressure_entries",
+        "Wb_parallel_read_pressure_suppressed_rw_txn",
+        "Wb_parallel_read_pressure_active",
     ] {
         assert!(
             names.contains(required),
@@ -1268,9 +1265,9 @@ fn binlog_diagnostic_status_names_match_pfs_catalog() {
     let engine = open_test_engine(dir.path());
     let mut session = SessionContext::default();
     for name in [
-        "Mydb_binlog_cached_events",
-        "Mydb_binlog_cached_payload_bytes",
-        "Mydb_binlog_file_opens",
+        "Wb_binlog_cached_events",
+        "Wb_binlog_cached_payload_bytes",
+        "Wb_binlog_file_opens",
     ] {
         let definition = crate::engine::status_counters::status_var_def(name).unwrap();
         assert!(definition.pfs_visible);

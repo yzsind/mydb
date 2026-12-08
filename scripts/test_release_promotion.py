@@ -235,7 +235,7 @@ def wait_applied(connection, target, exact=False):
     deadline = time.monotonic() + 90
     current = {}
     while time.monotonic() < deadline:
-        current = status(connection, 'SHOW MYDB REPLICA STATUS')
+        current = status(connection, 'SHOW WB REPLICA STATUS')
         if int(current['Durable_Applied_LSN']) >= target:
             if exact:
                 assert all(int(current[key]) == target for key in ('Received_LSN','Durable_LSN','Applied_LSN','Durable_Applied_LSN')), current
@@ -259,26 +259,26 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
     servers = StorageServers(binary, root)
     proxy = None
     pool = ThreadPoolExecutor(max_workers=1)
-    common = {'MYDB_CHECKPOINT_INTERVAL_MS':'3600000', 'MYDB_UNDO_RETENTION_MS':'3600000',
-              'MYDB_UNDO_PURGE_INTERVAL_MS':'3600000', 'MYDB_WAL_TXN_BUFFER':'1' if buffered else '0',
-              'MYDB_REPL_TLS_MODE':'disabled', 'MYDB_REPL_BIND_HOST':'127.0.0.1',
-              'MYDB_REPL_HEARTBEAT_MS':'100', 'MYDB_REPL_CHUNK_BYTES':'65536',
-              'MYDB_REPL_RECONNECT_MS':'100', 'MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT':'1'}
+    common = {'WB_CHECKPOINT_INTERVAL_MS':'3600000', 'WB_UNDO_RETENTION_MS':'3600000',
+              'WB_UNDO_PURGE_INTERVAL_MS':'3600000', 'WB_WAL_TXN_BUFFER':'1' if buffered else '0',
+              'WB_REPL_TLS_MODE':'disabled', 'WB_REPL_BIND_HOST':'127.0.0.1',
+              'WB_REPL_HEARTBEAT_MS':'100', 'WB_REPL_CHUNK_BYTES':'65536',
+              'WB_REPL_RECONNECT_MS':'100', 'WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT':'1'}
     gate = Gate(root, library) if crash else None
     if gate:
-        gate.extra['MYDB_PUBLICATION_ROOT'] = str((root / 'replica').resolve())
+        gate.extra['WB_PUBLICATION_ROOT'] = str((root / 'replica').resolve())
     try:
         master_port, replica_port, source_repl, target_repl = [free_port() for _ in range(4)]
-        master_process, master = servers.start('master', master_port, dict(common, MYDB_ROLE='master', MYDB_REPL_PORT=str(source_repl)))
+        master_process, master = servers.start('master', master_port, dict(common, WB_ROLE='master', WB_REPL_PORT=str(source_repl)))
         expected = setup(master, 5000)
         result['confirmed_values_sha256'] = hashlib.sha256(repr(expected).encode()).hexdigest()
         proxy = PrefixProxy(source_repl, root)
-        replica_env = dict(common, MYDB_ROLE='replica', MYDB_REPL_PORT=str(target_repl),
-                           MYDB_REPL_MASTER_HOST='127.0.0.1', MYDB_REPL_MASTER_PORT=str(proxy.port))
+        replica_env = dict(common, WB_ROLE='replica', WB_REPL_PORT=str(target_repl),
+                           WB_REPL_MASTER_HOST='127.0.0.1', WB_REPL_MASTER_PORT=str(proxy.port))
         if gate:
             replica_env.update(gate.extra)
         replica_process, replica = servers.start('replica', replica_port, replica_env)
-        target = int(status(master, 'SHOW MYDB MASTER STATUS')['Current_LSN'])
+        target = int(status(master, 'SHOW WB MASTER STATUS')['Current_LSN'])
         result['baseline_status'] = wait_applied(replica, target)
         verify(replica, expected)
         query(replica, 'ALTER SYSTEM CHECKPOINT')
@@ -291,7 +291,7 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
             query(writer, "XA END 'promotion_gate'")
             query(writer, "XA PREPARE 'promotion_gate'")
         query(master, 'ALTER SYSTEM CHECKPOINT')
-        target = int(status(master, 'SHOW MYDB MASTER STATUS')['Current_LSN'])
+        target = int(status(master, 'SHOW WB MASTER STATUS')['Current_LSN'])
         result['forward_status'] = wait_applied(replica, target)
         verify(replica, expected)
         result['prepared_before_abort'] = len(query(replica, 'XA RECOVER'))
@@ -334,8 +334,8 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
         if restart:
             query(replica, 'ALTER SYSTEM CHECKPOINT')
             kill(replica_process)
-            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, MYDB_ROLE='auto'))
-            result['restart_status'] = status(replica, 'SHOW MYDB REPLICA STATUS')
+            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, WB_ROLE='auto'))
+            result['restart_status'] = status(replica, 'SHOW WB REPLICA STATUS')
             assert result['restart_status']['Role'] == 'replica'
             assert int(result['restart_status']['Durable_Applied_LSN']) == cut['cut_lsn']
             verify(replica, expected)
@@ -359,7 +359,7 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
             kill(replica_process)
             result['interrupted_promotion_sql'] = sql_outcome(promotion)
             assert not result['interrupted_promotion_sql']['success']
-            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, MYDB_ROLE='auto'))
+            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, WB_ROLE='auto'))
             result['pending_promotion_completed_on_startup'] = True
         else:
             query(replica, 'PROMOTE TO MASTER FORCE FENCED')
@@ -397,7 +397,7 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
             assert settled_heap == initial_heap, 'physical versions differ after promotion'
         for iteration in range(2):
             kill(replica_process)
-            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, MYDB_ROLE='auto'))
+            replica_process, replica = servers.start('replica', replica_port, dict(replica_env, WB_ROLE='auto'))
             verify(replica, expected)
             assert role_file(root / 'replica')['role'] == 'master'
             assert not query(replica, 'XA RECOVER')
@@ -412,7 +412,7 @@ def case(binary, root, phase, restart, buffered, prepared, result, crash=None, l
             raise AssertionError('unique index accepted duplicate')
         query(replica, 'ALTER SYSTEM CHECKPOINT')
         kill(replica_process)
-        replica_process, replica = servers.start('replica', replica_port, dict(replica_env, MYDB_ROLE='auto'))
+        replica_process, replica = servers.start('replica', replica_port, dict(replica_env, WB_ROLE='auto'))
         verify(replica, expected + ((10000,10000,Decimal('10000.1250'),b'\x00\xff'),))
         result.update(complete_values_and_indexes=True, physical_versions=True, two_promoted_restarts=True,
                       writes_and_unique_conflict=True, committed_write_survives_restart=True)

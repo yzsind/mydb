@@ -24,7 +24,7 @@ use crate::wal::{WalPayload, WalRecordType};
 use super::txn::IndexRepairKey;
 use super::{error, DurabilityMode, IndexBound, IndexKey, RowId, TxnView};
 
-const LEDGER_MAGIC: &[u8; 8] = b"MYDBCTL1";
+const LEDGER_MAGIC: &[u8; 8] = b"WBCTL1\0\0";
 const LEDGER_VERSION: u32 = crate::storage::format_versions::COMMIT_LEDGER_VERSION;
 const HEADER_LEN: usize = 64;
 const RECORD_LEN: usize = 32;
@@ -33,7 +33,7 @@ const RECORD_LEN: usize = 32;
 /// record from ordinary commit records without growing the fixed-width
 /// ledger format.
 const BASELINE_TIME_MARKER: u64 = 1 << 63;
-const HISTORY_MAGIC: &[u8; 8] = b"MYDBHIX1";
+const HISTORY_MAGIC: &[u8; 8] = b"WBHIX1\0\0";
 const HISTORY_VERSION: u32 = crate::storage::format_versions::HISTORY_INDEX_VERSION;
 const HISTORY_FRAME_HEADER_LEN: usize = 16;
 

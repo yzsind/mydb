@@ -1166,7 +1166,7 @@ pub(super) fn xa_start(
     if !session.redo_enabled {
         return Err(error(
             crate::error::catalog::ER_INNODB_REDO_DISABLED,
-            "XA transactions require mydb_redo_enabled=ON",
+            "XA transactions require wb_redo_enabled=ON",
         ));
     }
     if session.xa_branch.is_some() {

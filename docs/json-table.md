@@ -2,7 +2,7 @@
 
 JSON_TABLE is a table function that expands a JSON value into typed SQL rows.
 It is implicitly lateral: its input may refer to preceding FROM sources. An alias
-is required. It is separate from scalar JSON functions and is a mydb-supported
+is required. It is separate from scalar JSON functions and is a wodenbase-supported
 MySQL compatibility surface.
 
 ## Syntax

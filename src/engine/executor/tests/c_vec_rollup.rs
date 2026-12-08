@@ -232,7 +232,7 @@ fn rollup_many_groups_matches_row() {
 // parallel threshold so both sides use `execute_hash_rollup_aggregate`:
 // Off = serial row two-phase, On = vectorized finest + seeded two-phase.
 // Run with:
-//   cargo test --release -p mydb c_vec_rollup::perf_rollup_vec_vs_row -- --ignored --nocapture
+//   cargo test --release -p wodenbase c_vec_rollup::perf_rollup_vec_vs_row -- --ignored --nocapture
 const PERF_ROWS: usize = 80_000;
 const PERF_GROUPS: usize = 2500; // 50 × 50
 

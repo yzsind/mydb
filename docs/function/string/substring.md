@@ -27,13 +27,13 @@ Returns text/binary content from one-based pos, optionally limited by len. A neg
 ## Examples
 
 ```sql
-SELECT SUBSTRING('mydb',3,2), SUBSTRING('mydb',-2), LENGTH(SUBSTRING('mydb',0));
+SELECT SUBSTRING('wodenbase',6,4), SUBSTRING('wodenbase',-4), LENGTH(SUBSTRING('wodenbase',0));
 ```
 
 Result:
 
 ```text
-db	db	0
+base	base	0
 ```
 
 ## Notes

@@ -139,7 +139,7 @@ pub(crate) fn training_sample(n: usize, target: usize) -> Vec<usize> {
 /// [`PreparedCentroids`]; rows (or centroid sets) outside its f32 key domain
 /// use the exact [`nearest_centroid`]. Both steps fan out over cores and are
 /// deterministic: the update sums each cluster's members in sample order, the
-/// same order as a serial pass, so `MYDB_IVF_BUILD_THREADS=1` reproduces the
+/// same order as a serial pass, so `WB_IVF_BUILD_THREADS=1` reproduces the
 /// parallel result bit for bit.
 pub(super) fn kmeans<V: AsRef<[f32]> + Sync>(
     samples: &[V],
@@ -178,7 +178,7 @@ fn kmeans_with_threads<V: AsRef<[f32]> + Sync>(
     // the empty-cluster reseed has just changed the centroids.
     let mut assign = vec![u32::MAX; n];
     let mut next = vec![0u32; n];
-    let timing = std::env::var_os("MYDB_HNSW_BUILD_TIMING").is_some();
+    let timing = std::env::var_os("WB_HNSW_BUILD_TIMING").is_some();
     let (mut assign_time, mut update_time, mut rounds) =
         (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
     let rows: Option<Vec<RowRef<'_>>> = samples

@@ -1,4 +1,4 @@
--- TPC-DS Query 16 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 16 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
    count(distinct cs_order_number) as "order count"
   ,sum(cs_ext_ship_cost) as "total shipping cost"

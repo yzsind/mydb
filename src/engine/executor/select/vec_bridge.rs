@@ -1745,7 +1745,7 @@ pub(crate) static VEC_HASH_JOIN_STREAM_HITS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 /// Whether the streaming vec HashJoin path is enabled. Today this is
-/// gated by `MYDB_VECTORIZED` (the streaming path is only safe
+/// gated by `WB_VECTORIZED` (the streaming path is only safe
 /// for inner equi-joins without residual predicates / NULL-safe
 /// equality; the bridge enforces those preconditions before constructing
 /// the stream). The legacy row-based HashJoin remains the correctness

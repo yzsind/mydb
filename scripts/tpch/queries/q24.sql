@@ -1,4 +1,4 @@
--- mydb TPC-H extension Query 24: Daily Supplier Receipts
+-- wodenbase TPC-H extension Query 24: Daily Supplier Receipts
 -- Covers a three-table join, GROUP BY, and a descending DATE sort key.
 SELECT
     l.l_receiptdate,

@@ -62,9 +62,9 @@ fn set_table_options_in_candidate(
     comment: Option<String>,
     generic: Vec<(String, String)>,
 ) -> Result<(), QueryError> {
-    // mydb is single-engine: the declared ENGINE is metadata only,
+    // wodenbase is single-engine: the declared ENGINE is metadata only,
     // recorded so SHOW CREATE TABLE / SHOW TABLE STATUS echo the
-    // requested engine while the table physically uses mydb's MVCC
+    // requested engine while the table physically uses wodenbase's MVCC
     // engine. Empty string keeps the field's default sentinel.
     if let Some(engine) = engine {
         if !engine.is_empty() {
@@ -552,7 +552,7 @@ fn warn_btree_descending(index_type: &str, directions: &[crate::storage::IndexCo
     {
         crate::engine::api::push_statement_warning(crate::error::ConditionLevel::Warning,
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "Descending key parts are retained as metadata; mydb stores B-tree keys ascending and uses reverse scans or sorting for ORDER BY");
+            "Descending key parts are retained as metadata; wodenbase stores B-tree keys ascending and uses reverse scans or sorting for ORDER BY");
     }
 }
 
@@ -712,7 +712,7 @@ fn ddl_copy_streaming_enabled() -> bool {
     }
     #[cfg(test)]
     {
-        std::env::var("MYDB_DDL_COPY_STREAMING")
+        std::env::var("WB_DDL_COPY_STREAMING")
             .map(|value| {
                 !matches!(
                     value.to_ascii_lowercase().as_str(),
@@ -725,7 +725,7 @@ fn ddl_copy_streaming_enabled() -> bool {
 
 /// Number of source heap pages transformed in one bounded COPY batch.
 fn ddl_copy_batch_pages() -> u64 {
-    std::env::var("MYDB_DDL_COPY_BATCH_PAGES")
+    std::env::var("WB_DDL_COPY_BATCH_PAGES")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|pages| *pages > 0)
@@ -1117,7 +1117,7 @@ fn prepare_create_table_schema(
         temporary,
     } = spec;
     if let Some(engine) = requested_engine.as_deref() {
-        if !engine.eq_ignore_ascii_case("mydb") && !engine.eq_ignore_ascii_case("innodb") {
+        if !engine.eq_ignore_ascii_case("wodenbase") && !engine.eq_ignore_ascii_case("innodb") {
             return Err(error(
                 crate::error::catalog::ER_UNKNOWN_STORAGE_ENGINE,
                 format!("Unknown storage engine '{engine}'"),
@@ -2091,7 +2091,7 @@ impl Database {
         })?;
         debug_assert_eq!(prepared.partition_count()?, 0);
         let id = self.next_temp_table_id.fetch_add(1, Ordering::AcqRel);
-        let internal_key = table_key("__mydb_temp", &format!("{}_{}", connection_id, id));
+        let internal_key = table_key("__wb_temp", &format!("{}_{}", connection_id, id));
         let table = prepared.finish(id, &[])?;
         if table.indexes.iter().any(IndexSchema::is_vector) {
             return Err(error(
@@ -2520,7 +2520,7 @@ impl Database {
             !name.eq_ignore_ascii_case("ZONE_MAP") && !name.eq_ignore_ascii_case("ZONE_SIZE")
         });
         let id = self.next_temp_table_id.fetch_add(1, Ordering::AcqRel);
-        let internal_key = table_key("__mydb_temp", &format!("{}_{}", connection_id, id));
+        let internal_key = table_key("__wb_temp", &format!("{}_{}", connection_id, id));
         let mut table = parts.finish(source, id, database, table_name, None, current_unix_ms());
         table.build_column_index();
         validate_auto_increment_schema(&table)?;
@@ -5372,7 +5372,7 @@ impl Database {
                 let job_id = ddl_txn_id.expect("online prepare owns a transaction");
                 let mut suffix = 0u64;
                 loop {
-                    index_name = format!("__mydb_pk_{job_id}_{suffix}");
+                    index_name = format!("__wb_pk_{job_id}_{suffix}");
                     if !table
                         .indexes
                         .iter()
@@ -5464,7 +5464,7 @@ impl Database {
     /// then returned to the caller; a synchronous ADD INDEX surfaces
     /// it directly, an async ADD INDEX has the spawning thread log it
     /// (the connection has already returned successfully, so the
-    /// failure is observable only via `mydb_ddl_jobs` going empty
+    /// failure is observable only via `wb_ddl_jobs` going empty
     /// without a corresponding Public entry, plus the slow-DDL log).
     pub(crate) fn add_index_phase23(
         &self,
@@ -5694,7 +5694,7 @@ impl Database {
             // can't gate emptiness). Route through the partition-aware
             // COPY rewrite unconditionally — an empty table is a cheap
             // no-op rewrite. Both VIRTUAL and STORED generated columns
-            // are physically stored in mydb's heap, so both need this.
+            // are physically stored in wodenbase's heap, so both need this.
             let old_table = catalog
                 .tables
                 .get(&key)
@@ -5778,7 +5778,7 @@ impl Database {
     /// the post-ADD candidate schema and routes it through the
     /// partition-aware COPY rewrite so the computed value is materialized
     /// into every existing heap row. Both VIRTUAL and STORED generated
-    /// columns are physically stored in mydb's heap, so both take this
+    /// columns are physically stored in wodenbase's heap, so both take this
     /// path. `new_column_def` already has charset defaults applied;
     /// `schema_check_names` holds the check-constraint names used by
     /// other tables in the database (cross-table name uniqueness).
@@ -6442,7 +6442,7 @@ impl Database {
     }
 
     /// `ALTER TABLE t CONVERT TO CHARACTER SET cs [COLLATE coll]`.
-    /// Although mydb stores strings internally as UTF-8, conversion is a
+    /// Although wodenbase stores strings internally as UTF-8, conversion is a
     /// physical COPY operation: existing values must be representable in the
     /// destination character set and every collation-bearing index key must
     /// be rebuilt atomically with the schema change.
@@ -7849,7 +7849,7 @@ impl Database {
     /// MySQL forbids flipping a generated column's storedness in place
     /// (`STORED` ↔ `VIRTUAL`) via `MODIFY`/`CHANGE`, rejecting with
     /// ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN (3106). Without this guard
-    /// mydb silently accepted the flip: `column_change_requires_copy` merely
+    /// wodenbase silently accepted the flip: `column_change_requires_copy` merely
     /// treats the differing `generated_stored` as "needs a COPY rewrite" and
     /// rebuilds the table, converting the column's kind behind the user's
     /// back. We only reject when both the old and new definitions are
@@ -11522,7 +11522,7 @@ impl Database {
 /// vector payloads use varlen/overflow lanes; remaining fixed lanes must fit.
 /// MySQL restricts `BIT(M)` to `1 <= M <= 64`; a wider declaration is
 /// `ERROR 1439 (42000): Display width out of range for column '<c>' (max = 64)`.
-/// mydb previously accepted any width and then *panicked* on the first
+/// wodenbase previously accepted any width and then *panicked* on the first
 /// INSERT (the row codec assumes `ceil(M/8) <= 8` bytes). Rejecting at
 /// CREATE/ALTER closes both the compatibility gap and the DoS. `BIT(0)` is
 /// invalid with ER_INVALID_FIELD_SIZE (3013); a bare `BIT` (len `None`) means
@@ -12643,7 +12643,7 @@ fn apply_column_def_preserving_identity(
 
 impl Database {
     /// `true` when this engine should run ADD INDEX backfills on a
-    /// background thread. Initial value comes from `MYDB_DDL_ASYNC=1`;
+    /// background thread. Initial value comes from `WB_DDL_ASYNC=1`;
     /// callers can toggle at runtime via [`set_async_ddl`].
     pub fn async_ddl_enabled(&self) -> bool {
         self.async_ddl.load(std::sync::atomic::Ordering::Relaxed)
@@ -12652,7 +12652,7 @@ impl Database {
     #[cfg(test)]
     /// Per-engine toggle for [`async_ddl_enabled`]. Letting tests flip
     /// this directly avoids the env-var-pollution problem that an
-    /// `MYDB_DDL_ASYNC=1` set/unset dance would create under parallel
+    /// `WB_DDL_ASYNC=1` set/unset dance would create under parallel
     /// `cargo test`.
     pub fn set_async_ddl(&self, enabled: bool) {
         self.async_ddl
@@ -13777,7 +13777,7 @@ impl Database {
             );
         }
 
-        // ---- legacy full-memory path (MYDB_PARTITION_REORG_STREAMING=0,
+        // ---- legacy full-memory path (WB_PARTITION_REORG_STREAMING=0,
         // differential oracle). Drains every row into RAM, swaps the
         // catalog, deletes old files, then re-inserts — not crash-safe. ----
         let old_paths = old_storage_ids
@@ -15209,11 +15209,11 @@ fn validate_partition_options(
     if let Some((option, _)) = unsupported.into_iter().find(|(_, present)| *present) {
         return Err(error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            format!("partition option {option} is not supported by mydb"),
+            format!("partition option {option} is not supported by wodenbase"),
         ));
     }
     if let Some(engine) = def.engine.as_deref() {
-        if !engine.eq_ignore_ascii_case("mydb") && !engine.eq_ignore_ascii_case("innodb") {
+        if !engine.eq_ignore_ascii_case("wodenbase") && !engine.eq_ignore_ascii_case("innodb") {
             return Err(error(
                 crate::error::catalog::ER_UNKNOWN_STORAGE_ENGINE,
                 format!("Unknown storage engine '{engine}'"),
@@ -15915,7 +15915,7 @@ fn columns_partition_field_verdict(kind: &crate::storage::DataTypeKind) -> PartF
 
 /// Field-type rule for `KEY` / `LINEAR KEY`: MySQL accepts any column
 /// type except TEXT/BLOB (and the internally-blob JSON/GEOMETRY, plus
-/// mydb's VECTOR).
+/// wodenbase's VECTOR).
 fn key_partition_field_verdict(kind: &crate::storage::DataTypeKind) -> PartFieldVerdict {
     use crate::storage::DataTypeKind as K;
     match kind {

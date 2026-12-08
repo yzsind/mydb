@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn worker_shutdown_wakes_and_joins_thread() {
-        let worker = BackgroundWorker::spawn("mydb-background-test", |shutdown| {
+        let worker = BackgroundWorker::spawn("wodenbase-background-test", |shutdown| {
             assert!(shutdown.wait_timeout(Duration::from_secs(60)));
         });
         worker.shutdown();

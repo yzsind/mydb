@@ -255,7 +255,7 @@ mod tests {
         let mut session = SessionContext::default();
         session.binlog_snapshot_status = Some(Arc::new(BinlogStatusSnapshot {
             position: BinlogPosition {
-                file: "mydb-bin.000001".into(),
+                file: "wodenbase-bin.000001".into(),
                 position: 4,
             },
             executed_gtid_set: String::new(),

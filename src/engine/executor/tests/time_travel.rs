@@ -571,7 +571,7 @@ fn for_system_time_selective_old_key_uses_history_index_oracle() {
         engine
             .execute(
                 "SELECT INDEX_NAME, HISTORY_ENTRIES, IS_DEGRADED \
-                 FROM information_schema.MYDB_TEMPORAL_HISTORY \
+                 FROM information_schema.WB_TEMPORAL_HISTORY \
                  WHERE TABLE_SCHEMA='test' AND TABLE_NAME='temporal_idx_t' AND INDEX_NAME='idx_k'",
             )
             .unwrap(),

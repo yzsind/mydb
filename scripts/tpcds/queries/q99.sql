@@ -1,4 +1,4 @@
--- TPC-DS Query 99 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 99 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select
    substr(w_warehouse_name,1,20)
   ,sm_type

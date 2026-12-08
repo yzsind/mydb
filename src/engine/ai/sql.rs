@@ -155,7 +155,7 @@ pub(crate) fn parse(sql: &str) -> Option<Result<Statement, crate::parser::ParseE
     {
         return None;
     }
-    let dialect = crate::parser::MydbDialect::default();
+    let dialect = crate::parser::WbDialect::default();
     let located = Tokenizer::new(&dialect, sql)
         .tokenize_with_location()
         .ok()?;

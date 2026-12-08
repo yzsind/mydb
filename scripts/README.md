@@ -10,19 +10,21 @@ exceptions are listed below; private tools are optional in a public checkout.
 Scripts run locally by default. Temporary databases, caches, logs, and samples
 belong under `/tmp/mydb`. Protocol tests may create or rebuild dedicated databases;
 read each entry point's docstring and `--help`, and use disposable instances.
-Root tool binaries require `--features tools`; development binaries use
-`cargo run -p mydb-dev-tools --release --bin NAME -- ARGS`. Shared Python
+Root tool binaries require `--features tools`; run them with
+`cargo run --features tools --release --bin NAME -- ARGS`. Shared Python
 runtime and offline test dependencies are pinned in `scripts/requirements.txt`.
 Use Python 3.12 or later.
 
-Release archives use `mydb-VERSION-macos-arm64.tar.gz`,
-`mydb-VERSION-linux-x86_64.tar.gz`, and `mydb-VERSION-windows-x86_64.zip`.
+Release archives use `wodenbase-VERSION-macos-arm64.tar.gz`,
+`wodenbase-VERSION-linux-x86_64.tar.gz`, and `wodenbase-VERSION-windows-x86_64.zip`.
 Each archive contains a single directory matching its filename without the archive
 extension. `release_archive.py` shares naming and layout between native and portable
 Linux builds; `verify_release_package.py` checks this layout before extraction.
-Runtime archives contain only the three executables, a short `README.md`, `LICENSE`,
-and `third-party/`. Platform `*.build-manifest.json`, Linux `*.abi.json`, and
-`mydb-VERSION.Cargo.lock` and `mydb-VERSION-cli.Cargo.lock` are separate attachments;
+Runtime archives contain the three executables, a short `README.md`, `LICENSE`,
+and `third-party/`; Linux archives also include `install-systemd.sh`. These are
+locally generated wodenbase packages; historical MyDB release assets retain their
+original names and formats. Platform `*.build-manifest.json`, Linux `*.abi.json`, and
+`wodenbase-VERSION.Cargo.lock` and `wodenbase-VERSION-cli.Cargo.lock` are separate attachments;
 `SHA256SUMS` covers the archives and build evidence. The verifier reads the matching
 manifest and lockfiles beside the archive. Use `--files-only` for another platform's
 archive; native execution checks remain enabled by default.
@@ -42,18 +44,18 @@ archive; native execution checks remain enabled by default.
 | Windows checks and native isolated tests | `check_windows.py`, `test_windows_native.ps1` |
 | Ubuntu development environment | `setup_ubuntu.sh` |
 | Build and runtime-matrix command regressions | `test_release_build.py`, `test_linux_compat.py`, `test_elf_abi.py` |
-| Native replication recovery and binary protocol | `test_native_readiness.py --binary target/debug/mydb` |
+| Native replication recovery and binary protocol | `test_native_readiness.py --binary target/debug/wodenbase` |
 | Cross-build physical open, backup and replication | `test_storage_format_compatibility.py --baseline PATH --candidate PATH --output /tmp/mydb/format-compatibility` |
-| Acknowledged-state and interrupted-DDL crash recovery | `test_crash_recovery.py --binary target/release/mydb --output /tmp/mydb/crash-recovery --rounds 10`; requires PyMySQL and retains an independent typed-row oracle |
+| Acknowledged-state and interrupted-DDL crash recovery | `test_crash_recovery.py --binary target/release/wodenbase --output /tmp/mydb/crash-recovery --rounds 10`; requires PyMySQL and retains an independent typed-row oracle |
 | Physical backup and WAL recovery | `test_backup_recovery.py --profile debug --rows 1000 --pairs 1`; add `--encrypted` for encrypted backups |
 | Security, storage failure, atomic publication, and promotion | `test_release_security.py`, `test_release_storage.py`, `test_release_publication.py`, `test_release_promotion.py`; instrumentation sources remain in `fixtures/` |
-| Replication consistency under load | `run_repl_tpcc_consistency.sh`, `run_mysql_repl_tpcc_consistency.sh`, `run_mydb_master_mysql_replica.sh`, `check_benchmarksql_consistency.sql` |
+| Replication consistency under load | `run_repl_tpcc_consistency.sh`, `run_mysql_repl_tpcc_consistency.sh`, `run_wb_master_mysql_replica.sh`, `check_benchmarksql_consistency.sql` |
 | Client tooling compatibility | `run_client_compat_matrix.sh`; see [client examples](../examples/README.md) |
 | MySQL 8.0 capture, diff, and generated catalogs | `capture_mysql80_*.py`, `mysql80_*_diff.*`, `generate_mysql80_*.py` |
 | Public documentation links and heading anchors | `check_docs.py`; rejects links requiring private files |
 | Function and collation coverage | `check_function_test_coverage.py`, `generate_legacy_general_weights.py`, `generate_uca9_weights.py` |
 | Function/expression performance comparison | `function_expression_bench.py`, `function_expression_report.py` |
-| Local pagination performance comparison | `pagination_query_bench.py --directory /tmp/mydb/pagination-run`; isolated mydb and MySQL 8.0, result checks, plans, and latency samples |
+| Local pagination performance comparison | `pagination_query_bench.py --directory /tmp/mydb/pagination-run`; isolated wodenbase and MySQL 8.0, result checks, plans, and latency samples |
 | Storage format documentation, MTR import, and TSAN | `render_storage_format_versions.sh`, `mtr_import.sh`, `run_tsan_btree.sh` |
 | SQL oracle inputs and result checks | `tpch/`, `tpcds/`, `clickbench/`, `*_check_results.py`, `clickbench_results.py` |
 
@@ -71,9 +73,9 @@ or default correctness runs. `test_lifecycle_audit_1031.py` is a retained standa
 Unix process/protocol integration driver: run it explicitly with `--binary` on a
 disposable local instance. It declares no unittest classes and is excluded from
 `run_script_tests.py`. It remains public to retain those process-boundary checks.
-`test_native_backup.py` is an alias of `test_backup_recovery.py`;
-`pitr_restore.sh` is a fail-fast retired-entry guard directing callers to native
-`mydb-backup restore`. Neither is loaded by the offline unittest runner.
+Use `test_backup_recovery.py` for backup acceptance and native
+`wodenbase-backup restore` for physical backup and WAL recovery; see the
+[backup and recovery guide](../docs/backup-and-recovery.md).
 
 Pinned MySQL 8.0.46 catalog and status baselines live in
 `tests/fixtures/mysql80/`. They are tracked regression inputs used by Rust tests
@@ -192,11 +194,11 @@ typed row including duplicates. SQLite spills exact row multisets under
 `/tmp/mydb` with bounded batch memory. The source must be quiescent during
 verification; a changed source position fails the run. Shell drivers discover
 tables from both endpoints instead of assuming workload-specific table names.
-Use `MYDB_BINARY` to select an already-built server executable.
+Use `WB_BINARY` to select an already-built server executable.
 
 Snapshot initialization uses the dump-consistent file position. Combining
-`setup_mysql_to_mydb_replica.py --snapshot` with `--auto-position` is rejected
-before connecting or changing accounts: mydb's read-only GTID history cannot
+`setup_mysql_to_wb_replica.py --snapshot` with `--auto-position` is rejected
+before connecting or changing accounts: wodenbase's read-only GTID history cannot
 be seeded from the dump. Incremental-only GTID setup remains available. Use `--mysqldump PATH` to
 select a dump executable compatible with the source server (for example an
 8.0 client for an 8.0 source). Dumps use hexadecimal binary values and stream
@@ -204,11 +206,11 @@ to disk; restore preserves executable SET/DDL comments, quoted/multiline data,
 UTC timestamps and `NO_AUTO_VALUE_ON_ZERO` rather than dropping session state.
 Unsupported DELIMITER/routine dumps and truncated statements fail explicitly.
 
-The logical-source replication driver binds mydb to `127.0.0.1` by default.
+The logical-source replication driver binds wodenbase to `127.0.0.1` by default.
 Linux uses host networking with a loopback-only MySQL listener; Docker Desktop
 uses its host-loopback gateway and publishes the replica port only on loopback.
-`MYDB_DOCKER_NETWORK=host|publish` selects an explicit transport;
-`MYDB_BIND_HOST` is an explicit override for a custom local test topology.
+`WB_DOCKER_NETWORK=host|publish` selects an explicit transport;
+`WB_BIND_HOST` is an explicit override for a custom local test topology.
 
 Docker oracles create unique container names and owner labels. An explicitly
 requested existing name is a collision, never a deletion target; cleanup checks

@@ -1,4 +1,4 @@
-//! Unified read-side memory observability for `SHOW MYDB MEMORY`.
+//! Unified read-side memory observability for `SHOW WB MEMORY`.
 //!
 //! The snapshot deliberately separates exact engine charges, estimates and
 //! OS measurements. Rows tagged `IN_TRACKED_TOTAL=NO` are rollups or

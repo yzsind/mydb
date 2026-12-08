@@ -133,7 +133,7 @@ fn multi_table_update_natural_join() {
 #[test]
 fn multi_table_natural_join_without_common_columns_degenerates_to_cross() {
     // MySQL 8.0 lets NATURAL JOIN silently degenerate to CROSS JOIN
-    // when there is no shared column. mydb matches: the UPDATE runs as
+    // when there is no shared column. wodenbase matches: the UPDATE runs as
     // a Cartesian-product update over the implicit cross.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -527,7 +527,7 @@ fn delete_multi_table_unknown_partition_errors_1735() {
 }
 
 // ---------------------------------------------------------------------------
-// G5 — mydb intentionally extends MySQL with PostgreSQL 18 RETURNING.
+// G5 — wodenbase intentionally extends MySQL with PostgreSQL 18 RETURNING.
 // ---------------------------------------------------------------------------
 
 #[test]

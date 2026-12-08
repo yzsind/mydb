@@ -6,8 +6,8 @@ use std::io::{Read, Seek, Write};
 pub(super) const MAGIC: &[u8; 16] = &{
     let version = crate::storage::format_versions::BACKUP_BUNDLE_VERSION;
     assert!(version < 10);
-    let mut magic = *b"MYDB_BUNDLE_V0\0\0";
-    magic[13] = b'0' + version as u8;
+    let mut magic = *b"WB_BUNDLE_V0\0\0\0\0";
+    magic[b"WB_BUNDLE_V".len()] = b'0' + version as u8;
     magic
 };
 pub(super) struct Writer {

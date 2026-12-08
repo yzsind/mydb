@@ -11,7 +11,7 @@ fn crash_dir() -> tempfile::TempDir {
 }
 
 /// Strict engine with the server's default heap update reserve, so heap page
-/// layouts match a default `mydb` server.
+/// layouts match a default `wodenbase` server.
 fn open_default_reserve_engine(dir: &std::path::Path) -> StorageQueryEngine {
     StorageQueryEngine::open_with_storage_config_without_background_workers(
         dir,
@@ -73,8 +73,8 @@ fn assert_check_ok(check: &[Vec<Value>]) {
     );
 }
 
-const CRASH_DIR_ENV: &str = "MYDB_RELEASE_AUDIT_1023_CRASH_DIR";
-const CRASH_SCENARIO_ENV: &str = "MYDB_RELEASE_AUDIT_1023_CRASH_SCENARIO";
+const CRASH_DIR_ENV: &str = "WB_RELEASE_AUDIT_1023_CRASH_DIR";
+const CRASH_SCENARIO_ENV: &str = "WB_RELEASE_AUDIT_1023_CRASH_SCENARIO";
 
 const SEED_LOB_TABLE: [&str; 2] = [
     "CREATE TABLE c (id INT PRIMARY KEY, t LONGTEXT)",

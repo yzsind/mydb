@@ -1,6 +1,6 @@
 impl DurabilityMode {
     fn from_env() -> Self {
-        match crate::util::env::var("MYDB_DURABILITY")
+        match crate::util::env::var("WB_DURABILITY")
             .unwrap_or_else(|_| "strict".to_string())
             .to_ascii_lowercase()
             .as_str()
@@ -46,7 +46,7 @@ pub(crate) fn durability_from_u8(v: u8) -> DurabilityMode {
 
 impl StartupValidationMode {
     fn from_env() -> Self {
-        match crate::util::env::var("MYDB_STARTUP_VALIDATION")
+        match crate::util::env::var("WB_STARTUP_VALIDATION")
             .unwrap_or_else(|_| "auto".to_string())
             .to_ascii_lowercase()
             .as_str()
@@ -78,8 +78,8 @@ impl StartupValidationPath {
 
 /// Resolve buffer-pool page count.
 /// Priority:
-///   1. `MYDB_BUFFER_POOL_PAGES` (legacy direct override)
-///   2. `MYDB_MEMORY_TARGET × MYDB_BUFFER_POOL_PCT / 100 / PAGE_SIZE`
+///   1. `WB_BUFFER_POOL_PAGES` (legacy direct override)
+///   2. `WB_MEMORY_TARGET × WB_BUFFER_POOL_PCT / 100 / PAGE_SIZE`
 ///   3. adaptive default from the explicit or auto memory target
 ///
 /// Floors at 1 024 pages (16 MiB) so an absurdly small target still
@@ -103,14 +103,14 @@ pub(crate) fn default_buffer_pool_bytes(target_bytes: u64) -> u64 {
 }
 
 pub fn resolve_buffer_pool_pages() -> u64 {
-    if let Ok(v) = crate::util::env::var("MYDB_BUFFER_POOL_PAGES") {
+    if let Ok(v) = crate::util::env::var("WB_BUFFER_POOL_PAGES") {
         if let Ok(n) = v.parse::<u64>() {
             if n > 0 {
                 return n;
             }
         }
     }
-    let configured_target = crate::util::env::var("MYDB_MEMORY_TARGET")
+    let configured_target = crate::util::env::var("WB_MEMORY_TARGET")
         .ok()
         .and_then(|value| {
             crate::util::system_memory::parse_mebibyte_or_size_bytes(&value)
@@ -122,7 +122,7 @@ pub fn resolve_buffer_pool_pages() -> u64 {
     let target_bytes = crate::util::system_memory::effective_memory_limit_bytes()
         .map(|limit| configured_target.min(limit))
         .unwrap_or(configured_target);
-    let explicit_pct = crate::util::env::var("MYDB_BUFFER_POOL_PCT")
+    let explicit_pct = crate::util::env::var("WB_BUFFER_POOL_PCT")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|n| *n > 0 && *n <= 100);
@@ -167,15 +167,15 @@ mod buffer_pool_sizing_tests {
 }
 
 /// Resolve the per-page UPDATE reserve in bytes from env vars,
-/// preferring `MYDB_PCTFREE` (percent of `PAGE_SIZE`) when set and
-/// falling back to the byte-valued `MYDB_HEAP_UPDATE_RESERVE_BYTES`
-/// for compatibility with the legacy knob. `MYDB_PCTFREE` is the
+/// preferring `WB_PCTFREE` (percent of `PAGE_SIZE`) when set and
+/// falling back to the byte-valued `WB_HEAP_UPDATE_RESERVE_BYTES`
+/// for compatibility with the legacy knob. `WB_PCTFREE` is the
 /// Oracle-style spelling — same semantics as InnoDB's
 /// `MERGE_THRESHOLD` upside-down — and is what `ALTER TABLE …
 /// PCTFREE=N` will eventually plumb through to per-table reserve.
 /// Clamped to [0, MAX_HEAP_UPDATE_RESERVE_BYTES].
 fn resolve_heap_update_reserve_bytes() -> usize {
-    if let Some(pct) = crate::util::env::var("MYDB_PCTFREE")
+    if let Some(pct) = crate::util::env::var("WB_PCTFREE")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
     {
@@ -186,7 +186,7 @@ fn resolve_heap_update_reserve_bytes() -> usize {
         return (bytes as usize).min(MAX_HEAP_UPDATE_RESERVE_BYTES);
     }
     env_u64(
-        "MYDB_HEAP_UPDATE_RESERVE_BYTES",
+        "WB_HEAP_UPDATE_RESERVE_BYTES",
         DEFAULT_HEAP_UPDATE_RESERVE_BYTES as u64,
     )
     .min(MAX_HEAP_UPDATE_RESERVE_BYTES as u64) as usize
@@ -197,28 +197,28 @@ impl StorageConfig {
         Self {
             durability: DurabilityMode::from_env(),
             checkpoint_interval: Duration::from_millis(env_u64(
-                "MYDB_CHECKPOINT_INTERVAL_MS",
+                "WB_CHECKPOINT_INTERVAL_MS",
                 DEFAULT_CHECKPOINT_INTERVAL_MS,
             )),
             checkpoint_wal_bytes: env_u64(
-                "MYDB_CHECKPOINT_WAL_BYTES",
+                "WB_CHECKPOINT_WAL_BYTES",
                 DEFAULT_CHECKPOINT_WAL_BYTES,
             ),
-            lock_wait: Duration::from_millis(env_u64("MYDB_LOCK_WAIT_MS", DEFAULT_LOCK_WAIT_MS)),
+            lock_wait: Duration::from_millis(env_u64("WB_LOCK_WAIT_MS", DEFAULT_LOCK_WAIT_MS)),
             group_commit_window: Duration::from_micros(env_u64(
-                "MYDB_GROUP_COMMIT_US",
+                "WB_GROUP_COMMIT_US",
                 DEFAULT_GROUP_COMMIT_US,
             )),
-            wal_segment_bytes: env_u64("MYDB_WAL_SEGMENT_BYTES", DEFAULT_WAL_SEGMENT_BYTES),
+            wal_segment_bytes: env_u64("WB_WAL_SEGMENT_BYTES", DEFAULT_WAL_SEGMENT_BYTES),
             buffer_pool_pages: resolve_buffer_pool_pages(),
             buffer_pool_io_threads: env_u64(
-                "MYDB_BUFFER_POOL_IO_THREADS",
+                "WB_BUFFER_POOL_IO_THREADS",
                 default_buffer_pool_io_threads() as u64,
             )
             .clamp(1, MAX_BUFFER_POOL_IO_THREADS as u64)
                 as usize,
             buffer_pool_prefetch_pages: env_u64(
-                "MYDB_BUFFER_POOL_PREFETCH_PAGES",
+                "WB_BUFFER_POOL_PREFETCH_PAGES",
                 DEFAULT_BUFFER_POOL_PREFETCH_PAGES as u64,
             )
             // N-1 - prefetch cap decoupled from flush batch size; the
@@ -226,12 +226,12 @@ impl StorageConfig {
             .min(MAX_BUFFER_POOL_PREFETCH_PAGES as u64)
                 as usize,
             undo_retention: Duration::from_millis(env_u64(
-                "MYDB_UNDO_RETENTION_MS",
+                "WB_UNDO_RETENTION_MS",
                 DEFAULT_UNDO_RETENTION_MS,
             )),
             heap_update_reserve_bytes: resolve_heap_update_reserve_bytes(),
             startup_validation: StartupValidationMode::from_env(),
-            startup_validate_indexes: env_bool("MYDB_STARTUP_VALIDATE_INDEXES", true),
+            startup_validate_indexes: env_bool("WB_STARTUP_VALIDATE_INDEXES", true),
         }
     }
 }
@@ -240,36 +240,36 @@ impl RuntimeStorageConfig {
     fn from_storage_config(config: &StorageConfig) -> Self {
         Self {
             recyclebin: crate::recyclebin::Config {
-                enabled: env_bool("MYDB_RECYCLEBIN", true),
-                retention_seconds: env_u64("MYDB_RECYCLEBIN_RETENTION_SECONDS", 604800),
-                min_free_pct: env_u64("MYDB_RECYCLEBIN_MIN_FREE_PCT", 10),
-                target_free_pct: env_u64("MYDB_RECYCLEBIN_TARGET_FREE_PCT", 15),
-                gc_interval_ms: env_u64("MYDB_RECYCLEBIN_GC_INTERVAL_MS", 10000),
+                enabled: env_bool("WB_RECYCLEBIN", true),
+                retention_seconds: env_u64("WB_RECYCLEBIN_RETENTION_SECONDS", 604800),
+                min_free_pct: env_u64("WB_RECYCLEBIN_MIN_FREE_PCT", 10),
+                target_free_pct: env_u64("WB_RECYCLEBIN_TARGET_FREE_PCT", 15),
+                gc_interval_ms: env_u64("WB_RECYCLEBIN_GC_INTERVAL_MS", 10000),
             },
             checkpoint_wal_bytes: config.checkpoint_wal_bytes,
             buffer_pool_pages: config.buffer_pool_pages,
             undo_retention: config.undo_retention,
             undo_segment_bytes: env_u64(
-                "MYDB_UNDO_SEGMENT_BYTES",
+                "WB_UNDO_SEGMENT_BYTES",
                 crate::storage::undo::DEFAULT_UNDO_SEGMENT_BYTES,
             ),
             undo_purge_interval: Duration::from_millis(env_u64(
-                "MYDB_UNDO_PURGE_INTERVAL_MS",
+                "WB_UNDO_PURGE_INTERVAL_MS",
                 crate::storage::undo::DEFAULT_UNDO_PURGE_INTERVAL_MS,
             )),
             undo_purge_batch_records: env_u64(
-                "MYDB_UNDO_PURGE_BATCH_RECORDS",
+                "WB_UNDO_PURGE_BATCH_RECORDS",
                 crate::storage::undo::DEFAULT_UNDO_PURGE_BATCH_RECORDS,
             )
             .max(1) as usize,
-            undo_tablespace_max_bytes: env_u64("MYDB_UNDO_TABLESPACE_MAX_BYTES", 0),
+            undo_tablespace_max_bytes: env_u64("WB_UNDO_TABLESPACE_MAX_BYTES", 0),
             // P0/B2: soft cap on the in-memory `records` mirror. 0 = disabled
             // (opt-in, mirroring the disk tablespace cap). When the decoded
             // undo records exceed this, admission flags pressure so the
             // existing `purge_obsolete_undo()` hook fires immediately instead
             // of waiting for the periodic tick — bounding the mirror under a
             // write burst between purge cycles.
-            undo_mem_soft_limit_bytes: env_u64("MYDB_UNDO_MEM_SOFT_LIMIT", 0),
+            undo_mem_soft_limit_bytes: env_u64("WB_UNDO_MEM_SOFT_LIMIT", 0),
             // Phase 2 (two-level mirror): cap on the *resident* undo payload
             // bytes. The bounded default prevents the retention window from
             // inflating RSS by multiple GiB under sustained writes; `0`
@@ -281,8 +281,8 @@ impl RuntimeStorageConfig {
             // Phase 4 — per-transaction undo byte cap. 0 = unlimited. A
             // single runaway txn is rejected on its own growth instead of
             // exhausting the shared tablespace and failing every session.
-            undo_txn_max_bytes: env_u64("MYDB_UNDO_TXN_MAX_BYTES", 0),
-            undo_retention_guarantee: env_bool("MYDB_UNDO_RETENTION_GUARANTEE", false),
+            undo_txn_max_bytes: env_u64("WB_UNDO_TXN_MAX_BYTES", 0),
+            undo_retention_guarantee: env_bool("WB_UNDO_RETENTION_GUARANTEE", false),
             // Seed the group-commit knobs from the same window the static
             // `StorageConfig` resolved, and the adaptive flag from its env
             // default. Both are settable at runtime via `SET GLOBAL`.

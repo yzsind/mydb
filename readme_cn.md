@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/logo/mydb-whale.png" alt="采用分层数据库存储造型的 MyDB 鲸鱼标志" width="256" height="256">
+<img src="assets/logo/wodenbase-whale.png" alt="采用分层数据库存储造型的 wodenbase 鲸鱼标志" width="256" height="256">
 
-# MyDB
+# wodenbase
 
 **面向 HTAP 和 AI 智能体的高性能 MySQL 兼容数据库**
 
@@ -11,26 +11,26 @@
 [English](README.md) · [简体中文](readme_cn.md)
 
 <p>
-  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="加入 MyDB Discord 社区" width="224" height="40"></a>
+  <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="加入 wodenbase Discord 社区" width="224" height="40"></a>
   &nbsp;
-  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat-zh.svg" alt="查看二维码，扫码加入 MyDB 微信群" width="224" height="40"></a>
+  <a href="https://docs.qq.com/doc/DZEtOQVdIVXJsVU10" target="_blank" rel="noopener noreferrer"><img src="assets/community/wechat-zh.svg" alt="查看二维码，扫码加入 wodenbase 微信群" width="224" height="40"></a>
 </p>
 
-[下载](https://github.com/yzsind/mydb/releases/tag/v1.0.8) · [中国加速下载](#快速开始) · [为什么选择 MyDB](docs/why-mydb.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
+[构建与下载](#快速开始) · [中国加速下载](#快速开始) · [为什么选择 wodenbase](docs/why-wodenbase.md) · [性能评测](#性能评测) · [测试验证](#测试验证) · [快速开始](#快速开始) · [为 AI 智能体而构建](#为-ai-智能体而构建) · [文档](docs/README.md) · [MySQL 兼容性](docs/mysql80-compatibility.md)
 
 </div>
 
 ---
 
-MyDB 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务与分析处理）、AI 智能体和 MySQL 兼容性**。
+wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务与分析处理）、AI 智能体和 MySQL 兼容性**。
 它为混合负载而设计，可在同一份业务数据上同时执行事务读写与分析查询。
 内置的全文检索、向量检索和外部模型调用，让这些工作流可以通过熟悉的 SQL 进一步扩展。
 
 应用可以复用 MySQL 客户端和驱动，原生 REST 和 MCP 接口则让服务与智能体直接访问同一个引擎。
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
-当前源码构建的 MyDB 版本为 1.0.8，属于公开预览阶段，用于功能验证和受控环境下的评估。
-版本变更及从 1.0.7 或更早版本升级的要求见 [1.0.8 发布说明](docs/release-notes-1.0.8.md)。
+当前源码构建的 wodenbase 版本为 1.0.8，属于公开预览阶段，用于功能验证和受控环境下的评估。
+使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[命名空间与存储兼容边界](docs/wodenbase-renaming.md)。[历史 MyDB 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
 
 当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。
 参见[当前源码变更](docs/current-source.md)；运行发布包时，请使用对应 Git 标签的文档。
@@ -43,10 +43,13 @@ MyDB 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务与�
 | **高性能 HTAP** | 在同一数据集上同时执行事务读写和分析查询，支持并行执行、向量化和自动 Zone Maps。 |
 | **兼容 MySQL** | 复用 MySQL 客户端、JDBC 驱动、常用 SQL 和 ROW/FULL binlog 集成。 |
 
-请阅读[为什么选择 MyDB](docs/why-mydb.md)，了解这些优势背后的应用收益、设计选择和已发布的验证依据。
+请阅读[为什么选择 wodenbase](docs/why-wodenbase.md)，了解这些优势背后的应用收益、设计选择和已发布的验证依据。
 各能力的支持范围见对应参考文档。
 
 ## 性能评测
+以下性能数据及 CI 记录来自历史 MyDB 构建，不代表本次更名后的重新测量。
+
+
 
 **16 核 CPU 上超过 100 万 QPS**——2026 年 11 月 16 日 sysbench 测试：
 
@@ -61,7 +64,7 @@ MyDB 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务与�
 ### 智能索引：无需手动建索引即可减少全表扫描
 
 不断变化的过滤条件和智能体生成的 SQL，让查询模式难以提前预测。
-MyDB 默认在持久化用户表上启用自动 **Zone Maps（分段地图）**。
+wodenbase 默认在持久化用户表上启用自动 **Zone Maps（分段地图）**。
 块级摘要让符合条件的扫描跳过不可能满足查询条件的数据块，减少为每一种过滤模式手动建立 B-tree 索引的需要。
 串行、并行和向量化扫描都会保留最终查询条件检查；摘要缺失或不可信时会回退到普通扫描。
 
@@ -129,7 +132,9 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 
 ## 快速开始
 
-从 [MyDB 1.0.8 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.8) 。
+下列链接保留历史 MyDB 1.0.8 发布包的实际名称和格式，不包含本次 wodenbase 更名。请从当前源码构建，或使用 `scripts/package_release.py` 生成本机发布包。
+
+[历史 MyDB 1.0.8 发布页](https://github.com/yzsind/mydb/releases/tag/v1.0.8)。
 
 | 平台或文件 | GitHub | 中国加速下载|
 | --- | --- | --- |
@@ -139,19 +144,19 @@ MyDB 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 | Windows x64 | [zip](https://github.com/yzsind/mydb/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
 | SHA-256 校验和 | [SHA256SUMS](https://github.com/yzsind/mydb/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
 
-### 运行下载的二进制程序
+### 运行本机构建的 wodenbase
 
-下载适合你所在平台的软件包，解压后，在可执行文件所在目录打开终端。macOS 或 Linux 上使用以下命令启动：
+构建当前源码或解压新生成的 wodenbase 发布包，在可执行文件所在目录打开终端。macOS 或 Linux 上使用以下命令启动：
 
 ```bash
-chmod +x ./mydb
-./mydb --data-dir ./data
+chmod +x ./wodenbase
+./wodenbase --data-dir ./data
 ```
 
 Windows 上在 PowerShell 中运行对应命令：
 
 ```powershell
-.\mydb.exe --data-dir ./data
+.\wodenbase.exe --data-dir ./data
 ```
 
 服务器监听所有 IPv4 接口（`0.0.0.0:8738`），并将数据存放在 `./data`。
@@ -170,24 +175,24 @@ mysql -h127.0.0.1 -P8738 -uroot -proot test
 在源码仓库中构建独立客户端：
 
 ```bash
-cargo build --release --locked --manifest-path clients/mydb-cli/Cargo.toml
-./clients/mydb-cli/target/release/mydb-cli -h127.0.0.1 -P8738 -uroot -p test
+cargo build --release --locked --manifest-path clients/wodenbase-cli/Cargo.toml
+./clients/wodenbase-cli/target/release/wodenbase-cli -h127.0.0.1 -P8738 -uroot -p test
 ```
 
 客户端支持交互编辑和补全、SQL 脚本、表格/TSV/纵向输出、TLS 和查询取消。
-详见[客户端手册](docs/mydb-cli.md)。
+详见[客户端手册](docs/wodenbase-cli.md)。
 
 ### 从源码构建并连接
 
 安装 Rust 1.95 或更新版本、原生 C 工具链、Perl 和 MySQL 8.0 客户端；以下 shell 命令适用于 macOS 和 Linux。
 
 ```bash
-git clone https://github.com/yzsind/mydb.git
-cd mydb
-cargo build --release --locked --bin mydb
+git clone https://github.com/yzsind/mydb.git wodenbase
+cd wodenbase
+cargo build --release --locked --bin wodenbase
 
-MYDB_DATA_DIR=/tmp/mydb/data \
-  ./target/release/mydb --port 8738
+WB_DATA_DIR=/tmp/mydb/data \
+  ./target/release/wodenbase --port 8738
 ```
 
 服务器就绪后，在另一个终端连接：
@@ -197,7 +202,7 @@ mysql -h127.0.0.1 -P8738 -uroot -proot test
 ```
 
 新的数据目录会创建密码为 `root` 的 `root@localhost` 账户和 `test` 数据库。
-该账户仅接受回环地址连接。`MYDB_ROOT_PASSWORD` 在首次启动时设置初始密码，不会更改现有账户。
+该账户仅接受回环地址连接。`WB_ROOT_PASSWORD` 在首次启动时设置初始密码，不会更改现有账户。
 默认协议端口为 `8738`，可通过 `--port` 修改。
 
 尝试写入、聚合和窗口函数：
@@ -224,23 +229,23 @@ ORDER BY revenue_rank, region;
 
 ### Docker
 
-从 Docker Hub 拉取预构建镜像并运行容器（先停止占用 `8738` 端口的本地实例）：
+先从当前源码构建镜像，再使用新配置启动。示例使用本地标签 `wodenbase:local`，历史 Docker Hub 镜像仍使用其原有配置和存储格式（先停止占用 `8738` 端口的本地实例）：
 
 ```bash
-docker pull ninedata/mydb:latest
-docker volume create mydb-data
+docker build -t wodenbase:local .
+docker volume create wodenbase-data
 
-docker run -d --name mydb \
+docker run -d --name wodenbase \
   -p 127.0.0.1:8738:8738 \
-  -v mydb-data:/var/lib/mydb \
-  -e MYDB_ROOT_PASSWORD='change-me' \
-  ninedata/mydb:latest
+  -v wodenbase-data:/var/lib/wodenbase \
+  -e WB_ROOT_PASSWORD='change-me' \
+  wodenbase:local
 
-docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl
+docker exec -it wodenbase mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 ```
 
-使用新数据卷时，密码输入 `change-me`。通过 `docker stop mydb` 停止，
-通过 `docker start mydb` 重启；命名卷会保留数据。
+使用新数据卷时，密码输入 `change-me`。通过 `docker stop wodenbase` 停止，
+通过 `docker start wodenbase` 重启；命名卷会保留数据。
 通过映射端口建立的桥接/NAT 连接不匹配 `root@localhost`，需要在上述 SQL 会话中创建专用账户供宿主机连接。
 镜像默认启用 TLS、`fast-alloc` 和 MySQL 复制接收端。
 证书、挂载配置、跨架构构建及宿主机连接方法见 [Docker 部署指南](docs/docker.md)。
@@ -253,7 +258,7 @@ docker exec -it mydb mysql -h127.0.0.1 -P8738 -uroot -p --ssl
 
 ## 架构
 
-![MyDB 中文产品架构：MySQL、REST SQL 与 MCP 接入；SQL 与 GQL 引擎、混合检索、AI 模型调用和属性图；原生存储、事务与统一内存管理；备份恢复及复制](assets/mydb-architecture-zh.svg)
+![wodenbase 中文产品架构：MySQL、REST SQL 与 MCP 接入；SQL 与 GQL 引擎、混合检索、AI 模型调用和属性图；原生存储、事务与统一内存管理；备份恢复及复制](assets/wodenbase-architecture-zh.svg)
 
 ## REST SQL
 
@@ -268,14 +273,14 @@ API 密钥继承所属账户的当前权限和配额，因此应用无需另外�
 ## 为 AI 智能体而构建
 
 智能体的数据需求会随任务变化：添加列、构建索引、写入嵌入向量，再将检索结果与业务数据连接。
-MyDB 将事务数据、检索和通过 SQL 访问外部模型的能力结合起来，支持检索增强生成（RAG）、知识库和持久化智能体记忆。
+wodenbase 将事务数据、检索和通过 SQL 访问外部模型的能力结合起来，支持检索增强生成（RAG）、知识库和持久化智能体记忆。
 
 ### 在 SQL 中调用模型：生成文本和嵌入向量
 
 - **文本生成**：`AI_GENERATE` 接受提示词或文本消息历史，可对选定数据进行摘要、分类、提取和答案生成。
 - **原生嵌入向量**：`AI_EMBED` 返回经过维度校验的 FLOAT32 `VECTOR`，支持文本及通过多模态适配器显式传入的图片 URL/BLOB。`AI_EMBED_DETAIL` 还支持批量文本或图片 URL。
-- **本地和远程服务**：通过 SQL 连接对象和模型对象配置 Ollama、OpenAI Responses、兼容 Chat Completions 的服务以及兼容 Embeddings 的服务、DashScope 多模态嵌入和 vLLM Chat Embeddings。模型权重和推理运行在 MyDB 外部。
-- **结构化结果**：配置的部署支持时，可请求符合 JSON Schema 的生成输出；MyDB 在本地解析并验证结果。`_DETAIL` 函数提供模型修订版本、服务方报告的 token 用量、耗时和明确的调用错误。
+- **本地和远程服务**：通过 SQL 连接对象和模型对象配置 Ollama、OpenAI Responses、兼容 Chat Completions 的服务以及兼容 Embeddings 的服务、DashScope 多模态嵌入和 vLLM Chat Embeddings。模型权重和推理运行在 wodenbase 外部。
+- **结构化结果**：配置的部署支持时，可请求符合 JSON Schema 的生成输出；wodenbase 在本地解析并验证结果。`_DETAIL` 函数提供模型修订版本、服务方报告的 token 用量、耗时和明确的调用错误。
 
 普通过滤、连接、排序和 `LIMIT` 会在最终 SELECT 投影中的模型调用之前执行，
 因此应用可以先选定需要补充信息的行，再联系模型。调用也支持单条 `SET @variable = AI_...` 赋值。
@@ -283,7 +288,7 @@ MyDB 将事务数据、检索和通过 SQL 访问外部模型的能力结合起�
 
 ### 在线 DDL：随任务演进的表结构
 
-MyDB 的堆表将行存储与索引分离，因此添加主键无需将堆重组为聚簇表。
+wodenbase 的堆表将行存储与索引分离，因此添加主键无需将堆重组为聚簇表。
 模式版本、在线构建和并发变更捕获，可减少受支持的模式变更对业务的中断：
 
 - **在线创建索引和主键**：普通及唯一 B-tree 索引、新增主键都允许在构建期间并发执行 DML。
@@ -311,7 +316,7 @@ MyDB 的堆表将行存储与索引分离，因此添加主键无需将堆重组
 
 ### 混合检索：关键词相关性与语义相似性
 
-MyDB 将 [BM25 全文检索](docs/fulltext-search.md)、布尔检索和 `ngram` 解析器与原生向量检索结合起来。
+wodenbase 将 [BM25 全文检索](docs/fulltext-search.md)、布尔检索和 `ngram` 解析器与原生向量检索结合起来。
 SQL `RRF` 表达式通过倒数排名融合，将两到八个独立排序列表合并，支持配置权重和可选的分支得分解释。
 其结果可以继续用于普通连接、CTE、聚合和窗口函数。
 
@@ -326,7 +331,7 @@ SQL `RRF` 表达式通过倒数排名融合，将两到八个独立排序列表�
 - **模型权限**：`AI_ADMIN` 管理 AI 对象；`AI_USE` 可按模型授权，独立于表读取权限。
 - **加密凭据**：API 密钥以加密 Secret 存储。SQL 元数据视图不会暴露解密后的密钥；Secret DDL 要求 TLS。
 - **有界执行**：并发、队列、内存、请求速率和输出预算共同约束模型调用。截止时间和 `KILL` 可取消本地等待，可选的节点策略限制出站目标。
-- **可观测性**：`SHOW AI MODELS`、`information_schema.MYDB_AI_RUNTIME_STATUS` 和 `_DETAIL` 结果提供配置与执行信息。`EXPLAIN` 显示外部阶段但不调用服务方；`EXPLAIN ANALYZE` 会实际执行。
+- **可观测性**：`SHOW AI MODELS`、`information_schema.WB_AI_RUNTIME_STATUS` 和 `_DETAIL` 结果提供配置与执行信息。`EXPLAIN` 显示外部阶段但不调用服务方；`EXPLAIN ANALYZE` 会实际执行。
 
 模型调用要求在显式事务之外使用自动提交，不能用于 DML、谓词或持久化模式表达式。
 生成结果需要通过后续的普通写入保存；回滚或取消无法撤销服务方已经收到的工作。
@@ -382,7 +387,7 @@ SELECT VECTOR_DIM(@query_embedding) AS embedding_dimensions;
 
 ## 高性能 HTAP
 
-MyDB 面向 HTAP 混合负载设计：在同一份数据上，事务点查、插入和更新可以与连接、聚合和窗口查询同时运行。
+wodenbase 面向 HTAP 混合负载设计：在同一份数据上，事务点查、插入和更新可以与连接、聚合和窗口查询同时运行。
 MVCC 和锁提供事务语义，优化器为不同查询形态选择执行路径。
 并行执行、数据跳过和统一内存预算，为混合负载中的分析工作提供支持。
 
@@ -404,7 +409,7 @@ MVCC 和锁提供事务语义，优化器为不同查询形态选择执行路径
 
 - **客户端与驱动**：支持 MySQL 经典协议，可使用 MySQL CLI、Connector/J 等客户端；支持预处理语句、二进制结果集和只读服务端游标。
 - **核心 SQL**：覆盖常用 DDL、DML、事务、查询、函数和权限管理。具体应用是否无需修改，应根据实际 SQL 和事务语义验证。
-- **binlog 生态**：MyDB 可以作为 MySQL binlog 源或复制接收端，基于受支持 binlog 事件构建的下游同步工具可以从中读取数据。仅支持 **ROW/FULL** 行镜像，不支持 SBR/MIXED 和 MINIMAL。
+- **binlog 生态**：wodenbase 可以作为 MySQL binlog 源或复制接收端，基于受支持 binlog 事件构建的下游同步工具可以从中读取数据。仅支持 **ROW/FULL** 行镜像，不支持 SBR/MIXED 和 MINIMAL。
 
 完整覆盖范围、事务差异和不支持的功能见 [MySQL 8.0 兼容性矩阵](docs/mysql80-compatibility.md)。
 
@@ -430,7 +435,7 @@ MVCC 和锁提供事务语义，优化器为不同查询形态选择执行路径
 
 ## 数据保护与原生复制
 
-MyDB 将恢复能力与直接 SQL 检查结合起来，让运维人员和智能体在恢复整个实例之前，有更多方式调查历史数据。
+wodenbase 将恢复能力与直接 SQL 检查结合起来，让运维人员和智能体在恢复整个实例之前，有更多方式调查历史数据。
 
 | 能力 | 带来的价值 |
 | --- | --- |
@@ -438,20 +443,20 @@ MyDB 将恢复能力与直接 SQL 检查结合起来，让运维人员和智能�
 | [时间旅行](docs/mysql80-compatibility.md#time-travel-queries) | 在历史保留窗口内，通过 `FOR SYSTEM_TIME AS OF` 查询和连接历史数据。 |
 | [直接查询备份](docs/backup-and-recovery.md) | 以只读方式打开已封存的物理基线，无需复制整个数据库或重放 WAL。 |
 | [在线备份与 PITR](docs/backup-and-recovery.md) | 获取完整实例基线、归档后续 WAL、验证恢复输入，并按时间或 LSN 恢复。 |
-| [原生 WAL 复制](docs/native-replication.md) | 独立于 MySQL binlog 维护 MyDB 备库，支持异步或半同步复制以及受控角色切换。 |
+| [原生 WAL 复制](docs/native-replication.md) | 独立于 MySQL binlog 维护 wodenbase 备库，支持异步或半同步复制以及受控角色切换。 |
 
 回收站默认以保留七天为目标，受过期和磁盘压力回收影响；触发器、外键、行策略和授权不会随表恢复。
 WAL 归档需要在全量备份之外单独启用。原生角色切换需要从外部隔离旧主库。
 
 统一内存计量、查询预算、缓存回收和支持溢写的算子，有助于管理这些负载的资源使用。
-`SHOW MYDB MEMORY`、`SHOW MYDB MEMORY SESSIONS` 和 `SHOW ENGINE MYDB STATUS` 提供内存及引擎诊断信息。
+`SHOW WB MEMORY`、`SHOW WB MEMORY SESSIONS` 和 `SHOW ENGINE WB STATUS` 提供内存及引擎诊断信息。
 资源与并发行为见[内存配置](docs/configuration-resources.md)和 [MVCC 与锁](docs/mvcc-and-locking.md)。
 
 ## 兼容性边界
 
 - **MySQL 兼容性有明确范围**：支持经典协议，不支持 X Protocol；原生存储引擎不兼容 InnoDB 文件格式或插件 ABI。
 - **事务语义存在差异**：默认隔离级别为 `READ COMMITTED`；`REPEATABLE READ` 有意采用 MVCC 快照隔离，不使用 InnoDB 的间隙锁/临键锁，以避免范围锁竞争、插入阻塞及相关死锁模式。`SERIALIZABLE` 使用表级共享锁防止范围内插入。设计与语义边界见 [MVCC 与锁](docs/mvcc-and-locking.md#snapshot-lifecycle-and-isolation-levels)。
-- **复制有前提条件**：MySQL → MyDB 复制内置于每个服务器构建中，要求源端使用 ROW/FULL binlog；原生物理复制采用受控的手动角色切换，不提供自动选主。
+- **复制有前提条件**：MySQL → wodenbase 复制内置于每个服务器构建中，要求源端使用 ROW/FULL binlog；原生物理复制采用受控的手动角色切换，不提供自动选主。
 - **时间旅行存在窗口限制**：表级 `FOR SYSTEM_TIME AS OF` 依赖 undo 保留设置，默认保留窗口为 `0`；跨越表结构 DDL 边界的查询会被明确拒绝。
 
 未实现的 SQL 或协议能力会返回清晰错误，不会静默失败。
@@ -461,12 +466,12 @@ WAL 归档需要在全量备份之外单独启用。原生角色切换需要从�
 
 | 入口 | 内容 |
 | --- | --- |
-| [为什么选择 MyDB](docs/why-mydb.md) | HTAP 混合负载、AI 能力、应用收益和性能依据 |
+| [为什么选择 wodenbase](docs/why-wodenbase.md) | HTAP 混合负载、AI 能力、应用收益和性能依据 |
 | [文档索引](docs/README.md) | 产品、SQL、运维和实现文档 |
 | [功能概览](docs/feature-overview.md) | 能力图谱与实现边界 |
 | [AI 模型调用](docs/ai.md) / [混合搜索](docs/hybrid-search.md) | 模型配置、嵌入、生成、权限和检索融合 |
 | [SQL 语句](docs/statement/README.md) / [函数](docs/function/README.md) | 语法、语义和使用示例 |
-| [配置指南](docs/configuration.md) / [配置模板](mydb.cnf.example) | 启动选项、环境变量和运行时设置 |
+| [配置指南](docs/configuration.md) / [配置模板](wodenbase.cnf.example) | 启动选项、环境变量和运行时设置 |
 | [数据目录与恢复](docs/storage-format.md) | 文件作用、格式兼容性、持久性和崩溃恢复 |
 
 `docs/` 下的产品文档使用英文编写。文档与实际行为冲突时，以源码和测试为准；兼容性矩阵描述已记录的支持范围。
@@ -474,6 +479,6 @@ WAL 归档需要在全量备份之外单独启用。原生角色切换需要从�
 ## 问题反馈
 
 请通过 [GitHub Issues](https://github.com/yzsind/mydb/issues) 提交缺陷报告。
-按照[问题反馈指南](docs/reporting-issues.md)，提供准确的 MyDB 版本、操作系统、相关日志，以及可复现的步骤和脚本。
+按照[问题反馈指南](docs/reporting-issues.md)，提供准确的 wodenbase 版本、操作系统、相关日志，以及可复现的步骤和脚本。
 
-MyDB 采用 [Apache License 2.0](LICENSE) 许可证。
+wodenbase 采用 [Apache License 2.0](LICENSE) 许可证。

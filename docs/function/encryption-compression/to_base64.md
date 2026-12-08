@@ -25,13 +25,13 @@ prepared metadata, empty results and CREATE TABLE AS SELECT.
 ## Examples
 
 ```sql
-SELECT TO_BASE64('mydb');
+SELECT TO_BASE64('wodenbase');
 ```
 
 Result:
 
 ```text
-bXlkYg==
+d29kZW5iYXNl
 ```
 
 ## Notes

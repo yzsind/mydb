@@ -1,8 +1,8 @@
-//! mydb-native physical replication (mydb → mydb).
+//! wodenbase-native physical replication (wodenbase → wodenbase).
 //!
-//! Separate from [`crate::replication`] (which is the MySQL→mydb logical
+//! Separate from [`crate::replication`] (which is the MySQL→wodenbase logical
 //! binlog receiver). The two coexist: `SHOW REPLICA STATUS` remains the
-//! MySQL-compatible logical replica status, while `SHOW MYDB REPLICA
+//! MySQL-compatible logical replica status, while `SHOW WB REPLICA
 //! STATUS` reflects this physical-WAL replica.
 //!
 //! Architecture (full):
@@ -99,7 +99,7 @@ fn transport_security_error(detail: &str) -> Option<QueryError> {
         || lower.contains("tls")
     {
         Some(error(
-            crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+            crate::error::catalog::WB_ER_REPLICATION_SECURITY,
             format!("native replication TLS authentication failed: {detail}"),
         ))
     } else {
@@ -107,15 +107,15 @@ fn transport_security_error(detail: &str) -> Option<QueryError> {
     }
 }
 
-static GLOBAL: OnceLock<Arc<MydbReplManager>> = OnceLock::new();
+static GLOBAL: OnceLock<Arc<WbReplManager>> = OnceLock::new();
 
-/// Process-wide manager for mydb-native physical replication.
+/// Process-wide manager for wodenbase-native physical replication.
 ///
 /// Holds the data directory, the engine handle, the loaded role state,
 /// and the resolved configuration. Subsystem handles (sender service,
 /// receiver, slot registry) live as `Option`s on this struct and are
 /// started/stopped by the role transitions.
-pub struct MydbReplManager {
+pub struct WbReplManager {
     pub(crate) data_dir: PathBuf,
     pub(crate) engine: Arc<StorageQueryEngine>,
     pub(crate) role_state: Arc<Mutex<RoleState>>,
@@ -127,7 +127,7 @@ pub struct MydbReplManager {
     pub(crate) config: ReplConfig,
     pub(crate) transition: PlMutex<()>,
     /// Master-side replication slots — populated on master role, but the
-    /// registry exists in every role so admin commands like `DROP MYDB
+    /// registry exists in every role so admin commands like `DROP WB
     /// REPLICA` can inspect/remove stale slot files.
     pub(crate) slots: Arc<PlMutex<SlotRegistry>>,
     /// Phase 7 metrics: count of commits that waited (acknowledged) vs
@@ -155,10 +155,10 @@ pub struct MydbReplManager {
     /// Receiver-task lifecycle wrapper. Holds the optional
     /// `Notify` + `JoinHandle` pair while the receiver is running.
     pub(crate) receiver_lifecycle: Arc<PlMutex<ReceiverLifecycle>>,
-    /// Master-side WAL listener (`MYDB_REPL_PORT`). Populated when this
+    /// Master-side WAL listener (`WB_REPL_PORT`). Populated when this
     /// node runs as master; PROMOTE starts it, DEMOTE stops it.
     pub(crate) master_service: Arc<PlMutex<Option<master::MasterService>>>,
-    /// Latest receiver status line for SHOW MYDB REPLICA STATUS
+    /// Latest receiver status line for SHOW WB REPLICA STATUS
     /// (connected / last error / resync reason).
     pub(crate) receiver_status: Arc<PlMutex<String>>,
     pub(crate) receiver_progress: Arc<PlMutex<ReplicaProgress>>,
@@ -167,16 +167,16 @@ pub struct MydbReplManager {
 /// Initialize the global manager. Idempotent; the first call wins and
 /// subsequent calls return the same `Arc`. The role file is read (and
 /// created if missing) under `<data-dir>/replication/role.json`, with
-/// `MYDB_ROLE` taken as an override.
+/// `WB_ROLE` taken as an override.
 pub fn init_global(
     data_dir: impl Into<PathBuf>,
     engine: Arc<StorageQueryEngine>,
-) -> Result<Arc<MydbReplManager>, QueryError> {
+) -> Result<Arc<WbReplManager>, QueryError> {
     let data_dir: PathBuf = data_dir.into();
     let initial_state = role::load_or_init(&data_dir).map_err(|err| {
         error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            format!("mydb-repl: failed to load role.json: {err}"),
+            format!("wodenbase-repl: failed to load role.json: {err}"),
         )
     })?;
     let config = ReplConfig::from_env_checked()?;
@@ -189,7 +189,10 @@ pub fn init_global(
         |err| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("mydb-repl: failed to open slots dir: {}", err.message()),
+                format!(
+                    "wodenbase-repl: failed to open slots dir: {}",
+                    err.message()
+                ),
             )
         },
     )?));
@@ -198,7 +201,7 @@ pub fn init_global(
         // commands fired later from inside `spawn_blocking` can
         // attach background receiver tasks to it.
         let runtime_handle = Handle::try_current().ok();
-        Arc::new(MydbReplManager {
+        Arc::new(WbReplManager {
             data_dir,
             engine,
             standalone_hint: AtomicBool::new(initial_state.role == Role::Standalone),
@@ -233,7 +236,7 @@ pub fn init_global(
                 {
                     manager.start_receiver_if_needed()?;
                 } else {
-                    crate::util::logging::log_message("mydb-repl: replica is unconfigured; waiting for CHANGE MYDB MASTER TO (writes remain disabled)");
+                    crate::util::logging::log_message("wodenbase-repl: replica is unconfigured; waiting for CHANGE WB MASTER TO (writes remain disabled)");
                 }
             }
             Role::Master => {
@@ -245,7 +248,7 @@ pub fn init_global(
     Ok(Arc::clone(manager))
 }
 
-/// True for either side of mydb's physical WAL-streaming replication.
+/// True for either side of wodenbase's physical WAL-streaming replication.
 /// Reduced data redo cannot be streamed because the omitted heap payloads do
 /// not exist in the WAL consumed by a physical replica.
 pub fn physical_replication_active() -> bool {
@@ -279,7 +282,7 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
     let state = role::load_or_init(data_dir).map_err(|err| {
         error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            format!("mydb-repl bootstrap: role.json: {err}"),
+            format!("wodenbase-repl bootstrap: role.json: {err}"),
         )
     })?;
     let fresh = base_backup::replica_needs_initial_seed(data_dir)?;
@@ -290,7 +293,7 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
                 h.trim_matches(['[', ']']).to_string(),
                 p.parse().map_err(|_| {
                     error(
-                        crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                        crate::error::catalog::WB_ER_REPLICATION_STATE,
                         "invalid native replication master endpoint port",
                     )
                 })?,
@@ -300,8 +303,8 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
         (Some(h), None) => (h.clone(), config.master_port),
         (None, None) => {
             if fresh {
-                return Err(error(crate::error::catalog::MYDB_ER_REPLICATION_STATE,
-                    "unseeded physical replica has no master: set MYDB_REPL_MASTER_HOST and MYDB_REPL_MASTER_PORT, then restart; existing files are preserved"));
+                return Err(error(crate::error::catalog::WB_ER_REPLICATION_STATE,
+                    "unseeded physical replica has no master: set WB_REPL_MASTER_HOST and WB_REPL_MASTER_PORT, then restart; existing files are preserved"));
             }
             return Ok(()); // Existing replicas remain available for administration.
         }
@@ -325,11 +328,11 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
     }
     if let Some(reason) = &resync_reason {
         crate::util::logging::log_message(format_args!(
-            "mydb-repl bootstrap: re-seeding from master {host}:{port} (resync required: {reason})"
+            "wodenbase-repl bootstrap: re-seeding from master {host}:{port} (resync required: {reason})"
         ));
     } else {
         crate::util::logging::log_message(format_args!(
-            "mydb-repl bootstrap: fresh data dir; seeding base backup from master {host}:{port}"
+            "wodenbase-repl bootstrap: fresh data dir; seeding base backup from master {host}:{port}"
         ));
     }
     // Keep the engine closed until data and progress form a complete seed.
@@ -365,10 +368,10 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
                     }));
                 }
                 if config.bootstrap_max_attempts > 0 && attempts >= config.bootstrap_max_attempts {
-                    return Err(err.map_message(|message| format!("base backup failed after {attempts} attempts: {message}; fix source/configuration and restart; MYDB_REPL_BOOTSTRAP_MAX_ATTEMPTS=0 retries indefinitely")));
+                    return Err(err.map_message(|message| format!("base backup failed after {attempts} attempts: {message}; fix source/configuration and restart; WB_REPL_BOOTSTRAP_MAX_ATTEMPTS=0 retries indefinitely")));
                 }
                 crate::util::logging::log_message(format_args!(
-                    "mydb-repl bootstrap: {}; retry in {:?} (SQL unavailable until seed completes)",
+                    "wodenbase-repl bootstrap: {}; retry in {:?} (SQL unavailable until seed completes)",
                     err.message(),
                     delay
                 ));
@@ -381,29 +384,29 @@ pub async fn maybe_bootstrap_replica(data_dir: &std::path::Path) -> Result<(), Q
     };
     replica::progress::clear_resync_marker(data_dir);
     crate::util::logging::log_message(format_args!(
-        "mydb-repl bootstrap: base backup complete at LSN {backup_lsn}"
+        "wodenbase-repl bootstrap: base backup complete at LSN {backup_lsn}"
     ));
     Ok(())
 }
 
 pub(crate) fn master_bind_error(bind: &str, err: &std::io::Error) -> String {
-    let mut message = format!("mydb-repl bind {bind}: {err}");
+    let mut message = format!("wodenbase-repl bind {bind}: {err}");
     if err.kind() == std::io::ErrorKind::AddrInUse {
-        message.push_str("; replication listener address is already in use; configure a distinct MYDB_REPL_PORT for each local node. If promotion failed and the old master remains authoritative, run RESUME MASTER WRITES on the old master to restore writes");
+        message.push_str("; replication listener address is already in use; configure a distinct WB_REPL_PORT for each local node. If promotion failed and the old master remains authoritative, run RESUME MASTER WRITES on the old master to restore writes");
     }
     message
 }
 
 /// Get the global manager if it has been initialized.
-pub fn global_manager() -> Option<Arc<MydbReplManager>> {
+pub fn global_manager() -> Option<Arc<WbReplManager>> {
     GLOBAL.get().map(Arc::clone)
 }
 
 /// Returns true for the small set of admin commands handled by this
-/// module — they all use the `MYDB` keyword to disambiguate from the
+/// module — they all use the `WB` keyword to disambiguate from the
 /// MySQL-compatible commands in [`crate::replication`].
-pub fn is_mydb_repl_admin_sql(sql: &str) -> bool {
-    // Head guard — only these keywords ever begin a mydb-native replication
+pub fn is_wb_repl_admin_sql(sql: &str) -> bool {
+    // Head guard — only these keywords ever begin a wodenbase-native replication
     // admin command. Reject the rest without allocating a full-SQL uppercase
     // copy.
     let (head_buf, head_len) = crate::parser::extract_first_keyword(sql);
@@ -422,20 +425,20 @@ pub fn is_mydb_repl_admin_sql(sql: &str) -> bool {
         return false;
     }
     let upper = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
-    upper == "SHOW MYDB MASTER STATUS"
-        || upper == "SHOW MYDB REPLICA STATUS"
-        || upper == "SHOW MYDB REPLICAS"
-        || upper.starts_with("CHANGE MYDB SEQUENCE SYNC TO")
-        || upper.starts_with("CHANGE MYDB MASTER TO")
-        || upper == "START MYDB REPLICATION"
-        || upper == "START MYDB REPLICATION FORCE_RESYNC"
-        || upper == "STOP MYDB REPLICATION"
-        || upper == "RESET MYDB REPLICATION"
+    upper == "SHOW WB MASTER STATUS"
+        || upper == "SHOW WB REPLICA STATUS"
+        || upper == "SHOW WB REPLICAS"
+        || upper.starts_with("CHANGE WB SEQUENCE SYNC TO")
+        || upper.starts_with("CHANGE WB MASTER TO")
+        || upper == "START WB REPLICATION"
+        || upper == "START WB REPLICATION FORCE_RESYNC"
+        || upper == "STOP WB REPLICATION"
+        || upper == "RESET WB REPLICATION"
         || upper.starts_with("PROMOTE TO MASTER")
         || upper.starts_with("DEMOTE TO REPLICA")
         || upper.starts_with("STOP MASTER WRITES")
         || upper == "RESUME MASTER WRITES"
-        || upper.starts_with("DROP MYDB REPLICA")
+        || upper.starts_with("DROP WB REPLICA")
 }
 
 #[cfg(test)]
@@ -454,37 +457,37 @@ pub fn handle_admin_sql_with_session(
     let manager = global_manager().ok_or_else(|| {
         error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
-            "mydb-repl manager is not initialized in this mydb process",
+            "wodenbase-repl manager is not initialized in this wodenbase process",
         )
     })?;
     let trimmed = sql.trim().trim_end_matches(';').trim();
     let upper = trimmed.to_ascii_uppercase();
 
-    if upper == "SHOW MYDB MASTER STATUS" {
+    if upper == "SHOW WB MASTER STATUS" {
         return manager.show_master_status();
     }
-    if upper == "SHOW MYDB REPLICA STATUS" {
+    if upper == "SHOW WB REPLICA STATUS" {
         return manager.show_replica_status();
     }
-    if upper == "SHOW MYDB REPLICAS" {
+    if upper == "SHOW WB REPLICAS" {
         return manager.show_replicas();
     }
-    if upper.starts_with("CHANGE MYDB SEQUENCE SYNC TO") {
+    if upper.starts_with("CHANGE WB SEQUENCE SYNC TO") {
         return manager.handle_change_sequence_sync(trimmed);
     }
-    if upper.starts_with("CHANGE MYDB MASTER TO") {
+    if upper.starts_with("CHANGE WB MASTER TO") {
         return manager.handle_change_master(trimmed);
     }
-    if upper == "START MYDB REPLICATION FORCE_RESYNC" {
+    if upper == "START WB REPLICATION FORCE_RESYNC" {
         return manager.handle_force_resync(session);
     }
-    if upper == "START MYDB REPLICATION" {
+    if upper == "START WB REPLICATION" {
         return manager.handle_start_replication();
     }
-    if upper == "STOP MYDB REPLICATION" {
+    if upper == "STOP WB REPLICATION" {
         return manager.handle_stop_replication();
     }
-    if upper == "RESET MYDB REPLICATION" {
+    if upper == "RESET WB REPLICATION" {
         return manager.handle_reset_replication();
     }
     if upper.starts_with("PROMOTE TO MASTER") {
@@ -499,12 +502,12 @@ pub fn handle_admin_sql_with_session(
     if upper == "RESUME MASTER WRITES" {
         return manager.handle_resume_master_writes();
     }
-    if upper.starts_with("DROP MYDB REPLICA") {
+    if upper.starts_with("DROP WB REPLICA") {
         return manager.handle_drop_replica(trimmed);
     }
     Err(error(
         crate::error::catalog::ER_NOT_SUPPORTED_YET,
-        format!("unsupported mydb-repl command: {trimmed}"),
+        format!("unsupported wodenbase-repl command: {trimmed}"),
     ))
 }
 
@@ -566,7 +569,7 @@ pub fn enforce_read_only_for_role(role: Role, statement: &Statement) -> Result<(
         return Ok(());
     }
     Err(error(crate::error::catalog::ER_OPTION_PREVENTS_STATEMENT,
-        "this mydb instance is a replica (role=replica) and is read-only; promote to master before issuing writes",
+        "this wodenbase instance is a replica (role=replica) and is read-only; promote to master before issuing writes",
     ))
 }
 
@@ -715,7 +718,7 @@ pub fn wal_retention_floor(
         if slots.mark_abandoned(uuid).is_some() {
             let _ = slots.persist(uuid);
             crate::util::logging::log_message(format_args!(
-                "mydb-repl master: slot {uuid} timed out; marked abandoned (stops pinning WAL retention)"
+                "wodenbase-repl master: slot {uuid} timed out; marked abandoned (stops pinning WAL retention)"
             ));
         }
     }
@@ -723,7 +726,7 @@ pub fn wal_retention_floor(
         if slots.mark_invalidated(uuid).is_some() {
             let _ = slots.persist(uuid);
             crate::util::logging::log_message(format_args!(
-                "mydb-repl master: slot {uuid} exceeded max retained WAL bytes; invalidated (replica must re-seed)"
+                "wodenbase-repl master: slot {uuid} exceeded max retained WAL bytes; invalidated (replica must re-seed)"
             ));
         }
     }
@@ -735,7 +738,7 @@ pub fn is_role_write_statement(statement: &Statement) -> bool {
     crate::statement_effects::is_replica_forbidden(statement)
 }
 
-impl MydbReplManager {
+impl WbReplManager {
     pub fn role(&self) -> Role {
         self.role_state.lock().unwrap().role
     }
@@ -778,7 +781,7 @@ impl MydbReplManager {
         role::save(&self.data_dir, &state).map_err(|err| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("mydb-repl: failed to persist role.json: {err}"),
+                format!("wodenbase-repl: failed to persist role.json: {err}"),
             )
         })?;
         self.engine
@@ -927,7 +930,7 @@ impl MydbReplManager {
             .map_err(|err| {
                 error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    format!("mydb-repl: load progress: {err}"),
+                    format!("wodenbase-repl: load progress: {err}"),
                 )
             })?
             .unwrap_or_default();
@@ -1054,7 +1057,7 @@ impl MydbReplManager {
     fn transition_guard(&self) -> Result<parking_lot::MutexGuard<'_, ()>, QueryError> {
         self.transition.try_lock().ok_or_else(|| {
             error(
-            crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+            crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
             "another replication administrative transition is in progress; retry after it finishes",
         )
         })
@@ -1063,7 +1066,7 @@ impl MydbReplManager {
     fn ensure_no_pending_promotion(&self) -> Result<(), QueryError> {
         if self.role_snapshot().promotion_pending {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "complete the pending promotion before changing replication configuration",
             ));
         }
@@ -1078,7 +1081,7 @@ impl MydbReplManager {
         if lifecycle.is_running() {
             return Err(error(
                 crate::error::catalog::ER_REPLICA_CHANNEL_MUST_STOP,
-                "CHANGE MYDB MASTER TO requires STOP MYDB REPLICATION first",
+                "CHANGE WB MASTER TO requires STOP WB REPLICATION first",
             ));
         }
         let opts = parse_change_master(sql)?;
@@ -1088,13 +1091,13 @@ impl MydbReplManager {
             (None, Some(_)) => {
                 return Err(error(
                     crate::error::catalog::ER_PARSE_ERROR,
-                    "CHANGE MYDB MASTER TO: PORT requires HOST",
+                    "CHANGE WB MASTER TO: PORT requires HOST",
                 ))
             }
             (None, None) => {
                 return Err(error(
                     crate::error::catalog::ER_PARSE_ERROR,
-                    "CHANGE MYDB MASTER TO: HOST is required",
+                    "CHANGE WB MASTER TO: HOST is required",
                 ))
             }
         };
@@ -1102,7 +1105,7 @@ impl MydbReplManager {
         if state.role == Role::Master {
             return Err(error(
                 crate::error::catalog::ER_ILLEGAL_HA,
-                "CHANGE MYDB MASTER TO on a master requires DEMOTE TO REPLICA",
+                "CHANGE WB MASTER TO on a master requires DEMOTE TO REPLICA",
             ));
         }
         let mut next = state.clone();
@@ -1126,7 +1129,7 @@ impl MydbReplManager {
         role::save(&self.data_dir, &next).map_err(|err| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("mydb-repl: failed to persist role.json: {err}"),
+                format!("wodenbase-repl: failed to persist role.json: {err}"),
             )
         })?;
         *state = next;
@@ -1146,7 +1149,7 @@ impl MydbReplManager {
         let state = self.role_state.lock().unwrap().clone();
         if state.role != Role::Replica || state.master_endpoint.is_none() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                crate::error::catalog::WB_ER_REPLICATION_STATE,
                 "FORCE_RESYNC requires role=replica and a configured master",
             ));
         }
@@ -1156,7 +1159,7 @@ impl MydbReplManager {
         }
         let runtime = self.runtime_handle.lock().clone().ok_or_else(|| {
             error(
-                crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                crate::error::catalog::WB_ER_REPLICATION_STATE,
                 "FORCE_RESYNC requires a running replication runtime",
             )
         })?;
@@ -1207,7 +1210,7 @@ impl MydbReplManager {
         let runtime_handle = self.runtime_handle.lock().clone().ok_or_else(|| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "START MYDB REPLICATION: no tokio runtime handle was captured at init_global",
+                "START WB REPLICATION: no tokio runtime handle was captured at init_global",
             )
         })?;
         let mut lifecycle = self.receiver_lifecycle.lock();
@@ -1218,21 +1221,21 @@ impl MydbReplManager {
         if role_state.role != Role::Replica {
             return Err(error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "START MYDB REPLICATION: this node is not in role=replica",
+                "START WB REPLICATION: this node is not in role=replica",
             ));
         }
         if let Some(reason) = replica::progress::resync_marker_reason(&self.data_dir) {
             return Err(error(
-                crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                crate::error::catalog::WB_ER_REPLICATION_STATE,
                 format!(
-                    "START MYDB REPLICATION refused: resync required ({reason}); run START MYDB REPLICATION FORCE_RESYNC (disconnects sessions for a controlled restart)"
+                    "START WB REPLICATION refused: resync required ({reason}); run START WB REPLICATION FORCE_RESYNC (disconnects sessions for a controlled restart)"
                 ),
             ));
         }
         let master_endpoint = role_state.master_endpoint.clone().ok_or_else(|| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "START MYDB REPLICATION: no master_endpoint configured (CHANGE MYDB MASTER TO ...)",
+                "START WB REPLICATION: no master_endpoint configured (CHANGE WB MASTER TO ...)",
             )
         })?;
         let master_host = master_endpoint
@@ -1240,13 +1243,13 @@ impl MydbReplManager {
             .map(|(host, _)| host.trim_matches(['[', ']']))
             .ok_or_else(|| {
                 error(
-                    crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                    crate::error::catalog::WB_ER_REPLICATION_STATE,
                     format!("invalid master endpoint '{master_endpoint}'"),
                 )
             })?;
         crate::repl::tls::validate_endpoint(&self.config, master_host).map_err(|err| {
             error(
-                crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+                crate::error::catalog::WB_ER_REPLICATION_SECURITY,
                 format!("native replication transport configuration: {err}"),
             )
         })?;
@@ -1308,7 +1311,7 @@ impl MydbReplManager {
         crate::repl::tls::validate_endpoint(&self.config, &self.config.bind_host).map_err(
             |err| {
                 error(
-                    crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+                    crate::error::catalog::WB_ER_REPLICATION_SECURITY,
                     err.to_string(),
                 )
             },
@@ -1340,7 +1343,7 @@ impl MydbReplManager {
         let runtime_handle = self.runtime_handle.lock().clone().ok_or_else(|| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "mydb-repl: no tokio runtime handle was captured at init_global",
+                "wodenbase-repl: no tokio runtime handle was captured at init_global",
             )
         })?;
         let mut service_guard = self.master_service.lock();
@@ -1352,7 +1355,7 @@ impl MydbReplManager {
         crate::repl::tls::validate_endpoint(&self.config, &self.config.bind_host).map_err(
             |err| {
                 error(
-                    crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+                    crate::error::catalog::WB_ER_REPLICATION_SECURITY,
                     format!("native replication transport configuration: {err}"),
                 )
             },
@@ -1363,7 +1366,7 @@ impl MydbReplManager {
             config: self.config.clone(),
             master_uuid: role::uuid_string_to_bytes(&state.node_uuid).unwrap_or([0u8; 16]),
             epoch: state.epoch,
-            server_version: format!("mydb/{}", env!("CARGO_PKG_VERSION")),
+            server_version: format!("wodenbase/{}", env!("CARGO_PKG_VERSION")),
             log: db.wal_log(),
             slots: Arc::clone(&self.slots),
             data_dir: Some(self.data_dir.clone()),
@@ -1379,12 +1382,12 @@ impl MydbReplManager {
         let listener = tokio::net::TcpListener::from_std(std_listener).map_err(|err| {
             error(
                 crate::error::catalog::ER_GET_ERRNO,
-                format!("mydb-repl adopt listener {bind}: {err}"),
+                format!("wodenbase-repl adopt listener {bind}: {err}"),
             )
         })?;
         let svc = master::start_bound_master_service(init, listener)?;
         crate::util::logging::log_message(format_args!(
-            "mydb-repl master: WAL listener bound on {}",
+            "wodenbase-repl master: WAL listener bound on {}",
             svc.bind_addr()
         ));
         *service_guard = Some(svc);
@@ -1407,7 +1410,7 @@ impl MydbReplManager {
                         .map_err(|_| {
                             error(
                                 crate::error::catalog::ER_STOP_REPLICA_IO_THREAD_TIMEOUT,
-                                "timed out stopping mydb replication senders",
+                                "timed out stopping wodenbase replication senders",
                             )
                         })?;
                 }
@@ -1422,7 +1425,7 @@ impl MydbReplManager {
         let runtime_handle = self.runtime_handle.lock().clone().ok_or_else(|| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                "STOP MYDB REPLICATION: no tokio runtime handle was captured",
+                "STOP WB REPLICATION: no tokio runtime handle was captured",
             )
         })?;
         let mut lifecycle = self.receiver_lifecycle.lock();
@@ -1488,7 +1491,7 @@ impl MydbReplManager {
         if self.role() == Role::Master {
             return Err(error(
                 crate::error::catalog::ER_ILLEGAL_HA,
-                "RESET MYDB REPLICATION is not valid while role=master",
+                "RESET WB REPLICATION is not valid while role=master",
             ));
         }
         self.stop_receiver_if_running()?;
@@ -1497,7 +1500,7 @@ impl MydbReplManager {
             if err.kind() != std::io::ErrorKind::NotFound {
                 return Err(error(
                     crate::error::catalog::ER_GET_ERRNO,
-                    format!("RESET MYDB REPLICATION: remove {}: {err}", path.display()),
+                    format!("RESET WB REPLICATION: remove {}: {err}", path.display()),
                 ));
             }
         }
@@ -1510,7 +1513,7 @@ impl MydbReplManager {
         role::save(&self.data_dir, &state).map_err(|err| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                format!("mydb-repl: persist role.json: {err}"),
+                format!("wodenbase-repl: persist role.json: {err}"),
             )
         })?;
         self.engine
@@ -1526,18 +1529,18 @@ impl MydbReplManager {
             || !self.master_writes_frozen.load(Ordering::Acquire)
             || self.role_snapshot().promotion_pending
         {
-            return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+            return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "sequence sync configuration requires a completed STOP MASTER WRITES on a native master"));
         }
         let db = self.engine.database_for_replication();
         if db.has_active_backup_conflicts() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "sequence sync change requires all writers to drain",
             ));
         }
         let body = sql
-            .get("CHANGE MYDB SEQUENCE SYNC TO".len()..)
+            .get("CHANGE WB SEQUENCE SYNC TO".len()..)
             .unwrap_or("")
             .trim();
         if !body.starts_with("'") || !body.ends_with("'") || body.len() < 2 {
@@ -1608,7 +1611,7 @@ impl MydbReplManager {
         let promote_lsn = match (role, mode) {
             (Role::Replica, PromoteMode::Bare) => {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                    crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                     "replica promotion requires AT LSN ... FENCE_TOKEN=... WAIT ... or FORCE FENCED",
                 ));
             }
@@ -1638,7 +1641,7 @@ impl MydbReplManager {
                     }
                     if std::time::Instant::now() >= deadline {
                         return Err(error(
-                            crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                            crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                             format!(
                                 "planned promotion preconditions not met: target_lsn={lsn}, durable_applied={}, source_frozen={}, fence_lsn={}, token_match={}, heartbeat_fresh={fresh}, pending_replicated_undo={}",
                                 progress.durable_applied_lsn,
@@ -1656,7 +1659,7 @@ impl MydbReplManager {
             (Role::Replica, PromoteMode::ForceFenced) => {
                 let lsn = self.receiver_progress.lock().durable_applied_lsn;
                 crate::util::logging::log_message(format_args!(
-                    "mydb-repl FORCE FENCED promotion at durable_applied_lsn={lsn}; data loss beyond this point is possible"
+                    "wodenbase-repl FORCE FENCED promotion at durable_applied_lsn={lsn}; data loss beyond this point is possible"
                 ));
                 lsn
             }
@@ -1668,7 +1671,7 @@ impl MydbReplManager {
                 .durable_lsn(),
             (Role::Standalone, _) => {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_REPLICATION_STATE,
+                    crate::error::catalog::WB_ER_REPLICATION_STATE,
                     "standalone promotion accepts only bare PROMOTE TO MASTER",
                 ));
             }
@@ -1682,7 +1685,7 @@ impl MydbReplManager {
             .database_for_replication()
             .active_snapshot_count();
         if snapshot_count > 0 {
-            return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+            return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 format!(
                     "PROMOTE TO MASTER refused: {snapshot_count} active read snapshot(s) \
                      would lose access to undo history at the role flip. \
@@ -1728,7 +1731,7 @@ impl MydbReplManager {
         validate_sequence_promotion_epoch(&config, expected_sequence_epoch)?;
         if config.remote_apply && !config.replicas.contains(&self.role_snapshot().node_uuid) {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "promotion candidate is not in the persisted sequence sync configuration",
             ));
         }
@@ -1832,7 +1835,7 @@ impl MydbReplManager {
         let before = self.role_snapshot();
         if before.role != Role::Master || before.write_fence.is_none() {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "DEMOTE TO REPLICA requires a frozen master (STOP MASTER WRITES first)",
             ));
         }
@@ -1845,7 +1848,7 @@ impl MydbReplManager {
             .unwrap_or(0);
         if durable_lsn > fence_lsn {
             return Err(error(
-                crate::error::catalog::MYDB_ER_REPLICATION_DIVERGED,
+                crate::error::catalog::WB_ER_REPLICATION_DIVERGED,
                 format!(
                     "cannot demote: durable LSN {durable_lsn} advanced past fence LSN {fence_lsn}"
                 ),
@@ -1864,7 +1867,7 @@ impl MydbReplManager {
             role::save(&self.data_dir, &state).map_err(|err| {
                 error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
-                    format!("mydb-repl: persist role.json: {err}"),
+                    format!("wodenbase-repl: persist role.json: {err}"),
                 )
             })?;
         }
@@ -1947,7 +1950,7 @@ impl MydbReplManager {
             session.check_cancelled()?;
             if std::time::Instant::now() >= deadline {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                    crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                     format!("STOP MASTER WRITES timed out draining active writers; writes_frozen={}, fence_lsn={}; RESUME MASTER WRITES to cancel the fence",
                         self.master_writes_frozen.load(Ordering::Acquire),
                         self.role_snapshot().write_fence.as_ref().map(|f| f.fence_lsn).unwrap_or(0)),
@@ -1963,7 +1966,7 @@ impl MydbReplManager {
                 break permit;
             }
             if std::time::Instant::now() >= deadline {
-                return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                     "STOP MASTER WRITES timed out draining maintenance; RESUME MASTER WRITES to cancel the fence"));
             }
         };
@@ -1975,7 +1978,7 @@ impl MydbReplManager {
                 || state.write_fence.as_ref().map(|f| &f.token) != Some(&token)
             {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                    crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                     "STOP MASTER WRITES fence was superseded; retry the operation",
                 ));
             }
@@ -2006,7 +2009,7 @@ impl MydbReplManager {
         let _transition = self.transition_guard()?;
         if self.role_snapshot().promotion_pending {
             return Err(error(
-                crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+                crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
                 "complete the pending promotion before resuming writes",
             ));
         }
@@ -2045,14 +2048,14 @@ impl MydbReplManager {
         {
             return Err(error(
                 crate::error::catalog::ER_REPLICA_CHANNEL_MUST_STOP,
-                format!("DROP MYDB REPLICA: replica '{uuid}' is connected"),
+                format!("DROP WB REPLICA: replica '{uuid}' is connected"),
             ));
         }
         let existed = g.drop_slot(&uuid)?;
         if !existed {
             return Err(error(
                 crate::error::catalog::ER_ILLEGAL_HA,
-                format!("DROP MYDB REPLICA: no slot for '{uuid}'"),
+                format!("DROP WB REPLICA: no slot for '{uuid}'"),
             ));
         }
         Ok(QueryResponse::Ok)
@@ -2074,21 +2077,21 @@ struct ChangeMasterOpts {
 }
 
 fn parse_change_master(sql: &str) -> Result<ChangeMasterOpts, QueryError> {
-    // Strip the leading `CHANGE MYDB MASTER TO` prefix.
+    // Strip the leading `CHANGE WB MASTER TO` prefix.
     let upper = sql.to_ascii_uppercase();
-    let pos = upper.find("CHANGE MYDB MASTER TO").ok_or_else(|| {
+    let pos = upper.find("CHANGE WB MASTER TO").ok_or_else(|| {
         error(
             crate::error::catalog::ER_PARSE_ERROR,
-            "expected CHANGE MYDB MASTER TO",
+            "expected CHANGE WB MASTER TO",
         )
     })?;
-    let body = sql[pos + "CHANGE MYDB MASTER TO".len()..].trim();
+    let body = sql[pos + "CHANGE WB MASTER TO".len()..].trim();
     let mut opts = ChangeMasterOpts::default();
     for raw in split_top_level_commas(body) {
         let (key, value) = raw.split_once('=').ok_or_else(|| {
             error(
                 crate::error::catalog::ER_PARSE_ERROR,
-                format!("bad CHANGE MYDB MASTER TO clause: '{raw}'"),
+                format!("bad CHANGE WB MASTER TO clause: '{raw}'"),
             )
         })?;
         let value = unquote(value.trim());
@@ -2105,7 +2108,7 @@ fn parse_change_master(sql: &str) -> Result<ChangeMasterOpts, QueryError> {
             other => {
                 return Err(error(
                     crate::error::catalog::ER_PARSE_ERROR,
-                    format!("unsupported CHANGE MYDB MASTER TO option '{other}'"),
+                    format!("unsupported CHANGE WB MASTER TO option '{other}'"),
                 ))
             }
         }
@@ -2158,7 +2161,7 @@ fn validate_sequence_promotion_epoch(
     expected: Option<u64>,
 ) -> Result<(), QueryError> {
     if (config.remote_apply || expected.is_some()) && expected != Some(config.epoch) {
-        return Err(error(crate::error::catalog::MYDB_ER_ROLE_CHANGE_BLOCKED,
+        return Err(error(crate::error::catalog::WB_ER_ROLE_CHANGE_BLOCKED,
             format!("promotion requires the operator's current SEQUENCE_SYNC_EPOCH={}, received {expected:?}", config.epoch)));
     }
     Ok(())
@@ -2297,18 +2300,18 @@ fn parse_demote(sql: &str) -> Result<DemoteOpts, QueryError> {
 
 fn parse_drop_replica(sql: &str) -> Result<String, QueryError> {
     let upper = sql.to_ascii_uppercase();
-    let pos = upper.find("DROP MYDB REPLICA").ok_or_else(|| {
+    let pos = upper.find("DROP WB REPLICA").ok_or_else(|| {
         error(
             crate::error::catalog::ER_PARSE_ERROR,
-            "DROP MYDB REPLICA 'uuid'",
+            "DROP WB REPLICA 'uuid'",
         )
     })?;
-    let body = sql[pos + "DROP MYDB REPLICA".len()..].trim();
+    let body = sql[pos + "DROP WB REPLICA".len()..].trim();
     let value = unquote(body);
     if value.is_empty() {
         return Err(error(
             crate::error::catalog::ER_PARSE_ERROR,
-            "DROP MYDB REPLICA requires a uuid",
+            "DROP WB REPLICA requires a uuid",
         ));
     }
     Ok(value)
@@ -2470,14 +2473,14 @@ mod tests {
 
     #[test]
     fn parse_change_master_extracts_host_port() {
-        let opts = parse_change_master("CHANGE MYDB MASTER TO HOST='10.0.0.1', PORT=3317").unwrap();
+        let opts = parse_change_master("CHANGE WB MASTER TO HOST='10.0.0.1', PORT=3317").unwrap();
         assert_eq!(opts.host.as_deref(), Some("10.0.0.1"));
         assert_eq!(opts.port, Some(3317));
     }
 
     #[test]
     fn parse_change_master_rejects_port_without_host() {
-        let err = parse_change_master("CHANGE MYDB MASTER TO PORT=3317")
+        let err = parse_change_master("CHANGE WB MASTER TO PORT=3317")
             .expect("opts ok")
             // the per-key parse succeeds; HOST required check happens in handler
             ;
@@ -2529,9 +2532,9 @@ mod tests {
 
     #[test]
     fn parse_drop_replica_extracts_uuid() {
-        let uuid = parse_drop_replica("DROP MYDB REPLICA 'abc-123'").unwrap();
+        let uuid = parse_drop_replica("DROP WB REPLICA 'abc-123'").unwrap();
         assert_eq!(uuid, "abc-123");
-        let err = parse_drop_replica("DROP MYDB REPLICA").unwrap_err();
+        let err = parse_drop_replica("DROP WB REPLICA").unwrap_err();
         assert_eq!(err.code(), 1064);
     }
 
@@ -2545,32 +2548,30 @@ mod tests {
 
     #[test]
     fn admin_sql_detection_matches_command_set() {
-        assert!(is_mydb_repl_admin_sql("SHOW MYDB MASTER STATUS"));
-        assert!(is_mydb_repl_admin_sql("  show mydb replica status ;"));
-        assert!(is_mydb_repl_admin_sql(
-            "CHANGE MYDB MASTER TO HOST='h', PORT=3316"
+        assert!(is_wb_repl_admin_sql("SHOW WB MASTER STATUS"));
+        assert!(is_wb_repl_admin_sql("  show wb replica status ;"));
+        assert!(is_wb_repl_admin_sql(
+            "CHANGE WB MASTER TO HOST='h', PORT=3316"
         ));
-        assert!(is_mydb_repl_admin_sql("START MYDB REPLICATION"));
-        assert!(is_mydb_repl_admin_sql("STOP MYDB REPLICATION"));
-        assert!(is_mydb_repl_admin_sql("RESET MYDB REPLICATION"));
-        assert!(is_mydb_repl_admin_sql("PROMOTE TO MASTER"));
-        assert!(is_mydb_repl_admin_sql(
+        assert!(is_wb_repl_admin_sql("START WB REPLICATION"));
+        assert!(is_wb_repl_admin_sql("STOP WB REPLICATION"));
+        assert!(is_wb_repl_admin_sql("RESET WB REPLICATION"));
+        assert!(is_wb_repl_admin_sql("PROMOTE TO MASTER"));
+        assert!(is_wb_repl_admin_sql(
             "DEMOTE TO REPLICA WITH MASTER='127.0.0.1:3316'"
         ));
-        assert!(is_mydb_repl_admin_sql("STOP MASTER WRITES"));
-        assert!(is_mydb_repl_admin_sql("RESUME MASTER WRITES"));
-        assert!(is_mydb_repl_admin_sql("DROP MYDB REPLICA 'uuid'"));
-        assert!(is_mydb_repl_admin_sql("SHOW MYDB REPLICAS"));
-        assert!(!is_mydb_repl_admin_sql("SHOW MYDB MASTER STATUS EXTRA"));
-        assert!(!is_mydb_repl_admin_sql("START MYDB REPLICATION EXTRA"));
+        assert!(is_wb_repl_admin_sql("STOP MASTER WRITES"));
+        assert!(is_wb_repl_admin_sql("RESUME MASTER WRITES"));
+        assert!(is_wb_repl_admin_sql("DROP WB REPLICA 'uuid'"));
+        assert!(is_wb_repl_admin_sql("SHOW WB REPLICAS"));
+        assert!(!is_wb_repl_admin_sql("SHOW WB MASTER STATUS EXTRA"));
+        assert!(!is_wb_repl_admin_sql("START WB REPLICATION EXTRA"));
 
         // not ours
-        assert!(!is_mydb_repl_admin_sql("SHOW REPLICA STATUS"));
-        assert!(!is_mydb_repl_admin_sql("START REPLICA"));
-        assert!(!is_mydb_repl_admin_sql(
-            "CHANGE REPLICATION SOURCE TO X='Y'"
-        ));
-        assert!(!is_mydb_repl_admin_sql("SELECT 1"));
+        assert!(!is_wb_repl_admin_sql("SHOW REPLICA STATUS"));
+        assert!(!is_wb_repl_admin_sql("START REPLICA"));
+        assert!(!is_wb_repl_admin_sql("CHANGE REPLICATION SOURCE TO X='Y'"));
+        assert!(!is_wb_repl_admin_sql("SELECT 1"));
     }
 }
 
@@ -2581,7 +2582,7 @@ fn audit1125_occupied_listener_explains_promotion_recovery() {
     let bind = listener.local_addr().unwrap().to_string();
     let error = std::net::TcpListener::bind(&bind).unwrap_err();
     let message = master_bind_error(&bind, &error);
-    assert!(message.contains("MYDB_REPL_PORT"));
+    assert!(message.contains("WB_REPL_PORT"));
     assert!(message.contains("RESUME MASTER WRITES"));
     assert!(message.contains(&bind));
     let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);

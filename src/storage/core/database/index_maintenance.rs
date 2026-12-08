@@ -591,7 +591,7 @@ impl IndexEntryExternalSorter {
             // Parallel sort + dedup: 4 workers on 6 M lineitem
             // indexes cuts the in-memory sort from ~750 ms to
             // ~280 ms on a generic 4-core box. Degree is bounded
-            // by the user's `MYDB_PARALLEL_DEGREE` to avoid
+            // by the user's `WB_PARALLEL_DEGREE` to avoid
             // over-subscribing shared hosts.
             {
                 let _sort_timer = IndexBuildSortTimer::start();
@@ -985,7 +985,7 @@ impl Database {
         // with the bounded raw/prepared parallel-LOAD pipeline. Reserving the
         // complete executor target here double-counted that budget: with the
         // default 60/30 split, a full buffer pool + sorter + pipeline could
-        // cross MYDB_MEMORY_TARGET before the first batch reached the writer.
+        // cross WB_MEMORY_TARGET before the first batch reached the writer.
         // Keep one query-sized slice for the pipeline and give the remainder
         // to the spillable sorter. The minimum still guarantees a usable run
         // for every index under unusually small/custom executor settings.
@@ -2722,7 +2722,7 @@ impl DdlCopyIndexBuilders {
                 let run = &run;
                 let cancellation = cancellation.clone();
                 if let Ok(handle) = crate::util::thread_spawn::Builder::new()
-                    .name("mydb-part-index".into())
+                    .name("wodenbase-part-index".into())
                     .spawn_scoped(scope, move || {
                         let _cancel = cancellation.enter();
                         run();
@@ -2781,7 +2781,7 @@ fn estimate_index_entry_sort_bytes(entry: &IndexEntry) -> usize {
 /// Worker count for the in-memory sort phase of index builds. Mirrors
 /// `crate::planner::default_parallel_degree` so users can tune both
 /// query-time and DDL-time parallelism through the single
-/// `MYDB_PARALLEL_DEGREE` knob, with a `MYDB_PARALLEL_DISABLE=1`
+/// `WB_PARALLEL_DEGREE` knob, with a `WB_PARALLEL_DISABLE=1`
 /// kill-switch matching the parallel-query subsystem.
 /// Process environment is fixed after startup, but each lookup takes the
 /// global environment lock; resolve it once outside tests (which toggle it).
@@ -2796,14 +2796,14 @@ fn index_sort_parallel_degree() -> usize {
 }
 
 fn read_index_sort_parallel_degree() -> usize {
-    if env::var("MYDB_PARALLEL_DISABLE")
+    if env::var("WB_PARALLEL_DISABLE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    env::var("MYDB_PARALLEL_DEGREE")
+    env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n >= 1)
@@ -3180,7 +3180,7 @@ impl Database {
             // variable-width key payloads. Worker topology is derived only
             // from SQL cardinality/schema/configured degree; insufficient
             // StorageScratch returns HY001 rather than changing topology from
-            // live memory state or crossing MYDB_MEMORY_TARGET.
+            // live memory state or crossing WB_MEMORY_TARGET.
             let value_payload_capacity = |value: &Value| match value {
                 Value::Decimal(value) | Value::String(value) => value.capacity(),
                 Value::SmallString(value) if value.spilled() => value.capacity(),

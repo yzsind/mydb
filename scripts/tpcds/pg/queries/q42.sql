@@ -1,4 +1,4 @@
--- TPC-DS Query 42 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 42 (adapted for PostgreSQL from the wodenbase suite)
 select  dt.d_year
      ,item.i_category_id
      ,item.i_category

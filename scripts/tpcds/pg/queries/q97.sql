@@ -1,4 +1,4 @@
--- TPC-DS Query 97 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 97 (adapted for PostgreSQL from the wodenbase suite)
 with ssci as (
 select ss_customer_sk customer_sk
       ,ss_item_sk item_sk

@@ -8,19 +8,19 @@ use crate::engine::sysvar::meta::{Access, DataType, Scope, SysVarDef};
 use crate::engine::sysvar::registry::Registry;
 use crate::engine::sysvar::value::SysVarValue;
 
-const VERSION_COMPILE_OS: &str = env!("MYDB_VERSION_COMPILE_OS");
-const VERSION_COMPILE_MACHINE: &str = env!("MYDB_VERSION_COMPILE_MACHINE");
+const VERSION_COMPILE_OS: &str = env!("WB_VERSION_COMPILE_OS");
+const VERSION_COMPILE_MACHINE: &str = env!("WB_VERSION_COMPILE_MACHINE");
 
-/// mydb version string shown by `SELECT @@version`. Includes the MySQL
+/// wodenbase version string shown by `SELECT @@version`. Includes the MySQL
 /// compatibility prefix so clients that string-match the major.minor
 /// (`^[58]\.[0-9]+`) treat us as a MySQL 8.0 server.
-pub const MYDB_VERSION_STRING: &str = crate::server_version::MYSQL_COMPAT_VERSION;
+pub const WB_VERSION_STRING: &str = crate::server_version::MYSQL_COMPAT_VERSION;
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.register(SysVar::const_read_only(
         SysVarDef::new("version", Scope::Global, DataType::String { max_len: None })
             .with_doc("Server version string."),
-        SysVarValue::String(MYDB_VERSION_STRING.to_string()),
+        SysVarValue::String(WB_VERSION_STRING.to_string()),
     ));
     reg.register(SysVar::const_read_only(
         SysVarDef::new(
@@ -29,7 +29,7 @@ pub(crate) fn register(reg: &mut Registry) {
             DataType::String { max_len: None },
         )
         .with_doc("Server build comment."),
-        SysVarValue::String("mydb".to_string()),
+        SysVarValue::String("wodenbase".to_string()),
     ));
     reg.register(SysVar::const_read_only(
         SysVarDef::new(
@@ -230,14 +230,14 @@ fn os_hostname() -> std::io::Result<String> {
 }
 
 fn detect_port() -> u16 {
-    crate::util::env::var("MYDB_PORT")
+    crate::util::env::var("WB_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(crate::startup_config::DEFAULT_PORT)
 }
 
 fn detect_datadir() -> String {
-    crate::util::env::var("MYDB_DATA_DIR")
+    crate::util::env::var("WB_DATA_DIR")
         .ok()
         .unwrap_or_else(|| "./data".to_string())
 }

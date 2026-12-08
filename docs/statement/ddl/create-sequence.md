@@ -26,7 +26,7 @@ Creates a PostgreSQL-style sequence object for use with nextval/currval/lastval/
 - The start point, increment, bounds, cycle, and cache are validated uniformly in the executor; the increment must not be zero. CACHE must be positive and defaults to 1; use `CACHE 1` for single-value session allocation. The spelling `NO CACHE` is currently rejected with 1064.
 - Sequence values have independent persistent state; values already allocated are not reclaimed when the calling transaction rolls back.
 - TEMPORARY sequences belong to the session; IF NOT EXISTS produces a Note.
-- This is a PostgreSQL-style extension of mydb, not a native MySQL 8.0 object.
+- This is a PostgreSQL-style extension of wodenbase, not a native MySQL 8.0 object.
 - Text-protocol SELECT, prepared statements, defaults, views, routines, triggers and LOAD DATA SET expressions can call sequence functions. Evaluation keeps sequence/session state on the connection thread and allocates values serially.
 - `OWNED BY table.column` binds stable table/column identities; dropping that table or column also drops the sequence. Renames and table rewrites preserve the dependency. `OWNED BY NONE` removes it. Permanent sequences cannot depend on temporary tables; cross-database dependency moves are rejected.
 - NEXTVAL/SETVAL require UPDATE on the sequence; CURRVAL/LASTVAL require SELECT or UPDATE. Advancing values is rejected on physical replicas, in read-only transactions, under super_read_only or while master writes are stopped. See [Sequences](../../sequences.md) for cache, durability and synchronization rules.

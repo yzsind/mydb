@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 unsafe extern "C" {
-    fn mydb_vector_gpu_available() -> i32;
-    fn mydb_vector_gpu_create(
+    fn wb_vector_gpu_available() -> i32;
+    fn wb_vector_gpu_create(
         db: *const f32,
         rows: usize,
         dim: usize,
@@ -23,8 +23,8 @@ unsafe extern "C" {
         error: *mut c_char,
         error_capacity: usize,
     ) -> *mut c_void;
-    fn mydb_vector_gpu_release(object: *mut c_void);
-    fn mydb_vector_gpu_dots(
+    fn wb_vector_gpu_release(object: *mut c_void);
+    fn wb_vector_gpu_dots(
         context: *mut c_void,
         queries: *const f32,
         count: usize,
@@ -45,7 +45,7 @@ fn message(buffer: &[c_char]) -> String {
 
 pub(super) fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| unsafe { mydb_vector_gpu_available() != 0 })
+    *AVAILABLE.get_or_init(|| unsafe { wb_vector_gpu_available() != 0 })
 }
 
 struct Dots {
@@ -68,7 +68,7 @@ impl Dots {
 }
 impl Drop for Dots {
     fn drop(&mut self) {
-        unsafe { mydb_vector_gpu_release(self.lease.as_ptr()) };
+        unsafe { wb_vector_gpu_release(self.lease.as_ptr()) };
     }
 }
 
@@ -110,7 +110,7 @@ unsafe impl Sync for Prepared {}
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        unsafe { mydb_vector_gpu_release(self.context.as_ptr()) };
+        unsafe { wb_vector_gpu_release(self.context.as_ptr()) };
     }
 }
 
@@ -141,7 +141,7 @@ impl Prepared {
         let mut bytes = 0;
         let mut filter_bytes = 0;
         let context = unsafe {
-            mydb_vector_gpu_create(
+            wb_vector_gpu_create(
                 db.as_ptr(),
                 rows,
                 dim,
@@ -191,7 +191,7 @@ impl Prepared {
         let mut data = std::ptr::null();
         let mut stride = 0;
         let lease = unsafe {
-            mydb_vector_gpu_dots(
+            wb_vector_gpu_dots(
                 self.context.as_ptr(),
                 queries.as_ptr(),
                 count,
@@ -210,7 +210,7 @@ impl Prepared {
                 .and_then(|n| n.checked_mul(4))
                 .is_some_and(|n| n <= isize::MAX as usize);
         if !valid {
-            unsafe { mydb_vector_gpu_release(lease.as_ptr()) };
+            unsafe { wb_vector_gpu_release(lease.as_ptr()) };
             return Err("invalid Metal result lease".into());
         }
         Ok(Dots {

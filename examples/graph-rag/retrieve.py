@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and query a tiny GraphRAG knowledge base on a local mydb server."""
+"""Build and query a tiny GraphRAG knowledge base on a local wodenbase server."""
 
 import argparse
 import os
@@ -12,7 +12,7 @@ def demo(connection):
     cursor.execute("CREATE TABLE rag_documents (id VARCHAR(16) PRIMARY KEY, passage VARCHAR(200) NOT NULL, embedding VECTOR(3) NOT NULL)")
     cursor.execute("""
         INSERT INTO rag_documents VALUES
-          ('d1', 'mydb uses MVCC for concurrent transactions.', TO_VECTOR('[1,0,0]')),
+          ('d1', 'wodenbase uses MVCC for concurrent transactions.', TO_VECTOR('[1,0,0]')),
           ('d2', 'Snapshots determine which row versions are visible.', TO_VECTOR('[0,1,0]')),
           ('d3', 'WAL recovery replays durable changes after a crash.', TO_VECTOR('[0,0,1]'))
     """)
@@ -51,7 +51,7 @@ def demo(connection):
         prepared.execute(f"SELECT id, passage FROM rag_documents WHERE id IN ({marks}) ORDER BY id", tuple(ids))
         passages = prepared.fetchall()
         assert passages == [
-            ("d1", "mydb uses MVCC for concurrent transactions."),
+            ("d1", "wodenbase uses MVCC for concurrent transactions."),
             ("d2", "Snapshots determine which row versions are visible."),
         ], passages
         assert citations == {"d2": "mvcc-and-locking"}, citations

@@ -66,7 +66,7 @@ fn expression(sql: &str) -> Expr {
     expr
 }
 
-/// Run in a separate process for each MYDB_VECTORIZED mode. Report per-call
+/// Run in a separate process for each WB_VECTORIZED mode. Report per-call
 /// samples; the caller writes JSON alongside end-to-end executor measurements.
 pub fn run() -> Vec<ExpressionSample> {
     let schema = Arc::new(BatchSchema::new(

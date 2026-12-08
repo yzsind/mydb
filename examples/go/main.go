@@ -323,12 +323,12 @@ func procedure(ctx context.Context, conn *sql.Conn) error {
 
 func run() (err error) {
 	config := mysql.NewConfig()
-	config.User = env("MYDB_USER", "root")
-	config.Passwd = env("MYDB_PASSWORD", "root")
+	config.User = env("WB_USER", "root")
+	config.Passwd = env("WB_PASSWORD", "root")
 	config.Net = "tcp"
-	config.Addr = net.JoinHostPort(env("MYDB_HOST", "127.0.0.1"), env("MYDB_PORT", "8738"))
-	config.DBName = env("MYDB_DB", "test")
-	// Local examples accept mydb's temporary self-signed certificate and require TLS.
+	config.Addr = net.JoinHostPort(env("WB_HOST", "127.0.0.1"), env("WB_PORT", "8738"))
+	config.DBName = env("WB_DB", "test")
+	// Local examples accept wodenbase's temporary self-signed certificate and require TLS.
 	config.TLSConfig = "skip-verify"
 	config.ParseTime = true
 	config.Timeout, config.ReadTimeout, config.WriteTimeout = 5*time.Second, 15*time.Second, 15*time.Second

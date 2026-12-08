@@ -25,10 +25,10 @@ Returns text/binary content after removing repeated whole remstr sequences at th
 ## Examples
 
 ```sql
-SELECT TRIM(BOTH 'x' FROM 'xmydbx');
+SELECT TRIM(BOTH 'x' FROM 'xwodenbasex');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

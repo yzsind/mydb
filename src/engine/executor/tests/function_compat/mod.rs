@@ -2,7 +2,7 @@
 //!
 //! Every documented SQL function name expands to a distinct `#[test]` in one
 //! of the category modules below. The JSON fixtures are captured from the
-//! pinned MySQL oracle for Community functions and from the reviewed mydb
+//! pinned MySQL oracle for Community functions and from the reviewed wodenbase
 //! contract for extensions unavailable in MySQL Community.
 
 use super::*;

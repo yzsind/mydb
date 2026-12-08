@@ -1,6 +1,6 @@
 //! MySQL 8.0 LIKE predicate compatibility and correctness regressions.
 //!
-//! Cover doc_old/design/like-review-2026-07.md:
+//! Covered compatibility and execution cases:
 //! B1: LIKE respects column collation, default CI versus utf8mb4_bin CS.
 //! B2: legacy eval_plan_expr_legacy routes through the shared eval_like_values entry.
 //! B3: UTF-8 prefix successors increment code points for indexed CJK/emoji ranges.
@@ -934,7 +934,7 @@ fn b3_prefix_successor_max_codepoint_backtracks() {
 // B14: vectorized column LIKE constant kernel.
 // ---------------------------------------------------------------------------
 //
-// Differential oracle: MYDB_VECTORIZED=on reads Utf8 lanes directly through
+// Differential oracle: WB_VECTORIZED=on reads Utf8 lanes directly through
 // try_column_like_const_bitmap; off uses row-wise ExprProgram::eval_row.
 // Cover Literal, Prefix, Suffix, Contains, MultiSegment, WildcardAny,
 // General, and CiAscii LikePlan branches with NULL, NOT LIKE, single-byte, and CJK values.

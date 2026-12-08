@@ -2107,7 +2107,7 @@ impl Database {
 }
 
 fn online_copy_deadline() -> Instant {
-    let millis = std::env::var("MYDB_DDL_COPY_MAX_FINAL_MS")
+    let millis = std::env::var("WB_DDL_COPY_MAX_FINAL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v > 0)

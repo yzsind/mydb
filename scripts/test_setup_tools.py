@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 
 class SetupToolTests(unittest.TestCase):
     def test_all_architectures_resolve_pinned_nextest_assets(self):
-        script = 'set -euo pipefail\nsource "$1"\nmydb_nextest_asset "$2"\nprintf "%s\\n%s\\n" "$NEXTEST_URL" "$NEXTEST_SHA256"\n'
+        script = 'set -euo pipefail\nsource "$1"\nwb_nextest_asset "$2"\nprintf "%s\\n%s\\n" "$NEXTEST_URL" "$NEXTEST_SHA256"\n'
         for architecture in ['x86_64', 'aarch64', 'arm64', 'riscv64']:
             result = subprocess.run(['bash', '-c', script, 'test', str(ROOT / '_nextest_release.sh'), architecture],
                                     capture_output=True, text=True)
@@ -31,7 +31,7 @@ class SetupToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir='/tmp/mydb') as temporary:
             archive = Path(temporary) / 'archive with spaces.tar.gz'
             archive.write_bytes(b'test bytes')
-            script = 'set -euo pipefail\nsource "$1"\nmydb_verify_nextest_archive "$2" "$3"\n'
+            script = 'set -euo pipefail\nsource "$1"\nwb_verify_nextest_archive "$2" "$3"\n'
             for digest, expected in [(hashlib.sha256(archive.read_bytes()).hexdigest(), 0), ('0' * 64, 1)]:
                 result = subprocess.run(['bash', '-c', script, 'test', str(ROOT / '_nextest_release.sh'), str(archive), digest],
                                         capture_output=True, text=True)

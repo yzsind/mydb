@@ -33,7 +33,7 @@ fn show_create(engine: &StorageQueryEngine, table: &str) -> String {
     }
 }
 
-// ---------- DROP TABLE review: doc_old/design/drop-table-review-2026-07.md ----------
+// ---------- DROP TABLE regressions ----------
 
 /// C2: `DROP TABLE IF EXISTS <missing>` emits Note 1051 (visible in
 /// SHOW WARNINGS) rather than silently succeeding.
@@ -2373,7 +2373,7 @@ fn ctas_binlog_logs_create_table_before_write_rows() {
         blog_dir.clone(),
         BinlogConfig {
             enabled: true,
-            base_name: "mydb-bin".into(),
+            base_name: "wodenbase-bin".into(),
             ..BinlogConfig::default()
         },
     )
@@ -3038,7 +3038,7 @@ fn add_stored_generated_column_on_nonempty_materializes_rows() {
 
 #[test]
 fn add_virtual_generated_column_on_nonempty_materializes_rows() {
-    // G2: mydb physically stores VIRTUAL columns too, so adding them also rewrites rows.
+    // G2: wodenbase physically stores VIRTUAL columns too, so adding them also rewrites rows.
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     exec_ok(&engine, "CREATE TABLE t1 (id INT PRIMARY KEY, a INT)");
@@ -3126,7 +3126,7 @@ fn add_generated_column_secondary_index_after_rewrite() {
 fn alter_generated_column_storedness_change_is_rejected() {
     // gcol suite (gcol_non_stored_columns Cases 7 & 8): flipping a generated
     // column's storedness (STORED↔VIRTUAL) via MODIFY/CHANGE is not allowed in
-    // MySQL — ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN (3106). mydb previously
+    // MySQL — ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN (3106). wodenbase previously
     // accepted it silently (it merely triggered a COPY rewrite), converting the
     // column behind the user's back.
     let dir = tempfile::tempdir().unwrap();
@@ -3653,7 +3653,7 @@ fn optimize_table_layout_collapse_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     // This regression verifies recovery from a database whose WAL begins at
     // LSN 1, so it must not inherit nextest's pre-checkpointed catalog seed.
-    std::fs::write(dir.path().join(".mydb-test-fresh-data-dir"), []).unwrap();
+    std::fs::write(dir.path().join(".wodenbase-test-fresh-data-dir"), []).unwrap();
     {
         let engine =
             StorageQueryEngine::open_with_storage_config(dir.path(), strict_config()).unwrap();
@@ -3853,7 +3853,7 @@ fn alter_auto_increment_zero_resets_to_highest_existing_id() {
 
 /// Column CHARSET name is MySQL's synonym for CHARACTER SET name.
 /// sqlparser 0.61 MySqlDialect accepts CHARSET only at table level and returns 1064 for columns;
-/// mydb fills this gap in MydbDialect::parse_column_option.
+/// wodenbase fills this gap in WbDialect::parse_column_option.
 /// Both spellings must produce identical charset/collation and SHOW CREATE.
 #[test]
 fn column_charset_synonym_matches_character_set() {
@@ -3948,8 +3948,8 @@ fn column_charset_synonym_matches_character_set() {
     );
 }
 
-/// MySQL resolves ENGINE names against SHOW ENGINES. mydb advertises only
-/// mydb and its InnoDB compatibility alias, so every other name must return
+/// MySQL resolves ENGINE names against SHOW ENGINES. wodenbase advertises only
+/// wodenbase and its InnoDB compatibility alias, so every other name must return
 /// ER_UNKNOWN_STORAGE_ENGINE (1286); accepting and merely echoing a physical
 /// engine promise is not compatible or safe.
 #[test]
@@ -3973,8 +3973,8 @@ fn create_table_rejects_unadvertised_engine_and_round_trips_supported_aliases() 
         show_create(&engine, "e_innodb").contains(") ENGINE=InnoDB DEFAULT CHARSET="),
         "InnoDB was not reflected in output"
     );
-    exec_ok(&engine, "CREATE TABLE e_mydb (a INT) ENGINE=mydb");
-    assert!(show_create(&engine, "e_mydb").contains("ENGINE=mydb"));
+    exec_ok(&engine, "CREATE TABLE e_wodenbase (a INT) ENGINE=wodenbase");
+    assert!(show_create(&engine, "e_wodenbase").contains("ENGINE=wodenbase"));
 
     // Without ENGINE, use the MySQL-compatible InnoDB default.
     exec_ok(&engine, "CREATE TABLE e_plain (a INT)");
@@ -3985,7 +3985,7 @@ fn create_table_rejects_unadvertised_engine_and_round_trips_supported_aliases() 
     let QueryResponse::ResultSet(result) = engine
         .execute(
             "SELECT table_name, engine FROM information_schema.tables \
-             WHERE table_schema='test' AND table_name IN ('e_mydb','e_innodb','e_plain') \
+             WHERE table_schema='test' AND table_name IN ('e_wodenbase','e_innodb','e_plain') \
              ORDER BY table_name",
         )
         .unwrap()
@@ -4000,7 +4000,7 @@ fn create_table_rejects_unadvertised_engine_and_round_trips_supported_aliases() 
             .map(|r| r[1].clone())
     };
     assert_eq!(get("e_innodb"), Some(Value::String("InnoDB".into())));
-    assert_eq!(get("e_mydb"), Some(Value::String("mydb".into())));
+    assert_eq!(get("e_wodenbase"), Some(Value::String("wodenbase".into())));
     assert_eq!(get("e_plain"), Some(Value::String("InnoDB".into())));
 
     // SHOW CREATE output can be parsed again for round-trip compatibility.

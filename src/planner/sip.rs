@@ -12,10 +12,10 @@ pub(crate) fn propagate_sideways_dimension_filters(db: &Database, select: &mut S
         Some(tables) if tables.len() >= 2 => tables,
         _ => return,
     };
-    if crate::util::env::var("MYDB_SIP_DISABLE").ok().as_deref() == Some("1") {
+    if crate::util::env::var("WB_SIP_DISABLE").ok().as_deref() == Some("1") {
         return;
     }
-    let max_hops: usize = crate::util::env::var("MYDB_SIP_MAX_HOPS")
+    let max_hops: usize = crate::util::env::var("WB_SIP_MAX_HOPS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3);
@@ -27,7 +27,7 @@ pub(crate) fn propagate_sideways_dimension_filters(db: &Database, select: &mut S
     // saves (we'd be scanning the dim table once via the subquery on top
     // of the existing inner-join). Default 10_000 fits nation / region /
     // small lookup tables cleanly while excluding fact tables.
-    let max_source_rows: u64 = crate::util::env::var("MYDB_SIP_MAX_SOURCE_ROWS")
+    let max_source_rows: u64 = crate::util::env::var("WB_SIP_MAX_SOURCE_ROWS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(10_000);
@@ -35,15 +35,14 @@ pub(crate) fn propagate_sideways_dimension_filters(db: &Database, select: &mut S
     // selective source predicate still makes the one-time IN-subquery cheap.
     // Keep the old 10k default for non-selective sources; allow a larger cap
     // only when the source filter is equality / IN / LIKE / IS NULL shaped.
-    let max_selective_source_rows: u64 =
-        crate::util::env::var("MYDB_SIP_MAX_SELECTIVE_SOURCE_ROWS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(100_000);
+    let max_selective_source_rows: u64 = crate::util::env::var("WB_SIP_MAX_SELECTIVE_SOURCE_ROWS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100_000);
     // Cap each intermediate (transit) table on the path the same way:
     // a path that has to scan a fact table inside the subquery is the
     // worst kind of "fan-out + late filter" — it negates SIP's win.
-    let max_transit_rows: u64 = crate::util::env::var("MYDB_SIP_MAX_TRANSIT_ROWS")
+    let max_transit_rows: u64 = crate::util::env::var("WB_SIP_MAX_TRANSIT_ROWS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(10_000);
@@ -53,7 +52,7 @@ pub(crate) fn propagate_sideways_dimension_filters(db: &Database, select: &mut S
     // column), leaving a redundant per-fact-row Apply in front of the join.
     // Use the same catalog estimator as normal scan planning so this gate is
     // stable and benefits every star-schema query shape.
-    let max_source_selectivity: f64 = crate::util::env::var("MYDB_SIP_MAX_SOURCE_SELECTIVITY")
+    let max_source_selectivity: f64 = crate::util::env::var("WB_SIP_MAX_SOURCE_SELECTIVITY")
         .ok()
         .and_then(|s| s.parse().ok())
         .filter(|value: &f64| value.is_finite() && *value > 0.0 && *value <= 1.0)
@@ -328,7 +327,7 @@ pub(crate) fn propagate_sideways_dimension_filters(db: &Database, select: &mut S
 }
 
 /// Drop any `db.` prefix the qualification pass put on a table name —
-/// the alias mydb's column resolver matches against in WHERE qualifiers
+/// the alias wodenbase's column resolver matches against in WHERE qualifiers
 /// is the unqualified form. e.g. `"tpch.customer"` → `"customer"`.
 pub(super) fn sip_short_table_name(qualified: &str) -> String {
     qualified
@@ -528,7 +527,7 @@ pub(super) fn sip_expr_has_subquery(expr: &Expr) -> bool {
 ///   SELECT nation.n_nationkey
 ///   FROM   region INNER JOIN nation ON nation.n_regionkey = region.r_regionkey
 ///   WHERE  region.r_name = 'ASIA'
-/// Single-level form matches what users hand-write and what mydb's
+/// Single-level form matches what users hand-write and what wodenbase's
 /// IN-subquery HashSet / IndexInLookup machinery handles cleanly.
 pub(super) fn build_sip_subquery(
     path: &[SipStep],

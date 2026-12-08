@@ -1856,7 +1856,7 @@ fn boolean_prefix_wildcard_scores_matched_rows() {
 }
 
 /// P0-A: the tokenizer config in effect at CREATE time must be captured
-/// in the index, so that changing MYDB_FT_* between restarts can never
+/// in the index, so that changing WB_FT_* between restarts can never
 /// silently break searches over historical postings. We can't easily
 /// change env inside a test, but we can verify queries still work after
 /// a close/reopen — the load path uses the persisted meta.

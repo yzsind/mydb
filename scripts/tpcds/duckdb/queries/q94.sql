@@ -1,4 +1,4 @@
--- TPC-DS Query 94 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 94 (adapted for DuckDB from the wodenbase suite)
 select
    count(distinct ws_order_number) as "order count"
   ,sum(ws_ext_ship_cost) as "total shipping cost"

@@ -221,8 +221,8 @@ fn metadata_naming_new_names_are_exclusive_and_have_comments() {
         "AI_CONNECTIONS",
         "AI_SECRETS",
         "AI_RUNTIME_STATUS",
-        "MYDB_PLAN_CACHE",
-        "MYDB_XA_RECOVER",
+        "WB_PLAN_CACHE",
+        "WB_XA_RECOVER",
     ] {
         let sql = format!("SELECT * FROM information_schema.{old}");
         assert_eq!(
@@ -233,15 +233,15 @@ fn metadata_naming_new_names_are_exclusive_and_have_comments() {
             "{sql}"
         );
     }
-    let columns = query(&engine, &mut session, "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME LIKE 'MYDB\\_%'");
+    let columns = query(&engine, &mut session, "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME LIKE 'WB\\_%'");
     assert!(!columns.rows.is_empty());
     assert!(columns
         .rows
         .iter()
         .all(|row| !row[2].to_display_string().is_empty()));
-    let exact = query(&engine, &mut session, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='information_schema' AND BINARY TABLE_NAME='MYDB_CACHES'");
-    assert_eq!(exact.rows, vec![vec![Value::String("MYDB_CACHES".into())]]);
-    assert!(query(&engine, &mut session, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='information_schema' AND BINARY TABLE_NAME='mydb_caches'").rows.is_empty());
+    let exact = query(&engine, &mut session, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='information_schema' AND BINARY TABLE_NAME='WB_CACHES'");
+    assert_eq!(exact.rows, vec![vec![Value::String("WB_CACHES".into())]]);
+    assert!(query(&engine, &mut session, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='information_schema' AND BINARY TABLE_NAME='wb_caches'").rows.is_empty());
 }
 
 #[test]

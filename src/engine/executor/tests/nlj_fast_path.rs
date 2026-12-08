@@ -1,13 +1,13 @@
 //! Executor-level NLJ fast-path regressions:
 //!
 //! 1. Runtime equality NLJ-to-hash switching in execute_nested_loop_join, while the
-//!    plan remains NestedLoopJoin. MYDB_NLJ_HASH on/off must have identical results,
+//!    plan remains NestedLoopJoin. WB_NLJ_HASH on/off must have identical results,
 //!    covering Inner/Left/Right, NULL three-valued logic,
 //!    equality plus nonequality residuals, and cross-type INT/DECIMAL equality.
 //! 2. Naive from_rows pair evaluation compiles conditions first and materializes only matches.
 //!    Nonequality predicates cannot extract hash keys and exercise this path against hand calculations.
 //!
-//! MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS=0 lets small tables trigger switching;
+//! WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS=0 lets small tables trigger switching;
 //! with_test_env provides thread-local overrides without affecting parallel tests.
 
 use super::support::query_sorted_rows as sorted_rows;
@@ -49,13 +49,13 @@ fn setup_join_tables(engine: &StorageQueryEngine) {
 /// is the correctness oracle.
 fn assert_nlj_hash_differential(engine: &StorageQueryEngine, sql: &str) {
     let fast = with_test_env(
-        &[("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0"))],
+        &[("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0"))],
         || sorted_rows(engine, sql),
     );
     let naive = with_test_env(
         &[
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-            ("MYDB_NLJ_HASH", Some("off")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+            ("WB_NLJ_HASH", Some("off")),
         ],
         || sorted_rows(engine, sql),
     );
@@ -190,7 +190,7 @@ fn nlj_pair_eval_non_equi_condition_matches_expected() {
 }
 
 /// WS-N8: legacy NLJ executions/pairs_compared/pairs_kept counters must increase
-/// when MYDB_NLJ_HASH=off and MYDB_NLJ_BLOCK=off select the old per-pair
+/// when WB_NLJ_HASH=off and WB_NLJ_BLOCK=off select the old per-pair
 /// from_rows path; kept must not exceed compared.
 #[test]
 fn nlj_pairs_counters_advance_on_naive_path() {
@@ -202,9 +202,9 @@ fn nlj_pairs_counters_advance_on_naive_path() {
 
     with_test_env(
         &[
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-            ("MYDB_NLJ_HASH", Some("off")),
-            ("MYDB_NLJ_BLOCK", Some("off")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+            ("WB_NLJ_HASH", Some("off")),
+            ("WB_NLJ_BLOCK", Some("off")),
         ],
         || {
             // Nonequality prevents hash-key extraction, forcing the from_rows loop.
@@ -235,9 +235,9 @@ fn nlj_block_path_matches_legacy_and_counters_advance() {
 
     let baseline = with_test_env(
         &[
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-            ("MYDB_NLJ_HASH", Some("off")),
-            ("MYDB_NLJ_BLOCK", Some("off")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+            ("WB_NLJ_HASH", Some("off")),
+            ("WB_NLJ_BLOCK", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -245,8 +245,8 @@ fn nlj_block_path_matches_legacy_and_counters_advance() {
     let before = native_result_batch_hits();
     let blocked = with_test_env(
         &[
-            ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-            ("MYDB_NLJ_HASH", Some("off")),
+            ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+            ("WB_NLJ_HASH", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -257,7 +257,7 @@ fn nlj_block_path_matches_legacy_and_counters_advance() {
     );
 }
 
-/// WS-N2: force outer parallel fan-out with MYDB_NLJ_OUTER_PARALLEL_THRESHOLD=0;
+/// WS-N2: force outer parallel fan-out with WB_NLJ_OUTER_PARALLEL_THRESHOLD=0;
 /// results must match serial blocks for every join form.
 #[test]
 fn nlj_block_outer_parallel_matches_serial() {
@@ -281,19 +281,19 @@ fn nlj_block_outer_parallel_matches_serial() {
     for sql in sqls {
         let serial = with_test_env(
             &[
-                ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-                ("MYDB_NLJ_HASH", Some("off")),
-                ("MYDB_NLJ_OUTER_PARALLELISM", Some("1")),
+                ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+                ("WB_NLJ_HASH", Some("off")),
+                ("WB_NLJ_OUTER_PARALLELISM", Some("1")),
             ],
             || sorted_rows(&engine, sql),
         );
 
         let parallel = with_test_env(
             &[
-                ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-                ("MYDB_NLJ_HASH", Some("off")),
-                ("MYDB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("0")),
-                ("MYDB_NLJ_OUTER_PARALLELISM", Some("4")),
+                ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+                ("WB_NLJ_HASH", Some("off")),
+                ("WB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("0")),
+                ("WB_NLJ_OUTER_PARALLELISM", Some("4")),
             ],
             || sorted_rows(&engine, sql),
         );
@@ -328,16 +328,16 @@ fn nlj_block_path_all_join_types_match_legacy() {
     for sql in sqls {
         let off = with_test_env(
             &[
-                ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-                ("MYDB_NLJ_HASH", Some("off")),
-                ("MYDB_NLJ_BLOCK", Some("off")),
+                ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+                ("WB_NLJ_HASH", Some("off")),
+                ("WB_NLJ_BLOCK", Some("off")),
             ],
             || sorted_rows(&engine, sql),
         );
         let on = with_test_env(
             &[
-                ("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
-                ("MYDB_NLJ_HASH", Some("off")),
+                ("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0")),
+                ("WB_NLJ_HASH", Some("off")),
             ],
             || sorted_rows(&engine, sql),
         );
@@ -353,7 +353,7 @@ fn nlj_hash_fast_path_increments_counter() {
 
     let before = native_result_batch_hits();
     with_test_env(
-        &[("MYDB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0"))],
+        &[("WB_ADAPTIVE_JOIN_NLJ_MAX_COMPARISONS", Some("0"))],
         || {
             sorted_rows(
                 &engine,
@@ -418,8 +418,8 @@ fn hash_join_decimal_scale_and_type_mismatch_matches_nlj() {
 
 // ===================== WS-N3: vectorized block-major BNL differential tests =====================
 //
-// Compare MYDB_NLJ_BLOCK=off (legacy per-pair oracle),
-// MYDB_NLJ_VECTORIZE=off (row block-major), and default SIMD execution.
+// Compare WB_NLJ_BLOCK=off (legacy per-pair oracle),
+// WB_NLJ_VECTORIZE=off (row block-major), and default SIMD execution.
 // Test outer blocks contain eight rows; fixture sizes 41/23 exceed two blocks
 // and are not multiples of eight, covering partial boundaries. Production remains 64.
 // NL_JOIN forces NLJ to cover Eq/Ne and all nonequality operators end to end.
@@ -473,10 +473,10 @@ fn setup_bnl_tables(engine: &StorageQueryEngine) {
 }
 
 fn assert_bnl_three_way(engine: &StorageQueryEngine, sql: &str) {
-    let oracle = with_test_env(&[("MYDB_NLJ_BLOCK", Some("off"))], || {
+    let oracle = with_test_env(&[("WB_NLJ_BLOCK", Some("off"))], || {
         sorted_rows(engine, sql)
     });
-    let rowwise = with_test_env(&[("MYDB_NLJ_VECTORIZE", Some("off"))], || {
+    let rowwise = with_test_env(&[("WB_NLJ_VECTORIZE", Some("off"))], || {
         sorted_rows(engine, sql)
     });
     let vectorized = with_test_env(&[], || sorted_rows(engine, sql));
@@ -588,13 +588,13 @@ fn bnl_vectorized_parallel_matches_serial() {
     setup_bnl_tables(&engine);
     let sql = "SELECT /*+ NL_JOIN(bnl_a, bnl_b) */ bnl_a.id, bnl_b.id \
                FROM bnl_a JOIN bnl_b ON bnl_a.ai < bnl_b.bi";
-    let serial = with_test_env(&[("MYDB_NLJ_OUTER_PARALLELISM", Some("1"))], || {
+    let serial = with_test_env(&[("WB_NLJ_OUTER_PARALLELISM", Some("1"))], || {
         sorted_rows(&engine, sql)
     });
     let parallel = with_test_env(
         &[
-            ("MYDB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("0")),
-            ("MYDB_NLJ_OUTER_PARALLELISM", Some("4")),
+            ("WB_NLJ_OUTER_PARALLEL_THRESHOLD", Some("0")),
+            ("WB_NLJ_OUTER_PARALLELISM", Some("4")),
         ],
         || sorted_rows(&engine, sql),
     );

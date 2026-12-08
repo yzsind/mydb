@@ -1,9 +1,9 @@
 # SQL Operators and Expressions
 
 This document describes the SQL expressions, operators, evaluation rules, precedence, and
-common limitations currently executable in mydb. See
+common limitations currently executable in wodenbase. See
 [`function/README.md`](function/README.md) for the function index and
-[`data-types.md`](data-types.md) for type declarations and conversion boundaries. mydb targets
+[`data-types.md`](data-types.md) for type declarations and conversion boundaries. wodenbase targets
 MySQL 8.0.46 as its primary compatibility goal; unsupported forms return explicit errors and
 are never silently ignored. See the [Feature Overview](feature-overview.md) for release maturity.
 
@@ -144,7 +144,7 @@ strings can also take part in bit operations: `&`, `|`, and `^` require the same
 on both sides and compute byte by byte; binary string shifts keep the original byte width.
 Hexadecimal and bit literals retain unsigned semantics in bit contexts.
 
-One important difference between mydb and common C-style languages is that `^` has higher
+One important difference between wodenbase and common C-style languages is that `^` has higher
 precedence than `*`, `/`, `DIV`, `%`, and `MOD`:
 
 ```sql
@@ -262,7 +262,7 @@ collation; when either side is a binary string, the match is byte-exact. The res
 when either operand is `NULL`.
 
 `REGEXP` and `RLIKE` are synonyms that use the regex semantics of `REGEXP_LIKE`; `NOT REGEXP`
-and `NOT RLIKE` negate the result. MySQL 8.0 does not provide `ILIKE`, and mydb returns an
+and `NOT RLIKE` negate the result. MySQL 8.0 does not provide `ILIKE`, and wodenbase returns an
 explicit syntax error; for case-insensitive matching, choose a `_ci` collation, an explicit
 `COLLATE`, or `LOWER`/`UPPER`.
 

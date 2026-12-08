@@ -3,7 +3,7 @@
 //!
 //! Acceptance:
 //! inlj_mrr_chunk_shared_hits increases per chunk with default shared caching enabled.
-//! MYDB_INLJ_MRR_CHUNK_SHARED=off restores per-call local caches without increasing the counter.
+//! WB_INLJ_MRR_CHUNK_SHARED=off restores per-call local caches without increasing the counter.
 //! Both paths return identical results.
 
 use super::*;
@@ -67,7 +67,7 @@ fn mrr_chunk_shared_hits_advance_when_enabled() {
     let engine = open_test_engine(dir.path());
     setup_inlj_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, SQL)
     });
     assert!(!baseline.is_empty());
@@ -77,10 +77,10 @@ fn mrr_chunk_shared_hits_advance_when_enabled() {
         crate::engine::executor::select::plan::INLJ_MRR_CHUNK_SHARED_HITS.load(Ordering::Relaxed);
     let streamed = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("64")),
+            ("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("64")),
             // Force per-row execution to observe MRR cache hits; batching does not use those caches.
-            ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1000000")),
-            ("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
+            ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1000000")),
+            ("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
         ],
         || rows_of(&engine, SQL),
     );
@@ -101,7 +101,7 @@ fn mrr_chunk_shared_off_yields_same_result_and_counter_stays() {
     let engine = open_test_engine(dir.path());
     setup_inlj_chain_tables(&engine);
 
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_STREAM", Some("off"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_STREAM", Some("off"))], || {
         rows_of(&engine, SQL)
     });
 
@@ -109,10 +109,10 @@ fn mrr_chunk_shared_off_yields_same_result_and_counter_stays() {
         crate::engine::executor::select::plan::INLJ_MRR_CHUNK_SHARED_HITS.load(Ordering::Relaxed);
     let off = with_test_env(
         &[
-            ("MYDB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("64")),
-            ("MYDB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1000000")),
-            ("MYDB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
-            ("MYDB_INLJ_MRR_CHUNK_SHARED", Some("off")),
+            ("WB_HASH_JOIN_STREAM_INLJ_CHUNK", Some("64")),
+            ("WB_INLJ_BATCH_MIN_LEFT_ROWS", Some("1000000")),
+            ("WB_INLJ_BATCH_MIN_RIGHT_ROWS", Some("4294967295")),
+            ("WB_INLJ_MRR_CHUNK_SHARED", Some("off")),
         ],
         || rows_of(&engine, SQL),
     );

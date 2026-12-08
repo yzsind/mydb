@@ -1,5 +1,5 @@
-//! Process-wide mydb-native replication configuration, parsed from
-//! environment variables. Held by the global `MydbReplManager` so the
+//! Process-wide wodenbase-native replication configuration, parsed from
+//! environment variables. Held by the global `WbReplManager` so the
 //! sender/receiver subsystems can consult it without re-parsing.
 
 use std::path::PathBuf;
@@ -10,10 +10,10 @@ pub struct ReplConfig {
     pub auth_token: ReplAuthToken,
     /// Replication mode: `async` (default) or `semi_sync`.
     pub mode: ReplMode,
-    /// Master-side TCP bind: `MYDB_REPL_BIND_HOST` + `MYDB_REPL_PORT`.
+    /// Master-side TCP bind: `WB_REPL_BIND_HOST` + `WB_REPL_PORT`.
     pub bind_host: String,
     pub bind_port: u16,
-    /// Replica-side target: `MYDB_REPL_MASTER_HOST` + `MYDB_REPL_MASTER_PORT`.
+    /// Replica-side target: `WB_REPL_MASTER_HOST` + `WB_REPL_MASTER_PORT`.
     pub master_host: Option<String>,
     pub master_port: u16,
     /// Semi-sync wait-count threshold (number of replicas that must ack
@@ -86,8 +86,8 @@ impl ReplAuthToken {
     pub(crate) fn validate(&self) -> Result<(), crate::types::QueryError> {
         if self.0.len() < 16 || self.0.len() > 4096 {
             return Err(crate::storage::error(
-                crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
-                "native replication requires MYDB_REPL_AUTH_TOKEN (16..4096 bytes) on both peers",
+                crate::error::catalog::WB_ER_REPLICATION_SECURITY,
+                "native replication requires WB_REPL_AUTH_TOKEN (16..4096 bytes) on both peers",
             ));
         }
         Ok(())
@@ -174,7 +174,7 @@ impl ReplConfig {
     #[cfg(test)]
     pub(crate) fn test_defaults() -> Self {
         Self {
-            auth_token: "mydb-native-replication-test".into(),
+            auth_token: "wodenbase-native-replication-test".into(),
             ..Self::default()
         }
     }
@@ -184,43 +184,43 @@ impl ReplConfig {
             crate::error::catalog::ER_WRONG_VALUE_FOR_VAR
                 .error(format!("invalid native replication configuration: {name}"))
         };
-        for name in ["MYDB_REPL_PORT", "MYDB_REPL_MASTER_PORT"] {
+        for name in ["WB_REPL_PORT", "WB_REPL_MASTER_PORT"] {
             parse_env_u16(name).map_err(|_| invalid(name))?;
         }
         for name in [
-            "MYDB_REPL_SEMI_SYNC_WAIT_COUNT",
-            "MYDB_REPL_BOOTSTRAP_MAX_ATTEMPTS",
+            "WB_REPL_SEMI_SYNC_WAIT_COUNT",
+            "WB_REPL_BOOTSTRAP_MAX_ATTEMPTS",
         ] {
             parse_env_u32(name).map_err(|_| invalid(name))?;
         }
         for name in [
-            "MYDB_REPL_SEMI_SYNC_TIMEOUT_MS",
-            "MYDB_REPL_HEARTBEAT_MS",
-            "MYDB_REPL_RECONNECT_MS",
-            "MYDB_REPL_CHUNK_BYTES",
-            "MYDB_REPL_MAX_INFLIGHT_BYTES",
-            "MYDB_REPL_MAX_RETAINED_BYTES",
-            "MYDB_REPL_SLOT_TIMEOUT_MS",
-            "MYDB_REPL_MAX_CONNECTIONS",
-            "MYDB_REPL_MAX_BASE_BACKUPS",
-            "MYDB_REPL_APPLY_QUEUE_BYTES",
-            "MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT",
+            "WB_REPL_SEMI_SYNC_TIMEOUT_MS",
+            "WB_REPL_HEARTBEAT_MS",
+            "WB_REPL_RECONNECT_MS",
+            "WB_REPL_CHUNK_BYTES",
+            "WB_REPL_MAX_INFLIGHT_BYTES",
+            "WB_REPL_MAX_RETAINED_BYTES",
+            "WB_REPL_SLOT_TIMEOUT_MS",
+            "WB_REPL_MAX_CONNECTIONS",
+            "WB_REPL_MAX_BASE_BACKUPS",
+            "WB_REPL_APPLY_QUEUE_BYTES",
+            "WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT",
         ] {
             parse_env_u64(name).map_err(|_| invalid(name))?;
         }
-        if let Ok(value) = crate::util::env::var("MYDB_REPL_MODE") {
+        if let Ok(value) = crate::util::env::var("WB_REPL_MODE") {
             if ReplMode::parse(&value).is_none() {
-                return Err(invalid("MYDB_REPL_MODE"));
+                return Err(invalid("WB_REPL_MODE"));
             }
         }
-        if let Ok(value) = crate::util::env::var("MYDB_REPL_TLS_MODE") {
+        if let Ok(value) = crate::util::env::var("WB_REPL_TLS_MODE") {
             if ReplTlsMode::parse(&value).is_none() {
-                return Err(invalid("MYDB_REPL_TLS_MODE"));
+                return Err(invalid("WB_REPL_TLS_MODE"));
             }
         }
-        if let Ok(value) = crate::util::env::var("MYDB_REPL_AUTO_START") {
+        if let Ok(value) = crate::util::env::var("WB_REPL_AUTO_START") {
             if crate::util::env::parse_bool_with_short(&value).is_none() {
-                return Err(invalid("MYDB_REPL_AUTO_START"));
+                return Err(invalid("WB_REPL_AUTO_START"));
             }
         }
         Ok(Self::from_env())
@@ -228,89 +228,89 @@ impl ReplConfig {
 
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Ok(token) = crate::util::env::var("MYDB_REPL_AUTH_TOKEN") {
+        if let Ok(token) = crate::util::env::var("WB_REPL_AUTH_TOKEN") {
             cfg.auth_token = token.into();
         }
-        if let Ok(v) = crate::util::env::var("MYDB_REPL_MODE") {
+        if let Ok(v) = crate::util::env::var("WB_REPL_MODE") {
             if let Some(mode) = ReplMode::parse(&v) {
                 cfg.mode = mode;
             }
         }
-        if let Ok(v) = crate::util::env::var("MYDB_REPL_BIND_HOST") {
+        if let Ok(v) = crate::util::env::var("WB_REPL_BIND_HOST") {
             if !v.trim().is_empty() {
                 cfg.bind_host = v;
             }
         }
-        if let Ok(Some(v)) = parse_env_u16("MYDB_REPL_PORT") {
+        if let Ok(Some(v)) = parse_env_u16("WB_REPL_PORT") {
             cfg.bind_port = v;
         }
-        if let Ok(v) = crate::util::env::var("MYDB_REPL_MASTER_HOST") {
+        if let Ok(v) = crate::util::env::var("WB_REPL_MASTER_HOST") {
             let v = v.trim();
             if !v.is_empty() {
                 cfg.master_host = Some(v.to_string());
             }
         }
-        if let Ok(Some(v)) = parse_env_u16("MYDB_REPL_MASTER_PORT") {
+        if let Ok(Some(v)) = parse_env_u16("WB_REPL_MASTER_PORT") {
             cfg.master_port = v;
         }
-        if let Ok(Some(v)) = parse_env_u32("MYDB_REPL_SEMI_SYNC_WAIT_COUNT") {
+        if let Ok(Some(v)) = parse_env_u32("WB_REPL_SEMI_SYNC_WAIT_COUNT") {
             cfg.semi_sync_wait_count = v.max(1);
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_SEMI_SYNC_TIMEOUT_MS") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_SEMI_SYNC_TIMEOUT_MS") {
             cfg.semi_sync_timeout = Duration::from_millis(v.max(1));
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_HEARTBEAT_MS") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_HEARTBEAT_MS") {
             cfg.heartbeat = Duration::from_millis(v.max(1));
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_RECONNECT_MS") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_RECONNECT_MS") {
             cfg.reconnect_backoff = Duration::from_millis(v.max(1));
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_CHUNK_BYTES") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_CHUNK_BYTES") {
             cfg.chunk_bytes = (v as usize).clamp(
                 4096,
                 crate::repl::protocol::MAX_PAYLOAD_BYTES.saturating_sub(1024),
             );
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_MAX_INFLIGHT_BYTES") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_MAX_INFLIGHT_BYTES") {
             cfg.max_inflight_bytes = v.max(4096);
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_MAX_RETAINED_BYTES") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_MAX_RETAINED_BYTES") {
             cfg.max_retained_bytes = v;
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_SLOT_TIMEOUT_MS") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_SLOT_TIMEOUT_MS") {
             cfg.slot_timeout = Duration::from_millis(v.max(1));
         }
-        if let Ok(Some(v)) = parse_env_u32("MYDB_REPL_BOOTSTRAP_MAX_ATTEMPTS") {
+        if let Ok(Some(v)) = parse_env_u32("WB_REPL_BOOTSTRAP_MAX_ATTEMPTS") {
             cfg.bootstrap_max_attempts = v;
         }
-        if let Ok(v) = crate::util::env::var("MYDB_REPL_AUTO_START") {
+        if let Ok(v) = crate::util::env::var("WB_REPL_AUTO_START") {
             cfg.auto_start = parse_bool(&v);
         }
-        if let Ok(v) = crate::util::env::var("MYDB_REPL_TLS_MODE") {
+        if let Ok(v) = crate::util::env::var("WB_REPL_TLS_MODE") {
             if let Some(mode) = ReplTlsMode::parse(&v) {
                 cfg.tls_mode = mode;
             }
         }
-        cfg.tls_ca = crate::util::env::var("MYDB_REPL_TLS_CA")
+        cfg.tls_ca = crate::util::env::var("WB_REPL_TLS_CA")
             .ok()
             .map(PathBuf::from);
-        cfg.tls_cert = crate::util::env::var("MYDB_REPL_TLS_CERT")
+        cfg.tls_cert = crate::util::env::var("WB_REPL_TLS_CERT")
             .ok()
             .map(PathBuf::from);
-        cfg.tls_key = crate::util::env::var("MYDB_REPL_TLS_KEY")
+        cfg.tls_key = crate::util::env::var("WB_REPL_TLS_KEY")
             .ok()
             .map(PathBuf::from);
-        cfg.tls_server_name = crate::util::env::var("MYDB_REPL_TLS_SERVER_NAME").ok();
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_MAX_CONNECTIONS") {
+        cfg.tls_server_name = crate::util::env::var("WB_REPL_TLS_SERVER_NAME").ok();
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_MAX_CONNECTIONS") {
             cfg.max_connections = (v as usize).clamp(1, 1024);
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_MAX_BASE_BACKUPS") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_MAX_BASE_BACKUPS") {
             cfg.max_base_backups = (v as usize).clamp(1, 16);
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_APPLY_QUEUE_BYTES") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_APPLY_QUEUE_BYTES") {
             cfg.apply_queue_bytes = (v as usize).clamp(64 * 1024, 1024 * 1024 * 1024);
         }
-        if let Ok(Some(v)) = parse_env_u64("MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT") {
+        if let Ok(Some(v)) = parse_env_u64("WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT") {
             cfg.base_backup_disk_reserve_pct = v.min(90) as u8;
         }
         // The current IO→blocking-apply handoff is deliberately one chunk
@@ -389,7 +389,7 @@ mod tests {
 #[test]
 fn audit_zero_semi_sync_timeout_is_clamped() {
     let config = crate::util::env::with_vars(
-        &[("MYDB_REPL_SEMI_SYNC_TIMEOUT_MS", Some("0"))],
+        &[("WB_REPL_SEMI_SYNC_TIMEOUT_MS", Some("0"))],
         ReplConfig::from_env,
     );
     assert_eq!(config.semi_sync_timeout, Duration::from_millis(1));
@@ -414,7 +414,7 @@ mod release_audit_tests {
 fn release1106_disk_reserve_does_not_wrap() {
     for value in ["256", "306", "18446744073709551615"] {
         let cfg = crate::util::env::with_vars(
-            &[("MYDB_REPL_BASE_BACKUP_DISK_RESERVE_PCT", Some(value))],
+            &[("WB_REPL_BASE_BACKUP_DISK_RESERVE_PCT", Some(value))],
             ReplConfig::from_env,
         );
         assert_eq!(cfg.base_backup_disk_reserve_pct, 90);

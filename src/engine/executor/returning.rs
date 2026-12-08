@@ -153,7 +153,7 @@ impl ReturningProjector {
             .enumerate()
             .map(|(idx, col)| {
                 let mut col = col.clone();
-                col.name = format!("__mydb_returning_old_{idx}");
+                col.name = format!("__wb_returning_old_{idx}");
                 col.nullable |= matches!(default_image, DefaultImage::New);
                 col
             })
@@ -164,7 +164,7 @@ impl ReturningProjector {
             .enumerate()
             .map(|(idx, col)| {
                 let mut col = col.clone();
-                col.name = format!("__mydb_returning_new_{idx}");
+                col.name = format!("__wb_returning_new_{idx}");
                 col.nullable |= matches!(default_image, DefaultImage::Old);
                 col
             })
@@ -178,8 +178,8 @@ impl ReturningProjector {
             match item {
                 SelectItem::Wildcard => {
                     let prefix = match default_image {
-                        DefaultImage::Old => "__mydb_returning_old_",
-                        DefaultImage::New => "__mydb_returning_new_",
+                        DefaultImage::Old => "__wb_returning_old_",
+                        DefaultImage::New => "__wb_returning_new_",
                     };
                     for (idx, col) in table.iter_select_columns() {
                         projection.push(SelectItem::Expr {
@@ -208,8 +208,8 @@ impl ReturningProjector {
                         ));
                     };
                     let prefix = match image {
-                        DefaultImage::Old => "__mydb_returning_old_",
-                        DefaultImage::New => "__mydb_returning_new_",
+                        DefaultImage::Old => "__wb_returning_old_",
+                        DefaultImage::New => "__wb_returning_new_",
                     };
                     for (idx, col) in table.iter_select_columns() {
                         projection.push(SelectItem::Expr {
@@ -226,8 +226,8 @@ impl ReturningProjector {
                         || (target_alias.is_none() && name.eq_ignore_ascii_case(&table.name))) =>
                 {
                     let prefix = match default_image {
-                        DefaultImage::Old => "__mydb_returning_old_",
-                        DefaultImage::New => "__mydb_returning_new_",
+                        DefaultImage::Old => "__wb_returning_old_",
+                        DefaultImage::New => "__wb_returning_new_",
                     };
                     for (idx, col) in table.iter_select_columns() {
                         projection.push(SelectItem::Expr {
@@ -272,8 +272,8 @@ impl ReturningProjector {
             let image_index = column
                 .source
                 .org_name
-                .strip_prefix("__mydb_returning_old_")
-                .or_else(|| column.source.org_name.strip_prefix("__mydb_returning_new_"))
+                .strip_prefix("__wb_returning_old_")
+                .or_else(|| column.source.org_name.strip_prefix("__wb_returning_new_"))
                 .and_then(|suffix| suffix.parse::<usize>().ok());
             if let Some(source) = image_index.and_then(|index| table.columns.get(index)) {
                 column.source.org_name = source.name.clone();
@@ -454,8 +454,8 @@ fn rewrite_image_refs(
             };
             let idx = table.column_index(&column)?;
             let prefix = match image {
-                DefaultImage::Old => "__mydb_returning_old_",
-                DefaultImage::New => "__mydb_returning_new_",
+                DefaultImage::Old => "__wb_returning_old_",
+                DefaultImage::New => "__wb_returning_new_",
             };
             *expr = Expr::Identifier(format!("{prefix}{idx}"));
         }

@@ -464,7 +464,7 @@ def arguments():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=4837)
     parser.add_argument("--user", default="root")
-    parser.add_argument("--password", default=os.getenv("MYDB_PASSWORD", "root"))
+    parser.add_argument("--password", default=os.getenv("WB_PASSWORD", "root"))
     parser.add_argument("--scales", type=lambda s: numbers(s), default=[1000, 10000])
     parser.add_argument("--branches", type=lambda s: numbers(s), default=[2, 4, 8])
     parser.add_argument("--candidates", type=lambda s: numbers(s), default=[20, 200, 2000])

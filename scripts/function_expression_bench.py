@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible MySQL/mydb function and expression comparison.
+"""Reproducible MySQL/wodenbase function and expression comparison.
 
 All generated data belongs under /tmp/mydb. The Rust tools-feature worker uses
 the same protocol and result-draining code for both servers. See --help.
@@ -196,15 +196,15 @@ def make_inventory(directory):
         unavailable = (
             "Internal metadata helper; outside the user-visible SQL expression interface."
             if internal
-            else "No comparable mydb callable in the frozen registry; unsupported/absent functionality is not assigned a speedup."
+            else "No comparable wodenbase callable in the frozen registry; unsupported/absent functionality is not assigned a speedup."
         )
         items.append(
             dict(
                 item,
                 source="mysql80",
-                mydb_registered=target in registered,
+                wb_registered=target in registered,
                 cases=ids,
-                disposition="workload" if ids else "missing_mydb_or_special_syntax",
+                disposition="workload" if ids else "missing_wb_or_special_syntax",
                 reason="" if ids else unavailable,
             )
         )
@@ -212,12 +212,12 @@ def make_inventory(directory):
         ids = by_name.get(name, [])
         external = name.startswith(("HTTP_", "AI_"))
         if not ids and not external:
-            raise RuntimeError(f"unaccounted mydb function: {name}")
+            raise RuntimeError(f"unaccounted wodenbase function: {name}")
         items.append(
             dict(
                 name=name,
-                source="mydb_registry",
-                mydb_registered=True,
+                source="wb_registry",
+                wb_registered=True,
                 cases=ids,
                 disposition="external_dependency" if external else "workload",
                 reason=(
@@ -454,7 +454,7 @@ def prepare(args):
             )
             require_ok(endpoint.execute(DDL, timeout=600))
             date = "DATE_ADD(CAST('2020-01-01 00:00:00.123456' AS DATETIME(6)),INTERVAL id SECOND)"
-            text = "IF(id%10=0,NULL,CONCAT('  Mydb',id%1000,',数据库,',REPEAT('x',id%3*32),'  '))"
+            text = "IF(id%10=0,NULL,CONCAT('  Wb',id%1000,',数据库,',REPEAT('x',id%3*32),'  '))"
             sql = f"""INSERT INTO bench SELECT id,IF(id%10=0,NULL,id%2001-1000),id%1000000,
             CAST((id%2001-1000)*0.125 AS DECIMAL(20,6)),(id%2001-1000)*0.125e0,
             {text},CAST(CONCAT('binary-',id%1000) AS BINARY),{date},CAST({date} AS CHAR),
@@ -882,8 +882,8 @@ def run(args, validate_only=False):
         timestamp=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     )
     # Freeze actual executable and data identities, not just the Git commit.
-    binary = args.worker.parent / "mydb"
-    context["mydb_binary_sha256"] = (
+    binary = args.worker.parent / "wodenbase"
+    context["wb_binary_sha256"] = (
         None if context["engine_binaries"]
         else digest_file(binary) if binary.exists() else None
     )
@@ -906,7 +906,7 @@ def run(args, validate_only=False):
             "repeats",
             "warmup",
             "worker_sha256",
-            "mydb_binary_sha256",
+            "wb_binary_sha256",
             "modes",
             "prepared",
             "skip_invalid",
@@ -1337,7 +1337,7 @@ def report(args):
                         metric=metric,
                         correctness=correct,
                         **summary,
-                        mysql_over_mydb=ratio,
+                        mysql_over_wodenbase=ratio,
                         parallel_evidence=(
                             parallel_evidence(result["engines"][name].get("plan"), name)
                             if result["engines"][name].get("plan")
@@ -1376,19 +1376,19 @@ def report(args):
     text = [
         f"# 函数与表达式 {context['rows']:,} 行性能对照（{context['timestamp'][:10]}）",
         "",
-        f"完成 {len(results)}/{len(manifest['cases'])} 个用例；清单包含 {manifest['registered_count']} 个 mydb 注册/文档函数及 {manifest['official_count']} 个 MySQL 官方函数/运算符条目。",
+        f"完成 {len(results)}/{len(manifest['cases'])} 个用例；清单包含 {manifest['registered_count']} 个 wodenbase 注册/文档函数及 {manifest['official_count']} 个 MySQL 官方函数/运算符条目。",
         "",
-        f"主输入表 {context['rows']:,} 行（lookup 辅助表 10 行）；单客户端；查询期限{budget_label}；预热 {context['warmup']} 次，测量 {context['repeats']} 次。MySQL 8.0.46 串行与 mydb 串行、请求并行度 2 比较。",
+        f"主输入表 {context['rows']:,} 行（lookup 辅助表 10 行）；单客户端；查询期限{budget_label}；预热 {context['warmup']} 次，测量 {context['repeats']} 次。MySQL 8.0.46 串行与 wodenbase 串行、请求并行度 2 比较。",
         "",
         "完整 SQL 时间包含协议和结果解码。ANALYZE 是带观测开销、抑制原结果传输的独立执行；statement 指该执行的 Performance Schema 整句时间，不能视为纯函数时间。",
         "",
-        f"正确性状态（包含两端及 mydb 内部对照）：`{dict(statuses)}`。",
+        f"正确性状态（包含两端及 wodenbase 内部对照）：`{dict(statuses)}`。",
         "",
         "## 分类别结果",
         "",
-        f"仅结果匹配且 {context['repeats']} 次测量均成功的项目计算倍数。倍数为 MySQL/mydb，中位数大于 1 表示 mydb 更快。sys 映射函数单独分组。",
+        f"仅结果匹配且 {context['repeats']} 次测量均成功的项目计算倍数。倍数为 MySQL/wodenbase，中位数大于 1 表示 wodenbase 更快。sys 映射函数单独分组。",
         "",
-        "| 类别 | mydb 模式 | 口径 | 有效项 | mydb 更快 | mydb 更慢 | 倍数中位数 |",
+        "| 类别 | wodenbase 模式 | 口径 | 有效项 | wodenbase 更快 | wodenbase 更慢 | 倍数中位数 |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
 
@@ -1400,10 +1400,10 @@ def report(args):
         return category, row["engine"], row["metric"]
 
     for (category, engine, metric), group in itertools.groupby(
-        sorted([r for r in rows if r["mysql_over_mydb"] is not None], key=category_key),
+        sorted([r for r in rows if r["mysql_over_wodenbase"] is not None], key=category_key),
         key=category_key,
     ):
-        ratios = [r["mysql_over_mydb"] for r in group]
+        ratios = [r["mysql_over_wodenbase"] for r in group]
         text.append(
             f"| {category} | {engine} | {metric} | {len(ratios)} | {sum(x>1 for x in ratios)} | {sum(x<1 for x in ratios)} | {statistics.median(ratios):.3f} |"
         )
@@ -1513,7 +1513,7 @@ def main():
     if args.command == "inventory":
         manifest = make_inventory(args.directory)
         print(
-            f"{len(manifest['cases'])} workloads; {manifest['registered_count']} mydb functions; {manifest['official_count']} MySQL reference entries"
+            f"{len(manifest['cases'])} workloads; {manifest['registered_count']} wodenbase functions; {manifest['official_count']} MySQL reference entries"
         )
     elif args.command == "prepare":
         prepare(args)

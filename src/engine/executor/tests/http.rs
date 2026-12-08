@@ -28,7 +28,7 @@ impl Mock {
         let path = policy.path().join("http-policy.json");
         let origin = format!("http://127.0.0.1:{port}");
         let mut allowed = vec![origin.clone()];
-        if let Ok(previous) = crate::util::env::var("MYDB_HTTP_LOCAL_CONFIG") {
+        if let Ok(previous) = crate::util::env::var("WB_HTTP_LOCAL_CONFIG") {
             if let Ok(bytes) = std::fs::read(previous) {
                 if let Ok(value) = serde_json::from_slice::<Json>(&bytes) {
                     if let Some(origins) = value["egress"]["allowed_origins"].as_array() {
@@ -42,7 +42,7 @@ impl Mock {
             }
         }
         std::fs::write(&path,json!({"version":1,"egress":{"allowed_origins":allowed,"allow_plaintext_origins":allowed,"private_destinations":["127.0.0.1/32"]}}).to_string()).unwrap();
-        let egress = crate::util::env::scoped_vars(&[("MYDB_HTTP_LOCAL_CONFIG", path.to_str())]);
+        let egress = crate::util::env::scoped_vars(&[("WB_HTTP_LOCAL_CONFIG", path.to_str())]);
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -363,7 +363,7 @@ fn http_audit_rate_exhaustion_fails_fast_without_sending() {
     s.current_user_is_system = false;
     s.internal_system_session = false;
     crate::util::env::with_vars(
-        &[("MYDB_HTTP_LOCAL_CONFIG", Some(policy.to_str().unwrap()))],
+        &[("WB_HTTP_LOCAL_CONFIG", Some(policy.to_str().unwrap()))],
         || {
             let sql = format!("SELECT HTTP_GET('{}')", m.url("/echo"));
             for _ in 0..2 {
@@ -801,7 +801,7 @@ fn http_send_budget_is_shared_by_rows_and_nested_routines() {
         .unwrap();
     e.execute("CREATE FUNCTION quota_http(p TEXT) RETURNS JSON RETURN HTTP_GET(p)")
         .unwrap();
-    crate::util::env::with_vars(&[("MYDB_HTTP_MAX_CALLS_PER_STATEMENT", Some("2"))], || {
+    crate::util::env::with_vars(&[("WB_HTTP_MAX_CALLS_PER_STATEMENT", Some("2"))], || {
         let err = e
             .execute(&format!("SELECT quota_http('{u}') FROM quota_rows"))
             .unwrap_err();
@@ -1043,7 +1043,7 @@ fn http_top_level_batch_statements_have_independent_send_budgets() {
     let dir = temp();
     let e = open_test_engine(dir.path());
     let u = m.url("/echo");
-    crate::util::env::with_vars(&[("MYDB_HTTP_MAX_CALLS_PER_STATEMENT", Some("1"))], || {
+    crate::util::env::with_vars(&[("WB_HTTP_MAX_CALLS_PER_STATEMENT", Some("1"))], || {
         e.execute(&format!(
             "SELECT HTTP_GET('{u}'); SELECT HTTP_GET('{u}'); SELECT HTTP_GET('{u}')"
         ))
@@ -1147,7 +1147,7 @@ fn audit1106_http_default_private_egress_is_denied_before_send() {
     let mock = Mock::new();
     let dir = temp();
     let engine = open_test_engine(dir.path());
-    crate::util::env::with_vars(&[("MYDB_HTTP_LOCAL_CONFIG", None)], || {
+    crate::util::env::with_vars(&[("WB_HTTP_LOCAL_CONFIG", None)], || {
         let err = engine
             .execute(&format!("SELECT HTTP_GET('{}')", mock.url("/echo")))
             .unwrap_err();

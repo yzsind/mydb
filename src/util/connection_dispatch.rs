@@ -261,14 +261,14 @@ fn affinity_targets(count: usize, allowed: &[usize], enabled: bool) -> Vec<Optio
 }
 
 fn worker_cpu_targets(count: usize) -> io::Result<Vec<Option<usize>>> {
-    let mode = crate::util::env::var("MYDB_TOKIO_AFFINITY").unwrap_or_else(|_| "auto".into());
+    let mode = crate::util::env::var("WB_TOKIO_AFFINITY").unwrap_or_else(|_| "auto".into());
     let enabled = match mode.trim() {
         value if value.eq_ignore_ascii_case("auto") => true,
         value if value.eq_ignore_ascii_case("off") => false,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "MYDB_TOKIO_AFFINITY must be auto or off",
+                "WB_TOKIO_AFFINITY must be auto or off",
             ))
         }
     };
@@ -573,7 +573,7 @@ impl Dispatcher {
         let owned_drain = Arc::clone(&drain);
         let (ready, result) = mpsc::sync_channel(1);
         let controller = thread::Builder::new()
-            .name("mydb-dispatch".into())
+            .name("wodenbase-dispatch".into())
             .spawn(move || {
                 let (started, results) = mpsc::channel();
                 let mut threads = Vec::with_capacity(count);
@@ -583,7 +583,7 @@ impl Dispatcher {
                     let started = started.clone();
                     let cpu = cpus[index];
                     match thread::Builder::new()
-                        .name(format!("mydb-net-{index}"))
+                        .name(format!("wodenbase-net-{index}"))
                         .stack_size(crate::util::blocking_pool::worker_stack_size())
                         .spawn(move || worker_main(worker, load, messages, on_start, started, cpu))
                     {

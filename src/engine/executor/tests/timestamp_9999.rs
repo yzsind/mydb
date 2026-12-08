@@ -1,4 +1,4 @@
-//! Product regressions for mydb's extended UTC TIMESTAMP domain.
+//! Product regressions for wodenbase's extended UTC TIMESTAMP domain.
 use super::*;
 
 fn rows(engine: &StorageQueryEngine, session: &mut SessionContext, sql: &str) -> Vec<Vec<Value>> {

@@ -3,13 +3,13 @@
 //! Every cache keeps its own native counters (lock-free atomics or its
 //! own guard); this module is a read-side aggregator — one row per
 //! cache, one shape for all of them — feeding
-//! `information_schema.MYDB_CACHES` and the cache section of
-//! `SHOW ENGINE MYDB STATUS`. It deliberately does NOT own any cache
+//! `information_schema.WB_CACHES` and the cache section of
+//! `SHOW ENGINE WB STATUS`. It deliberately does NOT own any cache
 //! lifecycle: registration happens through each cache's existing global
 //! accessor, so there is no new lock on any hot path.
 //!
 //! Buffer-pool / storage-side caches are not listed here — they report
-//! through `SHOW ENGINE MYDB STATUS`'s storage section with far richer
+//! through `SHOW ENGINE WB STATUS`'s storage section with far richer
 //! detail (per-kind residency, dirty ratios, prefetch efficiency).
 
 /// Ownership of the reported byte estimate, independent of cache hit counters.
@@ -80,7 +80,7 @@ impl CacheStatsRow {
 }
 
 /// Snapshot every registered cache. Order is stable (grouped by layer)
-/// so `information_schema.MYDB_CACHES` reads consistently.
+/// so `information_schema.WB_CACHES` reads consistently.
 pub fn collect() -> Vec<CacheStatsRow> {
     let mut rows = Vec::with_capacity(8);
 

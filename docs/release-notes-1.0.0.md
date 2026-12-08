@@ -1,5 +1,10 @@
 # MyDB 1.0.0 — Public Preview
 
+> Historical release: this page describes MyDB before the wodenbase rename.
+> Its commands, configuration names and physical formats apply to that release.
+> For this checkout, use [current source changes](current-source.md) and the
+> [namespace and storage boundary](wodenbase-renaming.md).
+
 MyDB is a general-purpose database written in Rust for mixed transactional and
 analytical workloads, with MySQL-compatible access and native AI retrieval.
 This is the first product release from the new MyDB repository.

@@ -1,4 +1,4 @@
-//! Generated MySQL catalog plus the hand-maintained MYDB extension range.
+//! Generated MySQL catalog plus the hand-maintained WB extension range.
 
 use super::{ErrorDomain, ErrorSpec};
 
@@ -11,134 +11,106 @@ pub const MYSQL80_ERROR_MESSAGE_ELEMENTS_URL: &str =
 pub const MYSQL80_SERVER_ERROR_REFERENCE_URL: &str =
     "https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html";
 
-pub const MYDB_ER_INVALID_VECTOR_VALUE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_INVALID_VECTOR_VALUE: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50001,
     *b"22018",
-    "MYDB_ER_INVALID_VECTOR_VALUE",
+    "WB_ER_INVALID_VECTOR_VALUE",
 );
-pub const MYDB_ER_VECTOR_DIMENSION_MISMATCH: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_VECTOR_DIMENSION_MISMATCH: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50002,
     *b"22023",
-    "MYDB_ER_VECTOR_DIMENSION_MISMATCH",
+    "WB_ER_VECTOR_DIMENSION_MISMATCH",
 );
-pub const MYDB_WARN_VECTOR_FALLBACK: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50003,
-    *b"01000",
-    "MYDB_WARN_VECTOR_FALLBACK",
-);
-pub const MYDB_ER_SEQUENCE_EXISTS: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50010,
-    *b"42S01",
-    "MYDB_ER_SEQUENCE_EXISTS",
-);
-pub const MYDB_ER_SEQUENCE_NOT_FOUND: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_WARN_VECTOR_FALLBACK: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50003, *b"01000", "WB_WARN_VECTOR_FALLBACK");
+pub const WB_ER_SEQUENCE_EXISTS: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50010, *b"42S01", "WB_ER_SEQUENCE_EXISTS");
+pub const WB_ER_SEQUENCE_NOT_FOUND: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50011,
     *b"42S02",
-    "MYDB_ER_SEQUENCE_NOT_FOUND",
+    "WB_ER_SEQUENCE_NOT_FOUND",
 );
-pub const MYDB_ER_SEQUENCE_LIMIT_REACHED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_SEQUENCE_LIMIT_REACHED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50012,
     *b"22003",
-    "MYDB_ER_SEQUENCE_LIMIT_REACHED",
+    "WB_ER_SEQUENCE_LIMIT_REACHED",
 );
-pub const MYDB_ER_SEQUENCE_VALUE_UNDEFINED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_SEQUENCE_VALUE_UNDEFINED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50013,
     *b"55000",
-    "MYDB_ER_SEQUENCE_VALUE_UNDEFINED",
+    "WB_ER_SEQUENCE_VALUE_UNDEFINED",
 );
-pub const MYDB_ER_INVALID_SEQUENCE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50014,
-    *b"22023",
-    "MYDB_ER_INVALID_SEQUENCE",
-);
-pub const MYDB_ER_SEQUENCE_CONTEXT_UNSUPPORTED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_INVALID_SEQUENCE: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50014, *b"22023", "WB_ER_INVALID_SEQUENCE");
+pub const WB_ER_SEQUENCE_CONTEXT_UNSUPPORTED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50015,
     *b"0A000",
-    "MYDB_ER_SEQUENCE_CONTEXT_UNSUPPORTED",
+    "WB_ER_SEQUENCE_CONTEXT_UNSUPPORTED",
 );
-pub const MYDB_ER_UNDO_RETENTION_EXHAUSTED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_UNDO_RETENTION_EXHAUSTED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50020,
     *b"HY000",
-    "MYDB_ER_UNDO_RETENTION_EXHAUSTED",
+    "WB_ER_UNDO_RETENTION_EXHAUSTED",
 );
-pub const MYDB_WARN_UNDO_CAPACITY: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50022,
-    *b"01000",
-    "MYDB_WARN_UNDO_CAPACITY",
-);
-pub const MYDB_ER_UNDO_TXN_LIMIT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50021,
-    *b"HY000",
-    "MYDB_ER_UNDO_TXN_LIMIT",
-);
-pub const MYDB_ER_ROLE_CHANGE_BLOCKED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_WARN_UNDO_CAPACITY: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50022, *b"01000", "WB_WARN_UNDO_CAPACITY");
+pub const WB_ER_UNDO_TXN_LIMIT: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50021, *b"HY000", "WB_ER_UNDO_TXN_LIMIT");
+pub const WB_ER_ROLE_CHANGE_BLOCKED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50030,
     *b"55000",
-    "MYDB_ER_ROLE_CHANGE_BLOCKED",
+    "WB_ER_ROLE_CHANGE_BLOCKED",
 );
-pub const MYDB_ER_REPLICATION_STATE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50031,
-    *b"HY000",
-    "MYDB_ER_REPLICATION_STATE",
-);
-pub const MYDB_ER_REPLICATION_DIVERGED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_REPLICATION_STATE: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50031, *b"HY000", "WB_ER_REPLICATION_STATE");
+pub const WB_ER_REPLICATION_DIVERGED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50032,
     *b"HY000",
-    "MYDB_ER_REPLICATION_DIVERGED",
+    "WB_ER_REPLICATION_DIVERGED",
 );
-pub const MYDB_ER_REPLICATION_SECURITY: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_REPLICATION_SECURITY: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50033,
     *b"28000",
-    "MYDB_ER_REPLICATION_SECURITY",
+    "WB_ER_REPLICATION_SECURITY",
 );
-pub const MYDB_ER_BASE_BACKUP_FAILED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_BASE_BACKUP_FAILED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50034,
     *b"HY000",
-    "MYDB_ER_BASE_BACKUP_FAILED",
+    "WB_ER_BASE_BACKUP_FAILED",
 );
-pub const MYDB_ER_BACKUP_FAILED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50035, *b"HY000", "MYDB_ER_BACKUP_FAILED");
-pub const MYDB_ER_SYSTEM_TIME_TOO_OLD: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_BACKUP_FAILED: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50035, *b"HY000", "WB_ER_BACKUP_FAILED");
+pub const WB_ER_SYSTEM_TIME_TOO_OLD: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50040,
     *b"HY000",
-    "MYDB_ER_SYSTEM_TIME_TOO_OLD",
+    "WB_ER_SYSTEM_TIME_TOO_OLD",
 );
-pub const MYDB_ER_SYSTEM_TIME_SCHEMA_CHANGED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_SYSTEM_TIME_SCHEMA_CHANGED: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50041,
     *b"HY000",
-    "MYDB_ER_SYSTEM_TIME_SCHEMA_CHANGED",
+    "WB_ER_SYSTEM_TIME_SCHEMA_CHANGED",
 );
-pub const MYDB_ER_INVALID_SYSTEM_TIME: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+pub const WB_ER_INVALID_SYSTEM_TIME: ErrorSpec = ErrorSpec::new(
+    ErrorDomain::Wb,
     50042,
     *b"22007",
-    "MYDB_ER_INVALID_SYSTEM_TIME",
+    "WB_ER_INVALID_SYSTEM_TIME",
 );
-pub const MYDB_ER_SNAPSHOT_TOO_OLD: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50043,
-    *b"HY000",
-    "MYDB_ER_SNAPSHOT_TOO_OLD",
-);
+pub const WB_ER_SNAPSHOT_TOO_OLD: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50043, *b"HY000", "WB_ER_SNAPSHOT_TOO_OLD");
 
 pub const CR_CONN_HOST_ERROR: ErrorSpec = ErrorSpec::new(
     ErrorDomain::MysqlClient,
@@ -150,129 +122,113 @@ pub const CR_SERVER_LOST: ErrorSpec =
     ErrorSpec::new(ErrorDomain::MysqlClient, 2013, *b"HY000", "CR_SERVER_LOST");
 
 pub const ER_AI_ACCESS_DENIED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50050, *b"42000", "ER_AI_ACCESS_DENIED");
+    ErrorSpec::new(ErrorDomain::Wb, 50050, *b"42000", "ER_AI_ACCESS_DENIED");
 pub const ER_AI_BUDGET_EXCEEDED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50051, *b"HY000", "ER_AI_BUDGET_EXCEEDED");
+    ErrorSpec::new(ErrorDomain::Wb, 50051, *b"HY000", "ER_AI_BUDGET_EXCEEDED");
 pub const ER_AI_CREDENTIAL_UNAVAILABLE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50052,
     *b"HY000",
     "ER_AI_CREDENTIAL_UNAVAILABLE",
 );
 pub const ER_AI_DIMENSION_MISMATCH: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50053,
     *b"HY000",
     "ER_AI_DIMENSION_MISMATCH",
 );
 pub const ER_AI_DISABLED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50054, *b"HY000", "ER_AI_DISABLED");
+    ErrorSpec::new(ErrorDomain::Wb, 50054, *b"HY000", "ER_AI_DISABLED");
 pub const ER_AI_EGRESS_DENIED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50055, *b"42000", "ER_AI_EGRESS_DENIED");
+    ErrorSpec::new(ErrorDomain::Wb, 50055, *b"42000", "ER_AI_EGRESS_DENIED");
 pub const ER_AI_ENCRYPTION_KEY_INVALID: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50056,
     *b"HY000",
     "ER_AI_ENCRYPTION_KEY_INVALID",
 );
 pub const ER_AI_ENCRYPTION_KEY_MISSING: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50057,
     *b"HY000",
     "ER_AI_ENCRYPTION_KEY_MISSING",
 );
 pub const ER_AI_INCOMPLETE: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50058, *b"HY000", "ER_AI_INCOMPLETE");
-pub const ER_AI_INVALID_ARGUMENT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50059,
-    *b"22023",
-    "ER_AI_INVALID_ARGUMENT",
-);
-pub const ER_AI_INVALID_RESPONSE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50060,
-    *b"HY000",
-    "ER_AI_INVALID_RESPONSE",
-);
+    ErrorSpec::new(ErrorDomain::Wb, 50058, *b"HY000", "ER_AI_INCOMPLETE");
+pub const ER_AI_INVALID_ARGUMENT: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50059, *b"22023", "ER_AI_INVALID_ARGUMENT");
+pub const ER_AI_INVALID_RESPONSE: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50060, *b"HY000", "ER_AI_INVALID_RESPONSE");
 pub const ER_AI_MODEL_NOT_FOUND: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50061, *b"HY000", "ER_AI_MODEL_NOT_FOUND");
+    ErrorSpec::new(ErrorDomain::Wb, 50061, *b"HY000", "ER_AI_MODEL_NOT_FOUND");
 pub const ER_AI_OUTPUT_SCHEMA: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50062, *b"HY000", "ER_AI_OUTPUT_SCHEMA");
+    ErrorSpec::new(ErrorDomain::Wb, 50062, *b"HY000", "ER_AI_OUTPUT_SCHEMA");
 pub const ER_AI_QUEUE_FULL: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50063, *b"HY000", "ER_AI_QUEUE_FULL");
+    ErrorSpec::new(ErrorDomain::Wb, 50063, *b"HY000", "ER_AI_QUEUE_FULL");
 pub const ER_AI_REFUSED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50064, *b"HY000", "ER_AI_REFUSED");
+    ErrorSpec::new(ErrorDomain::Wb, 50064, *b"HY000", "ER_AI_REFUSED");
 pub const ER_AI_SECRET_DECRYPT_FAILED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50065,
     *b"HY000",
     "ER_AI_SECRET_DECRYPT_FAILED",
 );
 pub const ER_AI_TIMEOUT: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50066, *b"HY000", "ER_AI_TIMEOUT");
+    ErrorSpec::new(ErrorDomain::Wb, 50066, *b"HY000", "ER_AI_TIMEOUT");
 pub const ER_AI_UNSUPPORTED_CONTEXT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50067,
     *b"0A000",
     "ER_AI_UNSUPPORTED_CONTEXT",
 );
 pub const ER_AI_UPSTREAM: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50068, *b"HY000", "ER_AI_UPSTREAM");
+    ErrorSpec::new(ErrorDomain::Wb, 50068, *b"HY000", "ER_AI_UPSTREAM");
 pub const ER_AI_UPSTREAM_AUTH: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50069, *b"HY000", "ER_AI_UPSTREAM_AUTH");
+    ErrorSpec::new(ErrorDomain::Wb, 50069, *b"HY000", "ER_AI_UPSTREAM_AUTH");
 pub const ER_AI_UPSTREAM_ERROR: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50070, *b"HY000", "ER_AI_UPSTREAM_ERROR");
-pub const ER_AI_WRONG_MODEL_KIND: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50071,
-    *b"HY000",
-    "ER_AI_WRONG_MODEL_KIND",
-);
+    ErrorSpec::new(ErrorDomain::Wb, 50070, *b"HY000", "ER_AI_UPSTREAM_ERROR");
+pub const ER_AI_WRONG_MODEL_KIND: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50071, *b"HY000", "ER_AI_WRONG_MODEL_KIND");
 
 pub const ER_AI_CIRCUIT_OPEN: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50090, *b"HY000", "ER_AI_CIRCUIT_OPEN");
+    ErrorSpec::new(ErrorDomain::Wb, 50090, *b"HY000", "ER_AI_CIRCUIT_OPEN");
 
 pub const ER_AI_KEY_ROTATION_INCOMPLETE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50091,
     *b"HY000",
     "ER_AI_KEY_ROTATION_INCOMPLETE",
 );
 
-pub const ER_AI_REPLAY_FORBIDDEN: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50092,
-    *b"HY000",
-    "ER_AI_REPLAY_FORBIDDEN",
-);
+pub const ER_AI_REPLAY_FORBIDDEN: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50092, *b"HY000", "ER_AI_REPLAY_FORBIDDEN");
 
-pub const MYDB_ER_RECYCLEBIN: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50140, *b"HY000", "MYDB_ER_RECYCLEBIN");
+pub const WB_ER_RECYCLEBIN: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50140, *b"HY000", "WB_ER_RECYCLEBIN");
 
-pub const MYDB_ERROR_SPECS: &[ErrorSpec] = &[
-    MYDB_ER_INVALID_VECTOR_VALUE,
-    MYDB_ER_VECTOR_DIMENSION_MISMATCH,
-    MYDB_WARN_VECTOR_FALLBACK,
-    MYDB_ER_SEQUENCE_EXISTS,
-    MYDB_ER_SEQUENCE_NOT_FOUND,
-    MYDB_ER_SEQUENCE_LIMIT_REACHED,
-    MYDB_ER_SEQUENCE_VALUE_UNDEFINED,
-    MYDB_ER_INVALID_SEQUENCE,
-    MYDB_ER_SEQUENCE_CONTEXT_UNSUPPORTED,
-    MYDB_ER_UNDO_RETENTION_EXHAUSTED,
-    MYDB_ER_UNDO_TXN_LIMIT,
-    MYDB_WARN_UNDO_CAPACITY,
-    MYDB_ER_ROLE_CHANGE_BLOCKED,
-    MYDB_ER_REPLICATION_STATE,
-    MYDB_ER_REPLICATION_DIVERGED,
-    MYDB_ER_REPLICATION_SECURITY,
-    MYDB_ER_BASE_BACKUP_FAILED,
-    MYDB_ER_BACKUP_FAILED,
-    MYDB_ER_SYSTEM_TIME_TOO_OLD,
-    MYDB_ER_SYSTEM_TIME_SCHEMA_CHANGED,
-    MYDB_ER_INVALID_SYSTEM_TIME,
-    MYDB_ER_SNAPSHOT_TOO_OLD,
+pub const WB_ERROR_SPECS: &[ErrorSpec] = &[
+    WB_ER_INVALID_VECTOR_VALUE,
+    WB_ER_VECTOR_DIMENSION_MISMATCH,
+    WB_WARN_VECTOR_FALLBACK,
+    WB_ER_SEQUENCE_EXISTS,
+    WB_ER_SEQUENCE_NOT_FOUND,
+    WB_ER_SEQUENCE_LIMIT_REACHED,
+    WB_ER_SEQUENCE_VALUE_UNDEFINED,
+    WB_ER_INVALID_SEQUENCE,
+    WB_ER_SEQUENCE_CONTEXT_UNSUPPORTED,
+    WB_ER_UNDO_RETENTION_EXHAUSTED,
+    WB_ER_UNDO_TXN_LIMIT,
+    WB_WARN_UNDO_CAPACITY,
+    WB_ER_ROLE_CHANGE_BLOCKED,
+    WB_ER_REPLICATION_STATE,
+    WB_ER_REPLICATION_DIVERGED,
+    WB_ER_REPLICATION_SECURITY,
+    WB_ER_BASE_BACKUP_FAILED,
+    WB_ER_BACKUP_FAILED,
+    WB_ER_SYSTEM_TIME_TOO_OLD,
+    WB_ER_SYSTEM_TIME_SCHEMA_CHANGED,
+    WB_ER_INVALID_SYSTEM_TIME,
+    WB_ER_SNAPSHOT_TOO_OLD,
     ER_AI_ACCESS_DENIED,
     ER_AI_BUDGET_EXCEEDED,
     ER_AI_CREDENTIAL_UNAVAILABLE,
@@ -298,7 +254,7 @@ pub const MYDB_ERROR_SPECS: &[ErrorSpec] = &[
     ER_AI_CIRCUIT_OPEN,
     ER_AI_KEY_ROTATION_INCOMPLETE,
     ER_AI_REPLAY_FORBIDDEN,
-    MYDB_ER_RECYCLEBIN,
+    WB_ER_RECYCLEBIN,
 ];
 
 pub fn lookup_by_code(code: u16) -> Option<&'static ErrorSpec> {
@@ -307,10 +263,10 @@ pub fn lookup_by_code(code: u16) -> Option<&'static ErrorSpec> {
         .ok()
         .map(|idx| &MYSQL80_46_ERROR_SPECS[idx])
         .or_else(|| {
-            MYDB_ERROR_SPECS
+            WB_ERROR_SPECS
                 .binary_search_by_key(&code, |spec| spec.code.get())
                 .ok()
-                .map(|idx| &MYDB_ERROR_SPECS[idx])
+                .map(|idx| &WB_ERROR_SPECS[idx])
         })
 }
 
@@ -318,7 +274,7 @@ pub fn lookup_by_code(code: u16) -> Option<&'static ErrorSpec> {
 pub fn lookup_by_symbol(symbol: &str) -> Option<&'static ErrorSpec> {
     MYSQL80_46_ERROR_SPECS
         .iter()
-        .chain(MYDB_ERROR_SPECS)
+        .chain(WB_ERROR_SPECS)
         .find(|spec| spec.symbol == symbol)
 }
 
@@ -344,9 +300,9 @@ mod tests {
     }
 
     #[test]
-    fn mydb_range_is_reserved_and_disjoint() {
+    fn wb_range_is_reserved_and_disjoint() {
         let mut codes = HashSet::new();
-        for spec in MYDB_ERROR_SPECS {
+        for spec in WB_ERROR_SPECS {
             assert!((50000..=50999).contains(&spec.code.get()));
             assert!(codes.insert(spec.code.get()));
             assert!(lookup_by_code(spec.code.get()).is_some());
@@ -358,85 +314,75 @@ mod tests {
 }
 
 pub const ER_HTTP_INVALID_ARGUMENT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50100,
     *b"22023",
     "ER_HTTP_INVALID_ARGUMENT",
 );
 
 pub const ER_HTTP_ACCESS_DENIED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50101, *b"42000", "ER_HTTP_ACCESS_DENIED");
+    ErrorSpec::new(ErrorDomain::Wb, 50101, *b"42000", "ER_HTTP_ACCESS_DENIED");
 
 pub const ER_HTTP_DISABLED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50102, *b"HY000", "ER_HTTP_DISABLED");
+    ErrorSpec::new(ErrorDomain::Wb, 50102, *b"HY000", "ER_HTTP_DISABLED");
 
 pub const ER_HTTP_EGRESS_DENIED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50103, *b"42000", "ER_HTTP_EGRESS_DENIED");
+    ErrorSpec::new(ErrorDomain::Wb, 50103, *b"42000", "ER_HTTP_EGRESS_DENIED");
 
-pub const ER_HTTP_BUDGET_EXCEEDED: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50104,
-    *b"HY000",
-    "ER_HTTP_BUDGET_EXCEEDED",
-);
+pub const ER_HTTP_BUDGET_EXCEEDED: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50104, *b"HY000", "ER_HTTP_BUDGET_EXCEEDED");
 
 pub const ER_HTTP_QUEUE_FULL: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50105, *b"HY000", "ER_HTTP_QUEUE_FULL");
+    ErrorSpec::new(ErrorDomain::Wb, 50105, *b"HY000", "ER_HTTP_QUEUE_FULL");
 
-pub const ER_HTTP_DNS: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50106, *b"HY000", "ER_HTTP_DNS");
+pub const ER_HTTP_DNS: ErrorSpec = ErrorSpec::new(ErrorDomain::Wb, 50106, *b"HY000", "ER_HTTP_DNS");
 
 pub const ER_HTTP_CONNECT: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50107, *b"HY000", "ER_HTTP_CONNECT");
+    ErrorSpec::new(ErrorDomain::Wb, 50107, *b"HY000", "ER_HTTP_CONNECT");
 
-pub const ER_HTTP_TLS: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50108, *b"HY000", "ER_HTTP_TLS");
+pub const ER_HTTP_TLS: ErrorSpec = ErrorSpec::new(ErrorDomain::Wb, 50108, *b"HY000", "ER_HTTP_TLS");
 
 pub const ER_HTTP_TIMEOUT: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50109, *b"HY000", "ER_HTTP_TIMEOUT");
+    ErrorSpec::new(ErrorDomain::Wb, 50109, *b"HY000", "ER_HTTP_TIMEOUT");
 
 pub const ER_HTTP_INVALID_RESPONSE: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50110,
     *b"HY000",
     "ER_HTTP_INVALID_RESPONSE",
 );
 
 pub const ER_HTTP_TRANSPORT: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50111, *b"HY000", "ER_HTTP_TRANSPORT");
+    ErrorSpec::new(ErrorDomain::Wb, 50111, *b"HY000", "ER_HTTP_TRANSPORT");
 
 pub const ER_HTTP_UNSUPPORTED_CONTEXT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50112,
     *b"HY000",
     "ER_HTTP_UNSUPPORTED_CONTEXT",
 );
 
 pub const ER_HTTP_REPLAY_FORBIDDEN: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50113,
     *b"HY000",
     "ER_HTTP_REPLAY_FORBIDDEN",
 );
 
 pub const ER_HTTP_RATE_LIMITED: ErrorSpec =
-    ErrorSpec::new(ErrorDomain::MyDb, 50114, *b"HY000", "ER_HTTP_RATE_LIMITED");
+    ErrorSpec::new(ErrorDomain::Wb, 50114, *b"HY000", "ER_HTTP_RATE_LIMITED");
 
 /// Row security violations are never downgraded by IGNORE.
 pub const ER_ROW_SECURITY_VIOLATION: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50130,
     *b"42501",
     "ER_ROW_SECURITY_VIOLATION",
 );
-pub const ER_ROW_SECURITY_POLICY: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
-    50131,
-    *b"42000",
-    "ER_ROW_SECURITY_POLICY",
-);
+pub const ER_ROW_SECURITY_POLICY: ErrorSpec =
+    ErrorSpec::new(ErrorDomain::Wb, 50131, *b"42000", "ER_ROW_SECURITY_POLICY");
 pub const ER_ROW_SECURITY_SNAPSHOT_CONFLICT: ErrorSpec = ErrorSpec::new(
-    ErrorDomain::MyDb,
+    ErrorDomain::Wb,
     50132,
     *b"40001",
     "ER_ROW_SECURITY_SNAPSHOT_CONFLICT",

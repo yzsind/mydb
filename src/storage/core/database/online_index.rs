@@ -1028,7 +1028,7 @@ impl Database {
         if let Some(index) = indexes.first_mut().filter(|index| replacement.is_some() && !index.primary) {
             let mut ordinal = 0;
             loop {
-                let name = format!("__mydb_scope_{}_{ordinal}", ddl_txn.txn_id);
+                let name = format!("__wb_scope_{}_{ordinal}", ddl_txn.txn_id);
                 if !source.indexes.iter().any(|current| current.name.eq_ignore_ascii_case(&name)) {
                     index.name = name;
                     break;

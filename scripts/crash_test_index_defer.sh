@@ -8,7 +8,7 @@
 #   eager, once buffered — must leave byte-identical logical state.
 set -euo pipefail
 PORT="${PORT:-13362}"
-BIN="${BIN:-target/release/mydb}"
+BIN="${BIN:-target/release/wodenbase}"
 THREADS="${THREADS:-8}"
 run_secs="${RUN_SECS:-6}"
 ROWS="${ROWS:-20000}"
@@ -34,7 +34,7 @@ import socket, sys
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", int(sys.argv[1])))
 CHECK_PORT
-  env "$@" MYDB_ROOT_PASSWORD=root MYDB_DATA_DIR="$dd" MYDB_DURABILITY=strict \
+  env "$@" WB_ROOT_PASSWORD=root WB_DATA_DIR="$dd" WB_DURABILITY=strict \
     $BIN --host 127.0.0.1 --port $PORT --data-dir "$dd" --slow-sql-ms 100000 \
     >"$WORK/server.log" 2>&1 &
   SRV_BGPID=$!
@@ -96,7 +96,7 @@ consistency() {
 echo "############ TEST 1: crash (kill -9) under buffering ############"
 DD="$WORK/crash"
 rm -rf "$DD"; mkdir -p "$DD"
-start_srv "$DD" MYDB_WAL_TXN_BUFFER=1 || exit 1
+start_srv "$DD" WB_WAL_TXN_BUFFER=1 || exit 1
 seed "$DD"
 echo "seeded $ROWS rows; pre-crash consistency:"; consistency
 # Concurrent committed index-mutating load DIRECTLY on t (each UPDATE changes the
@@ -116,7 +116,7 @@ for p in ${CLPIDS[@]+"${CLPIDS[@]}"}; do kill "$p" 2>/dev/null; done
 for p in ${CLPIDS[@]+"${CLPIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
 CLPIDS=()
 echo ">>> reopen (recovery) under buffering"
-start_srv "$DD" MYDB_WAL_TXN_BUFFER=1 || exit 1
+start_srv "$DD" WB_WAL_TXN_BUFFER=1 || exit 1
 echo "post-recovery consistency:"; consistency
 stop_srv_graceful
 
@@ -141,13 +141,13 @@ digest() { myq -N -e "SELECT COUNT(*), SUM(k), MIN(k), MAX(k),
                              SUM(CAST(CRC32(CONCAT(id,':',k)) AS UNSIGNED)) FROM t"; }
 
 DDE="$WORK/eager"; rm -rf "$DDE"; mkdir -p "$DDE"
-start_srv "$DDE" MYDB_WAL_TXN_BUFFER=0 || exit 1
+start_srv "$DDE" WB_WAL_TXN_BUFFER=0 || exit 1
 seed "$DDE"; det_workload
 D_EAGER=$(digest); idx_e=$(myq -N -e "SELECT COUNT(*),COALESCE(SUM(k),0) FROM t WHERE k BETWEEN -2147483648 AND 2147483647")
 stop_srv_graceful
 
 DDB="$WORK/buffered"; rm -rf "$DDB"; mkdir -p "$DDB"
-start_srv "$DDB" MYDB_WAL_TXN_BUFFER=1 || exit 1
+start_srv "$DDB" WB_WAL_TXN_BUFFER=1 || exit 1
 seed "$DDB"; det_workload
 D_BUF=$(digest); idx_b=$(myq -N -e "SELECT COUNT(*),COALESCE(SUM(k),0) FROM t WHERE k BETWEEN -2147483648 AND 2147483647")
 stop_srv_graceful

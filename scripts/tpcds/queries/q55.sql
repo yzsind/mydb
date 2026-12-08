@@ -1,4 +1,4 @@
--- TPC-DS Query 55 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 55 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  i_brand_id brand_id, i_brand brand,
      sum(ss_ext_sales_price) ext_price
  from date_dim, store_sales, item

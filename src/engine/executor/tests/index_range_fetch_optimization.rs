@@ -7,7 +7,7 @@
 //! CHAR/VARCHAR/TEXT into its safe set.
 //! P1-2: read_row_columns_many_with_handle fallback combines one heap.read(),
 //! page-batched decoding, and second-stage visibility checks.
-//! P1-1: default MYDB_MRR_SORT expands RID windows according to work-area grants,
+//! P1-1: default WB_MRR_SORT expands RID windows according to work-area grants,
 //! reads by (page_id, slot), then restores index order; explicit off is the oracle.
 //!
 //! These paths occur in OLTP point/range lookups and INLJ inners of chained analytical joins;
@@ -281,13 +281,13 @@ fn mrr_default_on_preserves_forward_and_reverse_limit_order() {
     engine.execute("ANALYZE TABLE t").unwrap();
 
     let sql = "SELECT id FROM t FORCE INDEX (idx_bucket) WHERE bucket BETWEEN 5 AND 25";
-    let off = with_test_env(&[("MYDB_MRR_SORT", Some("0"))], || {
+    let off = with_test_env(&[("WB_MRR_SORT", Some("0"))], || {
         match engine.execute(sql).unwrap() {
             QueryResponse::ResultSet(result) => result.rows,
             other => panic!("expected result set, got {other:?}"),
         }
     });
-    let on = with_test_env(&[("MYDB_MRR_SORT", None)], || {
+    let on = with_test_env(&[("WB_MRR_SORT", None)], || {
         match engine.execute(sql).unwrap() {
             QueryResponse::ResultSet(result) => result.rows,
             other => panic!("expected result set, got {other:?}"),
@@ -297,13 +297,13 @@ fn mrr_default_on_preserves_forward_and_reverse_limit_order() {
 
     let reverse_sql = "SELECT id FROM t FORCE INDEX (idx_bucket) \
                        WHERE bucket BETWEEN 5 AND 25 ORDER BY bucket DESC LIMIT 50";
-    let reverse_off = with_test_env(&[("MYDB_MRR_SORT", Some("off"))], || {
+    let reverse_off = with_test_env(&[("WB_MRR_SORT", Some("off"))], || {
         match engine.execute(reverse_sql).unwrap() {
             QueryResponse::ResultSet(result) => result.rows,
             other => panic!("expected result set, got {other:?}"),
         }
     });
-    let reverse_on = with_test_env(&[("MYDB_MRR_SORT", None)], || {
+    let reverse_on = with_test_env(&[("WB_MRR_SORT", None)], || {
         match engine.execute(reverse_sql).unwrap() {
             QueryResponse::ResultSet(result) => result.rows,
             other => panic!("expected result set, got {other:?}"),

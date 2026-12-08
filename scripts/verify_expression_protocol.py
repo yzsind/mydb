@@ -57,8 +57,8 @@ def main():
     args = parser.parse_args()
     database = "expr_protocol_" + uuid.uuid4().hex[:12]
     records = []
-    with pymysql.connect(host="127.0.0.1", port=args.port, user=os.environ.get("MYDB_TEST_USER", "root"),
-                         password=os.environ.get("MYDB_TEST_PASSWORD", "root"),
+    with pymysql.connect(host="127.0.0.1", port=args.port, user=os.environ.get("WB_TEST_USER", "root"),
+                         password=os.environ.get("WB_TEST_PASSWORD", "root"),
                          charset="utf8mb4", autocommit=True, read_timeout=30) as connection:
         cur = connection.cursor()
         cur.execute(f"CREATE DATABASE `{database}`")

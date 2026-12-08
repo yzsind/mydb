@@ -1,4 +1,4 @@
-//! P1-C3 phase 2 — mydb-replica-diff.
+//! P1-C3 phase 2 — wodenbase-replica-diff.
 //!
 //! Compare master and replica state by running `CHECKSUM TABLE` on
 //! both ends and reporting tables whose checksums differ. The
@@ -7,7 +7,7 @@
 //! `O(rows scanned once per side)` instead of dumping both sides.
 //!
 //! Usage:
-//!   mydb-replica-diff \
+//!   wodenbase-replica-diff \
 //!     --source 'host=127.0.0.1 port=3306 user=root pw=root db=test' \
 //!     --replica 'host=127.0.0.1 port=3307 user=root pw=root db=test' \
 //!     [--tables t1,t2,t3]
@@ -47,7 +47,7 @@ fn main() {
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {
-            eprintln!("mydb-replica-diff: {msg}");
+            eprintln!("wodenbase-replica-diff: {msg}");
             print_usage();
             process::exit(2);
         }
@@ -56,14 +56,14 @@ fn main() {
     let source_pool = match build_pool(&args.source) {
         Ok(p) => p,
         Err(err) => {
-            eprintln!("mydb-replica-diff: connect source: {err}");
+            eprintln!("wodenbase-replica-diff: connect source: {err}");
             process::exit(2);
         }
     };
     let replica_pool = match build_pool(&args.replica) {
         Ok(p) => p,
         Err(err) => {
-            eprintln!("mydb-replica-diff: connect replica: {err}");
+            eprintln!("wodenbase-replica-diff: connect replica: {err}");
             process::exit(2);
         }
     };
@@ -72,7 +72,7 @@ fn main() {
         match discover_tables(&source_pool, &args.source.database) {
             Ok(t) => t,
             Err(err) => {
-                eprintln!("mydb-replica-diff: discover tables: {err}");
+                eprintln!("wodenbase-replica-diff: discover tables: {err}");
                 process::exit(2);
             }
         }
@@ -81,24 +81,27 @@ fn main() {
     };
 
     if tables.is_empty() {
-        eprintln!("mydb-replica-diff: no tables to compare");
+        eprintln!("wodenbase-replica-diff: no tables to compare");
         process::exit(0);
     }
 
-    eprintln!("mydb-replica-diff: comparing {} table(s)", tables.len());
+    eprintln!(
+        "wodenbase-replica-diff: comparing {} table(s)",
+        tables.len()
+    );
     let started = Instant::now();
 
     let source_checksums = match checksum_all(&source_pool, &tables) {
         Ok(m) => m,
         Err(err) => {
-            eprintln!("mydb-replica-diff: checksum source: {err}");
+            eprintln!("wodenbase-replica-diff: checksum source: {err}");
             process::exit(2);
         }
     };
     let replica_checksums = match checksum_all(&replica_pool, &tables) {
         Ok(m) => m,
         Err(err) => {
-            eprintln!("mydb-replica-diff: checksum replica: {err}");
+            eprintln!("wodenbase-replica-diff: checksum replica: {err}");
             process::exit(2);
         }
     };
@@ -188,7 +191,7 @@ fn checksum_all(
         {
             Ok(r) => r,
             Err(err) => {
-                eprintln!("mydb-replica-diff: CHECKSUM TABLE {table} failed: {err}");
+                eprintln!("wodenbase-replica-diff: CHECKSUM TABLE {table} failed: {err}");
                 out.insert(table.clone(), None);
                 continue;
             }
@@ -299,7 +302,7 @@ fn parse_endpoint(spec: &str) -> Result<Endpoint, String> {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mydb-replica-diff \\
+        "Usage: wodenbase-replica-diff \\
    --source 'host=H port=N user=U pw=W db=D' \\
    --replica 'host=H port=N user=U pw=W db=D' \\
   [--tables t1,t2,t3]\n\
@@ -325,11 +328,11 @@ mod tests {
 
     #[test]
     fn parse_endpoint_defaults_to_localhost_root() {
-        let ep = parse_endpoint("db=mydb").unwrap();
+        let ep = parse_endpoint("db=wodenbase").unwrap();
         assert_eq!(ep.host, "127.0.0.1");
         assert_eq!(ep.port, 3306);
         assert_eq!(ep.user, "root");
-        assert_eq!(ep.database, "mydb");
+        assert_eq!(ep.database, "wodenbase");
     }
 
     #[test]

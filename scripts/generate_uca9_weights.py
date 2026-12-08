@@ -30,8 +30,8 @@ for key, ws in singles:
     out += struct.pack("<IIH", key[0], len(weights), len(ws))
     weights += ws
 out += b"".join(struct.pack("<H", w) for w in weights)
-Path("src/charset_uca9_primary.bin").write_bytes(out)
-f = Path("src/charset_uca9.rs")
+Path("crates/wodenbase-charset/src/charset_uca9_primary.bin").write_bytes(out)
+f = Path("crates/wodenbase-charset/src/charset_uca9.rs")
 f.write_text(
     """//! Unicode 9.0 DUCET primary weights for utf8mb4_0900_ai_ci.
 //! Generated from https://www.unicode.org/Public/UCA/9.0.0/allkeys.txt.
@@ -93,4 +93,4 @@ pub(super) fn primary(value: &str) -> Vec<u8> {
 )
 print(len(singles), len(multis), len(out))
 
-subprocess.run(["rustfmt", "--edition", "2021", "src/charset_uca9.rs"], check=True)
+subprocess.run(["rustfmt", "--edition", "2021", str(f)], check=True)

@@ -36,7 +36,7 @@ fn stopword_set() -> &'static HashSet<&'static str> {
     SET.get_or_init(|| DEFAULT_STOPWORDS.iter().copied().collect())
 }
 
-/// Tokenizer configuration. Global defaults come from the `MYDB_FT_*` environment variables (process-level, cached on first access);
+/// Tokenizer configuration. Global defaults come from the `WB_FT_*` environment variables (process-level, cached on first access);
 /// some fields (e.g. `ngram_size`) can be overridden per index by index metadata.
 #[derive(Debug, Clone)]
 pub struct TokenizerConfig {
@@ -52,19 +52,19 @@ pub struct TokenizerConfig {
 }
 
 impl TokenizerConfig {
-    /// Read a configuration from the `MYDB_FT_*` environment variables (bypassing the global cache, for easy test overrides).
+    /// Read a configuration from the `WB_FT_*` environment variables (bypassing the global cache, for easy test overrides).
     pub fn from_env() -> Self {
         TokenizerConfig {
-            min_token_size: parse_env_usize("MYDB_FT_MIN_TOKEN_SIZE", 3).max(1),
-            max_token_size: parse_env_usize("MYDB_FT_MAX_TOKEN_SIZE", 84).max(1),
-            ngram_size: parse_env_usize("MYDB_FT_NGRAM_SIZE", 2).max(1),
-            use_stopwords: parse_env_bool("MYDB_FT_STOPWORDS", true),
+            min_token_size: parse_env_usize("WB_FT_MIN_TOKEN_SIZE", 3).max(1),
+            max_token_size: parse_env_usize("WB_FT_MAX_TOKEN_SIZE", 84).max(1),
+            ngram_size: parse_env_usize("WB_FT_NGRAM_SIZE", 2).max(1),
+            use_stopwords: parse_env_bool("WB_FT_STOPWORDS", true),
             preserve_case: false,
         }
     }
 }
 
-/// Process-level global default configuration (`MYDB_FT_*`, cached on first access).
+/// Process-level global default configuration (`WB_FT_*`, cached on first access).
 pub fn global_config() -> &'static TokenizerConfig {
     static CFG: OnceLock<TokenizerConfig> = OnceLock::new();
     CFG.get_or_init(TokenizerConfig::from_env)
@@ -216,7 +216,7 @@ pub fn build_tokenizer(parser_name: &str, ngram_size: Option<usize>) -> Box<dyn 
 }
 
 /// Build a tokenizer from the index's persisted `FulltextMeta`. Any field that is `None` falls back
-/// to the global `MYDB_FT_*` defaults (legacy-index compatibility); otherwise the value snapshotted
+/// to the global `WB_FT_*` defaults (legacy-index compatibility); otherwise the value snapshotted
 /// at DDL time in the meta is used. This is the entry the query and DML maintenance paths **must** go through — one shared set of rules keeps inverted items byte-identical.
 pub fn build_tokenizer_from_meta(
     meta: &crate::storage::schema::FulltextMeta,

@@ -27,11 +27,11 @@ impl ZoneMapMaintenanceHandle {
             return Self::disabled();
         }
         let recycle_db = Arc::clone(&db);
-        let recyclebin_worker = BackgroundWorker::spawn("mydb-recycle-bin", move |shutdown| {
+        let recyclebin_worker = BackgroundWorker::spawn("wodenbase-recycle-bin", move |shutdown| {
             crate::util::thread_priority::lower_current_thread_priority();
             let _reclaim = super::executor::mem_budget::ReclaimDatabaseScope::enter(&recycle_db);
             while !shutdown.is_requested() {
-                let interval = recycle_db.recyclebin_variable("mydb_recyclebin_gc_interval_ms");
+                let interval = recycle_db.recyclebin_variable("wb_recyclebin_gc_interval_ms");
                 if shutdown.wait_timeout(Duration::from_millis(interval.max(1000))) {
                     break;
                 }
@@ -44,34 +44,36 @@ impl ZoneMapMaintenanceHandle {
             }
         });
         let retirement_db = Arc::clone(&db);
-        let retirement_worker = BackgroundWorker::spawn("mydb-ddl-retirement", move |shutdown| {
-            crate::util::thread_priority::lower_current_thread_priority();
-            let _reclaim = super::executor::mem_budget::ReclaimDatabaseScope::enter(&retirement_db);
-            while !shutdown.wait_timeout(Duration::from_secs(10)) {
-                let Some(_write) = crate::repl::background_write_permit() else {
-                    continue;
-                };
-                let deadline = std::time::Instant::now() + Duration::from_millis(50);
-                run_maintenance_task("catalog retirement cleanup", || {
-                    let completed = retirement_db.maintain_catalog_retirements_until(|| {
-                        shutdown.is_requested() || std::time::Instant::now() >= deadline
-                    })?;
-                    // Drain a large backlog in bounded passes without waiting
-                    // for the idle retry interval between full batches.
-                    if completed >= 64 || std::time::Instant::now() >= deadline {
-                        shutdown.request_wake();
-                    }
-                    Ok(completed)
-                });
-            }
-        });
+        let retirement_worker =
+            BackgroundWorker::spawn("wodenbase-ddl-retirement", move |shutdown| {
+                crate::util::thread_priority::lower_current_thread_priority();
+                let _reclaim =
+                    super::executor::mem_budget::ReclaimDatabaseScope::enter(&retirement_db);
+                while !shutdown.wait_timeout(Duration::from_secs(10)) {
+                    let Some(_write) = crate::repl::background_write_permit() else {
+                        continue;
+                    };
+                    let deadline = std::time::Instant::now() + Duration::from_millis(50);
+                    run_maintenance_task("catalog retirement cleanup", || {
+                        let completed = retirement_db.maintain_catalog_retirements_until(|| {
+                            shutdown.is_requested() || std::time::Instant::now() >= deadline
+                        })?;
+                        // Drain a large backlog in bounded passes without waiting
+                        // for the idle retry interval between full batches.
+                        if completed >= 64 || std::time::Instant::now() >= deadline {
+                            shutdown.request_wake();
+                        }
+                        Ok(completed)
+                    });
+                }
+            });
         let retirement_signal = retirement_worker.weak_signal();
         db.set_catalog_retirement_waker(move || {
             if let Some(signal) = retirement_signal.upgrade() {
                 signal.request_wake();
             }
         });
-        let worker = BackgroundWorker::spawn("mydb-zone-map", move |worker_shutdown| {
+        let worker = BackgroundWorker::spawn("wodenbase-zone-map", move |worker_shutdown| {
             // Rebuilds rescan whole zones. After a bulk load that backlog can
             // keep this thread busy for minutes; it must not take CPU from
             // request workers on a saturated server.

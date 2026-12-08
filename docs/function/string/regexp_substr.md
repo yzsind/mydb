@@ -27,10 +27,10 @@ Returns the matched text. No match or SQL NULL input returns SQL NULL.
 ## Examples
 
 ```sql
-SELECT REGEXP_SUBSTR('mydb', 'd.');
+SELECT REGEXP_SUBSTR('wodenbase', 'd.');
 ```
 
-Result: db
+Result: de
 
 ## Notes
 

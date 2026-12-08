@@ -23,10 +23,10 @@ Returns the encoded byte count as an integer. SQL NULL returns NULL; an empty st
 ## Examples
 
 ```sql
-SELECT LENGTH('mydb');
+SELECT LENGTH('wodenbase');
 ```
 
-Result: 4
+Result: 9
 
 ## Notes
 

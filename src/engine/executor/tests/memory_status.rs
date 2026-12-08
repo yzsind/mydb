@@ -1,4 +1,4 @@
-//! P0/D1: `information_schema.MYDB_ENGINE_STATUS` surfaces a single roll-up of the
+//! P0/D1: `information_schema.WB_ENGINE_STATUS` surfaces a single roll-up of the
 //! engine's independently-accounted memory pools (`tracked_memory_bytes`)
 //! plus the OS peak resident set (`resident_set_peak_bytes`), so the gap
 //! between "what the engine tracks" and "what the OS reports" is visible
@@ -8,11 +8,11 @@ use super::*;
 use std::collections::HashMap;
 
 fn status_map(engine: &StorageQueryEngine) -> HashMap<String, String> {
-    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS").unwrap()
+    let QueryResponse::ResultSet(result) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS").unwrap()
     else {
         panic!("expected result set");
     };
-    // Rows are [Type="mydb", Name, Status(value)].
+    // Rows are [Type="wodenbase", Name, Status(value)].
     result
         .rows
         .iter()
@@ -36,8 +36,8 @@ fn show_engine_surfaces_memory_rollup() {
     // Automatic transaction admission can reserve GiB of future worker stacks
     // on large hosts; those governed reservations need not be resident yet.
     let _workers = crate::util::env::scoped_vars(&[
-        ("MYDB_BLOCKING_POOL_SIZE", Some("4")),
-        ("MYDB_BLOCKING_POOL_MAX", Some("8")),
+        ("WB_BLOCKING_POOL_SIZE", Some("4")),
+        ("WB_BLOCKING_POOL_MAX", Some("8")),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -61,7 +61,7 @@ fn show_engine_surfaces_memory_rollup() {
     ] {
         assert!(
             m.contains_key(metric),
-            "information_schema.MYDB_ENGINE_STATUS missing {metric}; keys: {:?}",
+            "information_schema.WB_ENGINE_STATUS missing {metric}; keys: {:?}",
             m.keys().collect::<Vec<_>>()
         );
     }

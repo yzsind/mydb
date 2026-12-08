@@ -559,15 +559,15 @@ fn ai_catalog_failures_rollback_secret_updates_and_model_grants() {
 
 #[test]
 fn ai_catalog_crash_child() {
-    let Ok(path) = std::env::var("MYDB_AI_TEST_CHILD_DIR") else {
+    let Ok(path) = std::env::var("WB_AI_TEST_CHILD_DIR") else {
         return;
     };
     let engine = open_strict_test_engine(std::path::Path::new(&path));
     let mut root = SessionContext::default();
     root.ssl_cipher = Some("test-TLS".into());
-    let stage = std::env::var("MYDB_AI_TEST_CHILD_STAGE").unwrap();
-    let operation = std::env::var("MYDB_AI_TEST_CHILD_OPERATION").unwrap();
-    std::env::set_var("MYDB_AI_TEST_CRASH_STAGE", stage);
+    let stage = std::env::var("WB_AI_TEST_CHILD_STAGE").unwrap();
+    let operation = std::env::var("WB_AI_TEST_CHILD_OPERATION").unwrap();
+    std::env::set_var("WB_AI_TEST_CRASH_STAGE", stage);
     exec(
         &engine,
         &mut root,
@@ -626,7 +626,7 @@ fn ai_catalog_crash_recovery_keeps_ciphertext_and_grant_retirement_atomic() {
                 engine.shutdown().unwrap();
                 drop(engine);
                 let output=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","engine::executor::tests::ai::regression::deep_review::ai_catalog_crash_child","--nocapture"])
-                    .env("MYDB_AI_TEST_CHILD_DIR",&path).env("MYDB_AI_TEST_CHILD_STAGE",stage).env("MYDB_AI_TEST_CHILD_OPERATION",operation).env("MYDB_AI_LOCAL_CONFIG",dir.join("policy.json")).env_remove("MYDB_AI_ENCRYPT_KEY").output().unwrap();
+                    .env("WB_AI_TEST_CHILD_DIR",&path).env("WB_AI_TEST_CHILD_STAGE",stage).env("WB_AI_TEST_CHILD_OPERATION",operation).env("WB_AI_LOCAL_CONFIG",dir.join("policy.json")).env_remove("WB_AI_ENCRYPT_KEY").output().unwrap();
                 assert_eq!(
                     output.status.code(),
                     Some(74),

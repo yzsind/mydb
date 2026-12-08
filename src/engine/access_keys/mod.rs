@@ -32,7 +32,7 @@ pub fn random_id() -> Result<String, QueryError> {
 }
 fn digest(secret: &[u8]) -> Vec<u8> {
     let mut h = Sha256::new();
-    h.update(b"mydb.rest.ak.digest.v1\0");
+    h.update(b"wodenbase.rest.ak.digest.v1\0");
     h.update(secret);
     h.finalize().to_vec()
 }
@@ -154,7 +154,7 @@ pub(crate) fn parse(sql: &str) -> Option<Result<Statement, ParseError>> {
     {
         return None;
     }
-    let dialect = crate::parser::MydbDialect::default();
+    let dialect = crate::parser::WbDialect::default();
     let raw = sqlparser::tokenizer::Tokenizer::new(&dialect, sql)
         .tokenize()
         .ok()?;
@@ -375,7 +375,7 @@ pub(crate) fn execute(
                     .try_fill_bytes(&mut bytes)
                     .map_err(|_| error("Secure random source unavailable"))?;
                 let token =
-                    Zeroizing::new(format!("mydb_ak_{}_{}", id, URL_SAFE_NO_PAD.encode(&bytes)));
+                    Zeroizing::new(format!("wb_ak_{}_{}", id, URL_SAFE_NO_PAD.encode(&bytes)));
                 let record = Record {
                     id: id.clone(),
                     owner: owner.clone(),
@@ -453,7 +453,7 @@ pub(crate) fn verify(
         crate::error::catalog::ER_ACCESS_DENIED_ERROR
             .error("Invalid API key or account unavailable")
     };
-    let rest = token.strip_prefix("mydb_ak_").ok_or_else(denied)?;
+    let rest = token.strip_prefix("wb_ak_").ok_or_else(denied)?;
     if !rest.is_ascii() || rest.len() != 66 {
         return Err(denied());
     }

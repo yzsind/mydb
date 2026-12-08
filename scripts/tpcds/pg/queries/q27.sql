@@ -1,4 +1,4 @@
--- TPC-DS Query 27 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 27 (adapted for PostgreSQL from the wodenbase suite)
 select  i_item_id,
         s_state, grouping(s_state) g_state,
         avg(ss_quantity) agg1,

@@ -470,7 +470,7 @@ fn audit1028_json_native_decode_and_reexport_preserve_rich_scalars() {
         (WireType::MYSQL_TYPE_BIT, vec![255], "BIT"),
     ] {
         let source = J::Opaque(OpaqueValue::new(ty, data));
-        let value = decode_jsonb_to_mydb(&source).unwrap();
+        let value = decode_jsonb_to_wodenbase(&source).unwrap();
         let Value::Json(bytes) = &value else { panic!() };
         let node = JsonbRef::new(bytes).unwrap();
         assert_eq!(node.type_name(), expected);
@@ -482,7 +482,7 @@ fn audit1028_json_native_decode_and_reexport_preserve_rich_scalars() {
             let mut padded = op.data_raw().to_vec();
             padded[0] = 66;
             assert_eq!(
-                decode_jsonb_to_mydb(&J::Opaque(OpaqueValue::new(ty, padded))).unwrap(),
+                decode_jsonb_to_wodenbase(&J::Opaque(OpaqueValue::new(ty, padded))).unwrap(),
                 value
             );
         }

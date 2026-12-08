@@ -136,10 +136,10 @@ impl Database {
         default_collation: Option<&str>,
     ) -> Result<(), QueryError> {
         let key = normalize_name(name);
-        if key == "__mydb_temp" {
+        if key == "__wb_temp" {
             return Err(error(
                 crate::error::catalog::ER_WRONG_DB_NAME,
-                "Database name '__mydb_temp' is reserved for session temporary tables",
+                "Database name '__wb_temp' is reserved for session temporary tables",
             ));
         }
         let collation_info = default_collation
@@ -552,7 +552,7 @@ impl Database {
     }
 
     /// Whether a table-like catalog object already owns this qualified name.
-    /// CREATE TABLE shares its namespace with views and mydb sequences, so
+    /// CREATE TABLE shares its namespace with views and wodenbase sequences, so
     /// executor-side IF NOT EXISTS probes must not look at `tables` alone.
     pub fn relation_name_exists(&self, name: &str) -> bool {
         let key = normalize_table_key(DEFAULT_DATABASE, name);

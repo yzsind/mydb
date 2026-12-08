@@ -152,7 +152,7 @@ fn normalize(magnitude: i128, from: u8, to: u8) -> Option<i64> {
 
 #[track_caller]
 fn declined(reason: &'static str) -> Result<Option<CompactRollupFinest>, QueryError> {
-    if crate::util::env::var_os("MYDB_DEBUG_COMPACT_ROLLUP").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
         eprintln!(
             "compact ROLLUP fallback at {}: {reason}",
             std::panic::Location::caller().line()
@@ -294,7 +294,7 @@ pub(crate) fn try_compact_rollup(
         )
         .saturating_add(dictionary_payload.saturating_mul(3))
         .saturating_add(64 * 1024);
-    if crate::util::env::var_os("MYDB_DEBUG_COMPACT_ROLLUP").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
         if let Some(budget) = crate::engine::executor::mem_budget::current_budget() {
             eprintln!(
                 "compact ROLLUP admission: records={rows}, estimate={estimate}, used={}, limit={}",
@@ -524,7 +524,7 @@ pub(crate) fn try_compact_rollup(
         ));
     }
     charge.release_bytes(charge.charged() - actual);
-    if crate::util::env::var_os("MYDB_DEBUG_COMPACT_ROLLUP").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
         eprintln!("compact ROLLUP accepted: groups={retained}, records={rows}, bits={bits}");
     }
     Ok(Some(CompactRollupFinest {

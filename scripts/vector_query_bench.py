@@ -15,7 +15,7 @@ from pathlib import Path
 
 
 def connect(config):
-    if config["engine"] == "mydb":
+    if config["engine"] == "wodenbase":
         import pymysql
 
         return pymysql.connect(
@@ -40,12 +40,12 @@ def connect(config):
 
 
 def setup(cur, cfg):
-    if cfg["engine"] == "mydb":
-        cur.execute("SET SESSION mydb_hnsw_ef_search=%s", (cfg["ef"],))
+    if cfg["engine"] == "wodenbase":
+        cur.execute("SET SESSION wb_hnsw_ef_search=%s", (cfg["ef"],))
         cur.execute(
-            "SET SESSION mydb_hnsw_ef_dynamic_factor=%s", (cfg["dynamic_factor"],)
+            "SET SESSION wb_hnsw_ef_dynamic_factor=%s", (cfg["dynamic_factor"],)
         )
-        cur.execute("SET SESSION mydb_hnsw_rerank_mult=1")
+        cur.execute("SET SESSION wb_hnsw_rerank_mult=1")
     else:
         cur.execute("SELECT set_config('hnsw.ef_search', %s, false)", (str(cfg["ef"]),))
 
@@ -53,7 +53,7 @@ def setup(cur, cfg):
 def statement(cfg):
     table, column = cfg["table"], cfg["column"]
     k = cfg["k"]
-    if cfg["engine"] == "mydb":
+    if cfg["engine"] == "wodenbase":
         return f"SELECT id FROM {table} ORDER BY DISTANCE({column},STRING_TO_VECTOR(%s),'COSINE') LIMIT {k}"
     return f"SELECT id FROM {table} ORDER BY {column} <=> %s::vector LIMIT {k}"
 
@@ -123,7 +123,7 @@ def run_rounds(cfg, queries):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--engine", choices=["mydb", "postgres"], required=True)
+    p.add_argument("--engine", choices=["wodenbase", "postgres"], required=True)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--user", required=True)

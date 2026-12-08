@@ -55,9 +55,9 @@ jobs:
             /tmp/mydb/linux-glibc217/tests.tar.zst
             /tmp/mydb/linux-glibc217/nextest-runtime.toml
             /tmp/mydb/linux-glibc217/tools/cargo-nextest
-            /tmp/mydb/linux-glibc217/mydb-*-linux-x86_64.tar.gz
-            /tmp/mydb/linux-glibc217/mydb-*.json
-            /tmp/mydb/linux-glibc217/mydb-*.Cargo.lock
+            /tmp/mydb/linux-glibc217/wodenbase-*-linux-x86_64.tar.gz
+            /tmp/mydb/linux-glibc217/wodenbase-*.json
+            /tmp/mydb/linux-glibc217/wodenbase-*.Cargo.lock
             /tmp/mydb/linux-glibc217/SHA256SUMS
             /tmp/mydb/centos-runtime/*/result.json
             /tmp/mydb/centos-runtime/*/loader.log

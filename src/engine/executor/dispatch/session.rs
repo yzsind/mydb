@@ -174,7 +174,7 @@ fn enforce_disk_space_access(
             ..
         } if idle
             && names.len() == 1
-            && session.sysvars.mydb_recyclebin == Some(false)
+            && session.sysvars.wb_recyclebin == Some(false)
             && session.resolve_temp_table_name(&names[0]).is_none() =>
         {
             Ok(())
@@ -203,7 +203,7 @@ fn enforce_disk_space_access(
         | Statement::LockTables(_)
         | Statement::BinlogAdmin { .. }
         | Statement::ReplicationAdmin { .. }
-        | Statement::MydbReplicationAdmin { .. }
+        | Statement::WbReplicationAdmin { .. }
         | Statement::BackupAdmin { .. } => db.check_disk_write(),
         _ if crate::statement_effects::is_replica_forbidden(statement) => db.check_disk_write(),
         _ => Ok(()),
@@ -528,7 +528,7 @@ fn execute_set_statement_validated(
             Err(err) if err.is(crate::error::catalog::ER_UNKNOWN_SYSTEM_VARIABLE) => {
                 // Unknown variable. PERSIST / PERSIST_ONLY must always
                 // error (MySQL behaviour); other paths honour
-                // MYDB_SYSVAR_UNKNOWN.
+                // WB_SYSVAR_UNKNOWN.
                 if set_scope.is_persist() {
                     return Err(err);
                 }
@@ -564,7 +564,7 @@ fn execute_set_statement_validated(
             } => {
                 write_set_variable(db, session, &name, set_scope, coerced)?;
                 // Empty sql_mode has two distinct origins: the compiled
-                // mydb default keeps the historical strict posture, while an
+                // wodenbase default keeps the historical strict posture, while an
                 // explicit `SET sql_mode=''` requests MySQL's non-strict
                 // assignment semantics. The string value alone cannot encode
                 // that distinction, so retain it in the cached mode word.
@@ -624,7 +624,7 @@ fn sysvar_unknown_policy() -> SysVarUnknownPolicy {
     *POLICY.get_or_init(|| {
         // Unknown names are errors by default. Explicit compatibility
         // overrides remain available; persisted unknown names always fail.
-        let raw = crate::util::env::var("MYDB_SYSVAR_UNKNOWN").unwrap_or_default();
+        let raw = crate::util::env::var("WB_SYSVAR_UNKNOWN").unwrap_or_default();
         match raw.to_ascii_lowercase().as_str() {
             "warn" => SysVarUnknownPolicy::Warn,
             "ignore" | "off" | "silent" => SysVarUnknownPolicy::Ignore,

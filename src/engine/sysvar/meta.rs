@@ -123,7 +123,7 @@ pub enum Access {
     ReadWrite,
     /// Set at server startup only — `SET` returns ER_READ_ONLY_VARIABLE.
     ReadOnly,
-    /// Requires `SYSTEM_VARIABLES_ADMIN` (or equivalent). For mydb this
+    /// Requires `SYSTEM_VARIABLES_ADMIN` (or equivalent). For wodenbase this
     /// is enforced once the auth layer wires the check in; until then
     /// behaves like `ReadWrite`.
     SuperReadWrite,

@@ -1,4 +1,4 @@
--- TPC-DS Query 91 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 91 (adapted for DuckDB from the wodenbase suite)
 select
         cc_call_center_id Call_Center,
         cc_name Call_Center_Name,

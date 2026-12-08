@@ -2,7 +2,7 @@
 """Verify issues 87–99 through text and real binary prepared protocols.
 
 Requires PyMySQL and mysql-connector-python. Uses a disposable database and
-session settings only. Credentials use MYDB_TEST_USER / MYDB_TEST_PASSWORD.
+session settings only. Credentials use WB_TEST_USER / WB_TEST_PASSWORD.
 """
 import argparse
 import datetime as dt
@@ -22,8 +22,8 @@ def main():
     parser.add_argument('--output', default='/tmp/mydb/issues-87-99-fix/protocol.json')
     args = parser.parse_args()
     options = dict(host='127.0.0.1', port=args.port,
-                   user=os.environ.get('MYDB_TEST_USER', 'root'),
-                   password=os.environ.get('MYDB_TEST_PASSWORD', 'root'), autocommit=True)
+                   user=os.environ.get('WB_TEST_USER', 'root'),
+                   password=os.environ.get('WB_TEST_PASSWORD', 'root'), autocommit=True)
     database = 'temporal_json_' + uuid.uuid4().hex[:12]
     records = []
     with pymysql.connect(**options, charset='utf8mb4') as connection:

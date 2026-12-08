@@ -114,7 +114,7 @@ impl IntoResponse for Failure {
         if self.status == StatusCode::UNAUTHORIZED {
             r.headers_mut().insert(
                 "www-authenticate",
-                axum::http::HeaderValue::from_static("Bearer realm=\"mydb\""),
+                axum::http::HeaderValue::from_static("Bearer realm=\"wodenbase\""),
             );
         }
         r

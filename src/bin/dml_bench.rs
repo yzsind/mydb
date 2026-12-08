@@ -24,13 +24,13 @@
 //                    (covered by index columns)
 //
 // Knobs (env vars):
-//   MYDB_DML_BENCH_ROWS    initial rows per table (default 100_000)
-//   MYDB_DML_BENCH_OPS     ops per workload (default 20_000)
-//   MYDB_DML_BENCH_FULL    if "1": force ROWS=1_000_000 OPS=200_000
-//   MYDB_DML_BENCH_FILTER  comma list to run only some workloads
-//   MYDB_DML_BENCH_SCHEMAS comma list ("narrow,wide"), default both
-//   MYDB_DML_BENCH_AI_THREADS comma list (default "1,8,32")
-//   MYDB_DML_BENCH_DIR     base dir for fresh data dirs (default tmp)
+//   WB_DML_BENCH_ROWS    initial rows per table (default 100_000)
+//   WB_DML_BENCH_OPS     ops per workload (default 20_000)
+//   WB_DML_BENCH_FULL    if "1": force ROWS=1_000_000 OPS=200_000
+//   WB_DML_BENCH_FILTER  comma list to run only some workloads
+//   WB_DML_BENCH_SCHEMAS comma list ("narrow,wide"), default both
+//   WB_DML_BENCH_AI_THREADS comma list (default "1,8,32")
+//   WB_DML_BENCH_DIR     base dir for fresh data dirs (default tmp)
 //
 // Durability is set to Strict so WAL bytes/op is comparable across
 // phases. Each (schema, workload) opens a fresh data dir so file
@@ -40,12 +40,12 @@ use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mydb::parser::{ColumnDef, DataType, IndexDef};
-use mydb::storage::{
+use wodenbase::parser::{ColumnDef, DataType, IndexDef};
+use wodenbase::storage::{
     Database, DurabilityMode, IndexBound, IndexKey, IsolationLevel, KeyPart, StartupValidationMode,
     StorageConfig,
 };
-use mydb::types::{QueryError, Value};
+use wodenbase::types::{QueryError, Value};
 
 fn main() -> Result<(), QueryError> {
     let cfg = BenchConfig::from_env();
@@ -106,13 +106,10 @@ impl SchemaKind {
 
 impl BenchConfig {
     fn from_env() -> Self {
-        let full = env::var("MYDB_DML_BENCH_FULL").ok().as_deref() == Some("1");
-        let rows = env_usize(
-            "MYDB_DML_BENCH_ROWS",
-            if full { 1_000_000 } else { 100_000 },
-        );
-        let ops = env_usize("MYDB_DML_BENCH_OPS", if full { 200_000 } else { 20_000 });
-        let schemas = env::var("MYDB_DML_BENCH_SCHEMAS")
+        let full = env::var("WB_DML_BENCH_FULL").ok().as_deref() == Some("1");
+        let rows = env_usize("WB_DML_BENCH_ROWS", if full { 1_000_000 } else { 100_000 });
+        let ops = env_usize("WB_DML_BENCH_OPS", if full { 200_000 } else { 20_000 });
+        let schemas = env::var("WB_DML_BENCH_SCHEMAS")
             .ok()
             .map(|s| {
                 s.split(',')
@@ -125,7 +122,7 @@ impl BenchConfig {
             })
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| vec![SchemaKind::Narrow, SchemaKind::Wide]);
-        let workloads = env::var("MYDB_DML_BENCH_FILTER")
+        let workloads = env::var("WB_DML_BENCH_FILTER")
             .ok()
             .map(|s| {
                 s.split(',')
@@ -149,9 +146,9 @@ impl BenchConfig {
                 .map(String::from)
                 .collect()
             });
-        let base_dir = env::var_os("MYDB_DML_BENCH_DIR")
+        let base_dir = env::var_os("WB_DML_BENCH_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| env::temp_dir().join("mydb-dml-bench"));
+            .unwrap_or_else(|| env::temp_dir().join("wodenbase-dml-bench"));
         Self {
             rows,
             ops,
@@ -409,7 +406,7 @@ fn workload_auto_increment(cfg: &BenchConfig, schema: SchemaKind) -> Result<(), 
     if schema != SchemaKind::Narrow {
         return Ok(());
     }
-    let threads = env::var("MYDB_DML_BENCH_AI_THREADS")
+    let threads = env::var("WB_DML_BENCH_AI_THREADS")
         .unwrap_or_else(|_| "1,8,32".to_string())
         .split(',')
         .filter_map(|value| value.trim().parse::<usize>().ok())
@@ -790,12 +787,12 @@ fn report(
     let n = samples.len().max(1);
     let stats = LatencyStats::from(samples, total);
     let wal_per_op = wal_bytes as f64 / n as f64;
-    let heap_dir = mydb::storage::naming::schema_tables_dir(dir, "test");
-    let idx_dir = mydb::storage::naming::schema_indexes_dir(dir, "test");
+    let heap_dir = wodenbase::storage::naming::schema_tables_dir(dir, "test");
+    let idx_dir = wodenbase::storage::naming::schema_indexes_dir(dir, "test");
     let heap_bytes = total_size(&heap_dir).unwrap_or(0);
     let index_bytes = total_size(&idx_dir).unwrap_or(0);
-    let hits = mydb::storage::update_delta_hits();
-    let misses = mydb::storage::update_delta_misses();
+    let hits = wodenbase::storage::update_delta_hits();
+    let misses = wodenbase::storage::update_delta_misses();
     println!(
         "[{schema}/{workload}] ops={n} p50_us={p50} p99_us={p99} \
          throughput_ops_per_s={tp:.1} wal_bytes_per_op={wal:.1} \
@@ -860,8 +857,8 @@ fn env_usize(key: &str, default: usize) -> usize {
 }
 
 fn io_err(err: std::io::Error) -> QueryError {
-    mydb::storage::error(
-        mydb::error::catalog::ER_GET_ERRNO,
+    wodenbase::storage::error(
+        wodenbase::error::catalog::ER_GET_ERRNO,
         format!("dml_bench IO: {err}"),
     )
 }

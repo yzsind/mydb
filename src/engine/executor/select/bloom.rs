@@ -278,7 +278,7 @@ impl BloomFilter {
         let n = expected_entries.max(1);
         let minimum_bits = (n as u64).saturating_mul(10).max(64);
         if matches!(
-            crate::util::env::var("MYDB_BLOOM_POWER_OF_TWO_DISABLE")
+            crate::util::env::var("WB_BLOOM_POWER_OF_TWO_DISABLE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -301,7 +301,7 @@ impl BloomFilter {
             // Four probes are the established accuracy/CPU baseline.
             k: 4,
             legacy_double_hash: matches!(
-                crate::util::env::var("MYDB_BLOOM_SINGLE_HASH_DISABLE")
+                crate::util::env::var("WB_BLOOM_SINGLE_HASH_DISABLE")
                     .unwrap_or_default()
                     .to_ascii_lowercase()
                     .as_str(),

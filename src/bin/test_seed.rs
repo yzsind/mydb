@@ -3,14 +3,14 @@
 //! nextest launches every Rust test in a separate process. Bootstrapping the
 //! data dictionary in every process is both redundant and highly contended,
 //! so the setup script runs this binary once and exposes the resulting clean
-//! directory through `MYDB_TEST_SEED_DIR`.
+//! directory through `WB_TEST_SEED_DIR`.
 
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use mydb::engine::StorageQueryEngine;
+use wodenbase::engine::StorageQueryEngine;
 
 type EmptyDictionaryIndexes = Vec<(u64, Vec<PathBuf>)>;
 
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 // Standalone tool targets link the normal library, even with cfg(test).
 pub(crate) fn prepare_seed<F>(empty_dictionary_indexes: F) -> Result<(), Box<dyn std::error::Error>>
 where
-    F: FnOnce(&StorageQueryEngine) -> Result<EmptyDictionaryIndexes, mydb::types::QueryError>,
+    F: FnOnce(&StorageQueryEngine) -> Result<EmptyDictionaryIndexes, wodenbase::types::QueryError>,
 {
     let nextest_env = env::var_os("NEXTEST_ENV").ok_or("NEXTEST_ENV is not set")?;
     let run_id = env::var("NEXTEST_RUN_ID").unwrap_or_else(|_| "manual".to_string());
@@ -37,12 +37,12 @@ where
 
     // The reserve is a runtime file. Keep it out of cloned fixtures and opt
     // ordinary nextest fixtures out unless the test run explicitly enables it.
-    let reserve_override = env::var_os("MYDB_DISK_RECOVERY_RESERVE_BYTES");
-    env::set_var("MYDB_DISK_RECOVERY_RESERVE_BYTES", "0");
+    let reserve_override = env::var_os("WB_DISK_RECOVERY_RESERVE_BYTES");
+    env::set_var("WB_DISK_RECOVERY_RESERVE_BYTES", "0");
     if reserve_override.is_none() {
         append_nextest_value(
             Path::new(&nextest_env),
-            "MYDB_DISK_RECOVERY_RESERVE_BYTES",
+            "WB_DISK_RECOVERY_RESERVE_BYTES",
             "0",
         )?;
     }
@@ -51,20 +51,20 @@ where
     // shell settings. The on-disk image is a normal clean strict-mode data
     // directory and can subsequently be opened by any test StorageConfig.
     for (key, value) in [
-        ("MYDB_DURABILITY", "strict"),
-        ("MYDB_BUFFER_POOL_PAGES", "512"),
-        ("MYDB_BUFFER_POOL_IO_THREADS", "1"),
-        ("MYDB_BUFFER_POOL_PREFETCH_PAGES", "0"),
-        ("MYDB_GROUP_COMMIT_US", "0"),
-        ("MYDB_CHECKPOINT_INTERVAL_MS", "60000"),
-        ("MYDB_UNDO_RETENTION_MS", "60000"),
+        ("WB_DURABILITY", "strict"),
+        ("WB_BUFFER_POOL_PAGES", "512"),
+        ("WB_BUFFER_POOL_IO_THREADS", "1"),
+        ("WB_BUFFER_POOL_PREFETCH_PAGES", "0"),
+        ("WB_GROUP_COMMIT_US", "0"),
+        ("WB_CHECKPOINT_INTERVAL_MS", "60000"),
+        ("WB_UNDO_RETENTION_MS", "60000"),
     ] {
         env::set_var(key, value);
     }
 
     // The setup test must bootstrap real DD heaps rather than cloning a
     // fixture inherited from an outer test invocation.
-    env::set_var("MYDB_TEST_DISABLE_SEED", "1");
+    env::set_var("WB_TEST_DISABLE_SEED", "1");
     let engine = StorageQueryEngine::open(&seed_dir).map_err(query_error)?;
     engine.shutdown().map_err(query_error)?;
     drop(engine);
@@ -85,7 +85,7 @@ where
     // Logs and the advisory-lock inode are runtime artifacts. Recreated on
     // open, they do not belong in each test's private clone.
     let _ = fs::remove_dir_all(seed_dir.join("system/logs"));
-    let _ = fs::remove_file(seed_dir.join("system/mydb.lock"));
+    let _ = fs::remove_file(seed_dir.join("system/wodenbase.lock"));
 
     // Keep populated dictionary files in the cloned seed. Empty indexes are
     // initialized on first use; empty heap allocation metadata is copied
@@ -115,12 +115,12 @@ where
     let memory_seed_dir = fs::canonicalize(memory_seed_dir)?;
     append_nextest_env(
         Path::new(&nextest_env),
-        "MYDB_TEST_MEMORY_SEED_DIR",
+        "WB_TEST_MEMORY_SEED_DIR",
         &memory_seed_dir,
     )?;
     append_nextest_env(
         Path::new(&nextest_env),
-        "MYDB_TEST_MEMORY_CATALOG",
+        "WB_TEST_MEMORY_CATALOG",
         &fs::canonicalize(memory_catalog)?,
     )?;
 
@@ -135,7 +135,7 @@ where
     )?;
     append_nextest_env(
         Path::new(&nextest_env),
-        "MYDB_TEST_TMP_DIR",
+        "WB_TEST_TMP_DIR",
         &fs::canonicalize(&tmp_dir)?,
     )?;
     #[cfg(windows)]
@@ -148,22 +148,22 @@ where
     }
 
     let seed_dir = fs::canonicalize(seed_dir)?;
-    append_nextest_env(Path::new(&nextest_env), "MYDB_TEST_SEED_DIR", &seed_dir)?;
+    append_nextest_env(Path::new(&nextest_env), "WB_TEST_SEED_DIR", &seed_dir)?;
     append_nextest_env(
         Path::new(&nextest_env),
-        "MYDB_TEST_SEED_CATALOG_SOURCE",
+        "WB_TEST_SEED_CATALOG_SOURCE",
         &seed_dir,
     )?;
     append_nextest_env(
         Path::new(&nextest_env),
-        "MYDB_TEST_SEED_CATALOG",
+        "WB_TEST_SEED_CATALOG",
         &fs::canonicalize(seed_dir.parent().unwrap().join("memory-catalog.json"))?,
     )?;
     // Functional backup cases do not measure a one-second admission SLA.
-    if env::var_os("MYDB_BACKUP_FREEZE_BUDGET_MS").is_none() {
+    if env::var_os("WB_BACKUP_FREEZE_BUDGET_MS").is_none() {
         append_nextest_value(
             Path::new(&nextest_env),
-            "MYDB_BACKUP_FREEZE_BUDGET_MS",
+            "WB_BACKUP_FREEZE_BUDGET_MS",
             "30000",
         )?;
     }
@@ -224,14 +224,14 @@ pub(crate) fn empty_heap_templates_dir(root: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn query_error(error: mydb::types::QueryError) -> io::Error {
+fn query_error(error: wodenbase::types::QueryError) -> io::Error {
     io::Error::other(format!("MySQL error {}: {}", error.code(), error.message()))
 }
 
 fn seed_store_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
     // Keep generated database fixtures outside the workspace, as required by
     // the repository's test-data policy. Nextest still supplies the run UUID.
-    Ok(env::var_os("MYDB_TEST_SEED_ROOT")
+    Ok(env::var_os("WB_TEST_SEED_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/mydb/nextest-seeds")))
 }

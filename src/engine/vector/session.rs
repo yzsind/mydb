@@ -90,12 +90,12 @@ pub(crate) fn current_config() -> HnswSessionConfig {
 /// dynamic factor times `k`, and `k` itself (so the candidate pool always holds
 /// at least the requested rows).
 ///
-/// Base resolution priority (pgvector-aligned, with a mydb per-index default):
+/// Base resolution priority (pgvector-aligned, with a wodenbase per-index default):
 ///   1. `/*+ HNSW_EF(n) */` HINT — wins per query.
-///   2. session / GUC `mydb_hnsw_ef_search` — when explicitly `SET` (even to
+///   2. session / GUC `wb_hnsw_ef_search` — when explicitly `SET` (even to
 ///      the built-in value) or configured away from the built-in default.
 ///   3. per-index `EF_SEARCH=` (`index_default`) — the index's own default.
-///   4. the built-in default (`mydb_hnsw_ef_search` left at 64).
+///   4. the built-in default (`wb_hnsw_ef_search` left at 64).
 pub(crate) fn effective_ef_search(
     cfg: &HnswSessionConfig,
     hint_override: Option<u64>,
@@ -121,7 +121,7 @@ pub(crate) fn effective_ef_search(
 /// Compute the effective `nprobe` for an IVF query. Resolution priority
 /// mirrors [`effective_ef_search`]:
 ///   1. `/*+ IVF_NPROBE(n) */` HINT — wins per query.
-///   2. session / GUC `mydb_ivf_nprobe` — when tuned away from the default.
+///   2. session / GUC `wb_ivf_nprobe` — when tuned away from the default.
 ///   3. per-index `NPROBE=` (`index_default`) — the index's own default.
 ///   4. the built-in default (8).
 ///
@@ -157,22 +157,22 @@ mod tests {
         let capture = |value: u64| {
             let mut session = SessionContext::default();
             let vars = &mut session.sysvars;
-            vars.mydb_vector_query_cache = value == 73;
-            vars.mydb_hnsw_ef_search = value;
-            vars.mydb_hnsw_ef_search_explicit = true;
-            vars.mydb_hnsw_ef_dynamic_factor = value + 1;
-            vars.mydb_hnsw_iterative_scan = "off".into();
-            vars.mydb_hnsw_max_scan_tuples = value + 2;
-            vars.mydb_hnsw_brute_threshold = value + 3;
-            vars.mydb_hnsw_brute_filter_rows = value + 4;
-            vars.mydb_hnsw_rerank_mult = value + 5;
-            vars.mydb_hnsw_rerank_mult_explicit = true;
-            vars.mydb_ivf_nprobe = value + 6;
-            vars.mydb_ivf_nprobe_explicit = true;
-            vars.mydb_ivf_rerank_mult = value + 7;
-            vars.mydb_ivf_rerank_mult_explicit = true;
-            vars.mydb_ivf_iterative_scan = "relaxed_order".into();
-            vars.mydb_ivf_max_scan_tuples = value + 8;
+            vars.wb_vector_query_cache = value == 73;
+            vars.wb_hnsw_ef_search = value;
+            vars.wb_hnsw_ef_search_explicit = true;
+            vars.wb_hnsw_ef_dynamic_factor = value + 1;
+            vars.wb_hnsw_iterative_scan = "off".into();
+            vars.wb_hnsw_max_scan_tuples = value + 2;
+            vars.wb_hnsw_brute_threshold = value + 3;
+            vars.wb_hnsw_brute_filter_rows = value + 4;
+            vars.wb_hnsw_rerank_mult = value + 5;
+            vars.wb_hnsw_rerank_mult_explicit = true;
+            vars.wb_ivf_nprobe = value + 6;
+            vars.wb_ivf_nprobe_explicit = true;
+            vars.wb_ivf_rerank_mult = value + 7;
+            vars.wb_ivf_rerank_mult_explicit = true;
+            vars.wb_ivf_iterative_scan = "relaxed_order".into();
+            vars.wb_ivf_max_scan_tuples = value + 8;
             expr::with_session_expr_info(&session, || {
                 (expr::current_session_expr_info().unwrap(), current_config())
             })

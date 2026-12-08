@@ -10,16 +10,16 @@ std::arch::global_asm!(
     r#"
     .text
     .p2align 2
-    .globl _mydb_bench_sme_f32_lanes
-_mydb_bench_sme_f32_lanes:
+    .globl _wb_bench_sme_f32_lanes
+_wb_bench_sme_f32_lanes:
     .arch_extension sme
     rdsvl x0, #1
     lsr x0, x0, #2
     ret
 
     .p2align 2
-    .globl _mydb_bench_sme_dot_rows
-_mydb_bench_sme_dot_rows:
+    .globl _wb_bench_sme_dot_rows
+_wb_bench_sme_dot_rows:
     .arch_extension sme
     // Rust has no live ZA state at this private entry point. Preserve D8-D15,
     // whose Z-register aliases are cleared when entering streaming mode.
@@ -125,8 +125,8 @@ _mydb_bench_sme_dot_rows:
 );
 
 unsafe extern "C" {
-    fn mydb_bench_sme_f32_lanes() -> usize;
-    fn mydb_bench_sme_dot_rows(
+    fn wb_bench_sme_f32_lanes() -> usize;
+    fn wb_bench_sme_dot_rows(
         queries: *const f32,
         rows: *const f32,
         dim: usize,
@@ -149,14 +149,14 @@ pub(super) fn available() -> bool {
             0,
         ) == 0
             && value != 0
-            && mydb::engine::vec_bench_api::sme_available()
+            && wodenbase::engine::vec_bench_api::sme_available()
     })
 }
 
 pub(super) fn lanes() -> usize {
     assert!(available(), "SME f32 matrix arithmetic is unavailable");
     // SAFETY: Darwin advertises and manages SME state for this process.
-    unsafe { mydb_bench_sme_f32_lanes() }
+    unsafe { wb_bench_sme_f32_lanes() }
 }
 
 /// Transpose at most one tile of row-major vectors into dimension-major panels.
@@ -232,7 +232,7 @@ pub(super) fn dot_rows(queries: &[f32], rows: &[f32], dim: usize, width: usize, 
     // SAFETY: lanes() checks support, width matches this thread's streaming VL,
     // and input/output lengths cover every valid row and padded output tile.
     unsafe {
-        mydb_bench_sme_dot_rows(
+        wb_bench_sme_dot_rows(
             queries.as_ptr(),
             rows.as_ptr(),
             dim,

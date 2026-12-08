@@ -17,7 +17,7 @@ Requests the storage engine to checkpoint immediately.
 
 ## Privileges, Transaction, and Result Details
 
-Requires global SYSTEM_VARIABLES_ADMIN. The operation waits for the requested engine checkpoint work and returns OK or an error. It does not add the ordinary DDL implicit-commit call to the user's transaction; it cannot turn uncommitted business rows into a valid logical backup. Snapshot/WAL safety rules can retain history despite a checkpoint. Inspect SHOW ENGINE MYDB STATUS for durable/current LSN and checkpoint diagnostics.
+Requires global SYSTEM_VARIABLES_ADMIN. The operation waits for the requested engine checkpoint work and returns OK or an error. It does not add the ordinary DDL implicit-commit call to the user's transaction; it cannot turn uncommitted business rows into a valid logical backup. Snapshot/WAL safety rules can retain history despite a checkpoint. Inspect SHOW ENGINE WB STATUS for durable/current LSN and checkpoint diagnostics.
 
 ## Examples
 

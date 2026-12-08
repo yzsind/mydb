@@ -389,7 +389,7 @@ pub(super) fn wrap_disjunction<'a>(
     let Some(base_rows) = cte_rows(base) else {
         return Ok(inner);
     };
-    let policy = crate::util::env::var("MYDB_DISJUNCTIVE_JOIN_DOMAIN").unwrap_or_default();
+    let policy = crate::util::env::var("WB_DISJUNCTIVE_JOIN_DOMAIN").unwrap_or_default();
     if policy == "0" {
         return Ok(inner);
     }
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn spilled_union_domains_really_execute() {
         let _policy =
-            crate::util::env::scoped_vars(&[("MYDB_DISJUNCTIVE_JOIN_DOMAIN", Some("force"))]);
+            crate::util::env::scoped_vars(&[("WB_DISJUNCTIVE_JOIN_DOMAIN", Some("force"))]);
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
         let columns = ["k", "lane", "v"]
@@ -620,7 +620,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut spools = std::collections::HashMap::new();
-        crate::util::env::with_vars(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
+        crate::util::env::with_vars(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
             for (name, first, end) in [("a", 1, 70_000), ("b", 1, 12_000), ("c", 9_000, 22_000)] {
                 let mut builder = crate::engine::executor::cte::CteSpillBuilder::new(
                     columns.clone(),
@@ -659,10 +659,8 @@ mod tests {
                     .unwrap()
                     .1
                 };
-                let expected = crate::util::env::with_vars(
-                    &[("MYDB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))],
-                    run,
-                );
+                let expected =
+                    crate::util::env::with_vars(&[("WB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))], run);
                 let before = UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed);
                 let actual = run();
                 assert_eq!(actual, expected);
@@ -706,15 +704,14 @@ mod tests {
             column_type: ColumnType::LongLong,
             source: Default::default(),
         }];
-        let cte =
-            crate::util::env::with_vars(&[("MYDB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
-                let mut builder = crate::engine::executor::cte::CteSpillBuilder::new(
-                    columns.clone(),
-                    dir.path().to_path_buf(),
-                );
-                builder.push(vec![Value::Int(7)]).unwrap();
-                builder.finish().unwrap()
-            });
+        let cte = crate::util::env::with_vars(&[("WB_CTE_SPILL_THRESHOLD_MB", Some("0"))], || {
+            let mut builder = crate::engine::executor::cte::CteSpillBuilder::new(
+                columns.clone(),
+                dir.path().to_path_buf(),
+            );
+            builder.push(vec![Value::Int(7)]).unwrap();
+            builder.finish().unwrap()
+        });
         assert!(cte.spill.is_some());
         assert_eq!(
             cte.nrows(),
@@ -741,7 +738,7 @@ mod tests {
     #[test]
     fn disjunctive_optional_domains_preserve_bags_nulls_and_negative_values() {
         let _policy =
-            crate::util::env::scoped_vars(&[("MYDB_DISJUNCTIVE_JOIN_DOMAIN", Some("force"))]);
+            crate::util::env::scoped_vars(&[("WB_DISJUNCTIVE_JOIN_DOMAIN", Some("force"))]);
         use crate::engine::StorageQueryEngine;
         let dir = tempfile::tempdir().unwrap();
         let engine = StorageQueryEngine::open(dir.path()).unwrap();
@@ -758,27 +755,24 @@ mod tests {
         ] { engine.execute(sql).unwrap(); }
         let query = "WITH a AS (SELECT * FROM domain_left), b AS (SELECT * FROM domain_right), c AS (SELECT * FROM domain_other) SELECT a.k,a.lane,a.v,b.v,c.v FROM a LEFT JOIN b ON a.k=b.k AND a.lane=b.lane LEFT JOIN c ON a.k=c.k AND a.lane=c.lane WHERE COALESCE(b.v,0)>0 OR COALESCE(c.v,0)>0 ORDER BY a.k,a.lane,a.v,b.v,c.v";
         let rows = || engine.execute(query).unwrap().materialize().unwrap();
-        crate::util::env::with_vars(&[("MYDB_CTE_INLINE", Some("0"))], || {
+        crate::util::env::with_vars(&[("WB_CTE_INLINE", Some("0"))], || {
             let expected =
-                crate::util::env::with_vars(&[("MYDB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))], rows);
+                crate::util::env::with_vars(&[("WB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))], rows);
             let crate::engine::api::QueryResponse::ResultSet(expected) = expected else {
                 panic!("rows")
             };
             for spill in ["0", "64"] {
-                crate::util::env::with_vars(
-                    &[("MYDB_CTE_SPILL_THRESHOLD_MB", Some(spill))],
-                    || {
-                        let before = UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed);
-                        let crate::engine::api::QueryResponse::ResultSet(actual) = rows() else {
-                            panic!("rows")
-                        };
-                        assert_eq!(actual.rows, expected.rows);
-                        assert!(
-                            UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed) > before,
-                            "the union domain must actually execute for both CTE storage modes"
-                        );
-                    },
-                );
+                crate::util::env::with_vars(&[("WB_CTE_SPILL_THRESHOLD_MB", Some(spill))], || {
+                    let before = UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed);
+                    let crate::engine::api::QueryResponse::ResultSet(actual) = rows() else {
+                        panic!("rows")
+                    };
+                    assert_eq!(actual.rows, expected.rows);
+                    assert!(
+                        UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed) > before,
+                        "the union domain must actually execute for both CTE storage modes"
+                    );
+                });
             }
             for query in [
                 query.replace("COALESCE(b.v,0)>0", "COALESCE(b.v,0)>=0"),
@@ -787,10 +781,8 @@ mod tests {
                 query.replace("a.k=b.k", "a.k<=>b.k"),
             ] {
                 let run = || engine.execute(&query).unwrap().materialize().unwrap();
-                let expected = crate::util::env::with_vars(
-                    &[("MYDB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))],
-                    run,
-                );
+                let expected =
+                    crate::util::env::with_vars(&[("WB_DISJUNCTIVE_JOIN_DOMAIN", Some("0"))], run);
                 let before = UNION_DOMAIN_HITS.load(std::sync::atomic::Ordering::Relaxed);
                 let actual = run();
                 let (

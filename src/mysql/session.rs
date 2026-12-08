@@ -284,13 +284,13 @@ pub struct Session<E: QueryEngine> {
     prepared_execute_failed: bool,
     prepared_metadata_changed: bool,
     next_statement_id: u32,
-    /// Database explicitly selected by the client. Execution retains mydb's
+    /// Database explicitly selected by the client. Execution retains wodenbase's
     /// internal `test` fallback, but MySQL PROCESSLIST must report NULL until
     /// the handshake, COM_INIT_DB, or USE selects a schema.
     process_database: Option<String>,
     command_response_sequence: u8,
     routine_response_sequence: Option<u8>,
-    /// Transaction-admission permit (opt-in via `MYDB_TXN_ADMISSION`). Held
+    /// Transaction-admission permit (opt-in via `WB_TXN_ADMISSION`). Held
     /// from this session's first lock-taking statement until the transaction
     /// commits or rolls back, bounding the
     /// number of concurrently open, lock-holding transactions. `None` when the
@@ -369,7 +369,7 @@ fn async_row_lock_retry_enabled() -> bool {
     #[cfg(not(test))]
     *ENABLED.get_or_init(|| {
         !matches!(
-            crate::util::env::var("MYDB_ASYNC_ROW_LOCK_RETRY")
+            crate::util::env::var("WB_ASYNC_ROW_LOCK_RETRY")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -1103,7 +1103,7 @@ fn connect_wait_timeout_secs(interactive: bool, wait: u64, interactive_to: u64) 
 fn connection_log_sample_rate() -> u64 {
     static RATE: OnceLock<u64> = OnceLock::new();
     *RATE.get_or_init(|| {
-        std::env::var("MYDB_CONNECTION_LOG_SAMPLE")
+        std::env::var("WB_CONNECTION_LOG_SAMPLE")
             .ok()
             .and_then(|raw| raw.parse::<u64>().ok())
             .unwrap_or(0)
@@ -1120,7 +1120,7 @@ fn should_log_connection_success() -> bool {
 /// `SET @master_heartbeat_period = <nanoseconds>` / `@source_heartbeat_period`.
 /// The MySQL contract: replica sends nanoseconds as a 64-bit unsigned
 /// integer (sometimes a fractional decimal — we round). Defaults to 30s
-/// matching prior mydb behaviour and the MySQL default.
+/// matching prior wodenbase behaviour and the MySQL default.
 fn heartbeat_interval_from_session(
     ctx: &crate::engine::api::SessionContext,
 ) -> std::time::Duration {
@@ -3222,7 +3222,7 @@ where
         } else {
             questions as f64 / uptime as f64
         };
-        // mydb has no MySQL table-open cache; its opens and resident cache
+        // wodenbase has no MySQL table-open cache; its opens and resident cache
         // entries are both zero. FLUSH TABLES is a real operation and is
         // counted separately below.
         let stats = format!(
@@ -3283,7 +3283,7 @@ where
             let err = crate::mysql::errors::unsupported(if flags == 0 {
                 "empty COM_REFRESH operation"
             } else {
-                "COM_REFRESH thread-cache reset (mydb has no MySQL thread cache)"
+                "COM_REFRESH thread-cache reset (wodenbase has no MySQL thread cache)"
             });
             return self
                 .write_error_packet(self.command_response_sequence, &err)
@@ -3941,7 +3941,7 @@ where
         // very first packets in a dump stream are a fake ROTATE + an FDE
         // — the FDE in particular communicates the checksum algorithm,
         // and without it the SQL thread defaults to NONE and rejects the
-        // CRC32 trailer on every subsequent event. mydb's events_after
+        // CRC32 trailer on every subsequent event. wodenbase's events_after
         // never includes these, so prepend them here.
         // A replica advertises semi-sync (SET @rpl_semi_sync_slave=1) before its
         // dump. This fixes the connection's framing even when the source
@@ -7675,8 +7675,8 @@ where
     /// Stand up a streaming server-side cursor after `COM_STMT_EXECUTE` with
     /// `CURSOR_TYPE_READ_ONLY`. We:
     ///   1. Reserve a slot in the process-wide `cursor_registry` — this
-    ///      enforces the `mydb_cursor_per_session_max` /
-    ///      `mydb_cursor_global_max` caps and gives admin views a record
+    ///      enforces the `wb_cursor_per_session_max` /
+    ///      `wb_cursor_global_max` caps and gives admin views a record
     ///      of every cursor before the client sees its first row.
     ///   2. Peek one row from the executor to choose the terminator
     ///      status (`CURSOR_EXISTS` vs `LAST_ROW_SENT`). If the stream
@@ -8562,7 +8562,7 @@ where
     }
 
     /// Acquire a transaction-admission permit for this session's current
-    /// transaction, unless the feature is disabled (`MYDB_TXN_ADMISSION=0`)
+    /// transaction, unless the feature is disabled (`WB_TXN_ADMISSION=0`)
     /// or we already hold one. Awaited on the session's async task — it never
     /// occupies a blocking-pool/worker thread and holds no lock while waiting,
     /// so a session parked here cannot block an already-admitted transaction.
@@ -9859,7 +9859,7 @@ fn prepared_dml_inline_enabled() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(|| {
         !matches!(
-            crate::util::env::var("MYDB_PREPARED_DML_INLINE")
+            crate::util::env::var("WB_PREPARED_DML_INLINE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -9909,7 +9909,7 @@ fn prepared_dml_block_in_place_enabled() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(|| {
         matches!(
-            crate::util::env::var("MYDB_PREPARED_DML_BLOCK_IN_PLACE")
+            crate::util::env::var("WB_PREPARED_DML_BLOCK_IN_PLACE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -10504,7 +10504,7 @@ where
 {
     // CLIENT_OPTIONAL_RESULTSET_METADATA: the column-count packet is
     // followed by a `metadata_follows` byte (1 = FULL, 0 = NONE).
-    // mydb always sends FULL — emitting NONE requires the client to
+    // wodenbase always sends FULL — emitting NONE requires the client to
     // already hold matching cached metadata, which we have no SQL
     // surface to opt into (`SET resultset_metadata=NONE` is the only
     // toggle and accepting it without honouring would violate the
@@ -11116,15 +11116,13 @@ fn encode_stream_row(
 
 /// Whether streaming result sets pull + encode rows in the blocking pool
 /// (default) instead of running the blocking cursor `next_row` directly on
-/// the async worker. `MYDB_STREAM_BLOCKING_OFFLOAD=0` forces the legacy
+/// the async worker. `WB_STREAM_BLOCKING_OFFLOAD=0` forces the legacy
 /// inline loop, kept as a differential oracle.
 fn stream_blocking_offload_enabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
         !matches!(
-            std::env::var("MYDB_STREAM_BLOCKING_OFFLOAD")
-                .ok()
-                .as_deref(),
+            std::env::var("WB_STREAM_BLOCKING_OFFLOAD").ok().as_deref(),
             Some("0") | Some("off") | Some("false") | Some("no")
         )
     })
@@ -11133,11 +11131,11 @@ fn stream_blocking_offload_enabled() -> bool {
 /// Rows pulled + encoded per blocking-pool round on the streaming path.
 /// Larger batches amortise the pool hand-off; smaller batches bound how
 /// long a KILL waits before the write side notices. Default 256, tunable
-/// via `MYDB_STREAM_OFFLOAD_BATCH_ROWS` (clamped to >= 1).
+/// via `WB_STREAM_OFFLOAD_BATCH_ROWS` (clamped to >= 1).
 fn stream_offload_batch_rows() -> usize {
     static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_STREAM_OFFLOAD_BATCH_ROWS")
+        std::env::var("WB_STREAM_OFFLOAD_BATCH_ROWS")
             .ok()
             .and_then(|raw| raw.trim().parse::<usize>().ok())
             .filter(|n| *n >= 1)
@@ -11151,7 +11149,7 @@ fn stream_offload_batch_rows() -> usize {
 fn stream_offload_batch_bytes() -> usize {
     static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_STREAM_OFFLOAD_BATCH_BYTES")
+        std::env::var("WB_STREAM_OFFLOAD_BATCH_BYTES")
             .ok()
             .and_then(|raw| raw.trim().parse::<usize>().ok())
             .filter(|n| *n >= 64 * 1024)
@@ -12735,9 +12733,9 @@ pub(crate) fn statement_is_lock_safe_read<'q>(
         | crate::parser::QueryRef::Other(Statement::ShowDiagnostics { .. })
         | crate::parser::QueryRef::Other(Statement::ShowCountDiagnostics { .. })
         | crate::parser::QueryRef::Other(Statement::ShowEngines)
-        | crate::parser::QueryRef::Other(Statement::ShowEngineMydbStatus)
-        | crate::parser::QueryRef::Other(Statement::ShowMydbMemory)
-        | crate::parser::QueryRef::Other(Statement::ShowMydbMemorySessions)
+        | crate::parser::QueryRef::Other(Statement::ShowEngineWbStatus)
+        | crate::parser::QueryRef::Other(Statement::ShowWbMemory)
+        | crate::parser::QueryRef::Other(Statement::ShowWbMemorySessions)
         | crate::parser::QueryRef::Other(Statement::ShowEngine { .. })
         | crate::parser::QueryRef::Other(Statement::ShowPlugins)
         | crate::parser::QueryRef::Other(Statement::ShowOpenTables { .. })
@@ -13428,7 +13426,7 @@ mod tests {
         use crate::mysql::packet::read_packet;
 
         std::fs::create_dir_all("/tmp/mydb").unwrap();
-        crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+        crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -13554,7 +13552,7 @@ mod tests {
         use crate::mysql::packet::read_packet;
 
         std::fs::create_dir_all("/tmp/mydb").unwrap();
-        crate::util::env::with_vars(&[("MYDB_AUTO_PARAMETERIZE", Some("select"))], || {
+        crate::util::env::with_vars(&[("WB_AUTO_PARAMETERIZE", Some("select"))], || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -14900,7 +14898,7 @@ mod tests {
         let ack_frame = |seq: u8, pos: u64| {
             let mut payload = vec![0xEFu8];
             payload.extend_from_slice(&pos.to_le_bytes());
-            payload.extend_from_slice(b"mydb-bin.000001");
+            payload.extend_from_slice(b"wodenbase-bin.000001");
             let mut frame = Vec::new();
             let len = payload.len() as u32;
             frame.extend_from_slice(&[
@@ -14920,8 +14918,8 @@ mod tests {
         assert_eq!(
             acks,
             vec![
-                (100, "mydb-bin.000001".to_string()),
-                (200, "mydb-bin.000001".to_string())
+                (100, "wodenbase-bin.000001".to_string()),
+                (200, "wodenbase-bin.000001".to_string())
             ]
         );
         // The replica net_clear's to seq 0 for each ack; the resync uses the last.
@@ -15901,7 +15899,7 @@ mod tests {
             "COMMIT",
             "SET autocommit = 0",
             "USE other_db",
-            "SHOW VARIABLES LIKE 'mydb_%'",
+            "SHOW VARIABLES LIKE 'wb_%'",
             "SHOW TABLES",
             "DESCRIBE t",
             "EXPLAIN SELECT 1",

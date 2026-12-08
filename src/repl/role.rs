@@ -1,10 +1,10 @@
 //! Role file (`<data-dir>/replication/role.json`) and Role enum.
 //!
-//! Each mydb instance carries a persistent role that survives restart:
+//! Each wodenbase instance carries a persistent role that survives restart:
 //! `standalone` (single node, default), `master` (writable, ships WAL),
 //! or `replica` (read-only, receives WAL). The role file is read at
 //! startup and rewritten atomically (write-tmp + rename) on promote /
-//! demote. The `MYDB_ROLE` env var, if set, overrides what's on disk and
+//! demote. The `WB_ROLE` env var, if set, overrides what's on disk and
 //! the override is persisted with an epoch bump.
 
 use crate::repl::now_ms;
@@ -146,9 +146,9 @@ pub fn load(data_dir: impl AsRef<Path>) -> IoResult<Option<RoleState>> {
     ) {
         Ok(state) => state,
         Err(err) => {
-            if std::env::var("MYDB_REPAIR_ROLE").as_deref() != Ok("replica") {
+            if std::env::var("WB_REPAIR_ROLE").as_deref() != Ok("replica") {
                 return Err(Error::new(ErrorKind::InvalidData, format!(
-                    "{}: {err}; restore role metadata from backup, or explicitly set MYDB_REPAIR_ROLE=replica to quarantine it and start read-only without a source",
+                    "{}: {err}; restore role metadata from backup, or explicitly set WB_REPAIR_ROLE=replica to quarantine it and start read-only without a source",
                     path.display()
                 )));
             }
@@ -200,7 +200,7 @@ pub fn save(data_dir: impl AsRef<Path>, state: &RoleState) -> IoResult<()> {
 }
 
 /// Resolve the effective role for this boot: read role.json if it exists,
-/// optionally apply an explicit override (typically from `MYDB_ROLE`), and
+/// optionally apply an explicit override (typically from `WB_ROLE`), and
 /// persist if either the file was missing or the override changed the role.
 pub fn load_or_init_with_override(
     data_dir: impl AsRef<Path>,
@@ -241,7 +241,7 @@ pub fn load_or_init_with_override(
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
-                    "MYDB_ROLE={} conflicts with persisted role={}; use MYDB_ROLE=auto and an explicit replication role-change command",
+                    "WB_ROLE={} conflicts with persisted role={}; use WB_ROLE=auto and an explicit replication role-change command",
                     role.as_str(), state.role.as_str()
                 ),
             ));
@@ -250,9 +250,9 @@ pub fn load_or_init_with_override(
     Ok(state)
 }
 
-/// Convenience wrapper: pulls the override from `MYDB_ROLE`.
+/// Convenience wrapper: pulls the override from `WB_ROLE`.
 pub fn load_or_init(data_dir: impl AsRef<Path>) -> IoResult<RoleState> {
-    let override_role = crate::util::env::var("MYDB_ROLE").ok().and_then(|v| {
+    let override_role = crate::util::env::var("WB_ROLE").ok().and_then(|v| {
         if v.trim().eq_ignore_ascii_case("auto") {
             None
         } else {
@@ -269,7 +269,7 @@ pub fn physical_replica_on_disk(data_dir: impl AsRef<Path>) -> bool {
     if matches!(load(&data_dir), Ok(Some(state)) if state.role == Role::Replica) {
         return true;
     }
-    match crate::util::env::var("MYDB_ROLE")
+    match crate::util::env::var("WB_ROLE")
         .ok()
         .and_then(|v| Role::parse(&v))
     {

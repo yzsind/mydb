@@ -3,7 +3,7 @@
 //!
 //! These tests assert that the **decorrelation** path produces the SQL-
 //! correct result. A side-by-side comparison with the legacy
-//! eval-time path (via `MYDB_DECORRELATE=off`) is intentionally NOT
+//! eval-time path (via `WB_DECORRELATE=off`) is intentionally NOT
 //! used here: the legacy path has a pre-existing bug where a correlated
 //! scalar subquery in the *projection* list collapses the outer query
 //! into a single implicit-aggregation row (because
@@ -20,7 +20,7 @@ use super::*;
 /// Open an engine, apply `setup` DDL/DML, run `sql` with decorrelation
 /// ENABLED, and return the rows.
 fn run_with_decor(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", None)], || {
+    with_test_env(&[("WB_DECORRELATE", None)], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for stmt in setup {
@@ -34,11 +34,11 @@ fn run_with_decor(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
 }
 
 /// Same as [`run_with_decor`] but with decorrelation DISABLED
-/// (`MYDB_DECORRELATE=off`) — the legacy per-row eval-time path, which is
+/// (`WB_DECORRELATE=off`) — the legacy per-row eval-time path, which is
 /// the documented correctness oracle. Used for differential checks where
 /// the two paths must agree.
 fn run_without_decor(setup: &[&str], sql: &str) -> Vec<Vec<Value>> {
-    with_test_env(&[("MYDB_DECORRELATE", Some("off"))], || {
+    with_test_env(&[("WB_DECORRELATE", Some("off"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         for stmt in setup {
@@ -685,8 +685,8 @@ fn parallel_nested_in_scalar_composite_keys_match_row_execution() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
     with_test_env(
         &[
-            ("MYDB_PARALLEL_DEGREE", Some("16")),
-            ("MYDB_DECORRELATE", Some("off")),
+            ("WB_PARALLEL_DEGREE", Some("16")),
+            ("WB_DECORRELATE", Some("off")),
         ],
         || {
             let dir = tempfile::tempdir().unwrap();
@@ -914,7 +914,7 @@ fn scalar_access_constants_are_execution_local_and_keep_lazy_fallbacks() {
 #[test]
 fn materialized_cte_scalar_average_uses_grouped_decorrelation() {
     with_test_env(
-        &[("MYDB_CTE_INLINE", Some("off")), ("MYDB_DECORRELATE", None)],
+        &[("WB_CTE_INLINE", Some("off")), ("WB_DECORRELATE", None)],
         || {
             let dir = tempfile::tempdir().unwrap();
             let engine = open_test_engine(dir.path());

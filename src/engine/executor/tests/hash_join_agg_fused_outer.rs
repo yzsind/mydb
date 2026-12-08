@@ -1,5 +1,5 @@
 //! S1/S2/S3/S4: admission and correctness of fused HashAggregate-over-HashJoin
-//! for all outer-join forms. Differential baseline: MYDB_HASH_JOIN_AGG_FUSED_DISABLE=1,
+//! for all outer-join forms. Differential baseline: WB_HASH_JOIN_AGG_FUSED_DISABLE=1,
 //! which runs unfused join followed by aggregation as the correctness oracle.
 //!
 //! Key semantics:
@@ -34,8 +34,8 @@ fn one_row(engine: &StorageQueryEngine, sql: &str) -> Vec<Value> {
 /// Compare every value with the unfused baseline. The switch is read at execution time,
 /// enabling two executions of one cached plan; thread-local overrides isolate concurrent tests.
 fn assert_matches_unfused_baseline(engine: &StorageQueryEngine, sql: &str) -> Vec<Value> {
-    let baseline = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || one_row(engine, sql));
-    let fused = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || one_row(engine, sql));
+    let baseline = with_test_env(&[("WB_VECTORIZED", Some("off"))], || one_row(engine, sql));
+    let fused = with_test_env(&[("WB_VECTORIZED", Some("on"))], || one_row(engine, sql));
     assert_eq!(fused, baseline, "fused vs unfused mismatch for {sql}");
     fused
 }
@@ -219,14 +219,14 @@ fn outer_streaming_vs_materialized_vs_unfused_agree() {
     let streaming = one_row(&engine, sql);
     let before = fused_count();
     let materialized = with_test_env(
-        &[("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
+        &[("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
         || one_row(&engine, sql),
     );
     assert!(
         fused_count() > before,
         "stream-probe disabled should still take the fused materialized path"
     );
-    let unfused = with_test_env(&[("MYDB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
+    let unfused = with_test_env(&[("WB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
         one_row(&engine, sql)
     });
     assert_eq!(streaming, materialized);
@@ -377,7 +377,7 @@ fn build_side_complex_expressions_share_partial_state_pipeline() {
     );
 
     let materialized = with_test_env(
-        &[("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
+        &[("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
         || one_row(&engine, sql),
     );
     assert_eq!(streaming, materialized);
@@ -519,10 +519,10 @@ fn materialized_bucket_path_outer_exact() {
     ] {
         let streaming = one_row(&engine, sql);
         let (materialized, unfused) = with_test_env(
-            &[("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
+            &[("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1"))],
             || {
                 let m = one_row(&engine, sql);
-                let u = with_test_env(&[("MYDB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
+                let u = with_test_env(&[("WB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
                     one_row(&engine, sql)
                 });
                 (m, u)
@@ -542,9 +542,9 @@ fn materialized_bucket_path_parallel_forced_exact() {
     setup_outer_tables(&engine);
 
     let envs: &[(&'static str, Option<&str>)] = &[
-        ("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1")),
-        ("MYDB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
-        ("MYDB_HASH_JOIN_PARALLELISM", Some("4")),
+        ("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1")),
+        ("WB_HASH_JOIN_PARALLELISM_THRESHOLD", Some("1")),
+        ("WB_HASH_JOIN_PARALLELISM", Some("4")),
     ];
     for (sql, expected) in [
         (
@@ -634,8 +634,8 @@ fn adaptive_bloom_sampled_decision() {
     engine.execute(&s).unwrap();
 
     let envs: &[(&'static str, Option<&str>)] = &[
-        ("MYDB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1")),
-        ("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
+        ("WB_HASH_JOIN_FUSED_STREAM_PROBE_DISABLE", Some("1")),
+        ("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
     ];
     let high_miss_sql = "SELECT COUNT(bb.v) FROM bb JOIN bp ON bb.k = bp.k";
     let before = native_batch_hits();
@@ -645,7 +645,7 @@ fn adaptive_bloom_sampled_decision() {
         native_batch_hits() > before,
         "high-miss probe must stay in the common batch join"
     );
-    let baseline = with_test_env(&[("MYDB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
+    let baseline = with_test_env(&[("WB_HASH_JOIN_AGG_FUSED_DISABLE", Some("1"))], || {
         one_row(&engine, high_miss_sql)
     });
     assert_eq!(row, baseline);

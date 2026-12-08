@@ -753,7 +753,7 @@ fn prepared_point_sparse_update_allows_unaffected_foreign_key() {
 
 #[test]
 fn prepared_point_scalar_update_does_not_read_unrelated_external_blob() {
-    std::env::set_var("MYDB_LOB_INLINE_MAX", "4096");
+    std::env::set_var("WB_LOB_INLINE_MAX", "4096");
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
@@ -2076,7 +2076,7 @@ fn prepared_insert_select_uses_compile_once_path() {
 /// loader consumes rows incrementally and the scan worker re-installs the
 /// snapshotted params. Verifies streaming produces the same result set and
 /// affected-row count as the eager oracle (kill-switched via
-/// `MYDB_STREAMING_PARAM_SOURCE_DISABLE`).
+/// `WB_STREAMING_PARAM_SOURCE_DISABLE`).
 #[test]
 fn prepared_insert_select_streams_param_source_across_chunks() {
     let dir = tempfile::tempdir().unwrap();
@@ -2121,7 +2121,7 @@ fn prepared_insert_select_streams_param_source_across_chunks() {
     assert_eq!(stream_affected, (n - 10) as u64);
 
     // Eager oracle: same statement with the kill switch on.
-    std::env::set_var("MYDB_STREAMING_PARAM_SOURCE_DISABLE", "1");
+    std::env::set_var("WB_STREAMING_PARAM_SOURCE_DISABLE", "1");
     let sql_e = "INSERT INTO dst_eager SELECT id, v FROM src WHERE id >= ?";
     let stmt_e = engine.prepare_cached(&mut session, sql_e, 1).unwrap();
     let mut state_e = PreparedDmlState::default();
@@ -2136,7 +2136,7 @@ fn prepared_insert_select_streams_param_source_across_chunks() {
     .expect("eager oracle path")
     .unwrap();
     let eager_affected = affected(resp);
-    std::env::remove_var("MYDB_STREAMING_PARAM_SOURCE_DISABLE");
+    std::env::remove_var("WB_STREAMING_PARAM_SOURCE_DISABLE");
 
     assert_eq!(
         stream_affected, eager_affected,

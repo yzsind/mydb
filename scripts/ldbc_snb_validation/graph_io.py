@@ -1,4 +1,4 @@
-"""Read graph data exported by mydb and validate committed logical deltas."""
+"""Read graph data exported by wodenbase and validate committed logical deltas."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass

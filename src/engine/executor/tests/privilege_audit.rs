@@ -1,4 +1,4 @@
-//! Regressions for doc_old/privilege-bugs-audit-2026-09-26.md.
+//! Privilege enforcement and account isolation regressions.
 use super::*;
 use crate::engine::auth::{self, AccountKey};
 

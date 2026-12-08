@@ -360,10 +360,10 @@ fn special_alter_charset_conversion_rejects_collation_duplicates_atomically() {
 
 #[test]
 fn special_alter_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_SPECIAL_ALTER_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_SPECIAL_ALTER_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_SPECIAL_ALTER_CRASH_DIR").unwrap();
+    let directory = std::env::var("WB_SPECIAL_ALTER_CRASH_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     create_mixed(&engine);
     if phase == "cleanup" {
@@ -429,8 +429,8 @@ fn special_alter_recovers_before_and_after_publication() {
                 "engine::executor::tests::online_special_alter::special_alter_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_SPECIAL_ALTER_CRASH_PHASE", phase)
-            .env("MYDB_SPECIAL_ALTER_CRASH_DIR", dir.path())
+            .env("WB_SPECIAL_ALTER_CRASH_PHASE", phase)
+            .env("WB_SPECIAL_ALTER_CRASH_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(

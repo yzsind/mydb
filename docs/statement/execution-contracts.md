@@ -35,7 +35,7 @@ Table and column grants can authorize accesses within their scope; global grants
 | FLUSH forms, RESET QUERY CACHE | Global RELOAD |
 | Checkpoint, SQL/data cache flush, CANCEL DDL JOB | Global SYSTEM_VARIABLES_ADMIN |
 | INSTALL / UNINSTALL COMPONENT; RESET PERSIST | Global SYSTEM_VARIABLES_ADMIN |
-| SHOW ENGINE; SHOW MYDB MEMORY | Global PROCESS |
+| SHOW ENGINE; SHOW WB MEMORY | Global PROCESS |
 | EXPLAIN FOR CONNECTION | PROCESS for another connection; self-inspection exception |
 | SHUTDOWN / RESTART | Global SHUTDOWN |
 | XA RECOVER | Global XA_RECOVER_ADMIN |
@@ -44,7 +44,7 @@ Table and column grants can authorize accesses within their scope; global grants
 | SHOW BINLOG EVENTS / SHOW REPLICAS | REPLICATION SLAVE |
 | PURGE BINARY LOGS | BINLOG_ADMIN |
 | FLUSH BINARY LOGS / RESET BINARY LOGS AND GTIDS | RELOAD |
-| Native mydb replication administration and SHOW | SYSTEM_VARIABLES_ADMIN; FORCE_RESYNC additionally needs SHUTDOWN |
+| Native wodenbase replication administration and SHOW | SYSTEM_VARIABLES_ADMIN; FORCE_RESYNC additionally needs SHUTDOWN |
 | SHOW RECYCLEBIN / retained-table SELECT / PURGE RECYCLEBIN | RECYCLEBIN_ADMIN |
 | RESTORE TABLE | RECYCLEBIN_ADMIN plus CREATE on destination |
 | All backup SQL, including SHOW | BACKUP_ADMIN |

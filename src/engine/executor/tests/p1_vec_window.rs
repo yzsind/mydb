@@ -6,7 +6,7 @@
 //! (or no frame) and NoOthers exclusion. SUM/AVG are routed through the
 //! legacy NumericAggState path so the Decimal output type matches.
 //!
-//! Each test selects vector and scalar kernels with `MYDB_VECTORIZED`'s
+//! Each test selects vector and scalar kernels with `WB_VECTORIZED`'s
 //! thread-local test override. Both execute the same BatchOperator graph.
 
 use super::*;

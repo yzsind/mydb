@@ -23,12 +23,12 @@ from bench_workload_priority import Server, connect, free_port, statement
 
 
 def rejected_startup_options(binary, root):
-    cases = [{"MYDB_WORKLOAD_HIGH_COST_LIMIT": value} for value in ("NaN", "inf", "-1")]
-    cases += [{"MYDB_WORKLOAD_HIGH_COST_LIMIT": "10000"},
-              {"MYDB_WORKLOAD_HIGH_COST_LIMIT": "10001", "MYDB_WORKLOAD_PRIORITY_ENABLED": "off"}]
+    cases = [{"WB_WORKLOAD_HIGH_COST_LIMIT": value} for value in ("NaN", "inf", "-1")]
+    cases += [{"WB_WORKLOAD_HIGH_COST_LIMIT": "10000"},
+              {"WB_WORKLOAD_HIGH_COST_LIMIT": "10001", "WB_WORKLOAD_PRIORITY_ENABLED": "off"}]
     results = []
     for index, options in enumerate(cases):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
+        env = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
         env.update(options)
         result = subprocess.run([str(binary), "--host", "127.0.0.1", "--port", str(free_port()),
                                  "--data-dir", str(root / f"invalid-config-{index}")],
@@ -52,7 +52,7 @@ def wait_for(predicate, description, seconds=5):
 def status(connection):
     with connection.cursor() as cursor:
         return {key.lower(): int(value) for key, value in
-                statement(cursor, "SHOW GLOBAL STATUS LIKE 'Mydb_workload_%'")}
+                statement(cursor, "SHOW GLOBAL STATUS LIKE 'Wb_workload_%'")}
 
 
 def connection_id(connection):
@@ -89,8 +89,8 @@ def main():
     root.mkdir(parents=True, exist_ok=False)
     rejected = rejected_startup_options(args.binary.resolve(), root)
     server = Server(args.binary.resolve(), root / "data", root / "server.log", True,
-                    overrides={"MYDB_PARALLEL_DEGREE": "64", "MYDB_WORKLOAD_HIGH_COST_LIMIT": "50",
-                               "MYDB_WORKLOAD_NORMAL_COST_LIMIT": "100"})
+                    overrides={"WB_PARALLEL_DEGREE": "64", "WB_WORKLOAD_HIGH_COST_LIMIT": "50",
+                               "WB_WORKLOAD_NORMAL_COST_LIMIT": "100"})
     connections = []
     active = []
     report = {"rejected_startup_options": rejected}
@@ -100,10 +100,10 @@ def main():
         owner_id, queued_id = connection_id(owner), connection_id(queued)
         first, _ = execute_async(owner, "SELECT SLEEP(30)")
         active.append((first, owner_id))
-        wait_for(lambda: status(admin)["mydb_workload_low_active"] == 1, "first LOW did not acquire admission")
+        wait_for(lambda: status(admin)["wb_workload_low_active"] == 1, "first LOW did not acquire admission")
 
         second, outcome = execute_async(queued, "SELECT SLEEP(30)")
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 1, "second LOW did not queue")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 1, "second LOW did not queue")
         with admin.cursor() as cur:
             started = time.monotonic()
             assert statement(cur, "SELECT 1") == ((1,),)
@@ -112,7 +112,7 @@ def main():
         kill(admin, queued_id)
         second.join(3)
         assert not second.is_alive() and outcome == [("error", 1317)], outcome
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 0, "KILL leaked queued admission")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 0, "KILL leaked queued admission")
         report["queued_kill"] = outcome
 
         started = time.monotonic()
@@ -124,14 +124,14 @@ def main():
                 assert error.args[0] == 3024, error
         report["queued_timeout_seconds"] = time.monotonic() - started
         assert report["queued_timeout_seconds"] < 2
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 0, "timeout leaked queued admission")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 0, "timeout leaked queued admission")
 
         lost = connect(server.port)
         connections.append(lost)
         disconnected, outcome = execute_async(lost, "SELECT SLEEP(30)")
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 1, "disconnect request did not queue")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 1, "disconnect request did not queue")
         lost._sock.shutdown(socket.SHUT_RDWR)
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 0, "lost peer retained queued admission")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 0, "lost peer retained queued admission")
         disconnected.join(3)
         assert not disconnected.is_alive()
         report["queued_disconnect"] = outcome
@@ -144,12 +144,12 @@ def main():
             connections.append(lost)
             assert isinstance(lost._sock, ssl.SSLSocket) == tls
             disconnected, outcome = execute_async(lost, "SELECT SLEEP(30)")
-            wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 1, "buffered disconnect did not queue")
+            wait_for(lambda: status(admin)["wb_workload_low_queued"] == 1, "buffered disconnect did not queue")
             # A queued client can send QUIT before FIN. TLS encrypts these
             # bytes; EOF detection must work without reading either protocol.
             lost._sock.sendall(b"\x01\x00\x00\x00\x01")
             lost._sock.shutdown(socket.SHUT_WR)
-            wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 0, "buffered peer FIN retained admission")
+            wait_for(lambda: status(admin)["wb_workload_low_queued"] == 0, "buffered peer FIN retained admission")
             disconnected.join(3)
             assert not disconnected.is_alive()
             report["queued_buffered_disconnect_tls" if tls else "queued_buffered_disconnect_plain"] = outcome
@@ -158,7 +158,7 @@ def main():
         first.join(3)
         assert not first.is_alive()
         active.clear()
-        wait_for(lambda: status(admin)["mydb_workload_low_active"] == 0, "active cancellation leaked admission")
+        wait_for(lambda: status(admin)["wb_workload_low_active"] == 0, "active cancellation leaked admission")
 
         with admin.cursor() as cur:
             statement(cur, "CREATE TABLE wl_cursor(id INT PRIMARY KEY, v INT, payload VARCHAR(64))")
@@ -175,7 +175,7 @@ def main():
             columns = result["columns"] if isinstance(result, dict) else result[1]
             eof = result["eof"] if isinstance(result, dict) else result[2]
             assert eof["status_flag"] & 0x40, result
-            wait_for(lambda: status(admin)["mydb_workload_low_active"] == 0, "idle cursor pinned active admission")
+            wait_for(lambda: status(admin)["wb_workload_low_active"] == 0, "idle cursor pinned active admission")
             with admin.cursor() as cur:
                 assert statement(cur, "SELECT SLEEP(0.01)") == ((0,),)
             binary.cmd_stmt_fetch(prepared["statement_id"], rows=3)
@@ -185,8 +185,8 @@ def main():
             report["cursor_fetch_rows"] = len(fetched)
         finally:
             binary.close()
-        wait_for(lambda: status(admin)["mydb_workload_low_active"] == 0, "cursor close leaked active admission")
-        wait_for(lambda: status(admin)["mydb_workload_low_queued"] == 0, "cursor close leaked queued admission")
+        wait_for(lambda: status(admin)["wb_workload_low_active"] == 0, "cursor close leaked active admission")
+        wait_for(lambda: status(admin)["wb_workload_low_queued"] == 0, "cursor close leaked queued admission")
         report["final_status"] = status(admin)
         (root / "result.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=2))

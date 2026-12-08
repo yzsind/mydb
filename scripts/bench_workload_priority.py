@@ -83,10 +83,10 @@ class Server:
     def __init__(self, binary, data, log, enabled=None, overrides=None):
         self.port = free_port()
         self.log = log.open("wb")
-        env = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-        env["MYDB_DATA_DIR"] = str(data)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+        env["WB_DATA_DIR"] = str(data)
         if enabled is not None:
-            env["MYDB_WORKLOAD_PRIORITY_ENABLED"] = "1" if enabled else "0"
+            env["WB_WORKLOAD_PRIORITY_ENABLED"] = "1" if enabled else "0"
         env.update(overrides or {})
         self.process = subprocess.Popen([str(binary), "--host", "127.0.0.1", "--port", str(self.port)],
                                         env=env, stdout=self.log, stderr=subprocess.STDOUT)
@@ -247,7 +247,7 @@ def run_sample(server, kinds, warmup, duration, rows, destination, burst=False):
     time.sleep(warmup)
     before = {}
     with connect(server.port) as conn, conn.cursor() as cur:
-        before = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Mydb_%'"))
+        before = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Wb_%'"))
     started = time.monotonic()
     measurement_started = started
     start_measurement.set()
@@ -261,13 +261,13 @@ def run_sample(server, kinds, warmup, duration, rows, destination, burst=False):
     elapsed = time.monotonic() - started
     stop.set()
     with connect(server.port) as conn, conn.cursor() as cur:
-        window_end_status = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Mydb_%'"))
+        window_end_status = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Wb_%'"))
     for thread in threads:
         thread.join(timeout=180)
     if any(thread.is_alive() for thread in threads):
         raise RuntimeError("worker did not finish; no performance result is valid")
     with connect(server.port) as conn, conn.cursor() as cur:
-        after = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Mydb_%'"))
+        after = dict(statement(cur, "SHOW GLOBAL STATUS LIKE 'Wb_%'"))
         integrity = statement(cur, "SELECT COUNT(*),SUM(id),SUM(v) FROM wl_data")
         dml_integrity = statement(cur, "SELECT COUNT(*),SUM(id),SUM(v) FROM wl_dml")
     result = {"elapsed_seconds": elapsed, "clients": kinds, "errors": errors, "resources": samples,

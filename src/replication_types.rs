@@ -102,7 +102,7 @@ pub struct ReplicationStatus {
     #[serde(default)]
     pub binlog_checksum_failures: u64,
     /// Count of source events suppressed by the replication filter
-    /// (do/ignore DB/table, wild patterns, builtin mydb-virtual table list).
+    /// (do/ignore DB/table, wild patterns, builtin wodenbase-virtual table list).
     /// Exposed via SHOW REPLICA STATUS so operators can verify their
     /// filter shape behaves as expected.
     #[serde(default)]

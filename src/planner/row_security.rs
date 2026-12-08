@@ -9,7 +9,7 @@ pub(super) fn lower_authorization_joins(
     let mut changed = false;
     let authorization_exchange = matches!(plan, PhysicalPlan::Exchange { input, .. }
         if matches!(input.as_ref(), PhysicalPlan::Apply { predicate: Expr::Function { name, .. }, .. }
-            if name == "__MYDB_RLS_GUARD"));
+            if name == "__WB_RLS_GUARD"));
     for child in plan_children_mut(plan) {
         changed |= lower_authorization_joins(db, child)?;
     }
@@ -68,7 +68,7 @@ fn authorization_join(
     else {
         return Ok(None);
     };
-    if name != "__MYDB_RLS_GUARD" || args.len() != 2 {
+    if name != "__WB_RLS_GUARD" || args.len() != 2 {
         return Ok(None);
     }
     let Expr::Literal(crate::parser::Literal::UInt(policy_table)) = &args[0] else {

@@ -15,7 +15,7 @@ const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILES: usize = 1_000_000;
 fn backup_err(s: impl Into<String>) -> QueryError {
-    super::error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, s)
+    super::error(crate::error::catalog::WB_ER_BACKUP_FAILED, s)
 }
 fn io_err(stage: &str, e: std::io::Error) -> QueryError {
     super::error(crate::error::catalog::ER_GET_ERRNO, format!("{stage}: {e}"))
@@ -86,8 +86,8 @@ pub struct BackupManifest {
     pub files: Vec<BackupFile>,
 }
 
-pub const MARKER: &str = "mydb-snapshot.json";
-pub(crate) const ID_FILE: &str = "mydb-snapshot.id";
+pub const MARKER: &str = "wodenbase-snapshot.json";
+pub(crate) const ID_FILE: &str = "wodenbase-snapshot.id";
 pub(crate) const VERSION: u32 = super::format_versions::NATIVE_IMAGE_VERSION;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,7 +166,7 @@ pub fn inspect(path: &Path) -> Result<Option<Snapshot>, QueryError> {
                 || path.join(ID_FILE).exists()
                 || path
                     .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with(".mydb-native-"))
+                    .is_some_and(|name| name.to_string_lossy().starts_with(".wodenbase-native-"))
             {
                 return Err(backup_err("native snapshot completion marker is missing"));
             }
@@ -635,10 +635,10 @@ pub(crate) fn validate_inventory(path: &Path, snapshot: &Snapshot) -> Result<(),
                         relative.as_str(),
                         MARKER
                             | ID_FILE
-                            | "mydb-image-mode.json"
-                            | "mydb-image-mode.pending"
+                            | "wodenbase-image-mode.json"
+                            | "wodenbase-image-mode.pending"
                             | crate::storage::image_io::REMOTE_MARKER
-                            | "system/mydb.lock"
+                            | "system/wodenbase.lock"
                     )
                 {
                     return Err(backup_err(format!(
@@ -676,7 +676,7 @@ pub(crate) fn cleanup_abandoned_staging(source: &Path) -> Result<(), QueryError>
         .map_err(|err| backup_err(format!("invalid native staging registration: {err}")))?;
         if path
             .file_name()
-            .is_none_or(|name| name != std::ffi::OsStr::new(&format!(".mydb-native-{id}")))
+            .is_none_or(|name| name != std::ffi::OsStr::new(&format!(".wodenbase-native-{id}")))
         {
             return Err(backup_err("native staging registration identity mismatch"));
         }
@@ -704,8 +704,8 @@ pub(crate) fn cleanup_abandoned_staging(source: &Path) -> Result<(), QueryError>
                 }
                 fs::create_dir_all(crate::storage::naming::system_dir(&path))
                     .map_err(|err| io_err("create staging lock directory", err))?;
-                if !path.join("system/mydb.lock").exists() {
-                    write_sync(&path.join("system/mydb.lock"), b"")?;
+                if !path.join("system/wodenbase.lock").exists() {
+                    write_sync(&path.join("system/wodenbase.lock"), b"")?;
                 }
                 // A preparation child may outlive its source process. Keep its
                 // files until it releases the directory lock; retry next open.
@@ -774,7 +774,7 @@ mod restore_path_tests {
             &format!("{path4096}x"),
         ] {
             let error = validate_restore_path(path).unwrap_err();
-            assert!(error.is(crate::error::catalog::MYDB_ER_BACKUP_FAILED));
+            assert!(error.is(crate::error::catalog::WB_ER_BACKUP_FAILED));
             assert_eq!(error.message(), format!("unsafe backup path '{path}'"));
         }
         for path in [
@@ -788,7 +788,7 @@ mod restore_path_tests {
             "other/a",
         ] {
             let error = validate_restore_path(path).unwrap_err();
-            assert!(error.is(crate::error::catalog::MYDB_ER_BACKUP_FAILED));
+            assert!(error.is(crate::error::catalog::WB_ER_BACKUP_FAILED));
             assert_eq!(
                 error.message(),
                 format!("backup path '{path}' is outside the persistent restore set")

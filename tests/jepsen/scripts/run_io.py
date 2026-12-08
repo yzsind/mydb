@@ -23,10 +23,10 @@ def scenario(binary, inject, library, root, target, mode, buffering):
     root.mkdir()
     servers = Servers(binary, root)
     marker = root/'armed-fault'
-    env = {'MYDB_WAL_TXN_BUFFER': str(buffering), 'MYDB_CHECKPOINT_INTERVAL_MS':'3600000',
-           'MYDB_UNDO_PURGE_INTERVAL_MS':'3600000', 'MYDB_UNDO_RETENTION_MS':'3600000'}
+    env = {'WB_WAL_TXN_BUFFER': str(buffering), 'WB_CHECKPOINT_INTERVAL_MS':'3600000',
+           'WB_UNDO_PURGE_INTERVAL_MS':'3600000', 'WB_UNDO_RETENTION_MS':'3600000'}
     fault_env = {**env, **inject,
-                 'MYDB_STORAGE_GATE_ROOT': str(root/'node'/target), 'MYDB_STORAGE_GATE_MARKER': str(marker)}
+                 'WB_STORAGE_GATE_ROOT': str(root/'node'/target), 'WB_STORAGE_GATE_MARKER': str(marker)}
     result = {'status':'incomplete','target':target,'mode':mode,'buffering':buffering}
     try:
         port=free_port()

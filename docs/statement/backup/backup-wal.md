@@ -13,7 +13,7 @@ BACKUP WAL TO 'file:///tmp/mydb/repository';
 ```
 
 Captures a fixed source LSN/time target, transfers only new WAL and waits through
-an asynchronous job for durable repository coverage. Poll `SHOW MYDB BACKUP JOBS`;
+an asynchronous job for durable repository coverage. Poll `SHOW WB BACKUP JOBS`;
 the completed row includes Requested_LSN, Requested_Source_Time,
 Durable_Through_LSN, Covered_Time and Catalog_Generation. Idle intervals use
 checked time fences. A receipt never claims unacknowledged source history.

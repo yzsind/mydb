@@ -18,7 +18,7 @@ JSON_STORAGE_FREE(json_doc)
 
 ## Return Value
 
-Returns integer 0 for every valid non-NULL document, and SQL NULL for SQL NULL input. mydb does not track MySQL-style in-place binary-JSON free space; this value is not a measurement of heap or LOB free capacity.
+Returns integer 0 for every valid non-NULL document, and SQL NULL for SQL NULL input. wodenbase does not track MySQL-style in-place binary-JSON free space; this value is not a measurement of heap or LOB free capacity.
 
 ## Examples
 

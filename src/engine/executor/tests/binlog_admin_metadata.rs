@@ -42,7 +42,7 @@ fn prepared_binlog_admin_metadata_matches_each_response_kind() {
         ),
         ("FLUSH BINARY LOGS", vec![]),
         ("RESET MASTER", vec![]),
-        ("PURGE BINARY LOGS TO 'mydb-bin.000001'", vec![]),
+        ("PURGE BINARY LOGS TO 'wodenbase-bin.000001'", vec![]),
         ("FLUSH TABLES WITH READ LOCK", vec![]),
         ("UNLOCK TABLES", vec![]),
     ] {

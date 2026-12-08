@@ -1,5 +1,10 @@
 # MyDB 1.0.7 — Public Preview
 
+> Historical release: this page describes MyDB before the wodenbase rename.
+> Its commands, configuration names and physical formats apply to that release.
+> For this checkout, use [current source changes](current-source.md) and the
+> [namespace and storage boundary](wodenbase-renaming.md).
+
 ## Downloads
 
 | Platform or file | GitHub | Fast download in China |
@@ -193,7 +198,7 @@ See [AI execution boundaries](ai.md#execution-boundaries) and
   observable.
 
 See [SHOW PROCESSLIST](statement/metadata/show-processlist.md),
-[FULLTEXT](fulltext-search.md), [mydb-cli](mydb-cli.md), and
+[FULLTEXT](fulltext-search.md), [mydb-cli](wodenbase-cli.md), and
 [status counters](show-status.md).
 
 ## Correctness, security, and recovery fixes

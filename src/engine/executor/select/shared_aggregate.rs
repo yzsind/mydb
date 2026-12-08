@@ -332,7 +332,7 @@ fn factor_scalar(db: &Database, select: &Select) -> Option<SharedAggregates> {
         })
         || crate::engine::params::streaming_param_source_active()
         || !super::super::cte::current_cte_registry().is_empty()
-        || !crate::util::env::flag("MYDB_SHARED_SCALAR_AGGREGATE", true)
+        || !crate::util::env::flag("WB_SHARED_SCALAR_AGGREGATE", true)
     {
         return None;
     }
@@ -528,7 +528,7 @@ fn factor_scalar(db: &Database, select: &Select) -> Option<SharedAggregates> {
     let mut serial = 0;
     for group in &mut groups {
         loop {
-            let name = format!("__mydb_scalar_agg_{serial}");
+            let name = format!("__wb_scalar_agg_{serial}");
             serial += 1;
             if db.table(&name).is_err()
                 && !select.from.iter().any(|table| {
@@ -629,7 +629,7 @@ pub(super) fn factor(db: &Database, select: &Select) -> Option<SharedAggregates>
     if select.derived.is_none() && select.joins.iter().all(|join| join.derived.is_none()) {
         return None;
     }
-    if !crate::util::env::flag("MYDB_SHARED_DERIVED_AGGREGATE", true)
+    if !crate::util::env::flag("WB_SHARED_DERIVED_AGGREGATE", true)
         || crate::engine::params::streaming_param_source_active()
         || !super::super::cte::current_cte_registry().is_empty()
         || !safe_tree(select)
@@ -701,7 +701,7 @@ pub(super) fn factor(db: &Database, select: &Select) -> Option<SharedAggregates>
     let mut serial = 0;
     for candidate in &mut candidates {
         loop {
-            let name = format!("__mydb_shared_agg_{serial}");
+            let name = format!("__wb_shared_agg_{serial}");
             serial += 1;
             if names.insert(name.clone()) {
                 candidate.name = name;

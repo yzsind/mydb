@@ -35,4 +35,4 @@ returns an error before the statement changes data, never a silent no-op.
 | Persistent expressions | Unary NOT preserves precedence; reserved/quoted function names retain required quoting; ROW requires at least two expressions |
 | DML parameters and hints | SELECT/DELETE/UPDATE preserve placeholder order and optimizer hints |
 | Large statements | Parsing is subject to memory budgets and cancellation; large literals are admitted by their size without treating every byte as a syntax node |
-| mydb extensions | RETURNING OLD/NEW aliases, empty grouping sets, index INCLUDE/visibility are recognized as explicit SQL syntax |
+| wodenbase extensions | RETURNING OLD/NEW aliases, empty grouping sets, index INCLUDE/visibility are recognized as explicit SQL syntax |

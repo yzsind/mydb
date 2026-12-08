@@ -1,4 +1,4 @@
--- TPC-DS Query 89 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 89 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  *
 from(
 select i_category, i_class, i_brand,

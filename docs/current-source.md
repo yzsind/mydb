@@ -1,6 +1,8 @@
 # Current Source Changes
 
-This checkout builds MyDB `1.0.8`, a public preview for controlled evaluation.
+The wodenbase namespace is incompatible with pre-rename MyDB physical data and backups; use a fresh directory and repository. See [the namespace boundary](wodenbase-renaming.md).
+
+This checkout builds wodenbase `1.0.8`, a public preview for controlled evaluation.
 A product version string alone does not identify compatible physical formats.
 See the [1.0.8 release notes](release-notes-1.0.8.md) for changes since 1.0.7
 and upgrade requirements.
@@ -8,22 +10,20 @@ For a downloaded package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
 
-Recorded physical format versions match MyDB 1.0.7, but corrected CJK binary
-keys and PAD SPACE KEY partition routing can invalidate old derived data or
-row placement. Use logical transfer into a fresh directory for affected data;
-if the deployment cannot be established as unaffected, migrate the whole
-database. See the [1.0.8 upgrade requirements](release-notes-1.0.8.md#moving-from-107-to-108).
-This checkout uses catalog format 76 and WAL format 44, compared with 75 and 43
-in MyDB 1.0.6.
-Storage control format 2, semantic view format 3, collation key
-semantics 4, and B-tree index file/page formats 26/18 are unchanged, but the
-directory admission fingerprint is incompatible. Native backup image 6, local
-backup repository format 3, and native replication protocol 4 remain unchanged.
-Object repositories use MYDB_OBJECT_BACKUP_REPOSITORY/1. To move from 1.0.6,
-start a fresh data directory and
-transfer reviewed logical schema and typed data. Recreate native replicas and
-backup repositories with the destination build. Both replica peers must match
-physical formats and protocol.
+The wodenbase rename introduces catalog/WAL formats 77/45, storage control
+format 3, B-tree index file/page formats 27/18 and owner-proof format 2. Native
+backup image 7, local repository `WB_BACKUP_REPOSITORY/4`, object repository
+`WB_OBJECT_BACKUP_REPOSITORY/2`, backup bundle 4 and native replication protocol
+5 reject pre-rename data and peers. See the [generated registry](storage-format-versions.md)
+for all component versions. Semantic view format 3 and collation-key semantics 4
+retain their layouts; the directory fingerprint still changes.
+
+Create a fresh data directory and backup repository. Review logical SQL exports
+and replace the old product namespace before importing. Recreate native
+replicas using the destination build on both peers. The historical 1.0.8 release
+notes describe the pre-rename release, including its CJK key and PAD SPACE KEY
+partition-routing corrections; they do not establish compatibility with this
+checkout.
 
 Keep the original binary, data and keys for recovery, and validate the transfer
 before switching writers. See [changing versions](changing-versions.md) and the
@@ -52,12 +52,12 @@ year-0000 arithmetic, window positions and affected-row counts have documented
 
 ## Credentials, recovery, and external calls
 
-- Configuring a MySQL receiver channel enables `mydb_replica_read_only` by
+- Configuring a MySQL receiver channel enables `wb_replica_read_only` by
   default, including before START. STOP alone can leave the guard enabled.
   Channel passwords are plaintext metadata protected by ownership, private
   permissions and safe path handling. See [receiver setup](statement/replication/change-replication-source.md)
   and [security deployment](security-deployment.md).
-- Native replication requires a shared protected `MYDB_REPL_AUTH_TOKEN` of
+- Native replication requires a shared protected `WB_REPL_AUTH_TOKEN` of
   16–4096 bytes, including on loopback; remote transport also requires mutual
   TLS. See [native replication](native-replication.md).
 - Full backups capture persisted SQL variables at the full-base boundary.

@@ -1,7 +1,7 @@
 //! Disk partitioning and RAII cleanup for grace hash join.
 //!
 //! When the hash join build side exceeds the memory threshold, hash-split
-//! build/probe into P parts each, written to temp files under `<MYDB_DATA_DIR>/tmp/hashjoin-<pid>-<seq>/`; each part then runs an in-memory
+//! build/probe into P parts each, written to temp files under `<WB_DATA_DIR>/tmp/hashjoin-<pid>-<seq>/`; each part then runs an in-memory
 //! hash join. Partitions are registered on an RAII guard, so the temp directory is cleaned up on both success and failure.
 //!
 //! At startup `cleanup_orphan_tmp_dirs` scans `tmp/` and deletes leftover directories (left by a crashed process).
@@ -1360,7 +1360,7 @@ pub(crate) struct SpillTmpDir {
     charger: crate::engine::executor::spill_quota::SpillCharger,
 }
 
-const SPILL_OWNER_MARKER: &str = ".mydb-spill-owner";
+const SPILL_OWNER_MARKER: &str = ".wodenbase-spill-owner";
 
 impl SpillTmpDir {
     pub(super) fn create(parent_data_dir: &Path) -> Result<Self, QueryError> {

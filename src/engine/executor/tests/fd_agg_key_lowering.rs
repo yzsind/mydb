@@ -207,7 +207,7 @@ fn fd_agg_key_lowering_matches_disabled_path_and_counts() {
         WHERE c.c_customer_sk = s.customer_sk \
         GROUP BY c.c_first_name, c.c_last_name, c.c_email_address, s.sold_year \
         ORDER BY c.c_first_name, c.c_last_name, c.c_email_address, s.sold_year";
-    let disabled = with_test_env(&[("MYDB_FD_AGG_KEY_LOWERING", Some("off"))], || {
+    let disabled = with_test_env(&[("WB_FD_AGG_KEY_LOWERING", Some("off"))], || {
         rows_of(&engine, sql)
     });
     let before = native_result_batch_hits();
@@ -264,7 +264,7 @@ fn nullable_unique_key_does_not_trigger_fd_lowering() {
         GROUP BY d.code, d.label \
         ORDER BY d.code";
     let enabled = rows_of(&engine, sql);
-    let disabled = with_test_env(&[("MYDB_FD_AGG_KEY_LOWERING", Some("off"))], || {
+    let disabled = with_test_env(&[("WB_FD_AGG_KEY_LOWERING", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(enabled, disabled);
@@ -300,7 +300,7 @@ fn q4_like_cte_union_self_join_matches_disabled_path() {
           AND y1.dyear = 1999 AND y2.dyear = 2000 \
           AND y1.total_amt > 0 AND y2.total_amt > y1.total_amt \
         ORDER BY y2.customer_id, y2.first_name, y2.last_name, y2.email";
-    let disabled = with_test_env(&[("MYDB_FD_AGG_KEY_LOWERING", Some("off"))], || {
+    let disabled = with_test_env(&[("WB_FD_AGG_KEY_LOWERING", Some("off"))], || {
         rows_of(&engine, sql)
     });
     let before = native_result_batch_hits();
@@ -331,7 +331,7 @@ fn late_inlj_streaming_group_aggregate_handles_fact_in_subquery_residual() {
                  c.c_email_address, d.d_year \
         ORDER BY c.c_customer_id, d.d_year";
 
-    let disabled = with_test_env(&[("MYDB_FD_AGG_KEY_LOWERING", Some("off"))], || {
+    let disabled = with_test_env(&[("WB_FD_AGG_KEY_LOWERING", Some("off"))], || {
         rows_of(&engine, sql)
     });
     let before = native_result_batch_hits();
@@ -432,7 +432,7 @@ fn unified_inlj_group_aggregate_accepts_complex_pivot_value() {
 
 // ---------------------------------------------------------------------------
 // P1-A: packed fixed-width group key for the fused INLJ grouped aggregate.
-// `MYDB_FUSED_AGG_PACKED_KEY` (default on) serialises the composite GROUP BY
+// `WB_FUSED_AGG_PACKED_KEY` (default on) serialises the composite GROUP BY
 // key into one inline `InlineKeyBuf` via `write_value_inline_key` instead of a
 // per-row `Vec<ValueKey>`. The byte encoding is the single source of truth for
 // packed-key ⟺ `ValueKey` equality, so the packed path must group/aggregate
@@ -454,7 +454,7 @@ fn packed_group_key_matches_wide_q97_shape() {
                FROM dimd JOIN factf ON dimd.d = factf.d \
                GROUP BY factf.cust, factf.item";
 
-    let wide = with_test_env(&[("MYDB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
+    let wide = with_test_env(&[("WB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let before = inlj_fused_grouped_count();
@@ -491,7 +491,7 @@ fn packed_group_key_matches_wide_string_and_mixed_keys() {
                FROM dimd JOIN factf ON dimd.d = factf.d \
                GROUP BY factf.tag, factf.item";
 
-    let wide = with_test_env(&[("MYDB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
+    let wide = with_test_env(&[("WB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
         sorted_rows(&engine, sql)
     });
     let before = inlj_fused_grouped_count();
@@ -524,16 +524,16 @@ fn packed_group_key_matches_wide_keyset_scan_arm() {
     // it default-on this arena-eligible shape would skip the path under test.
     let wide = with_test_env(
         &[
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
-            ("MYDB_FUSED_AGG_PACKED_KEY", Some("off")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
+            ("WB_FUSED_AGG_PACKED_KEY", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
     let packed = with_test_env(
         &[
-            ("MYDB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
-            ("MYDB_FUSED_INT_ARENA", Some("off")),
+            ("WB_INLJ_GROUP_AGG_KEYSET_SCAN", Some("force")),
+            ("WB_FUSED_INT_ARENA", Some("off")),
         ],
         || sorted_rows(&engine, sql),
     );
@@ -561,7 +561,7 @@ fn packed_group_key_matches_wide_through_fd_lowering() {
         GROUP BY c.c_first_name, c.c_last_name, c.c_email_address, s.sold_year \
         ORDER BY c.c_first_name, c.c_last_name, c.c_email_address, s.sold_year";
 
-    let wide = with_test_env(&[("MYDB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
+    let wide = with_test_env(&[("WB_FUSED_AGG_PACKED_KEY", Some("off"))], || {
         rows_of(&engine, sql)
     });
     let before = native_result_batch_hits();
@@ -696,7 +696,7 @@ fn late_inlj_probe_does_not_re_execute_non_unique_dimension_subtree() {
     };
     let run_oracle = || {
         with_test_env(
-            &[("MYDB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", Some("1"))],
+            &[("WB_HASH_JOIN_GROUP_AGG_FUSED_DISABLE", Some("1"))],
             || rows_of(&engine, Q9_SHAPE_SQL),
         )
     };

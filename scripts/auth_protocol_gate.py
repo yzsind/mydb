@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local protocol gate, including rejection of plaintext full-auth without TLS.
-Run against a disposable mydb server. Requires mysql CLI and openssl; stdlib only.
-MYDB_GATE_ROOT_PASSWORD supplies the admin password (default: root).
+Run against a disposable wodenbase server. Requires mysql CLI and openssl; stdlib only.
+WB_GATE_ROOT_PASSWORD supplies the admin password (default: root).
 """
 
 from _checks import require
@@ -121,7 +121,7 @@ def main():
     parser.add_argument("--port", type=int, default=13319)
     args = parser.parse_args()
     Path("/tmp/mydb").mkdir(exist_ok=True)
-    environment = dict(os.environ, MYSQL_PWD=os.environ.get("MYDB_GATE_ROOT_PASSWORD", "root"))
+    environment = dict(os.environ, MYSQL_PWD=os.environ.get("WB_GATE_ROOT_PASSWORD", "root"))
     cli = ["mysql", "-h127.0.0.1", f"-P{args.port}", "--ssl-mode=REQUIRED", "--batch", "--skip-column-names", "--unbuffered"]
     def sql(statement, user="root", database=None, expected_error=None):
         env = environment if user == "root" else dict(os.environ, MYSQL_PWD="gate-correct")

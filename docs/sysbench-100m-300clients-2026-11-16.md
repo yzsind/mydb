@@ -1,5 +1,9 @@
 # Sysbench OLTP: 100 million rows, 300 clients
 
+> Historical measurement: MyDB names, build identities and settings below
+> identify the tested pre-rename revision. These results have not been rerun
+> under the wodenbase name. See [current source changes](current-source.md).
+
 **Test date:** November 16, 2026 (UTC+08:00).
 
 ## Test setup

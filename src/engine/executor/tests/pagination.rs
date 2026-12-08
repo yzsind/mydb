@@ -650,7 +650,7 @@ fn pagination_reordered_join_wildcards_keep_sql_column_order_and_metadata() {
     let tree = analyzed(&engine, &format!("SELECT *{tail} LIMIT 3 OFFSET 7"));
     assert!(tree.contains("Index nested loop"), "{tree}");
     for mode in ["auto", "on", "off"] {
-        crate::util::env::with_vars(&[("MYDB_VECTORIZED", Some(mode))], || {
+        crate::util::env::with_vars(&[("WB_VECTORIZED", Some(mode))], || {
             for limit in [0, 1, 3, 20] {
                 let oracle=format!("SELECT a.id,a.label,b.id,b.a_id,b.stamp,b.payload{tail} LIMIT {limit} OFFSET 7");
                 let QueryResponse::ResultSet(expected) =

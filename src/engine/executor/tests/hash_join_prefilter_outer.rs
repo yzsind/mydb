@@ -11,11 +11,11 @@
 //! After ANALYZE, LEFT chooses BuildSide::Left when left_rows < right_rows*0.7,
 //! so preserved-build shapes occur naturally. A residual LEFT join exercises materialization
 //! under default settings because streaming-inner rejects residuals;
-//! for pure equality, disable streaming with MYDB_HASH_JOIN_STREAMING_INNER_DISABLE=1.
-//! Set MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS=0 to disable all runtime filter injection
+//! for pure equality, disable streaming with WB_HASH_JOIN_STREAMING_INNER_DISABLE=1.
+//! Set WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS=0 to disable all runtime filter injection
 //! and obtain the correctness baseline.
 //!
-//! MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS=1 lowers the normal 128k build minimum
+//! WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS=1 lowers the normal 128k build minimum
 //! to test scale; 1000 probe rows remain below the default 1M maximum.
 
 use super::*;
@@ -94,10 +94,9 @@ fn assert_explain_contains(engine: &StorageQueryEngine, sql: &str, needle: &str)
 /// Compare identical SQL with runtime filtering disabled and check hand-calculated results.
 fn assert_counts_with_baseline(engine: &StorageQueryEngine, sql: &str, expected: (i64, i64)) {
     let filtered = count_pair(engine, sql);
-    let baseline = with_test_env(
-        &[("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("0"))],
-        || count_pair(engine, sql),
-    );
+    let baseline = with_test_env(&[("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("0"))], || {
+        count_pair(engine, sql)
+    });
     assert_eq!(
         baseline,
         (Value::Int(expected.0), Value::Int(expected.1)),
@@ -121,10 +120,9 @@ fn left_build_preserved_residual_keeps_unmatched_build_rows() {
     let sql = "SELECT COUNT(*), COUNT(tr.k) FROM tl LEFT JOIN tr ON tl.k = tr.k AND tr.v > tl.w";
     assert_explain_contains(&engine, sql, "build=left");
     assert_explain_contains(&engine, sql, "residual=");
-    with_test_env(
-        &[("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))],
-        || assert_counts_with_baseline(&engine, sql, (5202, 5000)),
-    );
+    with_test_env(&[("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))], || {
+        assert_counts_with_baseline(&engine, sql, (5202, 5000))
+    });
 }
 
 /// Streaming-inner correctly handles preserved-build equality LEFT joins;
@@ -140,8 +138,8 @@ fn left_build_preserved_equi_keeps_unmatched_build_rows() {
     assert_explain_contains(&engine, sql, "build=left");
     with_test_env(
         &[
-            ("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
-            ("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", Some("1")),
+            ("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1")),
+            ("WB_HASH_JOIN_STREAMING_INNER_DISABLE", Some("1")),
         ],
         || assert_counts_with_baseline(&engine, sql, (10102, 10000)),
     );
@@ -158,10 +156,9 @@ fn right_build_preserved_residual_keeps_unmatched_build_rows() {
     let sql = "SELECT COUNT(*), COUNT(tr.k) FROM tr RIGHT JOIN tl ON tl.k = tr.k AND tr.v > tl.w";
     assert_explain_contains(&engine, sql, "build=right");
     assert_explain_contains(&engine, sql, "residual=");
-    with_test_env(
-        &[("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))],
-        || assert_counts_with_baseline(&engine, sql, (5202, 5000)),
-    );
+    with_test_env(&[("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))], || {
+        assert_counts_with_baseline(&engine, sql, (5202, 5000))
+    });
 }
 
 /// Probe-to-build prefiltering is valid for INNER and must remain unaffected;
@@ -173,10 +170,9 @@ fn inner_prefilter_remains_correct() {
     setup_tables(&engine);
 
     let sql = "SELECT COUNT(*), COUNT(tr.k) FROM tl JOIN tr ON tl.k = tr.k";
-    with_test_env(
-        &[("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))],
-        || assert_counts_with_baseline(&engine, sql, (10000, 10000)),
-    );
+    with_test_env(&[("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))], || {
+        assert_counts_with_baseline(&engine, sql, (10000, 10000))
+    });
 }
 
 /// For preserved-probe LEFT (build-right), do not prefilter away probe rows.
@@ -194,18 +190,14 @@ fn probe_preserved_left_unaffected() {
     // by probe_unmatched_must_output, while build prefiltering remains safe.
     let sql = "SELECT COUNT(*), COUNT(tl.k) FROM tr LEFT JOIN tl ON tr.k = tl.k AND tl.w < tr.v";
     assert_explain_contains(&engine, sql, "build=right");
-    with_test_env(
-        &[("MYDB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))],
-        || {
-            let filtered = count_pair(&engine, sql);
-            let baseline = with_test_env(
-                &[("MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("0"))],
-                || count_pair(&engine, sql),
-            );
-            assert_eq!(
-                filtered, baseline,
-                "probe-preserved LEFT mismatch for {sql}"
-            );
-        },
-    );
+    with_test_env(&[("WB_HASH_JOIN_BLOOM_MIN_BUILD_ROWS", Some("1"))], || {
+        let filtered = count_pair(&engine, sql);
+        let baseline = with_test_env(&[("WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS", Some("0"))], || {
+            count_pair(&engine, sql)
+        });
+        assert_eq!(
+            filtered, baseline,
+            "probe-preserved LEFT mismatch for {sql}"
+        );
+    });
 }

@@ -90,7 +90,7 @@ fn fulltext_retirement_lock_scaling_probe() {
         let engine = open_strict_test_engine(dir.path());
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         engine
             .execute("CREATE TABLE control(id INT PRIMARY KEY,v INT,INDEX vi(v))")
@@ -269,7 +269,7 @@ fn fulltext_retirement_drop_tables_preserves_replacements_and_other_owners() {
     let engine = Arc::new(open_strict_test_engine(dir.path()));
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     populate(&engine, "t", 800);
     populate(&engine, "u", 700);
@@ -442,7 +442,7 @@ fn fulltext_retirement_partitioned_corpora_and_recycle_restore() {
     assert_current(&engine, "test.t");
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 1)
+        .set_recyclebin_variable("wb_recyclebin", 1)
         .unwrap();
     engine.execute("DROP TABLE t").unwrap();
     let entry = engine.database().recyclebin_entries().unwrap().remove(0);
@@ -502,15 +502,15 @@ fn fulltext_retirement_stop_and_checkpoint_resume_are_bounded() {
 
 #[test]
 fn fulltext_retirement_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_FT_RETIRE_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_FT_RETIRE_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_FT_RETIRE_CRASH_DIR").unwrap();
-    let operation = std::env::var("MYDB_FT_RETIRE_CRASH_OPERATION").unwrap();
+    let directory = std::env::var("WB_FT_RETIRE_CRASH_DIR").unwrap();
+    let operation = std::env::var("WB_FT_RETIRE_CRASH_OPERATION").unwrap();
     let engine = open_strict_test_engine(std::path::Path::new(&directory));
     engine
         .database()
-        .set_recyclebin_variable("mydb_recyclebin", 0)
+        .set_recyclebin_variable("wb_recyclebin", 0)
         .unwrap();
     populate(&engine, "t", 800);
     engine.checkpoint().unwrap();
@@ -555,9 +555,9 @@ fn fulltext_retirement_crash_recovery_is_atomic_for_ddl_and_batch_cursor() {
                     "engine::executor::tests::fulltext_retirement::fulltext_retirement_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_FT_RETIRE_CRASH_PHASE", phase)
-                .env("MYDB_FT_RETIRE_CRASH_DIR", dir.path())
-                .env("MYDB_FT_RETIRE_CRASH_OPERATION", operation)
+                .env("WB_FT_RETIRE_CRASH_PHASE", phase)
+                .env("WB_FT_RETIRE_CRASH_DIR", dir.path())
+                .env("WB_FT_RETIRE_CRASH_OPERATION", operation)
                 .output()
                 .unwrap();
             assert_eq!(
@@ -625,7 +625,7 @@ fn fulltext_retirement_memory_and_relaxed_backends_preserve_live_counters() {
         };
         engine
             .database()
-            .set_recyclebin_variable("mydb_recyclebin", 0)
+            .set_recyclebin_variable("wb_recyclebin", 0)
             .unwrap();
         populate(&engine, "t", 600);
         let old = engine.database().table("test.t").unwrap();

@@ -34,7 +34,7 @@ class SourceFingerprintTests(unittest.TestCase):
         original = source_hash(self.root)
         for name in ('src/.DS_Store', 'tests/fuzz/corpus/generated',
                      'tests/fuzz/artifacts/crash', 'tests/fuzz/target/binary',
-                     'tests/mydb-test/triage/upstream/imported', 'tests/__pycache__/cache'):
+                     'tests/wodenbase-test/triage/upstream/imported', 'tests/__pycache__/cache'):
             self.write(name, 'generated')
         self.assertEqual(source_hash(self.root), original)
 
@@ -58,10 +58,10 @@ class SourceFingerprintTests(unittest.TestCase):
 
     def test_client_sources_and_lockfile_change_identity(self):
         original = source_hash(self.root)
-        self.write('clients/mydb-cli/Cargo.lock', 'version = 4')
+        self.write('clients/wodenbase-cli/Cargo.lock', 'version = 4')
         changed = source_hash(self.root)
         self.assertNotEqual(changed, original)
-        self.write('clients/mydb-cli/src/main.rs', 'fn main() {}')
+        self.write('clients/wodenbase-cli/src/main.rs', 'fn main() {}')
         self.assertNotEqual(source_hash(self.root), changed)
 
     def test_workspace_crate_sources_change_identity(self):
@@ -131,18 +131,18 @@ class RuntimeSetupTests(unittest.TestCase):
         for binary in [Path("/tmp/mydb/path with spaces/it's a seed"),
                        Path('/tmp/mydb/path\\with\\backslashes/seed')]:
             runtime = tomllib.loads(builder.runtime_nextest_config(config, binary))
-            self.assertEqual(shlex.split(runtime['scripts']['setup']['mydb-test-seed']['command']),
+            self.assertEqual(shlex.split(runtime['scripts']['setup']['wodenbase-test-seed']['command']),
                              [str(binary)])
             expected = tomllib.loads(config)
-            expected['scripts']['setup']['mydb-test-seed']['command'] = runtime['scripts']['setup']['mydb-test-seed']['command']
+            expected['scripts']['setup']['wodenbase-test-seed']['command'] = runtime['scripts']['setup']['wodenbase-test-seed']['command']
             self.assertEqual(runtime, expected)
 
     def test_adapter_rejects_unknown_or_malformed_setup(self):
         config = (builder.ROOT / '.config/nextest.toml').read_text()
         for invalid in [config.replace('--ignored --exact', '--exact'),
                         config.replace('test_seed_setup::prepare_nextest_seed', 'other_test'),
-                        config.replace('[scripts.setup.mydb-test-seed]', '[scripts.setup.other]'),
-                        config + '\n[scripts.setup.mydb-test-seed]\n',
+                        config.replace('[scripts.setup.wodenbase-test-seed]', '[scripts.setup.other]'),
+                        config + '\n[scripts.setup.wodenbase-test-seed]\n',
                         config.replace('command = "cargo test', 'command = ["cargo test')]:
             with self.subTest(config=invalid), self.assertRaises(SystemExit):
                 builder.runtime_nextest_config(invalid, Path('/tmp/mydb/seed'))
@@ -158,15 +158,15 @@ class RuntimeSetupTests(unittest.TestCase):
             (source / 'Cargo.toml').write_text('[package]\nversion = "1.0.0"\n')
             (source / 'Cargo.lock').write_text('version = 4\n')
             (source / 'LICENSE').write_text('fixture license\n')
-            (source / 'clients/mydb-cli').mkdir(parents=True)
-            (source / 'clients/mydb-cli/Cargo.lock').write_text('version = 4\n')
+            (source / 'clients/wodenbase-cli').mkdir(parents=True)
+            (source / 'clients/wodenbase-cli/Cargo.lock').write_text('version = 4\n')
             (source / 'assets').mkdir()
-            (source / 'assets/mydb-architecture.svg').write_text('<svg/>\n')
+            (source / 'assets/wodenbase-architecture.svg').write_text('<svg/>\n')
             artifacts = output / 'bin'
             artifacts.mkdir()
             target = output / 'target/release'
             target.mkdir(parents=True)
-            for binary in ['mydb', 'mydb-backup', 'mydb-test-seed', 'mydb-cli']:
+            for binary in ['wodenbase', 'wodenbase-backup', 'wodenbase-test-seed', 'wodenbase-cli']:
                 (target / binary).write_bytes(b'fixture binary')
             (artifacts / 'third-party').mkdir()
             (artifacts / 'third-party/packages.json').write_text('[]\n')
@@ -188,15 +188,15 @@ class RuntimeSetupTests(unittest.TestCase):
                  patch.object(builder, 'build_release_notices'), \
                  patch.object(builder, 'source_hash', return_value='fixture-fingerprint'):
                 builder.inside(args)
-            with tarfile.open(output / 'mydb-1.0.0-linux-x86_64.tar.gz') as package:
-                self.assertIn('mydb-1.0.0-linux-x86_64/mydb-cli', package.getnames())
-                files = {m.name.removeprefix('mydb-1.0.0-linux-x86_64/') for m in package.getmembers()}
-                self.assertEqual(files, {'mydb', 'mydb-backup', 'mydb-cli', 'README.md', 'LICENSE',
+            with tarfile.open(output / 'wodenbase-1.0.0-linux-x86_64.tar.gz') as package:
+                self.assertIn('wodenbase-1.0.0-linux-x86_64/wodenbase-cli', package.getnames())
+                files = {m.name.removeprefix('wodenbase-1.0.0-linux-x86_64/') for m in package.getmembers()}
+                self.assertEqual(files, {'wodenbase', 'wodenbase-backup', 'wodenbase-cli', 'README.md', 'LICENSE',
                                          'third-party/packages.json', 'install-systemd.sh'})
-                manifest = json.loads((output / 'mydb-1.0.0-linux-x86_64.build-manifest.json').read_text())
+                manifest = json.loads((output / 'wodenbase-1.0.0-linux-x86_64.build-manifest.json').read_text())
                 self.assertEqual(set(manifest['files']), files)
-            for name in ['mydb-1.0.0-linux-x86_64.abi.json', 'mydb-1.0.0.Cargo.lock',
-                         'mydb-1.0.0-cli.Cargo.lock']:
+            for name in ['wodenbase-1.0.0-linux-x86_64.abi.json', 'wodenbase-1.0.0.Cargo.lock',
+                         'wodenbase-1.0.0-cli.Cargo.lock']:
                 self.assertTrue((output / name).is_file(), name)
             release = next(c for c in call.call_args_list if c.args[0][:2] == ['cargo', 'build'])
             archive = next(c for c in call.call_args_list if c.args[0][0] == 'cargo-nextest')
@@ -204,9 +204,9 @@ class RuntimeSetupTests(unittest.TestCase):
             self.assertEqual(archive.kwargs['env']['CARGO_INCREMENTAL'], '0')
             runtime = tomllib.loads((output / 'nextest-runtime.toml').read_text())
             original = tomllib.loads(config)
-            expected = str(artifacts / 'mydb-test-seed')
-            self.assertEqual(runtime['scripts']['setup']['mydb-test-seed']['command'], expected)
-            original['scripts']['setup']['mydb-test-seed']['command'] = expected
+            expected = str(artifacts / 'wodenbase-test-seed')
+            self.assertEqual(runtime['scripts']['setup']['wodenbase-test-seed']['command'], expected)
+            original['scripts']['setup']['wodenbase-test-seed']['command'] = expected
             self.assertEqual(runtime, original)
             manifest = json.loads((output / 'build-manifest.json').read_text())
             self.assertEqual(manifest['test_build'], {'profile': 'test', 'incremental_override': '0'})
@@ -241,7 +241,7 @@ class PackageLayoutTests(unittest.TestCase):
                     windows = 'windows' in target
                     linux = 'linux' in target
                     binary_suffix = '.exe' if windows else ''
-                    for name in ['mydb', 'mydb-backup', 'mydb-cli']:
+                    for name in ['wodenbase', 'wodenbase-backup', 'wodenbase-cli']:
                         (payload / (name + binary_suffix)).write_bytes(b'fixture binary')
                     (payload / 'LICENSE').write_text('project license')
                     (payload / 'third-party').mkdir()
@@ -258,11 +258,15 @@ class PackageLayoutTests(unittest.TestCase):
                         self.assertEqual(contents['install-systemd.sh'].read_bytes(),
                                          Path(__file__).with_name('install-systemd.sh').read_bytes())
                         self.assertIn('sudo bash ./install-systemd.sh', (payload / 'README.md').read_text())
-                    self.assertIn('https://github.com/yzsind/mydb/blob/v1.0.0/docs/',
-                                  (payload / 'README.md').read_text())
+                    readme = (payload / 'README.md').read_text()
+                    self.assertIn('https://github.com/yzsind/mydb/blob/main/docs/', readme)
+                    self.assertIn('docs/wodenbase-renaming.md', readme)
+                    self.assertIn('source revision and worktree status', readme)
+                    self.assertNotIn('/blob/v1.0.0/', readme)
+                    self.assertNotIn('/releases/tag/v1.0.0', readme)
                     lock_hashes = {}
-                    for name, package, key in [('mydb-1.0.0.Cargo.lock', 'mydb', 'cargo_lock_sha256'),
-                                               ('mydb-1.0.0-cli.Cargo.lock', 'mydb-cli', 'client_cargo_lock_sha256')]:
+                    for name, package, key in [('wodenbase-1.0.0.Cargo.lock', 'wodenbase', 'cargo_lock_sha256'),
+                                               ('wodenbase-1.0.0-cli.Cargo.lock', 'wodenbase-cli', 'client_cargo_lock_sha256')]:
                         path = root / name
                         path.write_text(f'version = 4\n[[package]]\nname = "{package}"\nversion = "1.0.0"\n')
                         lock_hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -294,12 +298,12 @@ class PackageLayoutTests(unittest.TestCase):
         Path('/tmp/mydb').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir='/tmp/mydb') as temporary:
             payload = Path(temporary)
-            (payload / 'mydb.exe').write_bytes(b'server')
-            launcher = payload / 'mydb-backup.exe'
+            (payload / 'wodenbase.exe').write_bytes(b'server')
+            launcher = payload / 'wodenbase-backup.exe'
             with launcher.open('wb') as stream:
                 stream.truncate(BACKUP_LAUNCHER_MAX_BYTES - 1)
             sizes = backup_executable_sizes(payload, windows=True)
-            self.assertEqual(sizes, {'mydb.exe': 6, 'mydb-backup.exe': BACKUP_LAUNCHER_MAX_BYTES - 1})
+            self.assertEqual(sizes, {'wodenbase.exe': 6, 'wodenbase-backup.exe': BACKUP_LAUNCHER_MAX_BYTES - 1})
             with launcher.open('r+b') as stream:
                 stream.truncate(BACKUP_LAUNCHER_MAX_BYTES)
             with self.assertRaisesRegex(ValueError, 'expected fewer than'):
@@ -321,9 +325,9 @@ class PackageLayoutTests(unittest.TestCase):
             ]:
                 with self.subTest(target=target):
                     prefix = package_prefix('1.0.0', target)
-                    self.assertEqual(prefix, f'mydb-1.0.0-{platform}')
+                    self.assertEqual(prefix, f'wodenbase-1.0.0-{platform}')
                     archive = root / (prefix + suffix)
-                    write_archive(archive, prefix, {'mydb': binary, 'docs/README.md': binary})
+                    write_archive(archive, prefix, {'wodenbase': binary, 'docs/README.md': binary})
                     extracted = root / platform
                     if suffix == '.zip':
                         with zipfile.ZipFile(archive) as bundle:
@@ -333,14 +337,14 @@ class PackageLayoutTests(unittest.TestCase):
                         with tarfile.open(archive) as bundle:
                             validate_archive_paths(bundle.getnames(), prefix)
                             bundle.extractall(extracted, filter='data')
-                        self.assertEqual((extracted / prefix / 'mydb').stat().st_mode & 0o777, 0o755)
+                        self.assertEqual((extracted / prefix / 'wodenbase').stat().st_mode & 0o777, 0o755)
                     self.assertEqual([p.name for p in extracted.iterdir()], [prefix])
-                    self.assertEqual((extracted / prefix / 'mydb').read_bytes(), binary.read_bytes())
+                    self.assertEqual((extracted / prefix / 'wodenbase').read_bytes(), binary.read_bytes())
                     self.assertEqual((extracted / prefix / 'docs/README.md').read_bytes(), binary.read_bytes())
 
     def test_flat_and_escaping_entries_are_rejected(self):
         from release_archive import validate_archive_paths
-        for names in [[], ['mydb'], ['other/mydb'], ['pkg/../mydb'], ['/pkg/mydb'], ['pkg\\mydb']]:
+        for names in [[], ['wodenbase'], ['other/wodenbase'], ['pkg/../wodenbase'], ['/pkg/wodenbase'], ['pkg\\wodenbase']]:
             with self.subTest(names=names), self.assertRaises(ValueError):
                 validate_archive_paths(names, 'pkg')
 

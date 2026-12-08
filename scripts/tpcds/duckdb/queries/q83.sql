@@ -1,4 +1,4 @@
--- TPC-DS Query 83 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 83 (adapted for DuckDB from the wodenbase suite)
 with sr_items as
  (select i_item_id item_id,
         sum(sr_return_quantity) sr_item_qty

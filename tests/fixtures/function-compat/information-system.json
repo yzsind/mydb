@@ -52,7 +52,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -78,7 +78,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 1, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -109,7 +109,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -139,7 +139,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -198,7 +198,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -258,7 +258,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -289,7 +289,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -345,7 +345,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -368,7 +368,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 201326592, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 201326592, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -401,7 +401,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -432,7 +432,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -488,7 +488,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -511,7 +511,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -544,7 +544,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -577,7 +577,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -631,7 +631,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -686,7 +686,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -719,7 +719,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -774,7 +774,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -797,7 +797,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -829,7 +829,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -862,7 +862,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -917,7 +917,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -940,7 +940,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -972,7 +972,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1005,7 +1005,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1064,7 +1064,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1089,7 +1089,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1123,7 +1123,7 @@
             ],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1158,7 +1158,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1213,7 +1213,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1236,9 +1236,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "FORMAT_PATH abbreviates the active server data directory, so MySQL and mydb legitimately render different host-local prefixes; each side is captured and the mydb contract is asserted offline.",
+          "difference_reason": "FORMAT_PATH abbreviates the active server data directory, so MySQL and wodenbase legitimately render different host-local prefixes; each side is captured and the wodenbase contract is asserted offline.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 2048, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 2048, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1270,7 +1270,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1303,7 +1303,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1313,7 +1313,7 @@
     },
     {
       "name": "FORMAT_PICO_TIME",
-      "oracle_class": "mydb_extension",
+      "oracle_class": "wb_extension",
       "profile": "scalar",
       "cases": [
         {
@@ -1341,7 +1341,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1364,7 +1364,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1391,7 +1391,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1424,7 +1424,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1481,7 +1481,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1504,7 +1504,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 4294967295, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 4294967295, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1536,7 +1536,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1568,8 +1568,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1626,7 +1626,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1649,7 +1649,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1681,7 +1681,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1714,7 +1714,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1776,7 +1776,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1805,7 +1805,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1844,7 +1844,7 @@
             ],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1878,7 +1878,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -1936,7 +1936,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -1959,7 +1959,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -1990,7 +1990,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2020,7 +2020,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2074,7 +2074,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2097,7 +2097,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 67108864, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 67108864, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2128,7 +2128,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2158,7 +2158,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2214,7 +2214,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2237,7 +2237,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 16, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 16, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2270,7 +2270,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2301,7 +2301,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2360,7 +2360,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2387,7 +2387,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2420,7 +2420,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2460,7 +2460,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2521,7 +2521,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2544,7 +2544,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 16777216, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONG_BLOB', 'length': 4294967295, 'decimals': 31, 'flags': [], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 16777216, 'decimals': 31, 'flags': ['BINARY'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONG_BLOB', 'length': 4294967295, 'decimals': 31, 'flags': [], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2575,7 +2575,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2605,7 +2605,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2615,7 +2615,7 @@
     },
     {
       "name": "MYSQL_QUERY_ATTRIBUTE_STRING",
-      "oracle_class": "mydb_extension",
+      "oracle_class": "wb_extension",
       "profile": "scalar",
       "cases": [
         {
@@ -2642,7 +2642,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2665,7 +2665,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2691,7 +2691,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2723,7 +2723,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2733,7 +2733,7 @@
     },
     {
       "name": "PS_CURRENT_THREAD_ID",
-      "oracle_class": "mydb_extension",
+      "oracle_class": "wb_extension",
       "profile": "no_arg",
       "cases": [
         {
@@ -2761,7 +2761,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2784,7 +2784,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2812,7 +2812,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2846,7 +2846,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -2884,7 +2884,7 @@
             "errno": 1318,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2907,9 +2907,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -2936,7 +2936,7 @@
             "errno": 1318,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -2947,7 +2947,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -2970,8 +2970,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -3009,7 +3009,7 @@
             "errno": 3047,
             "sqlstate": "HY000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3032,9 +3032,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3066,7 +3066,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3098,8 +3098,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -3156,7 +3156,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3179,9 +3179,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 12, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 12, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3213,7 +3213,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3224,7 +3224,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -3247,8 +3247,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -3305,7 +3305,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3328,9 +3328,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 12, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 12, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3362,7 +3362,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3373,7 +3373,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -3396,8 +3396,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -3456,7 +3456,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3479,9 +3479,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 28, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'STRING', 'length': 28, 'decimals': 0, 'flags': ['ENUM'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3513,7 +3513,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3524,7 +3524,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -3547,8 +3547,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -3609,7 +3609,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3634,7 +3634,7 @@
           "comparison": "contract",
           "difference_reason": "Unknown or NULL thread identifiers return NULL; native builtin arity errors use 1582.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 262140, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3666,7 +3666,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3701,7 +3701,7 @@
           },
           "comparison": "contract",
           "difference_reason": "Unknown or NULL thread identifiers return NULL; native builtin arity errors use 1582.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3769,7 +3769,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3796,7 +3796,7 @@
           "comparison": "contract",
           "difference_reason": "Unknown or NULL thread identifiers return NULL; native builtin arity errors use 1582.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3830,7 +3830,7 @@
             ],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3865,7 +3865,7 @@
           },
           "comparison": "contract",
           "difference_reason": "Unknown or NULL thread identifiers return NULL; native builtin arity errors use 1582.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3880,7 +3880,7 @@
     },
     {
       "name": "PS_THREAD_STACK",
-      "oracle_class": "mydb_extension",
+      "oracle_class": "wb_extension",
       "profile": "scalar",
       "cases": [
         {
@@ -3908,7 +3908,7 @@
             "errno": 1318,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3931,7 +3931,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -3958,7 +3958,7 @@
             "errno": 1318,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -3993,7 +3993,7 @@
             "errno": 1318,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4057,7 +4057,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4080,9 +4080,9 @@
             ]
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 4294967295, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'BLOB', 'length': 4294967295, 'decimals': 0, 'flags': ['BLOB'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4114,7 +4114,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4150,8 +4150,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4214,7 +4214,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4241,7 +4241,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4274,7 +4274,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4307,7 +4307,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -4362,7 +4362,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4417,7 +4417,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4450,7 +4450,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -4507,7 +4507,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4530,7 +4530,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4563,7 +4563,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4596,7 +4596,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -4654,7 +4654,7 @@
               "LongLong"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4680,7 +4680,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], mydb=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONGLONG', 'length': 21, 'decimals': 0, 'flags': ['BINARY', 'NOT_NULL', 'NUM'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'LONGLONG', 'length': 20, 'decimals': 0, 'flags': ['BINARY', 'NUM'], 'collation': 'binary (63)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4715,7 +4715,7 @@
             ],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4747,7 +4747,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -4803,7 +4803,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4826,7 +4826,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 256, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4857,7 +4857,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4887,7 +4887,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -4943,7 +4943,7 @@
               "Blob"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -4966,7 +4966,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 268435456, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'LONG_BLOB', 'length': 268435456, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -4997,7 +4997,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5027,7 +5027,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5084,7 +5084,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5107,7 +5107,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5140,7 +5140,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5173,7 +5173,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5228,7 +5228,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5251,7 +5251,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 512, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 512, 'decimals': 0, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5283,7 +5283,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5316,7 +5316,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5372,7 +5372,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5395,7 +5395,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 1152, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb3_general_ci (33)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5428,7 +5428,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5461,7 +5461,7 @@
           },
           "comparison": "status_only",
           "difference_reason": "Both servers reject this case, but MySQL validates it in a different parser/native/component layer and therefore reports a different catalog code.",
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5517,7 +5517,7 @@
               "VarString"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5542,7 +5542,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 24, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], mydb=[{'type': 'VAR_STRING', 'length': 240, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'VAR_STRING', 'length': 24, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 240, 'decimals': 31, 'flags': ['NOT_NULL'], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5575,7 +5575,7 @@
             "warning_codes": [],
             "columns": []
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5606,7 +5606,7 @@
             "errno": 1582,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5664,7 +5664,7 @@
               "Tiny"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5687,7 +5687,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5715,7 +5715,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5727,7 +5727,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -5750,8 +5750,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5809,7 +5809,7 @@
               "Tiny"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5832,7 +5832,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -5860,7 +5860,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5872,7 +5872,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -5895,8 +5895,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"
@@ -5954,7 +5954,7 @@
               "Tiny"
             ]
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -5977,7 +5977,7 @@
             ]
           },
           "metadata_comparison": "contract",
-          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], mydb=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
+          "metadata_difference_reason": "Captured protocol metadata differs or MySQL Community lacks this function; mysql=[{'type': 'TINY', 'length': 3, 'decimals': 0, 'flags': ['NUM', 'UNSIGNED'], 'collation': 'binary (63)'}], wodenbase=[{'type': 'VAR_STRING', 'length': 65535, 'decimals': 31, 'flags': [], 'collation': 'utf8mb4_0900_ai_ci (255)'}]."
         },
         {
           "id": "null_or_boundary",
@@ -6005,7 +6005,7 @@
             "errno": 1305,
             "sqlstate": "42000"
           },
-          "mydb_probe": {
+          "wb_probe": {
             "status": "ok",
             "rows": [
               [
@@ -6017,7 +6017,7 @@
             "columns": []
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract."
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract."
         },
         {
           "id": "invalid_arity",
@@ -6040,8 +6040,8 @@
             "sqlstate": "42000"
           },
           "comparison": "contract",
-          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and mydb checks its reviewed local contract.",
-          "mydb_probe": {
+          "difference_reason": "The Community sys-schema routine depends on server-specific Performance Schema state or is unavailable with this unqualified compatibility surface; the MySQL probe is retained and wodenbase checks its reviewed local contract.",
+          "wb_probe": {
             "status": "error",
             "errno": 1582,
             "sqlstate": "42000"

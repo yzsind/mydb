@@ -6,7 +6,7 @@
 //!
 //! int_pair_key_join_gate now selects do_in_memory_hash_join_int_pair,
 //! using HashMap<(i64,i64), (head,tail)> plus Vec<u32> chains with fixed-size keys
-//! and no SmallVec allocation. MYDB_HASH_JOIN_TYPED_KEY=off selects the generic oracle.
+//! and no SmallVec allocation. WB_HASH_JOIN_TYPED_KEY=off selects the generic oracle.
 //!
 //! Cover INNER/LEFT equivalence with the fast path disabled and require
 //! the generic typed-key arity=2 counter to increase when specialization is used.
@@ -101,13 +101,13 @@ fn diff_run(engine: &StorageQueryEngine, sql: &str) {
     // implementation. Otherwise small two-key INNER queries could use streaming-inner
     // and bypass int_pair specialization, making differential equivalence pass
     // without testing the intended path.
-    let _streaming = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
-    let _vector_join = ScopedEnv::set("MYDB_VEC_HASH_JOIN", "0");
-    let _vector_mode = ScopedEnv::set("MYDB_VECTORIZED", "off");
-    let typed = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+    let _streaming = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
+    let _vector_join = ScopedEnv::set("WB_VEC_HASH_JOIN", "0");
+    let _vector_mode = ScopedEnv::set("WB_VECTORIZED", "off");
+    let typed = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
     let got = sorted(rows_of(engine, sql));
     drop(typed);
-    let generic = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "off");
+    let generic = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "off");
     let expected = sorted(rows_of(engine, sql));
     drop(generic);
     assert_eq!(
@@ -212,7 +212,7 @@ fn int_pair_with_uint_overflow_falls_back_safely() {
              (10, 18446744073709551610, 20), (11, 30, 40), (12, 50, 60)",
         )
         .unwrap();
-    let _typed = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+    let _typed = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
     let got = sorted(rows_of(
         &engine,
         "SELECT bx.id, px.id FROM bx JOIN px ON bx.k1=px.k1 AND bx.k2=px.k2 ORDER BY bx.id, px.id",

@@ -832,7 +832,7 @@ pub(super) fn execute_window_agg_limited(
 }
 
 pub(super) fn window_spill_disabled() -> bool {
-    crate::util::env::var("MYDB_WINDOW_SPILL_DISABLE")
+    crate::util::env::var("WB_WINDOW_SPILL_DISABLE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
 }
@@ -921,7 +921,7 @@ pub(super) fn window_group_values_spilled(
 
     // Lite schema = referenced columns (kept under their real names so the
     // window expressions resolve identically) + a trailing row-index column.
-    let idx_name = "__mydb_win_row_idx";
+    let idx_name = "__wb_win_row_idx";
     let mut lite_columns: Vec<Column> = columns.to_vec();
     lite_columns.push(Column {
         source: Default::default(),
@@ -958,7 +958,7 @@ pub(super) fn window_group_values_spilled(
                 .collect::<Vec<_>>();
             fields.push(PlanField {
                 meta: intern_col_meta(ColMeta {
-                    column: "__mydb_win_row_idx".into(),
+                    column: "__wb_win_row_idx".into(),
                     column_type: crate::types::ColumnType::LongLong,
                     ..Default::default()
                 }),

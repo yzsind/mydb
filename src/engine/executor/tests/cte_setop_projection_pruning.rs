@@ -10,7 +10,7 @@
 //! Two layers:
 //!  * AST-level: run `prune_unused_cte_columns` and assert the post-rewrite
 //!    branch arities (positive narrowing + every dedup carve-out untouched).
-//!  * Execution-level: the same query with `MYDB_CTE_PUSHDOWN` on vs off must
+//!  * Execution-level: the same query with `WB_CTE_PUSHDOWN` on vs off must
 //!    return byte-identical rows — narrowing is a pure plan-shape change.
 
 use super::support::query_rows as rows_of;
@@ -57,7 +57,7 @@ fn nested_group_pruning_uses_nonnullable_unique_keys_and_keeps_observed_columns(
             .unwrap();
         assert_eq!(inner.group_by.len(), keys, "{table}");
         assert_eq!(inner.projection.len(), 2);
-        let expected = with_test_env(&[("MYDB_FD_GROUPKEY_MINIMIZE", Some("off"))], || {
+        let expected = with_test_env(&[("WB_FD_GROUPKEY_MINIMIZE", Some("off"))], || {
             rows_of(&engine, &sql)
         });
         assert_eq!(rows_of(&engine, &sql), expected);
@@ -256,7 +256,7 @@ fn union_all_cte_pruning_matches_unpruned() {
 
     for sql in queries {
         let pruned = rows_of(&engine, sql);
-        let unpruned = with_test_env(&[("MYDB_CTE_PUSHDOWN", Some("off"))], || {
+        let unpruned = with_test_env(&[("WB_CTE_PUSHDOWN", Some("off"))], || {
             rows_of(&engine, sql)
         });
         assert!(!unpruned.is_empty(), "fixture produced no rows: {sql}");
@@ -276,7 +276,7 @@ fn union_distinct_cte_matches_gate_off() {
     let sql = "WITH u AS (SELECT a, b, c FROM s1 UNION SELECT a, b, c FROM s2) \
          SELECT a FROM u ORDER BY a";
     let pruned = rows_of(&engine, sql);
-    let unpruned = with_test_env(&[("MYDB_CTE_PUSHDOWN", Some("off"))], || {
+    let unpruned = with_test_env(&[("WB_CTE_PUSHDOWN", Some("off"))], || {
         rows_of(&engine, sql)
     });
     assert_eq!(pruned, unpruned, "UNION DISTINCT result must be stable");

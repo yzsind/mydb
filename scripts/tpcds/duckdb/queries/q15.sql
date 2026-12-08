@@ -1,4 +1,4 @@
--- TPC-DS Query 15 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 15 (adapted for DuckDB from the wodenbase suite)
 select  ca_zip
        ,sum(cs_sales_price)
  from catalog_sales

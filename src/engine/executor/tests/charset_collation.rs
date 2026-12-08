@@ -228,7 +228,7 @@ fn in_list_aggregates_all_operand_collations_with_mysql_errnos() {
         .unwrap();
 
     for vectorized in ["off", "on", "auto"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(vectorized))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(vectorized))], || {
             let two = engine
                 .execute_with_session(&mut session, "SELECT * FROM coll_in WHERE a IN (b)")
                 .unwrap_err();

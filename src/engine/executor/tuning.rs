@@ -19,13 +19,13 @@ impl ExecutorTuningSnapshot {
     pub(crate) fn capture() -> Self {
         fn load() -> ExecutorTuningSnapshot {
             ExecutorTuningSnapshot {
-                stream_batch_rows: positive_usize("MYDB_STREAM_BATCH_ROWS").unwrap_or(64),
-                stream_channel_batches: positive_usize("MYDB_STREAM_CHANNEL_BATCHES").unwrap_or(4),
-                sort_run_bytes: positive_usize("MYDB_SORT_RUN_BYTES")
+                stream_batch_rows: positive_usize("WB_STREAM_BATCH_ROWS").unwrap_or(64),
+                stream_channel_batches: positive_usize("WB_STREAM_CHANNEL_BATCHES").unwrap_or(4),
+                sort_run_bytes: positive_usize("WB_SORT_RUN_BYTES")
                     .filter(|value| *value >= 1024 * 1024),
-                sort_merge_fanin: positive_usize("MYDB_SORT_MERGE_FANIN")
+                sort_merge_fanin: positive_usize("WB_SORT_MERGE_FANIN")
                     .map(|value| value.clamp(2, 128)),
-                hash_join_bloom_adaptive: !boolean_is_disabled("MYDB_HASH_JOIN_BLOOM_ADAPTIVE"),
+                hash_join_bloom_adaptive: !boolean_is_disabled("WB_HASH_JOIN_BLOOM_ADAPTIVE"),
                 scheduler_parallelism: crate::planner::configured_parallel_degree() as usize,
             }
         }

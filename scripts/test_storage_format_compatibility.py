@@ -43,7 +43,7 @@ def wait_for_backup(connection, request):
     job_id = request[0][0]
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        job = next(row for row in query(connection, "SHOW MYDB BACKUP JOBS") if row[0] == job_id)
+        job = next(row for row in query(connection, "SHOW WB BACKUP JOBS") if row[0] == job_id)
         if job[2] == "COMPLETED":
             return job[4]
         assert job[2] == "RUNNING", job
@@ -52,8 +52,8 @@ def wait_for_backup(connection, request):
 
 
 def verify_rejections(binary, root):
-    env = {key: value for key, value in os.environ.items() if not key.startswith("MYDB_")}
-    env.update(MYDB_DISK_RECOVERY_RESERVE_BYTES="0", TMPDIR="/tmp/mydb")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("WB_")}
+    env.update(WB_DISK_RECOVERY_RESERVE_BYTES="0", TMPDIR="/tmp/mydb")
     for name, offset, expected in [
         ("control-version", 8, "unsupported control version"),
         ("required-feature", 24, "unsupported required reader/writer features"),
@@ -74,12 +74,12 @@ def verify_rejections(binary, root):
         def contents():
             return {str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in directory.rglob("*")
-                    if path.is_file() and path.name != "mydb.lock"}
+                    if path.is_file() and path.name != "wodenbase.lock"}
 
         before = contents()
         result = subprocess.run(
             [str(binary), "--host", "127.0.0.1", "--port", str(free_port())],
-            env=dict(env, MYDB_DATA_DIR=str(directory)),
+            env=dict(env, WB_DATA_DIR=str(directory)),
             capture_output=True, text=True, timeout=30,
         )
         output = result.stdout + result.stderr
@@ -92,9 +92,9 @@ def verify_rejections(binary, root):
 def verify(baseline_binary, candidate_binary, root):
     baseline = Servers(baseline_binary, root)
     candidate = Servers(candidate_binary, root)
-    env = {"MYDB_DISK_RECOVERY_RESERVE_BYTES": "0", "MYDB_WAL_TXN_BUFFER": "0"}
+    env = {"WB_DISK_RECOVERY_RESERVE_BYTES": "0", "WB_WAL_TXN_BUFFER": "0"}
     master_port = free_port()
-    source_env = dict(env, MYDB_ROLE="master", MYDB_REPL_PORT=str(master_port))
+    source_env = dict(env, WB_ROLE="master", WB_REPL_PORT=str(master_port))
     try:
         sql_port = free_port()
         process, writer = baseline.start("source", sql_port, source_env)
@@ -136,9 +136,9 @@ def verify(baseline_binary, candidate_binary, root):
         stop(restored, connection)
 
         replica_env = dict(
-            env, MYDB_ROLE="replica", MYDB_REPL_PORT=str(free_port()),
-            MYDB_REPL_MASTER_HOST="127.0.0.1", MYDB_REPL_MASTER_PORT=str(master_port),
-            MYDB_REPL_AUTH_TOKEN=baseline.repl_auth_token,
+            env, WB_ROLE="replica", WB_REPL_PORT=str(free_port()),
+            WB_REPL_MASTER_HOST="127.0.0.1", WB_REPL_MASTER_PORT=str(master_port),
+            WB_REPL_AUTH_TOKEN=baseline.repl_auth_token,
         )
         replica_port = free_port()
         replica_process, replica = candidate.start("replica", replica_port, replica_env)

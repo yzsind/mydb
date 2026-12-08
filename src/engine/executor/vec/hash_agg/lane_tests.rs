@@ -214,7 +214,7 @@ fn final_1107_fixed_width_group_lane_drift_preserves_prefix() {
     for generic in [false, true] {
         for func in [AggregateKind::CountStar, AggregateKind::Sum] {
             // Lane drift spills the completed prefix even without memory pressure.
-            // Keep that I/O inside this fixture, independent of MYDB_DATA_DIR.
+            // Keep that I/O inside this fixture, independent of WB_DATA_DIR.
             let mut core = HashAggregateCore::with_budget(
                 vec![0],
                 vec![AggregateSpec {

@@ -106,7 +106,7 @@ impl RecoveryContext {
 }
 
 fn invalid(message: &str) -> QueryError {
-    super::error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, message)
+    super::error(crate::error::catalog::WB_ER_BACKUP_FAILED, message)
 }
 
 #[cfg(test)]

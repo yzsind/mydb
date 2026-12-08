@@ -1,4 +1,4 @@
--- TPC-DS Query 81 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 81 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with customer_total_return as
  (select cr_returning_customer_sk as ctr_customer_sk
         ,ca_state as ctr_state,

@@ -164,7 +164,7 @@ where
             };
             let _ = stream.set_nodelay(true);
             // Apply optional SO_SNDBUF / SO_RCVBUF overrides from
-            // `MYDB_TCP_SNDBUF` / `MYDB_TCP_RCVBUF`. Defaults are
+            // `WB_TCP_SNDBUF` / `WB_TCP_RCVBUF`. Defaults are
             // unspecified (OS default), so this is purely an opt-in
             // tuning knob. Increasing SO_SNDBUF helps large result-set
             // throughput by letting more bytes be in flight before the
@@ -606,22 +606,22 @@ fn parse_byte_env(var: &str) -> Option<usize> {
         .filter(|n| *n > 0)
 }
 
-/// SO_SNDBUF override (`MYDB_TCP_SNDBUF`, bytes). `None` keeps the OS
+/// SO_SNDBUF override (`WB_TCP_SNDBUF`, bytes). `None` keeps the OS
 /// default. Read once at startup; cached.
 fn tcp_sndbuf_bytes() -> Option<usize> {
     static V: OnceLock<Option<usize>> = OnceLock::new();
-    *V.get_or_init(|| parse_byte_env("MYDB_TCP_SNDBUF"))
+    *V.get_or_init(|| parse_byte_env("WB_TCP_SNDBUF"))
 }
 
-/// SO_RCVBUF override (`MYDB_TCP_RCVBUF`, bytes). `None` keeps the OS
+/// SO_RCVBUF override (`WB_TCP_RCVBUF`, bytes). `None` keeps the OS
 /// default. Read once at startup; cached.
 fn tcp_rcvbuf_bytes() -> Option<usize> {
     static V: OnceLock<Option<usize>> = OnceLock::new();
-    *V.get_or_init(|| parse_byte_env("MYDB_TCP_RCVBUF"))
+    *V.get_or_init(|| parse_byte_env("WB_TCP_RCVBUF"))
 }
 
-/// Apply `MYDB_TCP_SNDBUF` / `MYDB_TCP_RCVBUF` to a freshly accepted
-/// connection. unix-only — the rest of mydb is also unix-targeted
+/// Apply `WB_TCP_SNDBUF` / `WB_TCP_RCVBUF` to a freshly accepted
+/// connection. unix-only — the rest of wodenbase is also unix-targeted
 /// (the data layer uses fdatasync / fcntl pwrite etc.). On non-unix
 /// targets this is a no-op so the build still compiles.
 #[cfg(unix)]
@@ -667,7 +667,7 @@ fn tune_socket_buffers(_stream: &TcpStream) {}
 fn tcp_keepalive_idle_secs() -> u32 {
     static V: OnceLock<u32> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_TCP_KEEPALIVE_SECS")
+        std::env::var("WB_TCP_KEEPALIVE_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
             .unwrap_or(120)
@@ -679,7 +679,7 @@ fn tcp_keepalive_idle_secs() -> u32 {
 fn tcp_keepalive_interval_secs() -> u32 {
     static V: OnceLock<u32> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_TCP_KEEPALIVE_INTERVAL_SECS")
+        std::env::var("WB_TCP_KEEPALIVE_INTERVAL_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
             .filter(|n| *n > 0)
@@ -692,7 +692,7 @@ fn tcp_keepalive_interval_secs() -> u32 {
 fn tcp_keepalive_probes() -> u32 {
     static V: OnceLock<u32> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_TCP_KEEPALIVE_PROBES")
+        std::env::var("WB_TCP_KEEPALIVE_PROBES")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
             .filter(|n| *n > 0)
@@ -708,7 +708,7 @@ fn tcp_keepalive_probes() -> u32 {
 fn tcp_user_timeout_ms() -> u32 {
     static V: OnceLock<u32> = OnceLock::new();
     *V.get_or_init(|| {
-        std::env::var("MYDB_TCP_USER_TIMEOUT_SECS")
+        std::env::var("WB_TCP_USER_TIMEOUT_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u32>().ok())
             .unwrap_or(300)
@@ -867,7 +867,7 @@ fn tls_acceptor_from_cert_and_key(
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(std::io::Error::other)?;
-    let config = if let Some(ca_path) = crate::util::env::var_os("MYDB_SSL_CA") {
+    let config = if let Some(ca_path) = crate::util::env::var_os("WB_SSL_CA") {
         let ca_certs = load_certs(Path::new(&ca_path))?;
         let mut roots = RootCertStore::empty();
         let (added, ignored) = roots.add_parsable_certificates(ca_certs);
@@ -1170,10 +1170,9 @@ fn shutdown_process_bounds_and_signals_during_blocking_checkpoint() {
             Ok(())
         }
     }
-    const CHILD: &str = "MYDB_TEST_SHUTDOWN_CHILD";
+    const CHILD: &str = "WB_TEST_SHUTDOWN_CHILD";
     if let Some(mode) = std::env::var_os(CHILD) {
-        let marker =
-            std::path::PathBuf::from(std::env::var_os("MYDB_TEST_SHUTDOWN_MARKER").unwrap());
+        let marker = std::path::PathBuf::from(std::env::var_os("WB_TEST_SHUTDOWN_MARKER").unwrap());
         let _slot = (mode == "connection").then(|| ConnectionSlot::acquire(10).unwrap());
         crate::mysql::shutdown::request_shutdown(
             crate::mysql::shutdown::ShutdownSource::Signal("test"),
@@ -1205,8 +1204,8 @@ fn shutdown_process_bounds_and_signals_during_blocking_checkpoint() {
                 "--nocapture",
             ])
             .env(CHILD, mode)
-            .env("MYDB_TEST_SHUTDOWN_MARKER", &marker)
-            .env("MYDB_SHUTDOWN_TIMEOUT_MS", "0")
+            .env("WB_TEST_SHUTDOWN_MARKER", &marker)
+            .env("WB_SHUTDOWN_TIMEOUT_MS", "0")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

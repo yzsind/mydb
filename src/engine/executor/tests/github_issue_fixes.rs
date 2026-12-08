@@ -703,7 +703,7 @@ fn boolean_audit_having_between_null_is_false_dominant() {
 
 #[test]
 fn boolean_audit_cast_as_boolean_is_rejected() {
-    // MySQL 8.0 has no CAST(x AS BOOLEAN); mydb must raise 1064, not silently
+    // MySQL 8.0 has no CAST(x AS BOOLEAN); wodenbase must raise 1064, not silently
     // degrade to CHAR (project rule: no silent no-op).
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

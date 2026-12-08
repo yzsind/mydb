@@ -1,4 +1,4 @@
--- TPC-DS Query 77 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 77 (adapted for DuckDB from the wodenbase suite)
 with ss as
  (select s_store_sk,
          sum(ss_ext_sales_price) as sales,

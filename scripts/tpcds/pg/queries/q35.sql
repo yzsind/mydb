@@ -1,4 +1,4 @@
--- TPC-DS Query 35 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 35 (adapted for PostgreSQL from the wodenbase suite)
 select
   ca_state,
   cd_gender,

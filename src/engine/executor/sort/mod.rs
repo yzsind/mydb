@@ -41,7 +41,7 @@ impl SortField {
     }
 
     /// Field for one ORDER BY key, honouring an explicit
-    /// `NULLS FIRST`/`NULLS LAST` clause (mydb extension) and falling
+    /// `NULLS FIRST`/`NULLS LAST` clause (wodenbase extension) and falling
     /// back to the MySQL direction-derived default.
     pub(crate) fn from_order_by(item: &crate::parser::OrderBy) -> Self {
         Self {

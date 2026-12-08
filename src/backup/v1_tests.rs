@@ -352,7 +352,7 @@ fn typed_sql_rejects_retired_duplicate_and_unknown_options() {
     const URI: &str = "file:///C:/tmp/mydb/repo";
     #[cfg(not(windows))]
     const URI: &str = "file:///tmp/mydb/repo";
-    for sql in ["BACKUP DATABASE TO 'file:///tmp/mydb/repo'","BACKUP WAL TO 'file:///tmp/mydb/repo'","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,MAX_PENDING_WAL_BYTES=1024","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=DISABLED,DISCARD_PENDING=TRUE","SHOW MYDB BACKUP STATUS","SHOW MYDB BACKUP JOBS","SHOW MYDB BACKUPS FROM 'file:///tmp/mydb/repo'","CANCEL MYDB BACKUP 'job-id'"]{assert!(matches!(crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).unwrap(),Statement::BackupAdmin{..}),"{sql}");}
+    for sql in ["BACKUP DATABASE TO 'file:///tmp/mydb/repo'","BACKUP WAL TO 'file:///tmp/mydb/repo'","ALTER WB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,MAX_PENDING_WAL_BYTES=1024","ALTER WB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=DISABLED,DISCARD_PENDING=TRUE","SHOW WB BACKUP STATUS","SHOW WB BACKUP JOBS","SHOW WB BACKUPS FROM 'file:///tmp/mydb/repo'","CANCEL WB BACKUP 'job-id'"]{assert!(matches!(crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).unwrap(),Statement::BackupAdmin{..}),"{sql}");}
     for tail in [
         " TYPE FULL",
         " FORMAT NATIVE",
@@ -367,7 +367,17 @@ fn typed_sql_rejects_retired_duplicate_and_unknown_options() {
             crate::parser::parse_statement(&format!("BACKUP DATABASE TO '{URI}'{tail}")).is_err()
         );
     }
-    for sql in ["ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,WAL_ARCHIVE=CONTINUOUS","ALTER MYDB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,DISCARD_PENDING=TRUE","BACKUP WAL TO file:///tmp/mydb/repo","BACKUP WAL TO 'file:///tmp/mydb/repo'; SELECT 1"]{assert!(crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).is_err(),"{sql}");}
+    for sql in [
+        "ALTER WB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,WAL_ARCHIVE=CONTINUOUS",
+        "ALTER WB BACKUP TO 'file:///tmp/mydb/repo' SET WAL_ARCHIVE=MANUAL,DISCARD_PENDING=TRUE",
+        "BACKUP WAL TO file:///tmp/mydb/repo",
+        "BACKUP WAL TO 'file:///tmp/mydb/repo'; SELECT 1",
+    ] {
+        assert!(
+            crate::parser::parse_statement(&sql.replace("file:///tmp/mydb/repo", URI)).is_err(),
+            "{sql}"
+        );
+    }
 }
 #[test]
 fn standalone_single_base_is_queryable_offline_and_restores_read_only() {
@@ -606,8 +616,8 @@ fn continuous_manual_stop_and_reenable_use_distinct_streams() {
 
 #[test]
 fn manual_restart_undo_compaction_and_savepoint_continue_offline() {
-    std::env::set_var("MYDB_UNDO_WRITE_SHARDS", "1");
-    std::env::set_var("MYDB_UNDO_COMPACTION", "off");
+    std::env::set_var("WB_UNDO_WRITE_SHARDS", "1");
+    std::env::set_var("WB_UNDO_COMPACTION", "off");
     let root = root();
     let path = root.path().join("repo");
     let source_path = root.path().join("source");
@@ -1172,7 +1182,7 @@ fn encrypted_wal_authentication_key_identity_and_offline_bundle() {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         }
     }
-    std::env::set_var("MYDB_BACKUP_KEY_FILE", &key);
+    std::env::set_var("WB_BACKUP_KEY_FILE", &key);
     let path = root.path().join("repo");
     Repository::init_with_encoding(&path, Some("key"), Some(&key), "NONE").unwrap();
     let source = engine(&root.path().join("source"));
@@ -1532,7 +1542,7 @@ fn missing_acknowledged_wal_is_broken_after_source_restart() {
 
 #[test]
 fn sequence_frame_at_exactly_e_plus_one_survives_a_larger_local_checkpoint() {
-    std::env::set_var("MYDB_SEQUENCE_WAL_BATCH", "1");
+    std::env::set_var("WB_SEQUENCE_WAL_BATCH", "1");
     let root = root();
     let source = engine(&root.path().join("source"));
     source.execute("CREATE SEQUENCE s CACHE 1").unwrap();
@@ -1673,7 +1683,7 @@ fn retention_preserves_window_predecessor_and_acknowledged_head() {
 
 #[test]
 fn reader_that_begins_during_capture_can_write_after_e_and_be_a_pitr_loser() {
-    std::env::set_var("MYDB_WAL_TXN_BUFFER", "0");
+    std::env::set_var("WB_WAL_TXN_BUFFER", "0");
     let root = root();
     let source = engine(&root.path().join("source"));
     source
@@ -1791,8 +1801,8 @@ fn source_restart_restores_protected_history_policy_and_rejects_memory_mode() {
 
 #[test]
 fn prepared_vectors_survive_sealing_local_decisions_and_interrupted_rebuilds() {
-    std::env::set_var("MYDB_HNSW_BRUTE_THRESHOLD", "0");
-    std::env::set_var("MYDB_HNSW_BRUTE_FILTER_ROWS", "0");
+    std::env::set_var("WB_HNSW_BRUTE_THRESHOLD", "0");
+    std::env::set_var("WB_HNSW_BRUTE_FILTER_ROWS", "0");
     let root = root();
     let sync = crate::platform::fs::FixtureSyncBatch::new(root.path()).unwrap();
     let source = engine(&root.path().join("source"));
@@ -2159,7 +2169,7 @@ fn startup_retention_guard_supports_an_absent_source_directory() {
     let source_path = root.path().join("new/source");
     assert!(!source_path.exists());
     let guard = super::prepare_archive_retention(&source_path).unwrap();
-    assert!(source_path.join("system/mydb.lock").is_file());
+    assert!(source_path.join("system/wodenbase.lock").is_file());
     let source = engine(&source_path);
     source
         .execute("CREATE TABLE t(id INT PRIMARY KEY)")
@@ -2195,9 +2205,9 @@ fn all_vector_backends_and_fulltext_survive_base_and_pitr_without_heap_rebuilds(
         }
     }
     let pairs = [
-        ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
-        ("MYDB_HNSW_BRUTE_FILTER_ROWS", "0"),
-        ("MYDB_HNSW_COMPACT_DISABLE", "1"),
+        ("WB_HNSW_BRUTE_THRESHOLD", "0"),
+        ("WB_HNSW_BRUTE_FILTER_ROWS", "0"),
+        ("WB_HNSW_COMPACT_DISABLE", "1"),
     ];
     let _environment = Environment(
         pairs
@@ -2208,8 +2218,8 @@ fn all_vector_backends_and_fulltext_survive_base_and_pitr_without_heap_rebuilds(
                 (*key, old)
             })
             .chain(std::iter::once((
-                "MYDB_VECTOR_STORAGE",
-                std::env::var("MYDB_VECTOR_STORAGE").ok(),
+                "WB_VECTOR_STORAGE",
+                std::env::var("WB_VECTOR_STORAGE").ok(),
             )))
             .collect(),
     );
@@ -2231,7 +2241,7 @@ fn all_vector_backends_and_fulltext_survive_base_and_pitr_without_heap_rebuilds(
         );
     };
     for backend in ["memory", "paged"] {
-        std::env::set_var("MYDB_VECTOR_STORAGE", backend);
+        std::env::set_var("WB_VECTOR_STORAGE", backend);
         let root = root();
         let preparation = crate::platform::fs::FixtureSyncBatch::new(root.path()).unwrap();
         let source = engine(&root.path().join("source"));
@@ -2464,10 +2474,10 @@ fn all_vector_backends_and_fulltext_survive_base_and_pitr_without_heap_rebuilds(
 
 #[test]
 fn resident_vector_seals_keep_source_lsn_for_prepared_future_decisions() {
-    let prior = std::env::var("MYDB_VECTOR_STORAGE").ok();
-    std::env::set_var("MYDB_VECTOR_STORAGE", "memory");
-    std::env::set_var("MYDB_HNSW_BRUTE_THRESHOLD", "0");
-    std::env::set_var("MYDB_HNSW_BRUTE_FILTER_ROWS", "0");
+    let prior = std::env::var("WB_VECTOR_STORAGE").ok();
+    std::env::set_var("WB_VECTOR_STORAGE", "memory");
+    std::env::set_var("WB_HNSW_BRUTE_THRESHOLD", "0");
+    std::env::set_var("WB_HNSW_BRUTE_FILTER_ROWS", "0");
     let root = root();
     let preparation = crate::platform::fs::FixtureSyncBatch::new(root.path()).unwrap();
     let source = engine(&root.path().join("source"));
@@ -2555,7 +2565,7 @@ fn resident_vector_seals_keep_source_lsn_for_prepared_future_decisions() {
         .filter(|file| file.path.ends_with(".hnsw"))
     {
         let bytes = fs::read(baseline.join(&file.path)).unwrap();
-        assert_eq!(&bytes[..8], b"MYDBIDX2");
+        assert_eq!(&bytes[..8], b"WBIDX2\0\0");
         let covered = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
         assert!(
             covered <= image.manifest.end_lsn,
@@ -2596,9 +2606,9 @@ fn resident_vector_seals_keep_source_lsn_for_prepared_future_decisions() {
     drop(restored);
     discard_source(source, coordinator);
     if let Some(prior) = prior {
-        std::env::set_var("MYDB_VECTOR_STORAGE", prior);
+        std::env::set_var("WB_VECTOR_STORAGE", prior);
     } else {
-        std::env::remove_var("MYDB_VECTOR_STORAGE");
+        std::env::remove_var("WB_VECTOR_STORAGE");
     }
 }
 
@@ -2664,7 +2674,7 @@ fn fulltext_seal_and_pitr_preserve_source_commit_history() {
     let root = root();
     let source = engine(&root.path().join("source"));
     source
-        .execute("SET GLOBAL mydb_undo_retention_ms=600000")
+        .execute("SET GLOBAL wb_undo_retention_ms=600000")
         .unwrap();
     for ddl in [
         "CREATE TABLE docs(id INT PRIMARY KEY,body TEXT,FULLTEXT KEY ft(body))",
@@ -2799,9 +2809,9 @@ fn vector_online_ddl_base_and_pitr_preserve_private_image_and_tail() {
     }
     let _environment = Environment(
         [
-            ("MYDB_VECTOR_STORAGE", "memory"),
-            ("MYDB_HNSW_COMPACT_DISABLE", "1"),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", "memory"),
+            ("WB_HNSW_COMPACT_DISABLE", "1"),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]
         .into_iter()
         .map(|(key, value)| {
@@ -2812,7 +2822,7 @@ fn vector_online_ddl_base_and_pitr_preserve_private_image_and_tail() {
         .collect(),
     );
     for backend in ["memory", "paged"] {
-        std::env::set_var("MYDB_VECTOR_STORAGE", backend);
+        std::env::set_var("WB_VECTOR_STORAGE", backend);
         for algo in ["HNSW", "IVF"] {
             let root = root();
             let source = Arc::new(engine(&root.path().join("source")));
@@ -2907,8 +2917,8 @@ fn vector_online_ddl_base_and_pitr_preserve_private_image_and_tail() {
 fn copy_file_publication_base_and_pitr_cover_both_decisions() {
     for backend in ["memory", "paged"] {
         for algo in ["HNSW", "IVF"] {
-            let old = std::env::var("MYDB_VECTOR_STORAGE").ok();
-            std::env::set_var("MYDB_VECTOR_STORAGE", backend);
+            let old = std::env::var("WB_VECTOR_STORAGE").ok();
+            std::env::set_var("WB_VECTOR_STORAGE", backend);
             let root = root();
             let source = Arc::new(engine(&root.path().join("source")));
             source.execute(&format!("CREATE TABLE copy_live(id INT PRIMARY KEY,n INT UNIQUE,b LONGTEXT,v VECTOR(2) NOT NULL,INDEX ix(v) USING {algo})")).unwrap();
@@ -3003,9 +3013,9 @@ fn copy_file_publication_base_and_pitr_cover_both_decisions() {
             drop(coordinator);
             drop(source);
             if let Some(old) = old {
-                std::env::set_var("MYDB_VECTOR_STORAGE", old);
+                std::env::set_var("WB_VECTOR_STORAGE", old);
             } else {
-                std::env::remove_var("MYDB_VECTOR_STORAGE");
+                std::env::remove_var("WB_VECTOR_STORAGE");
             }
         }
     }

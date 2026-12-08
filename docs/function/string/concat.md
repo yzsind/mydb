@@ -24,10 +24,10 @@ Returns concatenated text, or binary bytes when binary input determines the resu
 ## Examples
 
 ```sql
-SELECT CONCAT('my', 'db');
+SELECT CONCAT('woden', 'base');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

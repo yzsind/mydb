@@ -16,7 +16,7 @@
 #   scripts/run_tsan_btree.sh <filter>...     # custom test name filters
 #
 # Env:
-#   MYDB_TSAN_TARGET   override the build-std target triple (default: host)
+#   WB_TSAN_TARGET   override the build-std target triple (default: host)
 #   TSAN_OPTIONS       passed through (default: halt_on_error=1)
 set -euo pipefail
 
@@ -24,7 +24,7 @@ cd "$(dirname "$0")/.."
 
 # Default target triple = host (build-std must be per-target).
 host_triple="$(rustc -vV | awk '/^host:/{print $2}')"
-TARGET="${MYDB_TSAN_TARGET:-$host_triple}"
+TARGET="${WB_TSAN_TARGET:-$host_triple}"
 
 # Keep these names aligned with the live concurrency regressions. Override by
 # passing libtest substring filters; empty selections are always errors.
@@ -59,7 +59,7 @@ echo
 # fast-alloc for this run, retaining the other default protocol features.
 # libtest accepts one positional filter. The first listing builds the same
 # instrumented test binary reused by every subsequent listing and execution.
-CARGO_TEST=(cargo +nightly test --locked -Zbuild-std --target "$TARGET" -p mydb --lib
+CARGO_TEST=(cargo +nightly test --locked -Zbuild-std --target "$TARGET" -p wodenbase --lib
   --no-default-features --features tls,zstd-compression)
 for filter in "${FILTERS[@]}"; do
   if [[ -z "$filter" ]]; then

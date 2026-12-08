@@ -1,4 +1,4 @@
--- TPC-DS Query 60 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 60 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with ss as (
  select
           i_item_id,sum(ss_ext_sales_price) total_sales

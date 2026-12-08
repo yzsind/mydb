@@ -233,7 +233,7 @@ pub fn pushdown_derived_predicates_with_db(db: &Database, select: &mut Select) -
 }
 
 fn union_derived_pushdown_enabled() -> bool {
-    match crate::util::env::var("MYDB_UNION_DERIVED_PUSHDOWN") {
+    match crate::util::env::var("WB_UNION_DERIVED_PUSHDOWN") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false" | "no"

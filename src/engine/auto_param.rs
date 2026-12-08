@@ -94,7 +94,7 @@ impl AutoParameterizeMode {
     }
 
     fn read_env() -> Self {
-        match crate::util::env::var("MYDB_AUTO_PARAMETERIZE")
+        match crate::util::env::var("WB_AUTO_PARAMETERIZE")
             .ok()
             .as_deref()
             .map(str::trim)
@@ -591,7 +591,7 @@ pub(crate) fn structural_fingerprint<'q>(
     static STATE_HI: OnceLock<ahash::RandomState> = OnceLock::new();
     let rs_lo = STATE_LO.get_or_init(|| {
         ahash::RandomState::with_seeds(
-            0x4D59_4442_4150_4644u64, // "MYDBAPFD"
+            0x4D59_4442_4150_4644u64, // "WBAPFD"
             0x6175_746F_7061_726Du64, // "autoparm"
             0x1A4D_C8B7_3E2F_5901u64,
             0x9E37_79B9_7F4A_7C15u64,
@@ -1340,7 +1340,7 @@ mod tests {
         static STATE_HI: OnceLock<ahash::RandomState> = OnceLock::new();
         let rs_lo = STATE_LO.get_or_init(|| {
             ahash::RandomState::with_seeds(
-                0x4D59_4442_4150_4644u64, // "MYDBAPFD"
+                0x4D59_4442_4150_4644u64, // "WBAPFD"
                 0x6175_746F_7061_726Du64, // "autoparm"
                 0x1A4D_C8B7_3E2F_5901u64,
                 0x9E37_79B9_7F4A_7C15u64,
@@ -1808,34 +1808,34 @@ mod tests {
     #[test]
     fn truthy_env_values_enable_all_mode() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
+        let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
         for value in ["true", "on", "1", "yes", "all", "dml"] {
-            std::env::set_var("MYDB_AUTO_PARAMETERIZE", value);
+            std::env::set_var("WB_AUTO_PARAMETERIZE", value);
             assert_eq!(AutoParameterizeMode::from_env(), AutoParameterizeMode::All);
         }
-        std::env::set_var("MYDB_AUTO_PARAMETERIZE", "select");
+        std::env::set_var("WB_AUTO_PARAMETERIZE", "select");
         assert_eq!(
             AutoParameterizeMode::from_env(),
             AutoParameterizeMode::Select
         );
         match prior {
-            Some(v) => std::env::set_var("MYDB_AUTO_PARAMETERIZE", v),
-            None => std::env::remove_var("MYDB_AUTO_PARAMETERIZE"),
+            Some(v) => std::env::set_var("WB_AUTO_PARAMETERIZE", v),
+            None => std::env::remove_var("WB_AUTO_PARAMETERIZE"),
         }
     }
 
     #[test]
     fn unset_env_defaults_to_select_mode() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prior = std::env::var("MYDB_AUTO_PARAMETERIZE").ok();
-        std::env::remove_var("MYDB_AUTO_PARAMETERIZE");
+        let prior = std::env::var("WB_AUTO_PARAMETERIZE").ok();
+        std::env::remove_var("WB_AUTO_PARAMETERIZE");
         assert_eq!(
             AutoParameterizeMode::from_env(),
             AutoParameterizeMode::Select
         );
         match prior {
-            Some(v) => std::env::set_var("MYDB_AUTO_PARAMETERIZE", v),
-            None => std::env::remove_var("MYDB_AUTO_PARAMETERIZE"),
+            Some(v) => std::env::set_var("WB_AUTO_PARAMETERIZE", v),
+            None => std::env::remove_var("WB_AUTO_PARAMETERIZE"),
         }
     }
 

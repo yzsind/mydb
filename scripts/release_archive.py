@@ -17,8 +17,8 @@ def check_backup_launcher_size(path):
 
 def backup_executable_sizes(payload, *, windows=False):
     suffix = '.exe' if windows else ''
-    server = f'mydb{suffix}'
-    launcher = f'mydb-backup{suffix}'
+    server = f'wodenbase{suffix}'
+    launcher = f'wodenbase-backup{suffix}'
     return {server: (payload / server).stat().st_size,
             launcher: check_backup_launcher_size(payload / launcher)}
 
@@ -26,9 +26,9 @@ def backup_executable_sizes(payload, *, windows=False):
 def write_runtime_readme(payload, version, *, windows=False, linux=False):
     command = '.\\' if windows else './'
     suffix = '.exe' if windows else ''
-    server = f'{command}mydb{suffix}'
-    client = f'{command}mydb-cli{suffix}'
-    backup = f'{command}mydb-backup{suffix}'
+    server = f'{command}wodenbase{suffix}'
+    client = f'{command}wodenbase-cli{suffix}'
+    backup = f'{command}wodenbase-backup{suffix}'
     shell = 'powershell' if windows else 'sh'
     systemd = ''
     if linux:
@@ -43,31 +43,31 @@ sudo bash ./install-systemd.sh
 ```
 
 The installer does not start or enable the service. After reviewing the config,
-run `sudo systemctl start mydb.service`. To enable startup at boot, explicitly
-run `sudo systemctl enable mydb.service`.
+run `sudo systemctl start wodenbase.service`. To enable startup at boot, explicitly
+run `sudo systemctl enable wodenbase.service`.
 
-The installer uses a dedicated `mydb` account, `/usr/local/bin/mydb`,
-`/etc/mydb/mydb.cnf`, and `/var/lib/mydb`. New instances listen on
+The installer uses a dedicated `wodenbase` account, `/usr/local/bin/wodenbase`,
+`/etc/wodenbase/wodenbase.cnf`, and `/var/lib/wodenbase`. New instances listen on
 `0.0.0.0:8738` (all IPv4 interfaces); a random initial root password is stored in
-the private config file (read it with `sudo cat /etc/mydb/mydb.cnf`). Existing accounts keep their
+the private config file (read it with `sudo cat /etc/wodenbase/wodenbase.cnf`). Existing accounts keep their
 passwords. Existing config and data are preserved. The installer does not migrate
 the `./data` directory used by the quick start; review the config and select
 existing data before manually starting. Check data ownership manually.
 Different installed binaries or service units are rejected; upgrade manually.
 
-Use `sudo systemctl status mydb` and `sudo journalctl -u mydb -f` to inspect the
+Use `sudo systemctl status wodenbase` and `sudo journalctl -u wodenbase -f` to inspect the
 service. Verify readiness with a SQL connection; systemd activation alone does
-not guarantee recovery is finished. Stop or restart with `sudo systemctl stop mydb`
-or `sudo systemctl restart mydb`. Configuration changes require a restart.
+not guarantee recovery is finished. Stop or restart with `sudo systemctl stop wodenbase`
+or `sudo systemctl restart wodenbase`. Configuration changes require a restart.
 Stopping waits for graceful shutdown without a systemd timeout, so a stuck
 shutdown requires administrator intervention.
 
 Uninstall with `sudo bash ./install-systemd.sh --uninstall`. This stops and
 disables the service and removes its unit and installed server executable.
-Configuration, all database files, and the `mydb` account/group are preserved
+Configuration, all database files, and the `wodenbase` account/group are preserved
 for a later reinstall. Modified service units require manual handling.
 '''
-    (payload / 'README.md').write_text(f'''# MyDB {version}
+    (payload / 'README.md').write_text(f'''# wodenbase {version}
 
 A MySQL-protocol-compatible database. This preview is intended for evaluation;
 use a fresh data directory. On-disk formats may change between preview releases.
@@ -88,32 +88,38 @@ Connect from another terminal in the same directory:
 ```
 
 A fresh data directory creates the loopback-only `root@localhost` account with
-password `root`. Set the `MYDB_ROOT_PASSWORD` environment variable before the
+password `root`. Set the `WB_ROOT_PASSWORD` environment variable before the
 first startup to choose a different password. TLS is advertised by default.
 {systemd}
 
 ## Included tools
 
-- `mydb{suffix}`: database server; run `{server} --help` for options.
-- `mydb-cli{suffix}`: SQL client; run `{client} --help` for options.
-- `mydb-backup{suffix}`: offline backup and restore launcher. Keep it next to
-  `mydb{suffix}`. Run `{backup} --help` or `{server} backup --help`.
+- `wodenbase{suffix}`: database server; run `{server} --help` for options.
+- `wodenbase-cli{suffix}`: SQL client; run `{client} --help` for options.
+- `wodenbase-backup{suffix}`: offline backup and restore launcher. Keep it next to
+  `wodenbase{suffix}`. Run `{backup} --help` or `{server} backup --help`.
 - `LICENSE` and `third-party/`: project and third-party license notices and sources.
 
 ## Documentation and verification
 
-- [Configuration](https://github.com/yzsind/mydb/blob/v{version}/docs/configuration.md)
-- [Documentation](https://github.com/yzsind/mydb/blob/v{version}/docs/README.md)
-- [Downloads, checksums, and build evidence](https://github.com/yzsind/mydb/releases/tag/v{version})
+The links below track current source documentation. For this package's exact
+behavior, use the source revision and worktree status recorded in its build
+manifest. Historical MyDB release tags and downloads do not describe this
+wodenbase build or establish physical-format compatibility.
 
-`SHA256SUMS`, platform build manifests, Linux ABI evidence, dependency lockfiles,
-and the validation record are separate release attachments.
+- [Configuration](https://github.com/yzsind/mydb/blob/main/docs/configuration.md)
+- [Documentation](https://github.com/yzsind/mydb/blob/main/docs/README.md)
+- [Namespace and storage boundary](https://github.com/yzsind/mydb/blob/main/docs/wodenbase-renaming.md)
+
+`SHA256SUMS`, platform build manifests and dependency lockfiles are generated
+beside the archive; Linux portable builds also generate ABI evidence. Keep the
+matching files and validation record with the package.
 ''', encoding='utf-8')
 
 
 def runtime_files(payload, *, windows=False, linux=False):
     suffix = '.exe' if windows else ''
-    names = [name + suffix for name in ('mydb', 'mydb-backup', 'mydb-cli')]
+    names = [name + suffix for name in ('wodenbase', 'wodenbase-backup', 'wodenbase-cli')]
     names += ['README.md', 'LICENSE']
     if linux:
         names.append('install-systemd.sh')
@@ -140,7 +146,7 @@ def package_prefix(version, target):
     }
     if target not in platforms:
         raise ValueError(f'unsupported release target: {target}')
-    return f'mydb-{version}-{platforms[target]}'
+    return f'wodenbase-{version}-{platforms[target]}'
 
 
 def validate_archive_paths(names, prefix):

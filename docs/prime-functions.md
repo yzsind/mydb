@@ -1,13 +1,13 @@
 # Prime functions
 
-MyDB provides three scalar number-theory functions backed by the independent
-`mydb-prime` crate. Prime sieving, deterministic native primality, Baillie–PSW,
+wodenbase provides three scalar number-theory functions backed by the independent
+`wodenbase-prime` crate. Prime sieving, deterministic native primality, Baillie–PSW,
 random Miller–Rabin, Pollard–Brent rho, Fermat, p−1, p+1, ECM, SIQS and native
 GNFS are implemented
 in Rust within that crate. `num-bigint` supplies basic arbitrary-precision
 arithmetic; `crypto-bigint` supplies fixed-width arithmetic for native sieve
 norms. The SQL adapter supplies query cancellation and memory admission.
-These are MyDB extensions, not MySQL built-ins.
+These are wodenbase extensions, not MySQL built-ins.
 
 ```sql
 SELECT IS_PRIME(23);                         -- 2 (proven prime)
@@ -264,13 +264,13 @@ error and never returns a partial factor list.
 
 ## Rust crate controls
 
-The `mydb-prime` crate keeps its execution policy in the caller-provided
+The `wodenbase-prime` crate keeps its execution policy in the caller-provided
 `Context` and `MemoryReservation`. The existing `factor` function uses paired
 ECM. Callers can explicitly select polynomial stage 2 without invoking an
 external factorization backend:
 
 ```rust
-use mydb_prime::{BigUint, EcmStageTwo, FactorMethod, FactorOptions, Unrestricted,
+use wodenbase_prime::{BigUint, EcmStageTwo, FactorMethod, FactorOptions, Unrestricted,
                  factor_with_options};
 use rand::{SeedableRng, rngs::StdRng};
 

@@ -784,7 +784,7 @@ pub(super) fn strip_delete_target_wildcards(sql: &str) -> std::borrow::Cow<'_, s
 }
 
 /// Flags stripped from `UPDATE [LOW_PRIORITY] [IGNORE] ...` heads. Both
-/// modifiers are no-ops on mydb's MVCC engine but sqlparser 0.61 rejects the
+/// modifiers are no-ops on wodenbase's MVCC engine but sqlparser 0.61 rejects the
 /// LOW_PRIORITY keyword in this position, so we peel them off before parse
 /// and reattach the flags to the converted `Update` statement.
 #[derive(Default, Debug, Clone, Copy)]
@@ -1338,7 +1338,7 @@ fn parse_manual_alter_table_options(
     // (InnoDB answers Note 1031). FORCE instead uses the physical rebuild
     // plan below and must never be silently discarded. ORDER BY is
     // ignored when a clustered key orders the table
-    // (mydb heaps are unordered — same Warning 1105 as InnoDB+PK).
+    // (wodenbase heaps are unordered — same Warning 1105 as InnoDB+PK).
     if upper.trim_end_matches(';').trim_end() == "FORCE" {
         return Ok(Some(Statement::AlterTable(AlterTable {
             table: table.to_string(),
@@ -1432,10 +1432,10 @@ fn parse_manual_alter_table_options(
     .map_err(|err| parse_error_at_zero(&err.to_string()))?;
     if !tail_is_empty {
         let probe = format!(
-            "CREATE TABLE __mydb_alter_options_probe (c INT) {}",
+            "CREATE TABLE __wb_alter_options_probe (c INT) {}",
             stripped_tail.trim()
         );
-        let dialect = MydbDialect::default();
+        let dialect = WbDialect::default();
         let statements = match adapter::parse_sql(&dialect, &probe) {
             Ok(statements) => statements,
             Err(_) => return Ok(None),
@@ -1884,9 +1884,9 @@ pub(super) fn preserve_enum_set_member_octets(sql: &str) -> std::borrow::Cow<'_,
         }
         if valid && has_bytes {
             let mut replacement = if is_set {
-                "__MYDB_SET_LITERALS("
+                "__WB_SET_LITERALS("
             } else {
-                "__MYDB_ENUM_LITERALS("
+                "__WB_ENUM_LITERALS("
             }
             .to_string();
             for (pos, (tag, bytes)) in members.into_iter().enumerate() {
@@ -1903,7 +1903,7 @@ pub(super) fn preserve_enum_set_member_octets(sql: &str) -> std::borrow::Cow<'_,
             replacement.push(')');
             let mut end = tokens[close].span.end;
             if token_word(sql, tokens.get(close + 1), "BINARY") {
-                replacement.push_str(" COLLATE __MYDB_BINARY_ATTRIBUTE");
+                replacement.push_str(" COLLATE __WB_BINARY_ATTRIBUTE");
                 end = tokens[close + 1].span.end;
             }
             replacements.push((tokens[index].span.start..end, replacement));
@@ -2003,7 +2003,7 @@ pub(super) fn rewrite_enum_set_legacy_literals(sql: &str) -> std::borrow::Cow<'_
         }
         if is_word_at(sql, &upper, attribute, "BINARY") {
             out.push_str(&sql[index..attribute]);
-            out.push_str("COLLATE __MYDB_BINARY_ATTRIBUTE");
+            out.push_str("COLLATE __WB_BINARY_ATTRIBUTE");
             index = attribute + "BINARY".len();
             changed = true;
         }
@@ -2627,7 +2627,7 @@ fn maybe_normalize_create_table_like_parenthesized(sql: &str) -> Option<String> 
             .join("")
     }
 
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let tokens = Tokenizer::new(&dialect, sql).tokenize().ok()?;
     let tokens = tokens
         .into_iter()
@@ -2738,7 +2738,7 @@ fn keyword_at(sql: &str, idx: usize, keyword: &str) -> bool {
 /// requires at least one expression / identifier inside `()`). MySQL treats an
 /// empty `VALUES ()` row as "one row, every column takes its default".
 /// Rewrite each empty depth-0 row after `VALUES`/`VALUE` into a
-/// `(__MYDB_EMPTY_ROW__)` marker (recognised in `convert_insert`), and strip an
+/// `(__WB_EMPTY_ROW__)` marker (recognised in `convert_insert`), and strip an
 /// empty depth-0 column list before it. Empty parens at deeper nesting (e.g.
 /// `NOW()`), inside literals, are left untouched.
 pub(super) fn rewrite_empty_insert_rows(sql: &str) -> std::borrow::Cow<'_, str> {
@@ -3551,7 +3551,7 @@ pub(crate) fn preserve_decoded_projection_labels(original: &str, decoded: &mut S
         return;
     };
     let _ = with_parser_stack(|| {
-        let dialect = MydbDialect::default();
+        let dialect = WbDialect::default();
         let (Ok(a), Ok(b)) = (
             adapter::parse_sql(&dialect, original),
             adapter::parse_sql(&dialect, decoded),
@@ -3617,7 +3617,7 @@ pub(super) struct CreateTablePctOverride {
     pctused: Option<u8>,
 }
 
-/// Strip mydb's physical zone-map table options before sqlparser sees them.
+/// Strip wodenbase's physical zone-map table options before sqlparser sees them.
 /// Current sqlparser does not admit extension table options, so retaining the
 /// values out-of-band is the same compatibility technique used for PCTFREE.
 pub(super) fn strip_zone_map_options<'a>(
@@ -4150,7 +4150,7 @@ pub(super) fn validate_cast_type_widths(sql: &str) -> Result<(), ParseError> {
 /// 0 where sqlparser parses them as a plain table option; the manual
 /// ALTER-options pre-parse short-circuits before sqlparser, so any
 /// occurrence reaching this rewrite inside an ALTER is index-level.
-/// The clause is a physical-compression hint mydb genuinely ignores —
+/// The clause is a physical-compression hint wodenbase genuinely ignores —
 /// the same treatment InnoDB gives it outside ROW_FORMAT=COMPRESSED.
 pub(super) fn strip_index_key_block_size(
     sql: &str,
@@ -4634,7 +4634,7 @@ fn apply_inline_index_visibility(
 /// Reserved key-part name used to thread an inline / ALTER `INCLUDE (...)`
 /// clause through sqlparser, which only understands `INCLUDE` on a
 /// standalone `CREATE INDEX`. [`strip_inline_index_includes`] removes the
-/// clause and injects `\`__mydb_inc_<seq>\`` as the last key column of the
+/// clause and injects `\`__wb_inc_<seq>\`` as the last key column of the
 /// owning index; [`apply_inline_index_includes`] recognises that sentinel,
 /// pops it back off the key, and moves the recorded columns into
 /// `IndexDef::included_columns`. The `<seq>` is the index into the records
@@ -4779,9 +4779,9 @@ fn parse_include_column_list(
 
 /// Re-attach inline / ALTER `INCLUDE (...)` columns stripped by
 /// [`strip_inline_index_includes`]. Each affected index carries a sentinel
-/// key column named `__mydb_inc_<seq>`; here we pop it back off the key
+/// key column named `__wb_inc_<seq>`; here we pop it back off the key
 /// and attach the recorded columns to `IndexDef::included_columns`, rejecting the
-/// combinations mydb forbids (UNIQUE / PRIMARY keys, non-BTREE indexes).
+/// combinations wodenbase forbids (UNIQUE / PRIMARY keys, non-BTREE indexes).
 pub(super) fn apply_inline_index_includes(
     statement: &mut Statement,
     records: &[Vec<String>],
@@ -4839,7 +4839,7 @@ fn remove_if_present<T>(v: &mut Vec<T>, pos: usize) {
 
 /// Remove NDB-era column attributes `COLUMN_FORMAT {FIXED|DYNAMIC|
 /// DEFAULT}` and `STORAGE {DISK|MEMORY|DEFAULT}` before sqlparser sees
-/// them. InnoDB parses and ignores both; mydb mirrors that. The strip
+/// them. InnoDB parses and ignores both; wodenbase mirrors that. The strip
 /// is value-gated — a bare `STORAGE` followed by anything else (e.g. a
 /// column named `storage`) is left untouched.
 pub(super) fn strip_column_format_storage(sql: &str, enabled: bool) -> std::borrow::Cow<'_, str> {

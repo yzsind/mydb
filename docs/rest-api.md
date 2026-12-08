@@ -8,13 +8,13 @@ POST; SQL and credentials are never accepted in URL parameters.
 ## Enable the listener
 
 ```ini
-[mydb]
+[wodenbase]
 rest_enabled = ON
 rest_host = 127.0.0.1
 rest_port = 8739
 rest_tls_mode = required
-rest_ssl_cert = /etc/mydb/server-cert.pem
-rest_ssl_key = /etc/mydb/server-key.pem
+rest_ssl_cert = /etc/wodenbase/server-cert.pem
+rest_ssl_key = /etc/wodenbase/server-key.pem
 ```
 
 REST defaults to disabled. HTTPS is required by default. Without dedicated
@@ -29,13 +29,13 @@ Keep the primary listener in `required` mode and add a separate loopback
 address for local clients.
 
 ```ini
-[mydb]
+[wodenbase]
 rest_enabled = ON
 rest_host = 10.0.0.5
 rest_port = 8740
 rest_tls_mode = required
-rest_ssl_cert = /etc/mydb/server-cert.pem
-rest_ssl_key = /etc/mydb/server-key.pem
+rest_ssl_cert = /etc/wodenbase/server-cert.pem
+rest_ssl_key = /etc/wodenbase/server-key.pem
 rest_loopback_http_addr = 127.0.0.1:8739
 ```
 
@@ -91,9 +91,9 @@ and cancel their running work; already committed work remains committed.
 
 Authentication uses an indexed key ID and constant-time digest verification.
 Full credential recovery uses an independently encrypted credential envelope.
-The REST master key comes from environment-only `MYDB_REST_ENCRYPT_KEY`
+The REST master key comes from environment-only `WB_REST_ENCRYPT_KEY`
 (`base64:` or `hex:` encoding of 32 random bytes), or an automatically created
-`<data_dir>/rest-keys.mydb`. File keyrings require server ownership, restrictive
+`<data_dir>/rest-keys.wodenbase`. File keyrings require server ownership, restrictive
 permissions and a platform with Unix permission enforcement. Other platforms
 must supply the environment key.
 
@@ -119,7 +119,7 @@ administration: it is not exported through MySQL logical binlog replication.
 
 ```bash
 curl --cacert /path/to/ca.pem https://localhost:8739/api/v1/sql \
-  -H "Authorization: Bearer $MYDB_API_KEY" \
+  -H "Authorization: Bearer $WB_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"database":"test","sql":"SELECT ? AS id","params":[42]}'
 ```

@@ -507,7 +507,7 @@ fn zone_map_sql_differential_and_diagnostics() {
 
     let QueryResponse::ResultSet(rows) = engine
         .execute(
-            "SELECT COUNT(*) FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT COUNT(*) FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_t' AND column_name='id'",
         )
         .unwrap()
@@ -520,7 +520,7 @@ fn zone_map_sql_differential_and_diagnostics() {
     let QueryResponse::ResultSet(storage_rows) = engine
         .execute(
             "SELECT format_version,file_bytes,live_bytes,state \
-             FROM information_schema.MYDB_ZONE_MAP_STORAGE \
+             FROM information_schema.WB_ZONE_MAP_STORAGE \
              WHERE table_schema='test' AND table_name='zm_t'",
         )
         .unwrap()
@@ -571,7 +571,7 @@ fn zone_map_membership_prunes_randomly_scattered_column_with_real_rows() {
     let analyze_us = analyze_started.elapsed().as_micros();
     let membership_rows = engine
         .execute(
-            "SELECT membership_kind,membership_bytes FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT membership_kind,membership_bytes FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_scatter' AND column_name='scatter'",
         )
         .unwrap();
@@ -1156,7 +1156,7 @@ fn maintenance_rebuilds_only_stale_zones_and_reports_progress() {
 
     let QueryResponse::ResultSet(before) = engine
         .execute(
-            "SELECT COUNT(DISTINCT zone_id) FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT COUNT(DISTINCT zone_id) FROM information_schema.WB_ZONE_MAPS \
              WHERE table_name='zm_targeted'",
         )
         .unwrap()
@@ -1178,7 +1178,7 @@ fn maintenance_rebuilds_only_stale_zones_and_reports_progress() {
     let QueryResponse::ResultSet(progress) = engine
         .execute(
             "SELECT rebuild_state,rebuild_zones_total,rebuild_zones_done \
-             FROM information_schema.MYDB_ZONE_MAP_STORAGE \
+             FROM information_schema.WB_ZONE_MAP_STORAGE \
              WHERE table_name='zm_targeted'",
         )
         .unwrap()
@@ -1253,7 +1253,7 @@ fn maintenance_cancellation_keeps_conservative_unknown_zones_and_resumes() {
     let QueryResponse::ResultSet(cancelled) = engine
         .execute(
             "SELECT state,rebuild_state,rebuild_zones_total,rebuild_zones_done \
-             FROM information_schema.MYDB_ZONE_MAP_STORAGE \
+             FROM information_schema.WB_ZONE_MAP_STORAGE \
              WHERE table_name='zm_cancel'",
         )
         .unwrap()
@@ -1284,7 +1284,7 @@ fn maintenance_cancellation_keeps_conservative_unknown_zones_and_resumes() {
     let QueryResponse::ResultSet(completed) = engine
         .execute(
             "SELECT state,rebuild_state,rebuild_zones_total,rebuild_zones_done \
-             FROM information_schema.MYDB_ZONE_MAP_STORAGE \
+             FROM information_schema.WB_ZONE_MAP_STORAGE \
              WHERE table_name='zm_cancel'",
         )
         .unwrap()
@@ -1316,7 +1316,7 @@ fn optimize_table_synchronously_rebuilds_zone_map_and_reports_completion() {
     let QueryResponse::ResultSet(progress) = engine
         .execute(
             "SELECT rebuild_state,rebuild_zones_total,rebuild_zones_done \
-             FROM information_schema.MYDB_ZONE_MAP_STORAGE \
+             FROM information_schema.WB_ZONE_MAP_STORAGE \
              WHERE table_name='zm_optimize'",
         )
         .unwrap()
@@ -1545,7 +1545,7 @@ fn zone_maps_diagnostics_pushes_filters_into_lazy_column_loading() {
     let frames_before = resident_pages();
     let QueryResponse::ResultSet(filtered) = engine
         .execute(
-            "SELECT column_name FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT column_name FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_diag' AND column_name='id'",
         )
         .unwrap()
@@ -1564,7 +1564,7 @@ fn zone_maps_diagnostics_pushes_filters_into_lazy_column_loading() {
 
     let QueryResponse::ResultSet(all_columns) = engine
         .execute(
-            "SELECT column_name FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT column_name FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_diag'",
         )
         .unwrap()
@@ -1575,7 +1575,7 @@ fn zone_maps_diagnostics_pushes_filters_into_lazy_column_loading() {
     let frames_all_columns = resident_pages();
     let plan = match engine
         .execute(
-            "EXPLAIN FORMAT=TREE SELECT column_name FROM information_schema.MYDB_ZONE_MAPS \
+            "EXPLAIN FORMAT=TREE SELECT column_name FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_diag' AND column_name='id'",
         )
         .unwrap()
@@ -1682,7 +1682,7 @@ fn zone_map_dml_and_load_data_effect_benchmark() {
 #[test]
 fn parallel_zone_map_scan_schedules_surviving_pages_and_matches_serial() {
     // This fixture asserts four workers, independent of host performance-core count.
-    let _workers = crate::util::env::scoped_vars(&[("MYDB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
+    let _workers = crate::util::env::scoped_vars(&[("WB_PARALLEL_CPU_BOUND_WORKERS", Some("4"))]);
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     let padding_columns = (0..32)
@@ -1905,7 +1905,7 @@ fn partitioned_zone_map_prunes_each_storage_for_serial_projected_and_parallel_sc
 
     let QueryResponse::ResultSet(diagnostics) = engine
         .execute(
-            "SELECT storage_id FROM information_schema.MYDB_ZONE_MAPS \
+            "SELECT storage_id FROM information_schema.WB_ZONE_MAPS \
              WHERE table_schema='test' AND table_name='zm_part' AND column_name='id'",
         )
         .unwrap()
@@ -2305,10 +2305,10 @@ fn zone_map_audit_diagnostics_and_settings() {
         .unwrap();
     let dump = |sql: &str| format!("{:?}", engine.execute(sql).unwrap());
     let storage = dump(
-        "SELECT state FROM information_schema.MYDB_ZONE_MAP_STORAGE WHERE table_name='zm_observe'",
+        "SELECT state FROM information_schema.WB_ZONE_MAP_STORAGE WHERE table_name='zm_observe'",
     );
     assert!(storage.contains("PENDING"), "{storage}");
-    assert!(dump("SELECT state FROM information_schema.MYDB_ZONE_MAPS WHERE table_name='zm_observe' AND column_name='dt'").contains("Unknown"));
+    assert!(dump("SELECT state FROM information_schema.WB_ZONE_MAPS WHERE table_name='zm_observe' AND column_name='dt'").contains("Unknown"));
     engine.execute("ANALYZE TABLE zm_observe").unwrap();
     for (column, expected) in [
         ("d", "2024-01-01"),
@@ -2316,10 +2316,10 @@ fn zone_map_audit_diagnostics_and_settings() {
         ("t", "12:34:56"),
         ("y", "2024"),
     ] {
-        assert!(dump(&format!("SELECT min_value FROM information_schema.MYDB_ZONE_MAPS WHERE table_name='zm_observe' AND column_name='{column}'")).contains(expected));
+        assert!(dump(&format!("SELECT min_value FROM information_schema.WB_ZONE_MAPS WHERE table_name='zm_observe' AND column_name='{column}'")).contains(expected));
     }
     for name in ["quiet", "retry"] {
-        let key = format!("mydb_zone_map_maintenance_{name}_ms");
+        let key = format!("wb_zone_map_maintenance_{name}_ms");
         engine.execute(&format!("SET GLOBAL {key}=123")).unwrap();
         assert!(dump(&format!("SELECT @@GLOBAL.{key}")).contains("123"));
         assert!(engine
@@ -2361,7 +2361,7 @@ fn zone_map_global_switch_sql_plans_and_maintenance() {
         .unwrap();
     assert!(format!("{plan:?}").contains("zone"));
     engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=OFF")
+        .execute("SET GLOBAL wb_zone_map_enabled=OFF")
         .unwrap();
     assert!(!db.zone_map_enabled());
     for hint in [
@@ -2401,13 +2401,13 @@ fn zone_map_global_switch_sql_plans_and_maintenance() {
     assert!(db.zone_map_diagnostic_rows().is_empty());
     assert!(db.zone_map_storage_rows().is_empty());
     assert!(engine
-        .execute("SET SESSION mydb_zone_map_enabled=ON")
+        .execute("SET SESSION wb_zone_map_enabled=ON")
         .is_err());
     assert!(engine
-        .execute("SET GLOBAL mydb_zone_map_enabled='invalid'")
+        .execute("SET GLOBAL wb_zone_map_enabled='invalid'")
         .is_err());
     engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=DEFAULT")
+        .execute("SET GLOBAL wb_zone_map_enabled=DEFAULT")
         .unwrap();
     assert!(db.zone_map_enabled());
     engine.execute("ANALYZE TABLE zm_switch,zm_new").unwrap();
@@ -2438,7 +2438,7 @@ fn zone_map_global_switch_reopen_never_resurrects_old_bounds() {
         engine.execute("ANALYZE TABLE zm_restart").unwrap();
         engine.db_for_tests().checkpoint().unwrap();
         engine
-            .execute("SET GLOBAL mydb_zone_map_enabled=OFF")
+            .execute("SET GLOBAL wb_zone_map_enabled=OFF")
             .unwrap();
         engine
             .execute("UPDATE zm_restart SET v=999999 WHERE id=1")
@@ -2474,7 +2474,7 @@ fn zone_map_global_switch_long_transaction_and_persist() {
     engine.execute("INSERT INTO zm_txn VALUES (1,1)").unwrap();
     engine.execute("ANALYZE TABLE zm_txn").unwrap();
     engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=OFF")
+        .execute("SET GLOBAL wb_zone_map_enabled=OFF")
         .unwrap();
     let mut writer = SessionContext::default();
     writer.connection_id = 452;
@@ -2482,9 +2482,7 @@ fn zone_map_global_switch_long_transaction_and_persist() {
     engine
         .execute_with_session(&mut writer, "UPDATE zm_txn SET v=888 WHERE id=1")
         .unwrap();
-    engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=ON")
-        .unwrap();
+    engine.execute("SET GLOBAL wb_zone_map_enabled=ON").unwrap();
     engine.execute("ANALYZE TABLE zm_txn").unwrap();
     let sql = "SELECT /*+ ZONE_MAP(zm_txn) */ COUNT(*) FROM zm_txn WHERE v=888";
     let QueryResponse::ResultSet(result) = engine.execute_with_session(&mut writer, sql).unwrap()
@@ -2498,27 +2496,25 @@ fn zone_map_global_switch_long_transaction_and_persist() {
     };
     assert_eq!(result.rows[0][0].to_display_string(), "1");
     engine
-        .execute("SET PERSIST_ONLY mydb_zone_map_enabled=OFF")
+        .execute("SET PERSIST_ONLY wb_zone_map_enabled=OFF")
         .unwrap();
     assert!(engine.db_for_tests().zone_map_enabled());
     // Config startup is also checked without reopening memory-mode heap data.
     let persisted = engine
         .db_for_tests()
         .persisted_variables()
-        .get("mydb_zone_map_enabled")
+        .get("wb_zone_map_enabled")
         .unwrap();
     assert_eq!(persisted.value, "OFF");
     engine
-        .execute("SET PERSIST mydb_zone_map_enabled=OFF")
+        .execute("SET PERSIST wb_zone_map_enabled=OFF")
         .unwrap();
     assert!(!engine.db_for_tests().zone_map_enabled());
-    engine
-        .execute("RESET PERSIST mydb_zone_map_enabled")
-        .unwrap();
+    engine.execute("RESET PERSIST wb_zone_map_enabled").unwrap();
     assert!(engine
         .db_for_tests()
         .persisted_variables()
-        .get("mydb_zone_map_enabled")
+        .get("wb_zone_map_enabled")
         .is_none());
 }
 
@@ -2546,7 +2542,7 @@ fn zone_map_global_switch_prepared_partition_and_load() {
     };
     let expected = run(&mut session, 11);
     engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=OFF")
+        .execute("SET GLOBAL wb_zone_map_enabled=OFF")
         .unwrap();
     assert_eq!(
         format!("{:?}", run(&mut session, 11)),
@@ -2570,9 +2566,7 @@ fn zone_map_global_switch_prepared_partition_and_load() {
     for value in [200, 1200] {
         assert!(format!("{:?}", run(&mut session, value)).contains(&value.to_string()));
     }
-    engine
-        .execute("SET GLOBAL mydb_zone_map_enabled=ON")
-        .unwrap();
+    engine.execute("SET GLOBAL wb_zone_map_enabled=ON").unwrap();
     engine.execute("ANALYZE TABLE zm_part").unwrap();
     for value in [999, 200, 1200] {
         assert!(format!("{:?}", run(&mut session, value)).contains(&value.to_string()));
@@ -2595,7 +2589,7 @@ fn zone_map_global_switch_persisted_off_is_applied_before_loading() {
         engine.execute("ANALYZE TABLE zm_persist").unwrap();
         engine.db_for_tests().checkpoint().unwrap();
         engine
-            .execute("SET PERSIST_ONLY mydb_zone_map_enabled=OFF")
+            .execute("SET PERSIST_ONLY wb_zone_map_enabled=OFF")
             .unwrap();
         assert!(engine.db_for_tests().zone_map_enabled());
     }
@@ -2607,7 +2601,7 @@ fn zone_map_global_switch_persisted_off_is_applied_before_loading() {
             .execute("INSERT INTO zm_persist VALUES (9000)")
             .unwrap();
         engine
-            .execute("SET PERSIST mydb_zone_map_enabled=ON")
+            .execute("SET PERSIST wb_zone_map_enabled=ON")
             .unwrap();
         engine.db_for_tests().checkpoint().unwrap();
     }

@@ -68,7 +68,7 @@ pub(crate) fn show(
             .unwrap_or_else(|| "unknown".into())
     };
     let mut out = String::with_capacity(8192);
-    writeln!(out, "{RULE}\nMYDB MONITOR OUTPUT\n{RULE}").unwrap();
+    writeln!(out, "{RULE}\nWB MONITOR OUTPUT\n{RULE}").unwrap();
     writeln!(
         out,
         "Collected: {} UTC",
@@ -467,15 +467,15 @@ pub(crate) fn show(
             line(&mut out, name, "not initialized");
         }
     }
-    writeln!(out, "{RULE}\nEND OF MYDB MONITOR OUTPUT").unwrap();
+    writeln!(out, "{RULE}\nEND OF WB MONITOR OUTPUT").unwrap();
     QueryResponse::ResultSet(ResultSet {
-        columns: crate::engine::show::show_engine_mydb_status_columns(),
+        columns: crate::engine::show::show_engine_wb_status_columns(),
         rows: vec![vec![
             Value::String(
                 if engine.eq_ignore_ascii_case("innodb") {
                     "InnoDB"
                 } else {
-                    "mydb"
+                    "wodenbase"
                 }
                 .into(),
             ),

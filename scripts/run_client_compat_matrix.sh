@@ -2,7 +2,7 @@
 #
 # P2-A3 — MySQL client tooling smoke matrix.
 #
-# Drives each of the major client tools against a running mydb so we
+# Drives each of the major client tools against a running wodenbase so we
 # can catch protocol regressions in the same shape real applications
 # exercise. Skipping is graceful: if a tool isn't installed, its row
 # is reported as SKIPPED and the matrix continues — operators can run
@@ -23,14 +23,14 @@
 #     low-level driver they bind to (PyMySQL/mysqlclient/JDBC/mysql2).
 #
 # Environment:
-#   MYDB_HOST/PORT/USER/PASSWORD/DB   target endpoint (default
+#   WB_HOST/PORT/USER/PASSWORD/DB   target endpoint (default
 #                                     127.0.0.1:3307 root/root/test).
 #   COMPAT_MATRIX_VERBOSE=1            show each tool's stderr.
 #   COMPAT_MATRIX_FAIL_FAST=1          stop on first failure.
-#   MYDB_CONNECTOR_J_JAR               path to mysql-connector-j jar; enables
+#   WB_CONNECTOR_J_JAR               path to mysql-connector-j jar; enables
 #                                     the JDBC examples (creates/drops an isolated database).
-#   MYDB_ODBC_DSN                      configured DSN; enables the ODBC probe.
-#   MYDB_CLIENT_DEMOS=1                run complete Python/Go/C++/Rust examples;
+#   WB_ODBC_DSN                      configured DSN; enables the ODBC probe.
+#   WB_CLIENT_DEMOS=1                run complete Python/Go/C++/Rust examples;
 #                                     requires their dependencies and CREATE/DROP database privileges.
 #   PYTHON                            Python interpreter for complete examples (default python3).
 #
@@ -44,11 +44,11 @@ EXAMPLES_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/examples"
 mkdir -p /tmp/mydb
 export TMPDIR=/tmp/mydb
 
-HOST="${MYDB_HOST:-127.0.0.1}"
-PORT="${MYDB_PORT:-3307}"
-DB="${MYDB_DB:-test}"
-USER="${MYDB_USER:-root}"
-PASSWORD="${MYDB_PASSWORD:-root}"
+HOST="${WB_HOST:-127.0.0.1}"
+PORT="${WB_PORT:-3307}"
+DB="${WB_DB:-test}"
+USER="${WB_USER:-root}"
+PASSWORD="${WB_PASSWORD:-root}"
 
 VERBOSE="${COMPAT_MATRIX_VERBOSE:-0}"
 FAIL_FAST="${COMPAT_MATRIX_FAIL_FAST:-0}"
@@ -99,7 +99,7 @@ run_silent() {
   fi
 }
 
-echo "mydb client-compat matrix against ${USER}@${HOST}:${PORT}/${DB}"
+echo "wodenbase client-compat matrix against ${USER}@${HOST}:${PORT}/${DB}"
 echo
 
 # --- mysql CLI ----------------------------------------------------
@@ -155,7 +155,7 @@ import (
 )
 
 func main() {
-	dsn := os.Getenv("MYDB_DSN")
+	dsn := os.Getenv("WB_DSN")
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -172,7 +172,7 @@ func main() {
 	}
 }
 EOF
-  export MYDB_DSN="${USER}:${PASSWORD}@tcp(${HOST}:${PORT})/${DB}?allowNativePasswords=true&tls=false"
+  export WB_DSN="${USER}:${PASSWORD}@tcp(${HOST}:${PORT})/${DB}?allowNativePasswords=true&tls=false"
   pushd "$TMP_DIR" >/dev/null
   if go run probe.go >"$TMP_DIR/go-probe.log" 2>&1; then
     report_pass "Go go-sql-driver"
@@ -251,19 +251,19 @@ fi
 
 # --- JDBC ---------------------------------------------------------
 if need_tool java && need_tool javac; then
-  if [ -n "${MYDB_CONNECTOR_J_JAR:-}" ] && [ -f "$MYDB_CONNECTOR_J_JAR" ] \
+  if [ -n "${WB_CONNECTOR_J_JAR:-}" ] && [ -f "$WB_CONNECTOR_J_JAR" ] \
        && [ -f "$EXAMPLES_DIR/java/JdbcSelectOne.java" ] && [ -f "$EXAMPLES_DIR/java/JdbcDemo.java" ]; then
-    if javac -encoding UTF-8 -cp "$MYDB_CONNECTOR_J_JAR" -d "$TMP_DIR/java-build" \
+    if javac -encoding UTF-8 -cp "$WB_CONNECTOR_J_JAR" -d "$TMP_DIR/java-build" \
          "$EXAMPLES_DIR/java/JdbcSelectOne.java" "$EXAMPLES_DIR/java/JdbcDemo.java" >"$TMP_DIR/jdbc-build.log" 2>&1; then
-      if java -cp "$TMP_DIR/java-build:$MYDB_CONNECTOR_J_JAR" \
+      if java -cp "$TMP_DIR/java-build:$WB_CONNECTOR_J_JAR" \
            JdbcSelectOne "$HOST" "$PORT" "$USER" "$PASSWORD" "$DB" \
            >"$TMP_DIR/jdbc-run.log" 2>&1; then
         report_pass "JDBC (Connector/J)"
       else
         report_fail "JDBC (Connector/J)" "$TMP_DIR/jdbc-run.log"
       fi
-      if MYDB_HOST="$HOST" MYDB_PORT="$PORT" MYDB_USER="$USER" MYDB_PASSWORD="$PASSWORD" MYDB_DB="$DB" \
-           java -cp "$TMP_DIR/java-build:$MYDB_CONNECTOR_J_JAR" JdbcDemo \
+      if WB_HOST="$HOST" WB_PORT="$PORT" WB_USER="$USER" WB_PASSWORD="$PASSWORD" WB_DB="$DB" \
+           java -cp "$TMP_DIR/java-build:$WB_CONNECTOR_J_JAR" JdbcDemo \
            >"$TMP_DIR/jdbc-demo.log" 2>&1; then
         report_pass "JDBC complete examples"
       else
@@ -274,28 +274,28 @@ if need_tool java && need_tool javac; then
     fi
   else
     report_skip "JDBC (Connector/J)" \
-      "set MYDB_CONNECTOR_J_JAR=/path/to/mysql-connector.jar to enable"
+      "set WB_CONNECTOR_J_JAR=/path/to/mysql-connector.jar to enable"
   fi
 else
   report_skip "JDBC (Connector/J)" "java/javac not installed"
 fi
 
 # --- Optional complete client examples -----------------------------
-if [ "${MYDB_CLIENT_DEMOS:-0}" = "1" ]; then
+if [ "${WB_CLIENT_DEMOS:-0}" = "1" ]; then
   for language in python go cpp rust; do
     run_silent "$language complete examples" \
-      env MYDB_HOST="$HOST" MYDB_PORT="$PORT" MYDB_USER="$USER" MYDB_PASSWORD="$PASSWORD" MYDB_DB="$DB" \
+      env WB_HOST="$HOST" WB_PORT="$PORT" WB_USER="$USER" WB_PASSWORD="$PASSWORD" WB_DB="$DB" \
       bash "$EXAMPLES_DIR/run_client_demo.sh" "$language"
   done
 fi
 
 # --- ODBC ---------------------------------------------------------
 if need_tool isql; then
-  if [ -n "${MYDB_ODBC_DSN:-}" ]; then
+  if [ -n "${WB_ODBC_DSN:-}" ]; then
     run_silent "ODBC (isql)" \
-      bash -c "echo 'SELECT 1' | isql -v '$MYDB_ODBC_DSN' '$USER' '$PASSWORD'"
+      bash -c "echo 'SELECT 1' | isql -v '$WB_ODBC_DSN' '$USER' '$PASSWORD'"
   else
-    report_skip "ODBC (isql)" "set MYDB_ODBC_DSN to a configured DSN to enable"
+    report_skip "ODBC (isql)" "set WB_ODBC_DSN to a configured DSN to enable"
   fi
 else
   report_skip "ODBC (isql)" "isql binary not installed"

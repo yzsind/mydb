@@ -2,7 +2,7 @@ use super::support::result_rows as rows;
 use super::*;
 
 /// M1.D1 — Every successful INSERT/UPDATE/DELETE bumps the matching
-/// DML counter; information_schema.MYDB_ENGINE_STATUS surfaces them via the
+/// DML counter; information_schema.WB_ENGINE_STATUS surfaces them via the
 /// `storage_status` snapshot. The plain row-level numbers are the
 /// simplest sanity check that the engine is wiring the new counters
 /// through the standard paths and not, say, double-counting batches.
@@ -150,7 +150,7 @@ fn insert_ignore_does_not_swallow_unrelated_errors() {
 /// M1.A2 — Rolling back a transaction that inserted rows with
 /// off-page LOB chains has to physically reclaim those chains and
 /// surface the reclamation through `dml_lob_leaks_recovered`. The
-/// counter is the information_schema.MYDB_ENGINE_STATUS signal that the engine
+/// counter is the information_schema.WB_ENGINE_STATUS signal that the engine
 /// successfully recovered a chain that, pre-A2, the recovery path
 /// would silently leave behind.
 #[test]
@@ -159,7 +159,7 @@ fn rollback_after_insert_with_lob_reclaims_chains() {
     // inline threshold caps each variable column at 4096 bytes, so
     // a 5000-byte value goes off-page deterministically.
     let _env_lock = test_env_lock();
-    with_test_env(&[("MYDB_LOB_INLINE_MAX", Some("4096"))], || {
+    with_test_env(&[("WB_LOB_INLINE_MAX", Some("4096"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut session = SessionContext::default();

@@ -2283,13 +2283,13 @@ pub(in crate::engine::executor::select) fn vec_rollup_finest_groups(
     // Fan the finest grouping across N worker
     // aggregators (the plain GROUP BY path already does this — the ROLLUP
     // path historically stayed serial here, which is why ROLLUP queries did
-    // not scale with `MYDB_PARALLEL_DEGREE`). The parallel driver internally
+    // not scale with `WB_PARALLEL_DEGREE`). The parallel driver internally
     // falls back to a single in-process aggregator below the scheduler row
     // threshold, so small inputs keep the original serial cost profile.
     let worker_count = scheduler_hash_agg_workers();
     let compact_consumer =
         allow_compact && super::super::plan::compact_rollup_topk_applicable(group_by, slots);
-    if crate::util::env::var_os("MYDB_DEBUG_COMPACT_ROLLUP").is_some() {
+    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
         eprintln!("compact ROLLUP consumer: enabled={compact_consumer}");
     }
     let (groups, compact): (Vec<VecRollupFinestGroup>, _) =
@@ -2320,24 +2320,24 @@ pub(in crate::engine::executor::select) fn vec_rollup_finest_groups(
 }
 
 /// Pick worker count for the scheduler hash_agg path. Mirrors
-/// `default_parallel_degree`, capped by `MYDB_PARALLEL_DEGREE` /
-/// disabled via `MYDB_PARALLEL_DISABLE` / `MYDB_PARALLEL_AGGREGATE_DISABLE`.
+/// `default_parallel_degree`, capped by `WB_PARALLEL_DEGREE` /
+/// disabled via `WB_PARALLEL_DISABLE` / `WB_PARALLEL_AGGREGATE_DISABLE`.
 pub(super) fn scheduler_hash_agg_workers() -> usize {
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
+    if crate::util::env::var("WB_PARALLEL_DISABLE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    if crate::util::env::var("MYDB_PARALLEL_AGGREGATE_DISABLE")
+    if crate::util::env::var("WB_PARALLEL_AGGREGATE_DISABLE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n >= 1)
@@ -2348,16 +2348,16 @@ pub(super) fn scheduler_hash_agg_workers() -> usize {
 /// C10 - worker count for the scheduler hash_join probe driver.
 /// Mirrors `scheduler_hash_agg_workers` but governed by its own
 /// disable knob so the two paths can be toggled independently.
-/// `MYDB_PARALLEL_DISABLE=1` still kills both (global escape hatch).
+/// `WB_PARALLEL_DISABLE=1` still kills both (global escape hatch).
 pub(super) fn scheduler_hash_join_workers() -> usize {
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
+    if crate::util::env::var("WB_PARALLEL_DISABLE")
         .ok()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
     {
         return 1;
     }
-    crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n >= 1)

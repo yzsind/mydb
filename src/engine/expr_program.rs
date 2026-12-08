@@ -595,7 +595,7 @@ fn schema_fingerprint_state() -> &'static ahash::RandomState {
     static STATE: OnceLock<ahash::RandomState> = OnceLock::new();
     STATE.get_or_init(|| {
         ahash::RandomState::with_seeds(
-            0x4D59_4442_5343_4845u64, // "MYDBSCHE"
+            0x4D59_4442_5343_4845u64, // "WBSCHE"
             0x4D41_4669_6E67_7270u64, // "MAFingrp"
             0x517A_4F8E_B62D_4413u64,
             0x9E37_79B9_7F4A_7C15u64,
@@ -2978,7 +2978,7 @@ fn expr_fingerprint_mode<const UNQUALIFIED: bool>(expr: &Expr) -> u64 {
     static STATE: OnceLock<ahash::RandomState> = OnceLock::new();
     let rs = STATE.get_or_init(|| {
         ahash::RandomState::with_seeds(
-            0x4D59_4442_4558_5052u64, // "MYDBEXPR"
+            0x4D59_4442_4558_5052u64, // "WBEXPR"
             0x4669_6E67_6572_5072u64, // "FingerPr"
             0x3C4F_A9D2_1E76_B85Au64,
             0xBB67_AE85_84CA_A73Bu64,
@@ -6732,7 +6732,7 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 .then(|| bound_result_coercion(expr, schema))
                 .flatten(),
         }),
-        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__MYDB_RLS_SETTINGS") => {
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__WB_RLS_SETTINGS") => {
             let [Expr::Literal(Literal::String(encoded)), inner] = args.as_slice() else {
                 return Err(CompileError::Unsupported);
             };
@@ -9501,13 +9501,13 @@ impl FunctionKernel {
                 Ok(crate::engine::expr::eval_user_session_func())
             }
             FunctionKernel::RowSecurityGuard => {
-                expect_len("__MYDB_RLS_GUARD", args, 2)?;
+                expect_len("__WB_RLS_GUARD", args, 2)?;
                 let id = crate::engine::expr::uint_value(&args[0].eval(row, scratch)?)?;
                 let _guard = crate::engine::rls::PolicyScope::enter(id)?;
                 args[1].eval(row, scratch)
             }
             FunctionKernel::RowSecuritySettings => {
-                expect_len("__MYDB_RLS_SETTINGS", args, 2)?;
+                expect_len("__WB_RLS_SETTINGS", args, 2)?;
                 let ExprNode::Const(Value::String(encoded)) = &args[0] else {
                     return Err(crate::engine::rls::violation(
                         "Invalid policy expression settings",

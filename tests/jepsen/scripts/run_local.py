@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run RC Jepsen workloads against an isolated, owned local mydb process."""
+"""Run RC Jepsen workloads against an isolated, owned local wodenbase process."""
 import argparse
 import datetime
 import hashlib
@@ -42,7 +42,7 @@ def positive(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/mydb', help='mydb binary (default: target/release/mydb)')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/wodenbase', help='wodenbase binary (default: target/release/wodenbase)')
     parser.add_argument('--lein', default=os.environ.get('LEIN', 'lein'))
     parser.add_argument('--workload', choices=['all', 'rc-probe', 'append', 'rc-interleave', 'rc-branches'], default='all')
     parser.add_argument('--branch-protocol', choices=['both', 'text', 'prepared'], default='both')
@@ -63,7 +63,7 @@ def main():
         parser.error('selected branch requires --branch-protocol prepared or both')
     binary = args.binary.resolve()
     if not binary.is_file():
-        parser.error(f'build mydb first: cargo build --release --bin mydb (missing {binary})')
+        parser.error(f'build wodenbase first: cargo build --release --bin wodenbase (missing {binary})')
     lein = shutil.which(args.lein)
     if not lein:
         parser.error('Leiningen is required; install it or set LEIN=/path/to/lein')
@@ -85,10 +85,10 @@ def main():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MYDB_')}
-    env.update(MYDB_DATA_DIR=str(output / 'data'), MYDB_ROOT_PASSWORD='root',
-               MYDB_DURABILITY='strict', MYDB_MEMORY_TARGET='1000',
-               JEPSEN_MYDB_PASSWORD='root', RUST_BACKTRACE='1')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('WB_')}
+    env.update(WB_DATA_DIR=str(output / 'data'), WB_ROOT_PASSWORD='root',
+               WB_DURABILITY='strict', WB_MEMORY_TARGET='1000',
+               JEPSEN_WB_PASSWORD='root', RUST_BACKTRACE='1')
     git = lambda *a: subprocess.check_output(['git', *a], cwd=ROOT, text=True).strip()
     with binary.open('rb') as binary_file:
         binary_hash = hashlib.file_digest(binary_file, 'sha256').hexdigest()
@@ -113,26 +113,26 @@ def main():
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     server = worker = None
     try:
-        with (output / 'mydb.log').open('w') as log:
+        with (output / 'wodenbase.log').open('w') as log:
             server = subprocess.Popen([str(binary), '--host', '127.0.0.1', '--port', str(port)],
                                       env=env, stdout=log, stderr=subprocess.STDOUT,
                                       start_new_session=True)
         deadline = time.monotonic() + 30
         while True:
             if server.poll() is not None:
-                raise RuntimeError('mydb exited during startup; see mydb.log')
-            if f'mydb listening on 127.0.0.1:{port}' in (output / 'mydb.log').read_text(errors='replace'):
+                raise RuntimeError('wodenbase exited during startup; see wodenbase.log')
+            if f'wodenbase listening on 127.0.0.1:{port}' in (output / 'wodenbase.log').read_text(errors='replace'):
                 break
             if time.monotonic() > deadline:
-                raise TimeoutError('mydb startup timeout; see mydb.log')
+                raise TimeoutError('wodenbase startup timeout; see wodenbase.log')
             time.sleep(0.05)
         workloads = ['rc-probe', 'append', 'rc-interleave', 'rc-branches'] if args.workload == 'all' else [args.workload]
         for index, workload in enumerate(workloads):
             directory = output / workload
             directory.mkdir()
             command = [java, '-Xmx2g', '-Djava.awt.headless=true',
-                       f'-Dmydb.jepsen.store={directory / "store"}', '-cp', classpath,
-                       'clojure.main', '-m', 'mydb.core', 'test', '--workload', workload,
+                       f'-Dwodenbase.jepsen.store={directory / "store"}', '-cp', classpath,
+                       'clojure.main', '-m', 'wodenbase.core', 'test', '--workload', workload,
                        '--port', str(port), '--concurrency', str(args.concurrency),
                        '--time-limit', str(args.time_limit), '--rate', str(args.rate),
                        '--key-count', str(args.key_count), '--seed', str(args.seed),

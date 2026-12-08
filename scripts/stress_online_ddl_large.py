@@ -88,7 +88,7 @@ class LargeAudit(Audit):
 
     def metrics(self):
         with self.connect() as c:
-            rows = query(c, "SELECT METRIC_NAME,METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS")
+            rows = query(c, "SELECT METRIC_NAME,METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS")
         return {key: int(value) for key, value in rows if str(value).isdigit()}
 
     def setup(self, name, n, partition=False, special=False, no_pk=False):
@@ -275,7 +275,7 @@ class LargeAudit(Audit):
                         assert abs(distance - squared ** .5) < 1e-4, ("ANN distance", key, distance)
                     with c.cursor() as cursor:
                         cursor.execute("SELECT IS_LOADED,TOTAL_NODES,LIVE_NODES,STALE_NODES,BACKEND "
-                                       "FROM information_schema.MYDB_VECTOR_INDEXES "
+                                       "FROM information_schema.WB_VECTOR_INDEXES "
                                        "WHERE TABLE_SCHEMA='ddl_audit' AND TABLE_NAME=%s AND INDEX_NAME=%s", (table, name))
                         columns = [column[0].lower() for column in cursor.description]
                         runtime = [dict(zip(columns, row)) for row in cursor.fetchall()]
@@ -320,7 +320,7 @@ def main():
     p.add_argument("--baseline")
     p.add_argument("--output", required=True)
     p.add_argument("--data-dir", required=True)
-    p.add_argument("--binary", default="target/release/mydb")
+    p.add_argument("--binary", default="target/release/wodenbase")
     p.add_argument("--rows", type=int, default=10000000)
     p.add_argument("--writers", type=int, default=32)
     p.add_argument("--readers", type=int, default=16)
@@ -337,7 +337,7 @@ def main():
     args.output = str(Path(args.output).resolve())
     args.data_dir = str(Path(args.data_dir).resolve())
     assert args.output.startswith(("/tmp/mydb/", "/private/tmp/mydb/"))
-    assert args.data_dir.startswith("/Volumes/data/mydb-online-ddl-10m-20261206/")
+    assert args.data_dir.startswith("/Volumes/data/wodenbase-online-ddl-10m-20261206/")
     args.resume = False
     args.payload_bytes = 128
     args.lock_timeout = 30
@@ -350,7 +350,7 @@ def main():
     args.interleaved_insert_ids = True
     args.verify_reads = True
     args.verify_hot_joins = not args.cold_joins_only
-    args.server_environment = {"MYDB_MEMORY_TARGET": "8G", "MYDB_BUFFER_POOL_PAGES": "65536"}
+    args.server_environment = {"WB_MEMORY_TARGET": "8G", "WB_BUFFER_POOL_PAGES": "65536"}
     if args.baseline:
         source, target = Path(args.baseline).resolve(), Path(args.data_dir)
         assert source.is_dir() and not target.exists()

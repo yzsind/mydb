@@ -34,7 +34,7 @@ Statement syntax blocks are readable summaries. This glossary resolves their str
 | seconds | Integer wait duration; native role switching accepts 1 through 3600. |
 | size | Size token accepted by the owning option; the TABLESPACE forms remain unsupported. |
 | json-string | A single-quoted SQL string containing a JSON object, not a bare SQL JSON expression. |
-| job-id | A quoted backup job identifier from SHOW MYDB BACKUP JOBS; DDL job IDs are instead unsigned integers. |
+| job-id | A quoted backup job identifier from SHOW WB BACKUP JOBS; DDL job IDs are instead unsigned integers. |
 | amount, seed | Sampling expressions with the value/range constraints in [SELECT sampling](query/select.md#table-sampling). |
 | delimiter-token | A nonempty separator consumed by a script client, not a server SQL token; [DELIMITER](programmatic/delimiter.md). |
 

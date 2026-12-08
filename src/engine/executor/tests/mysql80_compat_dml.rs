@@ -1541,14 +1541,14 @@ fn replace_probe_first_can_be_disabled() {
     // The escape-hatch GUC restores the legacy speculative path; the result is
     // identical (only the internal strategy and auto-inc gap differ).
     let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("MYDB_REPLACE_PROBE_FIRST", "off");
+    std::env::set_var("WB_REPLACE_PROBE_FIRST", "off");
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t (id INT PRIMARY KEY, v INT)")
         .unwrap();
     engine.execute("INSERT INTO t VALUES (1, 10)").unwrap();
     let resp = engine.execute("REPLACE INTO t VALUES (1, 99)").unwrap();
-    std::env::remove_var("MYDB_REPLACE_PROBE_FIRST");
+    std::env::remove_var("WB_REPLACE_PROBE_FIRST");
     match resp {
         QueryResponse::OkAffected { affected_rows } => assert_eq!(affected_rows, 2),
         other => panic!("expected OkAffected, got {other:?}"),
@@ -1643,7 +1643,7 @@ fn replace_multi_unique_key_deletes_all_conflicts() {
 #[test]
 fn replace_probe_first_matches_speculative_oracle() {
     // Differential oracle: the default probe-first path and the legacy
-    // speculative path (MYDB_REPLACE_PROBE_FIRST=0) must leave identical table
+    // speculative path (WB_REPLACE_PROBE_FIRST=0) must leave identical table
     // state for the same REPLACE workload. nextest isolates each test in its
     // own process, so toggling the env var here is safe.
     fn run_workload(engine: &StorageQueryEngine) -> Vec<Vec<Value>> {
@@ -1663,13 +1663,13 @@ fn replace_probe_first_matches_speculative_oracle() {
     }
 
     let dir_a = tempfile::tempdir().unwrap();
-    std::env::set_var("MYDB_REPLACE_PROBE_FIRST", "1");
+    std::env::set_var("WB_REPLACE_PROBE_FIRST", "1");
     let probe = run_workload(&open_test_engine(dir_a.path()));
 
     let dir_b = tempfile::tempdir().unwrap();
-    std::env::set_var("MYDB_REPLACE_PROBE_FIRST", "0");
+    std::env::set_var("WB_REPLACE_PROBE_FIRST", "0");
     let speculative = run_workload(&open_test_engine(dir_b.path()));
-    std::env::remove_var("MYDB_REPLACE_PROBE_FIRST");
+    std::env::remove_var("WB_REPLACE_PROBE_FIRST");
 
     assert_eq!(
         probe, speculative,

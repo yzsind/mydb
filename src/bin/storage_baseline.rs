@@ -2,16 +2,16 @@ use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mydb::parser::{ColumnDef, DataType, IndexDef};
-use mydb::storage::{
+use wodenbase::parser::{ColumnDef, DataType, IndexDef};
+use wodenbase::storage::{
     Database, DurabilityMode, IndexBound, IndexKey, KeyPart, StartupValidationMode, StorageConfig,
 };
-use mydb::types::{QueryError, Value};
+use wodenbase::types::{QueryError, Value};
 
 const ROWS: i64 = 5_000;
 
 fn main() -> Result<(), QueryError> {
-    let profile = env::var("MYDB_STORAGE_BASELINE_PROFILE")
+    let profile = env::var("WB_STORAGE_BASELINE_PROFILE")
         .unwrap_or_else(|_| "legacy".into())
         .to_lowercase();
     match profile.as_str() {
@@ -24,20 +24,20 @@ fn main() -> Result<(), QueryError> {
 /// Generic large-DPT checkpoint benchmark. Examples:
 ///
 /// ```text
-/// MYDB_STORAGE_BASELINE_PROFILE=checkpoint \
-/// MYDB_CHECKPOINT_BENCH_PAGES=100000 cargo run --release --features tools --bin storage_baseline
+/// WB_STORAGE_BASELINE_PROFILE=checkpoint \
+/// WB_CHECKPOINT_BENCH_PAGES=100000 cargo run --release --features tools --bin storage_baseline
 /// ```
 ///
 /// The loader observes the public buffer-pool counters and keeps inserting a
 /// normal wide-row workload until the requested dirty-page working set is
 /// reached; there is no benchmark-specific engine path.
 fn run_checkpoint_profile() -> Result<(), QueryError> {
-    let pages = env_usize("MYDB_CHECKPOINT_BENCH_PAGES", 10_000);
-    let runs = env_usize("MYDB_CHECKPOINT_BENCH_RUNS", 5).max(1);
-    let io_threads = env_usize("MYDB_CHECKPOINT_BENCH_IO_THREADS", 4).max(1);
-    let payload_bytes = env_usize("MYDB_CHECKPOINT_BENCH_PAYLOAD_BYTES", 3_000).max(1);
+    let pages = env_usize("WB_CHECKPOINT_BENCH_PAGES", 10_000);
+    let runs = env_usize("WB_CHECKPOINT_BENCH_RUNS", 5).max(1);
+    let io_threads = env_usize("WB_CHECKPOINT_BENCH_IO_THREADS", 4).max(1);
+    let payload_bytes = env_usize("WB_CHECKPOINT_BENCH_PAYLOAD_BYTES", 3_000).max(1);
     let buffer_pages = env_u64(
-        "MYDB_CHECKPOINT_BENCH_BUFFER_PAGES",
+        "WB_CHECKPOINT_BENCH_BUFFER_PAGES",
         (pages as u64).saturating_add(2_048),
     );
     let root = data_dir().join("checkpoint");
@@ -51,8 +51,8 @@ fn run_checkpoint_profile() -> Result<(), QueryError> {
         let dir = root.join(format!("run-{run}"));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|err| {
-                mydb::storage::error(
-                    mydb::error::catalog::ER_GET_ERRNO,
+                wodenbase::storage::error(
+                    wodenbase::error::catalog::ER_GET_ERRNO,
                     format!("failed to clean checkpoint benchmark dir {dir:?}: {err}"),
                 )
             })?;
@@ -111,13 +111,13 @@ fn run_checkpoint_profile() -> Result<(), QueryError> {
         let load_elapsed = load_started.elapsed();
         let commit_stats = LatencyStats::from(commit_samples, load_elapsed);
         let before = db.storage_status();
-        let (_, managed_peak_before, _, _) = mydb::engine::controlled_memory_snapshot();
+        let (_, managed_peak_before, _, _) = wodenbase::engine::controlled_memory_snapshot();
         let checkpoint_started = Instant::now();
         db.maybe_checkpoint()?;
         let checkpoint_wall = checkpoint_started.elapsed();
         let after = db.storage_status();
         let (managed_current, managed_peak_after, _, _) =
-            mydb::engine::controlled_memory_snapshot();
+            wodenbase::engine::controlled_memory_snapshot();
         assert!(after.checkpoints_total > before.checkpoints_total);
         checkpoint_samples.push(checkpoint_wall);
         println!(
@@ -154,8 +154,8 @@ fn run_legacy_profile() -> Result<(), QueryError> {
     let data_dir = data_dir();
     if data_dir.exists() {
         std::fs::remove_dir_all(&data_dir).map_err(|err| {
-            mydb::storage::error(
-                mydb::error::catalog::ER_GET_ERRNO,
+            wodenbase::storage::error(
+                wodenbase::error::catalog::ER_GET_ERRNO,
                 format!("failed to clean baseline data dir: {err}"),
             )
         })?;
@@ -201,8 +201,8 @@ fn run_legacy_profile() -> Result<(), QueryError> {
     for id in (0..ROWS).step_by(50) {
         let row_ids = db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(id)]))?;
         for row_id in row_ids {
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let row = db.read_row(&table, row_id, txn)?;
             assert!(row.is_some());
         }
@@ -221,7 +221,7 @@ fn run_legacy_profile() -> Result<(), QueryError> {
             key: IndexKey::from(vec![KeyPart::Int(60)]),
             inclusive: true,
         }),
-        db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None),
+        db.read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None),
     )?;
     assert!(!row_ids.is_empty());
     timings.push(("secondary_range_scan", started.elapsed()));
@@ -285,9 +285,9 @@ fn run_legacy_profile() -> Result<(), QueryError> {
 }
 
 fn data_dir() -> PathBuf {
-    env::var_os("MYDB_STORAGE_BASELINE_DIR")
+    env::var_os("WB_STORAGE_BASELINE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("mydb-storage-baseline"))
+        .unwrap_or_else(|| env::temp_dir().join("wodenbase-storage-baseline"))
 }
 
 fn legacy_storage_config() -> StorageConfig {
@@ -370,18 +370,18 @@ fn column(name: &str, data_type: DataType, nullable: bool) -> ColumnDef {
 //            read_ios=<v> ensure_capacity_busy_us=<v>
 //
 // Knobs (env vars):
-//   MYDB_STORAGE_BASELINE_PROFILE=buffer        — opt into this path
-//   MYDB_STORAGE_BASELINE_ROWS=<n>              — rows per table (default 200k)
-//   MYDB_STORAGE_BASELINE_OPS=<n>               — ops per workload (default 20k)
-//   MYDB_STORAGE_BASELINE_BUFFER_PAGES=<n>      — page cap (default 1024 = 16MB)
-//   MYDB_STORAGE_BASELINE_WORKLOADS=a,b,c       — comma list to filter
+//   WB_STORAGE_BASELINE_PROFILE=buffer        — opt into this path
+//   WB_STORAGE_BASELINE_ROWS=<n>              — rows per table (default 200k)
+//   WB_STORAGE_BASELINE_OPS=<n>               — ops per workload (default 20k)
+//   WB_STORAGE_BASELINE_BUFFER_PAGES=<n>      — page cap (default 1024 = 16MB)
+//   WB_STORAGE_BASELINE_WORKLOADS=a,b,c       — comma list to filter
 // ---------------------------------------------------------------------------
 
 fn run_buffer_profile() -> Result<(), QueryError> {
-    let rows = env_usize("MYDB_STORAGE_BASELINE_ROWS", 200_000);
-    let ops = env_usize("MYDB_STORAGE_BASELINE_OPS", 20_000);
-    let buffer_pages = env_u64("MYDB_STORAGE_BASELINE_BUFFER_PAGES", 1_024);
-    let filter = env::var("MYDB_STORAGE_BASELINE_WORKLOADS").ok();
+    let rows = env_usize("WB_STORAGE_BASELINE_ROWS", 200_000);
+    let ops = env_usize("WB_STORAGE_BASELINE_OPS", 20_000);
+    let buffer_pages = env_u64("WB_STORAGE_BASELINE_BUFFER_PAGES", 1_024);
+    let filter = env::var("WB_STORAGE_BASELINE_WORKLOADS").ok();
     let filter_set: Option<Vec<String>> = filter.as_ref().map(|s| {
         s.split(',')
             .map(|t| t.trim().to_lowercase())
@@ -459,11 +459,11 @@ fn buffer_storage_config(pages: u64) -> StorageConfig {
 }
 
 fn open_fresh(name: &str, pages: u64) -> Result<(Database, PathBuf), QueryError> {
-    let dir = env::temp_dir().join(format!("mydb-storage-baseline-buffer-{name}"));
+    let dir = env::temp_dir().join(format!("wodenbase-storage-baseline-buffer-{name}"));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|err| {
-            mydb::storage::error(
-                mydb::error::catalog::ER_GET_ERRNO,
+            wodenbase::storage::error(
+                wodenbase::error::catalog::ER_GET_ERRNO,
                 format!("failed to clean baseline data dir {dir:?}: {err}"),
             )
         })?;
@@ -684,8 +684,8 @@ fn workload_random(params: WorkloadParams) -> Result<(), QueryError> {
         let t = Instant::now();
         let row_ids = db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(id)]))?;
         for row_id in row_ids {
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let _ = db.read_row(&table, row_id, txn)?;
         }
         samples.push(t.elapsed());
@@ -717,8 +717,8 @@ fn workload_sequential(params: WorkloadParams) -> Result<(), QueryError> {
         let row_ids =
             db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(cursor)]))?;
         for row_id in row_ids {
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let _ = db.read_row(&table, row_id, txn)?;
         }
         samples.push(t.elapsed());
@@ -747,8 +747,8 @@ fn workload_zipfian(params: WorkloadParams) -> Result<(), QueryError> {
         let t = Instant::now();
         let row_ids = db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(id)]))?;
         for row_id in row_ids {
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let _ = db.read_row(&table, row_id, txn)?;
         }
         samples.push(t.elapsed());
@@ -786,16 +786,18 @@ fn workload_heap_plus_index(params: WorkloadParams) -> Result<(), QueryError> {
             let row_ids =
                 db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(id)]))?;
             for row_id in row_ids {
-                let txn =
-                    db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+                let txn = db.read_only_statement_view(
+                    wodenbase::storage::IsolationLevel::ReadCommitted,
+                    None,
+                );
                 let _ = db.read_row(&table, row_id, txn)?;
             }
         } else {
             // Narrow secondary range (4 keys deep) — exercises a
             // single index leaf without dragging the heap.
             let k = (lcg.next_u64() % 124) as i64;
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let _ = db.range_index_bounds_visible(
                 &table,
                 secondary,
@@ -836,7 +838,8 @@ fn workload_spill_interference(params: WorkloadParams) -> Result<(), QueryError>
     // Pollute the pool: scan every 50th key, forcing the cache to
     // touch a fraction of all heap pages.
     {
-        let txn = db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+        let txn =
+            db.read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
         let _ = db.range_index_bounds_visible(
             &table,
             primary,
@@ -862,8 +865,8 @@ fn workload_spill_interference(params: WorkloadParams) -> Result<(), QueryError>
         let t = Instant::now();
         let row_ids = db.lookup_index(&table, primary, IndexKey::from(vec![KeyPart::Int(id)]))?;
         for row_id in row_ids {
-            let txn =
-                db.read_only_statement_view(mydb::storage::IsolationLevel::ReadCommitted, None);
+            let txn = db
+                .read_only_statement_view(wodenbase::storage::IsolationLevel::ReadCommitted, None);
             let _ = db.read_row(&table, row_id, txn)?;
         }
         samples.push(t.elapsed());

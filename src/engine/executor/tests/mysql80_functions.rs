@@ -675,7 +675,7 @@ fn get_lock_release_lock_lifecycle() {
     let engine = open_test_engine(dir.path());
 
     // Use a unique lock name to avoid concurrent-test collisions.
-    let lock_name = format!("mydb_test_lock_{}", std::process::id());
+    let lock_name = format!("wb_test_lock_{}", std::process::id());
 
     // IS_FREE_LOCK returns 1 when unheld.
     let row = one_row(&engine, &format!("SELECT IS_FREE_LOCK('{}')", lock_name));
@@ -709,8 +709,8 @@ fn release_all_locks_returns_count() {
 
     // Ensure a clean starting state; repeated in-process tests have distinct connection IDs and remain independent.
     let suffix = std::process::id();
-    let a = format!("mydb_release_all_a_{}", suffix);
-    let b = format!("mydb_release_all_b_{}", suffix);
+    let a = format!("wb_release_all_a_{}", suffix);
+    let b = format!("wb_release_all_b_{}", suffix);
 
     let row = one_row(&engine, &format!("SELECT GET_LOCK('{}', 0)", a));
     assert_eq!(row[0], Value::Int(1));

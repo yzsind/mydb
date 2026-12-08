@@ -187,7 +187,7 @@ pub(crate) fn register_builtin_databases(catalog: &mut Catalog) {
 //     system/
 //       wal/          (WAL segments — formerly `redo/`)
 //       undo/         (undo tablespace)
-//       replication/  (mysql + mydb-native replication state)
+//       replication/  (mysql + wodenbase-native replication state)
 //       tmp/          (spill, temp tables, temp indexes)
 //         temp_tables/, temp_indexes/, sort-*/, grace-*/
 //     objects/
@@ -540,7 +540,7 @@ pub fn parse_relative_object_path(rel_path: &str) -> Option<(String, ObjectFileI
 }
 
 pub(crate) fn migrate_catalog(mut catalog: Catalog) -> Catalog {
-    // v13 adds the persistent MySQL-compatible auth catalog. mydb's
+    // v13 adds the persistent MySQL-compatible auth catalog. wodenbase's
     // development storage format intentionally rejects older catalogs.
     //
     // v12 introduced schema-driven row format v3 (compact per-type binary
@@ -548,12 +548,12 @@ pub(crate) fn migrate_catalog(mut catalog: Catalog) -> Catalog {
     // landed in v11/format v2). Pre-v12 row payloads are not in-place
     // upgradable — the catalog format itself also did not gain any new
     // fields — so we reject any other version outright. As CLAUDE.md notes,
-    // mydb does not preserve compatibility with old local development
-    // storage formats: start with a fresh MYDB_DATA_DIR (or rebuild the
+    // wodenbase does not preserve compatibility with old local development
+    // storage formats: start with a fresh WB_DATA_DIR (or rebuild the
     // data) when the version changes.
     assert!(
         catalog.version == CATALOG_VERSION,
-        "catalog version {} is incompatible with mydb development storage format version {}; use a new data directory or rebuild data",
+        "catalog version {} is incompatible with wodenbase development storage format version {}; use a new data directory or rebuild data",
         catalog.version,
         CATALOG_VERSION
     );

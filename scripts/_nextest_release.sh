@@ -2,7 +2,7 @@
 # Select and verify immutable upstream archives before installing executables.
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/nextest-release.env"
 
-mydb_nextest_asset() {
+wb_nextest_asset() {
   local target
   case "$1" in
     x86_64) target=x86_64-unknown-linux-musl; NEXTEST_SHA256="$NEXT_X86_64_SHA256" ;;
@@ -13,7 +13,7 @@ mydb_nextest_asset() {
   NEXTEST_URL="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXT_VERSION}/cargo-nextest-${NEXT_VERSION}-${target}.tar.gz"
 }
 
-mydb_verify_nextest_archive() {
+wb_verify_nextest_archive() {
   local archive="$1" expected="$2" digest
   if command -v sha256sum >/dev/null 2>&1; then
     digest="$(sha256sum "$archive")" || return 1

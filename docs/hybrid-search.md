@@ -1,10 +1,10 @@
 # Hybrid search with reciprocal rank fusion
 
-Reciprocal rank fusion (RRF) is a core hybrid search feature in MyDB. The SQL
+Reciprocal rank fusion (RRF) is a core hybrid search feature in wodenbase. The SQL
 `RRF` query expression combines independently ordered retrieval lists. It
 supports weighted fusion, composite identities, prepared statements, CTEs,
 relational consumers, and optional per-branch explanations.
-The `RRF` syntax is a MyDB extension available over the MySQL wire protocol.
+The `RRF` syntax is a wodenbase extension available over the MySQL wire protocol.
 
 ## Query and schema
 
@@ -102,7 +102,7 @@ emitting longer paths to the same endpoint.
 
 The [complete SQL example](../examples/graph-rag/fused.sql) creates a small
 fixture, executes four ranked inputs, and runs `EXPLAIN ANALYZE FORMAT=TREE`.
-Run it on a local mydb connection with the MySQL client. Its parameters, in
+Run it on a local wodenbase connection with the MySQL client. Its parameters, in
 lexical order, are the tenant, the term twice, the tenant, the vector JSON,
 the graph seed key, and the tenant five times for graph and scalar eligibility.
 The SQL limits the fused identity window before fetching document bodies by

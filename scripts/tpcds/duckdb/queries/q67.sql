@@ -1,4 +1,4 @@
--- TPC-DS Query 67 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 67 (adapted for DuckDB from the wodenbase suite)
 select  *
 from (select i_category
             ,i_class

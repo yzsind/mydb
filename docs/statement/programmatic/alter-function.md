@@ -14,7 +14,7 @@ Modifies stored function characteristics.
 ## Behavior and Limitations
 
 - Only explicitly listed characteristics are updated; parameters, RETURNS, and the routine body cannot be changed.
-- To replace parameters, RETURNS, or the routine body, use CREATE OR REPLACE FUNCTION (a mydb extension), or DROP and then CREATE again.
+- To replace parameters, RETURNS, or the routine body, use CREATE OR REPLACE FUNCTION (a wodenbase extension), or DROP and then CREATE again.
 - The target type and the ALTER ROUTINE privilege are strictly validated.
 
 ## Context, Errors, and Lifecycle

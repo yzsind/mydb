@@ -9,7 +9,7 @@
 //! crossed a configurable ratio of its row count.
 //!
 //! Configuration is read from the environment once (lower-bound clamped)
-//! and is afterwards runtime-tunable via the `mydb_auto_analyze_*` system
+//! and is afterwards runtime-tunable via the `wb_auto_analyze_*` system
 //! variables, which read/write the atomics here.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,17 +41,17 @@ struct Config {
 fn config() -> &'static Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let interval_s = std::env::var("MYDB_AUTO_ANALYZE_INTERVAL_S")
+        let interval_s = std::env::var("WB_AUTO_ANALYZE_INTERVAL_S")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(|v| v.max(MIN_INTERVAL_S))
             .unwrap_or(60);
-        let ratio = std::env::var("MYDB_AUTO_ANALYZE_RATIO")
+        let ratio = std::env::var("WB_AUTO_ANALYZE_RATIO")
             .ok()
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(0.1);
-        let disabled = std::env::var("MYDB_AUTO_ANALYZE_DISABLE")
+        let disabled = std::env::var("WB_AUTO_ANALYZE_DISABLE")
             .map(|v| {
                 matches!(
                     v.trim(),
@@ -115,7 +115,7 @@ pub fn set_disabled(value: bool) {
     config().disabled.store(value, Ordering::Relaxed);
 }
 
-/// Snapshot of observable Auto-ANALYZE state, for `SHOW ENGINE MYDB
+/// Snapshot of observable Auto-ANALYZE state, for `SHOW ENGINE WB
 /// STATUS`.
 #[derive(Debug, Clone, Copy)]
 pub struct AutoAnalyzeStats {
@@ -195,7 +195,7 @@ impl AutoAnalyzeHandle {
         if db.is_snapshot_read_only() {
             return Self::disabled();
         }
-        let worker = BackgroundWorker::spawn("mydb-auto-analyze", move |worker_shutdown| {
+        let worker = BackgroundWorker::spawn("wodenbase-auto-analyze", move |worker_shutdown| {
             while !worker_shutdown.is_requested() {
                 let wait_ms = interval_s().saturating_mul(1000).max(1000);
                 if worker_shutdown.wait_timeout(Duration::from_millis(wait_ms)) {

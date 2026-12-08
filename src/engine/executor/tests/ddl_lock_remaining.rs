@@ -562,7 +562,7 @@ fn remaining_partition_lock_scaling_probe() {
 
 #[test]
 fn remaining_partition_crash_child() {
-    let Some(dir) = std::env::var_os("MYDB_REMAINING_PARTITION_CRASH_DIR") else {
+    let Some(dir) = std::env::var_os("WB_REMAINING_PARTITION_CRASH_DIR") else {
         return;
     };
     let engine = open_strict_test_engine(std::path::Path::new(&dir));
@@ -570,7 +570,7 @@ fn remaining_partition_crash_child() {
     engine
         .execute("INSERT INTO t VALUES(1,10,POINT(1,1)),(2,20,POINT(2,2))")
         .unwrap();
-    let action = std::env::var("MYDB_REMAINING_PARTITION_ACTION")
+    let action = std::env::var("WB_REMAINING_PARTITION_ACTION")
         .unwrap_or_else(|_| "REPAIR PARTITION ALL".into());
     engine
         .execute(&format!("ALTER TABLE t {action}, LOCK=NONE"))
@@ -590,9 +590,9 @@ fn remaining_spatial_partition_crash_recovery() {
                     "engine::executor::tests::ddl_lock_remaining::remaining_partition_crash_child",
                     "--nocapture",
                 ])
-                .env("MYDB_REMAINING_PARTITION_CRASH_DIR", dir.path())
-                .env("MYDB_REMAINING_PARTITION_ACTION", action)
-                .env("MYDB_COPY_PUBLISH_CRASH", phase.to_string())
+                .env("WB_REMAINING_PARTITION_CRASH_DIR", dir.path())
+                .env("WB_REMAINING_PARTITION_ACTION", action)
+                .env("WB_COPY_PUBLISH_CRASH", phase.to_string())
                 .stdout(log.try_clone().unwrap())
                 .stderr(log)
                 .status()

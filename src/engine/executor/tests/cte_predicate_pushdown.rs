@@ -23,7 +23,7 @@ fn rewrite_ctes(sql: &str, gate_on: bool) -> Vec<CteDef> {
     let mut ctes = w.ctes;
     let body = *w.body;
     let val = if gate_on { Some("on") } else { Some("off") };
-    with_test_env(&[("MYDB_PRED_PUSHDOWN_AGG", val)], || {
+    with_test_env(&[("WB_PRED_PUSHDOWN_AGG", val)], || {
         crate::engine::executor::cte::push_reference_domain_predicates_into_ctes(&mut ctes, &body);
         crate::engine::executor::cte::push_groupkey_predicates_into_ctes(&mut ctes, &body);
     });
@@ -55,7 +55,7 @@ fn full_pipeline(sql: &str, gate_on: bool) -> (Vec<CteDef>, Statement) {
     let val = if gate_on { Some("on") } else { Some("off") };
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
-    with_test_env(&[("MYDB_PRED_PUSHDOWN_AGG", val)], || {
+    with_test_env(&[("WB_PRED_PUSHDOWN_AGG", val)], || {
         crate::engine::executor::cte::apply_pre_materialization_rewrites(
             engine.database(),
             "test",
@@ -535,7 +535,7 @@ fn q4_union_all_shape_result_identical_with_and_without_pushdown() {
                  and s2.year_total / s1.year_total > 2";
 
     let run = |gate: &str| -> Vec<Vec<String>> {
-        with_test_env(&[("MYDB_PRED_PUSHDOWN_AGG", Some(gate))], || {
+        with_test_env(&[("WB_PRED_PUSHDOWN_AGG", Some(gate))], || {
             let QueryResponse::ResultSet(r) = engine.execute(sql).unwrap() else {
                 panic!("expected result set");
             };
@@ -584,8 +584,8 @@ fn union_all_cte_parallel_branch_materialization_matches_serial() {
     let run = |parallel: &str| -> Vec<Vec<String>> {
         with_test_env(
             &[
-                ("MYDB_CTE_INLINE", Some("off")),
-                ("MYDB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
+                ("WB_CTE_INLINE", Some("off")),
+                ("WB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
             ],
             || {
                 let QueryResponse::ResultSet(r) = engine.execute(sql).unwrap() else {
@@ -655,7 +655,7 @@ fn q78_shape_result_identical_with_and_without_pushdown() {
                order by ss_year, ss_item, ss_cust";
 
     let run = |gate: &str| -> Vec<Vec<String>> {
-        with_test_env(&[("MYDB_PRED_PUSHDOWN_AGG", Some(gate))], || {
+        with_test_env(&[("WB_PRED_PUSHDOWN_AGG", Some(gate))], || {
             let QueryResponse::ResultSet(r) = engine.execute(sql).unwrap() else {
                 panic!("expected result set");
             };
@@ -786,8 +786,8 @@ fn parallel_union_branch_spools_preserve_wide_rows_under_low_budget() {
     let run = |parallel| {
         with_test_env(
             &[
-                ("MYDB_CTE_INLINE", Some("off")),
-                ("MYDB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
+                ("WB_CTE_INLINE", Some("off")),
+                ("WB_CTE_UNION_BRANCH_PARALLEL", Some(parallel)),
             ],
             || {
                 let budget = std::sync::Arc::new(MemBudget::new(64 * 1024));

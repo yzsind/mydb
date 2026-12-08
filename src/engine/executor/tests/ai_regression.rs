@@ -570,7 +570,7 @@ fn ai_memory_rejection_releases_reservations_and_allows_next_query() {
         }
     });
     with_provider(&mock, |mock, _, engine, session| {
-        crate::util::env::with_vars(&[("MYDB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
             assert_error(
                 engine,
                 session,
@@ -1200,7 +1200,7 @@ fn ai_secret_tls_and_prepared_value_rules_fail_before_persistence() {
         );
         assert!(result.err().unwrap().is(ER_AI_ACCESS_DENIED));
         assert!(engine.db.ai_catalog().unwrap().secrets.is_empty());
-        assert!(!engine.db.data_dir().join("apikey.mydb").exists());
+        assert!(!engine.db.data_dir().join("apikey.wodenbase").exists());
         session.ssl_cipher = Some("test-TLS".into());
         let result = <StorageQueryEngine as QueryEngine>::prepare_cached(
             engine,
@@ -1411,7 +1411,7 @@ fn ai_audit_large_embedding_batch() {
             }
         }
         assert_eq!(mock.requests.lock().unwrap().len(), 4);
-        crate::util::env::with_vars(&[("MYDB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
+        crate::util::env::with_vars(&[("WB_AI_MEMORY_LIMIT_MB", Some("1"))], || {
             assert_error(
                 engine,
                 session,

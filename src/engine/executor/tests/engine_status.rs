@@ -4,7 +4,7 @@ use super::support::execute_materialized as exec;
 use super::*;
 
 fn report(engine: &StorageQueryEngine, session: &mut SessionContext) -> String {
-    let QueryResponse::ResultSet(rs) = exec(engine, session, "SHOW ENGINE MYDB STATUS").unwrap()
+    let QueryResponse::ResultSet(rs) = exec(engine, session, "SHOW ENGINE WB STATUS").unwrap()
     else {
         panic!("expected monitor");
     };
@@ -38,7 +38,7 @@ fn engine_monitor_sections_metadata_and_checkpoint() {
     assert!(initial.contains("never"));
     assert!(initial.contains("Oldest wait edges (up to 10):\n  none"));
     assert!(initial.len() < 16 * 1024);
-    for sql in ["SHOW ENGINE MYDB STATUS", "SHOW ENGINE INNODB STATUS"] {
+    for sql in ["SHOW ENGINE WB STATUS", "SHOW ENGINE INNODB STATUS"] {
         let columns = engine
             .describe_prepared_statement(&mut session, sql)
             .unwrap();
@@ -78,7 +78,7 @@ fn engine_metrics_complete_filterable_and_exact() {
     let QueryResponse::ResultSet(rs) = exec(
         &engine,
         &mut session,
-        "SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS",
+        "SELECT METRIC_NAME, METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS",
     )
     .unwrap() else {
         panic!("expected metrics");
@@ -100,7 +100,7 @@ fn engine_metrics_complete_filterable_and_exact() {
         assert!(names.contains(key), "missing {key}");
     }
     let QueryResponse::ResultSet(rs) = exec(&engine, &mut session,
-        "SELECT CAST(METRIC_VALUE AS UNSIGNED) AS lsn FROM information_schema.MYDB_ENGINE_STATUS WHERE METRIC_NAME='current_lsn'").unwrap() else {
+        "SELECT CAST(METRIC_VALUE AS UNSIGNED) AS lsn FROM information_schema.WB_ENGINE_STATUS WHERE METRIC_NAME='current_lsn'").unwrap() else {
         panic!("expected lsn");
     };
     assert_eq!(rs.rows.len(), 1);
@@ -126,10 +126,10 @@ fn engine_monitor_and_metrics_require_process() {
     user.login_user = "monitor_user".into();
     user.authenticated_as = crate::engine::auth::AccountKey::new("monitor_user", "%");
     user.auth_epoch = engine.db.auth_catalog().epoch;
-    for sql in ["SHOW ENGINE MYDB STATUS", "SHOW ENGINE INNODB STATUS"] {
+    for sql in ["SHOW ENGINE WB STATUS", "SHOW ENGINE INNODB STATUS"] {
         assert_eq!(exec(&engine, &mut user, sql).unwrap_err().code(), 1227);
     }
-    let sql = "SELECT * FROM information_schema.MYDB_ENGINE_STATUS";
+    let sql = "SELECT * FROM information_schema.WB_ENGINE_STATUS";
     let QueryResponse::ResultSet(rs) = exec(&engine, &mut user, sql).unwrap() else {
         panic!("expected metrics");
     };
@@ -141,7 +141,7 @@ fn engine_monitor_and_metrics_require_process() {
     )
     .unwrap();
     user.auth_epoch = engine.db.auth_catalog().epoch;
-    assert!(report(&engine, &mut user).contains("MYDB MONITOR OUTPUT"));
+    assert!(report(&engine, &mut user).contains("WB MONITOR OUTPUT"));
     let QueryResponse::ResultSet(rs) = exec(&engine, &mut user, sql).unwrap() else {
         panic!("expected metrics");
     };
@@ -163,9 +163,9 @@ fn engine_monitor_and_metrics_do_not_commit_user_transaction() {
     exec(&engine, &mut session, "INSERT INTO monitor_t VALUES (1)").unwrap();
     let txn = session.current_txn;
     for sql in [
-        "SHOW ENGINE MYDB STATUS",
+        "SHOW ENGINE WB STATUS",
         "SHOW ENGINE INNODB STATUS",
-        "SELECT * FROM information_schema.MYDB_ENGINE_STATUS",
+        "SELECT * FROM information_schema.WB_ENGINE_STATUS",
     ] {
         exec(&engine, &mut session, sql).unwrap();
         assert_eq!(session.current_txn, txn);
@@ -283,7 +283,7 @@ fn engine_monitor_reports_waiter_blocker_and_cleared_wait() {
     let storage_waits = engine.db.storage_status().active_lock_waits;
     let mysql_waits = engine.db.mysql_status().active_lock_waits;
     let QueryResponse::ResultSet(metrics) = engine.execute(
-        "SELECT METRIC_VALUE FROM information_schema.MYDB_ENGINE_STATUS WHERE METRIC_NAME='active_lock_waits'"
+        "SELECT METRIC_VALUE FROM information_schema.WB_ENGINE_STATUS WHERE METRIC_NAME='active_lock_waits'"
     ).unwrap() else { panic!("expected wait metric"); };
     exec(&engine, &mut owner, "ROLLBACK").unwrap();
     worker.join().unwrap().unwrap();

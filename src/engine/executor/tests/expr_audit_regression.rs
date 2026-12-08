@@ -1,4 +1,4 @@
-//! Regressions for doc_old/functions-expressions-bugs-audit.md.
+//! Function and expression correctness regressions.
 use super::*;
 
 fn check(sql: &str, expected: &[&str]) {

@@ -155,23 +155,23 @@ jobs:
       - run: python scripts/test_linux_compat.py
       - run: python scripts/test_backup_recovery_wal.py
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends mysql-client openssl
-      - run: cargo build --locked --features tools --bin mydb --bin mydb-backup
-      - run: cargo build --locked --manifest-path clients/mydb-cli/Cargo.toml
-      - run: python scripts/test_documentation_examples.py --binary target/debug/mydb --output /tmp/mydb/documentation-examples-ci
-      - run: python clients/mydb-cli/tests/acceptance.py --cli clients/mydb-cli/target/debug/mydb-cli --server-binary target/debug/mydb --output /tmp/mydb/cli-acceptance-ci
-      - run: python scripts/test_native_readiness.py --binary target/debug/mydb --output /tmp/mydb/native-readiness-ci
+      - run: cargo build --locked --features tools --bin wodenbase --bin wodenbase-backup
+      - run: cargo build --locked --manifest-path clients/wodenbase-cli/Cargo.toml
+      - run: python scripts/test_documentation_examples.py --binary target/debug/wodenbase --output /tmp/mydb/documentation-examples-ci
+      - run: python clients/wodenbase-cli/tests/acceptance.py --cli clients/wodenbase-cli/target/debug/wodenbase-cli --server-binary target/debug/wodenbase --output /tmp/mydb/cli-acceptance-ci
+      - run: python scripts/test_native_readiness.py --binary target/debug/wodenbase --output /tmp/mydb/native-readiness-ci
       - run: python scripts/test_backup_recovery.py --profile debug --rows 1000 --pairs 1
       - run: python scripts/test_backup_recovery.py --profile debug --rows 1000 --pairs 1 --encrypted
-      - run: python scripts/test_release_security.py --binary target/debug/mydb --output /tmp/mydb/release-security-ci
-      - run: python scripts/test_release_storage.py --binary target/debug/mydb --output /tmp/mydb/release-storage-ci
-      - run: python scripts/test_crash_recovery.py --binary target/debug/mydb --output /tmp/mydb/crash-recovery-ci --rows 200 --rounds 1
+      - run: python scripts/test_release_security.py --binary target/debug/wodenbase --output /tmp/mydb/release-security-ci
+      - run: python scripts/test_release_storage.py --binary target/debug/wodenbase --output /tmp/mydb/release-storage-ci
+      - run: python scripts/test_crash_recovery.py --binary target/debug/wodenbase --output /tmp/mydb/crash-recovery-ci --rows 200 --rounds 1
       - name: Check physical compatibility between independently built binaries
         run: |
-          cp target/debug/mydb /tmp/mydb/storage-format-baseline-mydb
-          cargo build --locked --no-default-features --features tls,zstd-compression,tools --bin mydb
+          cp target/debug/wodenbase /tmp/mydb/storage-format-baseline-mydb
+          cargo build --locked --no-default-features --features tls,zstd-compression,tools --bin wodenbase
           python scripts/test_storage_format_compatibility.py \
             --baseline /tmp/mydb/storage-format-baseline-mydb \
-            --candidate target/debug/mydb \
+            --candidate target/debug/wodenbase \
             --output /tmp/mydb/storage-format-compatibility-ci
       - if: always()
         uses: actions/upload-artifact@v4
@@ -244,14 +244,14 @@ jobs:
       # YEAR arithmetic changed again on upstream trunk. Hold this cluster
       # to the supported MySQL 8.0.46 semantics, including signed YEAR().
       - run: MTR_REF=0a7df2e4693d8f10901a26034ae6257699356e30 scripts/mtr_import.sh type_year
-      - run: test -s tests/mydb-test/triage/t/main/type_float.test && test -s tests/mydb-test/triage/t/main/type_enum.test && test -s tests/mydb-test/triage/t/main/type_set.test && test -s tests/mydb-test/triage/t/main/type_year.test
+      - run: test -s tests/wodenbase-test/triage/t/main/type_float.test && test -s tests/wodenbase-test/triage/t/main/type_enum.test && test -s tests/wodenbase-test/triage/t/main/type_set.test && test -s tests/wodenbase-test/triage/t/main/type_year.test
       - name: Run statement-level compatibility budget
         env:
-          MYDB_MTR_TRIAGE_FILTER: main/type_
-          MYDB_MTR_TRIAGE_EXPECT_FILES: 4
-          MYDB_MTR_TRIAGE_MAX_BLOCKERS: 0
-          MYDB_MTR_TRIAGE_ALLOWLIST: scripts/mtr_ci_diff_allowlist.json
-          MYDB_MTR_TRIAGE_REPORT_DIR: /tmp/mydb/mtr-report
+          WB_MTR_TRIAGE_FILTER: main/type_
+          WB_MTR_TRIAGE_EXPECT_FILES: 4
+          WB_MTR_TRIAGE_MAX_BLOCKERS: 0
+          WB_MTR_TRIAGE_ALLOWLIST: scripts/mtr_ci_diff_allowlist.json
+          WB_MTR_TRIAGE_REPORT_DIR: /tmp/mydb/mtr-report
         run: >-
           python3 scripts/run_ci_tests.py
           --archive /tmp/mydb/test-archive/tests.tar.zst

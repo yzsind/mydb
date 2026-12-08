@@ -1,4 +1,4 @@
-"""Run an incremental validation from a fresh local mydb data clone."""
+"""Run an incremental validation from a fresh local wodenbase data clone."""
 
 import argparse
 from contextlib import contextmanager
@@ -71,13 +71,13 @@ def build_capture(output, native=False):
         if event.get("reason") != "compiler-artifact":
             continue
         target = event["target"]["name"]
-        if target in ("mydb", "serde_json"):
+        if target in ("wodenbase", "serde_json"):
             paths = [Path(p) for p in event["filenames"] if p.endswith(".rlib")]
             if len(paths) == 1:
                 libraries[target] = paths[0]
-    if set(libraries) != {"mydb", "serde_json"}:
+    if set(libraries) != {"wodenbase", "serde_json"}:
         raise RuntimeError(
-            "Could not resolve mydb and serde_json release library paths"
+            "Could not resolve wodenbase and serde_json release library paths"
         )
     options = []
     if native:
@@ -253,7 +253,7 @@ def run(args):
         if prepare(validation, output) != 7041:
             raise ValueError("Expected 7,041 Interactive v1 SF=1 updates")
     actual = work / "actual"
-    env = dict(os.environ, MYDB_DURABILITY="strict", MYDB_REDO_ENABLED="ON")
+    env = dict(os.environ, WB_DURABILITY="strict", WB_REDO_ENABLED="ON")
     command = [
         sys.executable,
         str(TOOLS / ("evaluate_all.py" if args.mode == "all" else "evaluate.py")),
@@ -350,7 +350,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     source = cli.add_mutually_exclusive_group(required=True)
     source.add_argument(
-        "--snapshot", type=Path, help="Stopped mydb data directory containing test.snb"
+        "--snapshot", type=Path, help="Stopped wodenbase data directory containing test.snb"
     )
     source.add_argument(
         "--queries-only",

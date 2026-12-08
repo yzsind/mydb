@@ -5,7 +5,7 @@ mkdir -p /tmp/mydb
 export TMPDIR=/tmp/mydb
 
 # Compare observable SHOW PROCESSLIST states between a MySQL 8.0 reference
-# and mydb. IDs, client ports and TIME are intentionally normalized.
+# and wodenbase. IDs, client ports and TIME are intentionally normalized.
 # Both servers must already be running and accept the credentials below.
 
 MYSQL_BIN="${MYSQL_BIN:-mysql}"
@@ -13,10 +13,10 @@ MYSQL80_HOST="${MYSQL80_HOST:-127.0.0.1}"
 MYSQL80_PORT="${MYSQL80_PORT:-3308}"
 MYSQL80_USER="${MYSQL80_USER:-root}"
 MYSQL80_PASSWORD="${MYSQL80_PASSWORD:-root}"
-MYDB_HOST="${MYDB_HOST:-127.0.0.1}"
-MYDB_PORT="${MYDB_PORT:-3307}"
-MYDB_USER="${MYDB_USER:-root}"
-MYDB_PASSWORD="${MYDB_PASSWORD:-root}"
+WB_HOST="${WB_HOST:-127.0.0.1}"
+WB_PORT="${WB_PORT:-3307}"
+WB_USER="${WB_USER:-root}"
+WB_PASSWORD="${WB_PASSWORD:-root}"
 
 tmp_dir="$(mktemp -d "/tmp/mydb/mydb-processlist-diff.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -82,8 +82,8 @@ query() {
             --protocol=TCP -h "$MYSQL80_HOST" -P "$MYSQL80_PORT" -u "$MYSQL80_USER" \
             --ssl-mode=DISABLED "$@"
     else
-        MYSQL_PWD="$MYDB_PASSWORD" "$MYSQL_BIN" --batch --raw --skip-column-names \
-            --protocol=TCP -h "$MYDB_HOST" -P "$MYDB_PORT" -u "$MYDB_USER" \
+        MYSQL_PWD="$WB_PASSWORD" "$MYSQL_BIN" --batch --raw --skip-column-names \
+            --protocol=TCP -h "$WB_HOST" -P "$WB_PORT" -u "$WB_USER" \
             --ssl-mode=DISABLED "$@"
     fi
 }
@@ -153,8 +153,8 @@ capture_endpoint() {
             -h "$MYSQL80_HOST" -P "$MYSQL80_PORT" -u "$MYSQL80_USER" \
             --ssl-mode=DISABLED <"$idle_fifo" >"$tmp_dir/$endpoint-idle.out" 2>&1 &
     else
-        MYSQL_PWD="$MYDB_PASSWORD" "$MYSQL_BIN" --batch --raw --protocol=TCP \
-            -h "$MYDB_HOST" -P "$MYDB_PORT" -u "$MYDB_USER" \
+        MYSQL_PWD="$WB_PASSWORD" "$MYSQL_BIN" --batch --raw --protocol=TCP \
+            -h "$WB_HOST" -P "$WB_PORT" -u "$WB_USER" \
             --ssl-mode=DISABLED <"$idle_fifo" >"$tmp_dir/$endpoint-idle.out" 2>&1 &
     fi
     local idle_pid=$!
@@ -212,8 +212,8 @@ capture_endpoint() {
         "$tmp_dir/prepared_probe" "$MYSQL80_HOST" "$MYSQL80_PORT" \
             "$MYSQL80_USER" "$MYSQL80_PASSWORD" >"$tmp_dir/$endpoint-prepared.out" 2>&1 &
     else
-        "$tmp_dir/prepared_probe" "$MYDB_HOST" "$MYDB_PORT" \
-            "$MYDB_USER" "$MYDB_PASSWORD" >"$tmp_dir/$endpoint-prepared.out" 2>&1 &
+        "$tmp_dir/prepared_probe" "$WB_HOST" "$WB_PORT" \
+            "$WB_USER" "$WB_PASSWORD" >"$tmp_dir/$endpoint-prepared.out" 2>&1 &
     fi
     local prepared_pid=$!
     if ! wait_for_state "$endpoint" 'processlist_diff_prepared'; then
@@ -236,7 +236,7 @@ capture_endpoint() {
 
 build_prepared_probe
 capture_endpoint mysql80
-capture_endpoint mydb
+capture_endpoint wodenbase
 
-diff -u "$tmp_dir/mysql80.txt" "$tmp_dir/mydb.txt"
-echo "MySQL 8.0 and mydb normalized PROCESSLIST captures match"
+diff -u "$tmp_dir/mysql80.txt" "$tmp_dir/wodenbase.txt"
+echo "MySQL 8.0 and wodenbase normalized PROCESSLIST captures match"

@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 45 }}
     env:
       # Strip debug info and incremental state from the sanitizer build: the
-      # path-depended mydb crate is recompiled from scratch on every pull
+      # path-depended wodenbase crate is recompiled from scratch on every pull
       # request anyway, and both settings dominate ASan compile/link time.
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '1'
@@ -93,7 +93,7 @@ jobs:
           retention-days: 14
 
   # The deterministic fuzz-feature regressions compile a second feature set of
-  # the mydb crate; running them in their own job keeps the Jepsen binary lane
+  # the wodenbase crate; running them in their own job keeps the Jepsen binary lane
   # free of that rebuild and lets both lanes finish inside the PR budget.
   fuzz-regressions:
     name: Deterministic fuzz-feature regressions
@@ -151,14 +151,14 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r scripts/requirements.txt
-      - run: cargo build --locked --bin mydb
+      - run: cargo build --locked --bin wodenbase
       - run: lein test
         working-directory: tests/jepsen
       - run: python3 -m unittest discover -s scripts -p test_run_fuzz.py
       - run: python3 -m unittest discover -s tests/jepsen/scripts -p 'test_*.py'
-      - run: python3 tests/jepsen/scripts/run_local.py --binary target/debug/mydb --output /tmp/mydb/safety/rc --time-limit 30
-      - run: python3 tests/jepsen/scripts/run_recovery.py --binary target/debug/mydb --output /tmp/mydb/safety/recovery
-      - run: python3 tests/jepsen/scripts/run_p0.py --binary target/debug/mydb --output /tmp/mydb/safety/p0
+      - run: python3 tests/jepsen/scripts/run_local.py --binary target/debug/wodenbase --output /tmp/mydb/safety/rc --time-limit 30
+      - run: python3 tests/jepsen/scripts/run_recovery.py --binary target/debug/wodenbase --output /tmp/mydb/safety/recovery
+      - run: python3 tests/jepsen/scripts/run_p0.py --binary target/debug/wodenbase --output /tmp/mydb/safety/p0
       - name: Concurrent crashes, partitions and fenced promotions
         shell: bash
         run: |
@@ -171,13 +171,13 @@ jobs:
             operations=128
           fi
           for seed in $seeds; do
-            python3 tests/jepsen/scripts/run_fault_matrix.py --binary target/debug/mydb --output /tmp/mydb/safety/matrix-$seed --seed "$seed" --rounds "$rounds" --operations "$operations"
+            python3 tests/jepsen/scripts/run_fault_matrix.py --binary target/debug/wodenbase --output /tmp/mydb/safety/matrix-$seed --seed "$seed" --rounds "$rounds" --operations "$operations"
           done
           if [[ '${{ github.event_name }}' == schedule ]]; then
-            python3 tests/jepsen/scripts/run_fault_matrix.py --binary target/debug/mydb --output /tmp/mydb/safety/semi-sync --case semi-sync --seed 20261115 --rounds 1 --operations 32
+            python3 tests/jepsen/scripts/run_fault_matrix.py --binary target/debug/wodenbase --output /tmp/mydb/safety/semi-sync --case semi-sync --seed 20261115 --rounds 1 --operations 32
           fi
       - name: Syscall I/O fault gates
-        run: python3 tests/jepsen/scripts/run_io.py --binary target/debug/mydb --output /tmp/mydb/safety/io
+        run: python3 tests/jepsen/scripts/run_io.py --binary target/debug/wodenbase --output /tmp/mydb/safety/io
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -206,19 +206,19 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install -r scripts/requirements.txt
-      - run: cargo build --locked --bin mydb
+      - run: cargo build --locked --bin wodenbase
       - name: Receiver regression against an owned local mysqld
         run: |
           for checksum_mode in CRC32 NONE; do
             python3 tests/jepsen/scripts/run_mysql_receiver_local.py \
               --mysqld "$(command -v mysqld)" \
-              --binary target/debug/mydb \
+              --binary target/debug/wodenbase \
               --binlog-checksum "$checksum_mode" \
               --output "/tmp/mydb/safety/receiver/$checksum_mode"
           done
           python3 tests/jepsen/scripts/run_mysql_receiver_local.py \
             --mysqld "$(command -v mysqld)" \
-            --binary target/debug/mydb \
+            --binary target/debug/wodenbase \
             --semi-sync \
             --output /tmp/mydb/safety/receiver/semi-sync
       - if: always()

@@ -270,15 +270,15 @@ public class JdbcDemo {
     }
 
     public static void main(String[] args) throws Exception {
-        require(args.length == 0, "Configure this example with MYDB_* environment variables; see examples/README.md");
-        String serverPrepared = env("MYDB_JDBC_SERVER_PREPARED", "true");
+        require(args.length == 0, "Configure this example with WB_* environment variables; see examples/README.md");
+        String serverPrepared = env("WB_JDBC_SERVER_PREPARED", "true");
         require(serverPrepared.equals("true") || serverPrepared.equals("false"),
-                "MYDB_JDBC_SERVER_PREPARED must be true or false");
-        String url = env("MYDB_JDBC_URL", "jdbc:mysql://" + env("MYDB_HOST", "127.0.0.1") + ":"
-                + env("MYDB_PORT", "8738") + "/" + env("MYDB_DB", "test"));
+                "WB_JDBC_SERVER_PREPARED must be true or false");
+        String url = env("WB_JDBC_URL", "jdbc:mysql://" + env("WB_HOST", "127.0.0.1") + ":"
+                + env("WB_PORT", "8738") + "/" + env("WB_DB", "test"));
         Properties properties = new Properties();
-        properties.setProperty("user", env("MYDB_USER", "root"));
-        properties.setProperty("password", env("MYDB_PASSWORD", "root"));
+        properties.setProperty("user", env("WB_USER", "root"));
+        properties.setProperty("password", env("WB_PASSWORD", "root"));
         properties.setProperty("connectTimeout", "5000");
         properties.setProperty("socketTimeout", "15000");
         properties.setProperty("characterEncoding", "UTF-8");

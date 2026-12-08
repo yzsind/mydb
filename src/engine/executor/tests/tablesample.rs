@@ -18,7 +18,7 @@ fn fixture_with_rows(rows: usize) -> (tempfile::TempDir, StorageQueryEngine) {
 fn tablesample_exact_counts_filters_expressions_and_repeatability() {
     let (_dir, engine) = fixture();
     for vectorized in ["off", "on"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(vectorized))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(vectorized))], || {
             for method in ["SYSTEM", "BERNOULLI"] {
                 for n in [0, 1, 37, 2048, 3000] {
                     let sql = format!("SELECT /*+ NO_PARALLEL */ id,k FROM sampled TABLESAMPLE {method} ({n} ROWS) REPEATABLE (40+2) ORDER BY id");
@@ -75,8 +75,8 @@ fn tablesample_parallel_partitions_and_plan_diagnostics() {
     for vectorized in ["off", "on"] {
         with_test_env(
             &[
-                ("MYDB_VECTORIZED", Some(vectorized)),
-                ("MYDB_PARALLEL_DISABLE", None),
+                ("WB_VECTORIZED", Some(vectorized)),
+                ("WB_PARALLEL_DISABLE", None),
             ],
             || {
                 for table in ["sampled", "sampled_p"] {
@@ -539,7 +539,7 @@ fn tablesample_row_small_samples_and_limits_only_probe_block_prefixes() {
     let (_dir, engine) = fixture();
     use crate::engine::executor::select::sampling::SAMPLE_PAGES;
     for vectorized in ["off", "on"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(vectorized))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(vectorized))], || {
             for clause in ["ROW(2 ROWS)", "BERNOULLI(2 ROWS)"] {
                 let before = SAMPLE_PAGES.load(AtomicOrdering::Relaxed);
                 let rows = query_rows(&engine,&format!("SELECT /*+ NO_PARALLEL */ ROWID,id,s,d,j FROM sampled TABLESAMPLE {clause} REPEATABLE(42)"));
@@ -571,7 +571,7 @@ fn tablesample_row_small_samples_and_limits_only_probe_block_prefixes() {
 fn tablesample_full_percent_consumers_keep_membership_limits_and_history() {
     let (_dir, engine) = fixture();
     for vectorized in ["off", "on"] {
-        with_test_env(&[("MYDB_VECTORIZED", Some(vectorized))], || {
+        with_test_env(&[("WB_VECTORIZED", Some(vectorized))], || {
             let source = "FROM sampled TABLESAMPLE ROW(25 PERCENT) REPEATABLE(42)";
             let raw = query_rows(&engine, &format!("SELECT id,k {source}"));
             let sum = raw

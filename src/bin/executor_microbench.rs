@@ -9,10 +9,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use mydb::engine::api::{QueryResponse, SessionContext};
-use mydb::engine::StorageQueryEngine;
-use mydb::types::Value;
 use serde::Serialize;
+use wodenbase::engine::api::{QueryResponse, SessionContext};
+use wodenbase::engine::StorageQueryEngine;
+use wodenbase::types::Value;
 
 #[derive(Serialize)]
 struct BenchReport {
@@ -166,15 +166,16 @@ fn main() {
             .collect::<std::collections::HashSet<_>>()
     });
     let vectorized_mode = arg_value::<String>("--vectorized")
-        .or_else(|| env::var("MYDB_VECTORIZED").ok())
+        .or_else(|| env::var("WB_VECTORIZED").ok())
         .unwrap_or_else(|| "auto".to_string());
     assert!(
         matches!(vectorized_mode.as_str(), "off" | "on" | "auto"),
         "--vectorized must be off, on, or auto"
     );
-    env::set_var("MYDB_VECTORIZED", &vectorized_mode);
+    env::set_var("WB_VECTORIZED", &vectorized_mode);
     if env::args().any(|arg| arg == "--expressions-only") {
-        let json = serde_json::to_string_pretty(&mydb::engine::expression_bench::run()).unwrap();
+        let json =
+            serde_json::to_string_pretty(&wodenbase::engine::expression_bench::run()).unwrap();
         if let Some(path) = arg_value::<PathBuf>("--json") {
             fs::write(path, json).unwrap();
         } else {
@@ -184,7 +185,7 @@ fn main() {
     }
 
     let data_dir = env::temp_dir().join(format!(
-        "mydb-executor-microbench-{}-{}",
+        "wodenbase-executor-microbench-{}-{}",
         std::process::id(),
         rows
     ));
@@ -427,7 +428,7 @@ fn main() {
 fn run_once_digest(
     engine: &StorageQueryEngine,
     sql: &str,
-) -> Result<(usize, u64), mydb::types::QueryError> {
+) -> Result<(usize, u64), wodenbase::types::QueryError> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut rows = Vec::new();
@@ -446,8 +447,8 @@ fn run_once_digest(
     }
     // An aggregate/window ORDER BY does not order the result set. Only the
     // outer SELECT order controls whether the digest must retain row order.
-    let mydb::parser::Statement::Select(select) =
-        mydb::parser::parse_statement(sql).expect("benchmark SELECT parses")
+    let wodenbase::parser::Statement::Select(select) =
+        wodenbase::parser::parse_statement(sql).expect("benchmark SELECT parses")
     else {
         panic!("benchmark must be SELECT")
     };
@@ -460,7 +461,7 @@ fn run_once_digest(
     Ok((rows.len(), hasher.finish()))
 }
 
-fn run_once(engine: &StorageQueryEngine, sql: &str) -> Result<usize, mydb::types::QueryError> {
+fn run_once(engine: &StorageQueryEngine, sql: &str) -> Result<usize, wodenbase::types::QueryError> {
     match engine.execute(sql)? {
         QueryResponse::ResultSet(result) => Ok(result.rows.len()),
         QueryResponse::StreamingResultSet(mut result) => {
@@ -477,7 +478,7 @@ fn run_once(engine: &StorageQueryEngine, sql: &str) -> Result<usize, mydb::types
 fn run_analyze_execution_ns(
     engine: &StorageQueryEngine,
     sql: &str,
-) -> Result<u128, mydb::types::QueryError> {
+) -> Result<u128, wodenbase::types::QueryError> {
     let response = engine.execute(&format!("EXPLAIN ANALYZE FORMAT=JSON {sql}"))?;
     let QueryResponse::ResultSet(result) = response else {
         panic!("EXPLAIN ANALYZE benchmark expected a materialized JSON result")
@@ -540,7 +541,7 @@ fn seed(engine: &StorageQueryEngine, rows: usize) {
 }
 
 fn status_snapshot(engine: &StorageQueryEngine) -> BTreeMap<String, u64> {
-    let Ok(QueryResponse::ResultSet(result)) = engine.execute("SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS") else {
+    let Ok(QueryResponse::ResultSet(result)) = engine.execute("SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS") else {
         return BTreeMap::new();
     };
     result

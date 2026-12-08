@@ -1,4 +1,4 @@
--- TPC-DS Query 47 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 47 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with v1 as(
  select i_category, i_brand,
         s_store_name, s_company_name,

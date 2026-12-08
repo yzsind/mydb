@@ -192,7 +192,7 @@ pub(super) fn reduce<'a>(
     for (index, slot) in merge_slots.iter_mut().enumerate() {
         let source = &partials.schema.fields()[group_by.len() + index];
         let name = format!("a{index}");
-        let table = "\0mydb_rollup_partial";
+        let table = "\0wb_rollup_partial";
         template.push(PlanField {
             meta: super::super::plan::intern_col_meta(ColMeta {
                 table: table.into(),

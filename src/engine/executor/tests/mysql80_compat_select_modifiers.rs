@@ -1,6 +1,6 @@
 //! P1-A1: preserve SELECT modifiers rather than silently dropping them.
 //!
-//! Previously sqlparser parsed SQL_CALC_FOUND_ROWS but mydb's Select structure
+//! Previously sqlparser parsed SQL_CALC_FOUND_ROWS but wodenbase's Select structure
 //! discarded it before execution. These tests establish:
 //!
 //! Pass the modifier through Select.sql_calc_found_rows.

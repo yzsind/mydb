@@ -270,7 +270,7 @@ impl Remote {
         encoding: Option<&str>,
         create_if_missing: bool,
     ) -> Result<Repository, QueryError> {
-        let store = Store::open(location).map_err(remote_error)?;
+        let store = crate::object_store::open(location).map_err(remote_error)?;
         let cancel = cancel();
         let get_header = || store.get(HEADER, MAX_METADATA_BYTES, cancel.as_deref());
         let header = match get_header() {
@@ -1246,7 +1246,7 @@ impl Remote {
         }
         atomic_write_new(&root.join(crate::storage::image_io::REMOTE_MARKER), b"1")?;
         create_directory_durable(&root.join("system"))?;
-        atomic_write_new(&root.join("system/mydb.lock"), b"")?;
+        atomic_write_new(&root.join("system/wodenbase.lock"), b"")?;
         install_markers(&root, &base.id, &marker)?;
         let source = QuerySource {
             remote: self,
@@ -1287,14 +1287,14 @@ fn install_markers(root: &Path, base_id: &str, marker: &[u8]) -> Result<(), Quer
         atomic_replace(&root.join(name), bytes)?;
     }
     reject_symlink_path(root, Path::new(crate::storage::image_io::MODE_FILE))?;
-    reject_symlink_path(root, Path::new("mydb-image-mode.pending"))?;
+    reject_symlink_path(root, Path::new("wodenbase-image-mode.pending"))?;
     crate::storage::image_io::persist_mode(root, "read_only", "SealedBase", marker)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object_store::tests::TestBucket;
+    use wodenbase_object_store::test_support::TestBucket;
 
     #[test]
     fn object_backup_checkpoint_keeps_the_latest_fence_and_old_receipts() {

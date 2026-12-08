@@ -51,7 +51,7 @@ pub(crate) enum WalReadMode {
     ReadOnly,
 }
 
-const WAL_MAGIC: &[u8; 8] = b"MYDBWAL1";
+const WAL_MAGIC: &[u8; 8] = b"WBWAL1\0\0";
 // Bumped 6 → 7 when `WalRowId` shrank from 4 fields / 20B
 // (`u64 table_id + u64 page_id + u16 slot + u16 gen`) down to 3
 // fields / 8B (`u32 page_id + u16 gen + u16 slot`). The owning
@@ -187,7 +187,7 @@ fn wal_fpi_compression_enabled() -> bool {
     #[cfg(test)]
     {
         !matches!(
-            std::env::var("MYDB_WAL_FPI_COMPRESSION")
+            std::env::var("WB_WAL_FPI_COMPRESSION")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -199,7 +199,7 @@ fn wal_fpi_compression_enabled() -> bool {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENABLED.get_or_init(|| {
             !matches!(
-                std::env::var("MYDB_WAL_FPI_COMPRESSION")
+                std::env::var("WB_WAL_FPI_COMPRESSION")
                     .unwrap_or_default()
                     .to_ascii_lowercase()
                     .as_str(),
@@ -1091,13 +1091,13 @@ pub(crate) fn with_promotion_wal<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Differential-oracle / escape-hatch switch for background segment
-/// pre-creation. On by default; `MYDB_WAL_SEGMENT_PREP=0` forces every
+/// pre-creation. On by default; `WB_WAL_SEGMENT_PREP=0` forces every
 /// rotation back through the synchronous create + `sync_all` path (the
 /// pre-change behaviour) for A/B measurement or if the prepared path ever
 /// misbehaves on an exotic filesystem.
 fn wal_segment_prep_enabled() -> bool {
     !matches!(
-        std::env::var("MYDB_WAL_SEGMENT_PREP").ok().as_deref(),
+        std::env::var("WB_WAL_SEGMENT_PREP").ok().as_deref(),
         Some("0") | Some("off") | Some("false")
     )
 }
@@ -1135,7 +1135,7 @@ impl WalWriter {
         let weak = Arc::downgrade(&log);
         let worker_log = Arc::clone(&log);
         let handle = crate::util::thread_spawn::Builder::new()
-            .name("mydb-wal-write".into())
+            .name("wodenbase-wal-write".into())
             .spawn(move || {
                 let _ = worker_wake.thread.set(std::thread::current());
                 while !worker_wake.stopping.load(Ordering::Acquire) {
@@ -1283,7 +1283,7 @@ pub struct LogManager {
     txn_last_lsn: hashbrown::HashMap<u64, u64, ahash::RandomState>,
     /// Active segment rotation threshold (bytes). Default
     /// [`DEFAULT_WAL_SEGMENT_BYTES`]; configurable via
-    /// `MYDB_WAL_SEGMENT_BYTES` and `set_max_segment_bytes`.
+    /// `WB_WAL_SEGMENT_BYTES` and `set_max_segment_bytes`.
     pub max_segment_bytes: u64,
     // M4.2 - Archive manager (disabled by default).
     pub archive: ArchiveManager,
@@ -1364,7 +1364,7 @@ pub struct LogManager {
     pending_publications: Vec<u64>,
 }
 
-/// Default per-segment rotation size; matches `MYDB_WAL_SEGMENT_BYTES`
+/// Default per-segment rotation size; matches `WB_WAL_SEGMENT_BYTES`
 /// default and the value baked into `StorageConfig`.
 pub const DEFAULT_WAL_SEGMENT_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_WAL_WRITE_BUFFER_BYTES: usize = 256 * 1024;
@@ -1656,20 +1656,20 @@ impl LogManager {
         next_lsn: u64,
         end_offset: u64,
     ) -> Result<Self, QueryError> {
-        let write_buffer_bytes = match crate::util::env::var("MYDB_WAL_WRITE_BUFFER_BYTES") {
+        let write_buffer_bytes = match crate::util::env::var("WB_WAL_WRITE_BUFFER_BYTES") {
             Ok(raw) => crate::startup_config::parse_scaled_u64(&raw, 1)
                 .filter(|bytes| *bytes <= MAX_WAL_WRITE_BUFFER_BYTES)
                 .ok_or_else(|| {
                     error(
                         crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                        "MYDB_WAL_WRITE_BUFFER_BYTES must be 0..=1G bytes (K/M/G/T suffixes supported)",
+                        "WB_WAL_WRITE_BUFFER_BYTES must be 0..=1G bytes (K/M/G/T suffixes supported)",
                     )
                 })? as usize,
             Err(std::env::VarError::NotPresent) => DEFAULT_WAL_WRITE_BUFFER_BYTES,
             Err(_) => {
                 return Err(error(
                     crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                    "MYDB_WAL_WRITE_BUFFER_BYTES must be valid UTF-8",
+                    "WB_WAL_WRITE_BUFFER_BYTES must be valid UTF-8",
                 ))
             }
         };
@@ -2098,7 +2098,7 @@ impl LogManager {
         if bytes > MAX_WAL_WRITE_BUFFER_BYTES {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE_FOR_VAR,
-                "mydb_wal_write_buffer_bytes must be between 0 and 1073741824",
+                "wb_wal_write_buffer_bytes must be between 0 and 1073741824",
             ));
         }
         let bytes = bytes as usize;
@@ -4144,7 +4144,7 @@ impl LogManager {
 
     #[cfg(test)]
     /// Snapshot of just the active segment's metadata (used by SHOW
-    /// ENGINE MYDB STATUS and the physical-replication observability).
+    /// ENGINE WB STATUS and the physical-replication observability).
     pub fn active_segment_info(&self) -> WalSegmentInfo {
         self.active_info.clone()
     }
@@ -4708,7 +4708,7 @@ const MAX_COMPRESSED_TXN_BATCH_BYTES: usize = 64 * 1024;
 fn txn_batch_compression_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("MYDB_WAL_TXN_COMPRESSION")
+        std::env::var("WB_WAL_TXN_COMPRESSION")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
     })
@@ -5462,12 +5462,12 @@ const ZERO_FILL_MIN_SAMPLE_SYNCS: u64 = 64;
 
 /// Whether the background preparer may zero-fill segments (see
 /// [`SegmentFill::Zero`]). Default on Linux whenever preallocation is enabled;
-/// `MYDB_WAL_ZERO_FILL=0` keeps reservation only for A/B measurement or
+/// `WB_WAL_ZERO_FILL=0` keeps reservation only for A/B measurement or
 /// space-constrained filesystems.
 fn wal_zero_fill_enabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        let enabled = match std::env::var_os("MYDB_WAL_ZERO_FILL") {
+        let enabled = match std::env::var_os("WB_WAL_ZERO_FILL") {
             Some(v) => !matches!(
                 v.to_string_lossy().to_ascii_lowercase().as_str(),
                 "0" | "off" | "false" | "no" | ""
@@ -5856,7 +5856,7 @@ fn visit_segment_records_located_from(
     // `recover` = we are allowed to physically truncate the segment at the
     // first bad byte. True for the normal active-segment tail-trim
     // (`truncate_tail`), and also when the operator set
-    // `MYDB_WAL_FORCE_RECOVER` to force past mid-stream corruption in an
+    // `WB_WAL_FORCE_RECOVER` to force past mid-stream corruption in an
     // otherwise sealed segment. `forced` is the force-recover sub-case,
     // distinguished only so we emit a loud warning (a normal preallocated
     // tail trim is routine and silent).
@@ -5902,7 +5902,7 @@ fn visit_segment_records_located_from(
         ($reason:expr) => {{
             if !recover && !truncate_tail {
                 return Err(error(crate::error::catalog::ER_GET_ERRNO, format!(
-                    "corrupt sealed WAL '{}' at offset {}: {}; refusing to discard potentially committed history; restore a verified backup, or explicitly use MYDB_WAL_FORCE_RECOVER=1 for salvage (may lose data)",
+                    "corrupt sealed WAL '{}' at offset {}: {}; refusing to discard potentially committed history; restore a verified backup, or explicitly use WB_WAL_FORCE_RECOVER=1 for salvage (may lose data)",
                     path.display(), offset, $reason
                 )));
             }
@@ -6001,7 +6001,7 @@ fn visit_segment_records_located_from(
         if wal_frame_checksum(&header, &payload_buf) != stored_crc {
             if !forced {
                 return Err(error(crate::error::catalog::ER_GET_ERRNO, format!(
-                    "corrupt WAL '{}' at offset {}: frame checksum mismatch; refusing to discard potentially committed history; restore a verified backup, or explicitly use MYDB_WAL_FORCE_RECOVER=1 for salvage (may lose data)",
+                    "corrupt WAL '{}' at offset {}: frame checksum mismatch; refusing to discard potentially committed history; restore a verified backup, or explicitly use WB_WAL_FORCE_RECOVER=1 for salvage (may lose data)",
                     path.display(), offset
                 )));
             }
@@ -7768,7 +7768,7 @@ fn write_all_at(file: &File, buf: &[u8], offset: u64) -> Result<(), QueryError> 
 
 /// How the WAL is flushed to durable media. Resolved once at
 /// `Database` open from durability mode + platform, overridable by
-/// `MYDB_WAL_SYNC_METHOD` / the `mydb_wal_sync_method` sysvar.
+/// `WB_WAL_SYNC_METHOD` / the `wb_wal_sync_method` sysvar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalSyncMethod {
     /// `fdatasync` — data pages only, skips inode-metadata journal.
@@ -7856,20 +7856,20 @@ impl WalSyncMethod {
 }
 
 fn wal_sync_method_from_env() -> Option<WalSyncMethod> {
-    crate::util::env::var("MYDB_WAL_SYNC_METHOD")
+    crate::util::env::var("WB_WAL_SYNC_METHOD")
         .ok()
         .and_then(|v| WalSyncMethod::parse(&v))
 }
 
 /// Platform-correct default, matching the conventions of the databases
-/// mydb is measured against. macOS defaults to `Fsync` (like MySQL's
+/// wodenbase is measured against. macOS defaults to `Fsync` (like MySQL's
 /// `innodb_flush_method` and PostgreSQL's `wal_sync_method=fsync`, which
 /// both leave the slow `F_FULLFSYNC` / `fsync_writethrough` path as an
 /// explicit opt-in): a plain `fsync` on Darwin is NOT power-loss durable,
 /// but `F_FULLFSYNC` is 5-10× slower (it regressed TPC-C ~25 %), so it is
 /// not forced on every strict user. Operators that need true power-loss
-/// durability on macOS opt in with `MYDB_WAL_SYNC_METHOD=fullfsync` (or
-/// the `mydb_wal_sync_method` sysvar). Linux defaults to `Fdatasync`;
+/// durability on macOS opt in with `WB_WAL_SYNC_METHOD=fullfsync` (or
+/// the `wb_wal_sync_method` sysvar). Linux defaults to `Fdatasync`;
 /// everything else to `Fsync`. `strict` is currently unused but kept so
 /// the policy can become durability-aware again without a signature
 /// change.
@@ -7889,7 +7889,7 @@ fn default_wal_sync_method(strict: bool) -> WalSyncMethod {
     }
 }
 
-/// Resolve and pin the process-wide WAL sync method. `MYDB_WAL_SYNC_METHOD`
+/// Resolve and pin the process-wide WAL sync method. `WB_WAL_SYNC_METHOD`
 /// always wins; otherwise a platform-correct default is chosen from the
 /// durability strictness. Called once when the `Database` opens.
 pub fn configure_wal_sync_method(strict: bool) {
@@ -7897,7 +7897,7 @@ pub fn configure_wal_sync_method(strict: bool) {
     WAL_SYNC_METHOD.store(method.to_u8(), Ordering::Release);
 }
 
-/// Override the pinned method at runtime (the `mydb_wal_sync_method`
+/// Override the pinned method at runtime (the `wb_wal_sync_method`
 /// sysvar `SET GLOBAL` path).
 pub fn set_wal_sync_method(method: WalSyncMethod) {
     WAL_SYNC_METHOD.store(method.to_u8(), Ordering::Release);
@@ -8007,7 +8007,7 @@ fn sync_wal_file_with(file: &std::fs::File, method: WalSyncMethod) -> Result<(),
 /// reserved-extent metadata on every `fsync`, and Darwin treats
 /// `fdatasync` as an alias for `fsync` so the metadata-save can't be
 /// elided. The Linux fdatasync + ext4 / xfs case is where this
-/// originally lands value; set `MYDB_WAL_PREALLOCATE=1` to enable
+/// originally lands value; set `WB_WAL_PREALLOCATE=1` to enable
 /// (a future iteration that lifts the macOS regression can flip the
 /// default back).
 ///
@@ -8018,7 +8018,7 @@ fn sync_wal_file_with(file: &std::fs::File, method: WalSyncMethod) -> Result<(),
 fn wal_preallocate_enabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        match std::env::var_os("MYDB_WAL_PREALLOCATE") {
+        match std::env::var_os("WB_WAL_PREALLOCATE") {
             Some(v) => !matches!(
                 v.to_string_lossy().to_ascii_lowercase().as_str(),
                 "0" | "off" | "false" | "no" | ""
@@ -8042,13 +8042,13 @@ fn wal_preallocate_enabled() -> bool {
 /// frame and continues, instead of hard-failing startup with 1030. The
 /// corrupt frame and every record after it are discarded — availability
 /// is traded for completeness, identical in spirit to undo's
-/// `MYDB_UNDO_FORCE_RECOVER`. Default off: corruption is fatal so silent
+/// `WB_UNDO_FORCE_RECOVER`. Default off: corruption is fatal so silent
 /// data loss never happens without an explicit opt-in.
 pub(crate) fn wal_force_recover_enabled() -> bool {
     // Read fresh (not cached): this is only consulted on the cold
     // recovery/scan path, never in a hot loop, and a fresh read keeps the
     // flag deterministically toggleable in tests.
-    crate::util::env::var_os("MYDB_WAL_FORCE_RECOVER")
+    crate::util::env::var_os("WB_WAL_FORCE_RECOVER")
         .map(|v| {
             !matches!(
                 v.to_string_lossy().to_ascii_lowercase().as_str(),
@@ -8975,7 +8975,7 @@ mod tests {
         let path = "tables/1.heap".to_string();
         let mut page = vec![0u8; 16 * 1024];
         page[8..16].copy_from_slice(&42u64.to_le_bytes());
-        page[4096..4104].copy_from_slice(b"mydb-fpi");
+        page[4096..4104].copy_from_slice(b"wal-test");
         let payload = WalPayload::full_page_image(path.clone(), 3, page.clone());
         assert!(
             matches!(payload, WalPayload::FullPageImageCompressed { .. }),
@@ -9009,7 +9009,7 @@ mod tests {
     #[test]
     fn wal_commit_round_trips_binlog_reference() {
         let reference = WalBinlogRef {
-            file: "mydb-bin.000001".into(),
+            file: "wodenbase-bin.000001".into(),
             start_pos: 123,
             end_pos: 456,
             gtid: Some("00000000-0000-4000-8000-000000000042:7".into()),
@@ -9470,7 +9470,7 @@ mod tests {
         assert!(err.message().contains("frame checksum mismatch"));
         assert!(err.message().contains(&path.display().to_string()));
         assert!(err.message().contains("offset"));
-        assert!(err.message().contains("MYDB_WAL_FORCE_RECOVER=1"));
+        assert!(err.message().contains("WB_WAL_FORCE_RECOVER=1"));
         assert!(err.message().contains("may lose data"));
     }
 
@@ -9962,7 +9962,7 @@ mod tests {
     #[test]
     fn configurable_write_buffer_environment() {
         for (raw, expected) in [("0", 0), ("4K", 4096), ("1M", 1048576)] {
-            crate::util::env::with_vars(&[("MYDB_WAL_WRITE_BUFFER_BYTES", Some(raw))], || {
+            crate::util::env::with_vars(&[("WB_WAL_WRITE_BUFFER_BYTES", Some(raw))], || {
                 let dir = tempfile::tempdir().unwrap();
                 let log = LogManager::open(dir.path()).unwrap();
                 assert_eq!(log.write_buffer_bytes(), expected);
@@ -9970,7 +9970,7 @@ mod tests {
             });
         }
         for raw in ["-1", "2G", "invalid", "18446744073709551615T"] {
-            crate::util::env::with_vars(&[("MYDB_WAL_WRITE_BUFFER_BYTES", Some(raw))], || {
+            crate::util::env::with_vars(&[("WB_WAL_WRITE_BUFFER_BYTES", Some(raw))], || {
                 let dir = tempfile::tempdir().unwrap();
                 assert!(LogManager::open(dir.path()).is_err());
             });
@@ -9979,7 +9979,7 @@ mod tests {
 
     #[test]
     fn compressed_transaction_batches_preserve_frame_atomicity_and_lsn_links() {
-        std::env::set_var("MYDB_WAL_TXN_COMPRESSION", "1");
+        std::env::set_var("WB_WAL_TXN_COMPRESSION", "1");
         let records = vec![
             WalPayload::BeginTxn { start_scn: 1 },
             WalPayload::FileCreate {
@@ -10020,10 +10020,10 @@ mod tests {
         drop(log);
         let path = segment_path(&crate::storage::naming::system_wal_dir(dir.path()), 1);
         let original = fs::read(&path).unwrap();
-        std::env::set_var("MYDB_WAL_FORCE_RECOVER", "1");
+        std::env::set_var("WB_WAL_FORCE_RECOVER", "1");
         FAIL_COMPRESSED_WAL_DECODE.with(|flag| flag.set(true));
         let scan = scan_segment_with_id(&path, 1, false);
-        std::env::remove_var("MYDB_WAL_FORCE_RECOVER");
+        std::env::remove_var("WB_WAL_FORCE_RECOVER");
         assert!(scan.unwrap_err().is(crate::error::catalog::ER_OUTOFMEMORY));
         assert_eq!(fs::read(&path).unwrap(), original);
         let scan = LogManager::scan(dir.path()).unwrap();
@@ -10720,8 +10720,8 @@ mod tests {
 
     #[test]
     fn bounded_zero_fill_rotates_at_the_prepared_size_and_recovers() {
-        std::env::set_var("MYDB_WAL_ZERO_FILL", "1");
-        std::env::set_var("MYDB_WAL_PREALLOCATE", "1");
+        std::env::set_var("WB_WAL_ZERO_FILL", "1");
+        std::env::set_var("WB_WAL_PREALLOCATE", "1");
         let dir = tempfile::tempdir().unwrap();
         let cap = 32 * 1024 * 1024;
         let log = Arc::new(parking_lot::Mutex::new(open_log_with_segment_cap(
@@ -10778,8 +10778,8 @@ mod tests {
     fn dense_commits_promote_zero_filled_segment_early() {
         // Exercise the policy explicitly on every supported local platform;
         // macOS defaults to reservation-only allocation.
-        std::env::set_var("MYDB_WAL_ZERO_FILL", "1");
-        std::env::set_var("MYDB_WAL_PREALLOCATE", "1");
+        std::env::set_var("WB_WAL_ZERO_FILL", "1");
+        std::env::set_var("WB_WAL_PREALLOCATE", "1");
         let dir = tempfile::tempdir().unwrap();
         let wal_dir = crate::storage::naming::system_wal_dir(dir.path());
         let cap = 1024 * 1024u64;
@@ -11725,7 +11725,7 @@ mod tests {
     }
 
     /// Corrupt a frame in the MIDDLE of a sealed segment (not the tail).
-    /// Default scan must hard-fail 1030; with `MYDB_WAL_FORCE_RECOVER`
+    /// Default scan must hard-fail 1030; with `WB_WAL_FORCE_RECOVER`
     /// set it must truncate at the bad frame and return the clean prefix.
     #[test]
     fn force_recover_truncates_corrupt_mid_stream_frame() {
@@ -11772,7 +11772,7 @@ mod tests {
         std::fs::write(&seg_path, &bytes).unwrap();
 
         // Default: sealed-segment scan (truncate_tail=false) hard-fails.
-        std::env::remove_var("MYDB_WAL_FORCE_RECOVER");
+        std::env::remove_var("WB_WAL_FORCE_RECOVER");
         let err = scan_segment_with_id(&seg_path, 1, false).unwrap_err();
         assert_eq!(err.code(), 1030);
 
@@ -11780,13 +11780,13 @@ mod tests {
         // modifying the source; an active segment is not evidence of a tail tear.
         let err = scan_segment_with_id(&seg_path, 1, true).unwrap_err();
         assert!(err.message().contains("frame checksum mismatch"));
-        assert!(err.message().contains("MYDB_WAL_FORCE_RECOVER=1"));
+        assert!(err.message().contains("WB_WAL_FORCE_RECOVER=1"));
         assert_eq!(std::fs::read(&seg_path).unwrap(), bytes);
 
         // Force-recover: truncate at the bad frame, keep the clean prefix.
-        std::env::set_var("MYDB_WAL_FORCE_RECOVER", "1");
+        std::env::set_var("WB_WAL_FORCE_RECOVER", "1");
         let recovered = scan_segment_with_id(&seg_path, 1, false).unwrap();
-        std::env::remove_var("MYDB_WAL_FORCE_RECOVER");
+        std::env::remove_var("WB_WAL_FORCE_RECOVER");
         // The first 4 records (before the corrupt 5th) survive; the
         // corrupt frame and everything after are discarded.
         assert_eq!(recovered.records.len(), 4);
@@ -12069,7 +12069,7 @@ mod release_report_tests {
         fs::write(&path, &bytes).unwrap();
         for truncate_tail in [false, true] {
             let e = scan_segment(&path, truncate_tail).unwrap_err();
-            assert!(e.message().contains("MYDB_WAL_FORCE_RECOVER=1"), "{e:?}");
+            assert!(e.message().contains("WB_WAL_FORCE_RECOVER=1"), "{e:?}");
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }

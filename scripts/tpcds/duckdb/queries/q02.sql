@@ -1,4 +1,4 @@
--- TPC-DS Query 2 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 2 (adapted for DuckDB from the wodenbase suite)
 with wscs as
  (select sold_date_sk
         ,sales_price

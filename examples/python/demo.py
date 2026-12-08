@@ -16,11 +16,11 @@ def require(condition, message):
 
 def connect():
     connection = pymysql.connect(
-        host=os.getenv("MYDB_HOST", "127.0.0.1"),
-        port=int(os.getenv("MYDB_PORT", "8738")),
-        user=os.getenv("MYDB_USER", "root"),
-        password=os.getenv("MYDB_PASSWORD", "root"),
-        database=os.getenv("MYDB_DB", "test"),
+        host=os.getenv("WB_HOST", "127.0.0.1"),
+        port=int(os.getenv("WB_PORT", "8738")),
+        user=os.getenv("WB_USER", "root"),
+        password=os.getenv("WB_PASSWORD", "root"),
+        database=os.getenv("WB_DB", "test"),
         charset="utf8mb4",
         autocommit=True,
         connect_timeout=5,

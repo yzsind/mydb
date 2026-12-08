@@ -334,10 +334,10 @@ pub(super) fn mark_covering_index_recursive_with_extra(
     }
 }
 
-/// `MYDB_JOIN_OUTPUT_PRUNE` (default on).
+/// `WB_JOIN_OUTPUT_PRUNE` (default on).
 pub(super) fn join_output_prune_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_JOIN_OUTPUT_PRUNE")
+        crate::util::env::var("WB_JOIN_OUTPUT_PRUNE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -345,14 +345,14 @@ pub(super) fn join_output_prune_disabled() -> bool {
     )
 }
 
-/// `MYDB_JOIN_OUTPUT_PRUNE_TOP` (default on): top-level joins also write a projection.
+/// `WB_JOIN_OUTPUT_PRUNE_TOP` (default on): top-level joins also write a projection.
 /// The executor has fused the projection into the stitch (emit helpers clone only the kept
 /// columns; see `HashJoinSpec::emit_joined` / `StreamEmitSlot` in plan.rs), so top-level pruning
 /// no longer pays the historical post-hoc gather (the root cause of TPC-H Q5 +7%) and flips to a net win.
 /// off restores the old "middle levels only" pruning behavior (for differential testing / rollback).
 pub(super) fn join_output_prune_top_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_JOIN_OUTPUT_PRUNE_TOP")
+        crate::util::env::var("WB_JOIN_OUTPUT_PRUNE_TOP")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -514,7 +514,7 @@ pub(super) fn join_prune_walk(
                 // Two cases where the top-level join is not pruned:
                 // * SEMI/ANTI: output rows are probe (scan) rows moved straight through; scan-level
                 //   column pruning already narrowed them, so pruning again is a pure extra subset clone — a net loss.
-                // * `MYDB_JOIN_OUTPUT_PRUNE_TOP=off`: restores the old behavior (back in the era of
+                // * `WB_JOIN_OUTPUT_PRUNE_TOP=off`: restores the old behavior (back in the era of
                 //   executor post-hoc gathers, top-level pruning cost TPC-H Q5 +7%; once the projection was
                 //   fused into the stitch the default flipped to a net win, and off remains only as a differential/rollback switch).
                 *output_projection = None;

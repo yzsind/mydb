@@ -68,4 +68,4 @@ The constant compatibility responses are not evidence that a target account/thre
 exists or is instrumented. Use actual transaction/lock/system views for diagnosis.
 ICU_VERSION reports a pinned compatibility value, not an ICU implementation guarantee.
 VERSION_MAJOR/MINOR/PATCH describe the advertised MySQL compatibility version, not
-the embedded mydb product version.
+the embedded wodenbase product version.

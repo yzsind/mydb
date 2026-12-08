@@ -17,10 +17,10 @@ Arguments, return type, `NULL` behavior, errors, and limitations are identical t
 ## Examples
 
 ```sql
-SELECT LCASE('MyDB');
+SELECT LCASE('Wodenbase');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Related Functions
 

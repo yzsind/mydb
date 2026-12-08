@@ -3,7 +3,7 @@
 //! Previously partition_for_row* sent non-null-safe NULL keys directly to partition 0,
 //! concentrating outer-join NULL rows in one worker's working set.
 //!
-//! MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=on now hashes row ordinals
+//! WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=on now hashes row ordinals
 //! across P partitions. Such NULL keys still never match a bucket;
 //! preserved NULL-key rows receive partition-local NULL extensions, preserving the result multiset.
 //!
@@ -64,14 +64,14 @@ fn diff_run(engine: &StorageQueryEngine, sql: &str) {
     // Force grace partitioning with MAX_BUILD_ROWS=100, below the 300 build rows.
     // Grace routes build/probe through partition_for_row and therefore covers
     // the NULL scattering path.
-    let _max = ScopedEnv::set("MYDB_HASH_JOIN_MAX_BUILD_ROWS", "100");
+    let _max = ScopedEnv::set("WB_HASH_JOIN_MAX_BUILD_ROWS", "100");
 
     // baseline: scatter off
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER", "off");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER", "off");
     let expected = sorted(rows_of(engine, sql));
     drop(_g_off);
 
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER", "on");
     let got = sorted(rows_of(engine, sql));
     assert_eq!(got, expected, "NULL scatter on/off result mismatch: {sql}");
 }

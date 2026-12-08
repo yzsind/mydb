@@ -1,4 +1,4 @@
--- TPC-DS Query 14 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 14 (adapted for PostgreSQL from the wodenbase suite)
 with  cross_items as
  (select i_item_sk ss_item_sk
  from item,

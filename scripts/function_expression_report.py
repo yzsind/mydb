@@ -78,7 +78,7 @@ def render(directory, destination=None):
         "",
         "## 端到端延迟",
         "",
-        "| 用例 | 类别 | 期限s | 串行校验 | 并行校验 | MySQL | mydb 串行 | mydb 度数2 | MySQL/串行 | MySQL/度数2 | 实际 worker |",
+        "| 用例 | 类别 | 期限s | 串行校验 | 并行校验 | MySQL | wodenbase 串行 | wodenbase 度数2 | MySQL/串行 | MySQL/度数2 | 实际 worker |",
         "| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     parallel_rows = []
@@ -174,7 +174,7 @@ def render(directory, destination=None):
                 "",
                 f"## {title}",
                 "",
-                "| 用例 | MySQL | mydb 串行 | mydb 度数2 |",
+                "| 用例 | MySQL | wodenbase 串行 | wodenbase 度数2 |",
                 "| --- | ---: | ---: | ---: |",
             ]
         )
@@ -256,8 +256,8 @@ def render(directory, destination=None):
         "## 构建与数据身份",
         "",
         f"- Source commit：`{provenance.get('source_commit','unknown')}`；包含当时工作区改动，源码快照 SHA-256：`{provenance.get('source_tree_sha256','unknown')}`。",
-        f"- mydb binary SHA-256：`{context.get('mydb_binary_sha256')}`；协议 worker SHA-256：`{context.get('worker_sha256')}`。",
-        f"- 平台：`{context.get('machine')}`；两种 mydb 模式为同一个 release 二进制。",
+        f"- wodenbase binary SHA-256：`{context.get('wb_binary_sha256')}`；协议 worker SHA-256：`{context.get('worker_sha256')}`。",
+        f"- 平台：`{context.get('machine')}`；两种 wodenbase 模式为同一个 release 二进制。",
         "- 数据由统一 ID 规则生成；DECIMAL 和 DOUBLE 使用精确八分之一倍数。初始 10 秒预检的百万行全列（含标准 WKB）均匹配，证据见 initial-data-validation.json；1 秒阶段的宽行基线超时，未声称该阶段完成全列校验。重启后的指纹证据见 restart-data-verification.json。",
         "- 本机其他应用和已有数据库实例保持运行；未设置 CPU 亲和性或操作系统硬内存上限。重复测量不能消除所有调度、温度和缓存影响。",
         "",
@@ -313,13 +313,13 @@ def render(directory, destination=None):
                 "",
                 "按端到端中位数排序，未检验统计显著性；常量折叠、嵌套包装和各类函数的工作量说明见完整用例表。",
                 "",
-                "| 用例 | mydb 模式 | 期限s | MySQL ms | mydb ms | MySQL/mydb |",
+                "| 用例 | wodenbase 模式 | 期限s | MySQL ms | wodenbase ms | MySQL/wodenbase |",
                 "| --- | --- | ---: | ---: | ---: | ---: |",
             ]
         )
-        for ratio, identifier, name, mysql, mydb, budget in rows:
+        for ratio, identifier, name, mysql, wodenbase, budget in rows:
             extra.append(
-                f"| {identifier} | {name} | {budget} | {mysql:.3f} | {mydb:.3f} | {ratio:.3f} |"
+                f"| {identifier} | {name} | {budget} | {mysql:.3f} | {wodenbase:.3f} | {ratio:.3f} |"
             )
     extra.extend(
         [

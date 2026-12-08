@@ -384,10 +384,10 @@ fn drop_column_rebuilds_partitioned_primary_and_covering_typed_indexes() {
 
 #[test]
 fn drop_column_crash_child() {
-    let Ok(phase) = std::env::var("MYDB_DROP_COLUMN_CRASH_PHASE") else {
+    let Ok(phase) = std::env::var("WB_DROP_COLUMN_CRASH_PHASE") else {
         return;
     };
-    let directory = std::env::var("MYDB_DROP_COLUMN_CRASH_DIR").unwrap();
+    let directory = std::env::var("WB_DROP_COLUMN_CRASH_DIR").unwrap();
     let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&directory)));
     engine.execute("CREATE TABLE t(id INT AUTO_INCREMENT PRIMARY KEY,a INT,b INT,UNIQUE ab(a,b),INDEX ba(b,a))").unwrap();
     engine
@@ -419,7 +419,7 @@ fn drop_column_crash_child() {
     if phase == "mid_cleanup" {
         hook.release();
         ddl.join().unwrap();
-        std::env::set_var("MYDB_RECYCLEBIN_TEST_CRASH", "after_file_delete");
+        std::env::set_var("WB_RECYCLEBIN_TEST_CRASH", "after_file_delete");
         engine
             .database()
             .maintain_catalog_retirements_until(|| false)
@@ -439,8 +439,8 @@ fn drop_column_recovers_before_and_after_catalog_commit() {
                 "engine::executor::tests::online_drop_column::drop_column_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_DROP_COLUMN_CRASH_PHASE", phase)
-            .env("MYDB_DROP_COLUMN_CRASH_DIR", dir.path())
+            .env("WB_DROP_COLUMN_CRASH_PHASE", phase)
+            .env("WB_DROP_COLUMN_CRASH_DIR", dir.path())
             .output()
             .unwrap();
         assert_eq!(

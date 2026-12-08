@@ -1,4 +1,4 @@
-//! End-to-end regressions for doc_old/executor-bugs-audit.md.
+//! End-to-end SQL executor correctness regressions.
 use super::*;
 fn run(setup: &[&str], sql: &str, expected: &[&[&str]]) {
     std::fs::create_dir_all("/tmp/mydb").unwrap();

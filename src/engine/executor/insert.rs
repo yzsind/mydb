@@ -92,7 +92,7 @@ pub(crate) fn column_read_backfill_default(column: &crate::storage::ColumnSchema
 
 /// True when the session is in strict sql_mode for DML coercion. Same
 /// posture as the storage-layer numeric/temporal coercion (`STRICT_*` set,
-/// or an empty/unset sql_mode = mydb's strict default); only an explicit
+/// or an empty/unset sql_mode = wodenbase's strict default); only an explicit
 /// non-strict sql_mode relaxes it.
 fn insert_strict_mode() -> bool {
     let bits = crate::engine::expr::session_temporal_sql_mode_bits();
@@ -1494,9 +1494,9 @@ fn execute_insert_from_select_stream(
 /// the serial path — expanding coverage is cheap; a wrong parallel admission
 /// is a correctness bug.
 ///
-/// `MYDB_INSERT_SELECT_PARALLEL=0` is a global kill-switch and differential
-/// oracle. `MYDB_INSERT_SELECT_PARALLEL_MIN_DEGREE=<N>` overrides the default
-/// derived from `MYDB_PARALLEL_DEGREE`.
+/// `WB_INSERT_SELECT_PARALLEL=0` is a global kill-switch and differential
+/// oracle. `WB_INSERT_SELECT_PARALLEL_MIN_DEGREE=<N>` overrides the default
+/// derived from `WB_PARALLEL_DEGREE`.
 fn insert_select_parallel_gate(
     db: &Arc<Database>,
     session: &SessionContext,
@@ -1509,7 +1509,7 @@ fn insert_select_parallel_gate(
     if !insert_strict_mode() || !crate::engine::expr::session_explicit_defaults_for_timestamp() {
         return None;
     }
-    if crate::util::env::var("MYDB_INSERT_SELECT_PARALLEL")
+    if crate::util::env::var("WB_INSERT_SELECT_PARALLEL")
         .map(|v| v == "0")
         .unwrap_or(false)
     {
@@ -1604,13 +1604,13 @@ fn insert_select_parallel_gate(
         return None;
     }
     // Ceiling on worker count. Default follows the general parallel-query
-    // degree; MYDB_INSERT_SELECT_PARALLEL_MIN_DEGREE overrides if set.
-    let base = crate::util::env::var("MYDB_PARALLEL_DEGREE")
+    // degree; WB_INSERT_SELECT_PARALLEL_MIN_DEGREE overrides if set.
+    let base = crate::util::env::var("WB_PARALLEL_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(2)
         .max(1);
-    let cap = crate::util::env::var("MYDB_INSERT_SELECT_PARALLEL_MIN_DEGREE")
+    let cap = crate::util::env::var("WB_INSERT_SELECT_PARALLEL_MIN_DEGREE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(base)
@@ -2494,19 +2494,19 @@ fn ignore_data_error(error: &QueryError) -> bool {
 }
 
 /// Record a swallowed-by-IGNORE error: surface a SQL warning to the
-/// client and bump `dml_ignore_warnings` for SHOW ENGINE MYDB STATUS.
+/// client and bump `dml_ignore_warnings` for SHOW ENGINE WB STATUS.
 fn record_ignore_warning(db: &Arc<Database>, err: &QueryError) {
     crate::engine::api::push_statement_condition(crate::error::ConditionLevel::Warning, &err);
     db.dml_stats().record_ignore_warning();
 }
 
-/// `MYDB_REPLACE_PROBE_FIRST` (default on). When on, REPLACE probes the
+/// `WB_REPLACE_PROBE_FIRST` (default on). When on, REPLACE probes the
 /// unique indexes up-front and deletes conflicts before a single INSERT,
 /// instead of speculatively inserting and catching 1062. Probing first avoids
 /// burning an AUTO_INCREMENT value and a wasted heap write on every conflicting
 /// REPLACE. `=0` restores the pure speculative path as a differential oracle.
 pub(super) fn replace_probe_first() -> bool {
-    match crate::util::env::var("MYDB_REPLACE_PROBE_FIRST") {
+    match crate::util::env::var("WB_REPLACE_PROBE_FIRST") {
         Ok(v) => !matches!(v.trim(), "0" | "off" | "false" | "no"),
         Err(_) => true,
     }
@@ -2532,7 +2532,7 @@ const BATCH_ODKU_MAX_ROWS: usize = 16 * 1024;
 const BATCH_ODKU_MAX_LOW_YIELD_PROBES: usize = 2;
 
 fn batch_odku_enabled() -> bool {
-    match crate::util::env::var("MYDB_BATCH_ODKU") {
+    match crate::util::env::var("WB_BATCH_ODKU") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "off" | "false" | "no"

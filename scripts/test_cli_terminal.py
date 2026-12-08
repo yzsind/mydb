@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     'cli_acceptance', Path(__file__).resolve().parents[1]
-    / 'clients/mydb-cli/tests/acceptance.py')
+    / 'clients/wodenbase-cli/tests/acceptance.py')
 acceptance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(acceptance)
 

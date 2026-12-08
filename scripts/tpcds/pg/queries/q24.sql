@@ -1,4 +1,4 @@
--- TPC-DS Query 24 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 24 (adapted for PostgreSQL from the wodenbase suite)
 with ssales as
 (select c_last_name
       ,c_first_name

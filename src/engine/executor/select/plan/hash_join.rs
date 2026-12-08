@@ -1013,7 +1013,7 @@ pub(super) fn execute_hash_join_from_rows(
 
     // Account the in-memory build (rows + bucket index + bloom) against
     // the per-query / process `MemBudget` umbrella so N concurrent joins
-    // — each holding up to `MYDB_HASH_JOIN_MEM_LIMIT_MB` — collectively
+    // — each holding up to `WB_HASH_JOIN_MEM_LIMIT_MB` — collectively
     // honour `process_mem_limit_bytes()`. A build that doesn't fit the
     // budget spills to grace alongside the oversized-build case
     // (graceful, disk-bound) instead of erroring. SEMI/ANTI may exceed the
@@ -1056,7 +1056,7 @@ pub(super) fn execute_hash_join_from_rows(
     let budget_ok = build_charge_guard.is_some();
 
     // WS-P0-2: WorkAreaManager integration. Beyond the per-query mem_budget, build
-    // bytes also enter the global PGA arbiter pool (`MYDB_EXECUTOR_MEMORY_TARGET`) so N
+    // bytes also enter the global PGA arbiter pool (`WB_EXECUTOR_MEMORY_TARGET`) so N
     // concurrent hash joins globally respect the executor memory target — hash join shares that pool with sort /
     // hash_agg / distinct. A returned `SpillHint::Spill` → switches to grace on the same
     // path as a mem_budget failure (grace then does its own independent accounting).
@@ -1097,7 +1097,7 @@ pub(super) fn execute_hash_join_from_rows(
                     return Err(err);
                 }
                 return Err(error(crate::error::catalog::ER_UNKNOWN_ERROR,
-                    "hash join build side exceeds MYDB_HASH_JOIN_MEM_LIMIT_MB / MYDB_HASH_JOIN_MAX_BUILD_ROWS",
+                    "hash join build side exceeds WB_HASH_JOIN_MEM_LIMIT_MB / WB_HASH_JOIN_MAX_BUILD_ROWS",
                 ));
             }
             // Prefer the Grace hash join (hash-partition into disk temp files, run each partition independently).
@@ -1563,7 +1563,7 @@ pub(super) fn try_execute_streaming_semi_anti_keyset_join(
         join_type,
         crate::parser::JoinType::Semi | crate::parser::JoinType::Anti
     ) || residual.is_some()
-        || !crate::util::env::var("MYDB_HASH_SEMI_STREAM_KEYSET")
+        || !crate::util::env::var("WB_HASH_SEMI_STREAM_KEYSET")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
             .unwrap_or(false)
         || null_safe.iter().any(|&v| v)
@@ -2496,7 +2496,7 @@ pub(super) fn execute_typed_hash_join<C: TypedIntKeyCodec>(
 /// `do_in_memory_hash_join_int`); `GenChained` = the chained layout of the ValueKey bucket table
 /// (A4, default): bucket values are a fixed 8 bytes (head,tail), duplicate keys need zero heap
 /// allocations, and the row-number chain lives on the `next` array; `Gen` = the original SmallVec bucket table
-/// (the fallback when `MYDB_HASH_JOIN_CHAINED_LAYOUT=off`, kept for differential testing).
+/// (the fallback when `WB_HASH_JOIN_CHAINED_LAYOUT=off`, kept for differential testing).
 pub(in crate::engine::executor::select) enum JoinBuckets {
     Gen(hashbrown::HashMap<HashJoinKey, smallvec::SmallVec<[usize; 1]>, ahash::RandomState>),
     GenChained {
@@ -2567,11 +2567,11 @@ impl JoinBuckets {
     }
 }
 
-/// A4 switch: default on. `MYDB_HASH_JOIN_CHAINED_LAYOUT=off|0|false|no` falls back to
+/// A4 switch: default on. `WB_HASH_JOIN_CHAINED_LAYOUT=off|0|false|no` falls back to
 /// the SmallVec bucket layout (for differential testing).
 pub(in crate::engine::executor::select) fn hash_join_chained_layout_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_CHAINED_LAYOUT")
+        crate::util::env::var("WB_HASH_JOIN_CHAINED_LAYOUT")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -2666,10 +2666,10 @@ impl AdaptiveBloomSampler {
     }
 }
 
-/// `MYDB_HASH_JOIN_BLOOM_ADAPTIVE` (default on).
+/// `WB_HASH_JOIN_BLOOM_ADAPTIVE` (default on).
 pub(super) fn hash_join_bloom_adaptive_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_BLOOM_ADAPTIVE")
+        crate::util::env::var("WB_HASH_JOIN_BLOOM_ADAPTIVE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3057,7 +3057,7 @@ pub(super) fn do_in_memory_hash_join(
         }
     }
 
-    // Bloom filter: built when build rows <= MYDB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS.
+    // Bloom filter: built when build rows <= WB_HASH_JOIN_BLOOM_MAX_BUILD_ROWS.
     // Bucket construction goes through the shared `build_join_buckets` (the int specialization was already tried
     // above, so generic mode is forced here), and the A4 chained layout applies accordingly.
     let (buckets, mut bloom) = build_join_buckets(
@@ -3202,16 +3202,16 @@ pub(super) fn do_in_memory_hash_join(
 }
 
 pub(super) fn hash_join_parallel_probe_disabled() -> bool {
-    crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_DISABLE")
+    crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_DISABLE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
 }
 
-/// A1 switch: default on. `MYDB_HASH_JOIN_RESIDUAL_PRECHECK=off|0|false|no` falls back to
+/// A1 switch: default on. `WB_HASH_JOIN_RESIDUAL_PRECHECK=off|0|false|no` falls back to
 /// the old "concatenate first, then evaluate" path (for differential testing).
 pub(in crate::engine::executor::select) fn hash_join_residual_precheck_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_RESIDUAL_PRECHECK")
+        crate::util::env::var("WB_HASH_JOIN_RESIDUAL_PRECHECK")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3220,12 +3220,12 @@ pub(in crate::engine::executor::select) fn hash_join_residual_precheck_disabled(
 }
 
 /// WS-P0-3 switch: whether streaming-inner takes residuals. Default off (residual support on);
-/// `MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE=1|on|true|yes` restores the old
+/// `WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE=1|on|true|yes` restores the old
 /// "bail to the materialize path on any residual" behavior (emergency fallback / differential testing).
 #[inline]
 pub(super) fn streaming_inner_residual_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE")
+        crate::util::env::var("WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3239,7 +3239,7 @@ pub(super) fn streaming_inner_residual_disabled() -> bool {
 #[inline]
 pub(super) fn parallel_probe_build_preserved_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE")
+        crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_BUILD_PRESERVED_DISABLE")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3248,11 +3248,11 @@ pub(super) fn parallel_probe_build_preserved_disabled() -> bool {
 }
 
 /// Hash join integrates with the `WorkAreaManager` PGA arbiter by default, sharing the query-level
-/// executor memory pool with sort/hash_agg/distinct. `MYDB_HASH_JOIN_WORK_AREA=off` is only a compatibility escape hatch;
+/// executor memory pool with sort/hash_agg/distinct. `WB_HASH_JOIN_WORK_AREA=off` is only a compatibility escape hatch;
 /// even when disabled, the query-level `mem_budget` hard quota still applies.
 #[inline]
 pub(in crate::engine::executor::select) fn hash_join_work_area_disabled() -> bool {
-    let v = crate::util::env::var("MYDB_HASH_JOIN_WORK_AREA")
+    let v = crate::util::env::var("WB_HASH_JOIN_WORK_AREA")
         .unwrap_or_default()
         .to_ascii_lowercase();
     matches!(v.as_str(), "0" | "off" | "false" | "no")
@@ -3262,7 +3262,7 @@ pub(in crate::engine::executor::select) fn hash_join_work_area_disabled() -> boo
 /// generic `ValueKey` implementation as the differential oracle.
 pub(in crate::engine::executor::select) fn hash_join_typed_key_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_TYPED_KEY")
+        crate::util::env::var("WB_HASH_JOIN_TYPED_KEY")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3272,7 +3272,7 @@ pub(in crate::engine::executor::select) fn hash_join_typed_key_disabled() -> boo
 
 /// Explicitly configured row-count cap (legacy GUC compatibility); when unset, the byte cap applies instead.
 pub(super) fn hash_join_parallel_probe_max_build_rows_opt() -> Option<usize> {
-    crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_ROWS")
+    crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_ROWS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
 }
@@ -3281,14 +3281,14 @@ pub(super) fn hash_join_parallel_probe_max_build_rows_opt() -> Option<usize> {
 /// L2 scale) — a fixed 8192 rows was too conservative for narrow builds. When the legacy
 /// `..._MAX_BUILD_ROWS` is set, the row-count rule still applies.
 pub(in crate::engine::executor::select) fn hash_join_parallel_probe_max_build_bytes() -> u64 {
-    crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_BYTES")
+    crate::util::env::var("WB_HASH_JOIN_PARALLEL_PROBE_MAX_BUILD_BYTES")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(8 * 1024 * 1024)
 }
 
 pub(super) fn hash_join_streaming_inner_disabled() -> bool {
-    crate::util::env::var("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE")
+    crate::util::env::var("WB_HASH_JOIN_STREAMING_INNER_DISABLE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"))
         .unwrap_or(false)
 }
@@ -3451,7 +3451,7 @@ pub(super) fn try_execute_streaming_inner_hash_join(
         return Ok(None);
     }
     // WS-P0-3: residual can now be wired in (`JoinedResidualPre::compile_streaming` +
-    // `eval_pair_streaming`). `MYDB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE`
+    // `eval_pair_streaming`). `WB_HASH_JOIN_STREAMING_INNER_RESIDUAL_DISABLE`
     // restores the old "bail on any residual" behavior (emergency fallback); default off.
     let streaming_residual_disabled = streaming_inner_residual_disabled();
     if residual.is_some() && streaming_residual_disabled {
@@ -3740,7 +3740,7 @@ pub(super) fn try_execute_streaming_inner_hash_join(
     let effective_degree = worker_count.max(1) as u32;
     // Record that we're running N parallel page-partitions, matching the
     // existing parallel-hash-join observability hook so tests / SHOW
-    // ENGINE MYDB STATUS still see this code path advance the counter.
+    // ENGINE WB STATUS still see this code path advance the counter.
     if effective_degree > 1 {
         record_hash_join_parallel_partitions(effective_degree as u64);
     }
@@ -5123,7 +5123,7 @@ pub(super) fn try_execute_hash_semi_anti_build_keyset(
         return Ok(None);
     }
 
-    let max_keys = crate::util::env::var("MYDB_HASH_SEMI_KEYSET_MAX_KEYS")
+    let max_keys = crate::util::env::var("WB_HASH_SEMI_KEYSET_MAX_KEYS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
@@ -5440,7 +5440,7 @@ pub(super) fn inject_runtime_filters_from_hash_build_inner(
             ..
         } => {
             let disabled = matches!(
-                crate::util::env::var("MYDB_HASH_JOIN_INLJ_RIGHT_RUNTIME_FILTER")
+                crate::util::env::var("WB_HASH_JOIN_INLJ_RIGHT_RUNTIME_FILTER")
                     .unwrap_or_default()
                     .to_ascii_lowercase()
                     .as_str(),
@@ -5724,7 +5724,7 @@ pub(super) fn execute_hash_join_parallel(
 /// and run an independent in-memory hash join per partition. Same-hash rows always land in the same partition, so the outer
 /// join "unmatched NULL-extension" completes independently within each partition without duplication.
 ///
-/// The temp directory lives under `<MYDB_DATA_DIR>/tmp/hashjoin-<pid>-<seq>/` and is cleaned up automatically by an RAII guard.
+/// The temp directory lives under `<WB_DATA_DIR>/tmp/hashjoin-<pid>-<seq>/` and is cleaned up automatically by an RAII guard.
 /// If recursion reaches `grace_max_depth` still over the threshold, run the bounded chunked hash join (or
 /// raise an error in fallback=error mode).
 pub(super) fn execute_grace_hash_join(
@@ -5778,7 +5778,7 @@ pub(super) fn execute_grace_hash_join(
     let mut probe_writers = LazyPartitionWriterPool::new(tmp.path(), "probe", p, tmp.charger(), 16);
 
     // Route and write. WS-P0-4: NULL keys are hash-scattered by row ordinal across the P partitions (semantics unchanged;
-    // NULL keys never hit the bucket table, and the outer preserved side NULL-extends independently per partition); `MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=off`
+    // NULL keys never hit the bucket table, and the outer preserved side NULL-extends independently per partition); `WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=off`
     // falls back to the old "NULL → partition 0" behavior (differential testing).
     for (idx, row) in build_rows.iter().enumerate() {
         let pi = partition_for_grace_row(
@@ -6183,7 +6183,7 @@ pub(super) fn partition_for_grace_row(
 
 /// WS-2/3a: batch partition-id computation. With enough rows and a compiled key plan (pure field access,
 /// no expression evaluation → no session-context dependency) the work runs chunk-parallel; otherwise serial row by row.
-/// `MYDB_HASH_JOIN_PARALLEL_SCATTER=off` forces serial (for differential testing).
+/// `WB_HASH_JOIN_PARALLEL_SCATTER=off` forces serial (for differential testing).
 #[cfg(not(test))]
 pub(super) const PARALLEL_SCATTER_MIN_ROWS: usize = 32_768;
 #[cfg(test)]
@@ -6253,10 +6253,10 @@ pub(super) fn compute_partition_ids(
     Ok(pids)
 }
 
-/// `MYDB_HASH_JOIN_PARALLEL_SCATTER` (default on).
+/// `WB_HASH_JOIN_PARALLEL_SCATTER` (default on).
 pub(super) fn hash_join_parallel_scatter_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_SCATTER")
+        crate::util::env::var("WB_HASH_JOIN_PARALLEL_SCATTER")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -6264,7 +6264,7 @@ pub(super) fn hash_join_parallel_scatter_disabled() -> bool {
     )
 }
 
-/// WS-P0-4 switch: default on. `MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=off|0|false|no`
+/// WS-P0-4 switch: default on. `WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER=off|0|false|no`
 /// falls back to the old "NULL-key rows land in partition 0" behavior (differential testing / emergency fallback).
 ///
 /// Semantics unchanged: a non-null-safe NULL key still never hits the bucket table. The switch only decides the
@@ -6274,7 +6274,7 @@ pub(super) fn hash_join_parallel_scatter_disabled() -> bool {
 #[inline]
 pub(super) fn hash_join_parallel_null_key_scatter_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER")
+        crate::util::env::var("WB_HASH_JOIN_PARALLEL_NULL_KEY_SCATTER")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),

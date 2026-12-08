@@ -1,34 +1,34 @@
 # Startup Config File
 
-mydb reads a single startup config file only when `--config` is passed explicitly:
+wodenbase reads a single startup config file only when `--config` is passed explicitly:
 
 ```bash
-mydb --config /etc/mydb/mydb.cnf
+wodenbase --config /etc/wodenbase/wodenbase.cnf
 ```
 
-When this option is not specified, startup behavior is unchanged. mydb does not
+When this option is not specified, startup behavior is unchanged. wodenbase does not
 automatically scan `/etc/my.cnf`, the user's home directory, or the data directory,
 and it does not support `!include`, `!includedir`, `--defaults-file`, group suffixes,
 or `print-defaults`.
 
 The default MySQL protocol port is `8738`. Override it with `--port`,
-`MYDB_PORT`, or the `port` config option.
+`WB_PORT`, or the `port` config option.
 
 ## Startup Log
 
-Startup output begins with the MyDB product version, MySQL compatibility
+Startup output begins with the wodenbase product version, MySQL compatibility
 version, build date, and ASCII banner. The complete server version string is
-also available with `mydb --version` or `mydb -V` without starting the server.
+also available with `wodenbase --version` or `wodenbase -V` without starting the server.
 
 By default, startup reports one recovery summary followed by the MySQL listening
 address, total server startup time, TLS mode, binary logging state, and slow SQL
-threshold. The final startup line is `mydb startup complete; ready for connections`.
+threshold. The final startup line is `wodenbase startup complete; ready for connections`.
 The total server startup time includes configuration, authentication
 initialization, storage recovery, replication initialization, and TLS setup up to
 the point where the MySQL accept loop is about to start.
 
-Set `startup_log_detail=debug` in `[mydb]`, or
-`MYDB_STARTUP_LOG_DETAIL=debug`, to include WAL scan, REDO/UNDO phase, zone summary,
+Set `startup_log_detail=debug` in `[wodenbase]`, or
+`WB_STARTUP_LOG_DETAIL=debug`, to include WAL scan, REDO/UNDO phase, zone summary,
 engine initialization, and binary log initialization diagnostics. The default is
 `summary`; other values are rejected. Detailed lines carry a `[debug]` prefix.
 The `engine_init` timing covers database initialization and is distinct from
@@ -42,8 +42,8 @@ in both modes.
 ## Format
 
 The file must be UTF-8 and use MySQL-style INI syntax. The server reads the
-`[mysqld]` and `[mydb]` groups and ignores other groups such as `[client]`. The
-`[mydb]` result always overrides `[mysqld]`, regardless of the order in which the
+`[mysqld]` and `[wodenbase]` groups and ignores other groups such as `[client]`. The
+`[wodenbase]` result always overrides `[mysqld]`, regardless of the order in which the
 two groups appear in the file; within a group, the last assignment of an option
 wins.
 
@@ -52,8 +52,8 @@ wins.
 port = 8738
 max_allowed_packet = 128M
 
-[mydb]
-data_dir = /var/lib/mydb
+[wodenbase]
+data_dir = /var/lib/wodenbase
 durability = strict
 memory_target = 4G
 buffer_pool_small_scan_pct = 20
@@ -68,10 +68,10 @@ general_log = OFF
 - Byte sizes accept the `K`, `M`, `G`, and `T` binary suffixes; plain numbers with
   explicit units such as `_ms`, `_us`, and `_mb` are still interpreted according
   to the unit in their name.
-- Relative paths are resolved against the working directory where mydb is
+- Relative paths are resolved against the working directory where wodenbase is
   started, not the directory containing the config file.
 
-An unknown option, or an option that cannot be set at startup, in `[mydb]` blocks
+An unknown option, or an option that cannot be set at startup, in `[wodenbase]` blocks
 startup so that misspelled options are not silently ignored. An unsupported MySQL
 option in `[mysqld]` only produces a warning with the file line number, which
 eases incremental migration of existing configurations. Test, benchmark,
@@ -80,13 +80,13 @@ file.
 
 ## Logical replication credentials and write protection
 
-Configuring a MySQL replication channel enables `mydb_replica_read_only` by
+Configuring a MySQL replication channel enables `wb_replica_read_only` by
 default, even before `START REPLICA`. This protects replica data from local
 writes, including writes by root. If the channel is being staged on a writable
-server, explicitly run `SET GLOBAL mydb_replica_read_only = OFF`. Stopping
+server, explicitly run `SET GLOBAL wb_replica_read_only = OFF`. Stopping
 replication alone does not promise to clear this setting.
 
-Channel metadata contains the source password. On Unix, mydb creates private
+Channel metadata contains the source password. On Unix, wodenbase creates private
 replication directories (0700) and channel files (0600), rejects symbolic-link
 channel files, and refuses to load files readable by other users. Protect
 backups and copies of these files with the same permissions. Channel passwords
@@ -96,16 +96,16 @@ Writable startup verifies metadata directory permissions before recovery.
 Server-owned data-root and `system` directories have group/other write bits
 removed; private replication directories are secured to `0700`. Permission
 changes must actually take effect. Wrong ownership and unsafe credential files
-remain errors. See [Running MyDB on WSL](wsl.md) for Windows-mounted drives,
+remain errors. See [Running wodenbase on WSL](wsl.md) for Windows-mounted drives,
 DrvFS `metadata`, and troubleshooting.
 
 ## Connection Reactors
 
-`tokio_workers` (`MYDB_TOKIO_WORKERS`) sets the number of connection reactors
+`tokio_workers` (`WB_TOKIO_WORKERS`) sets the number of connection reactors
 at startup, in the range 1..1024. It is a config/environment option, not a CLI
 flag. By default, the reactor count is four times the available CPU parallelism,
 with a minimum of 16.
-On Linux, `tokio_affinity=auto` (`MYDB_TOKIO_AFFINITY`, the default) assigns
+On Linux, `tokio_affinity=auto` (`WB_TOKIO_AFFINITY`, the default) assigns
 one allowed CPU to each reactor when the reactor count fits the calling
 thread's effective CPU affinity mask and CPU quota. Sparse CPU masks and cgroup restrictions
 are respected. Oversubscribed pools and other platforms retain scheduler-managed
@@ -120,11 +120,11 @@ With automatic transaction admission, a prepared transaction finishing on a
 blocking worker can return its execution permit after releasing its row locks.
 It first reserves a completion slot from the remaining blocking worker budget.
 The combined budget leaves capacity for a lock-releasing worker. An explicit
-`MYDB_TXN_ADMISSION` limit applies through transaction completion.
+`WB_TXN_ADMISSION` limit applies through transaction completion.
 
 ## TLS
 
-MyDB supports TLS 1.2 and TLS 1.3. The SQL server uses rustls with the AWS-LC
+wodenbase supports TLS 1.2 and TLS 1.3. The SQL server uses rustls with the AWS-LC
 crypto provider, enabling the standardized TLS 1.3 hybrid key exchange group
 `X25519MLKEM768` (X25519 combined with ML-KEM-768). Classical X25519, P-256,
 and P-384 key exchange remain available for existing TLS 1.2/1.3 clients. No
@@ -164,17 +164,17 @@ For a stable server identity, install a CA-signed PEM certificate chain and its
 matching PEM private key, then add these options to the server's config file:
 
 ```ini
-[mydb]
+[wodenbase]
 ssl_mode = auto
-ssl_cert = /etc/mydb/server-cert.pem
-ssl_key = /etc/mydb/server-key.pem
+ssl_cert = /etc/wodenbase/server-cert.pem
+ssl_key = /etc/wodenbase/server-key.pem
 require_secure_transport = ON
 ```
 
 Make the key readable only by the server account and restart the server with
 `--config`. Both `ssl_cert` and `ssl_key` must be supplied together; configuring
 only one fails startup. CLI equivalents are `--ssl-cert` and `--ssl-key`;
-environment equivalents are `MYDB_SSL_CERT` and `MYDB_SSL_KEY`.
+environment equivalents are `WB_SSL_CERT` and `WB_SSL_KEY`.
 
 Connect with a hostname covered by the certificate and the issuing CA:
 
@@ -234,8 +234,8 @@ The override order from lowest to highest is:
 
 1. Built-in defaults;
 2. The `[mysqld]` group of the config file;
-3. The `[mydb]` group of the config file;
-4. Existing `MYDB_*` process environment variables;
+3. The `[wodenbase]` group of the config file;
+4. Existing `WB_*` process environment variables;
 5. Command line arguments;
 6. Supported persisted global variables in
    `<data_dir>/system/mysqld-auto.cnf`.
@@ -249,7 +249,7 @@ system variables can be changed with `SET GLOBAL` and persisted with
 `SET PERSIST_ONLY`, and `RESET PERSIST` and should not be edited by hand.
 
 The config file may contain initialization passwords, replication passwords, or
-private key paths. On Unix, mydb refuses to start if the config file allows group
+private key paths. On Unix, wodenbase refuses to start if the config file allows group
 or other writes; it is recommended to be owned by the service account with mode
 `0600`.
 
@@ -257,11 +257,11 @@ or other writes; it is recommended to be owned by the service account with mode
 
 Disk pressure protection is enabled by default for persistent read-write
 instances on Linux and macOS. `disk_recovery_reserve_bytes`
-(`MYDB_DISK_RECOVERY_RESERVE_BYTES`) defaults to 1 GiB (`1073741824` bytes).
+(`WB_DISK_RECOVERY_RESERVE_BYTES`) defaults to 1 GiB (`1073741824` bytes).
 Set a positive byte count to override the reserve size, or set it to `0` to
 disable protection and release any existing reserve at startup. The data and
 WAL directories must share a filesystem that supports physical file allocation.
-`disk_write_min_free_bytes` (`MYDB_DISK_WRITE_MIN_FREE_BYTES`) defaults to
+`disk_write_min_free_bytes` (`WB_DISK_WRITE_MIN_FREE_BYTES`) defaults to
 two WAL segments plus 32 MiB. An explicit value must cover at least one
 WAL segment plus 32 MiB.
 
@@ -273,7 +273,7 @@ Writing resumes above the low watermark by an additional one eighth
 of the watermark, with a minimum gap of 4 MiB.
 
 An idle administrator session can purge a single recycle-bin entry or
-permanently drop a single table with `SET SESSION mydb_recyclebin = OFF`.
+permanently drop a single table with `SET SESSION wb_recyclebin = OFF`.
 Existing privileges and locks apply.
 The cleanup must fit in the available space after accounting for dirty pages.
 Wait for active writers to finish before retrying a rejected cleanup.
@@ -298,8 +298,8 @@ and index rebuilding. Concurrent external writes, filesystem quotas that the
 available-space probe cannot observe, and allocations that outgrow the
 configured headroom can still exhaust the disk. Existing fail-stop and WAL
 recovery rules apply to storage failures. Inspect
-`Mydb_disk_write_limited`, `Mydb_disk_available_bytes`, and
-`Mydb_disk_recovery_reserve_armed` with `SHOW GLOBAL STATUS`.
+`Wb_disk_write_limited`, `Wb_disk_available_bytes`, and
+`Wb_disk_recovery_reserve_armed` with `SHOW GLOBAL STATUS`.
 
 ### Shutdown, Corruption Recovery, and Replication Initialization
 
@@ -327,7 +327,7 @@ can close immediately.
   connection draining or the final checkpoint. If these signals arrive after SQL
   `SHUTDOWN` / `RESTART` initiated the shutdown, they neither force an exit nor
   change the planned operation.
-- `MYDB_SHUTDOWN_TIMEOUT_MS` controls the foreground connection drain wait
+- `WB_SHUTDOWN_TIMEOUT_MS` controls the foreground connection drain wait
   (default 60000 ms, i.e. 60 seconds; 0 skips it). On expiry, sessions are
   canceled and the same duration (at least 1000 ms) is waited for rollback to
   finish; if still unfinished, the process force-exits non-zero, cancels the
@@ -341,17 +341,17 @@ can close immediately.
   directory or PATH at startup. If the path cannot be determined, error 3707 is
   returned before accepting the shutdown request.
 - `RESTART` does not inherit the one-shot environment variables
-  `MYDB_WAL_FORCE_RECOVER`, `MYDB_UNDO_FORCE_RECOVER`, or `MYDB_REPAIR_ROLE`.
+  `WB_WAL_FORCE_RECOVER`, `WB_UNDO_FORCE_RECOVER`, or `WB_REPAIR_ROLE`.
   Regular configuration environment variables are still inherited.
 - On Windows, foreground `RESTART` launches the same executable with the same
   arguments, working directory, environment, and standard streams after the
   graceful shutdown sequence. The replacement has a new PID and waits for the
-  old process to release the data-directory lock. Set `MYDB_RESTART_DISABLE=1`
+  old process to release the data-directory lock. Set `WB_RESTART_DISABLE=1`
   when an external supervisor owns process replacement. Native Windows Service
   registration and SCM lifecycle handling are not implemented.
 - By default, startup is refused when the middle of the WAL is corrupted but
   record frames remain beyond it; the original is not truncated. Explicitly
-  setting `MYDB_WAL_FORCE_RECOVER=1` allows lossy recovery, saving
+  setting `WB_WAL_FORCE_RECOVER=1` allows lossy recovery, saving
   `*.log.force-recover-<pid>-<offset>.bak` in the same directory before
   truncating and logging the discarded byte range. This option cannot recover
   already-corrupted transactions and is not suitable for permanent configuration.
@@ -362,9 +362,9 @@ can close immediately.
   links remain fatal. Backup restore does not permit this undo salvage mode.
 - A corrupted `role.json` refuses startup by default and reports the path.
   Restoring a trusted backup is preferred; explicitly setting
-  `MYDB_REPAIR_ROLE=replica` backs up the corrupted metadata and atomically writes
+  `WB_REPAIR_ROLE=replica` backs up the corrupted metadata and atomically writes
   an unconfigured read-only replica role. After startup, configure the source
-  with `CHANGE MYDB MASTER TO`. If the existing `MYDB_ROLE` conflicts with the
+  with `CHANGE WB MASTER TO`. If the existing `WB_ROLE` conflicts with the
   read-only replica role, change it to `auto` or `replica`; the repair does not
   automatically restore the original primary identity.
 - A native replica without a configured source is allowed to start in order to
@@ -381,7 +381,7 @@ can close immediately.
 
 ### Online BTREE Index Diagnostics
 
-`information_schema.MYDB_ENGINE_STATUS` exposes `online_index_prepare_us`,
+`information_schema.WB_ENGINE_STATUS` exposes `online_index_prepare_us`,
 `online_index_replay_us`, `online_index_validation_us`,
 `online_index_publish_us`, and `online_index_barrier_wait_us`, accumulating
 preparation, incremental replay, initial constraint validation, publication, and
@@ -397,16 +397,16 @@ spill metrics.
 ### OPTIMIZE TABLE Online Defragmentation
 
 `OPTIMIZE TABLE` reuses the online COPY memory budget, change log, cancellation,
-and progress mechanisms. `MYDB_DDL_COPY_MAX_FINAL_MS` (default 1000 ms, at most
+and progress mechanisms. `WB_DDL_COPY_MAX_FINAL_MS` (default 1000 ms, at most
 60000 ms) bounds the tail replay time inside the final exclusive barrier; at most
 1024 changes and 4 MiB of row values are accepted, with at most 32 catch-up
 retries. This setting is not a hard cap on total lock time: file syncs and
-metadata commits are also subject to disk latency. `MYDB_LOB_SHRINK_DISABLE` /
-`MYDB_LOB_SHRINK_MIN_FREE_PAGES` only control the extra shrink of free LOB tail
+metadata commits are also subject to disk latency. `WB_LOB_SHRINK_DISABLE` /
+`WB_LOB_SHRINK_MIN_FREE_PAGES` only control the extra shrink of free LOB tail
 pages after replay and do not disable OPTIMIZE's full physical rebuild.
 
-Progress/cancellation: `information_schema.MYDB_DDL_JOBS`,
-`CANCEL DDL JOB <job_id>`. In `information_schema.MYDB_ENGINE_STATUS`,
+Progress/cancellation: `information_schema.WB_DDL_JOBS`,
+`CANCEL DDL JOB <job_id>`. In `information_schema.WB_ENGINE_STATUS`,
 `ddl_copy_barrier_wait_us`, `ddl_copy_lock_hold_us`, `ddl_copy_lock_hold_max_us`,
 and `ddl_copy_final_tail_rows` are the shared online COPY cumulative metrics; the
 lock-hold metrics describe the publication barrier and do not include the whole
@@ -433,7 +433,7 @@ currently accepts only `en_US`; other message locales return an unsupported
 feature error rather than changing only the reported value.
 
 An unknown system variable returns 1193 by default. When compatibility with
-lenient clients is genuinely needed, `MYDB_SYSVAR_UNKNOWN=warn` can be set
+lenient clients is genuinely needed, `WB_SYSVAR_UNKNOWN=warn` can be set
 explicitly; persistence operations always reject unknown variables.
 `require_secure_transport=ON` rejects new plaintext TCP connections during the
 handshake (3159); TLS connections remain usable.
@@ -448,7 +448,7 @@ descriptors are governed automatically. `optimizer_trace_features` reports the
 fixed supported category string; independent category toggles are unsupported
 and assignments are rejected rather than reported as an effective tuning change.
 
-`innodb_deadlock_detect` (alias `mydb_deadlock_detect`) is a dynamic GLOBAL
+`innodb_deadlock_detect` (alias `wb_deadlock_detect`) is a dynamic GLOBAL
 boolean with default `ON`. `SET GLOBAL` takes effect for existing sessions and
 transactions as well as new ones; `SET SESSION` and bare `SET` are rejected.
 Writes require the usual global system-variable administration privilege.
@@ -458,9 +458,9 @@ and `SET PERSIST_ONLY`. `SHOW VARIABLES` and persisted-variable views use the
 canonical name `innodb_deadlock_detect`.
 
 For example, disable transaction deadlock detection at runtime and across
-restarts with `SET PERSIST mydb_deadlock_detect = OFF`. The option file also
-accepts `innodb_deadlock_detect=OFF` or `mydb_deadlock_detect=OFF` in `[mysqld]`
-or `[mydb]`. Disabling detection leaves lock enforcement, wait diagnostics,
+restarts with `SET PERSIST wb_deadlock_detect = OFF`. The option file also
+accepts `innodb_deadlock_detect=OFF` or `wb_deadlock_detect=OFF` in `[mysqld]`
+or `[wodenbase]`. Disabling detection leaves lock enforcement, wait diagnostics,
 timeouts, and MDL detection active. Existing wait cycles are checked on the
 next lock-acquisition retry after detection is re-enabled. See
 [MVCC and locking](mvcc-and-locking.md#locking-reads-wait-strategies-and-deadlocks)
@@ -473,8 +473,8 @@ Empty-password credentials remain supported. TLS uses rustls; RSA private-key
 operations use the vendored OpenSSL EVP backend, with OAEP-SHA1 preferred over
 PKCS#1 v1.5 and implicit rejection of invalid legacy padding.
 
-`MYDB_AUTH_RSA_PRIVATE_KEY` selects a PKCS#1 or PKCS#8 PEM key file;
-`MYDB_AUTH_RSA_PRIVATE_KEY_INLINE` takes precedence and accepts the PEM text
+`WB_AUTH_RSA_PRIVATE_KEY` selects a PKCS#1 or PKCS#8 PEM key file;
+`WB_AUTH_RSA_PRIVATE_KEY_INLINE` takes precedence and accepts the PEM text
 directly. Without either setting, startup generates an ephemeral RSA-2048 key.
 Configured RSA keys must be 2048–8192 bits. Invalid/non-RSA/weak keys or keys
 requiring a passphrase fail startup without an interactive prompt. OpenSSL
@@ -506,13 +506,13 @@ compatibility.
 (disabled), and can be set at startup:
 
 ```ini
-[mydb]
+[wodenbase]
 init_connect = "SET SESSION sql_select_limit=1000; SET @connected=1"
 ```
 
 It can also be set with `--init-connect='SET @connected=1'` or
-`MYDB_INIT_CONNECT`, with the existing precedence CLI > environment variable >
-`[mydb]` > `[mysqld]`. Runtime support:
+`WB_INIT_CONNECT`, with the existing precedence CLI > environment variable >
+`[wodenbase]` > `[mysqld]`. Runtime support:
 
 ```sql
 SET GLOBAL init_connect = 'SET @connected=1; SELECT @connected';
@@ -534,7 +534,7 @@ VARIABLES` still displays the global value.
 After a new connection completes authentication and the default database check,
 the initialization SQL runs with the privileges of the logged-in user, without
 requiring the client to enable multi-statement capability; the supported SQL
-surface is the same as the ordinary mydb executor. Statements run sequentially,
+surface is the same as the ordinary wodenbase executor. Statements run sequentially,
 result sets are fully consumed and then discarded, and session settings,
 transactions, and SQL side effects are preserved. Accounts holding
 `CONNECTION_ADMIN` (including activated roles) or `SUPER` privileges, as well as
@@ -553,7 +553,7 @@ See the [compatibility reference](mysql80-compatibility.md) for connection initi
 
 - `connect_timeout` controls the handshake deadline for new connections, and
   `SET GLOBAL connect_timeout=N` takes effect immediately for subsequent
-  handshakes. `MYDB_HANDSHAKE_TIMEOUT` provides the startup initial value; `0`
+  handshakes. `WB_HANDSHAKE_TIMEOUT` provides the startup initial value; `0`
   for the environment variable remains reserved for disabling the handshake
   timeout, and writes while refusing a connection still have a 10-second
   fallback deadline.
@@ -566,7 +566,7 @@ See the [compatibility reference](mysql80-compatibility.md) for connection initi
   appropriate for the client's connection burst, for example
   `SET PERSIST connect_timeout=60`. This takes effect for new connections and
   survives restart. For a new data directory, the equivalent startup option is
-  `handshake_timeout=60` in `[mydb]` (`MYDB_HANDSHAKE_TIMEOUT=60` in the
+  `handshake_timeout=60` in `[wodenbase]` (`WB_HANDSHAKE_TIMEOUT=60` in the
   environment). There is no `--handshake-timeout` CLI option. TLS remains enabled;
   the query execution path is unaffected.
 - `SET PERSIST` applies the runtime value after the file write succeeds; a failed
@@ -587,7 +587,7 @@ See the [compatibility reference](mysql80-compatibility.md) for connection initi
 ### Per-Session Explicit Temporary Table Quota
 
 `CREATE TEMPORARY TABLE` uses a dedicated per-session resource budget. The
-following startup options can also be placed in the `[mydb]` option file, where
+following startup options can also be placed in the `[wodenbase]` option file, where
 `0` disables the corresponding session cap; they are not writable SQL sysvars.
 Each connection is billed independently, renaming a temporary table does not
 create new quota, and CTAS, LOAD DATA, and prepared writes use the same storage
@@ -596,9 +596,9 @@ statement.
 
 | Option | Environment variable | Default |
 |---|---|---|
-| `session_temp_table_limit` | `MYDB_SESSION_TEMP_TABLE_LIMIT` | 1024 tables |
-| `session_temp_storage_limit_bytes` | `MYDB_SESSION_TEMP_STORAGE_LIMIT` | 1073741824 (1 GiB) |
-| `session_temp_undo_limit_bytes` | `MYDB_SESSION_TEMP_UNDO_LIMIT` | 67108864 (64 MiB) |
+| `session_temp_table_limit` | `WB_SESSION_TEMP_TABLE_LIMIT` | 1024 tables |
+| `session_temp_storage_limit_bytes` | `WB_SESSION_TEMP_STORAGE_LIMIT` | 1073741824 (1 GiB) |
+| `session_temp_undo_limit_bytes` | `WB_SESSION_TEMP_UNDO_LIMIT` | 67108864 (64 MiB) |
 
 The storage quota counts allocated heap, LOB, and B-tree page capacity (including
 index pages still resident in the cache), plus the rollback snapshot copies of
@@ -655,7 +655,7 @@ read documentation from the matching tag; see [changing versions](changing-versi
 | Registered option-file and help options | Public startup input; see [generated registry](configuration-registry.md) |
 | Registered writable GLOBAL sysvars | Public SQL/config input subject to variable scope and persistence metadata |
 | Documented diagnostic switches | Troubleshooting tools; require restart when process-scoped and may change in preview releases |
-| Other source-only MYDB names | Internal implementation, benchmark or test controls; not a supported configuration contract |
+| Other source-only WB names | Internal implementation, benchmark or test controls; not a supported configuration contract |
 
 Never infer product configuration from a grep of environment names. The registry
 contains validators, not a promise of a dynamic SQL variable. Find defaults and

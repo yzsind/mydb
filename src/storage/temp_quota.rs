@@ -31,9 +31,9 @@ impl Default for SessionTempQuota {
                 .unwrap_or(default)
         }
         Self::new(
-            limit("MYDB_SESSION_TEMP_TABLE_LIMIT", 1024),
-            limit("MYDB_SESSION_TEMP_STORAGE_LIMIT", 1024 * 1024 * 1024),
-            limit("MYDB_SESSION_TEMP_UNDO_LIMIT", 64 * 1024 * 1024),
+            limit("WB_SESSION_TEMP_TABLE_LIMIT", 1024),
+            limit("WB_SESSION_TEMP_STORAGE_LIMIT", 1024 * 1024 * 1024),
+            limit("WB_SESSION_TEMP_UNDO_LIMIT", 64 * 1024 * 1024),
         )
     }
 }

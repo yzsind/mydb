@@ -28,8 +28,8 @@ def require(condition, message):
 def verify_backup_entrypoints(binaries, root, env):
     work = root / 'offline backup \u6d4b\u8bd5'
     work.mkdir()
-    offline_env = dict(env, MYDB_PORT='invalid', MYDB_DATA_DIR=str(work / 'server-data'))
-    launcher = Path(binaries['mydb-backup'])
+    offline_env = dict(env, WB_PORT='invalid', WB_DATA_DIR=str(work / 'server-data'))
+    launcher = Path(binaries['wodenbase-backup'])
 
     def invoke(command):
         result = subprocess.run(command, env=offline_env, cwd=work, capture_output=True,
@@ -38,12 +38,12 @@ def verify_backup_entrypoints(binaries, root, env):
 
     def compare(args, expected_code):
         actual = invoke([launcher, *args])
-        direct = invoke([binaries['mydb'], 'backup', *args])
+        direct = invoke([binaries['wodenbase'], 'backup', *args])
         require(actual == direct and actual[0] == expected_code, (args, actual, direct))
         return actual
 
     help_result = compare(['--help'], 0)
-    require('mydb-backup restore' in help_result[1], 'backup help missing restore')
+    require('wodenbase-backup restore' in help_result[1], 'backup help missing restore')
     if os.name != 'nt':
         alias = work / 'backup alias'
         alias.symlink_to(launcher)
@@ -67,7 +67,7 @@ def wait_backup_job(sql, statement):
     job_id = sql(statement).split('\t', 1)[0]
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        for row in sql('SHOW MYDB BACKUP JOBS').splitlines():
+        for row in sql('SHOW WB BACKUP JOBS').splitlines():
             fields = row.split('\t')
             if fields[0] == job_id:
                 if fields[2] == 'COMPLETED':
@@ -114,8 +114,8 @@ def main():
     require(manifest.get('executable_sizes_bytes', executable_sizes) == executable_sizes, 'executable size mismatch')
     for name, expected in files.items():
         require(sha256(payload / name) == expected, f'runtime SHA-256 mismatch: {name}')
-    for name, package, hash_key in [(f'mydb-{version}.Cargo.lock', 'mydb', 'cargo_lock_sha256'),
-                                    (f'mydb-{version}-cli.Cargo.lock', 'mydb-cli', 'client_cargo_lock_sha256')]:
+    for name, package, hash_key in [(f'wodenbase-{version}.Cargo.lock', 'wodenbase', 'cargo_lock_sha256'),
+                                    (f'wodenbase-{version}-cli.Cargo.lock', 'wodenbase-cli', 'client_cargo_lock_sha256')]:
         path = args.package.parent / name
         require(sha256(path) == manifest[hash_key], f'lockfile SHA-256 mismatch: {name}')
         lock = tomllib.loads(path.read_text())
@@ -132,19 +132,19 @@ def main():
         print(json.dumps(result))
         return
     suffix = '.exe' if os.name == 'nt' else ''
-    binaries = {name: str(payload / (name + suffix)) for name in ['mydb', 'mydb-cli', 'mydb-backup']}
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MYDB_')}
-    env.update(MYDB_DATA_DIR=str(root / 'data'), MYDB_MEMORY_TARGET='512M',
-               MYDB_ROOT_PASSWORD='root', MYDB_DURABILITY='strict',
-               MYDB_SHUTDOWN_TIMEOUT_MS='1000')
+    binaries = {name: str(payload / (name + suffix)) for name in ['wodenbase', 'wodenbase-cli', 'wodenbase-backup']}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('WB_')}
+    env.update(WB_DATA_DIR=str(root / 'data'), WB_MEMORY_TARGET='512M',
+               WB_ROOT_PASSWORD='root', WB_DURABILITY='strict',
+               WB_SHUTDOWN_TIMEOUT_MS='1000')
 
     def run(command):
         return subprocess.check_output(command, env=env, cwd=root, text=True,
                                        encoding='utf-8', stderr=subprocess.STDOUT, timeout=90).strip()
 
-    versions = {name: run([binaries[name], '--version']) for name in ['mydb', 'mydb-cli']}
-    require(f'mydb-{version}-' in versions['mydb'], versions)
-    require(versions['mydb-cli'] == f'mydb-cli {version}', versions)
+    versions = {name: run([binaries[name], '--version']) for name in ['wodenbase', 'wodenbase-cli']}
+    require(f'wodenbase-{version}-' in versions['wodenbase'], versions)
+    require(versions['wodenbase-cli'] == f'wodenbase-cli {version}', versions)
     for binary in binaries.values():
         run([binary, '--help'])
     verify_backup_entrypoints(binaries, root, env)
@@ -153,16 +153,16 @@ def main():
         port = listener.getsockname()[1]
 
     def sql(statement):
-        return run([binaries['mydb-cli'], '--no-config', '-h127.0.0.1', f'-P{port}',
+        return run([binaries['wodenbase-cli'], '--no-config', '-h127.0.0.1', f'-P{port}',
                     '-uroot', '-proot', '--ssl-mode', 'REQUIRED', '-B', '-N', 'test', '-e', statement])
 
     process = None
 
     def start(index, data_dir=None):
         nonlocal process
-        server_env = env if data_dir is None else dict(env, MYDB_DATA_DIR=str(data_dir))
+        server_env = env if data_dir is None else dict(env, WB_DATA_DIR=str(data_dir))
         with (root / f'server-{index}.log').open('wb') as log:
-            process = subprocess.Popen([binaries['mydb'], '--host', '127.0.0.1', '--port', str(port)],
+            process = subprocess.Popen([binaries['wodenbase'], '--host', '127.0.0.1', '--port', str(port)],
                                        cwd=root, env=server_env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
@@ -177,7 +177,7 @@ def main():
     try:
         start(1)
         server_version = sql('SELECT VERSION()')
-        require(f'mydb-{version}-' in server_version, server_version)
+        require(f'wodenbase-{version}-' in server_version, server_version)
         sql('CREATE TABLE release_smoke(id INT PRIMARY KEY, amount DECIMAL(20,4), label VARCHAR(64), doc JSON, KEY amount_idx(amount));'
             'INSERT INTO release_smoke VALUES(1,12.3456,\'release\',\'{"ok":true}\');'
             'BEGIN; UPDATE release_smoke SET amount=99 WHERE id=1; ROLLBACK;')
@@ -192,7 +192,7 @@ def main():
                 'secondary index lookup failed after recovery')
         repo = root / 'recovery repository'
         repo_sql = "'" + repo.as_posix().replace("'", "''") + "'"
-        sql(f'ALTER MYDB BACKUP TO {repo_sql} SET WAL_ARCHIVE=MANUAL')
+        sql(f'ALTER WB BACKUP TO {repo_sql} SET WAL_ARCHIVE=MANUAL')
         base = wait_backup_job(sql, f'BACKUP DATABASE TO {repo_sql}')
         sql("""INSERT INTO release_smoke VALUES(2,23.4567,'after base','{"ok":true}')""")
         archive = wait_backup_job(sql, f'BACKUP WAL TO {repo_sql}')
@@ -201,7 +201,7 @@ def main():
         restored = root / 'restored data'
         # Recovery also writes diagnostics to stderr; keep stdout available for the JSON report.
         report = json.loads(subprocess.check_output(
-            [binaries['mydb-backup'], 'restore', '--repository', repo, '--base', base[4],
+            [binaries['wodenbase-backup'], 'restore', '--repository', repo, '--base', base[4],
              '--target', 'latest', '--data-dir', restored],
             env=env, cwd=root, text=True, encoding='utf-8', timeout=90))
         require(report['base_end'] < report['restored_source_lsn'] == int(archive[7]), report)

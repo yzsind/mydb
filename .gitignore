@@ -26,8 +26,11 @@ docs/validation
 artifacts/
 *.log
 __pycache__/
-.venv-vector-bench/
+.venv*/
+.pytest_cache/
+.ruff_cache/
 *.pyc
+*.pyo
 *.pem
 *.key
 *.crt

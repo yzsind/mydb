@@ -47,7 +47,7 @@ class CacheBenchmarkTests(unittest.TestCase):
         with patch.object(bench.subprocess, "Popen", return_value=process), \
                 patch.object(bench.socket, "create_connection", return_value=MagicMock()):
             with self.assertRaisesRegex(RuntimeError, "workload failed"):
-                with bench.server("mydb", self.root, 14999, self.root / "server.log", {}):
+                with bench.server("wodenbase", self.root, 14999, self.root / "server.log", {}):
                     raise RuntimeError("workload failed")
         process.terminate.assert_called_once()
         process.wait.assert_called_once_with(timeout=30)
@@ -56,11 +56,11 @@ class CacheBenchmarkTests(unittest.TestCase):
     def test_unresponsive_shutdown_is_not_reported_as_success(self):
         process = MagicMock()
         process.poll.return_value = None
-        process.wait.side_effect = [subprocess.TimeoutExpired("mydb", 30), 0]
+        process.wait.side_effect = [subprocess.TimeoutExpired("wodenbase", 30), 0]
         with patch.object(bench.subprocess, "Popen", return_value=process), \
                 patch.object(bench.socket, "create_connection", return_value=MagicMock()):
             with self.assertRaisesRegex(RuntimeError, "forced termination"):
-                with bench.server("mydb", self.root, 14999, self.root / "server.log", {}):
+                with bench.server("wodenbase", self.root, 14999, self.root / "server.log", {}):
                     pass
         process.kill.assert_called_once()
 

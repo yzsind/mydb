@@ -23,10 +23,10 @@ Returns text after decoding a JSON string value and its escapes. Non-string JSON
 ## Examples
 
 ```sql
-SELECT JSON_UNQUOTE('"mydb"');
+SELECT JSON_UNQUOTE('"wodenbase"');
 ```
 
-Result: mydb
+Result: wodenbase
 
 ## Notes
 

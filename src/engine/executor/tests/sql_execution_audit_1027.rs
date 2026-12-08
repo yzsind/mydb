@@ -151,7 +151,7 @@ fn audit1027_distinct_topk_preserves_aggregate_projection() {
 fn audit1027_parallel_decimal_sum_widens_from_sql() {
     let (_dir, engine) = fixture(&[
         "CREATE TABLE t(k BIGINT,d DECIMAL(38,0))",
-        "SET SESSION mydb_parallel_degree=4",
+        "SET SESSION wb_parallel_degree=4",
     ]);
     let magnitude = 10i128.pow(38) - 1;
     insert_fixture_rows(

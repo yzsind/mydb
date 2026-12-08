@@ -68,11 +68,11 @@ impl Database {
     pub fn recyclebin_variable(&self, name: &str) -> u64 {
         let c = self.runtime_config_read().recyclebin;
         match name {
-            "mydb_recyclebin" => c.enabled as u64,
-            "mydb_recyclebin_retention_seconds" => c.retention_seconds,
-            "mydb_recyclebin_min_free_pct" => c.min_free_pct,
-            "mydb_recyclebin_target_free_pct" => c.target_free_pct,
-            "mydb_recyclebin_gc_interval_ms" => c.gc_interval_ms,
+            "wb_recyclebin" => c.enabled as u64,
+            "wb_recyclebin_retention_seconds" => c.retention_seconds,
+            "wb_recyclebin_min_free_pct" => c.min_free_pct,
+            "wb_recyclebin_target_free_pct" => c.target_free_pct,
+            "wb_recyclebin_gc_interval_ms" => c.gc_interval_ms,
             _ => 0,
         }
     }
@@ -81,15 +81,15 @@ impl Database {
         let mut runtime = self.runtime_config_write()?;
         let mut c = runtime.recyclebin;
         match name {
-            "mydb_recyclebin" if value <= 1 => c.enabled = value != 0,
-            "mydb_recyclebin_retention_seconds" if (1..=31_536_000).contains(&value) => {
+            "wb_recyclebin" if value <= 1 => c.enabled = value != 0,
+            "wb_recyclebin_retention_seconds" if (1..=31_536_000).contains(&value) => {
                 c.retention_seconds = value
             }
-            "mydb_recyclebin_min_free_pct" if value < c.target_free_pct => c.min_free_pct = value,
-            "mydb_recyclebin_target_free_pct" if value > c.min_free_pct && value <= 90 => {
+            "wb_recyclebin_min_free_pct" if value < c.target_free_pct => c.min_free_pct = value,
+            "wb_recyclebin_target_free_pct" if value > c.min_free_pct && value <= 90 => {
                 c.target_free_pct = value
             }
-            "mydb_recyclebin_gc_interval_ms" if (1000..=3_600_000).contains(&value) => {
+            "wb_recyclebin_gc_interval_ms" if (1000..=3_600_000).contains(&value) => {
                 c.gc_interval_ms = value
             }
             _ => {
@@ -585,7 +585,7 @@ impl Database {
         restored.bump_schema_version();
         let restored = self.bind_restored_inbound_foreign_keys(restored)?;
         if let Some(ctx) = binlog {
-            if restored.engine.eq_ignore_ascii_case("mydb")
+            if restored.engine.eq_ignore_ascii_case("wodenbase")
                 || restored.pctfree != 0
                 || restored.pctused != 0
                 || restored
@@ -1246,7 +1246,7 @@ impl Drop for RecycleMdlGuard<'_> {
 
 #[cfg(test)]
 fn recyclebin_crash_point(point: &str) {
-    if std::env::var("MYDB_RECYCLEBIN_TEST_CRASH").ok().as_deref() == Some(point) {
+    if std::env::var("WB_RECYCLEBIN_TEST_CRASH").ok().as_deref() == Some(point) {
         std::process::exit(86);
     }
 }

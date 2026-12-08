@@ -6,22 +6,22 @@ cd "$ROOT_DIR"
 
 
 IMAGE="${MYSQL80_IMAGE:-mysql:8.0.46}"
-MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-mydb}"
-mydb_container_init "mydb-functions" "${MYSQL80_CONTAINER:-}"
+MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-wodenbase}"
+wb_container_init "wodenbase-functions" "${MYSQL80_CONTAINER:-}"
 PORT="${MYSQL80_PORT:-33808}"
 
 cleanup() {
-  mydb_container_cleanup
+  wb_container_cleanup
 }
 trap cleanup EXIT
 
-mydb_container_run \
+wb_container_run \
   -e MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
   -e MYSQL_DATABASE=test \
   -p "127.0.0.1:${PORT}:3306" \
   -d "$IMAGE" >/dev/null
 
-mydb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
+wb_container_wait "${MYSQL_READY_ATTEMPTS:-90}"
 
 queries=(
   "SELECT TO_BASE64('hello'), EXPORT_SET(5,'Y','N','/',4), BIT_COUNT(15), 7 DIV 3"

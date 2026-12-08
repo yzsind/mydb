@@ -310,7 +310,7 @@ impl Database {
         if let Some(value) = restart_value {
             if value < candidate.min_value || value > candidate.max_value {
                 return Err(error(
-                    crate::error::catalog::MYDB_ER_INVALID_SEQUENCE,
+                    crate::error::catalog::WB_ER_INVALID_SEQUENCE,
                     format!("restart value {value} is out of bounds for sequence '{seq_name}'"),
                 ));
             }

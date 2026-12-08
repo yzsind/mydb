@@ -710,12 +710,12 @@ pub enum PhysicalPlan {
         /// HNSW dynamic candidate-list size at layer 0 (clamped `>= k`); larger
         /// = higher recall, more work. This is the *planning-time* resolution;
         /// the executor re-resolves it from the live session (see `ef_hint`) so
-        /// a cached plan honours a later `SET mydb_hnsw_ef_search`.
+        /// a cached plan honours a later `SET wb_hnsw_ef_search`.
         ef_search: usize,
         /// Per-query `/*+ HNSW_EF(n) */` override, if any. Baked so the executor
         /// can re-resolve `ef_search` against the *current* session config
         /// (`effective_ef_search`) without losing an explicit hint — the plan
-        /// cache key doesn't include `mydb_hnsw_ef_search`, so re-resolving at
+        /// cache key doesn't include `wb_hnsw_ef_search`, so re-resolving at
         /// execution is what makes the session knob actually take effect.
         ef_hint: Option<u64>,
         /// The `ORDER BY` this scan satisfies — used by
@@ -1674,7 +1674,7 @@ pub struct ExplainRow {
 }
 
 /// Master switch for the [`crate::planner_decorrelate`] passes. Defaults
-/// to ON. Set `MYDB_DECORRELATE=off` (or `0` / `false`) to fall back to
+/// to ON. Set `WB_DECORRELATE=off` (or `0` / `false`) to fall back to
 /// the legacy eval-time path — useful for differential testing,
 /// regression triage, and benchmark baselines.
 fn decorrelate_enabled() -> bool {
@@ -1685,7 +1685,7 @@ fn decorrelate_enabled() -> bool {
 pub(crate) fn decorrelate_enabled_external() -> bool {
     let resolve = || {
         !matches!(
-            crate::util::env::var("MYDB_DECORRELATE")
+            crate::util::env::var("WB_DECORRELATE")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -5364,7 +5364,7 @@ fn validate_having_visible_columns(
     scope: &ColumnScope<'_>,
 ) -> Result<(), QueryError> {
     // Explicit permissive grouping exposes representative row values in all
-    // three output clauses, including HAVING. Keep that mydb extension while
+    // three output clauses, including HAVING. Keep that wodenbase extension while
     // strict grouping and ungrouped queries use the visible output namespace.
     if !crate::engine::expr::session_only_full_group_by()
         && (!select.group_by.is_empty()
@@ -8174,7 +8174,7 @@ fn finish_plan(
         // operation. A process-wide OnceLock made a transient setting leak
         // into every later statement and prevented differential tests from
         // forcing both physical implementations.
-        let force = match crate::util::env::var("MYDB_AGG_STRATEGY").ok().as_deref() {
+        let force = match crate::util::env::var("WB_AGG_STRATEGY").ok().as_deref() {
             Some("hash") => AggForce::Hash,
             Some("sort_stream") => AggForce::SortStream,
             Some("streaming") => AggForce::Streaming,
@@ -8289,7 +8289,7 @@ fn finish_plan(
         } else if chosen_streaming {
             // force_streaming with no need-to-sort: trust the user. Use the
             // streaming cost; runtime may still error if input order is
-            // wrong, but `MYDB_AGG_STRATEGY=streaming` is an opt-in escape.
+            // wrong, but `WB_AGG_STRATEGY=streaming` is an opt-in escape.
             (cost_streaming, plan)
         } else {
             (cost_hash, plan)
@@ -8709,14 +8709,14 @@ fn group_by_has_enum_empty_member(plan: &PhysicalPlan, group_by: &[Expr]) -> boo
 /// AND CBO auto-parallelism into the physical plan.
 ///
 /// Decision order:
-///   1. `NO_PARALLEL` hint or `MYDB_PARALLEL_DISABLE=1` env → strictly serial.
+///   1. `NO_PARALLEL` hint or `WB_PARALLEL_DISABLE=1` env → strictly serial.
 ///   2. `PARALLEL(n)` hint → wrap reachable scans in `Exchange { Parallel... }`
 ///      unless an ancestor relies on the scan's natural index order.
 ///   3. Otherwise: CBO auto-decides. For each reachable `SeqScan`, compare
 ///      the serial cost against the parallel cost (defined as half of the
 ///      serial cost). Wrap if the parallel cost is cheaper by at least
-///      10 % AND the row count exceeds `MYDB_PARALLEL_THRESHOLD_ROWS`
-///      AND the table has at least `MYDB_PARALLEL_MIN_PAGES` heap pages.
+///      10 % AND the row count exceeds `WB_PARALLEL_THRESHOLD_ROWS`
+///      AND the table has at least `WB_PARALLEL_MIN_PAGES` heap pages.
 ///
 /// CTE scans and already-parallel nodes are not considered here — Phase 5
 /// (joins) handles its own parallel plan node.
@@ -8737,7 +8737,7 @@ fn apply_parallel_hints(db: &Database, plan: PhysicalPlan, select: &Select) -> P
     }
     if parallel_planner_config().disabled {
         if requested_degree.is_some() {
-            push_hint_warning("PARALLEL ignored: MYDB_PARALLEL_DISABLE is set");
+            push_hint_warning("PARALLEL ignored: WB_PARALLEL_DISABLE is set");
         }
         return plan;
     }
@@ -8788,7 +8788,7 @@ fn apply_parallel_hints(db: &Database, plan: PhysicalPlan, select: &Select) -> P
 
 /// Phase 4: replace `Sort { input }` with `ParallelSort { input,
 /// degree }` when the input is already parallel-eligible AND
-/// MYDB_PARALLEL_SORT_DISABLE is unset.
+/// WB_PARALLEL_SORT_DISABLE is unset.
 fn parallelize_sort(plan: &mut PhysicalPlan, degree: u32, mode: ParallelMode) {
     if parallel_planner_config().sort_disabled {
         return;
@@ -8891,8 +8891,8 @@ fn parallelize_sort_inner(plan: &mut PhysicalPlan, degree: u32, mode: ParallelMo
 /// Phase 3: replace `HashAggregate { input }` with
 /// `ParallelHashAggregate { input, degree }` when the input is itself
 /// already parallel-eligible (typically a `Exchange { ParallelSeqScan }`
-/// produced by the previous pass) AND at least one MYDB_PARALLEL_AGG
-/// gate accepts. Disable knob: `MYDB_PARALLEL_AGGREGATE_DISABLE`.
+/// produced by the previous pass) AND at least one WB_PARALLEL_AGG
+/// gate accepts. Disable knob: `WB_PARALLEL_AGGREGATE_DISABLE`.
 ///
 /// We only consider the top-level `HashAggregate` (the planner places
 /// it just below the final Projection / Limit). Aggregates nested
@@ -9165,8 +9165,8 @@ fn planner_env_flag(name: &str) -> bool {
 
 fn load_parallel_planner_config() -> ParallelPlannerConfig {
     ParallelPlannerConfig {
-        disabled: planner_env_flag("MYDB_PARALLEL_DISABLE"),
-        degree: crate::util::env::var("MYDB_PARALLEL_DEGREE")
+        disabled: planner_env_flag("WB_PARALLEL_DISABLE"),
+        degree: crate::util::env::var("WB_PARALLEL_DEGREE")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|degree| *degree >= 1)
@@ -9176,18 +9176,18 @@ fn load_parallel_planner_config() -> ParallelPlannerConfig {
             // at five or more workers. Small plans still stay serial through
             // the cost/row/page admission gates below.
             .unwrap_or(4),
-        use_all_cores: planner_env_flag("MYDB_PARALLEL_USE_ALL_CORES"),
-        cpu_bound_workers: crate::util::env::var("MYDB_PARALLEL_CPU_BOUND_WORKERS")
+        use_all_cores: planner_env_flag("WB_PARALLEL_USE_ALL_CORES"),
+        cpu_bound_workers: crate::util::env::var("WB_PARALLEL_CPU_BOUND_WORKERS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|workers| *workers >= 1),
-        sort_disabled: planner_env_flag("MYDB_PARALLEL_SORT_DISABLE"),
-        aggregate_disabled: planner_env_flag("MYDB_PARALLEL_AGGREGATE_DISABLE"),
-        threshold_rows: crate::util::env::var("MYDB_PARALLEL_THRESHOLD_ROWS")
+        sort_disabled: planner_env_flag("WB_PARALLEL_SORT_DISABLE"),
+        aggregate_disabled: planner_env_flag("WB_PARALLEL_AGGREGATE_DISABLE"),
+        threshold_rows: crate::util::env::var("WB_PARALLEL_THRESHOLD_ROWS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(DEFAULT_PARALLEL_THRESHOLD_ROWS),
-        min_pages: crate::util::env::var("MYDB_PARALLEL_MIN_PAGES")
+        min_pages: crate::util::env::var("WB_PARALLEL_MIN_PAGES")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(64),
@@ -9307,7 +9307,7 @@ pub(crate) fn sql_mentions_user_var_assign(sql: &str) -> bool {
 /// query-side parallel operator (Exchange, parallel hash-agg / sort,
 /// INLJ outer / batch parallelism, hash-join grace parallelism, the
 /// vectorized scheduler's worker pool) takes its default from this
-/// function so changing `MYDB_PARALLEL_DEGREE` predictably scales
+/// function so changing `WB_PARALLEL_DEGREE` predictably scales
 /// the whole query path together — and so the planner's cost-model
 /// parallel discount matches what the executor actually runs.
 ///
@@ -9959,8 +9959,8 @@ fn parallelize_seq_scans(
 ///
 /// Three independent gates that must ALL succeed (de Morgan-friendly,
 /// so callers can flip via env):
-///   - estimated rows ≥ MYDB_PARALLEL_THRESHOLD_ROWS (default 100_000)
-///   - table row_count ≥ MYDB_PARALLEL_MIN_PAGES * ROWS_PER_PAGE
+///   - estimated rows ≥ WB_PARALLEL_THRESHOLD_ROWS (default 100_000)
+///   - table row_count ≥ WB_PARALLEL_MIN_PAGES * ROWS_PER_PAGE
 ///     (rough, since we don't ask the heap for page_count at plan time)
 ///   - parallel cost beats serial cost by at least 10 %
 fn cbo_wants_parallel_for_seqscan(
@@ -10044,7 +10044,7 @@ fn cbo_wants_parallel_for_index_range_scan(
 ///
 /// Previously this scaled every field by 1/2 regardless of degree and
 /// charged no setup cost, so the CBO break-even check was independent
-/// of `MYDB_PARALLEL_DEGREE` and ignored thread overhead — small scans
+/// of `WB_PARALLEL_DEGREE` and ignored thread overhead — small scans
 /// at high degree got parallelised even when net cost went up.
 fn parallel_cost_from_serial(
     serial: crate::engine::cbo::Cost,
@@ -10069,9 +10069,9 @@ fn parallel_cost_from_serial(
 
 /// Maximum K for which the planner emits a TopK heap operator. Beyond
 /// this threshold, fall back to a full Sort (which Phase C will switch
-/// to external sort with spill). Tunable via `MYDB_TOPK_MAX_HEAP`.
+/// to external sort with spill). Tunable via `WB_TOPK_MAX_HEAP`.
 pub(crate) fn topk_max_heap_from_env() -> usize {
-    crate::util::env::var("MYDB_TOPK_MAX_HEAP")
+    crate::util::env::var("WB_TOPK_MAX_HEAP")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1_000_000)
@@ -12152,7 +12152,7 @@ fn try_knn_vector_scan(
         if match_distance_call(order_expr).is_some() {
             crate::engine::api::push_statement_warning(
                 crate::error::ConditionLevel::Warning,
-                crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+                crate::error::catalog::WB_WARN_VECTOR_FALLBACK,
                 "descending vector distance requests farthest-first order and cannot use a nearest-neighbour vector index; falling back to a full sort",
             );
         }
@@ -12277,7 +12277,7 @@ fn try_knn_vector_scan(
     if hnsw_hint.is_some() && ivf_hint.is_some() {
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Warning,
-            crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+            crate::error::catalog::WB_WARN_VECTOR_FALLBACK,
             "HNSW_EF and IVF_NPROBE cannot pin the same KNN scan simultaneously; choosing the lower-cost compatible index",
         );
     }
@@ -12370,7 +12370,7 @@ fn try_knn_vector_scan(
     if index.is_none() && (hnsw_hint.is_some() || ivf_hint.is_some()) {
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Warning,
-            crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+            crate::error::catalog::WB_WARN_VECTOR_FALLBACK,
             "the requested algorithm-specific vector hint has no compatible index; falling back to an exact scan",
         );
     }
@@ -12386,7 +12386,7 @@ fn try_knn_vector_scan(
             if !no_vector_index_hint && idx_metric != metric {
                 crate::engine::api::push_statement_warning(
                     crate::error::ConditionLevel::Warning,
-                    crate::error::catalog::MYDB_WARN_VECTOR_FALLBACK,
+                    crate::error::catalog::WB_WARN_VECTOR_FALLBACK,
                     format!(
                         "vector index `{}` metric={} does not match query metric={}; \
                      falling back to a non-indexed scan",
@@ -12635,7 +12635,7 @@ fn try_knn_vector_scan(
 /// Build a [`PhysicalPlan::VectorBruteScan`] for the no-index `ORDER BY
 /// DISTANCE(col, const) LIMIT k` shape, or `None` to fall through to the
 /// generic seq-scan + sort. Emitted only when:
-///   * brute-force scanning isn't disabled (`MYDB_VECTOR_BRUTE_SCAN`),
+///   * brute-force scanning isn't disabled (`WB_VECTOR_BRUTE_SCAN`),
 ///   * there's **no** residual WHERE — the filtered case stays on the row
 ///     pipeline (it must decode filter columns anyway, so the zero-copy win
 ///     is moot and the generic path stays the single source of truth), and
@@ -12702,11 +12702,11 @@ fn try_brute_vector_scan(
 }
 
 /// Whether the brute-force `VectorBruteScan` operator is enabled. Reads
-/// `MYDB_VECTOR_BRUTE_SCAN` (default on); set to `0`/`off`/`false` to force
+/// `WB_VECTOR_BRUTE_SCAN` (default on); set to `0`/`off`/`false` to force
 /// the legacy generic seq-scan + sort path (the differential oracle).
 fn vector_brute_scan_enabled() -> bool {
     let resolve = || {
-        crate::util::env::var("MYDB_VECTOR_BRUTE_SCAN")
+        crate::util::env::var("WB_VECTOR_BRUTE_SCAN")
             .map(|v| !matches!(v.as_str(), "0" | "off" | "OFF" | "false" | "FALSE"))
             .unwrap_or(true)
     };
@@ -14719,7 +14719,7 @@ fn static_partition_population(table: &TableSchema, filter: &Expr) -> Option<(f6
 
 fn range_scan_mrr_chunk_rows() -> Option<f64> {
     // Planning uses a versioned canonical MRR window. The executor's actual
-    // work-area grant and MYDB_MRR_SORT diagnostic switch are deliberately
+    // work-area grant and WB_MRR_SORT diagnostic switch are deliberately
     // excluded so memory/resource changes cannot alter the physical plan.
     Some(crate::engine::cbo::PLANNING_MRR_WINDOW_ROWS)
 }
@@ -19486,7 +19486,7 @@ fn severe_grace_build_overflow(
 
 fn grace_hash_unique_lookup_risk_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_CBO_GRACE_UNIQUE_LOOKUP_RISK")
+        crate::util::env::var("WB_CBO_GRACE_UNIQUE_LOOKUP_RISK")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -19920,7 +19920,7 @@ pub(crate) fn choose_join_with_hints(
         qual_cpu,
     );
     // WS-N7a: the executor parallelizes by outer chunk once |L|×|R| exceeds
-    // `MYDB_NLJ_OUTER_PARALLEL_THRESHOLD`. The CBO discounts this node's incremental CPU/total cost
+    // `WB_NLJ_OUTER_PARALLEL_THRESHOLD`. The CBO discounts this node's incremental CPU/total cost
     // accordingly, so NLJ and the parallel executor use the same basis when comparing adaptive join candidates.
     // The discount applies only to the increment above this node (`cost - outer_cost`), ensuring the
     // join can never be cheaper than the already-built outer (the cumulative-cost invariance constraint).
@@ -20038,7 +20038,7 @@ pub(crate) fn choose_join_with_hints(
         adaptive_candidate_cost(candidate).weighted_total()
     };
 
-    let adaptive_enabled = crate::util::env::var("MYDB_ADAPTIVE_JOIN")
+    let adaptive_enabled = crate::util::env::var("WB_ADAPTIVE_JOIN")
         .map(|v| !matches!(v.as_str(), "0" | "off" | "OFF" | "false" | "FALSE"))
         .unwrap_or(false);
     let cost_preferred = candidates
@@ -21650,7 +21650,7 @@ fn equijoin_ndv_in_plan(plan: &PhysicalPlan, key: &Expr) -> Option<f64> {
 
 fn cbo_nlj_outer_parallel_discount_disabled() -> bool {
     matches!(
-        crate::util::env::var("MYDB_CBO_NLJ_OUTER_PARALLEL_DISCOUNT")
+        crate::util::env::var("WB_CBO_NLJ_OUTER_PARALLEL_DISCOUNT")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -23270,11 +23270,11 @@ fn attach_filter(plan: PhysicalPlan, predicate: Expr) -> PhysicalPlan {
 }
 
 /// Cost-ordered greedy join selection. Default on; set
-/// `MYDB_JOIN_GREEDY_COST_ORDER=0` (or `off`/`false`) to restore the legacy
+/// `WB_JOIN_GREEDY_COST_ORDER=0` (or `off`/`false`) to restore the legacy
 /// first-connected (smallest-base-size) pick.
 fn greedy_cost_order_enabled() -> bool {
     !matches!(
-        crate::util::env::var("MYDB_JOIN_GREEDY_COST_ORDER")
+        crate::util::env::var("WB_JOIN_GREEDY_COST_ORDER")
             .ok()
             .as_deref(),
         Some("0") | Some("off") | Some("false")
@@ -25851,7 +25851,7 @@ fn collect_correlated_group_columns_checked(
 
 /// P2-C2: enforce `ONLY_FULL_GROUP_BY`. In a grouped query every
 /// non-aggregated column referenced by SELECT / HAVING / ORDER BY must be
-/// functionally dependent on the GROUP BY columns, else error 1055. mydb's
+/// functionally dependent on the GROUP BY columns, else error 1055. wodenbase's
 /// default sql_mode enables this check. Explicitly disabling
 /// `ONLY_FULL_GROUP_BY` preserves the permissive hidden-first-value semantics.
 ///
@@ -27001,12 +27001,12 @@ fn rewrite_not_null_temporal_is_null_in_where(db: &Database, select: &mut Select
 }
 
 /// Outer-join simplification gate. Default on; set
-/// `MYDB_OUTER_JOIN_SIMPLIFY={off|0|false|no}` to restore the legacy
+/// `WB_OUTER_JOIN_SIMPLIFY={off|0|false|no}` to restore the legacy
 /// outer-join path (differential testing / regression triage).
 fn outer_join_simplify_enabled() -> bool {
     let resolve = || {
         !matches!(
-            crate::util::env::var("MYDB_OUTER_JOIN_SIMPLIFY")
+            crate::util::env::var("WB_OUTER_JOIN_SIMPLIFY")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
                 .as_str(),
@@ -27609,13 +27609,13 @@ fn synthesize_transitive_equalities(
 // (nested for multi-hop paths) onto the outer WHERE. The CBO then
 // sees the fact table's effective cardinality drop and naturally
 // picks a HashJoin / index lookup path on the fact side. Each
-// synthetic IN-subquery is uncorrelated so mydb's existing
+// synthetic IN-subquery is uncorrelated so wodenbase's existing
 // IndexInLookup / IN-subquery HashSet machinery executes it once
 // and reuses the lookup set.
 //
 // Knobs:
-//   `MYDB_SIP_DISABLE=1` — kill switch (off).
-//   `MYDB_SIP_MAX_HOPS=N` — cap path length (default 3).
+//   `WB_SIP_DISABLE=1` — kill switch (off).
+//   `WB_SIP_MAX_HOPS=N` — cap path length (default 3).
 //
 // Safety:
 //   - Only INNER/CROSS joins participate; OUTER joins are skipped (a

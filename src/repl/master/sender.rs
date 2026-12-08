@@ -44,7 +44,7 @@ pub struct SenderEnv {
     /// `request_base_backup` is true or whose start LSN falls
     /// below retention. Tests that only exercise WAL streaming
     /// leave this `None`; the production service in
-    /// `MydbReplManager` populates it.
+    /// `WbReplManager` populates it.
     pub db: Option<Arc<Database>>,
     pub data_dir: Option<std::path::PathBuf>,
     /// Service-wide cancellation. DEMOTE and process shutdown signal this and
@@ -163,7 +163,7 @@ pub async fn run_sender(
         .map_err(io_err)?;
         writer.flush().await.map_err(io_err)?;
         return Err(error(
-            crate::error::catalog::MYDB_ER_REPLICATION_SECURITY,
+            crate::error::catalog::WB_ER_REPLICATION_SECURITY,
             "native replication authentication failed",
         ));
     }
@@ -400,7 +400,7 @@ pub async fn run_sender(
         );
         let result = tokio::select! {
             result = capture => result,
-            _ = reader.read_u8() => Err(crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED.error("peer disconnected or sent unexpected data during base backup")),
+            _ = reader.read_u8() => Err(crate::error::catalog::WB_ER_BASE_BACKUP_FAILED.error("peer disconnected or sent unexpected data during base backup")),
         };
         match result {
             Ok(snapshot) => {
@@ -428,7 +428,7 @@ pub async fn run_sender(
         state.last_seen_ms = now_ms();
         if state.status != crate::repl::SlotStatus::Active {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BASE_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BASE_BACKUP_FAILED,
                 "base backup exceeded the WAL retention limit; seed again or increase the limit",
             ));
         }
@@ -447,7 +447,7 @@ pub async fn run_sender(
     // recovers a sane acked_lsn rather than 0.
     if let Err(e) = env.slots.lock().persist(&replica_uuid) {
         crate::util::logging::log_message(format_args!(
-            "mydb-repl master: slot persist after seed failed for {replica_uuid}: {}",
+            "wodenbase-repl master: slot persist after seed failed for {replica_uuid}: {}",
             e.message()
         ));
     }
@@ -760,7 +760,7 @@ where
                         if due {
                             if let Err(e) = env.slots.lock().persist(&slot.uuid) {
                                 crate::util::logging::log_message(format_args!(
-                                    "mydb-repl master: slot persist on ack failed for {}: {}",
+                                    "wodenbase-repl master: slot persist on ack failed for {}: {}",
                                     slot.uuid, e.message()
                                 ));
                             }

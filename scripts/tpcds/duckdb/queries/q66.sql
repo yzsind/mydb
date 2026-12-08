@@ -1,4 +1,4 @@
--- TPC-DS Query 66 (adapted for DuckDB from the mydb suite)
+-- TPC-DS Query 66 (adapted for DuckDB from the wodenbase suite)
 select
          w_warehouse_name
      ,w_warehouse_sq_ft

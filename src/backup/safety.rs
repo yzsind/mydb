@@ -174,7 +174,7 @@ struct OwnerEnvelope {
     owner: DirectoryOwner,
     digest: String,
 }
-const WORKSPACE_MAGIC: &[u8; 8] = b"MYDBOP1\n";
+const WORKSPACE_MAGIC: &[u8; 8] = b"WBOP1\n\0\0";
 
 /// The stable guard inode is both the OS lock and the durable ownership
 /// journal. Serialized operations reuse one registered slot; they never
@@ -191,7 +191,7 @@ pub(super) struct DirectoryOperation {
 impl DirectoryOperation {
     fn prefix(destination: &Path, kind: &str) -> String {
         format!(
-            ".mydb-{kind}-{}",
+            ".wodenbase-{kind}-{}",
             sha256_hex(destination.as_os_str().to_string_lossy().as_bytes())
         )
     }

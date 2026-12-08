@@ -100,7 +100,7 @@ fn legacy_mysql_shadow_is_recovered_on_restart() {
         "1"
     );
     let QueryResponse::ResultSet(shown) = engine
-        .execute_with_session(&mut root, "SHOW TABLES FROM mysql LIKE 'mydb_rec_user_%'")
+        .execute_with_session(&mut root, "SHOW TABLES FROM mysql LIKE 'wb_rec_user_%'")
         .unwrap()
     else {
         panic!("SHOW TABLES result");

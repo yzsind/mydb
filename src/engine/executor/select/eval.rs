@@ -1366,7 +1366,7 @@ fn bind_metadata_inspection_collation(args: &[Expr], row: &PlanRow) -> Vec<Expr>
 }
 
 /// Functions that operate on string octets must see the bytes in the
-/// operand's declared character set, not the UTF-8 bytes of mydb's internal
+/// operand's declared character set, not the UTF-8 bytes of wodenbase's internal
 /// `String`.  This is observable for single-byte columns (notably latin1)
 /// containing arbitrary AES ciphertext.
 fn function_arg_with_source_octets(
@@ -1633,11 +1633,11 @@ fn memo_insert<V>(map: &mut SubqueryMemo<V>, key: SubqueryCacheKey, value: V) {
 }
 
 /// Per-outer-key subquery result memoisation is on by default. Set
-/// `MYDB_SUBQUERY_CACHE=off` (or `0`/`false`/`no`) to disable — useful
+/// `WB_SUBQUERY_CACHE=off` (or `0`/`false`/`no`) to disable — useful
 /// for differential testing and for measuring the cache's contribution
 /// to a query's wall-clock without rebuilding the binary.
 fn subquery_cache_enabled() -> bool {
-    match crate::util::env::var("MYDB_SUBQUERY_CACHE")
+    match crate::util::env::var("WB_SUBQUERY_CACHE")
         .unwrap_or_default()
         .to_ascii_lowercase()
         .as_str()
@@ -4984,7 +4984,7 @@ pub(super) fn resolve_batch_constant_scalar_subqueries(
         }
         match expr {
             Expr::Subquery(subquery) => {
-                // mydb statement semantics deliberately materialize every
+                // wodenbase statement semantics deliberately materialize every
                 // uncorrelated scalar query block once, including volatile
                 // wrappers such as SELECT RAND() * (SELECT MAX(...)). The
                 // correlation probe below remains the authority: a block
@@ -5362,13 +5362,13 @@ fn collect_outer_params(
 }
 
 /// Per-statement plan cache for correlated/uncorrelated subqueries is
-/// on by default. Set `MYDB_SUBQUERY_PLAN_CACHE=off` (or `0`/`false`/`no`)
+/// on by default. Set `WB_SUBQUERY_PLAN_CACHE=off` (or `0`/`false`/`no`)
 /// to disable — useful for differential testing.
 pub(in crate::engine::executor) fn subquery_plan_cache_enabled() -> bool {
     if !crate::engine::executor::plan_cache_enabled_from_env() {
         return false;
     }
-    match crate::util::env::var("MYDB_SUBQUERY_PLAN_CACHE")
+    match crate::util::env::var("WB_SUBQUERY_PLAN_CACHE")
         .unwrap_or_default()
         .to_ascii_lowercase()
         .as_str()

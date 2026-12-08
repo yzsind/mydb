@@ -545,7 +545,7 @@ pub(crate) fn cached_json_schema_with_input(
     Ok(validator)
 }
 
-pub(crate) const MYSQL_INVALID_SCHEMA_TYPE: &str = "x-mydb-invalid-schema-type";
+pub(crate) const MYSQL_INVALID_SCHEMA_TYPE: &str = "x-wodenbase-invalid-schema-type";
 
 struct InvalidSchemaType;
 impl<'i> jsonschema::Keyword<'i> for InvalidSchemaType {
@@ -572,7 +572,7 @@ fn adapt_mysql_json_schema(schema: &mut serde_json::Value) -> Result<(), QueryEr
                     .is_some_and(|reference| !reference.starts_with('#') && !reference.is_empty())
                 {
                     return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET.error(
-                        "This version of mydb doesn't yet support 'references in JSON Schema'",
+                        "This version of wodenbase doesn't yet support 'references in JSON Schema'",
                     ));
                 }
                 for child in object.values() {
@@ -683,7 +683,7 @@ pub(crate) struct FuncCacheStats {
 
 /// Counters for the timezone-spec resolve cache (the cache itself lives
 /// next to `TzSpec` in `expr.rs`; the counters live here so
-/// `mydb_caches` / `SHOW ENGINE MYDB STATUS` surface it alongside the
+/// `wb_caches` / `SHOW ENGINE WB STATUS` surface it alongside the
 /// other function caches).
 pub(crate) fn note_tz_hit() {
     TZ_HITS.fetch_add(1, Ordering::Relaxed);

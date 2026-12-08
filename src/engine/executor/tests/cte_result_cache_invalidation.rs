@@ -18,7 +18,7 @@ fn scalar(engine: &StorageQueryEngine, session: &mut SessionContext, sql: &str) 
 
 #[test]
 fn cte_cache_setting_does_not_reuse_across_statements() {
-    with_test_env(&[("MYDB_CTE_RESULT_CACHE", Some("on"))], || {
+    with_test_env(&[("WB_CTE_RESULT_CACHE", Some("on"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut s = SessionContext::default();
@@ -69,7 +69,7 @@ fn cte_cache_setting_does_not_reuse_across_statements() {
 
 #[test]
 fn cte_cache_invalidates_on_truncate_and_alter() {
-    with_test_env(&[("MYDB_CTE_RESULT_CACHE", Some("on"))], || {
+    with_test_env(&[("WB_CTE_RESULT_CACHE", Some("on"))], || {
         let dir = tempfile::tempdir().unwrap();
         let engine = open_test_engine(dir.path());
         let mut s = SessionContext::default();

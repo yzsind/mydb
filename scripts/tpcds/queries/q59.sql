@@ -1,4 +1,4 @@
--- TPC-DS Query 59 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 59 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with wss as
  (select d_week_seq,
         ss_store_sk,

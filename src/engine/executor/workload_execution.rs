@@ -131,7 +131,7 @@ impl StorageQueryEngine {
         if !workload::config().enabled
             || transaction_progress(session)
             || !self.plan_cache_enabled
-            || session.sysvars.mydb_skip_corrupt_pages
+            || session.sysvars.wb_skip_corrupt_pages
             || !session.temp_tables.is_empty()
             || crate::engine::cbo::trace::optimizer_trace_setting_enabled(
                 &session.sysvars.optimizer_trace,
@@ -633,7 +633,7 @@ impl StorageQueryEngine {
                     deps = statement_deps(&self.db, &statement);
                     let _tuning =
                         tuning::enter(tuning::ExecutorTuningSnapshot::capture_for_session(
-                            session.sysvars.mydb_parallel_degree,
+                            session.sysvars.wb_parallel_degree,
                         ));
                     let _zone_map = crate::storage::schema::ZoneMapOptimizerScope::install(
                         !session.sysvars.optimizer_switch.contains("zone_map=off"),
@@ -1192,7 +1192,7 @@ pub(super) fn estimate_statement_cost(
             }
         }
         Statement::ShowStatus { .. }
-        | Statement::ShowEngineMydbStatus
+        | Statement::ShowEngineWbStatus
         | Statement::ShowEngines
         | Statement::ShowVariables { .. }
         | Statement::Describe { .. }

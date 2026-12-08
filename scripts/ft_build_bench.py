@@ -54,12 +54,12 @@ def main():
                                           ",".join(map(str, samples)) + ") ORDER BY id")
             assert tuple(actual_samples) == tuple((index, make_document(index)) for index in samples), "corpus mismatch"
             expected = tuple(range(0, args.rows, 1000))
-            build_memory_mb = int(base.execute(cursor, "SELECT @@GLOBAL.mydb_query_mem_limit_mb")[0][0])
+            build_memory_mb = int(base.execute(cursor, "SELECT @@GLOBAL.wb_query_mem_limit_mb")[0][0])
             for iteration in range(args.builds):
                 indexes = base.execute(cursor, "SHOW INDEX FROM docs")
                 if any(row[2] == "ft" for row in indexes):
                     base.execute(cursor, "DROP INDEX ft ON docs")
-                before = {row[1]: row[2] for row in base.execute(cursor, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS")
+                before = {row[1]: row[2] for row in base.execute(cursor, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS")
                           if row[1].startswith(("index_build_", "spill_bytes_", "bulk_index_"))}
                 profiler = None
                 if args.sample_pid and iteration == 0:
@@ -69,18 +69,18 @@ def main():
                 started = time.perf_counter()
                 base.execute(cursor, "CREATE FULLTEXT INDEX ft ON docs(body)")
                 seconds = time.perf_counter() - started
-                after = {row[1]: row[2] for row in base.execute(cursor, "SELECT 'mydb' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.MYDB_ENGINE_STATUS")
+                after = {row[1]: row[2] for row in base.execute(cursor, "SELECT 'wodenbase' AS Type, METRIC_NAME AS Name, METRIC_VALUE AS Status FROM information_schema.WB_ENGINE_STATUS")
                          if row[1].startswith(("index_build_", "spill_bytes_", "bulk_index_"))}
                 try:
                     if args.validation_memory_mb:
-                        base.execute(cursor, f"SET GLOBAL mydb_query_mem_limit_mb={args.validation_memory_mb}")
+                        base.execute(cursor, f"SET GLOBAL wb_query_mem_limit_mb={args.validation_memory_mb}")
                     actual = tuple(row[0] for row in base.execute(cursor,
                         "SELECT id FROM docs WHERE MATCH(body) AGAINST('rareterm') ORDER BY id"))
                     assert actual == expected, "rare-term membership mismatch"
                     assert base.execute(cursor, "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('commonterm')")[0][0] == args.rows
                 finally:
                     if args.validation_memory_mb:
-                        base.execute(cursor, f"SET GLOBAL mydb_query_mem_limit_mb={build_memory_mb}")
+                        base.execute(cursor, f"SET GLOBAL wb_query_mem_limit_mb={build_memory_mb}")
                 item = {"seconds": seconds, "status_delta": {
                     key: int(value) - int(before.get(key, 0)) for key, value in after.items()},
                     "status_after": {key: int(value) for key, value in after.items()},

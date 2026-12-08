@@ -28,10 +28,10 @@ Returns a one-based character position: the match start for return_option 0, or 
 ## Examples
 
 ```sql
-SELECT REGEXP_INSTR('mydb', 'db');
+SELECT REGEXP_INSTR('wodenbase', 'base');
 ```
 
-Result: 3
+Result: 6
 
 ## Notes
 

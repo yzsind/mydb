@@ -41,7 +41,7 @@ pub struct Keys {
 }
 fn id(key: &[u8]) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"mydb.rest.ak.kek.v1\0");
+    hash.update(b"wodenbase.rest.ak.kek.v1\0");
     hash.update(key);
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -78,7 +78,7 @@ fn read(path: &Path) -> Result<Keys, QueryError> {
     }
     #[cfg(not(unix))]
     {
-        return Err(error("Use MYDB_REST_ENCRYPT_KEY on this platform"));
+        return Err(error("Use WB_REST_ENCRYPT_KEY on this platform"));
     }
     let file = opts
         .open(path)
@@ -125,13 +125,13 @@ fn read(path: &Path) -> Result<Keys, QueryError> {
     })
 }
 pub fn load(dir: &Path, create: bool) -> Result<Keys, QueryError> {
-    match crate::util::env::var("MYDB_REST_ENCRYPT_KEY") {
+    match crate::util::env::var("WB_REST_ENCRYPT_KEY") {
         Ok(value) => {
             let value = Zeroizing::new(value);
             let key = decode(&value)?;
             let active = id(&key);
             let mut keys =
-                if let Ok(path) = crate::startup_config::var("MYDB_REST_PREVIOUS_KEYS_FILE") {
+                if let Ok(path) = crate::startup_config::var("WB_REST_PREVIOUS_KEYS_FILE") {
                     read(Path::new(&path))?.keys
                 } else {
                     BTreeMap::new()
@@ -142,10 +142,10 @@ pub fn load(dir: &Path, create: bool) -> Result<Keys, QueryError> {
         Err(std::env::VarError::NotPresent) => {}
         Err(_) => return Err(error("Invalid API key master key encoding")),
     }
-    let path = dir.join("rest-keys.mydb");
+    let path = dir.join("rest-keys.wodenbase");
     if path.symlink_metadata().is_err() && create {
         #[cfg(not(unix))]
-        return Err(error("Use MYDB_REST_ENCRYPT_KEY on this platform"));
+        return Err(error("Use WB_REST_ENCRYPT_KEY on this platform"));
         let mut key = Zeroizing::new(vec![0; 32]);
         OsRng
             .try_fill_bytes(&mut key)
@@ -185,7 +185,11 @@ pub fn load(dir: &Path, create: bool) -> Result<Keys, QueryError> {
     read(&path)
 }
 fn aad(key_id: &str) -> Vec<u8> {
-    [b"mydb.rest.ak.payload.v1\0".as_slice(), key_id.as_bytes()].concat()
+    [
+        b"wodenbase.rest.ak.payload.v1\0".as_slice(),
+        key_id.as_bytes(),
+    ]
+    .concat()
 }
 pub fn encrypt(keys: &Keys, key_id: &str, value: &[u8]) -> Result<Envelope, QueryError> {
     let mut dek = Zeroizing::new(vec![0; 32]);

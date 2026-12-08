@@ -1,4 +1,4 @@
--- TPC-DS Query 11 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 11 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with year_total as (
  select c_customer_id customer_id
        ,c_first_name customer_first_name

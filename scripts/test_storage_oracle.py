@@ -85,7 +85,7 @@ class WalFrameOracleTests(unittest.TestCase):
         folder = self.root / "system/wal"
         folder.mkdir(parents=True)
         self.path = folder / "wal-0000000000000001.log"
-        header = bytearray(b"MYDBWAL1" + struct.pack("<IQQQ", 40, 1, 1, 0) + bytes(range(16)) + struct.pack("<II", 64, 0))
+        header = bytearray(b"WBWAL1\0\0" + struct.pack("<IQQQ", 40, 1, 1, 0) + bytes(range(16)) + struct.pack("<II", 64, 0))
         header += struct.pack("<I", zlib.crc32(header))
         payload = b"test payload"
         frame = struct.pack("<IIQQQHHQ", 0x4D57414C, len(payload), 8, 7, 5, 11, 0, 123)
@@ -175,9 +175,9 @@ class MetadataEnvelopeTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "undo.manifest"
         self.payload = '{ "pending_recovery_segments": [31, 47], "label": "中文" }'
-        prefix = b"MYDBMETA1\0" + struct.pack("<HHQ", 5, 3, 0)
+        prefix = b"WBMETA1\0" + struct.pack("<HHQ", 5, 3, 0)
         self.crc = zlib.crc32(prefix + self.payload.encode("utf-8"))
-        self.raw = ('{"magic":"MYDBMETA1","kind":5,"version":3,"required_features":0,'
+        self.raw = ('{"magic":"WBMETA1","kind":5,"version":3,"required_features":0,'
                     '"payload":' + self.payload + ',"checksum":' + str(self.crc) + '}')
 
     def test_current_envelope_uses_original_payload_spacing_and_encoding(self):

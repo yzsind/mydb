@@ -24,7 +24,7 @@ Returns a one-based integer position in the comma-separated list, 0 for no match
 ## Examples
 
 ```sql
-SELECT FIND_IN_SET('mydb', 'mydb');
+SELECT FIND_IN_SET('wodenbase', 'wodenbase');
 ```
 
 Result:

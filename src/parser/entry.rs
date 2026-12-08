@@ -785,7 +785,7 @@ fn sql_after_leading_trivia(
 }
 
 // Parser context, dialect adapter and canonical sqlparser pipeline.
-/// mydb's SQL dialect: MySQL 8.0 with a small set of column-option
+/// wodenbase's SQL dialect: MySQL 8.0 with a small set of column-option
 /// extensions that sqlparser 0.61's `MySqlDialect` does not accept.
 ///
 /// The only extension today is the column-level `CHARSET <name>` synonym
@@ -808,7 +808,7 @@ fn sql_after_leading_trivia(
 /// Dialect` and mirror any newly overridden method here — a missing
 /// delegation silently reverts that behaviour to the trait default.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct MydbDialect {
+pub(crate) struct WbDialect {
     inner: MySqlDialect,
     column_option_active: std::cell::Cell<bool>,
     column_option_parsing: std::cell::Cell<bool>,
@@ -931,7 +931,7 @@ const PREC_PREFIX: u8 = 130;
 const PREC_COLLATE: u8 = 140;
 const PREC_PERIOD: u8 = 160;
 
-impl Dialect for MydbDialect {
+impl Dialect for WbDialect {
     fn supports_parens_around_table_factor(&self) -> bool {
         true
     }
@@ -1587,7 +1587,7 @@ pub(super) fn try_parse_plain_query_or_delete(sql: &str) -> Result<Option<Statem
     // allocation-free for comment-free statements.
     let sql = crate::sql_lex::mask_comments(sql, mode, MYSQL_VERSION_ID, true)
         .map_err(|error| parse_lex_error(sql, error))?;
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let mut statements = adapter::parse_sql(&dialect, &sql)
         .map_err(|error| ParseError::from_sqlparser(&sql, error))?;
     if statements.len() != 1 {
@@ -1764,7 +1764,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
             if let Some(statement) = parse_manual_show_scope_statement(sql)? {
                 return Ok(statement);
             }
-            reject_invalid_show_mydb_memory(sql)?;
+            reject_invalid_show_wb_memory(sql)?;
         }
         if matches!(head_kw, b"SHOW" | b"RESTORE" | b"PURGE") {
             if let Some(command) = crate::recyclebin::parse(sql)
@@ -1906,7 +1906,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
             vector_options,
         };
         let sql = try_rewrite_sql(sql, rewrite_mysql_right_nested_join_groups)?;
-        let dialect = MydbDialect::default();
+        let dialect = WbDialect::default();
         let statements = match adapter::parse_sql(&dialect, &sql) {
             Ok(statements) => statements,
             Err(err) => return Err(ParseError::from_sqlparser(&sql, err)),
@@ -2061,7 +2061,7 @@ pub(super) fn try_parse_plain_update_fast(sql: &str) -> Result<Option<Statement>
                     seen_set = true;
                     continue;
                 }
-                // Every item here either activates a mydb compatibility
+                // Every item here either activates a wodenbase compatibility
                 // rewrite/manual grammar or changes the UPDATE into a shape
                 // whose post-parse state is not empty.  Keep the list
                 // conservative: an ordinary identifier with one of these
@@ -2127,7 +2127,7 @@ pub(super) fn try_parse_plain_update_fast(sql: &str) -> Result<Option<Statement>
     // Use the shared adapter/converter directly, retaining user parameter
     // identities and optimizer hints; no synthetic literal binding is needed.
     if extracted.is_empty() {
-        let dialect = MydbDialect::default();
+        let dialect = WbDialect::default();
         let mut statements = match adapter::parse_sql(&dialect, sql) {
             Ok(statements) if statements.len() == 1 => statements,
             _ => return Ok(None),
@@ -2186,7 +2186,7 @@ pub(super) fn try_parse_plain_update_fast(sql: &str) -> Result<Option<Statement>
         Some(out)
     };
     let parse_sql = skeleton.as_deref().unwrap_or(sql);
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let statements = match adapter::parse_sql(&dialect, parse_sql) {
         Ok(statements) if statements.len() == 1 => statements,
         // The eligibility gate is intentionally not a second grammar.  If
@@ -2772,7 +2772,7 @@ fn detect_delete_limit_offset(sql: &str) -> Result<(), ParseError> {
 }
 
 pub(super) fn parse_order_by_tail(sql: &str) -> Result<Vec<OrderBy>, ParseError> {
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let wrapped = format!("SELECT 1 FROM t ORDER BY {sql}");
     let statements = adapter::parse_sql(&dialect, &wrapped)
         .map_err(|err| ParseError::from_sqlparser(sql, err))?;
@@ -2799,7 +2799,7 @@ pub(super) fn parse_order_by_tail(sql: &str) -> Result<Vec<OrderBy>, ParseError>
 pub(super) fn parse_limit_tail(
     sql: &str,
 ) -> Result<(Option<LimitValue>, Option<LimitValue>), ParseError> {
-    let dialect = MydbDialect::default();
+    let dialect = WbDialect::default();
     let wrapped = format!("SELECT 1 FROM t LIMIT {sql}");
     let statements = adapter::parse_sql(&dialect, &wrapped)
         .map_err(|err| ParseError::from_sqlparser(sql, err))?;

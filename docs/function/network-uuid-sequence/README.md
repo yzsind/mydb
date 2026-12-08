@@ -42,7 +42,7 @@ uniqueness; see its page.
 NEXTVAL and SETVAL are nontransactional: statement/transaction rollback does not
 undo counter allocation/reset. Gaps are expected from failed work, cached values,
 connection closure and crash recovery. Sequence names can be database-qualified;
-these are mydb extensions, not MySQL AUTO_INCREMENT aliases.
+these are wodenbase extensions, not MySQL AUTO_INCREMENT aliases.
 
 NEXTVAL records CURRVAL and the LASTVAL target in the calling session. SETVAL(...,
 true) updates that sequence's CURRVAL but does not select a new LASTVAL target;

@@ -127,7 +127,7 @@ pub(crate) fn lookup_cte(name: &str) -> Option<Arc<CteResult>> {
 pub(super) fn next_inline_derived_name() -> String {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("\0mydb_inline_derived_{id}")
+    format!("\0wb_inline_derived_{id}")
 }
 
 /// Update the named entry in the active registry. Used by the recursive CTE
@@ -148,13 +148,13 @@ pub(crate) fn has_cte(name: &str) -> bool {
 /// Per-CTE in-memory cap before its rows spill to disk. Keeps the
 /// thread-local CTE registry bounded so a `WITH` with several large CTEs
 /// (e.g. TPC-DS Q2/Q5/Q14/Q23) cannot accumulate the whole working set
-/// in memory and raise 1037. `MYDB_CTE_SPILL_THRESHOLD_MB` overrides;
+/// in memory and raise 1037. `WB_CTE_SPILL_THRESHOLD_MB` overrides;
 /// otherwise use the active per-query budget. `CteSpillBuilder` reserves each
 /// resident capacity increment from the unified governor, so independent CTEs
 /// share the real process headroom and spill on reservation pressure instead
 /// of each assuming this whole threshold is privately available.
 fn cte_spill_threshold_bytes() -> usize {
-    if let Some(mb) = crate::util::env::var("MYDB_CTE_SPILL_THRESHOLD_MB")
+    if let Some(mb) = crate::util::env::var("WB_CTE_SPILL_THRESHOLD_MB")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
     {
@@ -178,7 +178,7 @@ fn cte_union_branch_parallel_enabled() -> bool {
     // strictly serially even though each branch is independent and bounded by
     // the same read snapshot — wasted parallelism. Off restores the serial
     // chained path for diffing.
-    crate::util::env::var("MYDB_CTE_UNION_BRANCH_PARALLEL")
+    crate::util::env::var("WB_CTE_UNION_BRANCH_PARALLEL")
         .map(|v| {
             let v = v.trim();
             !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
@@ -190,7 +190,7 @@ fn cte_union_branch_parallel_enabled() -> bool {
 /// materialization fast path.
 ///
 /// Initial hypothesis: bound concurrency to 2 to avoid CPU oversubscription
-/// (each branch internally uses `MYDB_PARALLEL_DEGREE=2` workers, so 3
+/// (each branch internally uses `WB_PARALLEL_DEGREE=2` workers, so 3
 /// concurrent branches × 2 = 6 workers on 4 P-cores look oversubscribed).
 ///
 /// Empirically the heaviest branch finishes *sooner* when more siblings
@@ -208,7 +208,7 @@ fn cte_union_branch_parallel_enabled() -> bool {
 /// every TPC-DS UNION-ALL CTE body in source order). Env override allows
 /// tuning per workload.
 fn cte_union_branch_concurrency() -> usize {
-    crate::util::env::var("MYDB_CTE_UNION_BRANCH_CONCURRENCY")
+    crate::util::env::var("WB_CTE_UNION_BRANCH_CONCURRENCY")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)
@@ -248,7 +248,7 @@ pub(super) struct CteSpillBuilder {
 const CTE_NDV_CAP: usize = 4096;
 
 /// Accumulates exact (capped) per-column statistics for small CTEs (P1-4).
-/// Large CTEs abandon stats once they cross `MYDB_CTE_STATS_MAX_ROWS`; stats
+/// Large CTEs abandon stats once they cross `WB_CTE_STATS_MAX_ROWS`; stats
 /// only guide CBO selectivity, and wide large-CTE hashing can otherwise
 /// dominate materialisation cost.
 struct CteStatsBuilder {
@@ -303,10 +303,10 @@ impl CteStatsBuilder {
     }
 }
 
-/// `MYDB_CTE_STATS` gate (default on). Stats only inform the planner, so
+/// `WB_CTE_STATS` gate (default on). Stats only inform the planner, so
 /// disabling never changes results.
 fn cte_stats_enabled() -> bool {
-    match crate::util::env::var("MYDB_CTE_STATS") {
+    match crate::util::env::var("WB_CTE_STATS") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -316,7 +316,7 @@ fn cte_stats_enabled() -> bool {
 }
 
 fn cte_stats_max_rows() -> usize {
-    crate::util::env::var("MYDB_CTE_STATS_MAX_ROWS")
+    crate::util::env::var("WB_CTE_STATS_MAX_ROWS")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
@@ -867,7 +867,7 @@ pub(super) fn validate_output_names(columns: &[crate::types::Column]) -> Result<
 
 /// Materialise every CTE in `ctes` and return the resulting registry.
 ///
-/// MySQL only allows earlier same-level CTE references; mydb deliberately
+/// MySQL only allows earlier same-level CTE references; wodenbase deliberately
 /// supports the more permissive non-recursive forward-reference shape by
 /// materialising CTEs in dependency order. Self-recursive CTEs still use the
 /// dedicated recursive evaluator, and mutually-recursive CTEs are rejected
@@ -1215,7 +1215,7 @@ struct ParallelCteResult {
 }
 
 fn cte_parallel_materialize_enabled() -> bool {
-    crate::util::env::var("MYDB_CTE_PARALLEL_MATERIALIZE")
+    crate::util::env::var("WB_CTE_PARALLEL_MATERIALIZE")
         .map(|v| {
             !matches!(
                 v.trim().to_ascii_lowercase().as_str(),
@@ -1412,7 +1412,7 @@ fn cte_result_cache_enabled() -> bool {
 }
 
 fn cte_result_cache_max_entries() -> usize {
-    crate::util::env::var("MYDB_CTE_RESULT_CACHE_ENTRIES")
+    crate::util::env::var("WB_CTE_RESULT_CACHE_ENTRIES")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)
@@ -1420,14 +1420,14 @@ fn cte_result_cache_max_entries() -> usize {
 }
 
 fn cte_result_cache_max_rows() -> usize {
-    crate::util::env::var("MYDB_CTE_RESULT_CACHE_ROWS")
+    crate::util::env::var("WB_CTE_RESULT_CACHE_ROWS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0)
 }
 
 fn cte_result_cache_max_bytes() -> usize {
-    crate::util::env::var("MYDB_CTE_RESULT_CACHE_MB")
+    crate::util::env::var("WB_CTE_RESULT_CACHE_MB")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)
@@ -1652,7 +1652,7 @@ struct LazyUnionCte {
 }
 
 fn cte_union_agg_pushdown_disabled() -> bool {
-    crate::util::env::var("MYDB_CTE_UNION_AGG_PUSHDOWN")
+    crate::util::env::var("WB_CTE_UNION_AGG_PUSHDOWN")
         .map(|v| {
             matches!(
                 v.to_ascii_lowercase().as_str(),
@@ -4804,10 +4804,10 @@ fn window_frame_bound_references_cte(bound: &crate::parser::WindowFrameBound, na
 //     references — it still materialises once, exactly like the CTE did.
 // ===========================================================================
 
-/// `MYDB_CTE_INLINE` gate (default on). `off`/`0`/`false` disables inlining so
+/// `WB_CTE_INLINE` gate (default on). `off`/`0`/`false` disables inlining so
 /// the original full-materialisation path can serve as a differential oracle.
 fn cte_inline_enabled() -> bool {
-    match crate::util::env::var("MYDB_CTE_INLINE") {
+    match crate::util::env::var("WB_CTE_INLINE") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -4874,7 +4874,7 @@ fn inline_single_use_ctes_retaining<'q>(
 }
 
 fn cte_inline_in_subquery_multi_enabled() -> bool {
-    match crate::util::env::var("MYDB_CTE_INLINE_IN_SUBQUERY_MULTI") {
+    match crate::util::env::var("WB_CTE_INLINE_IN_SUBQUERY_MULTI") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -4883,7 +4883,7 @@ fn cte_inline_in_subquery_multi_enabled() -> bool {
     }
 }
 
-/// O1 cost gate (`MYDB_CTE_INLINE_MAX_SCAN_ROWS`, default 100 000): the maximum
+/// O1 cost gate (`WB_CTE_INLINE_MAX_SCAN_ROWS`, default 100 000): the maximum
 /// estimated base-table scan volume of a CTE body that may still be inlined
 /// into each of its IN-subquery consumers. Inlining a multi-reference CTE
 /// recomputes its body once per consumer, so it is only a win when the body is
@@ -4893,7 +4893,7 @@ fn cte_inline_in_subquery_multi_enabled() -> bool {
 /// TPC-DS q14's `cross_items`, ~5M rows across three fact tables), N× redundant
 /// recompute dwarfs that, so we keep it materialised once and shared.
 fn cte_inline_max_scan_rows() -> u64 {
-    crate::util::env::var("MYDB_CTE_INLINE_MAX_SCAN_ROWS")
+    crate::util::env::var("WB_CTE_INLINE_MAX_SCAN_ROWS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(100_000)
@@ -5104,11 +5104,11 @@ fn cte_inline_eligible(cte: &CteDef) -> bool {
 // Over-keeping is always safe; we only ever drop columns nothing can read.
 // ===========================================================================
 
-/// `MYDB_CTE_PUSHDOWN` gate (default on) for P1-2/P1-3. Off restores the
+/// `WB_CTE_PUSHDOWN` gate (default on) for P1-2/P1-3. Off restores the
 /// full-width materialisation path (differential oracle). Pushdown is
 /// plan/structure-only-equivalent, so it never changes results.
 fn cte_pushdown_enabled() -> bool {
-    match crate::util::env::var("MYDB_CTE_PUSHDOWN") {
+    match crate::util::env::var("WB_CTE_PUSHDOWN") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -5202,7 +5202,7 @@ pub(super) fn prune_unused_cte_columns(ctes: &mut [CteDef], body: &Statement) {
 }
 
 fn cte_existence_keyset_enabled() -> bool {
-    match crate::util::env::var("MYDB_CTE_EXISTENCE_KEYSET") {
+    match crate::util::env::var("WB_CTE_EXISTENCE_KEYSET") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -6034,7 +6034,7 @@ fn projection_expr_cost(expr: &Expr) -> usize {
 }
 
 fn fd_groupkey_minimize_enabled() -> bool {
-    match crate::util::env::var("MYDB_FD_GROUPKEY_MINIMIZE") {
+    match crate::util::env::var("WB_FD_GROUPKEY_MINIMIZE") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -6405,7 +6405,7 @@ struct UsedCols {
 //
 // Restricted to a plain, filterable body (no DISTINCT / GROUP BY / aggregate /
 // HAVING / set-op): only then does a filter on an output column equal a WHERE
-// filter on the body's source expression. Gated by `MYDB_CTE_PUSHDOWN`.
+// filter on the body's source expression. Gated by `WB_CTE_PUSHDOWN`.
 // ===========================================================================
 
 pub(super) fn push_common_predicates_into_ctes<'q>(
@@ -6506,7 +6506,7 @@ pub(super) fn apply_pre_materialization_rewrites(
         let retained = grouped
             .filter(|d| {
                 let forced = cfg!(test)
-                    && crate::util::env::var("MYDB_GROUPED_CTE_DOMAIN").is_ok_and(|v| v == "force");
+                    && crate::util::env::var("WB_GROUPED_CTE_DOMAIN").is_ok_and(|v| v == "force");
                 forced
                     || cte_body_scan_volume(db, current_db, &ctes[d.producer].query)
                         .saturating_mul(128)
@@ -6590,7 +6590,7 @@ fn deduplicate_grouped_existence_ctes(ctes: &mut [CteDef], body: &Statement) {
 // ===========================================================================
 // WS-A / WS-B: push group-key equality constants *through* aggregating CTE
 // bodies, deriving them across the outer query's join-equality equivalence
-// classes. Gated by `MYDB_PRED_PUSHDOWN_AGG` (default on; WS-C makes it safe).
+// classes. Gated by `WB_PRED_PUSHDOWN_AGG` (default on; WS-C makes it safe).
 //
 // Motivating shape (TPC-DS Q78): three single-reference CTEs each `GROUP BY
 // (d_year, item, customer)`, joined `ss LEFT JOIN ws LEFT JOIN cs` with an
@@ -6619,7 +6619,7 @@ fn deduplicate_grouped_existence_ctes(ctes: &mut [CteDef], body: &Statement) {
 // body (year_total shape, different constant per alias) is never over-filtered.
 // ===========================================================================
 
-/// `MYDB_PRED_PUSHDOWN_AGG` gate (default on). Off restores the pre-pushdown
+/// `WB_PRED_PUSHDOWN_AGG` gate (default on). Off restores the pre-pushdown
 /// plan as a differential oracle — the rewrite is plan/structure-only-equivalent
 /// so it never changes results, only shrinks the rows flowing through each body.
 /// Default-on is gated on WS-C (the memory-safe streaming join path) being in
@@ -6627,7 +6627,7 @@ fn deduplicate_grouped_existence_ctes(ctes: &mut [CteDef], body: &Statement) {
 /// join output and 1037. With WS-C the over-budget join streams instead, so the
 /// pushdown is both faster and memory-safe at the default budget.
 fn pred_pushdown_agg_enabled() -> bool {
-    match crate::util::env::var("MYDB_PRED_PUSHDOWN_AGG") {
+    match crate::util::env::var("WB_PRED_PUSHDOWN_AGG") {
         Ok(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "off" | "0" | "false"
@@ -7014,7 +7014,7 @@ pub(super) fn push_in_subquery_consumer_domains_into_ctes(ctes: &mut [CteDef], b
 }
 
 fn in_subquery_consumer_domain_pushdown_enabled() -> bool {
-    crate::util::env::var("MYDB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN")
+    crate::util::env::var("WB_CTE_IN_SUBQUERY_DOMAIN_PUSHDOWN")
         .map(|v| {
             !matches!(
                 v.trim().to_ascii_lowercase().as_str(),

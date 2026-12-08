@@ -1,4 +1,4 @@
-//! Master-side subsystems for mydb-native physical replication:
+//! Master-side subsystems for wodenbase-native physical replication:
 //! replication slots (per-replica acked-LSN tracking), the WAL retention
 //! policy that turns the slots' progress into a concrete pruning
 //! decision, plus (later phases) the per-replica WAL sender task and

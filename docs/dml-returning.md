@@ -1,6 +1,6 @@
 # DML RETURNING (PostgreSQL 18 Semantics)
 
-mydb provides PostgreSQL 18-style `RETURNING` for `INSERT`, `UPDATE`, and `DELETE`
+wodenbase provides PostgreSQL 18-style `RETURNING` for `INSERT`, `UPDATE`, and `DELETE`
 over the MySQL protocol. Output is sent as an ordinary result set; the storage
 format is unchanged.
 

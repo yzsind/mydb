@@ -1,4 +1,4 @@
--- TPC-DS Query 61 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 61 (adapted for PostgreSQL from the wodenbase suite)
 select  promotions,total,cast(promotions as decimal(15,4))/cast(total as decimal(15,4))*100
 from
   (select sum(ss_ext_sales_price) promotions

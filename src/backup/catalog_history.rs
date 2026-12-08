@@ -3,7 +3,7 @@
 use super::checkpoint::Pointer;
 use super::*;
 use std::sync::Arc;
-const PACK_MAGIC: &[u8; 8] = b"MYDBCH1\n";
+const PACK_MAGIC: &[u8; 8] = b"WBCH1\n\0\0";
 const PACK_TARGET: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -818,7 +818,7 @@ impl Repository {
             digest: self.history_index()?.unwrap().through.digest.clone(),
         })?;
         let mut state = Vec::new();
-        state.extend_from_slice(b"MYDBCC1\n");
+        state.extend_from_slice(b"WBCC1\n\0\0");
         for (generation, event) in [
             (fence.generation, fence.publication),
             (original.generation, base_event.publication),

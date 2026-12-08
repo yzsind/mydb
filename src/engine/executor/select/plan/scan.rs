@@ -1223,7 +1223,7 @@ pub(super) fn icp_enabled() -> bool {
     use std::sync::OnceLock;
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {
-        crate::util::env::var("MYDB_ICP_DISABLE")
+        crate::util::env::var("WB_ICP_DISABLE")
             .map(|v| !matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
             .unwrap_or(true)
     })
@@ -2359,11 +2359,11 @@ pub(super) fn materialize_row_ids_in_order(
     }
 }
 
-/// `MYDB_MRR_SORT` is a diagnostic execution-only oracle. MRR is on by
+/// `WB_MRR_SORT` is a diagnostic execution-only oracle. MRR is on by
 /// default; explicit `0/off/false` restores the legacy 4K-window path without
 /// changing the cached plan or EXPLAIN output.
 pub(super) fn mrr_sort_enabled() -> bool {
-    !crate::util::env::var("MYDB_MRR_SORT")
+    !crate::util::env::var("WB_MRR_SORT")
         .map(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),
@@ -6468,8 +6468,8 @@ impl PlanStream for SpatialScanStream {
 /// M5.2 — iterative scan. When MVCC visibility / the residual filter drops
 /// candidates below `k`, the search widens `ef` (×2 each iteration) until
 /// either `k` rows survive, the graph is exhausted, or we hit the
-/// session-configured `mydb_hnsw_max_scan_tuples` cap. The widening policy is
-/// chosen by `mydb_hnsw_iterative_scan` (off / relaxed_order / strict_order).
+/// session-configured `wb_hnsw_max_scan_tuples` cap. The widening policy is
+/// chosen by `wb_hnsw_iterative_scan` (off / relaxed_order / strict_order).
 ///
 /// M5.5 — partitioned tables fan out across `table.storage_ids()` and merge
 /// per-partition candidate lists before re-ranking. Each partition keeps its
@@ -6510,7 +6510,7 @@ pub(in crate::engine::executor::select) fn resolve_knn_query_vector(
         })
         .ok_or_else(|| {
             error(
-                crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+                crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
                 "query vector parameter is not a valid VECTOR value",
             )
         })?
@@ -6523,7 +6523,7 @@ pub(in crate::engine::executor::select) fn resolve_knn_query_vector(
         let actual = bytes.dimension as usize;
         if actual != *dim as usize {
             return Err(error(
-                crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH,
                 format!(
                     "query vector has {actual} dimensions but column '{}' is VECTOR({dim})",
                     table.schema.columns[column_index].name
@@ -6553,7 +6553,7 @@ pub(in crate::engine::executor::select) fn validate_knn_query_vector(
         && crate::engine::vector::distance::typed_is_zero(bytes)
     {
         return Err(error(
-            crate::error::catalog::MYDB_ER_INVALID_VECTOR_VALUE,
+            crate::error::catalog::WB_ER_INVALID_VECTOR_VALUE,
             "zero query vector is not valid for cosine KNN search",
         ));
     }
@@ -6641,7 +6641,7 @@ pub(super) fn execute_vector_index_scan(
     // is `nprobe` — a *cell count* that is independent of the result size; the
     // rerank fetch (`vector_rerank_fetch` below) still guarantees ≥ `k`
     // candidates, so inflating nprobe by `k` (the old `max(k)`) only
-    // over-probes and silently defeats the `NPROBE=` / `mydb_ivf_nprobe`
+    // over-probes and silently defeats the `NPROBE=` / `wb_ivf_nprobe`
     // tuning knob for large-`k` queries.
     let is_ivf = matches!(index.vector_algo(), crate::storage::schema::VectorAlgo::Ivf);
     let quantized = index

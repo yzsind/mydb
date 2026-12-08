@@ -88,7 +88,7 @@ Column order and wire types are part of the client interface. The tables list me
 | `Status` | VARCHAR |
 
 STATUS returns one row; `Status` is the multi-line monitor report. Complete
-individual metrics are available from `information_schema.MYDB_ENGINE_STATUS`
+individual metrics are available from `information_schema.WB_ENGINE_STATUS`
 (`METRIC_NAME` VARCHAR, `METRIC_VALUE` LONGTEXT).
 
 ## SHOW TABLE STATUS
@@ -344,7 +344,7 @@ The following nullable columns follow `Info` in both SQL forms.
 | Blocking_id | BIGINT UNSIGNED |
 
 
-## SHOW MYDB MEMORY SESSIONS
+## SHOW WB MEMORY SESSIONS
 
 | Column | Wire type |
 | --- | --- |
@@ -367,4 +367,4 @@ The following nullable columns follow `Info` in both SQL forms.
 
 Rows, cardinalities and cache entries are counts; DATA_LENGTH/INDEX_LENGTH and *_BYTES are bytes. PROCESSLIST Time is seconds. Estimates are not guaranteed to match a concurrent COUNT(*). Stored definition timestamps and CREATE output can carry captured SQL mode/character-set metadata; SHOW does not re-evaluate the body. Engine STATUS values are string diagnostics and each metric carries its own units in its name.
 
-SHOW COUNT(*) WARNINGS/ERRORS returns one numeric column named `@@session.warning_count` or `@@session.error_count`, respectively. It counts conditions, not only rows retained under max_error_count. USE returns OK rather than a result set. The global memory summary has its own [accounting reference](show-mydb-memory.md).
+SHOW COUNT(*) WARNINGS/ERRORS returns one numeric column named `@@session.warning_count` or `@@session.error_count`, respectively. It counts conditions, not only rows retained under max_error_count. USE returns OK rather than a result set. The global memory summary has its own [accounting reference](show-wb-memory.md).

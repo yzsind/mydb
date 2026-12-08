@@ -761,7 +761,7 @@ pub fn index_fast_scan(
     }
 }
 
-/// Approximate the height of a B-tree storing `entries` rows. mydb's
+/// Approximate the height of a B-tree storing `entries` rows. wodenbase's
 /// btree fanout is on the order of a few hundred per internal page
 /// (depends on key width), so we use 256 as a conservative default.
 /// Phase 6 calibration can tune this via `cbo_btree_fanout` if needed.

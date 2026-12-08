@@ -685,11 +685,11 @@ fn insert_select_parallel_matches_serial_oracle_across_chunks() {
     );
 
     // Serial oracle.
-    std::env::set_var("MYDB_INSERT_SELECT_PARALLEL", "0");
+    std::env::set_var("WB_INSERT_SELECT_PARALLEL", "0");
     let resp = engine
         .execute_with_session(&mut session, "INSERT INTO dst_ser SELECT * FROM src")
         .expect("serial INSERT..SELECT must succeed");
-    std::env::remove_var("MYDB_INSERT_SELECT_PARALLEL");
+    std::env::remove_var("WB_INSERT_SELECT_PARALLEL");
     assert_eq!(
         resp,
         QueryResponse::OkAffected {

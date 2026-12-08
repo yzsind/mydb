@@ -1,7 +1,7 @@
 /* Test-only interposer. Arm one operation on an owned storage directory.
  * macOS injects it through DYLD_INSERT_LIBRARIES (__DATA,__interpose);
  * Linux injects it through LD_PRELOAD (dlsym RTLD_NEXT resolves the real
- * functions). mydb syncs the WAL with fdatasync on Linux and fsync on
+ * functions). wodenbase syncs the WAL with fdatasync on Linux and fsync on
  * macOS, so both sync entry points are gated. */
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -37,8 +37,8 @@ static const char *fd_path(int fd, char buffer[PATH_MAX]) {
 }
 
 static int consume(int fd, const char *operation, char *mode) {
-    const char *root = getenv("MYDB_STORAGE_GATE_ROOT");
-    const char *marker = getenv("MYDB_STORAGE_GATE_MARKER");
+    const char *root = getenv("WB_STORAGE_GATE_ROOT");
+    const char *marker = getenv("WB_STORAGE_GATE_MARKER");
     if (!root || !marker) return 0;
     char path[PATH_MAX];
     if (!fd_path(fd, path)) return 0;

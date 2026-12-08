@@ -24,13 +24,13 @@ Returns the first len characters of text, or len bytes of binary input. Nonposit
 ## Examples
 
 ```sql
-SELECT LEFT('mydb', 2);
+SELECT LEFT('wodenbase', 2);
 ```
 
 Result:
 
 ```text
-my
+wo
 ```
 
 ## Notes

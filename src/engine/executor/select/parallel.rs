@@ -32,7 +32,7 @@ use crate::storage::{IndexBound, IndexSchema};
 
 // --- Phase 6: cumulative parallel-execution metrics ----------------------
 //
-// Process-global counters surfaced via `SHOW ENGINE MYDB STATUS`. They
+// Process-global counters surfaced via `SHOW ENGINE WB STATUS`. They
 // give operators visibility into how often each parallel operator is
 // firing, how many worker threads were spawned, and whether any worker
 // panicked.
@@ -1919,18 +1919,14 @@ fn execute_parallel_global_range(
 }
 
 /// Worker count for `execute_parallel_index_multi_lookup`. Honours
-/// `MYDB_PARALLEL_DEGREE` / `MYDB_PARALLEL_DISABLE`; defaults to
+/// `WB_PARALLEL_DEGREE` / `WB_PARALLEL_DISABLE`; defaults to
 /// `default_parallel_degree()` so it matches the parallel SeqScan
 /// settings used elsewhere on the same install.
 fn index_multi_lookup_parallelism() -> u32 {
-    if crate::util::env::var("MYDB_PARALLEL_DISABLE")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::util::env::var("WB_PARALLEL_DISABLE").ok().as_deref() == Some("1") {
         return 1;
     }
-    crate::util::env::var("MYDB_INDEX_MULTI_LOOKUP_PARALLELISM")
+    crate::util::env::var("WB_INDEX_MULTI_LOOKUP_PARALLELISM")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or_else(crate::planner::default_parallel_degree)
@@ -2390,7 +2386,7 @@ fn item_partition(item_count: usize, degree: u32) -> Vec<(usize, usize)> {
 /// construction; survivors then build the full PlanRow.
 ///
 /// Returns `Ok(None)` when:
-///   * `MYDB_VECTORIZED` does not allow this input
+///   * `WB_VECTORIZED` does not allow this input
 ///   * GROUP BY is empty (single implicit group: row-fused path owns it)
 ///   * an aggregate isn't in `{COUNT(*), COUNT, SUM, MIN, MAX, AVG}` or
 ///     its argument isn't a simple column reference / DISTINCT
@@ -2539,7 +2535,7 @@ pub(super) fn execute_parallel_rollup_aggregate(
     >;
 
     let num_partitions: usize = {
-        let raw = crate::util::env::var("MYDB_PARALLEL_AGG_PARTITIONS")
+        let raw = crate::util::env::var("WB_PARALLEL_AGG_PARTITIONS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or((p * 2).max(8));

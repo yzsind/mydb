@@ -11,7 +11,7 @@
 //! * an error → `ERROR <sqlstate>: <message>`.
 //!
 //! Keep this aligned with the MySQL client's text encoding so imported
-//! `.result` files diff meaningfully against mydb's own recorded goldens.
+//! `.result` files diff meaningfully against wodenbase's own recorded goldens.
 
 use crate::engine::api::{QueryResponse, ResultSet};
 use crate::types::{Column, ColumnType, QueryError, Value};
@@ -67,7 +67,7 @@ pub(super) fn render_response(resp: &QueryResponse, mods: &RenderMods, out: &mut
 /// Render a result set as `col1\tcol2\n` header + one `v1\tv2\n` line per row.
 /// With `mods.sorted` the rendered data rows are sorted lexicographically,
 /// which is how `--sorted_result` removes row-order nondeterminism (parallel
-/// scans in mydb can otherwise emit rows in an arbitrary order).
+/// scans in wodenbase can otherwise emit rows in an arbitrary order).
 /// `mods.replace_column` overwrites the given 1-based columns with a fixed
 /// value (`--replace_column`) to mask nondeterministic cells.
 fn render_result_set(rs: &ResultSet, mods: &RenderMods, out: &mut String) {

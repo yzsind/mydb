@@ -1,4 +1,4 @@
--- TPC-DS Query 88 (adapted for PostgreSQL from the mydb suite)
+-- TPC-DS Query 88 (adapted for PostgreSQL from the wodenbase suite)
 select  *
 from
  (select count(*) h8_30_to_9

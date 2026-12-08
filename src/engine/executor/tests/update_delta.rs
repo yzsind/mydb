@@ -1,6 +1,6 @@
 // Phase 2e integration tests for the column-level UPDATE patch path.
 //
-// The patch path is gated behind `MYDB_UPDATE_DELTA` (env) and a
+// The patch path is gated behind `WB_UPDATE_DELTA` (env) and a
 // per-process `set_update_delta_enabled_for_test(true)` toggle that
 // these tests use to flip it on, then off again afterwards so they
 // don't leak state into the rest of the executor test suite.

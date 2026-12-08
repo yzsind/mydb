@@ -2,7 +2,7 @@
 
 ## Description
 
-Shows the thread, source, position, GTID, filter, and error state of a MySQL→mydb channel; SHOW SLAVE STATUS is a deprecated alias.
+Shows the thread, source, position, GTID, filter, and error state of a MySQL→wodenbase channel; SHOW SLAVE STATUS is a deprecated alias.
 
 ## Syntax
 

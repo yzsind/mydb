@@ -55,8 +55,8 @@ fn writes(engine: &StorageQueryEngine) {
 fn copy_file_publication_concurrent_lob_tail_and_post_release_sync() {
     for backend in ["memory", "paged"] {
         let _env = HnswEnv::set(&[
-            ("MYDB_VECTOR_STORAGE", backend),
-            ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+            ("WB_VECTOR_STORAGE", backend),
+            ("WB_HNSW_BRUTE_THRESHOLD", "0"),
         ]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
@@ -120,13 +120,13 @@ fn copy_file_publication_concurrent_lob_tail_and_post_release_sync() {
 
 #[test]
 fn copy_file_publication_crash_child() {
-    let Ok(dir) = std::env::var("MYDB_COPY_PUBLISH_DIR") else {
+    let Ok(dir) = std::env::var("WB_COPY_PUBLISH_DIR") else {
         return;
     };
     let engine = Arc::new(open_strict_test_engine(Path::new(&dir)));
     fixture(&engine);
     let tail = engine.database().install_online_copy_publish_test_hook();
-    let capture = std::env::var_os("MYDB_COPY_CAPTURE_INDEX_BASE")
+    let capture = std::env::var_os("WB_COPY_CAPTURE_INDEX_BASE")
         .map(|_| engine.database().install_copy_file_stage_test_hook(2));
     let worker = engine.clone();
     let ddl = std::thread::spawn(move || worker.execute("ALTER TABLE t MODIFY n BIGINT,LOCK=NONE"));
@@ -152,7 +152,7 @@ fn copy_file_publication_crash_child() {
         capture.release();
         assert!(reached);
     }
-    let phase = std::env::var("MYDB_COPY_PUBLISH_CRASH")
+    let phase = std::env::var("WB_COPY_PUBLISH_CRASH")
         .unwrap()
         .parse::<u8>()
         .unwrap();
@@ -180,10 +180,10 @@ fn copy_file_publication_recovers_all_decision_and_sync_boundaries() {
                     "--nocapture",
                     "--test-threads=1",
                 ])
-                .env("MYDB_COPY_PUBLISH_DIR", dir.path())
-                .env("MYDB_COPY_PUBLISH_CRASH", phase.to_string())
-                .env("MYDB_VECTOR_STORAGE", backend)
-                .env("MYDB_HNSW_BRUTE_THRESHOLD", "0")
+                .env("WB_COPY_PUBLISH_DIR", dir.path())
+                .env("WB_COPY_PUBLISH_CRASH", phase.to_string())
+                .env("WB_VECTOR_STORAGE", backend)
+                .env("WB_HNSW_BRUTE_THRESHOLD", "0")
                 .output()
                 .unwrap();
             assert_eq!(
@@ -193,8 +193,8 @@ fn copy_file_publication_recovers_all_decision_and_sync_boundaries() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let _env = HnswEnv::set(&[
-                ("MYDB_VECTOR_STORAGE", backend),
-                ("MYDB_HNSW_BRUTE_THRESHOLD", "0"),
+                ("WB_VECTOR_STORAGE", backend),
+                ("WB_HNSW_BRUTE_THRESHOLD", "0"),
             ]);
             let engine = open_strict_test_engine(dir.path());
             let table = engine.database().table("test.t").unwrap();
@@ -313,9 +313,9 @@ fn copy_file_publication_winner_reconstructs_without_private_or_final_files() {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env("MYDB_COPY_PUBLISH_DIR", dir.path())
-            .env("MYDB_COPY_PUBLISH_CRASH", "4")
-            .env("MYDB_VECTOR_STORAGE", backend)
+            .env("WB_COPY_PUBLISH_DIR", dir.path())
+            .env("WB_COPY_PUBLISH_CRASH", "4")
+            .env("WB_VECTOR_STORAGE", backend)
             .output()
             .unwrap();
         assert_eq!(
@@ -325,7 +325,7 @@ fn copy_file_publication_winner_reconstructs_without_private_or_final_files() {
             String::from_utf8_lossy(&output.stderr)
         );
         remove_object_data(&dir.path().join("objects"));
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         let engine = open_strict_test_engine(dir.path());
         check(&engine);
         engine.checkpoint().unwrap();
@@ -337,7 +337,7 @@ fn copy_file_publication_winner_reconstructs_without_private_or_final_files() {
 #[test]
 fn copy_file_publication_partitioned_tail_sync_releases_writers() {
     for backend in ["memory", "paged"] {
-        let _env = HnswEnv::set(&[("MYDB_VECTOR_STORAGE", backend)]);
+        let _env = HnswEnv::set(&[("WB_VECTOR_STORAGE", backend)]);
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
         let engine = Arc::new(open_strict_test_engine(dir.path()));
         engine.execute("CREATE TABLE t(id INT PRIMARY KEY,n INT,b LONGTEXT,v VECTOR(2) NOT NULL,INDEX n(n),INDEX ix(v) USING HNSW) PARTITION BY HASH(id) PARTITIONS 2").unwrap();
@@ -396,9 +396,9 @@ fn copy_file_publication_repairs_surviving_btrees_with_unsynced_tails() {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env("MYDB_COPY_PUBLISH_DIR", dir.path())
-            .env("MYDB_COPY_PUBLISH_CRASH", "4")
-            .env("MYDB_COPY_CAPTURE_INDEX_BASE", "1")
+            .env("WB_COPY_PUBLISH_DIR", dir.path())
+            .env("WB_COPY_PUBLISH_CRASH", "4")
+            .env("WB_COPY_CAPTURE_INDEX_BASE", "1")
             .output()
             .unwrap();
         assert_eq!(
@@ -411,7 +411,7 @@ fn copy_file_publication_repairs_surviving_btrees_with_unsynced_tails() {
         // losing its later unsynced writes. Structurally valid stale indexes
         // must be rebuilt, even though the heap already has the decided tail.
         restore_bases(dir.path(), &dir.path().join("saved-index-bases"));
-        let _env = HnswEnv::set(&[("MYDB_RECOVERY_PARALLEL", parallel)]);
+        let _env = HnswEnv::set(&[("WB_RECOVERY_PARALLEL", parallel)]);
         let engine = open_strict_test_engine(dir.path());
         check(&engine);
         assert!(query_rows(&engine, "SELECT id FROM t FORCE INDEX(n) WHERE n=10").is_empty());

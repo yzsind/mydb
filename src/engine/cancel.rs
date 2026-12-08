@@ -10,7 +10,7 @@
 //! Design choices, in case future agents wonder why:
 //!
 //! - `QueryCancelToken` is `Clone` and backed by `Arc<Inner>`. Cloning is a
-//!   single relaxed atomic increment; `MYDB_PARALLEL_DEGREE` ≤ 4, so the
+//!   single relaxed atomic increment; `WB_PARALLEL_DEGREE` ≤ 4, so the
 //!   total clone traffic per query is trivial.
 //! - The hot path is `token.check()`: one Relaxed bool load (sticky
 //!   short-circuit) + one Instant compare + two Acquire u64 loads against
@@ -36,7 +36,7 @@ use crate::types::QueryError;
 /// Side effects and long-running kernels also keep their own checkpoints.
 pub(crate) const SCALAR_ROW_CANCEL_MASK: usize = 255;
 
-/// Process-wide KILL telemetry. Read by `SHOW ENGINE MYDB STATUS`.
+/// Process-wide KILL telemetry. Read by `SHOW ENGINE WB STATUS`.
 static KILLED_QUERIES: AtomicU64 = AtomicU64::new(0);
 static KILLED_CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 static KILL_OBSERVED: AtomicU64 = AtomicU64::new(0);

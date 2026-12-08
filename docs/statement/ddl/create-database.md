@@ -19,7 +19,7 @@ Creates a database and registers its default character set and collation. `SCHEM
 ## Behavior and Limitations
 
 - Requires the CREATE privilege; if the database name already exists, 1007 is returned, and IF NOT EXISTS turns this into a Note.
-- The character set and collation must be a valid registered combination in mydb; invalid values return an explicit error.
+- The character set and collation must be a valid registered combination in wodenbase; invalid values return an explicit error.
 - The DDL updates the data dictionary and uses the DDL implicit-commit publication path; it does not automatically switch the current database.
 
 ## Privileges, Transactions, and Dependencies

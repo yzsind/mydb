@@ -255,7 +255,7 @@ fn hybrid_rrf_fulltext_and_vector_branches_choose_compatible_indexes() {
     }
     let mut session = SessionContext::default();
     engine
-        .execute_with_session(&mut session, "SET mydb_hnsw_iterative_scan='relaxed_order'")
+        .execute_with_session(&mut session, "SET wb_hnsw_iterative_scan='relaxed_order'")
         .unwrap();
     let QueryResponse::ResultSet(relaxed) = engine
         .execute_with_session(&mut session, sql)
@@ -809,7 +809,7 @@ fn hybrid_rrf_vector_ties_sort_full_rerank_pool_before_limit() {
         engine
             .execute_with_session(
                 &mut session,
-                &format!("SET mydb_hnsw_iterative_scan='{mode}'"),
+                &format!("SET wb_hnsw_iterative_scan='{mode}'"),
             )
             .unwrap();
         for sql in [branch, fusion.as_str()] {

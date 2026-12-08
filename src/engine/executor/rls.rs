@@ -245,7 +245,7 @@ pub(super) fn dml_filter(
     }
     if guarded {
         policy = Expr::Function {
-            name: "__MYDB_RLS_GUARD".into(),
+            name: "__WB_RLS_GUARD".into(),
             args: vec![
                 Expr::Literal(crate::parser::Literal::UInt(table.id)),
                 policy,
@@ -651,7 +651,7 @@ pub(super) fn execute(
             let qualified = format!("{database}.{name}");
             let table = db.table(&qualified)?;
             if table.system
-                || database == "__mydb_temp"
+                || database == "__wb_temp"
                 || session.temp_tables.contains_key(&name.to_ascii_lowercase())
             {
                 return Err(policy_error(

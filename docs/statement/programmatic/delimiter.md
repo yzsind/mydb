@@ -10,7 +10,7 @@ Changes the statement separator used by the mysql command-line client when readi
 DELIMITER <delimiter-token>
 ```
 
-The token is interpreted by the client. Sending `DELIMITER //` as a raw SQL protocol packet to mydb returns 1235, `DELIMITER is a client script directive, not a server SQL statement`.
+The token is interpreted by the client. Sending `DELIMITER //` as a raw SQL protocol packet to wodenbase returns 1235, `DELIMITER is a client script directive, not a server SQL statement`.
 
 ## Examples
 

@@ -1,0 +1,33 @@
+[package]
+name = "wodenbase-object-store"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Bounded, signed access to administrator-configured S3 and OSS buckets"
+license = "Apache-2.0"
+
+[features]
+# Local HTTP fixtures shared with the database's remote-backup regressions.
+test-support = []
+
+[dependencies]
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
+reqsign = { version = "=0.20.7", default-features = false, features = ["aws", "aliyun"] }
+reqsign-command-execute-tokio = "3"
+reqsign-file-read-tokio = "3"
+bytes = "1"
+http = "1"
+quick-xml = { version = "0.42", features = ["serialize"] }
+zeroize = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["unbounded_depth", "raw_value"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time"] }
+libc = "0.2"
+
+[dev-dependencies]
+rcgen = "0.14.7"
+tempfile = "3"
+tokio = { version = "1.53.3", features = ["macros"] }

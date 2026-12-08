@@ -739,8 +739,8 @@ mod tests {
 
     #[test]
     fn zone_map_page_directory_process_crash_recovers_only_published_roots() {
-        const CHILD_DIR: &str = "MYDB_ZONE_MAP_PAGE_CRASH_DIR";
-        const CHILD_STAGE: &str = "MYDB_ZONE_MAP_PAGE_CRASH_STAGE";
+        const CHILD_DIR: &str = "WB_ZONE_MAP_PAGE_CRASH_DIR";
+        const CHILD_STAGE: &str = "WB_ZONE_MAP_PAGE_CRASH_STAGE";
         if let Some(path) = std::env::var_os(CHILD_DIR) {
             let stage: u32 = std::env::var(CHILD_STAGE).unwrap().parse().unwrap();
             let file = file(Path::new(&path));

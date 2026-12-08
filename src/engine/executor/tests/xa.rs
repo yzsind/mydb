@@ -80,7 +80,7 @@ fn xa_start_rejects_reduced_redo_session() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_strict_test_engine(dir.path());
     let mut session = fresh_root_session();
-    expect_ok(&engine, &mut session, "SET SESSION mydb_redo_enabled=OFF");
+    expect_ok(&engine, &mut session, "SET SESSION wb_redo_enabled=OFF");
     expect_err_code(&engine, &mut session, "XA START 'reduced'", 3983);
 }
 
@@ -103,7 +103,7 @@ fn xa_one_phase_commit_skips_prepare() {
         row_count(
             &engine,
             &mut s,
-            "SELECT FORMAT_ID FROM information_schema.MYDB_PREPARED_XA_TRANSACTIONS"
+            "SELECT FORMAT_ID FROM information_schema.WB_PREPARED_XA_TRANSACTIONS"
         ),
         0
     );
@@ -456,7 +456,7 @@ fn xa_join_resume_suspend_unsupported() {
     let engine = open_strict_test_engine(dir.path());
     let mut s = fresh_root_session();
     expect_ok(&engine, &mut s, "CREATE TABLE t(id INT PRIMARY KEY)");
-    // mydb routes Unsupported through the executor as 1235 (the standard
+    // wodenbase routes Unsupported through the executor as 1235 (the standard
     // "parser knows about this but the engine doesn't run it yet").
     expect_err_code(&engine, &mut s, "XA START 'j' JOIN", 1235);
     expect_err_code(&engine, &mut s, "XA START 'j' RESUME", 1235);
@@ -497,7 +497,7 @@ fn xa_information_schema_recover_view_lists_branch() {
         row_count(
             &engine,
             &mut s,
-            "SELECT FORMAT_ID FROM information_schema.MYDB_PREPARED_XA_TRANSACTIONS",
+            "SELECT FORMAT_ID FROM information_schema.WB_PREPARED_XA_TRANSACTIONS",
         ),
         1
     );
@@ -506,7 +506,7 @@ fn xa_information_schema_recover_view_lists_branch() {
         row_count(
             &engine,
             &mut s,
-            "SELECT FORMAT_ID FROM information_schema.MYDB_PREPARED_XA_TRANSACTIONS",
+            "SELECT FORMAT_ID FROM information_schema.WB_PREPARED_XA_TRANSACTIONS",
         ),
         0
     );
@@ -525,8 +525,8 @@ fn xa_show_engines_advertises_yes() {
     let row = rs
         .rows
         .iter()
-        .find(|r| matches!(&r[0], Value::String(s) if s.eq_ignore_ascii_case("mydb")))
-        .expect("expected mydb row");
+        .find(|r| matches!(&r[0], Value::String(s) if s.eq_ignore_ascii_case("wodenbase")))
+        .expect("expected wodenbase row");
     assert_eq!(row[4], Value::String("YES".to_string()));
     assert_eq!(row[5], Value::String("YES".to_string()));
 }

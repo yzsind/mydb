@@ -44,7 +44,7 @@ use safety::*;
 pub use sql::BackupCommand;
 const BACKUP_FORMAT_VERSION: u32 = 1;
 const CHUNK_BYTES: usize = 4 * 1024 * 1024;
-const BLOB_MAGIC: &[u8; 8] = b"MYDBBK1\0";
+const BLOB_MAGIC: &[u8; 8] = b"WBBK1\0\0\0";
 #[cfg(test)]
 static FAIL_SNAPSHOT_SYNC: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
@@ -128,15 +128,15 @@ pub(crate) fn ddl_admission<'a>(
 }
 
 fn changes_source_lineage(statement: &Statement) -> bool {
-    let Statement::MydbReplicationAdmin { sql } = statement else {
+    let Statement::WbReplicationAdmin { sql } = statement else {
         return false;
     };
     let sql = normalize_admin(sql);
     [
-        "CHANGE MYDB MASTER",
+        "CHANGE WB MASTER",
         "DEMOTE TO REPLICA",
         "PROMOTE TO MASTER",
-        "RESET MYDB REPLICATION",
+        "RESET WB REPLICATION",
     ]
     .iter()
     .any(|prefix| sql.starts_with(prefix))
@@ -1348,10 +1348,8 @@ fn resolve_key(
     }
     let path = explicit_file
         .map(Path::to_path_buf)
-        .or_else(|| crate::startup_config::var_os("MYDB_BACKUP_KEY_FILE").map(PathBuf::from))
-        .ok_or_else(|| {
-            backup_err("ENCRYPTION_KEY_ID requires --key-file or MYDB_BACKUP_KEY_FILE")
-        })?;
+        .or_else(|| crate::startup_config::var_os("WB_BACKUP_KEY_FILE").map(PathBuf::from))
+        .ok_or_else(|| backup_err("ENCRYPTION_KEY_ID requires --key-file or WB_BACKUP_KEY_FILE"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1773,14 +1771,14 @@ fn now_ms() -> u64 {
 }
 
 fn backup_err(message: impl Into<String>) -> QueryError {
-    error(crate::error::catalog::MYDB_ER_BACKUP_FAILED, message.into())
+    error(crate::error::catalog::WB_ER_BACKUP_FAILED, message.into())
 }
 
 fn io_err(context: &str, err: std::io::Error) -> QueryError {
     crate::util::io_error::map_io_error_with_default(
         context,
         err,
-        crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+        crate::error::catalog::WB_ER_BACKUP_FAILED,
     )
 }
 
@@ -1833,6 +1831,7 @@ pub struct BackupStartupGuard {
     _lock: crate::storage::dir_lock::DataDirLock,
 }
 pub fn lock_data_directory(root: &Path) -> Result<BackupStartupGuard, QueryError> {
+    crate::storage::control::Control::validate_existing(root)?;
     fs::create_dir_all(crate::storage::naming::system_dir(root))
         .map_err(|e| io_err("create startup lock directory", e))?;
     Ok(BackupStartupGuard {
@@ -1998,7 +1997,7 @@ fn wal_pin_target(root: &Path) -> Result<PathBuf, QueryError> {
         .parent()
         .ok_or_else(|| backup_err("source has no generation-pin parent"))?;
     Ok(parent.join(format!(
-        ".mydb-wal-generation-{}",
+        ".wodenbase-wal-generation-{}",
         sha256_hex(absolute.as_os_str().to_string_lossy().as_bytes())
     )))
 }

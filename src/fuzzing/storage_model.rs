@@ -53,7 +53,7 @@ fn check(fixture: &Fixture, session: &mut SessionContext, model: &Model, trace: 
 pub fn storage_model(bytes: &[u8]) {
     let mut input = FuzzBytes::new(bytes);
     let buffered = if input.next() & 1 == 0 { "0" } else { "1" };
-    let _env = crate::util::env::scoped_vars(&[("MYDB_WAL_TXN_BUFFER", Some(buffered))]);
+    let _env = crate::util::env::scoped_vars(&[("WB_WAL_TXN_BUFFER", Some(buffered))]);
     let mut fixture = Fixture::with_durability(DurabilityMode::Strict);
     fixture.engine.as_ref().unwrap().execute("CREATE TABLE model_rows(id INT PRIMARY KEY,k INT,u BIGINT NOT NULL,body LONGBLOB,UNIQUE KEY by_u(u),KEY by_k(k,id))").unwrap();
     fixture

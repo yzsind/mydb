@@ -446,10 +446,10 @@ scalar_catalog! {
             [("USER", "user"), ("SESSION_USER", "session_user")] => (SessionDependent, VarString, None, false);
         }
         RowSecurityGuard => (false, |_arity| true) {
-            [("__MYDB_RLS_GUARD", "__mydb_rls_guard")] => (Unknown, LongLong, None, true);
+            [("__WB_RLS_GUARD", "__wb_rls_guard")] => (Unknown, LongLong, None, true);
         }
         RowSecuritySettings => (false, |arity| arity == 2) {
-            [("__MYDB_RLS_SETTINGS", "__mydb_rls_settings")] => (Unknown, LongLong, None, true);
+            [("__WB_RLS_SETTINGS", "__wb_rls_settings")] => (Unknown, LongLong, None, true);
         }
         RlsContext => (false, |arity| arity == 1) {
             [("RLS_CONTEXT", "rls_context")] => (SessionDependent, VarString, None, false);

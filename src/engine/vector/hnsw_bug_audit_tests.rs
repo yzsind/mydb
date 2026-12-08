@@ -1,9 +1,8 @@
 //! HNSW audit regression tests (2026-09).
 //!
 //! Each test isolates one defect found in the 2026-09 source audit of
-//! `engine/vector`. They are named `audit_bugN_*` and mirror the numbered
-//! findings in `doc_old/hnsw-bugs-audit.md`. Env-var toggles are safe here:
-//! `MYDB_HNSW_QUANTIZE` is read per-call under `cfg(test)` and cargo-nextest
+//! `engine/vector`. They are named `audit_bugN_*`. Env-var toggles are safe here:
+//! `WB_HNSW_QUANTIZE` is read per-call under `cfg(test)` and cargo-nextest
 //! runs every test in its own process.
 
 use super::distance::Metric;
@@ -39,9 +38,9 @@ fn set_quant(on: bool) {
     // SAFETY: process-wide env write; nextest gives every test its own process.
     unsafe {
         if on {
-            std::env::set_var("MYDB_HNSW_QUANTIZE", "1");
+            std::env::set_var("WB_HNSW_QUANTIZE", "1");
         } else {
-            std::env::set_var("MYDB_HNSW_QUANTIZE", "0");
+            std::env::set_var("WB_HNSW_QUANTIZE", "0");
         }
     }
 }

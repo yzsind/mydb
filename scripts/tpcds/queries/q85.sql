@@ -1,4 +1,4 @@
--- TPC-DS Query 85 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 85 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  substr(r_reason_desc,1,20)
        ,avg(ws_quantity)
        ,avg(wr_refunded_cash)

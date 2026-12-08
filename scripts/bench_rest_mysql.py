@@ -66,7 +66,7 @@ def main():
         for variant in order:
             sql_port, http_port = port(), port()
             data = out / f"data-{rnd}-{variant}-{time.time_ns()}"
-            env = dict(os.environ, MYDB_DATA_DIR=str(data), MYDB_DURABILITY="memory", MYDB_BUFFER_POOL_PAGES="512")
+            env = dict(os.environ, WB_DATA_DIR=str(data), WB_DURABILITY="memory", WB_BUFFER_POOL_PAGES="512")
             cmd = [str(variants[variant].resolve()), "--host", "127.0.0.1", "--port", str(sql_port)]
             if variant in ("candidate_idle", "candidate_mixed"):
                 cmd += ["--rest-enabled", "ON", "--rest-port", str(http_port), "--rest-tls-mode", "disabled"]

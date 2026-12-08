@@ -38,7 +38,7 @@ fn visit_prefix(
     use std::io::{BufReader, Read, Seek, SeekFrom};
     if len < WAL_HEADER_LEN as u64 {
         return Err(error(
-            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BACKUP_FAILED,
             "short captured WAL header",
         ));
     }
@@ -49,7 +49,7 @@ fn visit_prefix(
     input.read_exact(&mut header).map_err(io_err)?;
     if !segment_header_valid(&header) {
         return Err(error(
-            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BACKUP_FAILED,
             "invalid captured WAL header",
         ));
     }
@@ -61,7 +61,7 @@ fn visit_prefix(
     while remaining != 0 {
         if remaining < WAL_FRAME_HEADER_LEN as u64 {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "partial captured WAL frame",
             ));
         }
@@ -70,7 +70,7 @@ fn visit_prefix(
         let frame_len = WAL_FRAME_HEADER_LEN + read_u32(&frame_header, 4) as usize;
         if frame_len as u64 > remaining {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "captured WAL frame exceeds prefix",
             ));
         }
@@ -97,7 +97,7 @@ fn visit_prefix(
         )?;
         if logical_start == 0 || (previous != 0 && logical_start != previous + 1) {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "captured WAL has an LSN gap or overlap",
             ));
         }
@@ -299,13 +299,13 @@ pub(crate) fn visit_raw_prefix(
     input.read_exact(&mut header).map_err(io_err)?;
     if !segment_header_valid(&header) {
         return Err(error(
-            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BACKUP_FAILED,
             "invalid WAL prefix header",
         ));
     }
     let mut left = len.checked_sub(WAL_HEADER_LEN as u64).ok_or_else(|| {
         error(
-            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BACKUP_FAILED,
             "short WAL prefix",
         )
     })?;
@@ -320,13 +320,13 @@ pub(crate) fn visit_raw_prefix(
             .checked_add(read_u32(&frame_header, 4) as usize)
             .ok_or_else(|| {
                 error(
-                    crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                    crate::error::catalog::WB_ER_BACKUP_FAILED,
                     "frame length overflow",
                 )
             })?;
         if size as u64 > left {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "partial WAL frame",
             ));
         }
@@ -344,7 +344,7 @@ pub(crate) fn visit_raw_prefix(
         )?;
         if start == 0 || (previous != 0 && start != previous + 1) {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "WAL frame gap",
             ));
         }
@@ -436,7 +436,7 @@ pub(crate) fn visit_pinned_range(
     let mut offset = prefix.start_offset;
     let mut expected = after.checked_add(1).ok_or_else(|| {
         error(
-            crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+            crate::error::catalog::WB_ER_BACKUP_FAILED,
             "WAL cursor overflow",
         )
     })?;
@@ -451,7 +451,7 @@ pub(crate) fn visit_pinned_range(
         let size = WAL_FRAME_HEADER_LEN + (read_u32(&header, 4) as usize);
         if size as u64 > prefix.len - offset {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "partial pinned frame",
             ));
         }
@@ -475,7 +475,7 @@ pub(crate) fn visit_pinned_range(
         }
         if first != expected {
             return Err(error(
-                crate::error::catalog::MYDB_ER_BACKUP_FAILED,
+                crate::error::catalog::WB_ER_BACKUP_FAILED,
                 "pinned WAL gap or split batch",
             ));
         }

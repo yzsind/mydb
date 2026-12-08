@@ -12,11 +12,11 @@ fn kind_quota_pct_from_env() -> [AtomicU64; BUFFER_PAGE_KIND_COUNT] {
             .unwrap_or(default)
     }
     [
-        AtomicU64::new(pct("MYDB_BUFFER_POOL_QUOTA_HEAP_PCT", 0)),
-        AtomicU64::new(pct("MYDB_BUFFER_POOL_QUOTA_INDEX_PCT", 0)),
-        AtomicU64::new(pct("MYDB_BUFFER_POOL_QUOTA_LOB_PCT", 30)),
-        AtomicU64::new(pct("MYDB_BUFFER_POOL_QUOTA_VECTOR_PCT", 0)),
-        AtomicU64::new(pct("MYDB_BUFFER_POOL_QUOTA_ZONE_MAP_PCT", 0)),
+        AtomicU64::new(pct("WB_BUFFER_POOL_QUOTA_HEAP_PCT", 0)),
+        AtomicU64::new(pct("WB_BUFFER_POOL_QUOTA_INDEX_PCT", 0)),
+        AtomicU64::new(pct("WB_BUFFER_POOL_QUOTA_LOB_PCT", 30)),
+        AtomicU64::new(pct("WB_BUFFER_POOL_QUOTA_VECTOR_PCT", 0)),
+        AtomicU64::new(pct("WB_BUFFER_POOL_QUOTA_ZONE_MAP_PCT", 0)),
     ]
 }
 
@@ -86,12 +86,12 @@ fn bool_env_enabled(name: &str, default: bool) -> bool {
 
 fn batch_read_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| bool_env_enabled("MYDB_BUFFER_POOL_BATCH_READ", true))
+    *ENABLED.get_or_init(|| bool_env_enabled("WB_BUFFER_POOL_BATCH_READ", true))
 }
 
 fn cold_recycle_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| bool_env_enabled("MYDB_BUFFER_POOL_COLD_RECYCLE", true))
+    *ENABLED.get_or_init(|| bool_env_enabled("WB_BUFFER_POOL_COLD_RECYCLE", true))
 }
 
 fn scan_recycle_file(
@@ -115,7 +115,7 @@ fn prefetch_passed_scan(page_id: u64, progress: Option<&AtomicU64>) -> bool {
 #[cfg(target_os = "linux")]
 fn data_file_direct_io_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| bool_env_enabled("MYDB_DATA_FILE_DIRECT_IO", false))
+    *ENABLED.get_or_init(|| bool_env_enabled("WB_DATA_FILE_DIRECT_IO", false))
 }
 
 fn adapted_prefetch_window(
@@ -160,12 +160,12 @@ fn env_pct(name: &str, default: u64) -> u64 {
 
 /// N-2 - background page-cleaner high-water mark (percent of capacity). The
 /// cleaner starts flushing once dirty exceeds this. Default
-/// `BUFFER_POOL_DIRTY_HIGH_PCT`; `MYDB_BUFFER_POOL_DIRTY_HIGH_PCT` overrides.
+/// `BUFFER_POOL_DIRTY_HIGH_PCT`; `WB_BUFFER_POOL_DIRTY_HIGH_PCT` overrides.
 fn dirty_high_pct() -> u64 {
     static CACHED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
         env_pct(
-            "MYDB_BUFFER_POOL_DIRTY_HIGH_PCT",
+            "WB_BUFFER_POOL_DIRTY_HIGH_PCT",
             BUFFER_POOL_DIRTY_HIGH_PCT,
         )
         .max(1)
@@ -174,14 +174,14 @@ fn dirty_high_pct() -> u64 {
 
 /// N-2 - background page-cleaner target (percent of capacity). The cleaner
 /// trickles dirty down to this floor. Default `BUFFER_POOL_DIRTY_TARGET_PCT`;
-/// `MYDB_BUFFER_POOL_DIRTY_TARGET_PCT` overrides. Clamped below the high-water
+/// `WB_BUFFER_POOL_DIRTY_TARGET_PCT` overrides. Clamped below the high-water
 /// so the two never invert.
 fn dirty_target_pct() -> u64 {
     static CACHED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
         let high = dirty_high_pct();
         env_pct(
-            "MYDB_BUFFER_POOL_DIRTY_TARGET_PCT",
+            "WB_BUFFER_POOL_DIRTY_TARGET_PCT",
             BUFFER_POOL_DIRTY_TARGET_PCT,
         )
         .clamp(1, high.saturating_sub(1).max(1))
@@ -196,7 +196,7 @@ fn dirty_target_pct() -> u64 {
 fn flush_cooldown_us() -> u64 {
     static CACHED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        env::var("MYDB_BUFFER_POOL_FLUSH_COOLDOWN_MS")
+        env::var("WB_BUFFER_POOL_FLUSH_COOLDOWN_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(BUFFER_POOL_FLUSH_COOLDOWN_MS)
@@ -212,7 +212,7 @@ fn flush_cooldown_us() -> u64 {
 fn age_clean_pages_per_tick() -> u64 {
     static CACHED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        env::var("MYDB_BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK")
+        env::var("WB_BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(BUFFER_POOL_AGE_CLEAN_PAGES_PER_TICK)
@@ -223,14 +223,14 @@ fn age_clean_pages_per_tick() -> u64 {
 fn oldest_dirty_queue_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        env::var("MYDB_BUFFER_POOL_OLDEST_DIRTY_QUEUE")
+        env::var("WB_BUFFER_POOL_OLDEST_DIRTY_QUEUE")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
     })
 }
 
 /// Phase 0 — bypass the macOS unified buffer cache for buffer-pool data
-/// files (`.heap`/`.idx`/`.lob` …). mydb already caches these pages in
+/// files (`.heap`/`.idx`/`.lob` …). wodenbase already caches these pages in
 /// its own buffer pool, so leaving them in the OS page cache double-buffers
 /// them AND — the real problem — lets dirty data-page writes pile up in the
 /// unified buffer cache until Darwin flushes them in a bursty writeback. That
@@ -243,13 +243,13 @@ fn oldest_dirty_queue_enabled() -> bool {
 /// data writeback from WAL durability. Buffer-pool reads that miss still work
 /// (they just bypass the redundant OS cache — the 99% hit rate makes this a
 /// non-event). macOS only: Linux uses the separate
-/// `MYDB_DATA_FILE_DIRECT_IO` switch for `O_DIRECT`. Default off; set
-/// `MYDB_DATA_FILE_NOCACHE=1` to enable the unbuffered path on macOS.
+/// `WB_DATA_FILE_DIRECT_IO` switch for `O_DIRECT`. Default off; set
+/// `WB_DATA_FILE_NOCACHE=1` to enable the unbuffered path on macOS.
 #[cfg(target_os = "macos")]
 fn data_file_nocache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        env::var("MYDB_DATA_FILE_NOCACHE")
+        env::var("WB_DATA_FILE_NOCACHE")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(false)
     })
@@ -267,7 +267,7 @@ fn sync_buffer_file_data(file: &File) -> std::io::Result<()> {
 }
 
 /// Apply `F_NOCACHE` to a freshly opened buffer-pool data file on macOS.
-/// No-op on other platforms and when disabled via `MYDB_DATA_FILE_NOCACHE=0`.
+/// No-op on other platforms and when disabled via `WB_DATA_FILE_NOCACHE=0`.
 /// Best-effort: a failed `fcntl` only forfeits the optimization, never
 /// correctness (the WAL remains the durability source of truth), so the
 /// return code is ignored.
@@ -313,7 +313,7 @@ fn apply_buffer_file_read_advice(_file: &File) {
 fn file_cache_max() -> usize {
     static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        let configured = env::var("MYDB_BUFFER_POOL_FILE_CACHE_MAX")
+        let configured = env::var("WB_BUFFER_POOL_FILE_CACHE_MAX")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(1024);
@@ -330,12 +330,12 @@ fn file_cache_max() -> usize {
 /// synchronous dirty flush. It is enabled by default: mixed OLTP avoids
 /// foreground page writes when possible, while all-dirty loads still make
 /// progress after the bounded grace.
-/// Set `MYDB_BUFFER_POOL_EVICT_DIRTY_GRACE=off` to restore immediate dirty
+/// Set `WB_BUFFER_POOL_EVICT_DIRTY_GRACE=off` to restore immediate dirty
 /// eviction for unusual storage where waiting is consistently slower.
 fn evict_dirty_ratio_grace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        env::var("MYDB_BUFFER_POOL_EVICT_DIRTY_GRACE")
+        env::var("WB_BUFFER_POOL_EVICT_DIRTY_GRACE")
             .map(|value| !matches!(value.trim(), "0" | "off" | "false" | "no"))
             .unwrap_or(true)
     })
@@ -450,8 +450,8 @@ impl BufferPool {
     }
 
     /// CFG-1 - update a kind's soft-quota percentage at runtime
-    /// (`SET GLOBAL mydb_buffer_pool_quota_*_pct`). Clamped to 0..=100 to
-    /// match the `MYDB_BUFFER_POOL_QUOTA_*_PCT` env parsing; takes effect
+    /// (`SET GLOBAL wb_buffer_pool_quota_*_pct`). Clamped to 0..=100 to
+    /// match the `WB_BUFFER_POOL_QUOTA_*_PCT` env parsing; takes effect
     /// on the next `find_clock_victim` sweep, which samples the mask once
     /// per search.
     fn set_kind_quota_pct(&self, slot: usize, pct: u64) {
@@ -461,16 +461,16 @@ impl BufferPool {
     }
 
     /// CFG-1 - configured base prefetch window in pages (0 disables
-    /// read-ahead). Runtime-readable for SHOW ENGINE MYDB STATUS and
-    /// `SELECT @@global.mydb_buffer_pool_prefetch_pages`.
+    /// read-ahead). Runtime-readable for SHOW ENGINE WB STATUS and
+    /// `SELECT @@global.wb_buffer_pool_prefetch_pages`.
     fn prefetch_base_pages(&self) -> usize {
         self.prefetch_pages.load(Ordering::Relaxed)
     }
 
     /// CFG-1 - set the base prefetch window at runtime
-    /// (`SET GLOBAL mydb_buffer_pool_prefetch_pages`). Clamped to
+    /// (`SET GLOBAL wb_buffer_pool_prefetch_pages`). Clamped to
     /// `0..=MAX_BUFFER_POOL_PREFETCH_PAGES`, exactly like the
-    /// `MYDB_BUFFER_POOL_PREFETCH_PAGES` env parser. The adaptive
+    /// `WB_BUFFER_POOL_PREFETCH_PAGES` env parser. The adaptive
     /// effective window is reseeded to the new base so the change takes
     /// effect on the next scan — this mirrors construction, where
     /// `effective_prefetch_pages` starts equal to the base. Setting 0
@@ -608,7 +608,7 @@ impl BufferPool {
         let pool = Arc::new(Self {
             capacity_pages: AtomicU64::new(capacity_pages.max(1)),
             small_scan_pct: AtomicU64::new(
-                crate::util::env::var("MYDB_BUFFER_POOL_SMALL_SCAN_PCT")
+                crate::util::env::var("WB_BUFFER_POOL_SMALL_SCAN_PCT")
                     .ok()
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(DEFAULT_BUFFER_POOL_SMALL_SCAN_PCT)
@@ -747,7 +747,7 @@ impl BufferPool {
         for worker_id in 0..self.io_threads {
             let weak = Arc::downgrade(self);
             let handle = thread::Builder::new()
-                .name(format!("mydb-buffer-pool-io-{worker_id}"))
+                .name(format!("wodenbase-buffer-pool-io-{worker_id}"))
                 .spawn(move || {
                     crate::engine::memory_reclaimer::mark_allocator_thread_pool_worker();
                     #[cfg(feature = "fast-alloc")]
@@ -1321,7 +1321,7 @@ impl BufferPool {
         }
     }
 
-    /// Txn-buffering (`MYDB_WAL_TXN_BUFFER`): pin `key`'s frame against flush
+    /// Txn-buffering (`WB_WAL_TXN_BUFFER`): pin `key`'s frame against flush
     /// and eviction because the caller is about to dirty it WITHOUT writing its
     /// WAL record (the record is buffered for a single batched append at
     /// commit). MUST be called BEFORE the dirtying `store_page*` so a concurrent
@@ -4508,7 +4508,7 @@ impl BufferPool {
             .saturating_add(1);
         if count == 1 || count.is_power_of_two() {
             log_message(format_args!(
-                "[mydb] buffer pool background {operation} failed (count={count}, errno={}, sqlstate={}): {}",
+                "[wodenbase] buffer pool background {operation} failed (count={count}, errno={}, sqlstate={}): {}",
                 err.code(),
                 err.sql_state(),
                 err.message(),
@@ -5559,7 +5559,7 @@ impl BufferPool {
         if self.durability == DurabilityMode::Memory {
             return Ok(());
         }
-        let max_ms = env::var("MYDB_CHECKPOINT_PREFLUSH_MS")
+        let max_ms = env::var("WB_CHECKPOINT_PREFLUSH_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(CHECKPOINT_PREFLUSH_MS);
@@ -5567,7 +5567,7 @@ impl BufferPool {
             return Ok(());
         }
         let capacity = self.capacity_pages.load(Ordering::Relaxed).max(1);
-        let target_pct = env::var("MYDB_CHECKPOINT_PREFLUSH_TARGET_PCT")
+        let target_pct = env::var("WB_CHECKPOINT_PREFLUSH_TARGET_PCT")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(|v| v.clamp(1, dirty_high_pct().saturating_sub(1).max(1)))
@@ -5583,7 +5583,7 @@ impl BufferPool {
         self.wake_workers();
         let started = Instant::now();
         let deadline = Duration::from_millis(max_ms);
-        let max_pages_per_round = env::var("MYDB_CHECKPOINT_PREFLUSH_BATCH_PAGES")
+        let max_pages_per_round = env::var("WB_CHECKPOINT_PREFLUSH_BATCH_PAGES")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(CHECKPOINT_PREFLUSH_BATCH_PAGES)
@@ -5870,7 +5870,7 @@ impl BufferPool {
     /// capacity for exactly the duration of this call. If the governor has no
     /// scratch headroom, return `None` and let the caller use the canonical
     /// one-page path; memory pressure can therefore reduce batching without
-    /// weakening `MYDB_MEMORY_TARGET`.
+    /// weakening `WB_MEMORY_TARGET`.
     fn flush_contiguous_frame_run(
         &self,
         frames: &[Arc<Frame>],
@@ -6078,7 +6078,7 @@ impl BufferPool {
         // thread-local buffer (not yet appended). Flushing now would put a
         // change on disk with no durable WAL behind it. Skip — it becomes
         // flushable the moment its last writer's commit drains the buffer and
-        // decrements the count. (Always 0 unless MYDB_WAL_TXN_BUFFER is on.)
+        // decrements the count. (Always 0 unless WB_WAL_TXN_BUFFER is on.)
         if frame.deferred_pins.load(Ordering::Acquire) != 0 {
             return Ok(false);
         }
@@ -6633,7 +6633,7 @@ impl BufferPool {
         // syscall doesn't sit inside the write lock.
         let file = crate::storage::image_io::open_data_file(&file_key.path).map_err(io_err)?;
         // Phase 0: decouple data-page writeback from WAL fsync on macOS by
-        // bypassing the OS unified buffer cache for this handle (mydb caches
+        // bypassing the OS unified buffer cache for this handle (wodenbase caches
         // these pages itself). See `apply_data_file_nocache`.
         apply_data_file_nocache(&file);
         apply_buffer_file_read_advice(&file);
@@ -6757,7 +6757,7 @@ impl BufferPool {
     }
 
     /// B3 - second-chance sweep that closes idle cached file handles so the
-    /// pool honours `MYDB_BUFFER_POOL_FILE_CACHE_MAX`. A handle is closed
+    /// pool honours `WB_BUFFER_POOL_FILE_CACHE_MAX`. A handle is closed
     /// only when its clock bit is clear (not touched since the last sweep)
     /// AND it has no pending fsync (`needs_sync == false`) — dropping a
     /// handle with unsynced writes would abandon a durability obligation the
@@ -8174,7 +8174,7 @@ impl BufferPool {
             && active_covering_commands == 1
             && runs.len() > self.io_threads
             && self.io_threads > 1
-            && crate::util::env::var("MYDB_BUFFER_POOL_IO_THREADS").is_err()
+            && crate::util::env::var("WB_BUFFER_POOL_IO_THREADS").is_err()
         {
             let parallelism = if runs.len() >= 64 {
                 self.io_threads.saturating_mul(3).saturating_add(1)
@@ -12984,7 +12984,7 @@ impl<P: std::ops::Deref<Target = BufferPool>> Drop for PinnedFrame<P> {
 // P0-1 - process-global spill IO counters. Hash-join grace, vec
 // hash-agg, and external-sort all spill to their own temp files that
 // bypass the buffer pool; recording byte volume here lets
-// `SHOW ENGINE MYDB STATUS` show how much background IO bandwidth
+// `SHOW ENGINE WB STATUS` show how much background IO bandwidth
 // queries are consuming outside the page cache. Cleared only on
 // process restart, mirroring the other monotonic counters.
 static SPILL_BYTES_WRITTEN: AtomicU64 = AtomicU64::new(0);

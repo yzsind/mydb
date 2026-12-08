@@ -11,7 +11,7 @@ explicit_snapshot=0
 validation="${LDBC_VALIDATION:-}"
 capture="${LDBC_CAPTURE_DIR:-}"
 native_library="${LDBC_NATIVE_LIBRARY:-}"
-result_dir="${MYDB_LDBC_RESULT_DIR:-}"
+result_dir="${WB_LDBC_RESULT_DIR:-}"
 workers="${LDBC_WORKERS:-4}"
 repeat="${LDBC_REPEAT:-}"
 warmup="${LDBC_WARMUP_PASSES:-0}"
@@ -21,14 +21,14 @@ usage() {
   cat <<'EOF'
 Usage: run_ldbc.sh [options]
 
-Run LDBC SNB Interactive v1 SF=1 full validation from a stopped mydb
+Run LDBC SNB Interactive v1 SF=1 full validation from a stopped wodenbase
 snapshot. The default run clones the snapshot, executes durable updates,
 and validates all 138,747 operations.
 
-  --snapshot DIR        Set the stopped mydb snapshot (LDBC_SNAPSHOT).
+  --snapshot DIR        Set the stopped wodenbase snapshot (LDBC_SNAPSHOT).
   --validation FILE     Set the official SF=1 oracle file (LDBC_VALIDATION).
   --result-dir DIR      Use a new output directory under /tmp/mydb
-                        (MYDB_LDBC_RESULT_DIR). Defaults to a timestamped
+                        (WB_LDBC_RESULT_DIR). Defaults to a timestamped
                         directory in /tmp/mydb/ldbc-results.
   --skip-build          Reuse a compiled verifier from the last successful
                         cold run, or use LDBC_NATIVE_LIBRARY. Env: LDBC_SKIP_BUILD=1.

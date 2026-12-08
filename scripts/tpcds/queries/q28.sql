@@ -1,4 +1,4 @@
--- TPC-DS Query 28 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 28 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 select  *
 from (select avg(ss_list_price) B1_LP
             ,count(ss_list_price) B1_CNT

@@ -5,7 +5,7 @@ use super::repository::Repository;
 use super::restore::Target;
 use super::*;
 use crate::engine::StorageQueryEngine;
-use crate::object_store::tests::TestBucket;
+use wodenbase_object_store::test_support::TestBucket;
 
 fn wait(c: &Coordinator, id: &str) -> super::coordinator::Job {
     let deadline = Instant::now() + crate::util::file::test_wait_timeout(Duration::from_secs(60));
@@ -43,7 +43,7 @@ fn assert_value(path: &Path, expected: i64) {
 
 fn test_root() -> tempfile::TempDir {
     let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
-    std::env::set_var("MYDB_BACKUP_REMOTE_SPOOL_DIR", root.path().join("spool"));
+    std::env::set_var("WB_BACKUP_REMOTE_SPOOL_DIR", root.path().join("spool"));
     root
 }
 
@@ -152,7 +152,7 @@ fn object_backup_reconciles_archive_intent_after_restart_and_resumes_restore() {
         .unwrap()
         .write_all(format!(r#"{{"keys":{{"test-key":"{}"}}}}"#, "ab".repeat(32)).as_bytes())
         .unwrap();
-    std::env::set_var("MYDB_BACKUP_KEY_FILE", &key);
+    std::env::set_var("WB_BACKUP_KEY_FILE", &key);
     let uri = bucket.uri();
     let address = Address::parse(&uri, false).unwrap();
     super::cli::run(vec![
@@ -175,7 +175,7 @@ fn object_backup_reconciles_archive_intent_after_restart_and_resumes_restore() {
         engine.execute("INSERT INTO t VALUES(1,10)").unwrap();
         engine
             .execute(&format!(
-                "ALTER MYDB BACKUP TO '{uri}' SET WAL_ARCHIVE=MANUAL"
+                "ALTER WB BACKUP TO '{uri}' SET WAL_ARCHIVE=MANUAL"
             ))
             .unwrap();
         bucket.lose_commit_response();
@@ -325,7 +325,7 @@ async fn object_backup_s3_mysql_protocol_and_continuous_pitr() {
         client.query_drop("INSERT INTO t VALUES(1,10)").unwrap();
         client
             .query_drop(format!(
-                "ALTER MYDB BACKUP TO '{uri}' SET WAL_ARCHIVE=CONTINUOUS"
+                "ALTER WB BACKUP TO '{uri}' SET WAL_ARCHIVE=CONTINUOUS"
             ))
             .unwrap();
         let row: mysql::Row = client
@@ -336,7 +336,7 @@ async fn object_backup_s3_mysql_protocol_and_continuous_pitr() {
         assert_eq!(job.state, "COMPLETED", "{}", job.error);
         let base = job.base_id.unwrap();
         let count: Vec<mysql::Row> = client
-            .query(format!("SHOW MYDB BACKUPS FROM '{uri}'"))
+            .query(format!("SHOW WB BACKUPS FROM '{uri}'"))
             .unwrap();
         assert_eq!(count.len(), 1);
         client.query_drop("UPDATE t SET v=40 WHERE id=1").unwrap();

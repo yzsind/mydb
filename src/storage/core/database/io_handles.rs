@@ -50,7 +50,7 @@ fn stable_missing_index_id(name: &str) -> u64 {
 fn object_handle_cache_max() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| {
-        let configured = crate::util::env::var("MYDB_OBJECT_HANDLE_CACHE_MAX")
+        let configured = crate::util::env::var("WB_OBJECT_HANDLE_CACHE_MAX")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(512)
@@ -617,7 +617,7 @@ impl Database {
             self.persist_vector_purge_ledger()?;
             crate::engine::auth::validate_password_length(
                 &crate::engine::auth::default_auth_plugin(),
-                &crate::util::env::var("MYDB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into()),
+                &crate::util::env::var("WB_ROOT_PASSWORD").unwrap_or_else(|_| "root".into()),
             )?;
             let bootstrap =
                 crate::storage::naming::migrate_catalog(super::catalog::empty_catalog());
@@ -1306,7 +1306,7 @@ impl Database {
             // Per-table PCTFREE override (Phase 4): if `CREATE TABLE … PCTFREE=N`
             // or `ALTER TABLE … PCTFREE=N` set a non-zero percentage, derive
             // the reserve from that. Otherwise fall back to the process-wide
-            // `MYDB_PCTFREE`/`MYDB_HEAP_UPDATE_RESERVE_BYTES` resolved at
+            // `WB_PCTFREE`/`WB_HEAP_UPDATE_RESERVE_BYTES` resolved at
             // startup. Resolved once per heap open, baked into the HeapFile.
             let private_codec = {
                 let private = self.reorg_storage_locs.lock().map_err(|_| {

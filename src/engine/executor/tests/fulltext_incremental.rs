@@ -407,11 +407,11 @@ fn fulltext_incremental_strict_restart_preserves_statistics_without_rebuild() {
 
 #[test]
 fn fulltext_incremental_crash_child() {
-    let Some(path) = std::env::var_os("MYDB_FT_COUNTER_CRASH_DIR") else {
+    let Some(path) = std::env::var_os("WB_FT_COUNTER_CRASH_DIR") else {
         return;
     };
     let e = open_strict_test_engine(std::path::Path::new(&path));
-    if std::env::var_os("MYDB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
+    if std::env::var_os("WB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD").is_some() {
         e.execute("CREATE FULLTEXT INDEX f ON ft_inc(body) WHERE active=1")
             .unwrap();
         panic!("expected build crash");
@@ -427,7 +427,7 @@ fn fulltext_incremental_crash_child() {
     ] {
         e.execute_with_session(&mut s, sql).unwrap();
     }
-    if std::env::var("MYDB_FT_COUNTER_CRASH_COMMIT").as_deref() == Ok("1") {
+    if std::env::var("WB_FT_COUNTER_CRASH_COMMIT").as_deref() == Ok("1") {
         e.execute_with_session(&mut s, "COMMIT").unwrap();
         e.db_for_tests().flush_dirty_data().unwrap();
     } else {
@@ -453,9 +453,9 @@ fn fulltext_incremental_crash_recovers_commit_and_rolls_back_uncommitted_counter
                 "engine::executor::tests::fulltext_incremental::fulltext_incremental_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_FT_COUNTER_CRASH_DIR", dir.path())
+            .env("WB_FT_COUNTER_CRASH_DIR", dir.path())
             .env(
-                "MYDB_FT_COUNTER_CRASH_COMMIT",
+                "WB_FT_COUNTER_CRASH_COMMIT",
                 if committed { "1" } else { "0" },
             )
             .output()
@@ -678,8 +678,8 @@ fn fulltext_incremental_failed_build_identity_reuse_reinitializes_corpus() {
                 "engine::executor::tests::fulltext_incremental::fulltext_incremental_crash_child",
                 "--nocapture",
             ])
-            .env("MYDB_FT_COUNTER_CRASH_DIR", dir.path())
-            .env("MYDB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD", "1")
+            .env("WB_FT_COUNTER_CRASH_DIR", dir.path())
+            .env("WB_FT_STATISTICS_TEST_CRASH_AFTER_BUILD", "1")
             .output()
             .unwrap();
         assert_eq!(
@@ -692,7 +692,7 @@ fn fulltext_incremental_failed_build_identity_reuse_reinitializes_corpus() {
         if !retry {
             let db = e.db_for_tests();
             let id = db.table("test.ft_inc").unwrap().id;
-            db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+            db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
             e.execute("DROP TABLE ft_inc").unwrap();
             let counters = crate::storage::data_dictionary::dd_table_schema(
                 crate::storage::data_dictionary::DD_FULLTEXT_COUNTERS,
@@ -864,7 +864,7 @@ fn fulltext_incremental_ddl_retires_counters_without_breaking_old_snapshots() {
     e.execute("INSERT INTO ft_inc VALUES(1,'quartz ruby',1),(2,'quartz sapphire',0)")
         .unwrap();
     let db = e.db_for_tests();
-    db.set_recyclebin_variable("mydb_recyclebin", 0).unwrap();
+    db.set_recyclebin_variable("wb_recyclebin", 0).unwrap();
     let counters = crate::storage::data_dictionary::dd_table_schema(
         crate::storage::data_dictionary::DD_FULLTEXT_COUNTERS,
     )

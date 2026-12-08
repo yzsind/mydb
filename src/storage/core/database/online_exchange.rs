@@ -382,13 +382,13 @@ impl Database {
 
     #[cfg(test)]
     fn exchange_test_point(&self, phase: u8) -> Result<(), QueryError> {
-        if std::env::var("MYDB_EXCHANGE_FAIL_STAGE").ok().as_deref() == Some(&phase.to_string()) {
+        if std::env::var("WB_EXCHANGE_FAIL_STAGE").ok().as_deref() == Some(&phase.to_string()) {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "injected EXCHANGE publication failure",
             ));
         }
-        if std::env::var("MYDB_EXCHANGE_CRASH_STAGE").ok().as_deref() == Some(&phase.to_string()) {
+        if std::env::var("WB_EXCHANGE_CRASH_STAGE").ok().as_deref() == Some(&phase.to_string()) {
             crate::wal::LogManager::sync_durable_to(
                 &self.log,
                 self.log_state_atomics.next_lsn().saturating_sub(1),

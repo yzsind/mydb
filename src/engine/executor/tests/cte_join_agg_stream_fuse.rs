@@ -4,7 +4,7 @@
 //! `SUM(CASE…)`) probes the hash join straight into the accumulators instead of
 //! materialising the joined rows.
 //!
-//! `MYDB_JOIN_AGG_STREAM_FUSE` (default on) gates the fused path; `=off` forces
+//! `WB_JOIN_AGG_STREAM_FUSE` (default on) gates the fused path; `=off` forces
 //! the materialise-then-aggregate general path, used here as the differential
 //! oracle. Every shape (INNER / LEFT / RIGHT / FULL, with/without residual,
 //! with/without WHERE, empty side) must be byte-identical across the two.
@@ -80,9 +80,9 @@ const Q97_CTES: &str = "\
 /// Assert the fused path and the `=off` general path agree on `sql`, and that
 /// the fused path actually fired (counter advanced) when `expect_fired`.
 fn assert_fused_matches_general(engine: &StorageQueryEngine, sql: &str, expect_fired: bool) {
-    let general = with_test_env(&[("MYDB_VECTORIZED", Some("off"))], || rows_of(engine, sql));
+    let general = with_test_env(&[("WB_VECTORIZED", Some("off"))], || rows_of(engine, sql));
     let before = stream_fused_count();
-    let fused = with_test_env(&[("MYDB_VECTORIZED", Some("on"))], || rows_of(engine, sql));
+    let fused = with_test_env(&[("WB_VECTORIZED", Some("on"))], || rows_of(engine, sql));
     let after = stream_fused_count();
     assert_eq!(
         fused, general,

@@ -6,7 +6,7 @@
 //!
 //! int_arr_key_join_gate::<N> now selects do_in_memory_hash_join_int_arr::<N>,
 //! using HashMap<[i64; N], (head,tail)> and Vec<u32> chains with fixed-size keys
-//! and no SmallVec allocation. Reuse MYDB_HASH_JOIN_TYPED_KEY; disabling it disables
+//! and no SmallVec allocation. Reuse WB_HASH_JOIN_TYPED_KEY; disabling it disables
 //! all single/pair/array specializations and provides a differential oracle.
 //!
 //! Cover INNER, LEFT, chained LEFT (q78 shape), NULL keys, and residuals,
@@ -115,15 +115,15 @@ const SQL_LEFT_CHAIN: &str = "SELECT s.id, a.id, c.id \
 fn diff_run(engine: &StorageQueryEngine, sql: &str) {
     // Disable streaming-inner and vector fast paths to exercise the modified in-memory
     // Exercise the intended implementation path.
-    let _g_si = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
-    let _g_vec = ScopedEnv::set("MYDB_VEC_HASH_JOIN", "0");
-    let _g_mode = ScopedEnv::set("MYDB_VECTORIZED", "off");
+    let _g_si = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
+    let _g_vec = ScopedEnv::set("WB_VEC_HASH_JOIN", "0");
+    let _g_mode = ScopedEnv::set("WB_VECTORIZED", "off");
 
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
     let got = sorted(rows_of(engine, sql));
     drop(_g_on);
 
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "off");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "off");
     let expected = sorted(rows_of(engine, sql));
     assert_eq!(
         got, expected,
@@ -254,12 +254,12 @@ fn int_quad_four_col_equivalent() {
     engine.execute(&s).unwrap();
     let sql = "SELECT b4.id, p4.id FROM b4 JOIN p4 \
          ON b4.k1=p4.k1 AND b4.k2=p4.k2 AND b4.k3=p4.k3 AND b4.k4=p4.k4 ORDER BY b4.id, p4.id";
-    let _g_si = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
-    let _g_vec = ScopedEnv::set("MYDB_VEC_HASH_JOIN", "0");
-    let _g_off = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "off");
+    let _g_si = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
+    let _g_vec = ScopedEnv::set("WB_VEC_HASH_JOIN", "0");
+    let _g_off = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "off");
     let expected = sorted(rows_of(&engine, sql));
     drop(_g_off);
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
     let got = sorted(rows_of(&engine, sql));
     assert_eq!(got, expected, "int_arr(4-col) fast path mismatch");
 }
@@ -281,7 +281,7 @@ fn int_triple_with_uint_overflow_falls_back_safely() {
     engine
         .execute("INSERT INTO px VALUES (10, 18446744073709551610, 20, 7), (11, 30, 40, 8)")
         .unwrap();
-    let _g_on = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+    let _g_on = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
     let got = sorted(rows_of(
         &engine,
         "SELECT bx.id, px.id FROM bx JOIN px ON bx.k1=px.k1 AND bx.k2=px.k2 AND bx.k3=px.k3 \
@@ -334,16 +334,16 @@ fn dynamic_integer_key_supports_five_and_eight_columns() {
          AND b8.k3=p8.k3 AND b8.k4=p8.k4 AND b8.k5=p8.k5 AND b8.k6=p8.k6 \
          AND b8.k7=p8.k7 AND b8.k8=p8.k8 ORDER BY b8.id,p8.id",
     ];
-    let _streaming = ScopedEnv::set("MYDB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
-    let _vector = ScopedEnv::set("MYDB_VEC_HASH_JOIN", "0");
-    let _mode = ScopedEnv::set("MYDB_VECTORIZED", "off");
+    let _streaming = ScopedEnv::set("WB_HASH_JOIN_STREAMING_INNER_DISABLE", "1");
+    let _vector = ScopedEnv::set("WB_VEC_HASH_JOIN", "0");
+    let _mode = ScopedEnv::set("WB_VECTORIZED", "off");
     let before = crate::engine::executor::select::plan::HASH_JOIN_TYPED_KEY_ARITY_5_PLUS
         .load(std::sync::atomic::Ordering::Relaxed);
     for sql in queries {
-        let _off = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "off");
+        let _off = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "off");
         let expected = rows_of(&engine, sql);
         drop(_off);
-        let _on = ScopedEnv::set("MYDB_HASH_JOIN_TYPED_KEY", "on");
+        let _on = ScopedEnv::set("WB_HASH_JOIN_TYPED_KEY", "on");
         let actual = rows_of(&engine, sql);
         assert_eq!(actual, expected, "dynamic typed-key mismatch: {sql}");
     }

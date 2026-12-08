@@ -102,8 +102,8 @@ fn worker(root: &Path, mode: &str) -> Worker {
                 "platform::fs::device_sync::tests::device_sync_worker",
                 "--nocapture",
             ])
-            .env("MYDB_TEST_DEVICE_SYNC_WORKER", root)
-            .env("MYDB_TEST_DEVICE_SYNC_MODE", mode)
+            .env("WB_TEST_DEVICE_SYNC_WORKER", root)
+            .env("WB_TEST_DEVICE_SYNC_MODE", mode)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -113,7 +113,7 @@ fn worker(root: &Path, mode: &str) -> Worker {
 
 #[test]
 fn device_sync_worker() {
-    let Some(root) = std::env::var_os("MYDB_TEST_DEVICE_SYNC_WORKER") else {
+    let Some(root) = std::env::var_os("WB_TEST_DEVICE_SYNC_WORKER") else {
         return;
     };
     let root = PathBuf::from(root);
@@ -121,7 +121,7 @@ fn device_sync_worker() {
     let mut file = File::create(root.join("child-data")).unwrap();
     file.write_all(b"child durable contents").unwrap();
     let ticket = group.request(&file).unwrap().unwrap();
-    let mode = std::env::var("MYDB_TEST_DEVICE_SYNC_MODE").unwrap();
+    let mode = std::env::var("WB_TEST_DEVICE_SYNC_MODE").unwrap();
     if mode == "cohort" {
         fs::write(root.join("ready"), []).unwrap();
         wait_for(&root.join("release"));

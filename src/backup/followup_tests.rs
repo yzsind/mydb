@@ -807,7 +807,7 @@ fn packed_lineage_gc_preserves_old_receipts_and_bounds_inheritance_to_live_state
 
 #[test]
 fn seal_releases_child_grants_before_parent_sync_with_a_single_bulk_slot() {
-    std::env::set_var("MYDB_BACKUP_COPY_THREADS", "1");
+    std::env::set_var("WB_BACKUP_COPY_THREADS", "1");
     let f = Fixture::new();
     let grant = super::resources::BulkPermit::acquire(false).unwrap();
     assert!(grant.is_some());
@@ -818,7 +818,7 @@ fn seal_releases_child_grants_before_parent_sync_with_a_single_bulk_slot() {
 
 #[test]
 fn bandwidth_wait_can_be_cancelled_without_waiting_for_a_low_rate_deadline() {
-    std::env::set_var("MYDB_BACKUP_BANDWIDTH_BYTES_PER_SEC", "1");
+    std::env::set_var("WB_BACKUP_BANDWIDTH_BYTES_PER_SEC", "1");
     let flag = Arc::new(AtomicBool::new(false));
     let cancel = flag.clone();
     let (entered, ready) = mpsc::sync_channel(0);
@@ -1396,7 +1396,7 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
     let new = f.root.path().join("encrypted-new");
     super::repository::Repository::init(&old, Some("rotation-old"), Some(&old_key)).unwrap();
     super::repository::Repository::init(&new, Some("rotation-new"), Some(&new_key)).unwrap();
-    std::env::set_var("MYDB_BACKUP_KEY_FILE", &old_key);
+    std::env::set_var("WB_BACKUP_KEY_FILE", &old_key);
     f.coordinator
         .configure(&old, Policy::Manual, false, None)
         .unwrap();
@@ -1413,14 +1413,14 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
         None,
     )
     .unwrap();
-    std::env::remove_var("MYDB_BACKUP_KEY_FILE");
+    std::env::remove_var("WB_BACKUP_KEY_FILE");
     let imported = f.root.path().join("base-only-no-key");
     super::management::import(&imported, &bundle, None).unwrap();
     super::repository::Repository::open(&imported, None)
         .unwrap()
         .base(&old_base)
         .unwrap();
-    std::env::set_var("MYDB_BACKUP_KEY_FILE", &old_key);
+    std::env::set_var("WB_BACKUP_KEY_FILE", &old_key);
     f.source.execute("UPDATE t SET v=41 WHERE id=1").unwrap();
     Fixture::wait(&f.coordinator, f.coordinator.backup_wal(&old).unwrap());
     Fixture::wait(
@@ -1437,7 +1437,7 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
     let retained = super::diagnostics::keys(&old, Some(&old_key)).unwrap();
     assert!(retained["dependent_ranges"].as_u64().unwrap() >= 1);
     assert!(retained["dependent_raw_bytes"].as_u64().unwrap() > 0);
-    std::env::set_var("MYDB_BACKUP_KEY_FILE", &new_key);
+    std::env::set_var("WB_BACKUP_KEY_FILE", &new_key);
     f.coordinator
         .configure(&new, Policy::Manual, false, None)
         .unwrap();
@@ -1508,13 +1508,13 @@ fn key_rotation_keeps_old_dependencies_and_verifies_the_new_baseline_handoff() {
 #[test]
 #[cfg(unix)]
 fn followup_crash_worker() {
-    let Some(root) = std::env::var_os("MYDB_FOLLOWUP_CRASH_ROOT") else {
+    let Some(root) = std::env::var_os("WB_FOLLOWUP_CRASH_ROOT") else {
         return;
     };
     let root = PathBuf::from(root);
-    let mode = std::env::var("MYDB_FOLLOWUP_CRASH_MODE").unwrap();
-    let point = std::env::var("MYDB_FOLLOWUP_CRASH_POINT").unwrap();
-    let base = std::env::var("MYDB_FOLLOWUP_CRASH_BASE").unwrap();
+    let mode = std::env::var("WB_FOLLOWUP_CRASH_MODE").unwrap();
+    let point = std::env::var("WB_FOLLOWUP_CRASH_POINT").unwrap();
+    let base = std::env::var("WB_FOLLOWUP_CRASH_BASE").unwrap();
     let point = match point.as_str() {
         "import_block_written" => "import_block_written",
         "restore_base_cached" => "restore_base_cached",
@@ -1577,10 +1577,10 @@ fn killed_followup(root: &Path, mode: &str, point: &str, base: &str) {
             "backup::followup_tests::followup_crash_worker",
             "--nocapture",
         ])
-        .env("MYDB_FOLLOWUP_CRASH_ROOT", root)
-        .env("MYDB_FOLLOWUP_CRASH_MODE", mode)
-        .env("MYDB_FOLLOWUP_CRASH_POINT", point)
-        .env("MYDB_FOLLOWUP_CRASH_BASE", base)
+        .env("WB_FOLLOWUP_CRASH_ROOT", root)
+        .env("WB_FOLLOWUP_CRASH_MODE", mode)
+        .env("WB_FOLLOWUP_CRASH_POINT", point)
+        .env("WB_FOLLOWUP_CRASH_BASE", base)
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .status()
@@ -1733,10 +1733,10 @@ fn completed_stop_receipt_identifies_the_actual_close_publication() {
 
 #[test]
 fn low_memory_controller_paths_cover_parent_child_and_restore_at_128_and_512_mib() {
-    std::env::set_var("MYDB_BUFFER_POOL_PAGES", "1024");
-    std::env::set_var("MYDB_MEMORY_TARGET", "32M");
-    std::env::set_var("MYDB_BACKUP_COPY_THREADS", "1");
-    std::env::set_var("MYDB_BACKUP_CHUNK_MEMORY_BYTES", "8388608");
+    std::env::set_var("WB_BUFFER_POOL_PAGES", "1024");
+    std::env::set_var("WB_MEMORY_TARGET", "32M");
+    std::env::set_var("WB_BACKUP_COPY_THREADS", "1");
+    std::env::set_var("WB_BACKUP_CHUNK_MEMORY_BYTES", "8388608");
     for bytes in [128usize << 20, 512usize << 20] {
         crate::engine::executor::mem_budget::with_test_effective_memory_limit(bytes, || {
             let f = Fixture::new();
@@ -1918,8 +1918,8 @@ fn corrupted_cached_blocks_are_repaired_from_the_original_manifest_not_resealed(
 
 #[test]
 fn online_capture_enforces_spool_budget_and_keeps_rollback_and_management_available() {
-    std::env::set_var("MYDB_BACKUP_SPOOL_LIMIT_BYTES", "4194304");
-    std::env::set_var("MYDB_BACKUP_COPY_THREADS", "1");
+    std::env::set_var("WB_BACKUP_SPOOL_LIMIT_BYTES", "4194304");
+    std::env::set_var("WB_BACKUP_COPY_THREADS", "1");
     let root = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let source = StorageQueryEngine::open(root.path().join("source")).unwrap();
     source
@@ -2013,7 +2013,7 @@ fn started_job_timestamp_is_durable_before_capture_can_be_interrupted() {
 
 #[test]
 fn restore_aggregate_budget_worker() {
-    let Some(root) = std::env::var_os("MYDB_TEST_RESTORE_AGGREGATE_ROOT") else {
+    let Some(root) = std::env::var_os("WB_TEST_RESTORE_AGGREGATE_ROOT") else {
         return;
     };
     let root = PathBuf::from(root);
@@ -2085,8 +2085,8 @@ fn restore_admits_the_combined_image_plan_and_wal_not_each_in_isolation() {
             "backup::followup_tests::restore_aggregate_budget_worker",
             "--nocapture",
         ])
-        .env("MYDB_TEST_RESTORE_AGGREGATE_ROOT", root.path())
-        .env("MYDB_BACKUP_SPOOL_LIMIT_BYTES", limit.to_string())
+        .env("WB_TEST_RESTORE_AGGREGATE_ROOT", root.path())
+        .env("WB_BACKUP_SPOOL_LIMIT_BYTES", limit.to_string())
         .status()
         .unwrap();
     assert!(status.success());

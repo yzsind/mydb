@@ -106,7 +106,7 @@ fn single_statement_public_entries_share_the_canonical_pipeline() {
         "CREATE TABLE z (id INT) ZONE_MAP=ON ZONE_SIZE=1M",
         "CREATE TABLE mv (j JSON, INDEX i ((CAST(j AS UNSIGNED ARRAY))))",
         "SELECT FROM",
-        "SHOW MYDB MEMORY EXTRA",
+        "SHOW WB MEMORY EXTRA",
     ] {
         assert_single_entry_parity(sql);
     }
@@ -1075,11 +1075,11 @@ fn show_filter_suffixes_preserve_syntax_and_diagnostics() {
 
 #[test]
 fn parses_show_events_with_filters() {
-    let stmt = parse_statement("SHOW EVENTS FROM mydb LIKE 'tick%'").unwrap();
+    let stmt = parse_statement("SHOW EVENTS FROM wodenbase LIKE 'tick%'").unwrap();
     let Statement::ShowEvents { database, filter } = stmt else {
         panic!("expected ShowEvents");
     };
-    assert_eq!(database.as_deref(), Some("mydb"));
+    assert_eq!(database.as_deref(), Some("wodenbase"));
     assert!(matches!(filter, Some(ShowFilter::Like(pattern)) if pattern == "tick%"));
 }
 
@@ -1163,24 +1163,24 @@ fn parses_show_mysql80_metadata_extensions() {
 }
 
 #[test]
-fn parses_show_mydb_memory_commands_exactly() {
+fn parses_show_wb_memory_commands_exactly() {
     assert_eq!(
-        parse_statement("show   mydb memory;").unwrap(),
-        Statement::ShowMydbMemory
+        parse_statement("show   wb memory;").unwrap(),
+        Statement::ShowWbMemory
     );
     assert_eq!(
-        parse_statement("/* monitor */ SHOW MYDB MEMORY SESSIONS").unwrap(),
-        Statement::ShowMydbMemorySessions
+        parse_statement("/* monitor */ SHOW WB MEMORY SESSIONS").unwrap(),
+        Statement::ShowWbMemorySessions
     );
     assert_eq!(
-        parse_statement("SHOW /* monitor */ MYDB /* sample */ MEMORY ;").unwrap(),
-        Statement::ShowMydbMemory
+        parse_statement("SHOW /* monitor */ WB /* sample */ MEMORY ;").unwrap(),
+        Statement::ShowWbMemory
     );
-    assert!(parse_statement("SHOW MYDB MEMORY EXTRA").is_err());
-    assert!(parse_statement("SHOW MYDB MEMORY SESSIONS EXTRA").is_err());
-    assert!(parse_statement("SHOW /* monitor */ MYDB MEMORY EXTRA").is_err());
+    assert!(parse_statement("SHOW WB MEMORY EXTRA").is_err());
+    assert!(parse_statement("SHOW WB MEMORY SESSIONS EXTRA").is_err());
+    assert!(parse_statement("SHOW /* monitor */ WB MEMORY EXTRA").is_err());
 
-    let mut statement = Statement::ShowMydbMemory;
+    let mut statement = Statement::ShowWbMemory;
     let mut next = 7;
     number_statement_placeholders(&mut statement, &mut next);
     assert_eq!(next, 7);
@@ -2891,7 +2891,7 @@ fn insert_from_fromless_select_with_odku_parses() {
     // DUPLICATE KEY UPDATE ...` used to fail with 1064 ("found: DUPLICATE")
     // because sqlparser binds the trailing `ON` as a column alias of the
     // FROM-less projection, swallowing the token that introduces the ODKU
-    // tail. The MydbDialect now excludes `ON` from column aliases, aligning
+    // tail. The WbDialect now excludes `ON` from column aliases, aligning
     // with MySQL (ON is reserved) so parse_on_insert sees it.
     let stmt = parse_statement("INSERT INTO t2 (i1) SELECT 5 ON DUPLICATE KEY UPDATE i2 = 4")
         .expect("FROM-less SELECT + ODKU must parse");
@@ -3622,7 +3622,7 @@ fn parses_load_data_ignore() {
 
 #[test]
 fn parses_load_data_full_syntax() {
-    let sql = "LOAD DATA LOCAL INFILE '/tmp/data.csv' REPLACE INTO TABLE mydb.t1 \
+    let sql = "LOAD DATA LOCAL INFILE '/tmp/data.csv' REPLACE INTO TABLE wodenbase.t1 \
                    FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' ESCAPED BY '\\\\' \
                    LINES STARTING BY 'abc' TERMINATED BY '\\r\\n' \
                    IGNORE 3 LINES (id, name, value)";
@@ -3631,7 +3631,7 @@ fn parses_load_data_full_syntax() {
         assert!(ld.local);
         assert!(ld.replace);
         assert_eq!(ld.file_path, "/tmp/data.csv");
-        assert_eq!(ld.table, "mydb.t1");
+        assert_eq!(ld.table, "wodenbase.t1");
         assert_eq!(ld.field_terminated_by, ",");
         assert_eq!(ld.field_enclosed_by, Some('"'));
         assert!(ld.field_optionally_enclosed);
@@ -4666,26 +4666,26 @@ fn parses_replication_admin_statements() {
 }
 
 #[test]
-fn parses_mydb_replication_admin_statements() {
+fn parses_wb_replication_admin_statements() {
     for sql in [
-        "SHOW MYDB MASTER STATUS",
-        "SHOW MYDB REPLICA STATUS",
-        "CHANGE MYDB MASTER TO HOST='127.0.0.1', PORT=3316",
-        "START MYDB REPLICATION",
-        "STOP MYDB REPLICATION",
-        "RESET MYDB REPLICATION",
+        "SHOW WB MASTER STATUS",
+        "SHOW WB REPLICA STATUS",
+        "CHANGE WB MASTER TO HOST='127.0.0.1', PORT=3316",
+        "START WB REPLICATION",
+        "STOP WB REPLICATION",
+        "RESET WB REPLICATION",
         "PROMOTE TO MASTER",
         "DEMOTE TO REPLICA WITH MASTER='127.0.0.1:3316'",
         "STOP MASTER WRITES",
         "RESUME MASTER WRITES",
-        "DROP MYDB REPLICA 'replica-uuid'",
+        "DROP WB REPLICA 'replica-uuid'",
     ] {
         let parsed = parse_statement(sql).unwrap_or_else(|err| {
             panic!("failed to parse '{sql}': {err:?}");
         });
         assert!(
-            matches!(parsed, Statement::MydbReplicationAdmin { .. }),
-            "expected MydbReplicationAdmin for '{sql}', got {parsed:?}"
+            matches!(parsed, Statement::WbReplicationAdmin { .. }),
+            "expected WbReplicationAdmin for '{sql}', got {parsed:?}"
         );
     }
 
@@ -4727,7 +4727,7 @@ fn parses_binlog_admin_and_consistent_snapshot() {
         Statement::BinlogAdmin { .. }
     ));
     assert!(matches!(
-        parse_statement("PURGE BINARY LOGS TO 'mydb-bin.000002'").unwrap(),
+        parse_statement("PURGE BINARY LOGS TO 'wodenbase-bin.000002'").unwrap(),
         Statement::BinlogAdmin { .. }
     ));
     assert!(matches!(
@@ -5811,10 +5811,10 @@ fn decode_hex_bytes_pads_odd_length_like_mysql() {
 
 #[test]
 fn create_table_accepts_any_engine_name() {
-    // mydb is single-engine but must ACCEPT (not reject) every engine
+    // wodenbase is single-engine but must ACCEPT (not reject) every engine
     // name, recording it for SHOW CREATE round-trip. Previously only
-    // InnoDB/mydb were accepted; MyISAM cascade-failed at CREATE.
-    for eng in ["MyISAM", "InnoDB", "MEMORY", "ARCHIVE", "mydb"] {
+    // InnoDB/wodenbase were accepted; MyISAM cascade-failed at CREATE.
+    for eng in ["MyISAM", "InnoDB", "MEMORY", "ARCHIVE", "wodenbase"] {
         let sql = format!("CREATE TABLE t (a INT) ENGINE={eng}");
         let Statement::CreateTable(ct) = parse_statement(&sql).unwrap() else {
             panic!("expected CreateTable for ENGINE={eng}");
@@ -6508,7 +6508,7 @@ fn sqlparser_errors_keep_multiline_source_offsets() {
     let sql = "SELECT 1,\nFROM t";
     let error = parse_statement(sql).unwrap_err();
     // sqlparser consumes FROM as an implicit alias in this malformed shape
-    // and diagnoses the following `t`; the important invariant is that mydb
+    // and diagnoses the following `t`; the important invariant is that wodenbase
     // keeps that real source location rather than collapsing it to 1:1.
     assert_eq!((error.line, error.column), (2, 6));
     assert_eq!(error.span.start, "SELECT 1,\nFROM ".len());
@@ -7436,10 +7436,10 @@ fn show_audit_rejects_conflicting_or_repeated_scopes() {
 #[test]
 fn show_audit_engine_name_uses_sql_quote_decoding() {
     for (raw, expected) in [
-        ("MYDB", "MYDB"),
-        ("`mydb`", "mydb"),
-        ("'mydb'", "mydb"),
-        ("\"mydb\"", "mydb"),
+        ("WB", "WB"),
+        ("`wodenbase`", "wodenbase"),
+        ("'wodenbase'", "wodenbase"),
+        ("\"wodenbase\"", "wodenbase"),
         ("`my``db`", "my`db"),
         ("'my''db'", "my'db"),
         ("'my db'", "my db"),
@@ -7459,7 +7459,7 @@ fn show_audit_unsupported_statement_identifies_show() {
     for sql in [
         "SHOW ENGINE FOO STATUSXYZ",
         "SHOW CHARACTERS",
-        "SHOW MYDB MEMORYX",
+        "SHOW WB MEMORYX",
     ] {
         assert!(parse_statement(sql).is_err(), "{sql}");
     }

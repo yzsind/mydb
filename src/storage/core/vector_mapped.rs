@@ -244,7 +244,7 @@ impl VectorIndexFile {
         if !self.mapping_allowed.load(Ordering::Acquire)
             || self.durability == DurabilityMode::Memory
             || matches!(
-                std::env::var("MYDB_HNSW_MAPPED_NAVIGATION").as_deref(),
+                std::env::var("WB_HNSW_MAPPED_NAVIGATION").as_deref(),
                 Ok("0")
             )
         {
@@ -1335,7 +1335,7 @@ impl MappedVectorNavigation {
         use std::collections::BinaryHeap;
         if query.len() != self.meta.dim as usize {
             return Err(error(
-                crate::error::catalog::MYDB_ER_VECTOR_DIMENSION_MISMATCH,
+                crate::error::catalog::WB_ER_VECTOR_DIMENSION_MISMATCH,
                 "vector mapping query dimension mismatch",
             ));
         }

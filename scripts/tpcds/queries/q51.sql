@@ -1,4 +1,4 @@
--- TPC-DS Query 51 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 51 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 WITH web_v1 as (
 select
   ws_item_sk item_sk, d_date,

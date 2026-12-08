@@ -34,7 +34,7 @@ exit 0
         curl.chmod(0o755)
         self.env = os.environ | dict(PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                                     FAKE_CURL_LOG=str(self.root / 'curl.log'))
-        self.triage = self.root / 'tests/mydb-test/triage'
+        self.triage = self.root / 'tests/wodenbase-test/triage'
 
     def run_import(self, *specs, **env):
         return subprocess.run(['bash', str(self.script), *specs], env=self.env | env,

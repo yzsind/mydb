@@ -1,4 +1,4 @@
--- TPC-DS Query 64 (adapted for mydb / MySQL 8.0 from tpcds-kit)
+-- TPC-DS Query 64 (adapted for wodenbase / MySQL 8.0 from tpcds-kit)
 with cs_ui as
  (select cs_item_sk
         ,sum(cs_ext_list_price) as sale,sum(cr_refunded_cash+cr_reversed_charge+cr_store_credit) as refund

@@ -32,6 +32,6 @@ for point, primary in entries:
     weights.extend(primary)
 packed.extend(b"".join(struct.pack("<H", w) for w in weights))
 root = Path(__file__).resolve().parent.parent
-(root / "src/charset_uca4_primary.bin").write_bytes(packed)
-module = root / "src/charset_uca4.rs"
+(root / "crates/wodenbase-charset/src/charset_uca4_primary.bin").write_bytes(packed)
+module = root / "crates/wodenbase-charset/src/charset_uca4.rs"
 module.write_text(re.sub(r"const COUNT: usize = \d+;", f"const COUNT: usize = {len(entries)};", module.read_text()))

@@ -1,10 +1,10 @@
-//! smallvec_vec_bench: Compare Vec and SmallVec overhead at actual mydb hotspots.
+//! smallvec_vec_bench: Compare Vec and SmallVec overhead at actual wodenbase hotspots.
 //!
 //! Usage:
 //!   cargo run --release --features tools --bin smallvec_vec_bench
 //!   cargo run --release --features tools --bin smallvec_vec_bench -- --n 2000000
 //!
-//! Scenarios corresponding to actual mydb usage:
+//! Scenarios corresponding to actual wodenbase usage:
 //!   - Short-lived push/drop containers in hot loops, typically holding 0-4 elements.
 //!   - Collect field_indices into SmallVec<[usize; 2]> in src/engine/executor/select/plan.rs.
 //!   - hash join build payload:    SmallVec<[u32; 1]>    src/engine/executor/vec/hash_join.rs
@@ -443,7 +443,7 @@ fn print_sizes() {
 fn main() {
     let args = parse_args();
 
-    println!("smallvec_vec_bench (Vec versus smallvec::SmallVec at actual mydb hotspots)");
+    println!("smallvec_vec_bench (Vec versus smallvec::SmallVec at actual wodenbase hotspots)");
     println!("Default N = {} iterations per case", args.n);
     println!("Rule: speedup = Vec / SmallVec; >1 means SmallVec is faster");
 

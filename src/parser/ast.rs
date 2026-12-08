@@ -1,4 +1,4 @@
-//! Public mydb SQL AST and structured parse errors.
+//! Public wodenbase SQL AST and structured parse errors.
 
 use super::*;
 
@@ -32,9 +32,9 @@ pub enum Statement {
     Savepoint(String),
     RollbackToSavepoint(String),
     ReleaseSavepoint(String),
-    /// mydb extension: request cancellation of an online DDL before its
+    /// wodenbase extension: request cancellation of an online DDL before its
     /// final catalog swap. The numeric id is exposed by
-    /// `information_schema.MYDB_DDL_JOBS`.
+    /// `information_schema.WB_DDL_JOBS`.
     CancelDdlJob(u64),
     /// Engine-native online backup administration. The backup subsystem owns
     /// strict parsing of BACKUP/SHOW/CANCEL clauses and repository URIs.
@@ -141,14 +141,14 @@ pub enum Statement {
         /// require exactly one table.
         histogram: Option<HistogramAction>,
     },
-    /// `CHECK TABLE name [, name ...]` — run integrity checks. mydb is a
+    /// `CHECK TABLE name [, name ...]` — run integrity checks. wodenbase is a
     /// transactional MVCC engine, so this never returns "corrupt" under
     /// normal operation; the command exists for tooling parity (mysqldump
     /// `--check-tables`, ORM probes). One result row per table.
     CheckTable {
         tables: Vec<String>,
     },
-    /// `REPAIR TABLE name [, name ...]` — accepted for parity. mydb has
+    /// `REPAIR TABLE name [, name ...]` — accepted for parity. wodenbase has
     /// no MyISAM-style repair surface; we emit a Note row pointing
     /// operators at proper recovery (replica re-clone / point-in-time
     /// restore), same shape MySQL's InnoDB returns.
@@ -162,7 +162,7 @@ pub enum Statement {
         no_write_to_binlog: bool,
     },
     /// `CHECKSUM TABLE name [, name ...] [QUICK|EXTENDED]` — MySQL 8.0
-    /// integrity command. mydb computes a CRC32-of-CRC32s rollup over
+    /// integrity command. wodenbase computes a CRC32-of-CRC32s rollup over
     /// each row's binary serialization for the named tables. The QUICK
     /// option is honoured as a fast path that returns NULL when the
     /// table never had a CHECKSUM=1 option (matching MySQL); we accept
@@ -172,7 +172,7 @@ pub enum Statement {
         quick: bool,
     },
     /// `CREATE TABLESPACE name [ADD DATAFILE 'path'] [...]` — MySQL 8.0
-    /// general tablespace DDL. mydb does not segregate storage by
+    /// general tablespace DDL. wodenbase does not segregate storage by
     /// tablespace (every table lives in its own files under the
     /// schema directory), so the statement is accepted to keep
     /// mysqldump output replayable. The catalog records the name +
@@ -192,7 +192,7 @@ pub enum Statement {
     },
     /// `ALTER TABLESPACE name {RENAME TO ... | ADD DATAFILE ... | ...}`
     /// — MySQL 8.0 alterations. Accepted + ignored at the catalog
-    /// level because mydb has no per-tablespace storage; reported via
+    /// level because wodenbase has no per-tablespace storage; reported via
     /// warning 1287 so callers know the intent isn't realised.
     AlterTablespace {
         name: String,
@@ -396,12 +396,12 @@ pub enum Statement {
         errors_only: bool,
     },
     ShowEngines,
-    ShowEngineMydbStatus,
-    /// mydb-native process/storage/cache memory summary.
-    ShowMydbMemory,
+    ShowEngineWbStatus,
+    /// wodenbase-native process/storage/cache memory summary.
+    ShowWbMemory,
     /// Per-connection execution and retained-cache memory summary.
-    ShowMydbMemorySessions,
-    /// Generalised `SHOW ENGINE engine_name {STATUS | MUTEX}`. MYDB STATUS
+    ShowWbMemorySessions,
+    /// Generalised `SHOW ENGINE engine_name {STATUS | MUTEX}`. WB STATUS
     /// keeps its dedicated fast path; INNODB STATUS resolves to the same
     /// native monitor. Unknown engines are rejected by the executor.
     ShowEngine {
@@ -494,7 +494,7 @@ pub enum Statement {
         if_exists: bool,
     },
     /// MySQL 8.0 `SET RESOURCE GROUP group_name [FOR thread_id_list]`.
-    /// mydb has no resource-group enforcement; the dispatcher accepts the
+    /// wodenbase has no resource-group enforcement; the dispatcher accepts the
     /// statement and emits warning 1287 (deprecated/no-op).
     SetResourceGroup {
         group: String,
@@ -502,13 +502,13 @@ pub enum Statement {
     },
     /// MySQL 8.0 `CREATE RESOURCE GROUP name TYPE = {SYSTEM|USER}
     /// [VCPU = ...] [THREAD_PRIORITY = ...] [ENABLE|DISABLE]`.
-    /// mydb does not pin sessions to vCPUs; the catalog entry exists
+    /// wodenbase does not pin sessions to vCPUs; the catalog entry exists
     /// so mysqldump output replays and `SET RESOURCE GROUP` can name
     /// it. A warning 1287 is emitted on each statement.
     CreateResourceGroup {
         name: String,
         /// `SYSTEM` reserved for internal/server-side threads, `USER`
-        /// for client sessions. mydb stores both kinds verbatim.
+        /// for client sessions. wodenbase stores both kinds verbatim.
         is_system: bool,
         vcpu: Option<String>,
         thread_priority: Option<i64>,
@@ -540,12 +540,12 @@ pub enum Statement {
     /// for every account.
     FlushUserResources,
     /// `FLUSH HOSTS` — clears the host cache and unblocks hosts that were
-    /// blocked after too many connection errors. mydb has no host cache
+    /// blocked after too many connection errors. wodenbase has no host cache
     /// (failed-login state lives on the account), so this also resets every
     /// account's `failed_login_count` for parity.
     FlushHosts,
     /// `FLUSH STATUS` — resets process-global counters that MySQL exposes
-    /// as session/global status. mydb only resets the per-process counters
+    /// as session/global status. wodenbase only resets the per-process counters
     /// that have a meaningful zero (connection peaks); the running totals
     /// stay (matches MySQL 8.0 behaviour, where most Innodb_* counters are
     /// not affected by FLUSH STATUS either).
@@ -567,7 +567,7 @@ pub enum Statement {
     FlushLogs {
         kind: crate::engine::logging::FlushLogKind,
     },
-    /// `INSTALL COMPONENT 'file://component_name' [, ...]`. mydb implements the
+    /// `INSTALL COMPONENT 'file://component_name' [, ...]`. wodenbase implements the
     /// `validate_password` component (opt-in password-strength enforcement);
     /// other component names are rejected (no silent no-op).
     InstallComponent {
@@ -580,12 +580,12 @@ pub enum Statement {
     ReplicationAdmin {
         sql: String,
     },
-    /// mydb-native physical replication admin commands
-    /// (`SHOW MYDB MASTER/REPLICA STATUS`, `CHANGE MYDB MASTER TO …`,
-    /// `START/STOP/RESET MYDB REPLICATION`, `PROMOTE TO MASTER`, etc.).
+    /// wodenbase-native physical replication admin commands
+    /// (`SHOW WB MASTER/REPLICA STATUS`, `CHANGE WB MASTER TO …`,
+    /// `START/STOP/RESET WB REPLICATION`, `PROMOTE TO MASTER`, etc.).
     /// Routed through [`crate::repl::handle_admin_sql`]. Separate from
     /// `ReplicationAdmin` (MySQL-compatible logical replica commands).
-    MydbReplicationAdmin {
+    WbReplicationAdmin {
         sql: String,
     },
     BinlogAdmin {
@@ -631,13 +631,13 @@ pub enum Statement {
     /// routine — a PostgreSQL-flavoured SQL-level cursor. Standard MySQL
     /// only allows DECLARE CURSOR inside `BEGIN ... END` blocks, but we
     /// recognise the form at the session level too because it pairs
-    /// naturally with mydb's streaming `ResultCursor` infrastructure
+    /// naturally with wodenbase's streaming `ResultCursor` infrastructure
     /// (the same plumbing that powers `useCursorFetch=true` over the
     /// MySQL binary protocol). The SELECT is executed eagerly; the
     /// cursor stays open until `CLOSE` or session disconnect.
     ///
     /// `sql` is the original DECLARE statement, kept so
-    /// `information_schema.MYDB_CURSORS.SQL_TEXT` shows the user's input
+    /// `information_schema.WB_CURSORS.SQL_TEXT` shows the user's input
     /// (we can't round-trip the parsed AST back to SQL without losing
     /// fidelity).
     DeclareSqlCursor {
@@ -1508,15 +1508,15 @@ pub struct CreateTable {
     pub partition: Option<crate::parser_partition::PartitionDef>,
     /// MySQL table options that are accepted, persisted, and echoed by
     /// SHOW CREATE TABLE / information_schema but carry no physical
-    /// behaviour in mydb (ROW_FORMAT, KEY_BLOCK_SIZE, STATS_*, MAX_ROWS,
+    /// behaviour in wodenbase (ROW_FORMAT, KEY_BLOCK_SIZE, STATS_*, MAX_ROWS,
     /// …) — matching InnoDB, which treats most of them as metadata-only
     /// hints. Keys are canonical uppercase; values are validated at
     /// parse time (see `accept_generic_table_option`).
     pub table_options: Vec<(String, String)>,
-    /// The requested storage engine name from `ENGINE=...`, if any. mydb
+    /// The requested storage engine name from `ENGINE=...`, if any. wodenbase
     /// is single-engine, so this is metadata only — recorded so SHOW
     /// CREATE TABLE / SHOW TABLE STATUS echo the declared engine while
-    /// every table physically uses mydb's MVCC engine. `None` = no ENGINE
+    /// every table physically uses wodenbase's MVCC engine. `None` = no ENGINE
     /// clause.
     pub engine: Option<String>,
 }
@@ -1541,7 +1541,7 @@ pub struct AlterTable {
     pub hint_warnings: Vec<String>,
     /// One or more actions in declaration order. Most ALTER TABLE
     /// statements carry a single action (column add/drop, index ops);
-    /// MySQL also allows several comma-separated actions, which mydb
+    /// MySQL also allows several comma-separated actions, which wodenbase
     /// uses to fuse multi-index builds (`ADD INDEX a, ADD INDEX b`)
     /// onto one heap scan. The executor iterates in order and
     /// dispatches batched paths when the shape is amenable.
@@ -1667,7 +1667,7 @@ pub enum AlterAction {
         new_name: String,
     },
     SetAutoIncrement(u64),
-    /// Accepted MySQL action with no physical effect in mydb
+    /// Accepted MySQL action with no physical effect in wodenbase
     /// (DISABLE/ENABLE KEYS, ORDER BY): executes as a no-op and
     /// surfaces the optional diagnostic so the client sees the same
     /// SHOW WARNINGS output as InnoDB.
@@ -1680,7 +1680,7 @@ pub enum AlterAction {
         invisible: bool,
     },
     /// `ALTER TABLE t CONVERT TO CHARACTER SET cs [COLLATE coll]` —
-    /// table default + every text-typed column converts. mydb stores
+    /// table default + every text-typed column converts. wodenbase stores
     /// strings as UTF-8 regardless of declared charset, so this is a
     /// catalog-only (INSTANT) operation; comparison semantics follow
     /// the new collation immediately.
@@ -1698,7 +1698,7 @@ pub enum TableDropBehavior {
 }
 
 /// `ALTER SEQUENCE ... RESTART` operand: reset the live counter immediately
-/// (transactional-looking but, like all mydb DDL, auto-committed).
+/// (transactional-looking but, like all wodenbase DDL, auto-committed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum SequenceRestart {
@@ -1722,7 +1722,7 @@ pub struct ColumnDef {
     pub data_type: DataType,
     pub unsigned: bool,
     /// MySQL display-only `ZEROFILL` attribute (implies UNSIGNED).
-    /// Deprecated since 8.0.17 but still accepted; mydb persists the
+    /// Deprecated since 8.0.17 but still accepted; wodenbase persists the
     /// flag, echoes it from SHOW CREATE / SHOW COLUMNS, and zero-pads
     /// text-protocol output to the type's default display width.
     pub zerofill: bool,
@@ -1759,7 +1759,7 @@ pub const DEFAULT_EXPR_SENTINEL: &str = "__DEFAULT_EXPR";
 /// Internal collation marker for MySQL's post-type `BINARY` attribute
 /// (`VARCHAR(20) BINARY`). The DDL layer resolves it to the binary collation
 /// of the effective column/table charset once table defaults are known.
-pub const BINARY_ATTRIBUTE_COLLATION: &str = "__MYDB_BINARY_ATTRIBUTE";
+pub const BINARY_ATTRIBUTE_COLLATION: &str = "__WB_BINARY_ATTRIBUTE";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2070,7 +2070,7 @@ pub struct Insert {
     pub insert_alias: Option<InsertAlias>,
     pub ignore: bool,
     pub replace: bool,
-    /// `INSERT DELAYED ...`. mydb (like InnoDB) treats DELAYED as a no-op but
+    /// `INSERT DELAYED ...`. wodenbase (like InnoDB) treats DELAYED as a no-op but
     /// surfaces deprecation warning 1287 once per statement so applications
     /// see the same diagnostic they would on MySQL 8.0.
     pub delayed: bool,
@@ -2671,7 +2671,7 @@ pub enum QueryHint {
     MaxExecutionTime {
         ms: u64,
     },
-    /// Statement-local sysvar override. mydb currently exposes the three
+    /// Statement-local sysvar override. wodenbase currently exposes the three
     /// MySQL 8.0 SELECT-INTO writer controls through this hint.
     SetVar {
         name: String,
@@ -2690,7 +2690,7 @@ pub enum QueryHint {
         index: Option<String>,
     },
     /// `/*+ PARALLEL(n) */` — request parallel execution at degree `n`.
-    /// `degree == 0` means "use the engine default" (e.g. `MYDB_PARALLEL_DEGREE`).
+    /// `degree == 0` means "use the engine default" (e.g. `WB_PARALLEL_DEGREE`).
     /// The planner wraps eligible scans in `Exchange { ParallelSeqScan }` and
     /// honours the requested degree subject to safety checks
     /// (page count, subquery-in-filter, NO_PARALLEL, etc.).
@@ -2702,13 +2702,13 @@ pub enum QueryHint {
     NoParallel,
     /// `/*+ HNSW_EF(n) */` — override the HNSW `ef_search` candidate-pool
     /// size for this statement. Wins over the session/global
-    /// `mydb_hnsw_ef_search`. `n == 0` is treated as "no override".
+    /// `wb_hnsw_ef_search`. `n == 0` is treated as "no override".
     HnswEf {
         ef: u64,
     },
     /// `/*+ IVF_NPROBE(n) */` — override the IVF `nprobe` (number of
     /// inverted cells probed) for this statement. Wins over the session/global
-    /// `mydb_ivf_nprobe` and the per-index `NPROBE=`. `n == 0` = "no override".
+    /// `wb_ivf_nprobe` and the per-index `NPROBE=`. `n == 0` = "no override".
     IvfNprobe {
         nprobe: u64,
     },
@@ -2927,7 +2927,7 @@ pub enum JoinType {
     Right,
     /// `FULL [OUTER] JOIN` — emit matched rows plus unmatched rows from *both*
     /// sides (with the other side's columns NULL). Standard SQL (MySQL itself
-    /// lacks it); mydb routes it through the in-memory join path, which already
+    /// lacks it); wodenbase routes it through the in-memory join path, which already
     /// tracks unmatched rows on both sides.
     Full,
     Cross,
@@ -2959,7 +2959,7 @@ pub struct OrderBy {
     /// resolved positional/output reference must not become a new alias use.
     #[serde(default)]
     pub names_bound: bool,
-    /// Explicit `NULLS FIRST` / `NULLS LAST` (mydb extension; MySQL 8.0
+    /// Explicit `NULLS FIRST` / `NULLS LAST` (wodenbase extension; MySQL 8.0
     /// rejects this syntax with 1064). `None` follows the process default
     /// placement (see [`order_by_nulls_default_high`]).
     pub nulls_first: Option<bool>,
@@ -2967,7 +2967,7 @@ pub struct OrderBy {
 
 /// Process-level default for NULL placement in ORDER BY when no explicit
 /// `NULLS FIRST`/`NULLS LAST` clause is given, driven by the
-/// `MYDB_ORDER_BY_NULLS` environment variable:
+/// `WB_ORDER_BY_NULLS` environment variable:
 ///
 /// - unset / `first` / `mysql` / `low` (default) → MySQL semantics: NULL is
 ///   treated as the lowest value, so ASC places it first, DESC last.
@@ -2992,7 +2992,7 @@ pub fn order_by_nulls_default_high() -> bool {
 
 fn order_by_nulls_default_high_uncached() -> bool {
     matches!(
-        crate::util::env::var("MYDB_ORDER_BY_NULLS")
+        crate::util::env::var("WB_ORDER_BY_NULLS")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -3004,7 +3004,7 @@ fn order_by_nulls_default_high_uncached() -> bool {
 /// explicit `NULLS FIRST`/`NULLS LAST` clause. The single source of truth
 /// for the `nulls_first: Option<bool>` → `bool` resolution; every sort path
 /// (row + vectorized + aggregate ORDER BY) must route through here so the
-/// `MYDB_ORDER_BY_NULLS` default is applied uniformly.
+/// `WB_ORDER_BY_NULLS` default is applied uniformly.
 pub fn effective_nulls_first(asc: bool, explicit: Option<bool>) -> bool {
     match explicit {
         Some(nf) => nf,
@@ -3069,7 +3069,7 @@ pub struct Update {
     pub order_by: Vec<OrderBy>,
     pub limit: Option<LimitValue>,
     pub ignore: bool,
-    /// `UPDATE LOW_PRIORITY ...` — accepted; semantics no-op on mydb's
+    /// `UPDATE LOW_PRIORITY ...` — accepted; semantics no-op on wodenbase's
     /// MVCC engine (it doesn't queue against readers). Mirrors the
     /// `Delete::low_priority` shape.
     pub low_priority: bool,
@@ -3115,7 +3115,7 @@ pub struct Delete {
     pub targets: Vec<String>,
     /// M5.C2 — `DELETE FROM t PARTITION (p0, p1) WHERE ...`.
     pub partitions: Vec<String>,
-    /// `DELETE LOW_PRIORITY FROM ...` — accepted; semantics no-op on mydb's
+    /// `DELETE LOW_PRIORITY FROM ...` — accepted; semantics no-op on wodenbase's
     /// MVCC engine (it doesn't queue against readers).
     pub low_priority: bool,
     /// `DELETE QUICK FROM ...` — accepted; no-op (MyISAM-era hint).
@@ -4075,9 +4075,9 @@ pub struct Span {
     pub end: usize,
 }
 
-/// mydb's advertised MySQL server version id, in MySQL's `MMmmrr` integer
+/// wodenbase's advertised MySQL server version id, in MySQL's `MMmmrr` integer
 /// form (`8.0.46` → `80046`). Kept in lock-step with the version string the
-/// handshake advertises (`8.0.46-mydb`, see `mysql::protocol`) and the `version`
+/// handshake advertises (`8.0.46-wodenbase`, see `mysql::protocol`) and the `version`
 /// system variable. Versioned executable comments (`/*!NNNNN … */`) whose gate
 /// exceeds this id are inert, exactly as a real MySQL 8.0.0 server treats them.
 pub(crate) const MYSQL_VERSION_ID: u32 = crate::server_version::MYSQL_COMPAT_VERSION_ID;

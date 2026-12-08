@@ -24,10 +24,10 @@ Returns a one-based match position, 0 if no match, or SQL NULL for NULL input. P
 ## Examples
 
 ```sql
-SELECT POSITION('db' IN 'mydb');
+SELECT POSITION('base' IN 'wodenbase');
 ```
 
-Result: 3
+Result: 6
 
 ## Notes
 
