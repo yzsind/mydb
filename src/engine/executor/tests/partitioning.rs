@@ -7853,3 +7853,50 @@ fn partition_global_index_baselines_recover_across_publication() {
         }
     }
 }
+
+#[test]
+fn audit_reports_partition_cleanup_yields_mdl_and_resumes_its_durable_prefix() {
+    std::fs::create_dir_all("/tmp/mydb").unwrap();
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_partition_recovery_test_engine(dir.path());
+    engine.database().set_partition_cleanup_background(true);
+    engine
+        .execute("CREATE TABLE t(id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 64")
+        .unwrap();
+    engine.execute("INSERT INTO t VALUES(1),(2),(3)").unwrap();
+    engine
+        .execute("ALTER TABLE t ADD PARTITION PARTITIONS 1, LOCK=NONE")
+        .unwrap();
+    let journal_path = std::fs::read_dir(dir.path().join("ddl/partition_reorg"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let before: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    assert_eq!(before["source_sids"].as_array().unwrap().len(), 64);
+    engine
+        .database()
+        .maintain_partition_cleanup_until(|| false)
+        .unwrap();
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    let left = after["source_sids"].as_array().unwrap().len();
+    assert!(
+        (32..64).contains(&left),
+        "cleanup must yield with durable progress: {left}"
+    );
+    // Foreground DDL can acquire SU between maintenance passes.
+    engine.execute("ALTER TABLE t CHECK PARTITION ALL").unwrap();
+    drop(engine);
+    let engine = open_partition_recovery_test_engine(dir.path());
+    assert!(engine.database().partition_ddl_job_snapshots().is_empty());
+    assert_eq!(
+        partition_test_rows(&engine, "SELECT id FROM t ORDER BY id"),
+        vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+            vec![Value::Int(3)]
+        ]
+    );
+}

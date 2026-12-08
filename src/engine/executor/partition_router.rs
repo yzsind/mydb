@@ -345,10 +345,15 @@ fn key_hash_bucket_for_table(
                 _ => "",
             };
             let collation = column.collation.as_deref();
-            let weights = crate::charset::weight_string(text, collation);
             let pad_space = collation
                 .and_then(|name| crate::charset::resolve_collation(name).ok())
                 .is_some_and(|info| info.pad_space);
+            let text = if pad_space {
+                text.trim_end_matches(' ')
+            } else {
+                text
+            };
+            let weights = crate::charset::weight_string(text, collation);
             if collation.unwrap_or(crate::charset::DEFAULT_COLLATION) == "utf8mb4_0900_ai_ci" {
                 // UCA 9 hashes complete 16-bit weights, seeded FNV-1a.
                 nr1 ^= 14_695_981_039_346_656_037;
@@ -357,7 +362,7 @@ fn key_hash_bucket_for_table(
                         .wrapping_mul(1_099_511_628_211);
                 }
             } else {
-                mysql_hash_sort_bytes(&weights, pad_space, false, &mut nr1, &mut nr2);
+                mysql_hash_sort_bytes(&weights, false, false, &mut nr1, &mut nr2);
             }
         } else {
             // 5.1 special-cases ENUM/SET to latin1 hashing while 5.5+

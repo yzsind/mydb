@@ -7,6 +7,59 @@ use sqlparser::{
 };
 use std::ops::Range;
 
+/// BINARY is a charset name on the RHS of charset system assignments,
+/// while upstream parses it only as an expression prefix. Preserve spans
+/// and leave casts, user variables and other SET expressions untouched.
+fn normalize_charset_set_binary(tokens: &mut [TokenWithSpan]) {
+    let significant = |token: &TokenWithSpan| !matches!(token.token, Token::Whitespace(_));
+    if !tokens
+        .iter()
+        .find(|token| significant(token))
+        .is_some_and(|token| {
+            matches!(&token.token,
+        Token::Word(word) if word.value.eq_ignore_ascii_case("SET"))
+        })
+    {
+        return;
+    }
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| significant(token))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    for (position, &index) in positions.iter().enumerate().skip(2) {
+        if !matches!(&tokens[index].token, Token::Word(word) if word.value.eq_ignore_ascii_case("BINARY"))
+        {
+            continue;
+        }
+        if !matches!(tokens[positions[position - 1]].token, Token::Eq) {
+            continue;
+        }
+        let Token::Word(variable) = &tokens[positions[position - 2]].token else {
+            continue;
+        };
+        if (variable.value.starts_with('@') && !variable.value.starts_with("@@"))
+            || (position >= 3 && matches!(tokens[positions[position - 3]].token, Token::AtSign))
+        {
+            continue;
+        }
+        let name = variable.value.trim_start_matches('@').to_ascii_lowercase();
+        if !(name.starts_with("character_set_") || name.starts_with("collation_")) {
+            continue;
+        }
+        if positions.get(position + 1).is_some_and(|&next| {
+            !matches!(
+                tokens[next].token,
+                Token::Comma | Token::SemiColon | Token::EOF
+            )
+        }) {
+            continue;
+        }
+        tokens[index].token = Token::SingleQuotedString("binary".into());
+    }
+}
+
 /// The upstream MySQL tokenizer treats # as a comment. Mask extension
 /// operators with same-width spaces, tokenize once, and inject operator tokens
 /// at the original spans. Ordinary input uses the upstream allocation path.
@@ -60,6 +113,7 @@ pub(in crate::parser) fn parse_sql(
     if super::literals::may_contain(sql) {
         super::literals::normalize(&mut tokens);
     }
+    normalize_charset_set_binary(&mut tokens);
     super::literals::concatenate(&mut tokens);
     validate_complexity(&tokens)?;
     lower_table_queries(&mut tokens);
@@ -95,6 +149,7 @@ fn parse_ordinary_sql(
     if bit_literals {
         super::literals::normalize(&mut tokens);
     }
+    normalize_charset_set_binary(&mut tokens);
     super::literals::concatenate(&mut tokens);
     validate_complexity(&tokens)?;
     lower_table_queries(&mut tokens);

@@ -1,5 +1,9 @@
+#[path = "charset/gb2312.rs"]
+mod gb2312;
 #[path = "charset/legacy_swedish.rs"]
 mod legacy_swedish;
+#[path = "charset/single_byte.rs"]
+mod single_byte;
 #[path = "charset_uca4.rs"]
 mod uca4;
 #[path = "charset_uca9.rs"]
@@ -1054,6 +1058,23 @@ pub fn resolve_client_charset(name: &str) -> Result<&'static CharsetInfo, QueryE
     Ok(charset)
 }
 
+/// QUERY_EVENT identifies its SQL byte encoding with a collation id. This
+/// field needs the codec, not an implementation of that collation's ordering.
+pub fn resolve_client_charset_id(id: u16) -> Result<&'static CharsetInfo, QueryError> {
+    let info = resolve_collation_id(id).ok_or_else(|| {
+        mysql_errors::error(
+            mysql_errors::ER_UNKNOWN_COLLATION,
+            format!("unknown collation id: {id}"),
+        )
+    })?;
+    resolve_client_charset(info.charset)
+}
+
+pub fn client_charset_id(name: &str) -> Result<u16, QueryError> {
+    let charset = resolve_client_charset(name)?;
+    Ok(collations()[collation_name_map()[charset.default_collation]].id)
+}
+
 pub fn resolve_collation(name: &str) -> Result<&'static CollationInfo, QueryError> {
     let normalized = normalize_collation_name(name);
     collation_name_map()
@@ -1227,6 +1248,14 @@ fn validate_text_encoding(charset: &str, value: &str) -> Result<(), QueryError> 
 
 pub fn decode_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
     let charset = resolve_charset(charset)?;
+    if charset.name == "gb2312" {
+        return gb2312::decode(bytes).ok_or_else(|| incorrect_string_value(charset.name));
+    }
+    if let Some(codec) = single_byte::codec(charset.name) {
+        return codec
+            .decode(bytes)
+            .ok_or_else(|| incorrect_string_value(charset.name));
+    }
     match charset.name {
         "binary" => Ok(bytes.iter().map(|b| char::from(*b)).collect()),
         "utf8mb3" => {
@@ -1245,7 +1274,8 @@ pub fn decode_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
         "utf32" => decode_utf32_be(bytes).ok_or_else(|| incorrect_string_value(charset.name)),
         other => {
             let Some(encoding) = encoding_for_charset(other) else {
-                return Ok(bytes.iter().map(|b| char::from(*b)).collect());
+                return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
+                    .error(format!("Character set '{}' has no decoder", charset.name)));
             };
             let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
             if had_errors {
@@ -1412,6 +1442,18 @@ fn encode_string_as<'a, T, E>(
     owned: impl FnOnce(Vec<u8>) -> T,
     invalid: impl FnOnce() -> E,
 ) -> Result<T, E> {
+    if let Some(codec) = single_byte::codec(charset.name) {
+        if codec.can_borrow(value) {
+            return Ok(borrowed(value.as_bytes()));
+        }
+        return codec.encode(value).map(owned).ok_or_else(invalid);
+    }
+    if charset.name == "gb2312" {
+        if value.is_ascii() {
+            return Ok(borrowed(value.as_bytes()));
+        }
+        return gb2312::encode(value).map(owned).ok_or_else(invalid);
+    }
     match charset.name {
         // Natively-UTF-8 storage layouts — the protocol payload is the
         // source bytes verbatim, so we can borrow.
@@ -1444,8 +1486,6 @@ fn encode_string_as<'a, T, E>(
                     Cow::Borrowed(bytes) => borrowed(bytes),
                     Cow::Owned(bytes) => owned(bytes),
                 })
-            } else if value.chars().all(|ch| (ch as u32) <= 0xff) {
-                Ok(owned(value.chars().map(|ch| ch as u8).collect()))
             } else {
                 Err(invalid())
             }
@@ -1572,6 +1612,31 @@ pub fn compare_strings_by_id(collation_id: u16, left: &str, right: &str) -> Orde
     compare_strings_for_info(info, left, right)
 }
 
+/// CJK binary collations compare the original encoding's octets. Unicode
+/// charsets keep their allocation-free native ordering.
+fn binary_collation_bytes<'a>(info: &CollationInfo, text: &'a str) -> Cow<'a, [u8]> {
+    if matches!(
+        info.charset,
+        "gbk" | "gb2312" | "gb18030" | "sjis" | "cp932" | "euckr"
+    ) {
+        if let Some(bytes) = resolve_charset(info.charset)
+            .ok()
+            .and_then(|cs| encode_string_borrowed(cs, text))
+        {
+            return bytes;
+        }
+        // Unrepresentable Unicode operands still participate in comparisons.
+        // Their UTF-8 must not alias a different, valid encoded string (for
+        // example GB2312 "榫ラ茎" has the UTF-8 bytes of "龥龥"). None of
+        // these codecs emits FF, so it separates this fallback key domain.
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.push(0xff);
+        bytes.extend_from_slice(text.as_bytes());
+        return Cow::Owned(bytes);
+    }
+    Cow::Borrowed(text.as_bytes())
+}
+
 /// Compare two already-decoded strings with a pre-resolved collation.
 ///
 /// Most callers should use [`compare_strings_by_id`]. Scan predicates that
@@ -1582,7 +1647,7 @@ pub(crate) fn compare_strings_for_info(info: &CollationInfo, left: &str, right: 
     let left = trim_for_pad(info, left);
     let right = trim_for_pad(info, right);
     if info.binary {
-        return left.as_bytes().cmp(right.as_bytes());
+        return binary_collation_bytes(info, left).cmp(&binary_collation_bytes(info, right));
     }
     if legacy_primary(info) {
         return CollationWeights::new(info, left).cmp(CollationWeights::new(info, right));
@@ -1781,7 +1846,7 @@ pub(crate) fn strings_equal_for_info(info: &CollationInfo, left: &str, right: &s
     let left = trim_for_pad(info, left);
     let right = trim_for_pad(info, right);
     if info.binary {
-        return left.as_bytes() == right.as_bytes();
+        return binary_collation_bytes(info, left) == binary_collation_bytes(info, right);
     }
     if legacy_primary(info) {
         return CollationWeights::new(info, left).eq(CollationWeights::new(info, right));
@@ -2085,7 +2150,8 @@ pub(crate) fn collation_key_prefix_by_id_into(
         return;
     }
     if info.binary {
-        out.extend_from_slice(&value.as_bytes()[..value.len().min(max_bytes)]);
+        let bytes = binary_collation_bytes(info, value);
+        out.extend_from_slice(&bytes[..bytes.len().min(max_bytes)]);
         return;
     }
     if info.id == UTF8MB4_0900_AI_CI_ID {
@@ -2191,7 +2257,17 @@ pub fn collation_search_key_by_id_into(collation_id: u16, value: &str, out: &mut
     let info = resolve_collation_id(collation_id).unwrap_or_else(|| default_collation_info());
     out.clear();
     if info.binary {
-        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(&binary_collation_bytes(info, value));
+    } else if info.id == UTF8MB4_0900_AI_CI_ID && value.contains('\0') {
+        // Zero is an ignorable comparison weight, but a literal substring
+        // search must still find an actual NUL character. Primary weights
+        // never contain the reserved zero weight.
+        for (index, part) in value.split('\0').enumerate() {
+            if index != 0 {
+                out.extend_from_slice(&[0, 0]);
+            }
+            write_collation_key_unicode_or_ascii(info, part, out);
+        }
     } else {
         write_collation_key_unicode_or_ascii(info, value, out);
     }
@@ -2296,7 +2372,7 @@ fn with_collation_key_for_info<R>(
 fn collation_key_for_info_bytes(info: &CollationInfo, value: &str) -> Vec<u8> {
     let value = trim_for_pad(info, value);
     if info.binary {
-        return value.as_bytes().to_vec();
+        return binary_collation_bytes(info, value).into_owned();
     }
     // Reuses the shared writer so the public `Vec<u8>` form stays in
     // lock-step with the zero-alloc paths; semantics are identical.
@@ -2395,7 +2471,7 @@ pub fn weight_string(value: &str, collation: Option<&str>) -> Vec<u8> {
                 })
                 .collect();
         }
-        return value.as_bytes().to_vec();
+        return binary_collation_bytes(info, value).into_owned();
     }
     if matches!(info.name, "latin2_czech_cs" | "cp1250_czech_cs") {
         if let Some(weight) = czech_ascii_weight_string(value) {
@@ -2579,7 +2655,7 @@ fn write_collation_key_unicode_or_ascii(info: &CollationInfo, value: &str, out: 
 fn write_collation_key_for_info(info: &CollationInfo, value: &str, out: &mut Vec<u8>) {
     let value = trim_for_pad(info, value);
     if info.binary {
-        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(&binary_collation_bytes(info, value));
         return;
     }
     write_collation_key_unicode_or_ascii(info, value, out);

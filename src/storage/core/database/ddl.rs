@@ -12950,7 +12950,38 @@ impl Database {
         truncate: bool,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
-        let (table, source_sids) = self.partition_maintenance_storage_ids(table_name, targets)?;
+        let (table, mut source_sids) =
+            self.partition_maintenance_storage_ids(table_name, targets)?;
+        if analyze_after && !truncate {
+            let snapshot = StorageReadSnapshot::new(self);
+            let mut misplaced = false;
+            'leaves: for &sid in &source_sids {
+                let pages = self.with_heap_read(sid, |heap| heap.page_count())?;
+                for page in 0..pages {
+                    crate::engine::cancel::check_cancelled()?;
+                    for mut row in
+                        self.scan_rows_storage_range(&table, sid, snapshot.txn, page, page + 1)?
+                    {
+                        Self::pad_full_row_to_schema(&mut row.values, &table);
+                        if table.route_row_to_partition(&row.values)?.storage_id != sid {
+                            misplaced = true;
+                            break 'leaves;
+                        }
+                    }
+                }
+            }
+            if misplaced {
+                // A misplaced row can be updated concurrently to another
+                // destination during an online build. Rewrite the complete
+                // layout in this exceptional case so both the initial scan
+                // and its change-log tail can reroute without losing rows.
+                source_sids = table
+                    .partitioning
+                    .as_ref()
+                    .expect("partitioned table")
+                    .storage_ids();
+            }
+        }
         if !cutover.is_some_and(|(_, _, online)| online) {
             self.check_ddl_table_lock(table.id)?;
         }
@@ -13166,9 +13197,10 @@ impl Database {
                     Self::pad_full_row_to_schema(&mut visible.values, table);
                     let routed = table.route_row_to_partition(&visible.values)?;
                     if routed.storage_id != *storage_id {
-                        return Err(error(crate::error::catalog::ER_GET_ERRNO,
-                            format!("partition integrity error: row {:?} is stored in leaf {} but routes to {}",
-                                visible.row_id, storage_id, routed.storage_id)));
+                        return Err(error(
+                            crate::error::catalog::ER_GET_ERRNO,
+                            "Partition contains a misplaced row; run REPAIR PARTITION",
+                        ));
                     }
                     for (index, sorter) in local_indexes.iter().zip(&mut expected_indexes) {
                         for key in table.index_keys(index, &visible.values)? {
@@ -15782,10 +15814,9 @@ fn partition_def_from_info(
 }
 
 /// The closed set of functions MySQL permits inside a (sub)partitioning
-/// expression. Every one of them returns an integer, which is why an
-/// expression built only from these functions (plus integer columns and
-/// integer arithmetic) satisfies the "partition function must yield an
-/// integer" rule. Anything else → `1564
+/// expression. The separate numeric-result analysis checks wrappers such as
+/// ABS/CEIL/FLOOR: membership alone does not guarantee an integer result.
+/// Anything else → `1564
 /// ER_PARTITION_FUNCTION_IS_NOT_ALLOWED`.
 fn is_allowed_partition_function(name: &str) -> bool {
     const ALLOWED: &[&str] = &[
@@ -15831,9 +15862,9 @@ enum PartFieldVerdict {
 
 /// Field-type rule for *expression-based* partitioning (plain
 /// RANGE/LIST/HASH/LINEAR HASH). Every column referenced by the
-/// partition expression must be an integer or a temporal type (the
-/// latter only make sense wrapped in a whitelisted date function —
-/// a bare temporal column still fails the integer-result check below).
+/// partition expression must be numeric or temporal. The expression result
+/// check separately rejects bare DECIMAL/approximate/temporal fields and
+/// non-integer wrappers.
 fn expr_partition_field_verdict(kind: &crate::storage::DataTypeKind) -> PartFieldVerdict {
     use crate::storage::DataTypeKind as K;
     match kind {
@@ -15847,7 +15878,10 @@ fn expr_partition_field_verdict(kind: &crate::storage::DataTypeKind) -> PartFiel
         | K::Date
         | K::DateTime { .. }
         | K::Timestamp { .. }
-        | K::Time { .. } => PartFieldVerdict::Allowed,
+        | K::Time { .. }
+        | K::Decimal { .. }
+        | K::Float { .. }
+        | K::Double { .. } => PartFieldVerdict::Allowed,
         K::Text { .. } | K::Blob { .. } => PartFieldVerdict::Blob,
         _ => PartFieldVerdict::NotAllowed,
     }
@@ -15902,51 +15936,102 @@ fn partition_column_kind<'a>(
 /// integer columns, whitelisted functions, and MySQL-legal integer arithmetic
 /// qualify; a bare temporal/string column, `/`, or any bit operation does not.
 fn partition_expr_is_int_valued(expr: &crate::parser::Expr, table: &TableSchema) -> bool {
+    partition_expr_numeric_kind(expr, table) == 1
+}
+
+// 0 = nonnumeric, 1 = integer, 2 = exact decimal, 3 = approximate.
+// CEIL/FLOOR produce integers for exact operands; floating operands retain
+// their approximate type. DIV returns an integer for every numeric operand.
+fn partition_expr_numeric_kind(expr: &crate::parser::Expr, table: &TableSchema) -> u8 {
     use crate::parser::{BinaryOp, Expr, Literal, UnaryOp};
+    use crate::storage::DataTypeKind as K;
+    let column = |name: &str| match partition_column_kind(table, name) {
+        Some(kind) if datatype_is_integer(kind) => 1,
+        Some(K::Decimal { .. }) => 2,
+        Some(K::Float { .. } | K::Double { .. }) => 3,
+        _ => 0,
+    };
+    let combine = |left: u8, right: u8| {
+        if left == 0 || right == 0 {
+            0
+        } else {
+            left.max(right)
+        }
+    };
     match expr {
-        Expr::Literal(Literal::Int(_) | Literal::UInt(_) | Literal::Bool(_)) => true,
-        Expr::Literal(Literal::HexBytes(b) | Literal::BitBytes(b)) => b.len() <= 8,
-        Expr::Literal(_) => false,
-        Expr::BoundValue(v) => matches!(
-            v,
-            crate::types::Value::Int(_)
-                | crate::types::Value::UInt(_)
-                | crate::types::Value::Year(_)
-        ),
-        Expr::Identifier(name) => partition_column_kind(table, name)
-            .map(datatype_is_integer)
-            .unwrap_or(false),
-        Expr::CompoundIdentifier(parts) => parts
-            .last()
-            .and_then(|name| partition_column_kind(table, name))
-            .map(datatype_is_integer)
-            .unwrap_or(false),
-        // Every whitelisted partition function returns an integer.
+        Expr::Literal(Literal::Int(_) | Literal::UInt(_) | Literal::Bool(_)) => 1,
+        Expr::Literal(Literal::Decimal(_)) => 2,
+        Expr::Literal(Literal::HexBytes(bytes) | Literal::BitBytes(bytes)) if bytes.len() <= 8 => 1,
+        Expr::BoundValue(value) => match value {
+            Value::Int(_) | Value::UInt(_) | Value::Year(_) => 1,
+            Value::Decimal(_)
+            | Value::DecimalCompact(..)
+            | Value::Decimal128(..)
+            | Value::DecimalWide(..) => 2,
+            Value::Float(_) | Value::Double(_) => 3,
+            _ => 0,
+        },
+        Expr::Identifier(name) => column(name),
+        Expr::CompoundIdentifier(parts) => parts.last().map_or(0, |name| column(name)),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => partition_expr_numeric_kind(expr, table),
+        Expr::Unary {
+            op: UnaryOp::Not, ..
+        } => 1,
+        Expr::Binary { left, op, right } => {
+            let kind = combine(
+                partition_expr_numeric_kind(left, table),
+                partition_expr_numeric_kind(right, table),
+            );
+            match op {
+                BinaryOp::IntDiv if kind != 0 => 1,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod => kind,
+                BinaryOp::Div if kind != 0 => kind.max(2),
+                _ => 0,
+            }
+        }
         Expr::Function {
             name,
             args,
             distinct,
-        } if name.eq_ignore_ascii_case("DIV") => {
-            !*distinct
-                && args.len() == 2
-                && args
-                    .iter()
-                    .all(|arg| partition_expr_is_int_valued(arg, table))
-        }
-        Expr::Function { name, .. } => is_allowed_partition_function(name),
-        Expr::Unary { op, expr } => match op {
-            UnaryOp::Neg => partition_expr_is_int_valued(expr, table),
-            UnaryOp::Not => true,
-            UnaryOp::BitNot => false,
-        },
-        Expr::Binary { left, op, right } => match op {
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::IntDiv | BinaryOp::Mod => {
-                partition_expr_is_int_valued(left, table)
-                    && partition_expr_is_int_valued(right, table)
+        } if !*distinct && !args.is_empty() => {
+            let numeric = || {
+                args.iter()
+                    .map(|arg| partition_expr_numeric_kind(arg, table))
+                    .reduce(combine)
+                    .unwrap_or(0)
+            };
+            match name.to_ascii_uppercase().as_str() {
+                "ABS" | "MOD" => numeric(),
+                "DIV" if args.len() == 2 && numeric() != 0 => 1,
+                "CEIL" | "CEILING" | "FLOOR" => match numeric() {
+                    1 | 2 => 1,
+                    3 => 3,
+                    _ => 0,
+                },
+                _ if is_allowed_partition_function(name) => {
+                    // Temporal functions require temporal operands. Numeric
+                    // mode/unit arguments do not determine the result type.
+                    let temporal_args = if name.eq_ignore_ascii_case("DATEDIFF") {
+                        args.as_slice()
+                    } else {
+                        &args[..1]
+                    };
+                    if temporal_args
+                        .iter()
+                        .any(|arg| partition_expr_numeric_kind(arg, table) != 0)
+                    {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                _ => 0,
             }
-            _ => false,
-        },
-        _ => false,
+        }
+        _ => 0,
     }
 }
 

@@ -243,6 +243,18 @@ pub(super) fn execute_load_data_with_reader(
     // LOCAL cannot stop the client midway through its upload. Without
     // REPLACE it follows IGNORE semantics for duplicate and conversion errors.
     stmt.ignore_duplicates |= stmt.local && !stmt.replace;
+    if stmt.charset.is_none() && !stmt.is_xml {
+        stmt.charset = Some(
+            crate::engine::sysvar::registry()
+                .read(
+                    "character_set_database",
+                    crate::engine::sysvar::Scope::Session,
+                    Some(session),
+                    Some(db),
+                )?
+                .to_display_string(),
+        );
+    }
     session.note_write_intent();
     let _ignore_coercion = crate::storage::DmlIgnoreCoercionGuard::new(stmt.ignore_duplicates);
     let _decode_policy = LoadDecodePolicyGuard::new(stmt.ignore_duplicates);

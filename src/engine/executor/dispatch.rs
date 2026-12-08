@@ -2668,7 +2668,7 @@ fn execute_recyclebin(
             }
             implicit_commit_for_ddl(db, session)?;
             let ctx = (session.sql_log_bin && crate::binlog::enabled())
-                .then(|| super::binlog_ctx_from_session(session));
+                .then(|| super::binlog_ctx_from_session(db, session));
             for omitted in db.restore_recycled_table_logged(&name, Some(&target), ctx.as_ref())? {
                 crate::engine::api::push_statement_warning(
                     crate::error::ConditionLevel::Warning,
@@ -2749,7 +2749,7 @@ fn ctas_binlog_create(
         crate::engine::show::create_table_sql(&table)?
     );
     let (database, _) = crate::storage::split_table_name(&session.current_database, qualified);
-    let ctx = super::binlog_ctx_from_session(session);
+    let ctx = super::binlog_ctx_from_session(db, session);
     Ok((Some(database), Some(ddl), Some(ctx)))
 }
 
@@ -3701,8 +3701,11 @@ fn ssl_requirement(option: Option<UserSslRequirement>) -> SslRequirement {
     }
 }
 
-fn grant_scope_to_privilege_scope(session: &SessionContext, scope: &GrantScope) -> PrivilegeScope {
-    match scope {
+fn grant_scope_to_privilege_scope(
+    session: &SessionContext,
+    scope: &GrantScope,
+) -> Result<PrivilegeScope, QueryError> {
+    let resolved = match scope {
         GrantScope::Global => PrivilegeScope::Global,
         GrantScope::Database(database) => PrivilegeScope::Database {
             database: if database.is_empty() {
@@ -3728,7 +3731,15 @@ fn grant_scope_to_privilege_scope(session: &SessionContext, scope: &GrantScope) 
             routine: name.clone(),
             kind: kind.lower().to_string(),
         },
+    };
+    if matches!(&resolved,
+        PrivilegeScope::Database { database }
+        | PrivilegeScope::Table { database, .. }
+        | PrivilegeScope::Routine { database, .. } if database.is_empty())
+    {
+        return Err(crate::error::catalog::ER_NO_DB_ERROR.error("No database selected"));
     }
+    Ok(resolved)
 }
 
 fn foreign_key_requirement(
@@ -6279,7 +6290,7 @@ fn execute_table_maintenance_status(
                 crate::binlog::record_ddl_autocommit_with(
                     &db_name,
                     &sql,
-                    &super::binlog_ctx_from_session(session),
+                    &super::binlog_ctx_from_session(db, session),
                 )?;
             }
             Ok(schema)
@@ -6638,7 +6649,7 @@ fn execute_grant(
     }
 
     if let GrantKind::Privileges { privileges, scope } = &stmt.kind {
-        let resolved = grant_scope_to_privilege_scope(session, scope);
+        let resolved = grant_scope_to_privilege_scope(session, scope)?;
         if let PrivilegeScope::Routine {
             database,
             routine,
@@ -6702,7 +6713,7 @@ fn execute_grant(
         ensure_system_account_access(auth,session,target_keys.iter())?;
         match stmt.kind {
             GrantKind::Privileges { privileges, scope } => {
-                let scope = grant_scope_to_privilege_scope(session, &scope);
+                let scope = grant_scope_to_privilege_scope(session, &scope)?;
                 // All authority is evaluated against the pre-statement snapshot.
                 let authority = auth.clone();
                 let mut grant_positions: std::collections::HashMap<AccountKey, Vec<usize>> = stmt.targets.iter().map(|target| {
@@ -7158,7 +7169,7 @@ fn execute_revoke(
             || auth.account_has_privilege(&session.authorization_context(), &RequiredPrivilege { privilege:Privilege::Dynamic("SYSTEM_USER".into()), scope:PrivilegeScope::Global }, false);
         match stmt.kind {
             GrantKind::Privileges { privileges, scope } => {
-                let scope = grant_scope_to_privilege_scope(session, &scope);
+                let scope = grant_scope_to_privilege_scope(session, &scope)?;
                 if privileges.iter().all(|p|p.name.eq_ignore_ascii_case("USAGE")) {
                     if !auth.account_has_privilege(&session.authorization_context(),&RequiredPrivilege{privilege:Privilege::GrantOption,scope:scope.clone()},false) {
                         return Err(crate::engine::auth::access_denied(&session.user,&session.host));
@@ -9731,7 +9742,7 @@ pub(super) fn execute_qualified_statement(
                 };
                 let allow_partition_dml = matches!(stmt.lock, AlterLock::Default | AlterLock::None)
                     && db.partition_action_online_supported(&table_name, &action)?;
-                db.alter_partition_with_mdl(
+                let maintenance = db.alter_partition_with_mdl(
                     &table_name,
                     action,
                     Some((
@@ -9743,7 +9754,19 @@ pub(super) fn execute_qualified_statement(
                             .unwrap_or_else(crate::storage::metadata_wait_timeout),
                         allow_partition_dml,
                     )),
-                )?;
+                );
+                if let Err(err) = maintenance {
+                    if op_label == Some("check") && err.code() == 1030 {
+                        maintenance_rows.push(vec![
+                            Value::String(table_name.clone()),
+                            Value::String("check".into()),
+                            Value::String("error".into()),
+                            Value::String(err.message().into()),
+                        ]);
+                        continue;
+                    }
+                    return Err(err);
+                }
                 if let Some(op) = op_label {
                     maintenance_rows.push(vec![
                         Value::String(table_name.clone()),
@@ -9934,7 +9957,7 @@ pub(super) fn execute_qualified_statement(
                         .collect::<Vec<_>>()
                         .join(", ");
                     let sql = format!("DROP TABLE {if_exists_clause}{list}");
-                    let ctx = super::binlog_ctx_from_session(session);
+                    let ctx = super::binlog_ctx_from_session(db, session);
                     crate::binlog::record_ddl_autocommit_with(
                         &session.current_database,
                         &sql,

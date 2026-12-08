@@ -7576,3 +7576,24 @@ fn charset_alter_preserves_compound_actions_lock_and_algorithm() {
         );
     }
 }
+
+#[test]
+fn audit_reports_binary_charset_set_is_not_a_binary_prefix_or_user_variable() {
+    for sql in [
+        "SET character_set_results=binary",
+        "SET @@session.character_set_results=binary",
+        "SET SESSION collation_connection=binary,character_set_results=binary",
+    ] {
+        assert!(
+            matches!(parse_statement(sql).unwrap(), Statement::Set(_)),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "SET @character_set_results=binary",
+        "SET @`character_set_results`=binary",
+    ] {
+        assert!(parse_statement(sql).is_err(), "{sql}");
+    }
+    parse_statement("SELECT BINARY 'x'").unwrap();
+}

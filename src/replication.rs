@@ -4371,7 +4371,10 @@ impl ChannelRunner {
                         _ => None,
                     },
                 );
-                if !filter_allows_database(&cfg, schema_target.as_deref().unwrap_or(database)) {
+                let filter_database = schema_target
+                    .as_deref()
+                    .or_else(|| (!database.is_empty()).then_some(database.as_str()));
+                if filter_database.is_some_and(|database| !filter_allows_database(&cfg, database)) {
                     self.update_status(|status| {
                         status.filtered_events = status.filtered_events.saturating_add(1);
                     });
@@ -4440,7 +4443,15 @@ impl ChannelRunner {
                     // splits the source-side migration.
                     let allowed = targets
                         .iter()
-                        .filter(|(db, tbl)| filter_allows_table_rules(&cfg, db, tbl))
+                        .filter(|(db, tbl)| {
+                            // A fully qualified DDL can have no default schema.
+                            // Use its explicit targets in that case, just as
+                            // ROW events use TABLE_MAP's schema. Otherwise an
+                            // excluded CREATE DATABASE is followed by a failing
+                            // CREATE TABLE against that deliberately absent DB.
+                            (filter_database.is_some() || filter_allows_database(&cfg, db))
+                                && filter_allows_table_rules(&cfg, db, tbl)
+                        })
                         .count();
                     let denied = targets.len() - allowed;
                     if allowed == 0 && denied > 0 {
@@ -7689,9 +7700,9 @@ fn decode_query_event_sql(
 ) -> Result<String, QueryError> {
     let charset = state
         .charset_client_id
-        .map(crate::charset::resolve_collation_id_checked)
+        .map(crate::charset::resolve_client_charset_id)
         .transpose()?
-        .map_or(crate::charset::DEFAULT_CHARSET, |info| info.charset);
+        .map_or(crate::charset::DEFAULT_CHARSET, |info| info.name);
     // QueryEvent::query() uses lossy UTF-8. The status block specifies the
     // actual source SQL encoding; malformed bytes must stop replication.
     crate::charset::decode_bytes(charset, event.query_raw())
@@ -11923,6 +11934,82 @@ mod tests {
     }
 
     #[test]
+    fn audit_reports_qualified_ddl_filters_before_missing_database_lookup() {
+        std::fs::create_dir_all("/tmp/mydb").unwrap();
+        let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine.clone());
+        runtime.config.lock().unwrap().ignore_databases = vec!["excluded".into()];
+        for sql in [
+            "CREATE DATABASE excluded",
+            "CREATE TABLE excluded.t(id INT)",
+            "ALTER TABLE excluded.t ADD COLUMN v INT",
+            "DROP TABLE excluded.t",
+        ] {
+            runner
+                .apply_records(
+                    vec![RelayOp::Ddl {
+                        database: String::new(),
+                        sql: sql.into(),
+                        session: Default::default(),
+                        transactional: false,
+                        source_ts: 0,
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+        assert!(engine
+            .database_for_replication()
+            .table("excluded.t")
+            .is_err());
+        for sql in [
+            "CREATE DATABASE included",
+            "CREATE TABLE included.t(id INT)",
+        ] {
+            runner
+                .apply_records(
+                    vec![RelayOp::Ddl {
+                        database: String::new(),
+                        sql: sql.into(),
+                        session: Default::default(),
+                        transactional: false,
+                        source_ts: 0,
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+        assert!(engine
+            .database_for_replication()
+            .table("included.t")
+            .is_ok());
+        runtime.config.lock().unwrap().ignore_databases.clear();
+        runtime.config.lock().unwrap().do_databases = vec!["included".into()];
+        runner
+            .apply_records(
+                vec![RelayOp::Ddl {
+                    database: String::new(),
+                    sql: "ALTER TABLE included.t ADD COLUMN v INT".into(),
+                    session: Default::default(),
+                    transactional: false,
+                    source_ts: 0,
+                }],
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            engine
+                .database_for_replication()
+                .table("included.t")
+                .unwrap()
+                .columns
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn txn_audit_strict_relay_replay_never_skips_a_failed_transaction() {
         std::fs::create_dir_all("/tmp/mydb").unwrap();
         let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
@@ -12246,6 +12333,12 @@ mod tests {
 
     #[test]
     fn audit_query_event_decodes_client_charset_and_rejects_invalid_bytes() {
+        let query = QueryEvent::new(vec![4, 28, 0, 87, 0, 255, 0], b"test".to_vec())
+            .with_query(b"CREATE TABLE t(id INT) COMMENT='\xd6\xd0'".to_vec());
+        assert_eq!(
+            decode_query_event_sql(&query, &ddl_session_state_from_query_event(&query)).unwrap(),
+            "CREATE TABLE t(id INT) COMMENT='中'"
+        );
         let query = QueryEvent::new(vec![4, 8, 0, 8, 0, 255, 0], b"test".to_vec())
             .with_query(b"CREATE TABLE t(id INT) COMMENT='caf\xe9'".to_vec());
         let state = ddl_session_state_from_query_event(&query);

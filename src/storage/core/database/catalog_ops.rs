@@ -625,6 +625,17 @@ impl Database {
         (table.stats.row_count > 0).then_some(table.stats.row_count)
     }
 
+    /// Scheduling hint only: never load a descriptor or wait for publication
+    /// on the connection reactor. Execution still performs authoritative checks.
+    pub(crate) fn read_table_requires_worker(&self, key: &str) -> bool {
+        let Ok(catalog) = self.catalog.live.try_read() else {
+            return true;
+        };
+        catalog.tables.get(key).is_none_or(|table| {
+            table.partitioning.is_some() || (!table.system && table.columns.is_empty())
+        })
+    }
+
     fn table_by_key(&self, key: &str) -> Option<Arc<TableSchema>> {
         if let Ok(temp_tables) = self.temp_tables.read() {
             if let Some(table) = temp_tables.get(key) {
