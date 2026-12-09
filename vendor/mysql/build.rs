@@ -9,6 +9,9 @@
 use std::env;
 
 fn main() {
+    // Only this script and Cargo's target configuration determine these values.
+    // Avoid the default whole-package fingerprint for unchanged path sources.
+    println!("cargo:rerun-if-changed=build.rs");
     let names = ["CARGO_CFG_TARGET_OS", "CARGO_CFG_TARGET_ARCH"];
     for name in &names {
         let value = env::var(name)
