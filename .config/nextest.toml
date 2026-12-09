@@ -48,6 +48,14 @@ filter = 'test(persistent_wal_writer_drains_without_publishing_durability)'
 priority = 100
 threads-required = "num-test-threads"
 
+# Reach the publication hook within its existing synchronization timeout before
+# intentionally exhausting the FULLTEXT tail budget. Unrelated durable fixtures
+# must not consume this test's setup window or SQL deadline.
+[[profile.default.overrides]]
+filter = 'test(fulltext_final_tail_budgets_deleted_documents_and_rolls_back_private_counters)'
+priority = 100
+threads-required = "num-test-threads"
+
 # Recovery matrices must overlap the remaining short fixtures.
 [[profile.default.overrides]]
 filter = 'test(spatial_index_crash_recovery_at_every_split_publication)'
