@@ -1,0 +1,110 @@
+Generation mode: built-in image_gen edit
+Edit target: assets/brand/posters/wodenbase-ai-htap-poster.png
+
+Use case: ads-marketing / precise-object-edit
+Edit target: supplied wodenbase promotional poster.
+Create a NEW LONGER, noticeably more spacious version of this SAME Chinese poster. This is a real layout redesign with an extended tall canvas, not a stretched bitmap, not extra empty border appended to the bottom. Keep the premium midnight navy / icy cyan / blue violet art direction, existing eye-shaped WD database logo, wodenbase lowercase wordmark, cinematic glass database hero and accurate Chinese typography. Deliver one finished image, portrait aspect ratio approximately 1:2.75 (e.g. 1024x2816 or 1408x3840); it MUST be much taller than the original 2:3 image. Design for a long scrolling promotional poster.
+
+Critical required edits:
+1. Change all occurrences of "MySQL 8.0.46" to exactly "MySQL 8.0".
+2. Completely remove "Public Preview". Do not replace it with any release maturity label.
+3. Completely remove "TPC 衍生测试未经官方审计" and any equivalent official audit disclaimer. No audit disclaimer anywhere.
+4. Increase vertical breathing room substantially, larger body text and line height, ample padding around every content group. The primary complaint is cramped layout: solve it by using four full-width stacked capability sections instead of the existing dense two-column 2x2 grid. Each section should feel like a beautiful small chapter in a continuous flagship launch poster. Give each chapter a large number/headline, 3-4 spacious feature rows, elegant simple line icons, optional subtle illustration on right, with readable lines that do not crowd edges. Never cram several topics into one tiny line. Keep all original key capabilities.
+
+Layout across full tall canvas:
+- Brand masthead with eye WD cylinder and wodenbase; small "AI · HTAP · MySQL".
+- Spacious hero with headline left, original luminous glass database cylinder and four retrieval orbital labels on right: 标量检索 / 向量检索 / 全文检索 / 图查询.
+- High-impact three-column performance band, huge cyan numbers, comfortably separated labels.
+- Small accurate performance notes, then a generous gap.
+- Four full-width chapters 01,02,03,04 vertically in reading order, each with generous vertical rhythm, refined cyan hairline separators, balanced open layout, not dashboard cards.
+- Confident large footer tagline and GitHub URL, minimal extra footer copy.
+
+Exact copy to render (preserve wording, render simplified Chinese legibly and correctly):
+
+Masthead:
+wodenbase
+AI · HTAP · MySQL
+
+Hero headline:
+为 AI 而生
+让数据全速进化
+Subheading:
+面向 AI Agent 的高性能 HTAP 数据库
+在线业务 + 轻量分析 + 多路混合检索
+
+Performance band:
+100万+ QPS
+Sysbench 单机点查询
+
+6000×
+Zone Map 无索引查询最高加速
+
+23×
+TPC-H 衍生分析加速
+
+Performance notes, small but readable:
+历史 MyDB 测试快照 · 百万 QPS：16 核 / 1 亿行 / 300 客户端
+加速比对比 MySQL 8.0，依查询与环境而异
+
+Chapter 01:
+01  面向 AI 设计
+
+多路统一混合检索
+标量过滤 · 向量检索 · 全文检索 · 图查询
+RRF 排名融合，让检索结果协同增益
+
+原生 MCP 与 REST SQL
+让 Agent 与应用直接连接业务数据
+
+SQL 内置 AI 函数
+连接本地 / 远程模型，支持内容生成
+与文本、图像 Embedding
+
+Chapter 02:
+02  高性能 HTAP
+
+自动 Zone Map，减少无效扫描
+无须为每种过滤条件手工创建索引
+
+OLTP 与轻量 OLAP 共用一份数据
+兼顾在线业务与实时分析
+
+基于查询成本的混合负载优先级调度
+
+统一内存管理
+统筹数据缓存、计划缓存、会话、排序与 Join
+
+Chapter 03:
+03  安全与可运维
+
+行级权限控制，支持多租户数据隔离
+
+TLS 加密，支持混合后量子密钥交换
+
+在线备份 · 时间点恢复 · 表回收站
+保留窗口内的历史数据查询
+
+原生 Online DDL，支持进度查看与取消
+查询 / 会话 / 锁 / 内存诊断
+
+Chapter 04:
+04  兼容与易用
+
+兼容 MySQL 协议与常用生态
+客户端 · JDBC · ROW/FULL binlog 对接
+
+TIMESTAMP 范围突破 2038 年
+序列 · 原生向量 · 抽样查询
+
+轻量单文件启动 · Docker 部署
+
+Linux · Windows · macOS
+x86-64 · ARM64
+
+Footer:
+让业务与 AI，
+共享一个数据引擎。
+github.com/yzsind/wodenbase
+当前能力与支持范围以项目文档为准
+
+Design quality: polished Chinese enterprise tech campaign, extremely sharp typography, visual storytelling with plenty of negative space. White bold primary copy and light blue secondary copy, cyan headings. Keep aligned margins. Lower chapters should breathe and avoid long dense bold lines. Use the added height to improve readability throughout the poster. No new claims, no '+50%', no QR code, no watermark, no "Public Preview", no official audit note, no "8.0.46". Do not duplicate sections. Do not truncate footer.

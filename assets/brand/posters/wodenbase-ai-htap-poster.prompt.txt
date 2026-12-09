@@ -1,0 +1,82 @@
+Generation mode: built-in image_gen
+Brand reference: assets/brand/candidates/d-woden-insight-wd.png
+
+Use case: ads-marketing
+Asset type: premium Chinese product launch SUPER POSTER for the database wodenbase, one finished raster image, portrait 2:3 aspect ratio, target 2160x3240 or highest available portrait resolution.
+Primary request: Create an extraordinary, polished, visually arresting Chinese technology marketing poster, strong enterprise database credibility, launch-keynote art direction. This is a finished promotional poster, not a photographed poster mockup. Rich but organized information, excellent accurate simplified Chinese text, professional graphic design. Use the supplied image ONLY as brand logo reference: preserve the distinctive eye-shaped database cylinder containing WD and the lowercase wodenbase name. Do not reproduce its white square background.
+Visual style: midnight navy and deep cobalt background, luminous icy cyan and white typography, tiny restrained electric violet accents. A spectacular sculptural glass-and-metal database core floats on the upper right, formed from stacked elliptical discs with the eye/WD emblem subtly etched in it, luminous data paths and four elegant orbital streams for scalar, vector, full text and graph retrieval converging into the same core. Cinematic physically plausible light, premium technical material, precise architectural geometry, controlled glow. No humanoid robot, no stock circuit-board wall, no clichéd brain, no excessive particle clutter. The hero sculpture must not obscure text. Elegant Swiss editorial grid with spacious margins, typography hierarchy and impeccable alignment; NOT a web dashboard full of tiny rounded cards.
+Composition: top 8% brand masthead, upper 30% huge expressive headline on left and central 3D database on right, middle performance band with three enormous numeric claims separated by fine vertical lines, bottom 48% refined two-column capability grid with four numbered sections, then footer. Text is king: generous legible Chinese body, high contrast, no microscopic feature paragraphs. Integrate icons sparingly, create a strong visual reading order from brand to headline to metrics to features. Use modern bold geometric sans Latin and clear sophisticated Chinese sans. Entire typography should feel designed by a world-class tech brand.
+
+EXACT REQUIRED TEXT AND HIERARCHY (render all in simplified Chinese accurately, English spelling precisely; headings and numbers much larger than body):
+
+Top masthead:
+[WD eye/database symbol from reference] wodenbase
+Small right label: AI · HTAP · MySQL
+
+Main headline, very large, two lines:
+为 AI 而生
+让数据全速进化
+Subheading:
+面向 AI Agent 的高性能 HTAP 数据库
+Small supporting line:
+在线业务 + 轻量分析 + 多路混合检索
+
+Performance band, three columns with very large numeric lettering:
+100万+ QPS
+Sysbench 单机点查询
+
+6000×
+Zone Map 无索引查询最高加速
+
+23×
+TPC-H 衍生分析加速
+
+Directly under the metrics in small but readable restrained text:
+历史 MyDB 测试快照 · 百万 QPS：16 核 / 1 亿行 / 300 客户端
+加速比对比 MySQL 8.0.46，依查询与环境而异；TPC 衍生测试未经官方审计
+
+Four capability sections, elegant open editorial two-column grid, 01/02 on row one, 03/04 on row two. Each section has a short cyan headline, white primary text, pale blue secondary text, tiny line icon. Preserve line breaks sensibly:
+
+01  面向 AI 设计
+多路统一混合检索
+标量过滤 · 向量检索 · 全文检索 · 图查询
+RRF 排名融合，让检索结果协同增益
+原生 MCP 与 REST SQL
+让 Agent 与应用直接连接业务数据
+SQL 内置 AI 函数
+连接本地 / 远程模型，支持内容生成
+与文本、图像 Embedding
+
+02  高性能 HTAP
+自动 Zone Map，减少无效扫描
+无须为每种过滤条件手工创建索引
+OLTP 与轻量 OLAP 共用一份数据
+兼顾在线业务与实时分析
+基于查询成本的混合负载优先级调度
+统一内存管理
+统筹数据缓存、计划缓存、会话、排序与 Join
+
+03  安全与可运维
+行级权限控制，支持多租户数据隔离
+TLS 加密，支持混合后量子密钥交换
+在线备份 · 时间点恢复 · 表回收站
+保留窗口内的历史数据查询
+原生 Online DDL，支持进度查看与取消
+查询 / 会话 / 锁 / 内存诊断
+
+04  兼容与易用
+兼容 MySQL 协议与常用生态
+客户端 · JDBC · ROW/FULL binlog 对接
+TIMESTAMP 范围突破 2038 年
+序列 · 原生向量 · 抽样查询
+轻量单文件启动 · Docker 部署
+Linux · Windows · macOS
+x86-64 · ARM64
+
+Footer, clear call to action and source:
+让业务与 AI，共享一个数据引擎。
+github.com/yzsind/wodenbase
+Small footer status:
+Public Preview · 当前能力与支持范围以项目文档为准
+
+Constraints: spell wodenbase exactly in lowercase. Do not introduce any extra benchmark, percentage, award, QR code, certification or claim of complete MySQL compatibility. Omit the unsupported broad '+50%' claim. Do not claim production readiness. Exactly one coherent high-impact poster with excellent Chinese character rendering, enough whitespace, sharp text, cinematic upper hero, readable lower capability grid. No watermark, no UI chrome, no frames, no mockup setting. Make this feel like a stunning flagship database launch poster that a developer would save and share.
