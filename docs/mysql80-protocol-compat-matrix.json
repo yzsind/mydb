@@ -55,7 +55,7 @@
       "src/mysql/session.rs": "46b712c752aeca91e7c765d97a8557164acc77ad15c445d6c65a035684cb76d2",
       "src/binlog.rs": "bda6e9bf3ddb4d9f0bf40ba5f103dc3780c1864d89b070c0a29c841b927936f2",
       "src/mysql/peer_monitor.rs": "e6d9d4449d477db893e121eaf982b69d5a2c3f9be71994c161cfd3b97cdb15d1",
-      "src/replication.rs": "8847db87db834804f0ec8240cddcf99d831ec8d59182198954176aa617c809af",
+      "src/replication.rs": "598cfc8ad289d0211fec5b36c85969305520a35ffeab2190ed13246bfb219e6e",
       "vendor/mysql/src/conn/binlog_stream.rs": "f14873576774249f304b8150a7b153800c61b3f88a5ca260370bcc1ae0e931bf",
       "vendor/mysql_common/src/proto/codec/mod.rs": "672b95da6209829f3af925aaab58a743e5e4787c71dee4ee8d4feb2052b0f5f2"
     },
