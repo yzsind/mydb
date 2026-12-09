@@ -1942,6 +1942,13 @@ fn online_copy_scratch(data_dir: &Path) -> Result<File, QueryError> {
     Ok(file)
 }
 
+impl std::fmt::Debug for AlterCopyChangeLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlterCopyChangeLog").field("buffered_rows", &self.touched_rows.len())
+            .field("spilled_rows", &self.spilled_rows).finish_non_exhaustive()
+    }
+}
+
 impl AlterCopyChangeLog {
     fn len(&self) -> usize {
         (self.spilled_rows as usize).saturating_add(self.touched_rows.len())
@@ -1997,12 +2004,15 @@ impl AlterCopyChangeLog {
                     for (i, entry) in chunk.iter().enumerate() {
                         bytes[i * 24..(i + 1) * 24].copy_from_slice(&Self::encode(*entry));
                     }
+                    let bytes_written = (chunk.len() * 24) as u64;
+                    let _pending = self.spill_charge.as_ref().map_err(Clone::clone)?.reserve_write(bytes_written, bytes_written)?;
                     file.write_all_at(&bytes[..chunk.len() * 24], self.spilled_rows * 24)
                         .map_err(io_err)?;
                     self.spilled_rows += chunk.len() as u64;
                 }
                 self.touched_rows.clear();
                 if self.touched_rows.capacity() == 0 {
+                    let _pending = self.spill_charge.as_ref().map_err(Clone::clone)?.reserve_write(24, 24)?;
                     file.write_all_at(&Self::encode(entry), self.spilled_rows * 24)
                         .map_err(io_err)?;
                     self.spilled_rows += 1;

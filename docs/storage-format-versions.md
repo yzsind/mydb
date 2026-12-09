@@ -9,7 +9,7 @@ The current development format is incompatible with earlier versions. If version
 | Format | Version |
 | --- | --- |
 | storage control / owner-transfer proof | 3 / 2 |
-| semantic view / graph storage / partial-index predicate | 3 / 1 / 1 |
+| semantic view / graph storage / partial-index predicate | 3 / 2 / 1 |
 | row codec specification | 1 |
 | collation key semantics | 4 |
 | catalog / WAL | 77 / 45 |

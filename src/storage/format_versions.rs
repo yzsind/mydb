@@ -130,7 +130,7 @@ pub const VECTOR_BINLOG_VERSION: u16 = 3;
 /// v3 includes GRAPH_TABLE sources and their persisted graph binding.
 pub const VIEW_QUERY_VERSION: u16 = 3;
 /// Graph heap tags, internal indexes and projection payload semantics.
-pub const GRAPH_STORAGE_VERSION: u16 = 1;
+pub const GRAPH_STORAGE_VERSION: u16 = 2;
 /// Catalog predicate SQL, settings and membership evaluation semantics.
 pub const INDEX_PREDICATE_VERSION: u16 = 1;
 pub const CTAS_INTENT_VERSION: u16 = 2;

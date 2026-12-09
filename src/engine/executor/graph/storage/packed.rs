@@ -1,5 +1,6 @@
 //! Immutable property columns. A visible heap fragment proves membership, root
-//! location and field values together. Changes retire the fragment through MVCC.
+//! location and field values together. Snapshot-visible per-element overlays
+//! supersede base values and membership without rewriting these fragments.
 use super::*;
 use crate::graph::ReadProjection;
 use serde::{Deserialize, Serialize};
@@ -7,9 +8,11 @@ use serde::{Deserialize, Serialize};
 const WIDTH: u64 = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Descriptor {
-    generation: u64,
-    spec: ReadProjection,
+pub(super) struct Descriptor {
+    pub(super) version: u16,
+    pub(super) generation: u64,
+    pub(super) state: ObjectState,
+    pub(super) spec: ReadProjection,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,7 +111,12 @@ impl GraphStore<'_> {
             for rid in self.prefix("g_out", key, self.txn)? {
                 if let Some(row) = self.read_at(rid, self.txn)? {
                     let data: Descriptor = decode(&row.values[PAYLOAD])?;
-                    if data.generation == self.table.active_generation {
+                    if data.version != crate::storage::format_versions::GRAPH_STORAGE_VERSION {
+                        return Err(invalid("Unsupported graph projection format"));
+                    }
+                    if data.generation == self.table.active_generation
+                        && data.state == ObjectState::Public
+                    {
                         defs.push((uint(&row.values[ID])?, data));
                     }
                 }
@@ -123,188 +131,6 @@ impl GraphStore<'_> {
         Ok(defs)
     }
 
-    pub(in crate::engine::executor::graph) fn create_projection(
-        &mut self,
-        name: &str,
-        spec: ReadProjection,
-    ) -> Result<(), QueryError> {
-        if spec.fields.is_empty()
-            || spec.fields.len() > 32
-            || spec
-                .fields
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len()
-                != spec.fields.len()
-        {
-            return Err(invalid("Graph projections require 1 to 32 distinct fields"));
-        }
-        self.db
-            .acquire_table_exclusive(self.txn.txn_id, self.table.id)?;
-        let view = self.current();
-        self.txn = view;
-        let owner = self
-            .insert_row(vec![
-                Value::Null,
-                Value::UInt(DEFINITION),
-                Value::UInt(0),
-                Value::UInt(0),
-                Value::Bytes(token(name)?),
-                encode(Descriptor {
-                    generation: self.table.active_generation,
-                    spec: spec.clone(),
-                })?,
-            ])?
-            .id;
-        let label = token(&spec.label)?;
-        let edge_code = if spec.node {
-            None
-        } else {
-            self.edge_label_code(&spec.label)?
-        };
-        let bound = Some(IndexBound {
-            key: IndexKey(smallvec![
-                KeyPart::UInt(NODE_LABEL),
-                KeyPart::UInt(0),
-                KeyPart::Bytes(label)
-            ]),
-            inclusive: true,
-        });
-        let mut members = ah_hash_map::<u64, u64>();
-        let mut scratch = super::super::super::mem_budget::ScopedCharge::for_budget(
-            super::super::super::mem_budget::current_budget(),
-        );
-        if spec.node {
-            let mut cursor = self.db.range_index_snapshot_cursor(
-                &self.table,
-                self.index("g_key"),
-                bound.clone(),
-                bound,
-                view,
-            )?;
-            loop {
-                let (keys, page) = cursor.next_leaf_chunk(4096)?;
-                if keys.is_empty() {
-                    break;
-                }
-                crate::engine::cancel::check_cancelled()?;
-                let visible =
-                    self.index_visibility_mask("g_key", page, keys.iter().map(|(_, r)| Ok(*r)))?;
-                for (slot, (key, _)) in keys.into_iter().enumerate() {
-                    if visible.as_ref().is_some_and(|mask| !mask[slot]) {
-                        continue;
-                    }
-                    let Some(KeyPart::UInt(id)) = key.0.last() else {
-                        return Err(invalid("Invalid graph label index"));
-                    };
-                    if !members.contains_key(&(id / 64)) {
-                        scratch.add(48)?;
-                    }
-                    *members.entry(id / 64).or_default() |= 1 << (id % 64);
-                }
-            }
-        }
-        let columns: &[usize] = if spec.node {
-            &[ID, ROLE, PAYLOAD]
-        } else {
-            &[ID, ROLE, PAYLOAD, LABELS]
-        };
-        let total = self.db.heap_page_count_for_storage(self.table.id)?;
-        for first in (0..total).step_by(512) {
-            crate::engine::cancel::check_cancelled()?;
-            let mut windows = ah_hash_map::<u64, Vec<(u16, u64, Vec<Json>)>>();
-            let mut batch = super::super::super::mem_budget::ScopedCharge::for_budget(
-                super::super::super::mem_budget::current_budget(),
-            );
-            self.db.scan_rows_columns_storage_streaming_range_with_ids(
-                &self.table,
-                self.table.id,
-                view,
-                columns,
-                first,
-                (first + 512).min(total),
-                |rid, values| {
-                    let kind = uint(&values[1])?;
-                    if kind > UNDIRECTED || (kind == NODE) != spec.node {
-                        return Ok(());
-                    }
-                    let id = uint(&values[0])?;
-                    let labeled = if spec.node {
-                        members
-                            .get(&(id / 64))
-                            .is_some_and(|bits| bits & (1 << (id % 64)) != 0)
-                    } else {
-                        let mut present = false;
-                        if let Some(code) = edge_code {
-                            for stored in edge_label_codes(&values[3])? {
-                                if stored? == code {
-                                    present = true;
-                                    break;
-                                }
-                            }
-                        }
-                        present
-                    };
-                    if !labeled {
-                        return Ok(());
-                    }
-                    let properties = spec
-                        .fields
-                        .iter()
-                        .map(|f| read_property(&values[2], f))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    batch.add(80 + properties.iter().map(projected_value_bytes).sum::<usize>())?;
-                    let location =
-                        (u64::from(rid.page_id) << 18) | (u64::from(rid.slot_id) << 2) | kind;
-                    windows.entry(id / WIDTH).or_default().push((
-                        (id % WIDTH) as u16,
-                        location,
-                        properties,
-                    ));
-                    Ok(())
-                },
-            )?;
-            for (block, mut records) in windows {
-                records.sort_unstable_by_key(|row| row.0);
-                let mut offsets = Vec::with_capacity(records.len());
-                let mut locations = Vec::with_capacity(records.len());
-                let mut values = vec![Vec::new(); spec.fields.len()];
-                for (offset, location, properties) in records {
-                    offsets.push(offset);
-                    locations.push(location);
-                    for (column, property) in values.iter_mut().zip(properties) {
-                        column.push(property);
-                    }
-                }
-                let columns = values
-                    .into_iter()
-                    .map(|col| {
-                        if col.iter().all(|v| v.as_i64().is_some()) {
-                            PackedColumn::Integers(
-                                col.iter().map(|v| v.as_i64().unwrap()).collect(),
-                            )
-                        } else {
-                            PackedColumn::Scalars(col)
-                        }
-                    })
-                    .collect();
-                self.insert_row(vec![
-                    Value::Null,
-                    Value::UInt(FRAGMENT),
-                    Value::UInt(block),
-                    Value::UInt(owner),
-                    Value::Null,
-                    encode(Fragment {
-                        offsets,
-                        locations,
-                        columns,
-                    })?,
-                ])?;
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::engine::executor::graph) fn drop_projection(
         &mut self,
         name: &str,
@@ -317,22 +143,8 @@ impl GraphStore<'_> {
             .first()
             .ok_or_else(|| invalid("Graph projection does not exist"))?;
         let owner = uint(&entry.values[ID])?;
-        let key = IndexKey(smallvec![KeyPart::UInt(owner)]);
-        for row in self.prefix(PROJECTION_BLOCK, key, view)? {
-            self.delete_row(row)?;
-        }
+        while self.cleanup_object_rows(owner, false, 256)? != 0 {}
         self.delete_row(entry.row_id)?;
-        Ok(())
-    }
-
-    pub(super) fn invalidate_projection(&self, id: u64) -> Result<(), QueryError> {
-        let key = IndexKey(smallvec![
-            KeyPart::UInt(FRAGMENT),
-            KeyPart::UInt(id / WIDTH)
-        ]);
-        for row in self.prefix("g_out", key, self.current())? {
-            self.delete_row(row)?;
-        }
         Ok(())
     }
 
@@ -490,12 +302,22 @@ impl GraphStore<'_> {
                     .push(fragment);
             }
         }
+        let Some(deltas) = self.projection_deltas(*owner, ids, fields.len())? else {
+            return Ok(ah_hash_map());
+        };
         let mut pending = Vec::new();
         for &id in ids {
             if hit.contains_key(&id) {
                 continue;
             }
-            let Some(fragments) = self.packed.blocks.get(&(*owner, id / WIDTH)) else {
+            let fragments: &[Arc<Fragment>] = if let Some(delta) = deltas.get(&id) {
+                match delta {
+                    Some(fragment) => std::slice::from_ref(fragment),
+                    None => continue,
+                }
+            } else if let Some(fragments) = self.packed.blocks.get(&(*owner, id / WIDTH)) {
+                fragments
+            } else {
                 continue;
             };
             for fragment in fragments {
@@ -536,3 +358,5 @@ impl GraphStore<'_> {
         Ok(hit)
     }
 }
+
+include!("packed_delta.rs");

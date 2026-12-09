@@ -1,20 +1,22 @@
 pub(super) mod bulk;
 mod edge_range;
+mod online;
 mod ordered;
 mod packed;
+mod property;
 use super::super::mem_budget::{ControlledMemoryCategory, ControlledMemoryCharge};
 use super::*;
 use crate::graph::layout::*;
 use crate::graph::{Direction, IndexType, PropertyIndex};
 use crate::storage::{IndexState, KeyPart, StoredRow};
 use crate::util::fast_hash::{ah_hash_map, ah_hash_set, AhHashMap, AhHashSet};
+pub(super) use online::build_online;
+use online::{decode_property_descriptor, ObjectState, PropertyDescriptor};
 use serde_json::{Map, Value as Json};
 use smallvec::{smallvec, SmallVec};
 
 const ADJ_OUT: &str = "g_adj_out";
 const ADJ_IN: &str = "g_adj_in";
-const NODE_UNIQUE: &str = "g_unique";
-const NODE_PROPERTY: &str = "g_property";
 const PROJECTION_BLOCK: &str = "g_projection_block";
 const MAX_KEY_BYTES: usize = 512;
 pub(super) const MAX_EDGES: usize = 1_000_000;
@@ -48,8 +50,9 @@ fn create_with_ranges(
             INDEX g_projection_block (g_b, g_a, g_id) WHERE g_role = 8,
             INDEX g_adj_out (g_role, g_a, (CAST(g_label_ids AS UNSIGNED ARRAY)), g_b, g_id) WHERE g_role IN (1,2),
             INDEX g_adj_in (g_role, g_b, (CAST(g_label_ids AS UNSIGNED ARRAY)), g_a, g_id) WHERE g_role IN (1,2),
-            INDEX g_unique ((CAST(g_unique_keys AS BINARY ARRAY))) WHERE g_role = 0,
-            INDEX g_property ((CAST(g_property_keys AS BINARY ARRAY)), g_id) WHERE g_role = 0
+            INDEX g_property_key (g_b, g_token, g_a) WHERE g_role = 9,
+            UNIQUE INDEX g_property_node (g_b, g_a) WHERE g_role = 9,
+            UNIQUE INDEX g_projection_delta (g_b, g_a) WHERE g_role = 10
         )",
     )
     .map_err(super::super::parse_error_to_query_error)?
@@ -812,7 +815,6 @@ pub(super) struct GraphStore<'a> {
     projected_property: Option<String>,
     projected_values: AhHashMap<RowId, Json>,
     projection_charge: super::super::mem_budget::ScopedCharge,
-    definitions: Option<Vec<Definition>>,
     read_definitions: Option<Arc<[Definition]>>,
     edge_label_codes: parking_lot::RwLock<AhHashMap<String, u64>>,
     edges_examined: usize,
@@ -964,54 +966,6 @@ fn edge_label_codes(
         }))
 }
 
-fn encode_key_array(keys: Vec<String>) -> Value {
-    if keys.is_empty() {
-        Value::Null
-    } else {
-        json(Json::Array(keys.into_iter().map(Json::String).collect()))
-    }
-}
-
-fn key_array(value: &Value) -> Result<impl Iterator<Item = Result<&str, QueryError>>, QueryError> {
-    Ok(graph_key_array(value)?
-        .into_iter()
-        .flat_map(|array| array.array_iter())
-        .map(|label| {
-            label
-                .as_str()
-                .ok_or_else(|| invalid("Invalid graph key array element"))
-        }))
-}
-
-fn key_array_contains(value: &Value, label: &str) -> Result<bool, QueryError> {
-    for stored in key_array(value)? {
-        if stored? == label {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn property_index_key(owner: u64, kind: IndexType, token: &[u8]) -> String {
-    match kind {
-        IndexType::String => format!(
-            "{owner:x}:{}",
-            std::str::from_utf8(token).expect("string property token")
-        ),
-        IndexType::Int64 => {
-            let value = u64::from_be_bytes(token.try_into().expect("INT64 property token"));
-            // Fixed-width two's complement orders negative values within the
-            // negative domain. Positive values sort by digit count, then digits.
-            if value > i64::MAX as u64 {
-                format!("{owner:x}:0{value:016x}")
-            } else {
-                let digits_minus_one = (value.checked_ilog2().unwrap_or(0)) / 4;
-                format!("{owner:x}:1{digits_minus_one:x}{value:x}")
-            }
-        }
-    }
-}
-
 fn property_token(kind: IndexType, value: &Json) -> Result<Vec<u8>, QueryError> {
     match kind {
         IndexType::String => token(
@@ -1058,7 +1012,6 @@ impl<'a> GraphStore<'a> {
             projection_charge: super::super::mem_budget::ScopedCharge::for_budget(
                 super::super::mem_budget::current_budget(),
             ),
-            definitions: None,
             read_definitions: None,
             edge_label_codes: Default::default(),
             edges_examined: 0,
@@ -1066,6 +1019,19 @@ impl<'a> GraphStore<'a> {
                 super::super::mem_budget::current_budget(),
             ),
         })
+    }
+
+    // Internal derived-data probes are not independent user traversals.
+    // Keep statement profiling active even when its storage view has no
+    // protocol connection ID, without emitting one log per candidate row.
+    fn new_internal(
+        db: &'a Arc<Database>,
+        table: Arc<TableSchema>,
+        txn: TxnView,
+    ) -> Result<Self, QueryError> {
+        let mut store = Self::new(db, table, txn)?;
+        store.profile.counters = None;
+        Ok(store)
     }
 
     pub fn projection_source(&self) -> (&'a Arc<Database>, Arc<TableSchema>) {
@@ -2081,31 +2047,8 @@ impl<'a> GraphStore<'a> {
                     if crate::storage::lock_waits_nonblocking() {
                         return Err(crate::storage::lock_would_block_error());
                     }
-                    let text = property_index_key(owner, kind, &key);
-                    let bound = IndexKey(smallvec![KeyPart::Bytes(text.as_bytes().to_vec())]);
-                    let rows = self.prefix(NODE_PROPERTY, bound, self.txn)?;
-                    let mut nodes = Vec::new();
-                    for row in rows {
-                        crate::engine::cancel::check_cancelled()?;
-                        let Some(values) = self.db.read_row_columns_at(
-                            self.table.id,
-                            &self.table,
-                            row,
-                            self.txn,
-                            &[ID, PROPERTY_KEYS],
-                        )?
-                        else {
-                            continue;
-                        };
-                        if key_array_contains(&values[1], &text)? {
-                            self.charge(std::mem::size_of::<ElementRef>())?;
-                            nodes.push(ElementRef {
-                                id: uint(&values[0])?,
-                                role: NODE,
-                                row,
-                            });
-                        }
-                    }
+                    let encoded = property::ordered_property_token(kind, value)?;
+                    let nodes = self.property_nodes(owner, &encoded, self.txn)?;
                     return Ok((nodes, label, true));
                 }
                 // A differently represented numeric predicate can still compare equal.
@@ -2149,44 +2092,18 @@ impl<'a> GraphStore<'a> {
             self.charge(std::mem::size_of::<ElementRef>())?;
             return Ok(vec![node]);
         }
-        let text = property_index_key(owner, kind, &token);
-        let node = self.unique_property_owner(&text, self.txn)?;
-        if node.is_some() {
-            self.charge(std::mem::size_of::<ElementRef>())?;
+        let mut encoded = token.clone();
+        if kind == IndexType::Int64 {
+            encoded[0] ^= 0x80;
         }
+        let node = self
+            .property_nodes(owner, &encoded, self.txn)?
+            .into_iter()
+            .next();
         if let (Some(directory), Some(node)) = (directory, node) {
             directory.remember_indexed_node(scn, owner, token, node);
         }
         Ok(node.into_iter().collect())
-    }
-
-    fn unique_property_owner(
-        &self,
-        text: &str,
-        txn: TxnView,
-    ) -> Result<Option<ElementRef>, QueryError> {
-        let key = IndexKey(smallvec![KeyPart::Bytes(text.as_bytes().to_vec())]);
-        let rows = self.prefix(NODE_UNIQUE, key, txn)?;
-        for row in rows {
-            let Some(values) = self.db.read_row_columns_at(
-                self.table.id,
-                &self.table,
-                row,
-                txn,
-                &[ID, UNIQUE_KEYS],
-            )?
-            else {
-                continue;
-            };
-            if key_array_contains(&values[1], text)? {
-                return Ok(Some(ElementRef {
-                    id: uint(&values[0])?,
-                    role: NODE,
-                    row,
-                }));
-            }
-        }
-        Ok(None)
     }
 
     fn resolve_node_rows(
@@ -2795,8 +2712,6 @@ impl<'a> GraphStore<'a> {
     ) -> Result<ElementRef, QueryError> {
         self.db
             .acquire_table_write_binding(self.txn.txn_id, &self.table)?;
-        let [unique, properties] = self.node_property_values(labels, &props)?;
-        self.check_property_keys(&Value::Null, &unique, None)?;
         let entry = self.insert_row(vec![
             Value::Null,
             Value::UInt(NODE),
@@ -2809,11 +2724,14 @@ impl<'a> GraphStore<'a> {
                 json(Json::Object(props))
             },
             Value::Null,
-            unique,
-            properties,
+            Value::Null,
+            Value::Null,
         ])?;
         self.nodes.remove(&entry.id);
         self.insert_node_labels(entry, labels)?;
+        self.sync_public_properties(entry, false)?;
+        self.sync_public_projections(entry, false)?;
+        self.capture_element(entry);
         Ok(entry)
     }
 
@@ -2855,7 +2773,7 @@ impl<'a> GraphStore<'a> {
             .map(|name| self.intern_edge_label(name))
             .collect::<Result<SmallVec<[u64; 4]>, _>>()?;
         codes.sort_unstable();
-        self.insert_row(vec![
+        let entry = self.insert_row(vec![
             Value::Null,
             Value::UInt(role),
             Value::UInt(src.id),
@@ -2867,7 +2785,10 @@ impl<'a> GraphStore<'a> {
                 json(Json::Object(props))
             },
             encode_edge_label_codes(&codes),
-        ])
+        ])?;
+        self.sync_public_projections(entry, false)?;
+        self.capture_element(entry);
+        Ok(entry)
     }
 
     fn lock_node(
@@ -2923,7 +2844,6 @@ impl<'a> GraphStore<'a> {
         if element(&current)? != entry {
             return Err(invalid("Graph element identity changed"));
         }
-        self.invalidate_projection(entry.id)?;
         // Mutation must invalidate both packed and statement-local projections.
         self.projected_values.remove(&entry.row);
         self.projection_payloads.remove(&entry.row);
@@ -2945,14 +2865,15 @@ impl<'a> GraphStore<'a> {
                 _ => return Ok(()),
             }
             let encoded = encode_edge_label_codes(&labels);
-            return self
-                .db
+            self.db
                 .update_row_by_id(self.txn, &self.table, entry.row, |values| {
                     let mut updated = values.to_vec();
                     updated[LABELS] = encoded.clone();
                     Ok(updated)
-                })
-                .map(|_| ());
+                })?;
+            self.sync_changed_projections(entry, key, label)?;
+            self.capture_element(entry);
+            return Ok(());
         }
         let mut props = payload(&current.values[PAYLOAD])?;
         let mut labels = if entry.node() {
@@ -2978,18 +2899,6 @@ impl<'a> GraphStore<'a> {
                 }
             }
         }
-        let [unique, indexed] = if entry.node() {
-            let names = labels
-                .into_iter()
-                .map(|(_, label)| label)
-                .collect::<Vec<_>>();
-            self.node_property_values(&names, &props)?
-        } else {
-            [Value::Null, Value::Null]
-        };
-        if entry.node() {
-            self.check_property_keys(&current.values[UNIQUE_KEYS], &unique, Some(entry.row))?;
-        }
         let encoded = if props.is_empty() {
             Value::Null
         } else {
@@ -2999,11 +2908,24 @@ impl<'a> GraphStore<'a> {
             .update_row_by_id(self.txn, &self.table, entry.row, |values| {
                 let mut updated = values.to_vec();
                 updated[PAYLOAD] = encoded.clone();
-                updated[UNIQUE_KEYS] = unique.clone();
-                updated[PROPERTY_KEYS] = indexed.clone();
+                updated[UNIQUE_KEYS] = Value::Null;
+                updated[PROPERTY_KEYS] = Value::Null;
                 Ok(updated)
             })?;
+        self.sync_public_properties(entry, false)?;
+        self.sync_changed_projections(entry, key, label)?;
+        self.capture_element(entry);
         Ok(())
+    }
+
+    fn capture_element(&self, element: ElementRef) {
+        self.db.record_graph_ddl_element(
+            self.txn.txn_id,
+            self.table.id,
+            element.id,
+            element.row,
+            element.node(),
+        );
     }
 
     fn delete_row(&self, row: RowId) -> Result<bool, QueryError> {
@@ -3028,7 +2950,7 @@ impl<'a> GraphStore<'a> {
             return Ok(false);
         }
         if entry.node() {
-            self.check_property_keys(&record.values[UNIQUE_KEYS], &Value::Null, Some(entry.row))?;
+            self.sync_public_properties(entry, true)?;
             let mut edges = HashSet::new();
             for (index, field) in [(ADJ_OUT, A), (ADJ_IN, B)] {
                 for role in [DIRECTED, UNDIRECTED] {
@@ -3065,24 +2987,29 @@ impl<'a> GraphStore<'a> {
             }
             self.nodes.remove(&entry.id);
         }
-        self.invalidate_projection(entry.id)?;
         if entry.node() {
             for (row, _) in self.node_labels(entry, current)? {
                 self.delete_row(row)?;
             }
         }
-        self.delete_row(entry.row)
+        self.sync_public_projections(entry, true)?;
+        let deleted = self.delete_row(entry.row)?;
+        if deleted {
+            self.capture_element(entry);
+        }
+        Ok(deleted)
     }
 
-    fn delete_edge(&self, edge: ElementRef) -> Result<(), QueryError> {
+    fn delete_edge(&mut self, edge: ElementRef) -> Result<(), QueryError> {
         self.db.acquire_row_lock_blocking(
             self.txn.txn_id,
             self.table.id,
             edge.row,
             crate::storage::LockMode::Exclusive,
         )?;
-        self.invalidate_projection(edge.id)?;
+        self.sync_public_projections(edge, true)?;
         self.delete_row(edge.row)?;
+        self.capture_element(edge);
         Ok(())
     }
 
@@ -3140,9 +3067,12 @@ impl<'a> GraphStore<'a> {
                 if uint(&row.values[ROLE])? != INDEX {
                     continue;
                 }
-                let props = payload(&row.values[PAYLOAD])?;
-                let spec = serde_json::from_value(Json::Object(props))
-                    .map_err(|_| invalid("Invalid graph property index descriptor"))?;
+                let descriptor =
+                    decode_property_descriptor(&row.values[PAYLOAD], self.table.active_generation)?;
+                if descriptor.state != ObjectState::Public {
+                    continue;
+                }
+                let spec = descriptor.spec;
                 definitions.push(Definition {
                     element: element(&row)?,
                     spec,
@@ -3150,111 +3080,6 @@ impl<'a> GraphStore<'a> {
             }
         }
         Ok(definitions)
-    }
-
-    fn node_property_values(
-        &mut self,
-        labels: &[String],
-        props: &Map<String, Json>,
-    ) -> Result<[Value; 2], QueryError> {
-        if self.definitions.is_none() {
-            self.definitions = Some(self.definitions_at(self.current())?);
-        }
-        let mut unique = Vec::new();
-        let mut nonunique = Vec::new();
-        for definition in self.definitions.as_deref().unwrap_or_default() {
-            let spec = &definition.spec;
-            if let Some(value) = props
-                .get(&spec.property)
-                .filter(|value| !value.is_null() && labels.contains(&spec.label))
-            {
-                let token = property_token(spec.kind, value)?;
-                let keys = if spec.unique {
-                    &mut unique
-                } else {
-                    &mut nonunique
-                };
-                keys.push(property_index_key(definition.element.id, spec.kind, &token));
-            }
-        }
-        // An identical logical key set encodes to identical bytes.
-        unique.sort_unstable();
-        nonunique.sort_unstable();
-        Ok([encode_key_array(unique), encode_key_array(nonunique)])
-    }
-
-    // Graph property definitions share one multi-valued index. Lock the
-    // changed logical keys before testing their latest committed owners.
-    fn check_property_keys(
-        &self,
-        old: &Value,
-        new: &Value,
-        row: Option<RowId>,
-    ) -> Result<(), QueryError> {
-        if old == new {
-            return Ok(());
-        }
-        let old = key_array(old)?.collect::<Result<SmallVec<[&str; 4]>, _>>()?;
-        let new = key_array(new)?.collect::<Result<SmallVec<[&str; 4]>, _>>()?;
-        let mut changed: SmallVec<[&str; 8]> = old
-            .iter()
-            .copied()
-            .filter(|key| !new.contains(key))
-            .chain(new.iter().copied().filter(|key| !old.contains(key)))
-            .collect();
-        changed.sort_unstable();
-        let locks = changed
-            .into_iter()
-            .map(|key| {
-                (
-                    self.table.id,
-                    NODE_UNIQUE,
-                    IndexKey(smallvec![KeyPart::Bytes(key.as_bytes().to_vec())]),
-                )
-            })
-            .collect();
-        self.db
-            .lock_unique_keys_nonblocking(self.txn.txn_id, locks)?;
-        let view = self.current();
-        for key in new.into_iter().filter(|key| !old.contains(key)) {
-            if self
-                .unique_property_owner(key, view)?
-                .is_some_and(|owner| Some(owner.row) != row)
-            {
-                let owner = key
-                    .split_once(':')
-                    .and_then(|(prefix, _)| u64::from_str_radix(prefix, 16).ok());
-                let definition = self
-                    .definitions
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .find(|def| Some(def.element.id) == owner)
-                    .ok_or_else(|| invalid("Missing unique graph property index definition"))?;
-                return Err(self.duplicate_property_error(definition));
-            }
-        }
-        Ok(())
-    }
-
-    fn change_index_keys(
-        &self,
-        row: RowId,
-        column: usize,
-        change: impl Fn(&mut Vec<String>),
-    ) -> Result<(), QueryError> {
-        self.db
-            .update_row_by_id(self.txn, &self.table, row, |values| {
-                let mut keys = key_array(&values[column])?
-                    .map(|key| key.map(str::to_owned))
-                    .collect::<Result<Vec<_>, _>>()?;
-                change(&mut keys);
-                keys.sort_unstable();
-                let mut updated = values.to_vec();
-                updated[column] = encode_key_array(keys);
-                Ok(updated)
-            })
-            .map(|_| ())
     }
 
     fn duplicate_property_error(&self, def: &Definition) -> QueryError {
@@ -3278,103 +3103,16 @@ impl<'a> GraphStore<'a> {
         )
     }
 
-    pub fn create_index(&mut self, name: &str, spec: PropertyIndex) -> Result<(), QueryError> {
-        self.db
-            .acquire_table_exclusive(self.txn.txn_id, self.table.id)?;
-        self.txn = self.current();
-        token(&spec.label)?;
-        let data =
-            serde_json::to_value(&spec).map_err(|_| invalid("Invalid graph index definition"))?;
-        let entry = self
-            .insert_row(vec![
-                Value::Null,
-                Value::UInt(INDEX),
-                Value::UInt(0),
-                Value::UInt(0),
-                Value::Bytes(token(name)?),
-                json(data),
-            ])
-            .map_err(|err| {
-                if err.is(crate::error::catalog::ER_DUP_ENTRY) {
-                    err.with_message(format!("Graph index '{name}' already exists"))
-                } else {
-                    err
-                }
-            })?;
-        let def = Definition {
-            element: entry,
-            spec,
-        };
-        let column = if def.spec.unique {
-            UNIQUE_KEYS
-        } else {
-            PROPERTY_KEYS
-        };
-        for row in self.rows_for_key(NODE_LABEL, 0, token(&def.spec.label)?, self.txn)? {
-            crate::engine::cancel::check_cancelled()?;
-            if let Some(node) = self.lookup(uint(&row.values[A])?)? {
-                if let Some(value) = self
-                    .properties(node)?
-                    .get(&def.spec.property)
-                    .filter(|value| !value.is_null())
-                {
-                    let token = property_token(def.spec.kind, value)?;
-                    let key = property_index_key(def.element.id, def.spec.kind, &token);
-                    if def.spec.unique
-                        && self.unique_property_owner(&key, self.current())?.is_some()
-                    {
-                        return Err(self.duplicate_property_error(&def));
-                    }
-                    self.change_index_keys(node.row, column, |keys| keys.push(key.clone()))?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn drop_index(&mut self, name: &str) -> Result<(), QueryError> {
         self.db
             .acquire_table_exclusive(self.txn.txn_id, self.table.id)?;
         self.txn = self.current();
-        let mut descriptors = self.rows_for_key(INDEX, 0, token(name)?, self.txn)?;
-        let record = descriptors
+        let record = self
+            .rows_for_key(INDEX, 0, token(name)?, self.txn)?
             .pop()
             .ok_or_else(|| invalid("Graph property index does not exist"))?;
-        let id = uint(&record.values[ID])?;
-        let spec: PropertyIndex =
-            serde_json::from_value(Json::Object(payload(&record.values[PAYLOAD])?))
-                .map_err(|_| invalid("Invalid graph property index descriptor"))?;
-        let (index, column) = if spec.unique {
-            (NODE_UNIQUE, UNIQUE_KEYS)
-        } else {
-            (NODE_PROPERTY, PROPERTY_KEYS)
-        };
-        let owner = format!("{id:x}:");
-        let bound = |owner: &str, inclusive| {
-            Some(IndexBound {
-                key: IndexKey(smallvec![KeyPart::Bytes(owner.as_bytes().to_vec())]),
-                inclusive,
-            })
-        };
-        let mut cursor = self.db.range_index_snapshot_cursor(
-            &self.table,
-            self.index(index),
-            bound(&owner, true),
-            bound(&format!("{id:x};"), false),
-            self.txn,
-        )?;
-        loop {
-            crate::engine::cancel::check_cancelled()?;
-            let (keys, _) = cursor.next_leaf_chunk(1024)?;
-            if keys.is_empty() {
-                break;
-            }
-            for (_, row) in keys {
-                self.change_index_keys(row, column, |keys| {
-                    keys.retain(|key| !key.starts_with(&owner));
-                })?;
-            }
-        }
+        let owner = uint(&record.values[ID])?;
+        while self.cleanup_object_rows(owner, true, 256)? != 0 {}
         self.delete_row(record.row_id)?;
         Ok(())
     }
@@ -3383,6 +3121,79 @@ impl<'a> GraphStore<'a> {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    #[test]
+    fn graph_projection_overlays_cover_changed_new_and_old_snapshot_members() {
+        let root = std::path::Path::new("/tmp/mydb/graph-online-ddl/tests");
+        std::fs::create_dir_all(root).unwrap();
+        let path = tempfile::tempdir_in(root).unwrap();
+        let engine = StorageQueryEngine::open(path.path()).unwrap();
+        let mut session = SessionContext::default();
+        for sql in [
+            "CREATE GRAPH coverage ANY PROPERTY GRAPH",
+            "SESSION SET GRAPH coverage",
+            "FOR k IN [0,1,2,3,4,5,6,7,8,9] INSERT (:N & Temp {id:k,k:k})",
+            "CREATE GRAPH PROJECTION fields ON coverage NODE LABEL N (k)",
+        ] {
+            engine.execute_with_session(&mut session, sql).unwrap();
+        }
+        let db = engine.db_handle();
+        let table = db.graph_descriptor("test.__wb_graph_coverage").unwrap();
+        let old = db.begin_read_only_txn().unwrap();
+        let before = db
+            .scan_rows_with_storage("test.__wb_graph_coverage", old)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, row)| row.values[ROLE] == Value::UInt(NODE))
+            .map(|(_, row)| uint(&row.values[ID]).unwrap())
+            .collect::<Vec<_>>();
+        for sql in [
+            "FOR k IN [10,11,12,13,14,15,16,17,18,19] INSERT (:N & Temp {id:k,k:k})",
+            "MATCH (n:N) SET n.k=11",
+            "MATCH (n:Temp {id:15}) REMOVE n:N",
+            "MATCH (n:Temp {id:15}) SET n:N",
+            "MATCH (n:Temp {id:2}) REMOVE n:N",
+            "MATCH (n:Temp {id:2}) SET n:N",
+            "MATCH (n:Temp {id:0}) DELETE n",
+            "MATCH (n:Temp {id:19}) DELETE n",
+            "MATCH (n:Temp {id:18}) REMOVE n:N",
+        ] {
+            engine.execute_with_session(&mut session, sql).unwrap();
+        }
+        let mut store = GraphStore::new(db, table.clone(), old).unwrap();
+        let original = store
+            .projected_members(true, "N", &before, Some("k"))
+            .unwrap();
+        assert_eq!(
+            original.len(),
+            10,
+            "old snapshot must still use its materialized base"
+        );
+        for node in original.values() {
+            assert!(store.packed.has_field(node.row, "k"));
+        }
+        db.rollback_txn(old.txn_id).unwrap();
+        let read = db.begin_read_only_txn().unwrap();
+        let ids = db
+            .scan_rows_with_storage("test.__wb_graph_coverage", read)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, row)| row.values[ROLE] == Value::UInt(NODE))
+            .map(|(_, row)| uint(&row.values[ID]).unwrap())
+            .collect::<Vec<_>>();
+        let mut store = GraphStore::new(db, table, read).unwrap();
+        let current = store.projected_members(true, "N", &ids, Some("k")).unwrap();
+        assert_eq!(
+            current.len(),
+            17,
+            "overlays must provide coverage, not only correct fallback results"
+        );
+        for node in current.values() {
+            assert!(store.packed.has_field(node.row, "k"));
+            assert_eq!(store.property(*node, "k").unwrap(), Json::from(11));
+        }
+        db.rollback_txn(read.txn_id).unwrap();
+    }
 
     #[test]
     fn property_graph_lazy_locators_cover_sparse_ids_and_bitmap_boundaries() {

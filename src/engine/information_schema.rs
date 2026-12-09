@@ -1602,6 +1602,13 @@ const WB_DDL_JOBS_COLUMNS: &[SystemColumn] = &[
     ),
     text!("ERROR_MESSAGE").comment("Last failure description, if any."),
     i64c!("CAN_CANCEL").comment("Whether the DDL job can currently be cancelled."),
+    i64c!("CAPTURED_ENTRIES")
+        .comment("Captured change-log entries, including deferred transaction retries."),
+    i64c!("REPLAYED_ROWS").comment("Source elements replayed by an online graph build."),
+    i64c!("CAPTURE_PEAK_BYTES").comment("Peak logical bytes retained in the change log."),
+    i64c!("CUTOVER_RETRIES").comment("Graph publication attempts that reopened writes."),
+    i64c!("PREPARE_US").comment("Graph preparation writer barrier duration in microseconds."),
+    i64c!("PUBLISH_US").comment("Graph publication writer barrier duration in microseconds."),
 ];
 
 const WB_INDEXES_COLUMNS: &[SystemColumn] = &[
@@ -8136,14 +8143,27 @@ fn wb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
         .collect::<std::collections::HashSet<_>>();
     let copy_jobs = db.alter_copy_job_snapshots();
     for job in copy_jobs.iter().cloned().into_iter().filter(|job| {
-        !partition_ids.contains(&job.job_id) && visibility.table_visible(&job.database, &job.table)
+        !partition_ids.contains(&job.job_id)
+            && if job.operation.starts_with("GRAPH_") {
+                visibility.allow(&job.database, Some(&job.table))
+            } else {
+                visibility.table_visible(&job.database, &job.table)
+            }
     }) {
         rows.push(vec![
             Value::Int(job.job_id.min(i64::MAX as u64) as i64),
             s(&job.database),
-            s(&job.table),
+            s(if job.operation.starts_with("GRAPH_") {
+                job.table
+                    .strip_prefix(crate::graph::TABLE_PREFIX)
+                    .unwrap_or(&job.table)
+            } else {
+                &job.table
+            }),
             s(match job.operation {
                 "INDEX" => "INDEX",
+                "GRAPH_INDEX" => "GRAPH_INDEX",
+                "GRAPH_PROJECTION" => "GRAPH_PROJECTION",
                 "CONSTRAINT" => "CONSTRAINT",
                 "PARTITION" => "PARTITION",
                 "VALIDATE_COLUMN" => "COLUMN",
@@ -8160,6 +8180,12 @@ fn wb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
                 .unwrap_or(Value::Null),
             job.error_message.map(Value::String).unwrap_or(Value::Null),
             Value::Int(i64::from(job.cancel_allowed)),
+            Value::Int(job.captured_entries.min(i64::MAX as u64) as i64),
+            Value::Int(job.replayed_rows.min(i64::MAX as u64) as i64),
+            Value::Int(job.capture_peak_bytes.min(i64::MAX as u64) as i64),
+            Value::Int(job.cutover_retries.min(i64::MAX as u64) as i64),
+            Value::Int(job.prepare_us.min(i64::MAX as u64) as i64),
+            Value::Int(job.publish_us.min(i64::MAX as u64) as i64),
         ]);
     }
     for mut job in partition_jobs
@@ -8238,6 +8264,9 @@ fn wb_ddl_jobs_rows(db: &Database) -> Vec<Vec<Value>> {
                 Value::Int(0),
             ]);
         }
+    }
+    for row in &mut rows {
+        row.resize(WB_DDL_JOBS_COLUMNS.len(), Value::Null);
     }
     rows
 }

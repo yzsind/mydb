@@ -141,7 +141,12 @@ pub(super) fn mdl_requests(session: &SessionContext, command: &Command) -> Vec<M
     let Some((database, table)) = target(session, command) else {
         return Vec::new();
     };
-    let lock_type = if command.ddl() {
+    let lock_type = if matches!(
+        command,
+        Command::CreateIndex { .. } | Command::CreateProjection { .. }
+    ) {
+        MdlLockType::SharedUpgradable
+    } else if command.ddl() {
         MdlLockType::Exclusive
     } else if command.writes() {
         MdlLockType::SharedWrite
@@ -515,6 +520,26 @@ pub(super) fn execute(
             {
                 return Err(missing_graph());
             }
+            if matches!(
+                command,
+                Command::CreateIndex { .. } | Command::CreateProjection { .. }
+            ) {
+                let read_only = session.next_txn_read_only.unwrap_or(session.read_only_txn);
+                let isolation = session.autocommit_statement_isolation();
+                if isolation == IsolationLevel::ReadUncommitted {
+                    return Err(crate::mysql::errors::unsupported(
+                        "GQL at READ UNCOMMITTED isolation",
+                    ));
+                }
+                if read_only {
+                    return Err(
+                        crate::error::catalog::ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
+                            .error("Graph writes require a read-write transaction"),
+                    );
+                }
+                storage::build_online(db, descriptor, command, session.connection_id as u64)?;
+                return Ok(QueryResponse::Ok);
+            }
             let writes = command.writes();
             let run = |db: &Arc<Database>, _: &mut SessionContext, txn: TxnView| {
                 if txn.isolation == IsolationLevel::ReadUncommitted {
@@ -538,16 +563,16 @@ pub(super) fn execute(
                         matching::execute(&mut store, &program)
                     }
                     Command::CreateProjection { name, spec, .. } => {
-                        store.create_projection(&name, spec)?;
-                        Ok(QueryResponse::Ok)
+                        let _ = (name, spec);
+                        unreachable!("online graph DDL dispatched before DML")
                     }
                     Command::DropProjection { name, .. } => {
                         store.drop_projection(&name)?;
                         Ok(QueryResponse::Ok)
                     }
                     Command::CreateIndex { name, spec, .. } => {
-                        store.create_index(&name, spec)?;
-                        Ok(QueryResponse::Ok)
+                        let _ = (name, spec);
+                        unreachable!("online graph DDL dispatched before DML")
                     }
                     Command::DropIndex { name, .. } => {
                         store.drop_index(&name)?;

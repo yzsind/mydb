@@ -8160,6 +8160,8 @@ impl Database {
             operation,
             object_name,
             capture_rows,
+            capture_skip_txn: AtomicU64::new(0),
+            graph_role_filter: AtomicU8::new(0),
             auto_increment_max: AtomicU64::new(0),
             cancel_token: crate::engine::cancel::current_token()
                 .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop)
@@ -8170,6 +8172,7 @@ impl Database {
                 total_rows: None,
                 replay_watermark: None,
                 error_message: None,
+                replayed_rows: 0, cutover_retries: 0, prepare_us: 0, publish_us: 0,
             }),
             changes: AlterCopyCapture::new(self.data_dir()),
             cancel_requested: AtomicBool::new(false),
@@ -8199,6 +8202,12 @@ impl Database {
             total_rows: progress.total_rows,
             replay_watermark: progress.replay_watermark,
             error_message: progress.error_message.clone(),
+            captured_entries: job.changes.captured_entries.load(Ordering::Relaxed),
+            capture_peak_bytes: job.changes.peak_bytes.load(Ordering::Relaxed),
+            replayed_rows: progress.replayed_rows,
+            cutover_retries: progress.cutover_retries,
+            prepare_us: progress.prepare_us,
+            publish_us: progress.publish_us,
             cancel_allowed: matches!(
                 progress.state.as_str(),
                 "COPYING" | "INDEX_BUILD" | "VALIDATING" | "CATCH_UP"
@@ -8338,7 +8347,7 @@ impl Database {
         let Some(job) = self.active_alter_copy_job(table_id) else {
             return;
         };
-        if !job.capture_rows {
+        if !job.capture_rows || job.capture_skip_txn.load(Ordering::Acquire) == txn_id {
             return;
         }
         let _ = job.changes.record(txn_id, storage_id, rows);

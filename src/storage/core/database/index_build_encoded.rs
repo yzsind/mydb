@@ -5903,22 +5903,6 @@ impl CompiledIndexKeyProgram {
             && self.decode_schema.iter().all(|target| matches!(target, ParamTarget::UInt | ParamTarget::Bytes))
     }
 
-    pub(crate) fn supports_binary_with_unsigned_suffix(&self, suffix_len: usize) -> bool {
-        matches!(self.decode_schema.split_first(), Some((ParamTarget::Bytes, suffix))
-            if suffix.len() == suffix_len && suffix.iter().all(|target| matches!(target, ParamTarget::UInt)))
-            && self.index.column_prefix_lengths.iter().all(Option::is_none)
-    }
-
-    pub(crate) fn append_binary_with_unsigned_suffix_order(
-        binary: &[u8],
-        suffix: &[u64],
-        out: &mut Vec<u8>,
-    ) {
-        out.push(NON_NULL_MARKER);
-        encode_varlen_into(binary, out);
-        Self::append_unsigned_order(suffix, out);
-    }
-
     pub(crate) fn append_unsigned_order(suffix: &[u64], out: &mut Vec<u8>) {
         for field in suffix {
             out.push(NON_NULL_MARKER);

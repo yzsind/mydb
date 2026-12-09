@@ -1257,6 +1257,7 @@ impl Database {
             db.recover_vector_completion_intents()?;
         }
         db.rebuild_prepared_mdl_from_wal(&prepared_metadata.mdl);
+        db.recover_graph_candidates()?;
         // P2 — table locks are now owned by the sharded `table_locks_sharded`
         // store, but crash recovery (`from_wal` → `install_prepared_locks`)
         // reconstructed prepared-XA table locks into the legacy

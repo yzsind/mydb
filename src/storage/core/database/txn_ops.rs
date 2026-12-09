@@ -803,6 +803,10 @@ impl Database {
         if !enabled && role_changed {
             self.finish_promoted_vector_journal()?;
         }
+        drop(_zone_map_role_transition);
+        if !enabled && role_changed {
+            self.recover_graph_candidates()?;
+        }
         Ok(())
     }
 

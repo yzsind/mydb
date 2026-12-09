@@ -49,17 +49,16 @@ impl GraphStore<'_> {
         }) else {
             return Ok(None);
         };
-        let (index, keys) = if d.spec.unique {
-            (NODE_UNIQUE, UNIQUE_KEYS)
-        } else {
-            (NODE_PROPERTY, PROPERTY_KEYS)
-        };
+        let index = property::PROPERTY_KEY;
+        let owner = d.element.id;
         let bound = |value: i64, inclusive| {
+            let mut key = value.to_be_bytes();
+            key[0] ^= 0x80;
             Some(IndexBound {
-                key: IndexKey(smallvec![KeyPart::Bytes(
-                    property_index_key(d.element.id, IndexType::Int64, &value.to_be_bytes())
-                        .into_bytes()
-                )]),
+                key: IndexKey(smallvec![
+                    KeyPart::UInt(owner),
+                    KeyPart::Bytes(key.to_vec())
+                ]),
                 inclusive,
             })
         };
@@ -119,7 +118,7 @@ impl GraphStore<'_> {
         let mut scanned = 0;
         loop {
             crate::engine::cancel::check_cancelled()?;
-            let (entries, page_bound) = match &mut cursor {
+            let (entries, _page_bound) = match &mut cursor {
                 OrderedCursor::Ascending(c) => c.next_leaf_chunk(128)?,
                 OrderedCursor::Descending(c) => c.next_leaf_chunk(128)?,
             };
@@ -132,56 +131,25 @@ impl GraphStore<'_> {
             if scanned > cap && matches.len() < limit {
                 return Ok(None);
             }
-            // Non-unique property keys end in the immutable node ID. An
-            // all-visible page can supply the complete node reference.
-            let covering = index == NODE_PROPERTY
-                && !self.db.has_pending_index_repairs_for(self.table.id, index)
-                && self.db.index_page_all_visible(page_bound, self.txn);
             let mut nodes = Vec::with_capacity(entries.len());
             let mut reached_boundary = false;
             for (key, row) in entries {
-                let Some(KeyPart::Bytes(code)) = key.0.first() else {
+                let Some(KeyPart::Bytes(code)) = key.0.get(1) else {
                     return Err(invalid("Invalid graph property index key"));
                 };
                 if boundary.as_ref().is_some_and(|stop| stop != code) {
                     reached_boundary = true;
                     break;
                 }
-                if covering {
-                    let Some(KeyPart::UInt(id)) = key.0.get(1) else {
-                        return Err(invalid("Invalid graph property index suffix"));
-                    };
-                    nodes.push((
-                        ElementRef {
-                            id: *id,
-                            role: NODE,
-                            row,
-                        },
-                        code.clone(),
-                    ));
-                    continue;
-                }
-                let Some(values) = self.db.read_row_columns_at(
-                    self.table.id,
-                    &self.table,
-                    row,
-                    self.txn,
-                    &[ID, keys],
-                )?
-                else {
-                    continue;
-                };
-                let text =
-                    std::str::from_utf8(code).map_err(|_| invalid("Invalid graph property key"))?;
-                if key_array_contains(&values[1], text)? {
-                    nodes.push((
-                        ElementRef {
-                            id: uint(&values[0])?,
-                            role: NODE,
-                            row,
-                        },
-                        code.clone(),
-                    ));
+                if let Some(record) = self.read_at(row, self.txn)? {
+                    if record.values[B] != Value::UInt(owner)
+                        || record.values[TOKEN] != Value::Bytes(code.clone())
+                    {
+                        continue;
+                    }
+                    if let Some(node) = self.property_entry_node(&record)? {
+                        nodes.push((node, code.clone()));
+                    }
                 }
             }
             if nodes.is_empty() && boundary.is_some() && reached_boundary {
