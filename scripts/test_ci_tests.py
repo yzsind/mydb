@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Validate archive setup identity, path remapping, and preserved test policy."""
 import copy
+import json
 from pathlib import Path
 import shlex
 import tempfile
 import tomllib
 import unittest
+import xml.etree.ElementTree as ET
 
 from build_linux_glibc217 import ROOT, runtime_nextest_config
 from run_ci_tests import archived_seed_binary
+from ci_test_shards import balanced_shards, collect_timings, load_timings, test_digest
 
 
 class ArchivedSetupTests(unittest.TestCase):
@@ -67,6 +70,76 @@ class ArchivedSetupTests(unittest.TestCase):
         expected = tomllib.loads(config)
         expected['scripts']['setup']['wodenbase-test-seed']['command'] = command
         self.assertEqual(rewritten, expected)
+
+
+class BalancedShardTests(unittest.TestCase):
+    def metadata(self):
+        def case(status='matches'):
+            return {'filter-match': {'status': status}}
+        return {'rust-suites': {
+            'lib': {'status': 'listed', 'testcases': {
+                'slow': case(), 'medium': case(), 'quick': case(), 'same': case(),
+                'new': case(), 'ignored': case('mismatch')}},
+            'integration': {'status': 'listed', 'testcases': {'same': case()}},
+        }}
+
+    def test_complete_disjoint_deterministic_and_unknown_tests_included(self):
+        timings = {('lib', 'slow'): 20, ('lib', 'medium'): 10}
+        shards = balanced_shards(self.metadata(), timings, 3)
+        tests = [tuple(t) for shard in shards for t in shard['tests']]
+        expected = {('lib', name) for name in ('slow', 'medium', 'quick', 'same', 'new')}
+        expected.add(('integration', 'same'))
+        self.assertEqual(set(tests), expected)
+        self.assertEqual(len(tests), len(expected))
+        self.assertTrue(any(('lib', 'same') in s['tests'] and ('integration', 'same') in s['tests']
+                            for s in shards))
+        self.assertEqual(shards, balanced_shards(self.metadata(), timings, 3))
+        self.assertEqual([s['estimated_seconds'] for s in shards], [20, 10, 4])
+
+    def test_large_inventory_does_not_depend_on_timing_table_coverage(self):
+        metadata = {'rust-suites': {'lib': {'status': 'listed', 'testcases': {
+            f'family::test_{i}': {'filter-match': {'status': 'matches'}} for i in range(15000)}}}}
+        shards = balanced_shards(metadata, {}, 3)
+        self.assertEqual([len(s['tests']) for s in shards], [5000] * 3)
+        self.assertEqual(shards[0]['universe_digest'], test_digest(
+            [test for shard in shards for test in shard['tests']]))
+
+    def test_completed_union_rejects_missing_duplicate_or_unexpected_results(self):
+        Path('/tmp/mydb/ci-optimization').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir='/tmp/mydb/ci-optimization') as directory:
+            root = Path(directory)
+            plans = balanced_shards(self.metadata(), {}, 3)
+            for plan in plans:
+                report = root / str(plan['shard'])
+                report.mkdir()
+                (report / 'shard-plan.json').write_text(json.dumps(plan))
+                suites = ET.Element('testsuites')
+                setup = ET.SubElement(suites, 'testsuite', name='@setup-script:seed')
+                ET.SubElement(setup, 'testcase', name='seed', time='0.01')
+                for binary, name in plan['tests']:
+                    suite = ET.SubElement(suites, 'testsuite', name=binary)
+                    ET.SubElement(suite, 'testcase', name=name, time='1.25')
+                ET.ElementTree(suites).write(report / 'junit.xml')
+            output = root / 'timings.json'
+            collect_timings(root, output)
+            self.assertEqual(set(load_timings(output)), {
+                tuple(test) for plan in plans for test in plan['tests']})
+            path = root / '1/junit.xml'
+            original = path.read_text()
+            path.write_text('<testsuites/>')
+            with self.assertRaisesRegex(ValueError, 'coverage mismatch'):
+                collect_timings(root, output)
+            path.write_text(original.replace('</testsuites>',
+                '<testsuite name="lib"><testcase name="unexpected" time="1"/></testsuite></testsuites>'))
+            with self.assertRaisesRegex(ValueError, 'coverage mismatch'):
+                collect_timings(root, output)
+            path.write_text(original)
+            plan_path = root / '2/shard-plan.json'
+            duplicate = json.loads(plan_path.read_text())
+            duplicate['shard'] = 1
+            plan_path.write_text(json.dumps(duplicate))
+            with self.assertRaisesRegex(ValueError, 'duplicate shard'):
+                collect_timings(root, output)
 
 
 if __name__ == '__main__':

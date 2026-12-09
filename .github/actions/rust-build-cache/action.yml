@@ -1,0 +1,29 @@
+name: Cache Cargo builds and verified source timestamps
+description: Retain path dependencies and restore timestamps only for identical inputs
+inputs:
+  key:
+    description: Isolated build lane and feature set
+    required: true
+runs:
+  using: composite
+  steps:
+    # Match the previous rust-cache policy without changing Cargo profiles or
+    # the build-job limits set by each lane.
+    - shell: bash
+      run: echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+    - id: identity
+      shell: bash
+      run: python3 scripts/ci_build_cache.py key >> "$GITHUB_OUTPUT"
+    # Keep the entire target directory: rust-cache removes in-repository path
+    # dependencies, including vendored OpenSSL. A rolling key also saves updates
+    # after a partial hit instead of keeping the first dependency snapshot forever.
+    - uses: actions/cache@v4
+      with:
+        path: |
+          target
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.key }}-${{ steps.identity.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: cargo-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.key }}-${{ steps.identity.outputs.key }}-
+    - shell: bash
+      run: python3 scripts/ci_build_cache.py prepare
