@@ -36,15 +36,15 @@ pub(crate) use estimate::{
 #[cfg(test)]
 mod expr_visit_tests;
 pub(crate) mod index_bounds;
-#[cfg(test)]
-use crate::parser::Statement;
 use crate::parser::boolean::flip_cmp as mirror_cmp_op;
 use crate::parser::boolean::flip_cmp;
 use crate::parser::boolean::{
     collect_expr_conjuncts, collect_expr_conjuncts as flatten_and, collect_expr_disjuncts,
 };
+#[cfg(test)]
+use crate::parser::Statement;
 use crate::planner_decorrelate::sublink::expr_is_outer_column as expr_resolves_to_outer_column;
-use index_bounds::{ColumnRange, ConstraintValue as PlanConstraintValue, target_for_index_column};
+use index_bounds::{target_for_index_column, ColumnRange, ConstraintValue as PlanConstraintValue};
 mod access;
 pub(crate) mod boolean_range;
 pub(crate) mod explain_access;
@@ -55,7 +55,7 @@ mod tuple_access;
 mod visit;
 pub use filtered_vector::FilteredVectorStrategy;
 pub(crate) use filtered_vector::{covered_scalar_bounds, filtered_vector_remaining_cost};
-pub(crate) use visit::{PlanChildren, PlanChildrenMut, plan_children, plan_children_mut};
+pub(crate) use visit::{plan_children, plan_children_mut, PlanChildren, PlanChildrenMut};
 
 use crate::engine::executor::select::bloom::{BloomFilter, ExactIntKeySet};
 use crate::engine::expr_program::expr_semantically_eq;
@@ -65,8 +65,8 @@ use crate::parser::{
     SetOperation, SubQuery, TableRef, UnaryOp,
 };
 use crate::storage::{
-    DataTypeKind, Database, IndexBound, IndexKey, IndexSchema, KeyPart, TableSchema, error,
-    value_to_string,
+    error, value_to_string, DataTypeKind, Database, IndexBound, IndexKey, IndexSchema, KeyPart,
+    TableSchema,
 };
 use crate::types::{Column, ColumnType, QueryError, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2384,7 +2384,7 @@ fn reduce_distinct_join_to_existence(plan: &mut PhysicalPlan, source: &(u64, Str
 }
 
 fn visit_fulltext_matches(expr: &Expr, mut inspect: impl FnMut(&Expr)) {
-    use crate::parser::visit::{AstVisitor, visit_expr};
+    use crate::parser::visit::{visit_expr, AstVisitor};
     struct Matches<F>(F);
     impl<F: FnMut(&Expr)> AstVisitor for Matches<F> {
         fn enter_expr(&mut self, expr: &Expr) {
@@ -7309,12 +7309,10 @@ fn try_plan_ordered_limit_join(
                 select.joins[right - 1].join_type
             };
             let lookup_hint = [QueryHint::IndexNlj {
-                tables: vec![
-                    tables[right]
-                        .alias
-                        .clone()
-                        .unwrap_or_else(|| tables[right].schema.name.clone()),
-                ],
+                tables: vec![tables[right]
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| tables[right].schema.name.clone())],
             }];
             candidate = choose_join_with_hints(
                 ctx,
@@ -9375,7 +9373,11 @@ pub(crate) fn default_parallel_degree() -> u32 {
 /// Process default, independent of the currently executing statement.
 pub(crate) fn configured_parallel_degree() -> u32 {
     let config = parallel_planner_config();
-    if config.disabled { 1 } else { config.degree }
+    if config.disabled {
+        1
+    } else {
+        config.degree
+    }
 }
 
 #[cfg(test)]
@@ -10924,12 +10926,11 @@ fn cte_col_index(expr: &Expr, columns: &[Column]) -> Option<usize> {
 pub(crate) fn generate_series_column_names(
     spec: &crate::parser::GenerateSeriesSpec,
 ) -> Vec<String> {
-    let mut names = vec![
-        spec.column_aliases
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "generate_series".to_string()),
-    ];
+    let mut names = vec![spec
+        .column_aliases
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "generate_series".to_string())];
     if spec.with_ordinality {
         names.push(
             spec.column_aliases
@@ -12977,9 +12978,9 @@ fn sample_scan_plan(
     let qual_cost = ctx.model.cpu_operator_cost;
     let cost = if spec.method == SampleMethod::Bernoulli {
         use crate::engine::cbo::{
-            Cost,
-            cache_model::{AccessKind, page_io_cost},
+            cache_model::{page_io_cost, AccessKind},
             operator_cost::per_row_decode_cost,
+            Cost,
         };
         let io = page_io_cost(
             AccessKind::Random,
@@ -15722,7 +15723,11 @@ fn worst_selectivity_source(
             S::Histogram => 2,
         }
     }
-    if rank(a) <= rank(b) { a } else { b }
+    if rank(a) <= rank(b) {
+        a
+    } else {
+        b
+    }
 }
 
 /// Provenance tier for a single `column <op> value` leaf, matching the
@@ -21734,7 +21739,11 @@ fn expr_refs_only_table(expr: &Expr, table: &PlanTable) -> bool {
             | Expr::SystemVariable { .. } => false,
             _ => true,
         };
-        if valid { Ok(true) } else { Err(()) }
+        if valid {
+            Ok(true)
+        } else {
+            Err(())
+        }
     })
     .is_ok()
 }
@@ -24558,7 +24567,7 @@ fn expr_has_volatile_evaluation(expr: &Expr) -> bool {
 }
 
 fn expr_has_only_stable_variable_reads(expr: &Expr) -> bool {
-    use crate::parser::visit::{AstVisitor, visit_expr};
+    use crate::parser::visit::{visit_expr, AstVisitor};
     struct Stable(bool);
     impl AstVisitor for Stable {
         fn enter_expr(&mut self, expr: &Expr) {

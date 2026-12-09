@@ -948,12 +948,10 @@ fn analyze_table_populates_cardinality_and_result_status() {
     let QueryResponse::ResultSet(show_index) = engine.execute("SHOW INDEX FROM t").unwrap() else {
         panic!("expected show index result set");
     };
-    assert!(
-        show_index
-            .rows
-            .iter()
-            .any(|row| { row[2] == Value::String("v_idx".into()) && row[6] == Value::Int(2) })
-    );
+    assert!(show_index
+        .rows
+        .iter()
+        .any(|row| { row[2] == Value::String("v_idx".into()) && row[6] == Value::Int(2) }));
 
     let QueryResponse::ResultSet(info_schema) = engine
         .execute(
@@ -1663,7 +1661,7 @@ fn set_session_explain_format_changes_default_output() {
 
 #[test]
 fn set_global_explain_format_changes_only_new_session_default_output() {
-    use crate::engine::api::{SessionContext, set_global_explain_format};
+    use crate::engine::api::{set_global_explain_format, SessionContext};
     use crate::parser::ExplainFormat;
 
     struct RestoreGlobalExplainFormat(ExplainFormat);
