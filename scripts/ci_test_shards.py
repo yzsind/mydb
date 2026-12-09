@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import statistics
 import xml.etree.ElementTree as ET
 
 VERSION = 1
@@ -91,6 +92,17 @@ def collect_timings(reports, output, count=3):
     if len(plans) != count:
         raise ValueError(f'expected {count} shard plans, found {len(plans)}')
     combined = {}
+    weights = {}
+    speeds = {}
+    histories = [path.with_name('prior-timings.json') for path in plans]
+    prior = {}
+    if any(path.exists() for path in histories):
+        if not all(path.exists() for path in histories):
+            raise ValueError('test shards did not all retain their timing snapshot')
+        snapshots = {hashlib.sha256(path.read_bytes()).hexdigest() for path in histories}
+        if len(snapshots) != 1:
+            raise ValueError('test shards used different timing snapshots')
+        prior = load_timings(histories[0])
     seen = set()
     universe = None
     for path in plans:
@@ -107,15 +119,28 @@ def collect_timings(reports, output, count=3):
         if combined.keys() & actual.keys():
             raise ValueError('a test ran in multiple shards')
         combined.update(actual)
+        # Process startup dominates very short tests. Use a broad sample of
+        # longer, known tests to estimate this worker's relative speed, rather
+        # than teaching the next run that every test on a slow VM is expensive.
+        ratios = [seconds / prior[test] for test, seconds in actual.items()
+                  if test in prior and min(seconds, prior[test]) >= 0.25]
+        speed = statistics.median(ratios) if len(ratios) >= 30 else 1.0
+        speeds[str(plan['shard'])] = round(speed, 6)
+        for test, seconds in actual.items():
+            observation = seconds / speed
+            weight = (prior[test] + observation) / 2 if test in prior else observation
+            weights[test] = round(max(weight, 0.001), 6)
     if universe != (len(combined), test_digest(combined)):
         raise ValueError('completed shards do not cover the live test inventory')
     durations = defaultdict(dict)
-    for (binary, name), seconds in sorted(combined.items()):
+    for (binary, name), seconds in sorted(weights.items()):
         durations[binary][name] = seconds
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(dict(version=VERSION, durations=durations),
+    output.write_text(json.dumps(dict(version=VERSION, durations=durations,
+                                     runner_speed_factors=speeds),
                                 sort_keys=True, indent=2) + '\n')
     print(f'Verified {len(combined)} tests across {count} shards; refreshed timing history')
+    print(f'Runner speed factors: {speeds}; retained JUnit times remain unmodified')
 
 
 def main():

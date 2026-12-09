@@ -72,6 +72,7 @@ def main():
         results = junit.parent
         results.mkdir(parents=True, exist_ok=True)
         (results / 'shard-plan.json').write_text(json.dumps(plan, indent=2) + '\n')
+        shutil.copyfile(args.timings, results / 'prior-timings.json')
         print(f"Shard {args.shard}: {len(plan['tests'])}/{plan['universe_count']} tests, "
               f"estimated cumulative runtime {plan['estimated_seconds']}s", flush=True)
         extra += ['--', '--exact', *names]

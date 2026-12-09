@@ -141,6 +141,33 @@ class BalancedShardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'duplicate shard'):
                 collect_timings(root, output)
 
+    def test_history_separates_runner_speed_from_real_test_cost_changes(self):
+        metadata = {'rust-suites': {'lib': {'status': 'listed', 'testcases': {
+            f'test_{i}': {'filter-match': {'status': 'matches'}} for i in range(300)}}}}
+        timings = {('lib', f'test_{i}'): 2.0 for i in range(300)}
+        plans = balanced_shards(metadata, timings, 3)
+        Path('/tmp/mydb/ci-optimization').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir='/tmp/mydb/ci-optimization') as directory:
+            root = Path(directory)
+            changed = tuple(plans[0]['tests'][0])
+            for plan, speed in zip(plans, (0.6, 1.0, 1.4)):
+                report = root / str(plan['shard'])
+                report.mkdir()
+                (report / 'shard-plan.json').write_text(json.dumps(plan))
+                (report / 'prior-timings.json').write_text(json.dumps({
+                    'version': 1, 'durations': {'lib': {name: 2.0 for _, name in timings}}}))
+                suites = ET.Element('testsuites')
+                suite = ET.SubElement(suites, 'testsuite', name='lib')
+                for binary, name in plan['tests']:
+                    cost = 8.0 if (binary, name) == changed else 2.0
+                    ET.SubElement(suite, 'testcase', name=name, time=str(cost * speed))
+                ET.ElementTree(suites).write(report / 'junit.xml')
+            output = root / 'timings.json'
+            collect_timings(root, output)
+            measured = load_timings(output)
+            for test, seconds in measured.items():
+                self.assertAlmostEqual(seconds, 5.0 if test == changed else 2.0)
+
 
 if __name__ == '__main__':
     unittest.main()
