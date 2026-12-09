@@ -80,15 +80,22 @@ fn hunt1209_rename_self_rejects_and_rolls_back_prior_pairs() {
         .unwrap();
     e.execute_with_session(&mut s, "ALTER TABLE b RENAME TO b")
         .unwrap();
+    e.execute_with_session(&mut s, "ALTER TABLE b ADD v INT, RENAME TO b")
+        .unwrap();
+    assert_eq!(rows(&e, &mut s, "SHOW COLUMNS FROM b").len(), 2);
     let error = e
-        .execute_with_session(&mut s, "ALTER TABLE b ADD v INT, RENAME TO b")
+        .execute_with_session(
+            &mut s,
+            "ALTER TABLE b ADD leaked INT, RENAME TO b, ADD CONSTRAINT bad CHECK(id<0)",
+        )
         .unwrap_err();
-    assert!(error.is(crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON));
+    assert_eq!(error.code(), 3819);
     assert_eq!(
         rows(&e, &mut s, "SHOW COLUMNS FROM b").len(),
-        1,
-        "unsupported action mix must remain atomic"
+        2,
+        "a late failure must preserve the complete prior definition"
     );
+
     assert_eq!(
         rows(&e, &mut s, "SELECT id FROM b"),
         vec![vec![Value::Int(7)]]

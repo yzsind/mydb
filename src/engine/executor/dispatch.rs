@@ -3338,10 +3338,24 @@ fn execute_temp_alter_table(
 
     let snapshot = db.snapshot_temp_table(&temp.internal_key)?;
     let check_drop_visibility = stmt.actions.len() == 1;
+    let mut pending_temp_rename = None;
     let result = (|| -> Result<(), QueryError> {
         for action in stmt.actions {
             validate_alter_algorithm(stmt.algorithm, &action)?;
             match action {
+                AlterAction::RenameTable { new_name } => {
+                    let new_name = qualify_alter_rename_target(session, &stmt.table, &new_name);
+                    let new_key = session.temp_visible_key(&new_name);
+                    if new_key != old_visible_key && session.temp_tables.contains_key(&new_key) {
+                        return Err(error(
+                            crate::error::catalog::ER_TABLE_EXISTS_ERROR,
+                            format!("Table '{new_name}' already exists"),
+                        ));
+                    }
+                    let (_, name) = visible_table_key_and_name(session, &new_name);
+                    db.rename_temp_table(&temp.internal_key, &name)?;
+                    pending_temp_rename = Some(new_key);
+                }
                 AlterAction::AddColumn(column) => {
                     db.add_temp_column(&temp.internal_key, column)?;
                 }
@@ -3516,10 +3530,14 @@ fn execute_temp_alter_table(
     match result {
         Ok(()) => {
             db.discard_temp_table_snapshot(snapshot)?;
+            if let Some(new_key) = pending_temp_rename {
+                session.temp_tables.remove(&old_visible_key);
+                session.add_temp_table(new_key, temp.internal_key.clone(), temp.on_commit);
+            }
             Ok(QueryResponse::Ok)
         }
         Err(err) => {
-            let _ = db.restore_temp_table_snapshot(snapshot);
+            db.restore_temp_table_snapshot(snapshot)?;
             Err(err)
         }
     }
@@ -8899,6 +8917,25 @@ pub(super) fn execute_qualified_statement(
             } else {
                 None
             };
+            for action in &stmt.partition_actions {
+                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                    table, ..
+                } = action
+                {
+                    let (database, _) =
+                        crate::storage::split_table_name(&session.current_database, &stmt.table);
+                    let (database, name) = crate::storage::split_table_name(&database, table);
+                    if session
+                        .resolve_temp_table_name(&crate::storage::table_key(&database, &name))
+                        .is_some()
+                    {
+                        return Err(error(
+                            crate::error::catalog::ER_PARTITION_EXCHANGE_TEMP_TABLE,
+                            "EXCHANGE cannot target a TEMPORARY table",
+                        ));
+                    }
+                }
+            }
             let adds_global = stmt.actions.iter().any(|action| {
                 matches!(action, AlterAction::AddIndex(index) if index.scope == crate::parser::IndexScope::Global)
             });
@@ -8911,7 +8948,16 @@ pub(super) fn execute_qualified_statement(
                     matches!(action, AlterAction::AddIndex(index)
                     if Database::online_index_type_supported(&index.index_type))
                 });
-            if adds_global && !index_only && replacement_name.is_none() {
+            if adds_global
+                && !index_only
+                && replacement_name.is_none()
+                && !Database::compound_generation_supported(&stmt)
+                && !(stmt.partition_actions.is_empty()
+                    && stmt
+                        .actions
+                        .iter()
+                        .all(Database::compound_copy_action_supported))
+            {
                 return Err(error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
                     "GLOBAL index creation requires an index-only ALTER TABLE",
@@ -8990,8 +9036,8 @@ pub(super) fn execute_qualified_statement(
                     .find(|old| old.name.eq_ignore_ascii_case(old_name))
                     .map_or(target_global, |old| old.is_global() != target_global)
             });
-            let safe_partition_change =
-                stmt.actions.is_empty()
+            let safe_partition_change = Database::compound_generation_supported(&stmt)
+                || stmt.actions.is_empty()
                     && stmt.partition_actions.iter().all(|action| {
                         matches!(
                             action,
@@ -9025,22 +9071,10 @@ pub(super) fn execute_qualified_statement(
             let has_global_indexes = _alter_source.indexes.iter().any(IndexSchema::is_global);
             let global_column_copy = has_global_indexes
                 && stmt.partition_actions.is_empty()
-                && stmt.actions.iter().all(|action| {
-                    matches!(
-                        action,
-                        AlterAction::ModifyColumn(_)
-                            | AlterAction::ChangeColumn { .. }
-                            | AlterAction::ConvertToCharset { .. }
-                    )
-                })
-                && (stmt.algorithm == AlterAlgorithm::Copy
-                    || stmt.actions.iter().any(|action| {
-                        db.alter_action_requires_copy(&table_name, action)
-                            .unwrap_or(false)
-                    }));
-            // These catalog changes retain every existing key encoding and
-            // physical row locator. Positioned ADD and compound metadata ADD
-            // use the same atomic row-layout publication as ordinary tables.
+                && stmt
+                    .actions
+                    .iter()
+                    .all(Database::compound_copy_action_supported);
             let global_metadata_only = has_global_indexes
                 && stmt.partition_actions.is_empty()
                 && stmt.algorithm != AlterAlgorithm::Copy
@@ -9104,6 +9138,89 @@ pub(super) fn execute_qualified_statement(
                         index.name = Some(name);
                     }
                 }
+            }
+            if Database::compound_generation_supported(&stmt) {
+                Database::validate_alter_identifiers(&stmt.actions)?;
+                validate_alter_algorithm_for_required(stmt.algorithm, AlterAlgorithm::Copy)?;
+                let mode = match stmt.lock {
+                    AlterLock::Exclusive => MdlLockType::Exclusive,
+                    AlterLock::Shared => MdlLockType::SharedNoWrite,
+                    _ => MdlLockType::SharedUpgradable,
+                };
+                db.acquire_alter_execution_mdl(
+                    session.connection_id as u64,
+                    &table_name,
+                    mode,
+                    session
+                        .sysvars
+                        .lock_wait_timeout
+                        .map(std::time::Duration::from_secs)
+                        .unwrap_or_else(crate::storage::metadata_wait_timeout),
+                )?;
+                for action in &stmt.actions {
+                    if let AlterAction::AddIndex(index) = action {
+                        reject_parallel_hint_for_non_btree(&stmt.query_hints, &index.index_type)?;
+                    }
+                }
+                let (warnings, operations) = db.execute_compound_generation_alter(
+                    &table_name,
+                    &stmt,
+                    session.is_strict_sql_mode(),
+                    session.connection_id as u64,
+                )?;
+                for warning in warnings {
+                    crate::engine::api::push_sql_warning(warning);
+                }
+                for action in &stmt.actions {
+                    if let AlterAction::Noop { warning } = action {
+                        push_alter_action_warning(warning);
+                    }
+                }
+                let (database, name) =
+                    crate::storage::split_table_name(&session.current_database, &stmt.table);
+                revalidate_altered_table_views(db, session, &database, &name)?;
+                if operations.is_empty() {
+                    let final_name = stmt.actions.iter().rev().find_map(|a| {
+                        if let AlterAction::RenameTable { new_name } = a {
+                            Some(new_name.as_str())
+                        } else {
+                            None
+                        }
+                    });
+                    let final_name = final_name
+                        .map(|name| qualify_alter_rename_target(session, &stmt.table, name))
+                        .unwrap_or_else(|| table_name.clone());
+                    let table = db.table(&final_name)?;
+                    return Ok(QueryResponse::OkAffected {
+                        affected_rows: table
+                            .stats
+                            .row_count
+                            .saturating_add_signed(db.table_live_row_delta(table.id)),
+                    });
+                }
+                let columns = ["Table", "Op", "Msg_type", "Msg_text"]
+                    .into_iter()
+                    .map(|name| crate::types::Column {
+                        name: name.to_string(),
+                        column_type: crate::types::ColumnType::VarString,
+                        source: Default::default(),
+                    })
+                    .collect();
+                let rows = operations
+                    .into_iter()
+                    .map(|operation| {
+                        vec![
+                            Value::String(table_name.clone()),
+                            Value::String(operation.to_string()),
+                            Value::String("status".to_string()),
+                            Value::String("OK".to_string()),
+                        ]
+                    })
+                    .collect();
+                return Ok(QueryResponse::ResultSet(crate::engine::api::ResultSet {
+                    columns,
+                    rows,
+                }));
             }
             db.validate_alter_table_actions(&table_name, &stmt.actions)?;
             if replaces_scope {
@@ -9254,7 +9371,7 @@ pub(super) fn execute_qualified_statement(
                         .name
                         .as_deref()
                         .is_some_and(|name| name.eq_ignore_ascii_case("PRIMARY"));
-                    added_indexes.push(create_index_schema_from_parts(
+                    let mut schema = create_index_schema_from_parts(
                         db,
                         &table_name,
                         index.name.clone(),
@@ -9273,14 +9390,21 @@ pub(super) fn execute_qualified_statement(
                         index.vector_options.clone(),
                         true,
                         index.predicate.clone(),
-                    )?);
+                    )?;
+                    schema.global = (index.scope == crate::parser::IndexScope::Global).then_some(
+                        crate::storage::global_index::GlobalIndexMeta {
+                            file_generation: 1,
+                            file_owner: None,
+                        },
+                    );
+                    added_indexes.push(schema);
                 }
                 match db.rewrite_compound_alter_once(
                     &table_name,
                     &stmt.actions,
                     added_indexes,
                     session.is_strict_sql_mode(),
-                    online_type_copy.then_some((session.connection_id as u64, stmt.lock)),
+                    Some((session.connection_id as u64, stmt.lock)),
                 )? {
                     Some(warnings) => {
                         for warning in warnings {
@@ -9304,7 +9428,7 @@ pub(super) fn execute_qualified_statement(
                     }
                 }
             }
-            if constraint_only {
+            if constraint_only && !fused_physical_copy {
                 db.alter_constraints_online(
                     &table_name,
                     &stmt.actions,
@@ -9319,6 +9443,11 @@ pub(super) fn execute_qualified_statement(
             } else if fused_physical_copy {
                 // One candidate schema, one source scan, one index fan-out and
                 // one generation publish already completed above.
+                for action in &stmt.actions {
+                    if let AlterAction::Noop { warning } = action {
+                        push_alter_action_warning(warning);
+                    }
+                }
             } else if alter_plan.online_drop_column {
                 let [AlterAction::DropColumn(column)] = stmt.actions.as_slice() else {
                     unreachable!("online DROP COLUMN has one action")

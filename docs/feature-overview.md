@@ -38,6 +38,7 @@ for additions after the 1.0.2 release and the required fresh-directory migration
 - Databases, tables, temporary tables, indexes, views, sequences, stored procedures/functions, triggers, and events all have CREATE/ALTER/DROP or corresponding lifecycle statements.
 - `CREATE TABLE` supports column-level and table-level primary keys, unique keys, CHECK, foreign keys, generated columns, invisible columns, default expressions, `ON UPDATE`, column positions, and common table options.
 - CTAS supports explicit column definitions, table options, and partitioning; plain SELECT sources are loaded block by block in streaming fashion. Persistent CTAS stays crash-atomic through DDL intents and data dictionary generations.
+- Compound `ALTER TABLE` publishes column/index/constraint/options/rename/partition changes atomically, including repeated EXCHANGE with multiple standalone tables. DEFAULT/COPY with LOCK=NONE permits reads and writes during private generation construction.
 - `ALTER TABLE` supports ADD/DROP/RENAME/MODIFY/CHANGE COLUMN, index, and constraint actions, and recognizes `ALGORITHM=INSTANT|INPLACE|COPY|DEFAULT`. Online ADD INDEX permits concurrent access during the Building phase, but the SQL statement returns only at Public or on failure; internal workers never report OK early.
 - RANGE, LIST, HASH, and KEY partitioning plus their COLUMNS variants can be created, pruned, and reorganized; repartitioning uses build-then-swap with an intent log.
 - `ANALYZE TABLE` supports sampling across multiple tables; a single table supports UPDATE/DROP HISTOGRAM.

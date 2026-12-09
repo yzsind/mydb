@@ -1196,6 +1196,7 @@ impl Database {
         // WAL redo/undo have settled, so commit state is derivable from the
         // live partition set.
         if !snapshot_read_only {
+            db.recover_compound_generations()?;
             db.recover_partition_reorgs()?;
             // Legacy physical-path rename intents are separate from current
             // catalog-only RENAME. Reconcile any explicit recovery fixtures

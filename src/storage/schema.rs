@@ -1453,7 +1453,7 @@ impl TableSchema {
 
     /// Retain a usable physical binding, or select a full-column replacement
     /// after index DDL. Prefix, partial and non-scalar indexes cannot back FKs.
-    fn rebind_foreign_key_indexes(&mut self) -> bool {
+    pub(crate) fn rebind_foreign_key_indexes(&mut self) -> bool {
         let mut changed = false;
         for fk in &mut self.foreign_keys {
             let replacement = self

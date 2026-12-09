@@ -1136,6 +1136,7 @@ impl Database {
                     operation: op.to_string(),
                     timeout,
                 }),
+                None,
             );
             self.unregister_alter_copy_job(table.id, result.as_ref().err());
             return result.map(|_| ());

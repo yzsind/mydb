@@ -192,22 +192,13 @@ pub(super) fn plan_persistent_alter(
                 )
         });
     constraints |= column_validation;
-    let fused_shape = stmt.actions.iter().all(|a| {
-        matches!(
-            a,
-            AlterAction::Rebuild
-                | AlterAction::AddColumn(_)
-                | AlterAction::DropColumn(_)
-                | AlterAction::ModifyColumn(_)
-                | AlterAction::ChangeColumn { .. }
-                | AlterAction::AddIndex(_)
-                | AlterAction::DropIndex(_)
-                | AlterAction::DropPrimaryKey
-                | AlterAction::ConvertToCharset { .. }
-                | AlterAction::MoveColumn { .. }
-                | AlterAction::SetColumnComment { .. }
-        )
-    });
+    if stmt.algorithm == AlterAlgorithm::Copy {
+        constraints = false;
+    }
+    let fused_shape = stmt
+        .actions
+        .iter()
+        .all(Database::compound_copy_action_supported);
     if indexes && !online_indexes && stmt.actions.len() > 1 {
         return Err(error(
             crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON,

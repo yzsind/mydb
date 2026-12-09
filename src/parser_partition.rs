@@ -1131,16 +1131,29 @@ fn parse_unsigned_int(t: &mut Tokeniser<'_>) -> Result<u32, crate::parser::Parse
 /// `REPAIR PARTITION`, `REBUILD PARTITION`, `COALESCE PARTITION`,
 /// `REORGANIZE PARTITION`, `EXCHANGE PARTITION`, `REMOVE PARTITIONING`,
 /// and a top-level `PARTITION BY` (re-partition).
+/// Clause provenance for interleaved ordinary and partition actions. The
+/// ordinary SQL is used only to count its canonical AST expansion.
+pub(crate) enum AlterClause {
+    Regular(String),
+    Partition(usize),
+}
+
 pub fn extract_alter_partition_actions(
     sql: &str,
 ) -> Result<(String, Vec<PartitionAction>), crate::parser::ParseError> {
+    extract_alter_partition_actions_ordered(sql).map(|(sql, actions, _)| (sql, actions))
+}
+
+pub(crate) fn extract_alter_partition_actions_ordered(
+    sql: &str,
+) -> Result<(String, Vec<PartitionAction>, Vec<AlterClause>), crate::parser::ParseError> {
     // Skip "ALTER TABLE <name>" by tokenising up to and past the name.
     let mut t = Tokeniser::new(sql);
     if !try_consume_ident_ci(&mut t, "ALTER")? {
-        return Ok((sql.to_string(), Vec::new()));
+        return Ok((sql.to_string(), Vec::new(), Vec::new()));
     }
     if !try_consume_ident_ci(&mut t, "TABLE")? {
-        return Ok((sql.to_string(), Vec::new()));
+        return Ok((sql.to_string(), Vec::new(), Vec::new()));
     }
     // ignore optional IF EXISTS and the table name (which may be
     // schema-qualified with a dot — we just need to skip until the
@@ -1151,20 +1164,21 @@ pub fn extract_alter_partition_actions(
     // skip table name (and any backtick/quoted identifier)
     match t.next()? {
         Tok::Ident(_) | Tok::QuotedIdent(_) => {}
-        _ => return Ok((sql.to_string(), Vec::new())),
+        _ => return Ok((sql.to_string(), Vec::new(), Vec::new())),
     }
     // optional .name
     if let Tok::Other('.') = t.peek()? {
         t.next()?;
         match t.next()? {
             Tok::Ident(_) | Tok::QuotedIdent(_) => {}
-            _ => return Ok((sql.to_string(), Vec::new())),
+            _ => return Ok((sql.to_string(), Vec::new(), Vec::new())),
         }
     }
 
     let action_start = t.position_before_peek()?;
     let mut actions = Vec::new();
     let mut consumed_any = false;
+    let mut order = Vec::new();
     // D2: walk the whole comma-separated action list, extracting
     // partition actions from any position and preserving the ranges of
     // non-partition actions for sqlparser. Previously the loop broke on
@@ -1214,6 +1228,7 @@ pub fn extract_alter_partition_actions(
         };
         match action_or_none {
             Some(action) => {
+                order.push((Some(actions.len()), 0, 0));
                 actions.push(action);
                 consumed_any = true;
             }
@@ -1223,6 +1238,7 @@ pub fn extract_alter_partition_actions(
                 // source range so we can pass it back to sqlparser.
                 let action_end_pos = advance_past_alter_action(&mut t)?;
                 kept_action_ranges.push((action_start_pos, action_end_pos));
+                order.push((None, action_start_pos, action_end_pos));
             }
         }
         // Consume optional inter-action comma; keep going regardless.
@@ -1249,7 +1265,7 @@ pub fn extract_alter_partition_actions(
     }
 
     if !consumed_any {
-        return Ok((sql.to_string(), Vec::new()));
+        return Ok((sql.to_string(), Vec::new(), Vec::new()));
     }
     // Reconstruct the SQL: keep the "ALTER TABLE <name>" prefix, then
     // re-emit only the ranges that belong to non-partition actions,
@@ -1284,7 +1300,18 @@ pub fn extract_alter_partition_actions(
     } else {
         cleaned
     };
-    Ok((final_sql, actions))
+    let order = order
+        .into_iter()
+        .map(|(partition, start, end)| match partition {
+            Some(index) => AlterClause::Partition(index),
+            None => AlterClause::Regular(format!(
+                "{} {}",
+                &sql[..action_start],
+                sql[start..end].trim().trim_end_matches(';')
+            )),
+        })
+        .collect();
+    Ok((final_sql, actions, order))
 }
 
 fn parse_add_partition(
@@ -1548,6 +1575,37 @@ fn is_alter_action_boundary_keyword(s: &str) -> bool {
             | "LOCK"
             | "CONVERT"
             | "FORCE"
+            | "COMMENT"
+            | "AUTO_INCREMENT"
+            | "ENGINE"
+            | "DEFAULT"
+            | "CHARSET"
+            | "CHARACTER"
+            | "COLLATE"
+            | "ROW_FORMAT"
+            | "PCTFREE"
+            | "PCTUSED"
+            | "KEY_BLOCK_SIZE"
+            | "STATS_PERSISTENT"
+            | "STATS_AUTO_RECALC"
+            | "STATS_SAMPLE_PAGES"
+            | "PACK_KEYS"
+            | "CHECKSUM"
+            | "TABLE_CHECKSUM"
+            | "DELAY_KEY_WRITE"
+            | "MAX_ROWS"
+            | "MIN_ROWS"
+            | "AVG_ROW_LENGTH"
+            | "CONNECTION"
+            | "INSERT_METHOD"
+            | "AUTOEXTEND_SIZE"
+            | "COMPRESSION"
+            | "ZONE_MAP"
+            | "ZONE_SIZE"
+            | "ENCRYPTION"
+            | "TABLESPACE"
+            | "DATA"
+            | "INDEX"
             | "PARTITION"
     )
 }

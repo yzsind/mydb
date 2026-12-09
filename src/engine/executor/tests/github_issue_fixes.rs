@@ -855,9 +855,17 @@ fn issue_3_copy_comment_lock_modes_rollback_and_reopen() {
                 .unwrap_err();
             assert_eq!(err.code(), 1629, "{lock}: {err:?}");
             assert_eq!(rows(&engine, "SHOW CREATE TABLE t"), before);
+            let copies = engine.database().ddl_copy_perf_snapshot()[0];
+            let object_id = table.object_id;
             engine.execute(&format!("ALTER TABLE t CHANGE v renamed VARCHAR(16) NOT NULL COMMENT '改名' FIRST, LOCK={lock}")).unwrap();
             let table = engine.database().table("test.t").unwrap();
-            assert_eq!(table.active_generation, 3);
+            assert_ne!(table.active_generation, generation);
+            assert_eq!(table.object_id, object_id);
+            assert_eq!(
+                engine.database().ddl_copy_perf_snapshot()[0],
+                copies + 1,
+                "one COPY for {lock}"
+            );
             assert_eq!(
                 table.columns[table.column_index("renamed").unwrap()].comment,
                 "改名"

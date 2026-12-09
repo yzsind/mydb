@@ -349,12 +349,33 @@ impl Database {
         &self,
         table: &TableSchema,
         job: &AlterCopyJob,
-    ) -> Result<(), QueryError> {
-        let maximum = job.auto_increment_max.load(Ordering::Relaxed);
-        if maximum != 0 {
-            self.persist_auto_increment_max(table.id, maximum)?;
+        physical: &TableSchema,
+    ) -> Result<Option<CatalogAutoIncrementGuard>, QueryError> {
+        let assigned = job.auto_increment_max.load(Ordering::Relaxed);
+        let request = *job
+            .auto_increment_request
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if assigned == 0 && request.is_none() {
+            return Ok(None);
         }
-        Ok(())
+        if table.auto_increment_column_index().is_none() {
+            if request == Some(0) {
+                return Ok(None);
+            }
+            return Err(error(
+                crate::error::catalog::ER_WRONG_AUTO_KEY,
+                "table has no AUTO_INCREMENT column",
+            ));
+        }
+        let reset = request == Some(0);
+        let minimum = if reset {
+            self.current_auto_increment_max(physical)?
+        } else {
+            assigned.max(request.unwrap_or(1).saturating_sub(1))
+        };
+        self.note_catalog_auto_increment(table.id, minimum, reset);
+        Ok(Some(CatalogAutoIncrementGuard { table_id: table.id }))
     }
 
     #[cfg(test)]
@@ -377,26 +398,7 @@ impl Database {
         if !ddl_copy_streaming_enabled() {
             return false;
         }
-        use crate::parser::AlterAction as A;
-        if actions.is_empty()
-            || !actions.iter().all(|a| match a {
-                A::AddColumn(_) => true,
-                A::ModifyColumn(_) | A::ChangeColumn { .. } => true,
-                A::AddIndex(i) => i.index_type.eq_ignore_ascii_case("BTREE")
-                    || i.index_type.eq_ignore_ascii_case("FULLTEXT")
-                    || i.index_type.eq_ignore_ascii_case("SPATIAL")
-                    || i.index_type.eq_ignore_ascii_case("HNSW")
-                    || i.index_type.eq_ignore_ascii_case("IVF"),
-                A::Rebuild
-                | A::DropColumn(_)
-                | A::DropIndex(_)
-                | A::DropPrimaryKey
-                | A::MoveColumn { .. }
-                | A::SetColumnComment { .. }
-                | A::ConvertToCharset { .. } => true,
-                _ => false,
-            })
-        {
+        if actions.is_empty() || !actions.iter().all(Self::compound_copy_action_supported) {
             return false;
         }
         let Ok(source) = self.table(table_name) else {
@@ -415,10 +417,25 @@ impl Database {
         &self,
         table_name: &str,
         source: Arc<TableSchema>,
+        target: TableSchema,
+        strict: bool,
+        owner: u64,
+        lock: crate::parser::AlterLock,
+    ) -> Result<Vec<crate::engine::api::SqlWarning>, QueryError> {
+        self.run_online_type_copy_with_request(
+            table_name, source, target, strict, owner, lock, None,
+        )
+    }
+
+    fn run_online_type_copy_with_request(
+        &self,
+        table_name: &str,
+        source: Arc<TableSchema>,
         mut target: TableSchema,
         strict: bool,
         owner: u64,
         lock: crate::parser::AlterLock,
+        request: Option<u64>,
     ) -> Result<Vec<crate::engine::api::SqlWarning>, QueryError> {
         let barrier = OnlineIndexMdlGuard { db: self, owner };
         // Serialize the pin with statistics publication. Background ANALYZE
@@ -446,27 +463,46 @@ impl Database {
             .max(actual.schema_version.saturating_add(1));
         let source = actual;
         let job = self.register_alter_copy_job(&source);
+        *job.auto_increment_request
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = request;
+        if source.auto_increment_column_index().is_none()
+            && target.auto_increment_column_index().is_some()
+        {
+            job.auto_increment_max
+                .store(request.unwrap_or(1).saturating_sub(1), Ordering::Relaxed);
+        }
         target.reset_row_layouts_for_rewrite();
         target.build_column_index();
-        let result = if source.is_partitioned() {
-            self.rewrite_partitioned_type_copy(
-                source.clone(),
-                target,
-                strict,
-                job,
-                Some(owner),
-                None,
-            )
-        } else {
-            self.rewrite_table_for_alter_copy_streaming_direct(
-                table_name,
-                source.clone(),
-                target,
-                strict,
-                Some(job),
-                Some((owner, lock)),
-            )
-        };
+        let result = (|| {
+            let mut foreign_keys =
+                self.prepare_compound_foreign_keys(&source, &target, &job, owner)?;
+            let result = if source.is_partitioned() {
+                self.rewrite_partitioned_type_copy(
+                    source.clone(),
+                    target,
+                    strict,
+                    job.clone(),
+                    Some(owner),
+                    None,
+                    None,
+                )
+            } else {
+                self.rewrite_table_for_alter_copy_streaming_direct(
+                    table_name,
+                    source.clone(),
+                    target,
+                    strict,
+                    Some(job.clone()),
+                    Some((owner, lock)),
+                )
+            };
+            if let Some(lease) = &mut foreign_keys {
+                lease.completed = result.is_ok();
+                lease.failure = result.as_ref().err().cloned();
+            }
+            result
+        })();
         drop(barrier);
         self.unregister_alter_copy_job(source.id, result.as_ref().err());
         if result.is_ok() {
@@ -926,6 +962,25 @@ impl Database {
         } else {
             target.id
         };
+        self.insert_online_copy_value_at(
+            target,
+            statistics,
+            txn,
+            values,
+            private_global,
+            storage_id,
+        )
+    }
+
+    fn insert_online_copy_value_at(
+        &self,
+        target: &TableSchema,
+        statistics: Option<&TableSchema>,
+        txn: TxnView,
+        values: Vec<Value>,
+        private_global: bool,
+        storage_id: u64,
+    ) -> Result<crate::storage::DmlRowRef, QueryError> {
         let mut keys = Vec::new();
         for index in &target.indexes {
             for key in target.index_keys(index, &values)? {
@@ -1047,7 +1102,15 @@ impl Database {
         deadline: Option<Instant>,
     ) -> Result<std::collections::BTreeSet<u64>, QueryError> {
         let _timer = OnlineIndexTimer(&DDL_COPY_REPLAY_US, Instant::now());
-        let defaults = AlterCopyDefaults::new(source, target, job)?;
+        let compound_rows = Self::compound_row_plan(job);
+        let defaults = if compound_rows.is_none() {
+            Some(AlterCopyDefaults::new(source, target, job)?)
+        } else {
+            None
+        };
+        let has_auto = defaults
+            .as_ref()
+            .is_some_and(|defaults| defaults.auto_increment.is_some());
         let statistics = target
             .indexes
             .iter()
@@ -1059,7 +1122,7 @@ impl Database {
         let mut auto_values = BTreeMap::new();
         let _auto_charge = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
             crate::engine::executor::mem_budget::ControlledMemoryCategory::DdlOnlineLog,
-            if defaults.auto_increment.is_some() {
+            if has_auto {
                 rows.rows.len().saturating_mul(192)
             } else {
                 0
@@ -1082,7 +1145,7 @@ impl Database {
                     deadline,
                     &mut tail_bytes,
                 )?;
-                if defaults.auto_increment.is_some() {
+                if has_auto {
                     if let Some(value) = assigned {
                         auto_values.insert((*storage_id, *row_id), value);
                     }
@@ -1125,16 +1188,31 @@ impl Database {
                 continue;
             };
             Self::pad_full_row_to_schema(&mut row.values, source);
-            let values = self.prepare_alter_copy_values_with_auto(
-                target,
-                row.values,
-                strict,
-                warnings,
-                &defaults,
-                auto_values.remove(&(storage_id, row_id)),
-            )?;
+            let (values, placement) = if let Some(plan) = &compound_rows {
+                let Some((destination, values)) = self.prepare_compound_row(
+                    target, plan, job, storage_id, row_id, row.values, strict, warnings,
+                )?
+                else {
+                    continue;
+                };
+                (values, Some(destination))
+            } else {
+                (
+                    self.prepare_alter_copy_values_with_auto(
+                        target,
+                        row.values,
+                        strict,
+                        warnings,
+                        defaults.as_ref().expect("COPY defaults"),
+                        auto_values.remove(&(storage_id, row_id)),
+                    )?,
+                    None,
+                )
+            };
             check_online_copy_tail_value(&values, deadline, &mut tail_bytes)?;
-            let target_id = if target.is_partitioned() {
+            let target_id = if let Some(destination) = placement {
+                destination
+            } else if target.is_partitioned() {
                 target.route_row_to_partition(&values)?.storage_id
             } else {
                 target.id
@@ -1145,7 +1223,14 @@ impl Database {
                     "online partition rewrite would write into a retained leaf",
                 ));
             }
-            let location = self.insert_online_copy_value(target, statistics, txn, values, target.id != source.id)?;
+            let location = self.insert_online_copy_value_at(
+                target,
+                statistics,
+                txn,
+                values,
+                target.id != source.id,
+                target_id,
+            )?;
             dirty.insert(location.storage_id);
             maps.get_mut(&storage_id)
                 .unwrap()
@@ -1254,14 +1339,15 @@ impl Database {
         Ok(())
     }
 
-    fn rewrite_partitioned_type_copy(
-        &self,
+    fn rewrite_partitioned_type_copy<'a>(
+        &'a self,
         source: Arc<TableSchema>,
         mut target: TableSchema,
         strict: bool,
         job: Arc<AlterCopyJob>,
         owner: Option<u64>,
         rewrite: Option<PartitionRewriteLayout>,
+        mut compound_foreign_keys: Option<CompoundForeignKeyLease<'a>>,
     ) -> Result<Vec<crate::engine::api::SqlWarning>, QueryError> {
         DDL_COPY_TOTAL.fetch_add(1, Ordering::Relaxed);
         let _job_cancel_scope = crate::engine::cancel::enter(job.cancel_token.clone());
@@ -1269,7 +1355,19 @@ impl Database {
         // A private writer transaction alone does not pin RC undo. Register
         // the read horizon atomically with purge before choosing its snapshot.
         let is_reorg = rewrite.is_some();
-        let private_globals = !is_reorg && target.indexes.iter().any(IndexSchema::is_global);
+        let is_compound = rewrite
+            .as_ref()
+            .is_some_and(|layout| layout.operation == "compound_alter");
+        let compound_graph = job
+            .compound_catalog
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let compound_rows = Self::compound_row_plan(&job);
+        let analyzed = compound_rows.as_ref().is_some_and(|plan| plan.analyze);
+        let checked = compound_rows.as_ref().is_some_and(|plan| plan.check);
+        let private_globals =
+            (!is_reorg || is_compound) && target.indexes.iter().any(IndexSchema::is_global);
         let _capture = self.guard_global_index_publication(private_globals)?;
         let truncate = rewrite
             .as_ref()
@@ -1302,7 +1400,11 @@ impl Database {
             self.try_online_index_data_barrier(txn.txn_id, &lock_ids)?;
         }
         if private_globals {
-            let new_owner = self.catalog_write()?.allocate_table_id()?;
+            let new_owner = if target.id == source.id {
+                self.catalog_write()?.allocate_table_id()?
+            } else {
+                target.id
+            };
             target.id = new_owner;
             target.active_generation = new_owner;
             for index in target.indexes.iter_mut().filter(|index| index.is_global()) {
@@ -1356,10 +1458,13 @@ impl Database {
             .map(|index| index.name.clone())
             .collect::<Vec<_>>();
         let mut journal = PartitionReorgJournal {
-            rebound_table_id: private_globals.then_some(target.id),
+            rebound_table_id: (target.id != source.id).then_some(target.id),
             private_global_paths,
             global_index_cleanup: Default::default(),
-            shadow_global_members: is_reorg && !truncate && target.indexes.iter().any(IndexSchema::is_global),
+            shadow_global_members: is_reorg
+                && !truncate
+                && !private_globals
+                && target.indexes.iter().any(IndexSchema::is_global),
             global_exchange: None,
             retired_global_members: Self::global_members_for_storage(&source, &source_ids),
             job_id: job.job_id,
@@ -1405,6 +1510,17 @@ impl Database {
                 self.create_logged_file(txn.txn_id, self.table_path(*id), Vec::new())?;
                 self.set_cached_heap_codec(*id, target.row_codec.clone())?;
             }
+            if is_compound {
+                if let Some(owner) = owner {
+                    if let Some(lease) = &mut compound_foreign_keys {
+                        self.arm_compound_foreign_keys(lease, &source, &target, &job, owner)?;
+                    } else if compound_graph.is_none() {
+                        compound_foreign_keys =
+                            self.prepare_compound_foreign_keys(&source, &target, &job, owner)?;
+                    }
+                    lock_ids = Self::compound_copy_lock_ids(&source, &job);
+                }
+            }
             // File creation and codec/LOB initialization need only SU: the
             // targets are private. Drain writers and choose the copy snapshot
             // afterwards, so preparation I/O does not hold X and transactions
@@ -1419,13 +1535,23 @@ impl Database {
                     )
                 })?;
                 let started = Instant::now();
-                self.online_table_exclusive_barrier(&source, owner, layout.timeout, || {
-                    Self::check_alter_copy_cancelled(&job)
-                })?;
+                if is_compound {
+                    self.online_index_barrier_checked(
+                        &source,
+                        owner,
+                        false,
+                        MdlLockType::SharedNoWrite,
+                        || Self::check_alter_copy_cancelled(&job),
+                    )?;
+                } else {
+                    self.online_table_exclusive_barrier(&source, owner, layout.timeout, || {
+                        Self::check_alter_copy_cancelled(&job)
+                    })?;
+                }
                 DDL_COPY_BARRIER_WAIT_US
                     .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                 prepare_hold = Some(OnlineCopyHoldTimer(Instant::now()));
-                self.try_online_index_data_barrier(txn.txn_id, &lock_ids)?;
+                self.try_online_index_data_barrier_mode(txn.txn_id, &lock_ids, is_compound)?;
                 let pin = StorageReadSnapshot::new(self);
                 source_read = pin.txn;
                 _source_snapshot = Some(pin);
@@ -1467,7 +1593,11 @@ impl Database {
                 .collect::<BTreeMap<u64, u64>>();
             #[cfg(test)]
             self.pause_ddl_backfill_for_test();
-            let defaults = AlterCopyDefaults::new(&source, &target, &job)?;
+            let defaults = if compound_rows.is_none() {
+                Some(AlterCopyDefaults::new(&source, &target, &job)?)
+            } else {
+                None
+            };
             let scan_timer = OnlineIndexTimer(&DDL_COPY_SCAN_US, Instant::now());
             for source_id in copy_sources {
                 let pages = self.with_heap_read(*source_id, |heap| heap.page_count())?;
@@ -1488,14 +1618,38 @@ impl Database {
                     }
                     let mut buckets = BTreeMap::<u64, Vec<(RowId, Vec<Value>)>>::new();
                     for row in rows {
-                        let values = self.prepare_alter_copy_values(
-                            &target,
-                            row.values,
-                            strict,
-                            &mut warnings,
-                            &defaults,
-                        )?;
-                        let target_id = if target.is_partitioned() {
+                        let (values, placement) = if let Some(plan) = &compound_rows {
+                            let mut values = row.values;
+                            Self::pad_full_row_to_schema(&mut values, &source);
+                            let Some((destination, values)) = self.prepare_compound_row(
+                                &target,
+                                plan,
+                                &job,
+                                *source_id,
+                                row.row_id,
+                                values,
+                                strict,
+                                &mut warnings,
+                            )?
+                            else {
+                                continue;
+                            };
+                            (values, Some(destination))
+                        } else {
+                            (
+                                self.prepare_alter_copy_values(
+                                    &target,
+                                    row.values,
+                                    strict,
+                                    &mut warnings,
+                                    defaults.as_ref().expect("COPY defaults"),
+                                )?,
+                                None,
+                            )
+                        };
+                        let target_id = if let Some(destination) = placement {
+                            destination
+                        } else if target.is_partitioned() {
                             target.route_row_to_partition(&values)?.storage_id
                         } else {
                             target.id
@@ -1569,6 +1723,7 @@ impl Database {
             for id in &build_ids {
                 self.backfill_copied_fulltext_statistics(txn, &target, *id, *id)?;
             }
+            self.prepare_compound_partition_maintenance(&source, &mut target, txn, &job)?;
             Self::set_alter_copy_job_state(&job, "CATCH_UP");
             let mut _held = None;
             let mut reader_drain = None;
@@ -1606,6 +1761,11 @@ impl Database {
                     for map in maps.values_mut() {
                         map.prepare_final_tail()?;
                     }
+                    if let Some(plan) = &compound_rows {
+                        plan.prepare_final_tail()?;
+                    }
+                    let certification =
+                        self.certify_compound_foreign_keys(&source, &target, &target, txn, &job)?;
                     #[cfg(test)]
                     if is_reorg && attempt == 0 {
                         self.pause_ddl_backfill_for_test();
@@ -1618,7 +1778,9 @@ impl Database {
                         }
                     }
                     let started = Instant::now();
-                    if let Some(layout) = &rewrite {
+                    if Self::compound_copy_context(&job).is_some() {
+                        self.compound_copy_barrier(&source, &job, owner)?;
+                    } else if let Some(layout) = &rewrite {
                         self.online_table_exclusive_barrier(
                             &source,
                             owner,
@@ -1639,7 +1801,11 @@ impl Database {
                     let held = OnlineCopyHoldTimer(Instant::now());
                     self.try_online_index_data_barrier(txn.txn_id, &lock_ids)?;
                     let tail = job.changes.len();
-                    if tail <= 1024 {
+                    let certified = certification.as_ref().is_none_or(|c| c.stable(&job));
+                    if certified && tail <= 1024 {
+                        if let Some(certification) = certification {
+                            certification.result?;
+                        }
                         DDL_COPY_FINAL_TAIL_ROWS.fetch_add(tail as u64, Ordering::Relaxed);
                         let dirty_targets = self.replay_partitioned_type_copy(
                             &source,
@@ -1703,12 +1869,27 @@ impl Database {
             }
             Self::enter_alter_copy_finalizing(&job)?;
             if source.id != target.id {
-                self.stage_rebound_partition_owner(&source, &target)?;
+                if is_compound {
+                    let retirement = self.build_drop_table_intent(&source)?;
+                    self.stage_table_retirement(&retirement)?;
+                    if source.auto_increment_column_index().is_some() {
+                        let maximum = self
+                            .auto_increment_state(source.id, 0)?
+                            .max_value
+                            .load(Ordering::Acquire);
+                        job.auto_increment_max.fetch_max(maximum, Ordering::Relaxed);
+                    }
+                } else {
+                    self.stage_rebound_partition_owner(&source, &target)?;
+                }
             }
-            self.publish_alter_copy_auto_increment(&target, &job)?;
+            let _auto_increment_publication =
+                self.publish_alter_copy_auto_increment(&target, &job, &target)?;
             if is_reorg {
                 let live = self.table(&source.qualified_name())?;
-                target.stats = live.stats.clone();
+                if !analyzed {
+                    target.stats = live.stats.clone();
+                }
                 for id in &source_ids {
                     target.stats.partition_stats.remove(id);
                 }
@@ -1718,7 +1899,18 @@ impl Database {
                 target.stats.partition_stats.clear();
             }
             for id in &build_ids {
-                let mut stats = crate::storage::PartitionStats::empty();
+                let mut stats = if analyzed {
+                    target
+                        .stats
+                        .partition_stats
+                        .remove(id)
+                        .unwrap_or_else(crate::storage::PartitionStats::empty)
+                } else {
+                    crate::storage::PartitionStats::empty()
+                };
+                if checked {
+                    stats.check_ok = Some(true);
+                }
                 stats.row_count = counts.get(id).copied().unwrap_or(0);
                 stats.heap_page_count = self.with_heap_read(*id, |heap| heap.page_count())?;
                 if target.is_partitioned() {
@@ -1747,10 +1939,28 @@ impl Database {
             } else {
                 self.with_heap_read(target.id, |heap| heap.page_count())?
             };
-            let key = table_key(&source.database, &source.name);
-            self.catalog_write()?
-                .tables
-                .insert(key.clone(), Arc::new(target.clone()));
+            if let Some(plan) = &compound_rows {
+                if analyzed
+                    && plan.analysis_epoch.load(Ordering::Acquire)
+                        != job.changes.captured_entries.load(Ordering::Acquire)
+                {
+                    target.stats.modified_rows_since_analyze =
+                        target.stats.modified_rows_since_analyze.max(1);
+                }
+            }
+            let key = target.qualified_name();
+            if let Some(graph) = &compound_graph {
+                self.publish_compound_catalog_graph(graph, &mut target)?;
+            } else {
+                let mut catalog = self.catalog_write()?;
+                catalog.tables.insert(key.clone(), Arc::new(target.clone()));
+                if Self::compound_copy_context(&job).is_some() {
+                    build_fk_runtime(&mut catalog);
+                }
+            }
+            if compound_graph.is_none() {
+                self.note_compound_foreign_key_publication(&job)?;
+            }
             self.note_catalog_table(source.id);
             if source.id != target.id {
                 self.note_catalog_table(target.id);
@@ -1784,14 +1994,27 @@ impl Database {
                 self.table_locks_sharded
                     .set_schema_floor(*id, target.schema_version);
             }
-            if let Err(err) = self.mark_table_stats_stale(&key, target.stats.row_count.max(1)) {
-                log_message(format!(
-                    "committed partition DDL statistics refresh pending: {}",
-                    err.message()
-                ));
+            if !analyzed {
+                if let Err(err) = self.mark_table_stats_stale(&key, target.stats.row_count.max(1)) {
+                    log_message(format!(
+                        "committed partition DDL statistics refresh pending: {}",
+                        err.message()
+                    ));
+                }
             }
             Ok(warnings)
         })();
+        if let Some(lease) = &mut compound_foreign_keys {
+            lease.completed = committed;
+            lease.failure = result.as_ref().err().cloned();
+        }
+        if result.is_err() && !committed && !self.mvcc_quarantined.load(Ordering::Acquire) {
+            if let Some(graph) = &compound_graph {
+                self.restore_compound_catalog_graph(graph);
+            } else {
+                self.restore_compound_foreign_key_publication(&job);
+            }
+        }
         if committed {
             let graphs = self.vector_indexes.read();
             job.retired_vector_graphs

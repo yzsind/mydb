@@ -832,6 +832,7 @@ struct CatalogTxn<'a> {
     sequence_leases: Vec<SequenceValueLease<'a>>,
     replacements: Vec<CatalogRowReplacement>,
     fulltext_retirements: BTreeMap<u64, Vec<RetiredFulltextPrefix>>,
+    auto_increment_publications: Vec<(Arc<AutoIncrementState>, u64, u64)>,
     delta_object_ids: Vec<u64>,
     delta_invalidate_all: bool,
     defer_table_publication: bool,
@@ -860,6 +861,7 @@ impl<'a> CatalogTxn<'a> {
             sequence_leases: Vec::new(),
             replacements: Vec::new(),
             fulltext_retirements: BTreeMap::new(),
+            auto_increment_publications: Vec::new(),
             delta_object_ids: Vec::new(),
             delta_invalidate_all: false,
             defer_table_publication: false,
@@ -1030,11 +1032,15 @@ impl<'a> CatalogTxn<'a> {
         }
         // Checkpoint materialization takes this fence before DD shards.
         // Preserve that lock order for AUTO_INCREMENT attribute retirement.
-        let _auto_fence = if self.replacements.iter().any(|r|
-            r.dd_table_id == crate::storage::data_dictionary::DD_COLUMNS
-            && !r.rows.iter().any(|row| row.get(9) == Some(&Value::Int(1)))) {
+        let _auto_fence = if !self.auto_increment_publications.is_empty()
+            || self.replacements.iter().any(|r| {
+                r.dd_table_id == crate::storage::data_dictionary::DD_COLUMNS
+                    && !r.rows.iter().any(|row| row.get(9) == Some(&Value::Int(1)))
+            }) {
             Some(self.db.auto_increment_checkpoint_fence.write())
-        } else { None };
+        } else {
+            None
+        };
         let mut _dd_commit_guards = Vec::with_capacity(lock_shards.len());
         for shard in lock_shards {
             _dd_commit_guards.push(CATALOG_DD_COMMIT_LOCKS[shard].lock().map_err(|_| {
@@ -1254,7 +1260,23 @@ impl<'a> CatalogTxn<'a> {
         if retires_fulltext {
             self.db.crash_fulltext_retirement_for_test(txn.txn_id, 2)?;
         }
-        for id in auto_retirements { self.db.auto_increment.forget_table(id); }
+        // The DD counter row and the schema share CommitTxn. Runtime ranges
+        // change only after that durable decision, while source DML is still
+        // behind the caller's publication barrier. Checkpoint cannot replace
+        // this row with an older logged state while the fence is held.
+        for (state, version, maximum) in &self.auto_increment_publications {
+            let mut logged = state.logged.lock();
+            state.max_value.store(*maximum, Ordering::Release);
+            state.version.store(*version, Ordering::Release);
+            *logged = crate::storage::txn::AutoIncrementLoggedState {
+                version: *version,
+                max_value: *maximum,
+                lsn: 0,
+            };
+        }
+        for id in auto_retirements {
+            self.db.auto_increment.forget_table(id);
+        }
         CATALOG_MUTATED_ROWS.fetch_add(mutation_rows, Ordering::Relaxed);
         CATALOG_TXN_COMMITS.fetch_add(1, Ordering::Relaxed);
         for (old, new) in &self.sequence_changes {
@@ -1749,6 +1771,16 @@ impl Database {
         }
     }
 
+    fn note_catalog_auto_increment(&self, table_id: u64, maximum: u64, reset: bool) {
+        CATALOG_MUTATIONS.with(|mutations| {
+            let mut mutations = mutations.borrow_mut();
+            mutations.retain(
+                |m| !matches!(m, CatalogMutation::AutoIncrement(id, _, _) if *id == table_id),
+            );
+            mutations.insert(CatalogMutation::AutoIncrement(table_id, maximum, reset));
+        });
+    }
+
     fn note_catalog_table(&self, table_id: u64) {
         self.note_catalog_mutation(CatalogMutation::Table(table_id));
     }
@@ -1847,9 +1879,9 @@ impl Database {
         let delta_object_ids = mutations
             .iter()
             .filter_map(|mutation| match mutation {
-                CatalogMutation::Table(table_id) | CatalogMutation::TableVersion(table_id, _) => {
-                    Some(*table_id)
-                }
+                CatalogMutation::Table(table_id)
+                | CatalogMutation::TableVersion(table_id, _)
+                | CatalogMutation::AutoIncrement(table_id, _, _) => Some(*table_id),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1862,9 +1894,44 @@ impl Database {
                     | CatalogMutation::TableVersion(_, _)
                     | CatalogMutation::SequenceValue(_, _)
                     | CatalogMutation::SequenceRetirement(_, _)
+                    | CatalogMutation::AutoIncrement(_, _, _)
             )
         });
         txn.set_delta(delta_object_ids, delta_invalidate_all);
+        // Resolve counter state outside the live catalog guard. No counter
+        // advance or nontransactional redo is allowed during preparation.
+        for mutation in &mutations {
+            if let CatalogMutation::AutoIncrement(id, minimum, reset) = mutation {
+                let state = self.auto_increment_state(*id, 0)?;
+                let version = state
+                    .version
+                    .load(Ordering::Acquire)
+                    .checked_add(1)
+                    .ok_or_else(|| {
+                        error(
+                            crate::error::catalog::ER_AUTOINC_READ_FAILED,
+                            "AUTO_INCREMENT version overflow",
+                        )
+                    })?;
+                let maximum = if *reset {
+                    *minimum
+                } else {
+                    state.max_value.load(Ordering::Acquire).max(*minimum)
+                };
+                txn.replace(
+                    crate::storage::data_dictionary::DD_TABLE_DYNAMIC_METADATA,
+                    CatalogRowSelector::PrimaryValues(vec![Value::UInt(*id)]),
+                    vec![vec![
+                        Value::UInt(*id),
+                        Value::UInt(version),
+                        Value::UInt(maximum),
+                        Value::UInt(0),
+                    ]],
+                );
+                txn.auto_increment_publications
+                    .push((state, version, maximum));
+            }
+        }
         let mut versions = BTreeMap::<u64, u64>::new();
         let mut replaced_tables = HashSet::new();
         for mutation in &mutations {
@@ -2033,7 +2100,7 @@ impl Database {
                         );
                     }
                 }
-                CatalogMutation::TableVersion(_, _) => {}
+                CatalogMutation::TableVersion(_, _) | CatalogMutation::AutoIncrement(_, _, _) => {}
                 CatalogMutation::View { schema, name } => {
                     let key = table_key(&schema, &name);
                     let rows = catalog
@@ -2882,6 +2949,7 @@ enum CatalogMutation {
     Schema(String),
     Table(u64),
     TableVersion(u64, u64),
+    AutoIncrement(u64, u64, bool),
     View {
         schema: String,
         name: String,
