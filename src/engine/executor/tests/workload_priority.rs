@@ -3,6 +3,161 @@ use crate::engine::api::QueryEngine;
 use crate::util::workload::{self, Priority};
 
 #[test]
+fn workload_large_literal_insert_keeps_movable_source_and_executes_once() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE bulk_source(id INT PRIMARY KEY,v DECIMAL(12,2),s VARCHAR(96))")
+        .unwrap();
+    let values = (1..=256)
+        .map(|id| format!("({id},NULL,'escaped''{}中{id}')", "x".repeat(48)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("INSERT INTO bulk_source VALUES {values}");
+    assert!(sql.len() > super::super::TEXT_DML_SHAPE_MAX_BYTES);
+    let before = engine.statement_cache.stats().size;
+    let mut session = SessionContext::default();
+    let prepared = engine
+        .prepare_execution(&mut session, &sql, None, &[])
+        .unwrap()
+        .unwrap();
+    assert!(
+        session.current_txn.is_none(),
+        "admission must not write rows"
+    );
+    assert!(prepared.cost.is_some());
+    assert_eq!(
+        engine.statement_cache.stats().size,
+        before,
+        "large write payloads must not occupy the reusable AST cache"
+    );
+    assert_eq!(
+        Arc::strong_count(prepared.original_source.lock().as_ref().unwrap()),
+        1,
+        "execution must be able to move the admitted payload"
+    );
+    let _permit = prepared.ticket.acquire_sync(|| Ok(())).unwrap();
+    session.workload = Some(prepared);
+    session.workload_external = true;
+    engine.execute_with_session(&mut session, &sql).unwrap();
+    assert_eq!(
+        rows_of(engine.execute("SELECT COUNT(*) FROM bulk_source").unwrap()),
+        vec![vec![Value::Int(256)]]
+    );
+    assert_eq!(
+        rows_of(
+            engine
+                .execute("SELECT v,s FROM bulk_source WHERE id=1")
+                .unwrap()
+        ),
+        vec![vec![
+            Value::Null,
+            Value::String(format!("escaped'{}中1", "x".repeat(48)))
+        ]]
+    );
+}
+
+#[test]
+fn workload_literal_insert_cost_matches_canonical_binding_and_fallbacks() {
+    use super::super::workload_execution::{estimate_statement_cost, literal_insert_cost};
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE wl(id BIGINT PRIMARY KEY,v DECIMAL(20,4),s VARCHAR(80),b VARBINARY(8),KEY(v))").unwrap();
+    let mut session = SessionContext::default();
+    for sql in [
+        "INSERT INTO wl VALUES(1,NULL,'中',X'0001')",
+        "INSERT IGNORE INTO wl VALUES(-1,-2.1250,'a''b',X'FF'),(2,0,'',NULL)",
+        "REPLACE INTO wl VALUES(9223372036854775807,9.9,'tail',X'')",
+    ] {
+        let source = parse_statement(sql).unwrap();
+        let (cost, deps) = literal_insert_cost(&engine.db, &session, &source).unwrap();
+        let mut canonical = source.clone();
+        super::super::qualify_statement_tables(&engine.db, &session, &mut canonical).unwrap();
+        assert_eq!(
+            Some(cost),
+            estimate_statement_cost(&engine.db, &canonical).unwrap()
+        );
+        assert_eq!(deps.len(), 1);
+        assert_eq!(
+            source,
+            parse_statement(sql).unwrap(),
+            "borrowed costing must not qualify the executable source in place"
+        );
+    }
+    for sql in [
+        "INSERT INTO wl VALUES(1,ABS(-2),'x',NULL)",
+        "INSERT INTO wl VALUES(1,(SELECT COUNT(*) FROM wl),'x',NULL)",
+        "INSERT INTO wl VALUES(1,0,'x',NULL) ON DUPLICATE KEY UPDATE v=SLEEP(0)",
+        "INSERT INTO wl SELECT id,v,s,b FROM wl",
+    ] {
+        assert!(
+            literal_insert_cost(&engine.db, &session, &parse_statement(sql).unwrap()).is_none(),
+            "{sql}"
+        );
+    }
+    engine
+        .execute_with_session(&mut session, "CREATE TEMPORARY TABLE wl(id BIGINT,v INT)")
+        .unwrap();
+    let source = parse_statement("INSERT INTO wl VALUES(1,NULL),(2,-7)").unwrap();
+    let (cost, deps) = literal_insert_cost(&engine.db, &session, &source).unwrap();
+    assert!(
+        deps.is_empty(),
+        "temporary bindings must be resolved by execution"
+    );
+    let mut canonical = source.clone();
+    super::super::qualify_statement_tables(&engine.db, &session, &mut canonical).unwrap();
+    assert_eq!(
+        Some(cost),
+        estimate_statement_cost(&engine.db, &canonical).unwrap()
+    );
+    engine
+        .execute("CREATE TRIGGER wl_bi BEFORE INSERT ON wl FOR EACH ROW SET NEW.v=0")
+        .unwrap();
+    assert!(literal_insert_cost(
+        &engine.db,
+        &SessionContext::default(),
+        &parse_statement("INSERT INTO wl VALUES(1,NULL,'x',NULL)").unwrap()
+    )
+    .is_none());
+}
+
+#[test]
+fn workload_literal_cost_proof_preserves_external_expression_and_trigger_routing() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE effects(id INT PRIMARY KEY,s TEXT)")
+        .unwrap();
+    let prepare = |sql: &str| {
+        engine
+            .prepare_execution(&mut SessionContext::default(), sql, None, &[])
+            .unwrap()
+            .unwrap()
+    };
+    assert!(
+        !prepare("INSERT INTO effects VALUES(1,NULL)")
+            .ticket
+            .external_io
+    );
+    for sql in [
+        "INSERT INTO effects VALUES(1,HTTP_GET(NULL))",
+        "INSERT INTO effects VALUES(1,AI_GENERATE('model','prompt'))",
+    ] {
+        assert!(prepare(sql).ticket.external_io, "{sql}");
+    }
+    engine.execute("CREATE TRIGGER effects_bi BEFORE INSERT ON effects FOR EACH ROW SET NEW.s=HTTP_GET(NULL)").unwrap();
+    assert!(
+        prepare("INSERT INTO effects VALUES(1,NULL)")
+            .ticket
+            .external_io
+    );
+    assert_eq!(
+        rows_of(engine.execute("SELECT COUNT(*) FROM effects").unwrap()),
+        vec![vec![Value::Int(0)]]
+    );
+}
+
+#[test]
 fn workload_embedded_batch_admits_each_child_and_preserves_write_prefix() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());

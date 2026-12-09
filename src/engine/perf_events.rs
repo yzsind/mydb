@@ -805,7 +805,7 @@ pub(crate) fn begin_statement(session: &SessionContext, sql: &str) {
     }
     let text = prepared_texts
         .is_none()
-        .then(|| text_statement_identity(sql));
+        .then(|| session_text_identity(session, sql));
     let (trimmed, event_class) = match (&prepared_texts, &text) {
         (Some(texts), _) => (texts.0.sql_text.as_ref(), texts.1),
         (None, Some((trimmed, class))) => (trimmed.as_ref(), *class),
@@ -940,6 +940,71 @@ thread_local! {
         RefCell::new(hashbrown::HashMap::default());
     static STATEMENT_DIGEST_SQL_OVERRIDE: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
     static PREPARED_STATEMENT_TEXTS: RefCell<Option<PreparedStatementTexts>> = const { RefCell::new(None) };
+}
+
+/// One admitted text's observability identity, shared as a session moves from
+/// the protocol reactor to an execution worker. Optional and governor-charged;
+/// completion releases it, rather than retaining unique batches in a cache.
+#[derive(Debug)]
+pub(crate) struct SessionTextIdentity {
+    raw: Arc<str>,
+    generation: u64,
+    trimmed: Arc<str>,
+    class: StatementEventClass,
+    process_safe: bool,
+    _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+fn session_text_identity(session: &SessionContext, sql: &str) -> (Arc<str>, StatementEventClass) {
+    if sql.len() <= TEXT_STATEMENT_MEMO_MAX_LEN || sql.len() > 1024 * 1024 {
+        return text_statement_identity(sql);
+    }
+    let generation = crate::engine::http::dependency_generation();
+    if let Some(hit) = session
+        .statement_text_identity
+        .borrow()
+        .as_ref()
+        .filter(|memo| memo.generation == generation && memo.raw.as_ref() == sql)
+    {
+        return (Arc::clone(&hit.trimmed), hit.class);
+    }
+    session.statement_text_identity.borrow_mut().take();
+    let (safe, process_safe) = crate::engine::logging::redact_sql_with_source_verdict(sql);
+    let trimmed: Arc<str> = Arc::from(safe.trim());
+    let class = statement_event_class(&trimmed);
+    if let Some(charge) =
+        crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new_optional(
+            crate::engine::executor::mem_budget::ControlledMemoryCategory::ProtocolTransient,
+            sql.len()
+                .saturating_add(trimmed.len())
+                .saturating_add(std::mem::size_of::<SessionTextIdentity>()),
+        )
+    {
+        *session.statement_text_identity.borrow_mut() = Some(Arc::new(SessionTextIdentity {
+            raw: Arc::from(sql),
+            generation,
+            trimmed: Arc::clone(&trimmed),
+            class,
+            process_safe,
+            _charge: charge,
+        }));
+    }
+    (trimmed, class)
+}
+
+/// A positive verdict is reusable only for the full immutable source and the
+/// current dependency catalog; sensitive or uncached text keeps its oracle.
+pub(crate) fn process_text_safe_generation(session: &SessionContext, sql: &str) -> Option<u64> {
+    session
+        .statement_text_identity
+        .borrow()
+        .as_ref()
+        .filter(|memo| {
+            memo.process_safe
+                && memo.generation == crate::engine::http::dependency_generation()
+                && memo.raw.as_ref() == sql
+        })
+        .map(|memo| memo.generation)
 }
 
 struct TextStatementMemo {
@@ -1228,6 +1293,7 @@ pub(crate) fn record_statement(
     result: &Result<QueryResponse, QueryError>,
 ) {
     if !crate::engine::perf_setup::enabled() {
+        session.statement_text_identity.borrow_mut().take();
         clear_thread_wait_samples();
         return;
     }
@@ -1247,13 +1313,15 @@ pub(crate) fn record_statement(
         ms_to_ps(metadata.lock_wait_ms)
     };
     if !digest_enabled && !instrumentation_enabled && lock_wait_count == 0 {
+        session.statement_text_identity.borrow_mut().take();
         return;
     }
 
     let prepared_texts = PREPARED_STATEMENT_TEXTS.with(|slot| slot.borrow().clone());
     let text = prepared_texts
         .is_none()
-        .then(|| text_statement_identity(sql));
+        .then(|| session_text_identity(session, sql));
+    session.statement_text_identity.borrow_mut().take();
     let (trimmed, event_class) = match (&prepared_texts, &text) {
         (Some(texts), _) => (texts.0.sql_text.as_ref(), texts.1),
         (None, Some((trimmed, class))) => (trimmed.as_ref(), *class),
@@ -2760,6 +2828,54 @@ mod tests {
             assert_eq!(prepared_sql_traits(&sql[..6]), None);
         });
         assert_eq!(prepared_sql_traits(&sql), None);
+    }
+
+    #[test]
+    fn session_text_identity_follows_worker_transfer_and_exact_source() {
+        let session = SessionContext::default();
+        let sql = format!("INSERT INTO t VALUES ('{}')", "中x".repeat(2048));
+        let (_first, class) = session_text_identity(&session, &sql);
+        assert_eq!(class.name, "statement/sql/insert");
+        assert!(process_text_safe_generation(&session, &sql).is_some());
+        assert!(process_text_safe_generation(&session, &(sql.clone() + " ")).is_none());
+        Arc::get_mut(
+            session
+                .statement_text_identity
+                .borrow_mut()
+                .as_mut()
+                .unwrap(),
+        )
+        .unwrap()
+        .generation ^= 1;
+        assert!(process_text_safe_generation(&session, &sql).is_none());
+        let (first, _) = session_text_identity(&session, &sql);
+
+        let transferred = session.clone();
+        let sql_copy = sql.clone();
+        let joined = std::thread::spawn(move || {
+            let (again, _) = session_text_identity(&transferred, &sql_copy);
+            assert!(Arc::ptr_eq(&first, &again));
+            let other = sql_copy.replace("INSERT", "REPLACE");
+            let (changed, _) = session_text_identity(&transferred, &other);
+            assert!(!Arc::ptr_eq(&again, &changed));
+            changed
+        })
+        .join()
+        .unwrap();
+        assert!(joined.starts_with("REPLACE"));
+        let sensitive = format!("ALTER USER u IDENTIFIED BY '{}'", "x".repeat(2048));
+        let (safe, _) = session_text_identity(&session, &sensitive);
+        assert_eq!(safe.as_ref(), "[redacted credential statement]");
+        assert!(process_text_safe_generation(&session, &sensitive).is_none());
+        let (_, _) = session_text_identity(&session, &sql);
+        record_statement(
+            &session,
+            &sql,
+            Duration::ZERO,
+            QueryLogMetadata::default(),
+            &Ok(QueryResponse::Ok),
+        );
+        assert!(session.statement_text_identity.borrow().is_none());
     }
 
     #[test]

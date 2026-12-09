@@ -46,7 +46,8 @@ impl Harness {
     }
 
     async fn query(&mut self, sql: &str) {
-        self.session.handle_query(sql.as_bytes()).await.unwrap();
+        let decoded = decode_session_sql(&self.session.context, sql.as_bytes());
+        self.session.handle_query(decoded).await.unwrap();
     }
 
     async fn packet(&mut self, seq: u8) -> Packet {
@@ -285,21 +286,20 @@ async fn multi_query_local_infile_continues_sequence() {
     h.setup("CREATE TABLE t (id INT)");
     let session = &mut h.session;
     let client = &mut h.client;
-    let (result, ()) = tokio::join!(
-        session.handle_query(
-            b"SET @x=1; LOAD DATA LOCAL INFILE 'batch.txt' INTO TABLE t; SELECT COUNT(*) FROM t"
-        ),
-        async {
-            let first = read_packet(client).await.unwrap().unwrap();
-            assert_eq!(first.sequence_id, 1);
-            assert_eq!(first.payload[0], 0);
-            let request = read_packet(client).await.unwrap().unwrap();
-            assert_eq!(request.sequence_id, 2);
-            assert_eq!(request.payload[0], 0xfb);
-            write_packet(client, 3, b"1\n2\n").await.unwrap();
-            write_packet(client, 4, b"").await.unwrap();
-        }
+    let decoded = decode_session_sql(
+        &session.context,
+        b"SET @x=1; LOAD DATA LOCAL INFILE 'batch.txt' INTO TABLE t; SELECT COUNT(*) FROM t",
     );
+    let (result, ()) = tokio::join!(session.handle_query(decoded), async {
+        let first = read_packet(client).await.unwrap().unwrap();
+        assert_eq!(first.sequence_id, 1);
+        assert_eq!(first.payload[0], 0);
+        let request = read_packet(client).await.unwrap().unwrap();
+        assert_eq!(request.sequence_id, 2);
+        assert_eq!(request.payload[0], 0xfb);
+        write_packet(client, 3, b"1\n2\n").await.unwrap();
+        write_packet(client, 4, b"").await.unwrap();
+    });
     result.unwrap();
     h.ok(5, 2, 0, true).await;
     h.scalar(6, "2", false).await;
@@ -719,7 +719,8 @@ async fn txn_audit_idle_xa_retains_admission() {
 async fn routine_audit_1028_call_streams_before_body_finishes() {
     let mut h = Harness::new(0).await;
     h.setup("CREATE PROCEDURE early_result() BEGIN SELECT 17; DO SLEEP(1); SELECT 23; END");
-    let query = h.session.handle_query(b"CALL early_result()");
+    let decoded = decode_session_sql(&h.session.context, b"CALL early_result()");
+    let query = h.session.handle_query(decoded);
     tokio::pin!(query);
     let first = tokio::select! {
         packet = read_packet(&mut h.client) => packet.unwrap().unwrap(),
@@ -773,7 +774,8 @@ async fn routine_audit_1028_kill_unblocks_backpressured_call() {
     h.session.kill_flag = Arc::clone(handle.kill_flag());
     h.session.handle = Some(Arc::clone(&handle));
     // Keep the client socket open without reading until the send buffer fills.
-    let call = h.session.handle_query(b"CALL backpressured()");
+    let decoded = decode_session_sql(&h.session.context, b"CALL backpressured()");
+    let call = h.session.handle_query(decoded);
     let kill = async {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         handle.peer_disconnected();

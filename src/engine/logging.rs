@@ -1013,17 +1013,26 @@ pub(crate) fn redact_sql_for_log(sql: &str) -> String {
 /// Preserve the same redaction/truncation boundary without copying ordinary
 /// short SQL before a consumer moves it into its own shared text allocation.
 pub(crate) fn redact_sql_for_log_borrowed(sql: &str) -> std::borrow::Cow<'_, str> {
+    redact_sql_with_source_verdict(sql).0
+}
+
+/// Whether the complete source is safe is distinct from truncating its display.
+/// Only an exact-source, generation-checked owner may reuse the safe verdict.
+pub(crate) fn redact_sql_with_source_verdict(sql: &str) -> (std::borrow::Cow<'_, str>, bool) {
     use std::borrow::Cow;
     if crate::engine::ai::sql::sql_may_have_ai(sql) || crate::engine::http::sensitive(sql) {
-        return Cow::Borrowed(crate::engine::http::redaction_marker(sql, false));
+        return (
+            Cow::Borrowed(crate::engine::http::redaction_marker(sql, false)),
+            false,
+        );
     }
     if is_credential_statement(sql) {
-        return Cow::Borrowed("[redacted credential statement]");
+        return (Cow::Borrowed("[redacted credential statement]"), false);
     }
     if sql.len() <= MAX_SQL_LOG_BYTES {
-        Cow::Borrowed(sql)
+        (Cow::Borrowed(sql), true)
     } else {
-        Cow::Owned(truncate_sql_for_log(sql))
+        (Cow::Owned(truncate_sql_for_log(sql)), true)
     }
 }
 
@@ -1033,6 +1042,29 @@ pub(crate) fn redact_sql_for_log_borrowed(sql: &str) -> std::borrow::Cow<'_, str
 /// applies to error messages, which can echo the offending token.
 pub(crate) fn is_credential_statement(sql: &str) -> bool {
     use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
+    // Most literal-heavy statements contain no possible credential token.
+    // A vectorized negative filter avoids constructing every numeric and
+    // punctuation token. Still validate lexical boundaries: malformed quoted
+    // text/comments must retain the conservative redaction verdict.
+    static CANDIDATES: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    let candidates = CANDIDATES.get_or_init(|| {
+        regex::bytes::Regex::new("(?i-u:sm2|sm4|user|password|identified|keyring_key_store)")
+            .expect("constant credential candidate pattern")
+    });
+    if !candidates.is_match(sql.as_bytes())
+        && crate::sql_lex::segments(sql, SqlLexMode::default(), crate::parser::MYSQL_VERSION_ID)
+            .all(|segment| {
+                segment.is_ok_and(|segment| {
+                    !matches!(
+                        segment.kind,
+                        crate::sql_lex::SqlSegmentKind::GraphTable { .. }
+                            | crate::sql_lex::SqlSegmentKind::ExecutableComment { .. }
+                    )
+                })
+            })
+    {
+        return false;
+    }
     let mut tokens =
         SqlTokenCursor::new(sql, SqlLexMode::default(), crate::parser::MYSQL_VERSION_ID);
     let mut previous = "";
@@ -1378,6 +1410,42 @@ mod boolean_contract_tests {
 #[cfg(test)]
 mod credential_statement_tests {
     use super::*;
+
+    #[test]
+    fn credential_negative_filter_keeps_malformed_text_redacted() {
+        for sql in [
+            "SELECT 'unfinished",
+            "INSERT INTO t VALUES ('x\\'",
+            "SELECT 1 /* unfinished",
+            "SELECT `unfinished",
+        ] {
+            assert!(is_credential_statement(sql), "{sql}");
+        }
+        for token in [
+            "SM2_ENCRYPT",
+            "sys.SM4_GCM_DECRYPT",
+            "SOURCE_PASSWORD",
+            "MASTER_PASSWORD",
+            "KEYRING_KEY_STORE",
+            "PASSWORD",
+            "IDENTIFIED",
+        ] {
+            let sql = match token {
+                "SOURCE_PASSWORD" | "MASTER_PASSWORD" | "KEYRING_KEY_STORE" => {
+                    format!("SET {token}='secret'")
+                }
+                "IDENTIFIED" => "CREATE USER u IDENTIFIED BY 'secret'".to_owned(),
+                _ => format!("SELECT {token}('secret')"),
+            };
+            assert!(is_credential_statement(&sql), "{sql}");
+            assert!(is_credential_statement(&sql.to_ascii_lowercase()), "{sql}");
+        }
+        let plain = format!(
+            "INSERT INTO t VALUES {}",
+            vec!["(12,'中😀plain''quote',NULL)"; 4096].join(",")
+        );
+        assert!(!is_credential_statement(&plain));
+    }
 
     #[test]
     fn credential_statements_are_detected_behind_leading_noise() {
