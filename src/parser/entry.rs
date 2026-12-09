@@ -1703,7 +1703,7 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
             }
         }
         if head_is(b"LOCK") || head_is(b"UNLOCK") {
-            if let Some(statement) = parse_manual_lock_tables_statement(sql) {
+            if let Some(statement) = parse_manual_lock_tables_statement(sql)? {
                 return Ok(statement);
             }
         }

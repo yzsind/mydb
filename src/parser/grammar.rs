@@ -1,5 +1,6 @@
 //! Typed hand-written grammar families sharing one lexical cursor.
 mod cursor;
+pub(super) use cursor::Cursor as GrammarCursor;
 mod explain;
 mod into;
 mod roles;

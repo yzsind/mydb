@@ -8304,64 +8304,35 @@ fn convert_fixed_binary_len(len: Option<u64>) -> Result<Option<usize>, ParseErro
 }
 
 // Statement conversion support shared with compatibility passes.
-pub(super) fn parse_histogram_action(tokens: &[&str]) -> Option<HistogramAction> {
-    // Re-join so we can tokenize on commas / the WITH ... BUCKETS tail
-    // independent of the original whitespace.
-    let joined = tokens.join(" ");
-    let upper = joined.to_ascii_uppercase();
-    let is_update = upper.starts_with("UPDATE HISTOGRAM ON ");
-    let is_drop = upper.starts_with("DROP HISTOGRAM ON ");
-    if !is_update && !is_drop {
+pub(super) fn parse_histogram_action(sql: &str) -> Option<HistogramAction> {
+    let mut cursor = GrammarCursor::new(sql);
+    let update = cursor.keyword(b"UPDATE").ok()?;
+    if !update && !cursor.keyword(b"DROP").ok()? {
         return None;
     }
-    let prefix_len = if is_update {
-        "UPDATE HISTOGRAM ON ".len()
+    cursor.expect_keyword(b"HISTOGRAM").ok()?;
+    cursor.expect_keyword(b"ON").ok()?;
+    let mut columns = vec![cursor.identifier().ok()?];
+    while cursor.symbol(b',').ok()? {
+        columns.push(cursor.identifier().ok()?);
+    }
+    let buckets = if update && cursor.keyword(b"WITH").ok()? {
+        let token = cursor.next().ok()??;
+        if token.kind != crate::sql_lex::SqlTokenKind::Number {
+            return None;
+        }
+        let buckets = cursor.text(&token).parse::<usize>().ok()?;
+        cursor.expect_keyword(b"BUCKETS").ok()?;
+        Some(buckets)
     } else {
-        "DROP HISTOGRAM ON ".len()
+        None
     };
-    let mut remainder = &joined[prefix_len..];
-
-    // Split off an optional `WITH N BUCKETS` tail (UPDATE only).
-    let mut buckets: Option<usize> = None;
-    if let Some(with_pos) = remainder.to_ascii_uppercase().find(" WITH ") {
-        let (cols_part, with_part) = remainder.split_at(with_pos);
-        let with_upper = with_part.to_ascii_uppercase();
-        // Expect ` WITH <N> BUCKETS`.
-        let with_tokens: Vec<&str> = with_part.split_whitespace().collect();
-        if with_tokens.len() == 3
-            && with_tokens[0].eq_ignore_ascii_case("WITH")
-            && with_tokens[2].eq_ignore_ascii_case("BUCKETS")
-        {
-            buckets = with_tokens[1].parse::<usize>().ok();
-            if buckets.is_none() {
-                return None; // malformed bucket count
-            }
-        } else if with_upper.contains("BUCKETS") {
-            // Recognizable but malformed WITH ... BUCKETS.
-            return None;
-        } else {
-            return None;
-        }
-        remainder = cols_part;
-    }
-
-    let columns: Vec<String> = remainder
-        .split(',')
-        .map(|c| c.trim().trim_matches('`').to_string())
-        .filter(|c| !c.is_empty())
-        .collect();
-    if columns.is_empty() {
-        return None;
-    }
-    if is_update {
-        // DROP HISTOGRAM does not accept WITH N BUCKETS.
-        Some(HistogramAction::Update { columns, buckets })
+    cursor.finish().ok()?;
+    Some(if update {
+        HistogramAction::Update { columns, buckets }
     } else {
-        if buckets.is_some() {
-            return None;
-        }
-        Some(HistogramAction::Drop { columns })
-    }
+        HistogramAction::Drop { columns }
+    })
 }
 
 fn schema_name_to_string(name: sqlparser::ast::SchemaName) -> Result<String, ParseError> {

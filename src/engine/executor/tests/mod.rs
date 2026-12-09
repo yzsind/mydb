@@ -19,6 +19,7 @@ mod fresh_release_audit;
 mod function_runtime_fixes;
 mod github_release_audit;
 mod http;
+mod identifier_boundaries;
 mod lateral_explain;
 mod lateral_index_bounds;
 mod metadata_naming;

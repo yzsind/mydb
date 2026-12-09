@@ -5,6 +5,7 @@ use sqlparser::{
 };
 
 pub(in crate::parser) fn concatenate(tokens: &mut Vec<TokenWithSpan>) {
+    normalize_qualified_numeric_names(tokens);
     normalize_insert_parentheses(tokens);
     let mut read = 0;
     let mut write = 0;
@@ -45,6 +46,33 @@ pub(in crate::parser) fn concatenate(tokens: &mut Vec<TokenWithSpan>) {
         write += 1;
     }
     tokens.truncate(write);
+}
+
+/// MySQL treats a numeric-looking name after an identifier and dot as a name.
+/// Keep numeric literals (including `.123` and `1.123`) and their spans intact.
+fn normalize_qualified_numeric_names(tokens: &mut [TokenWithSpan]) {
+    let mut previous = None;
+    let mut before_previous = None;
+    for index in 0..tokens.len() {
+        if matches!(tokens[index].token, Token::Whitespace(_)) {
+            continue;
+        }
+        if previous.is_some_and(|p: usize| tokens[p].token == Token::Period)
+            && before_previous.is_some_and(|p: usize| matches!(tokens[p].token, Token::Word(_)))
+        {
+            if let Token::Number(value, false) = &tokens[index].token {
+                if !value.is_empty()
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+                {
+                    tokens[index].token = Token::make_word(value, None);
+                }
+            }
+        }
+        before_previous = previous;
+        previous = Some(index);
+    }
 }
 
 fn normalize_select_modifiers(tokens: &mut [TokenWithSpan]) {

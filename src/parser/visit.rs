@@ -550,7 +550,7 @@ pub(crate) fn collect_unqualified_identifier_names(statement: &Statement) -> Vec
     impl AstVisitor for IdentifierCollector {
         fn enter_expr(&mut self, expr: &Expr) {
             if let Expr::Identifier(name) = expr {
-                self.0.insert(name.trim_matches('`').to_ascii_lowercase());
+                self.0.insert(name.to_ascii_lowercase());
             }
         }
     }
@@ -570,10 +570,7 @@ pub(crate) fn bind_unqualified_identifiers_to_placeholders(
                 if let SelectItem::Expr { expr, alias } = item {
                     if alias.is_none() {
                         if let Expr::Identifier(name) = expr {
-                            if self
-                                .0
-                                .contains_key(&name.trim_matches('`').to_ascii_lowercase())
-                            {
+                            if self.0.contains_key(&name.to_ascii_lowercase()) {
                                 *alias = Some(name.clone());
                             }
                         }
@@ -586,7 +583,7 @@ pub(crate) fn bind_unqualified_identifiers_to_placeholders(
             let Expr::Identifier(name) = expr else {
                 return;
             };
-            if let Some(slot) = self.0.get(&name.trim_matches('`').to_ascii_lowercase()) {
+            if let Some(slot) = self.0.get(&name.to_ascii_lowercase()) {
                 *expr = Expr::Placeholder(*slot);
             }
         }

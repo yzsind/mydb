@@ -9,6 +9,7 @@ format is unchanged.
 - The default image is NEW for INSERT/UPDATE and OLD for DELETE.
 - `OLD.col`, `NEW.col`, `OLD.*`, and `NEW.*` select the image explicitly;
   `RETURNING WITH (OLD AS o, NEW AS n)` hides the original names that were renamed.
+- Image aliases follow identifier quoting rules, including spaces, commas, and escaped quote characters inside a quoted alias.
 - OLD is NULL for a plain INSERT and NEW is NULL for DELETE; an ODKU conflict update
   provides both the pre- and post-conflict rows. REPLACE may delete multiple
   conflicting rows, so OLD is fixed as NULL.

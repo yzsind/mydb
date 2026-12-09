@@ -40,9 +40,8 @@ fn manual_auth_route(
     Ok(false)
 }
 
-/// Compatibility token vector used by LOCK TABLES and routine
-/// parsers. Lexical boundaries and quote decoding come exclusively from the
-/// shared mode-aware cursor.
+/// Compatibility tokens for unsupported legacy administration grammars.
+/// Executable name-bearing grammars use typed cursors to retain quote identity.
 pub(super) fn mysql_tokens(sql: &str) -> Vec<String> {
     let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
     let mut cursor = crate::sql_lex::SqlTokenCursor::new(sql, mode, MYSQL_VERSION_ID);
@@ -334,25 +333,22 @@ impl<'a> InsertCursor<'a> {
     /// Parse a (possibly schema-qualified) table name into `a` / `a.b`.
     fn parse_object_name(&mut self) -> Option<String> {
         let mut name = self.parse_ident()?;
-        if name.contains('.') {
+        if name.contains(['.', '\0']) {
             return None;
         }
-        loop {
-            let save = self.i;
+        let save = self.i;
+        self.skip_ws();
+        if self.peek() == Some(b'.') {
+            self.i += 1;
             self.skip_ws();
-            if self.peek() == Some(b'.') {
-                self.i += 1;
-                self.skip_ws();
-                let part = self.parse_ident()?;
-                if part.contains('.') {
-                    return None;
-                }
-                name.push('.');
-                name.push_str(&part);
-            } else {
-                self.i = save;
-                break;
+            let part = self.parse_ident()?;
+            if part.contains(['.', '\0']) {
+                return None;
             }
+            name.push('.');
+            name.push_str(&part);
+        } else {
+            self.i = save;
         }
         Some(name)
     }
@@ -1355,7 +1351,9 @@ impl<'a> LoadDataParser<'a> {
         self.skip_ws();
         self.expect_keyword("TABLE")?;
         self.skip_ws();
-        let table = self.parse_identifier()?;
+        let (table, end) = parse_catalog_name_at(self.sql, self.pos).map_err(|err| err.message)?;
+        self.pos = end;
+        let table = table.to_string();
         self.skip_ws();
         let partitions = if self.try_keyword("PARTITION") {
             self.skip_ws();
@@ -1628,40 +1626,10 @@ impl<'a> LoadDataParser<'a> {
     }
 
     fn parse_identifier(&mut self) -> Result<String, String> {
-        if self.peek_byte() == Some(b'`') {
-            self.pos += 1;
-            let start = self.pos;
-            while self.pos < self.bytes.len() {
-                if self.bytes[self.pos] == b'`' {
-                    if self.bytes.get(self.pos + 1) == Some(&b'`') {
-                        self.pos += 2;
-                        continue;
-                    }
-                    break;
-                }
-                self.pos += 1;
-            }
-            if self.pos >= self.bytes.len() {
-                return Err("unterminated backtick identifier".to_string());
-            }
-            let name = self.sql[start..self.pos].replace("``", "`");
-            self.pos += 1;
-            Ok(name)
-        } else {
-            let start = self.pos;
-            while self.pos < self.bytes.len()
-                && (self.bytes[self.pos].is_ascii_alphanumeric()
-                    || self.bytes[self.pos] == b'_'
-                    || self.bytes[self.pos] == b'$'
-                    || self.bytes[self.pos] == b'.')
-            {
-                self.pos += 1;
-            }
-            if self.pos == start {
-                return Err(format!("expected identifier at position {}", self.pos));
-            }
-            Ok(self.sql[start..self.pos].to_string())
-        }
+        let mut cursor = GrammarCursor::new(&self.sql[self.pos..]);
+        let name = cursor.identifier().map_err(|err| err.message)?;
+        self.pos += cursor.position();
+        Ok(name)
     }
 
     fn parse_usize(&mut self) -> Result<usize, String> {
@@ -1840,73 +1808,48 @@ pub(super) fn parse_manual_auth_statement(sql: &str) -> Option<Statement> {
     parse_privilege_statement(trimmed).ok().flatten()
 }
 
-pub(super) fn parse_manual_lock_tables_statement(sql: &str) -> Option<Statement> {
-    // Head guard — only LOCK / UNLOCK reach the full tokenisation. Without
-    // this gate `mysql_tokens(trimmed)` would scan a 1 MB INSERT byte-by-byte
-    // before the upper.first() match below rejected it.
+pub(super) fn parse_manual_lock_tables_statement(
+    sql: &str,
+) -> Result<Option<Statement>, ParseError> {
     if !first_keyword_in(sql, &[b"LOCK", b"UNLOCK"]) {
-        return None;
+        return Ok(None);
     }
-    let trimmed = sql.trim().trim_end_matches(';').trim();
-    let tokens = mysql_tokens(trimmed);
-    let upper = tokens
-        .iter()
-        .map(|t| t.to_ascii_uppercase())
-        .collect::<Vec<_>>();
-    match upper.as_slice() {
-        [cmd, table] if cmd == "UNLOCK" && (table == "TABLE" || table == "TABLES") => {
-            return Some(Statement::UnlockTables);
-        }
-        _ => {}
+    let mut cursor = GrammarCursor::new(sql);
+    let unlock = cursor.keyword(b"UNLOCK")?;
+    if !unlock && !cursor.keyword(b"LOCK")? {
+        return Ok(None);
     }
-    if upper.first().map(String::as_str) != Some("LOCK")
-        || !matches!(upper.get(1).map(String::as_str), Some("TABLE" | "TABLES"))
-    {
-        return None;
+    if !cursor.keyword(b"TABLE")? && !cursor.keyword(b"TABLES")? {
+        return Ok(None);
+    }
+    if unlock {
+        cursor.finish()?;
+        return Ok(Some(Statement::UnlockTables));
     }
     let mut specs = Vec::new();
-    let mut idx = 2;
-    while idx < tokens.len() {
-        let table = tokens.get(idx)?.clone();
-        idx += 1;
-        let mut alias = None;
-        if upper.get(idx).map(String::as_str) == Some("AS") {
-            idx += 1;
-            alias = tokens.get(idx).cloned();
-            idx += 1;
-        } else if !matches!(
-            upper.get(idx).map(String::as_str),
-            Some("READ" | "LOW_PRIORITY" | "WRITE" | ",")
-        ) {
-            alias = tokens.get(idx).cloned();
-            idx += 1;
-        }
+    loop {
+        let table = cursor.qualified_name()?.to_string();
+        let alias = if cursor.keyword(b"AS")? {
+            Some(cursor.identifier()?)
+        } else if cursor.peek()?.is_some_and(|token| {
+            token.kind == crate::sql_lex::SqlTokenKind::QuotedIdentifier
+                || (token.kind == crate::sql_lex::SqlTokenKind::Word
+                    && !["READ", "WRITE", "LOW_PRIORITY"]
+                        .iter()
+                        .any(|word| cursor.text(&token).eq_ignore_ascii_case(word)))
+        }) {
+            Some(cursor.identifier()?)
+        } else {
+            None
+        };
         let mut low_priority_write = false;
-        let mode = match upper.get(idx).map(String::as_str) {
-            Some("READ") => {
-                idx += 1;
-                if upper.get(idx).map(String::as_str) == Some("LOCAL") {
-                    idx += 1;
-                }
-                LockTableMode::Read
-            }
-            Some("LOW_PRIORITY") => {
-                idx += 1;
-                if upper.get(idx).map(String::as_str) != Some("WRITE") {
-                    return Some(Statement::Unsupported {
-                        kind: "LOCK TABLES LOW_PRIORITY".to_string(),
-                        sql: sql.to_string(),
-                    });
-                }
-                idx += 1;
-                low_priority_write = true;
-                LockTableMode::Write
-            }
-            Some("WRITE") => {
-                idx += 1;
-                LockTableMode::Write
-            }
-            _ => return None,
+        let mode = if cursor.keyword(b"READ")? {
+            let _ = cursor.keyword(b"LOCAL")?;
+            LockTableMode::Read
+        } else {
+            low_priority_write = cursor.keyword(b"LOW_PRIORITY")?;
+            cursor.expect_keyword(b"WRITE")?;
+            LockTableMode::Write
         };
         specs.push(LockTableSpec {
             table,
@@ -1914,71 +1857,25 @@ pub(super) fn parse_manual_lock_tables_statement(sql: &str) -> Option<Statement>
             mode,
             low_priority_write,
         });
-        match upper.get(idx).map(String::as_str) {
-            Some(",") => {
-                idx += 1;
-                if idx == tokens.len() {
-                    return None;
-                }
-            }
-            None => break,
-            _ => {
-                return Some(Statement::Unsupported {
-                    kind: "LOCK TABLES syntax".to_string(),
-                    sql: sql.to_string(),
-                })
-            }
+        if !cursor.symbol(b',')? {
+            break;
         }
     }
-    (!specs.is_empty()).then_some(Statement::LockTables(specs))
+    cursor.finish()?;
+    Ok(Some(Statement::LockTables(specs)))
 }
 
 fn parse_admin_object_name_list(sql: &str) -> Option<Vec<String>> {
-    use crate::sql_lex::{SqlTokenCursor, SqlTokenKind};
-
-    let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
-    let mut cursor = SqlTokenCursor::new(sql, mode, MYSQL_VERSION_ID);
+    let mut cursor = GrammarCursor::new(sql);
     let mut names = Vec::new();
     loop {
-        let first = cursor.next().ok()??;
-        let mut name = match first.kind {
-            SqlTokenKind::Word => cursor.token_text(&first).to_string(),
-            SqlTokenKind::QuotedIdentifier => cursor.decoded_quoted_text(&first)?,
-            _ => return None,
-        };
-        if name.contains('.') {
-            return None;
-        }
-        loop {
-            let is_dot = cursor
-                .peek()
-                .ok()?
-                .is_some_and(|token| token.kind == SqlTokenKind::Symbol(b'.'));
-            if !is_dot {
-                break;
-            }
-            let _ = cursor.next().ok()??;
-            let part = cursor.next().ok()??;
-            let part = match part.kind {
-                SqlTokenKind::Word => cursor.token_text(&part).to_string(),
-                SqlTokenKind::QuotedIdentifier => cursor.decoded_quoted_text(&part)?,
-                _ => return None,
-            };
-            if part.contains('.') {
-                return None;
-            }
-            name.push('.');
-            name.push_str(&part);
-        }
-        names.push(name);
-        match cursor.peek().ok()? {
-            None => return Some(names),
-            Some(token) if token.kind == SqlTokenKind::Symbol(b',') => {
-                let _ = cursor.next().ok()??;
-            }
-            Some(_) => return None,
+        names.push(cursor.qualified_name().ok()?.to_string());
+        if !cursor.symbol(b',').ok()? {
+            break;
         }
     }
+    cursor.finish().ok()?;
+    Some(names)
 }
 
 pub(super) fn reject_invalid_show_wb_memory(sql: &str) -> Result<(), ParseError> {
@@ -2295,9 +2192,7 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
                     "ANALYZE HISTOGRAM requires exactly one table",
                 ));
             }
-            let tokens = mysql_tokens(&analyze_body[start..]);
-            let refs = tokens.iter().map(String::as_str).collect::<Vec<_>>();
-            let Some(action) = parse_histogram_action(&refs) else {
+            let Some(action) = parse_histogram_action(&analyze_body[start..]) else {
                 return Some(unsupported_admin(sql, "malformed ANALYZE HISTOGRAM clause"));
             };
             return Some(Statement::AnalyzeTable {
@@ -4815,47 +4710,23 @@ fn parse_routine_params(sql: &str, kind: RoutineKind) -> Result<Vec<RoutineParam
 }
 
 fn parse_routine_param(sql: &str, kind: RoutineKind) -> Result<RoutineParam, ParseError> {
-    let tokens = mysql_tokens(sql);
-    if tokens.is_empty() {
-        return Err(parse_error_at_zero("empty routine parameter"));
-    }
-    let mut idx = 0;
-    let mode = match tokens[idx].to_ascii_uppercase().as_str() {
-        "IN" => {
-            idx += 1;
-            RoutineParamMode::In
-        }
-        "OUT" => {
-            idx += 1;
-            RoutineParamMode::Out
-        }
-        "INOUT" => {
-            idx += 1;
-            RoutineParamMode::InOut
-        }
-        _ => RoutineParamMode::In,
+    let mut cursor = GrammarCursor::new(sql);
+    let mode = if cursor.keyword(b"IN")? {
+        RoutineParamMode::In
+    } else if cursor.keyword(b"OUT")? {
+        RoutineParamMode::Out
+    } else if cursor.keyword(b"INOUT")? {
+        RoutineParamMode::InOut
+    } else {
+        RoutineParamMode::In
     };
     if kind == RoutineKind::Function && mode != RoutineParamMode::In {
         return Err(parse_error_at_zero(
             "stored function parameters cannot be OUT or INOUT",
         ));
     }
-    let Some(name) = tokens.get(idx) else {
-        return Err(parse_error_at_zero("routine parameter requires a name"));
-    };
-    idx += 1;
-    let lex_mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
-    let mut cursor = crate::sql_lex::SqlTokenCursor::new(sql, lex_mode, MYSQL_VERSION_ID);
-    let mut end = 0;
-    for _ in 0..idx {
-        end = cursor
-            .next()
-            .map_err(|err| parse_lex_error(sql, err))?
-            .ok_or_else(|| parse_error_at_zero("routine parameter requires a name"))?
-            .span
-            .end;
-    }
-    let data_type_sql = sql[end..].trim().to_string();
+    let name = cursor.identifier()?;
+    let data_type_sql = sql[cursor.position()..].trim().to_string();
     if data_type_sql.trim().is_empty() {
         return Err(parse_error_at_zero(
             "routine parameter requires a data type",
@@ -4868,7 +4739,7 @@ fn parse_routine_param(sql: &str, kind: RoutineKind) -> Result<RoutineParam, Par
     }
     let (data_type, unsigned) = parse_routine_data_type(&data_type_sql)?;
     Ok(RoutineParam {
-        name: unquote_identifier(name),
+        name,
         mode,
         data_type,
         unsigned,
@@ -5265,35 +5136,12 @@ fn parse_routine_declare(sql: &str) -> Result<RoutineStmt, ParseError> {
         ),
         None => (body.trim(), None),
     };
-    let tokens = mysql_tokens(decl_sql);
-    // Parse the name list before considering types: DATE and TIME are also
-    // legal variable names, including in a comma-separated declaration.
-    let mut type_idx = 1;
-    while tokens.get(type_idx).is_some_and(|token| token == ",") {
-        type_idx += 2;
+    let mut cursor = GrammarCursor::new(decl_sql);
+    let mut names = vec![cursor.identifier()?];
+    while cursor.symbol(b',')? {
+        names.push(cursor.identifier()?);
     }
-    if tokens.is_empty() || type_idx >= tokens.len() {
-        return Err(parse_error_at_zero(
-            "DECLARE variable requires a name and data type",
-        ));
-    }
-    let names = tokens[..type_idx]
-        .iter()
-        .step_by(2)
-        .map(|token| unquote_identifier(token))
-        .collect::<Vec<_>>();
-    let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
-    let mut cursor = crate::sql_lex::SqlTokenCursor::new(decl_sql, mode, MYSQL_VERSION_ID);
-    let mut end = 0;
-    for _ in 0..type_idx {
-        end = cursor
-            .next()
-            .map_err(|err| parse_lex_error(decl_sql, err))?
-            .ok_or_else(|| parse_error_at_zero("DECLARE variable requires a data type"))?
-            .span
-            .end;
-    }
-    let data_type_sql = decl_sql[end..].trim().to_string();
+    let data_type_sql = decl_sql[cursor.position()..].trim().to_string();
     let (data_type, unsigned) = parse_routine_data_type(&data_type_sql)?;
     Ok(RoutineStmt::DeclareVar {
         names,
@@ -5636,26 +5484,10 @@ fn parse_routine_prepare(sql: &str) -> Result<RoutineStmt, ParseError> {
     })
 }
 
-fn parse_single_identifier(sql: &str) -> Result<String, ParseError> {
-    use crate::sql_lex::{SqlTokenCursor, SqlTokenKind};
-    let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
-    let mut cursor = SqlTokenCursor::new(sql, mode, MYSQL_VERSION_ID);
-    let token = cursor
-        .next()
-        .map_err(|err| parse_lex_error(sql, err))?
-        .ok_or_else(|| parse_error_at_zero("expected an identifier"))?;
-    let name = match token.kind {
-        SqlTokenKind::Word => cursor.token_text(&token).to_string(),
-        SqlTokenKind::QuotedIdentifier => cursor.decoded_quoted_text(&token).unwrap(),
-        _ => return Err(parse_error_at_zero("expected an identifier")),
-    };
-    if cursor
-        .next()
-        .map_err(|err| parse_lex_error(sql, err))?
-        .is_some()
-    {
-        return Err(parse_error_at_zero("unexpected tokens after identifier"));
-    }
+pub(super) fn parse_single_identifier(sql: &str) -> Result<String, ParseError> {
+    let mut cursor = GrammarCursor::new(sql);
+    let name = cursor.identifier()?;
+    cursor.finish()?;
     Ok(name)
 }
 
@@ -5826,15 +5658,13 @@ fn parse_routine_condition_prefix(
 }
 
 fn parse_routine_target(sql: &str) -> Result<RoutineTarget, ParseError> {
-    let trimmed = sql.trim();
-    if let Some(name) = trimmed.strip_prefix('@') {
-        Ok(RoutineTarget::UserVariable(
-            name.trim_matches('`').to_ascii_lowercase(),
-        ))
-    } else if !trimmed.is_empty() {
-        Ok(RoutineTarget::Local(unquote_identifier(trimmed)))
-    } else {
-        Err(parse_error_at_zero("expected routine variable target"))
+    match parse_expr_fragment(sql.trim())? {
+        Expr::UserVariable(name) => Ok(RoutineTarget::UserVariable(name)),
+        Expr::Identifier(name) => Ok(RoutineTarget::Local(name)),
+        Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
+            Ok(RoutineTarget::Local(parts.join(".")))
+        }
+        _ => Err(parse_error_at_zero("expected routine variable target")),
     }
 }
 
@@ -5843,6 +5673,13 @@ pub(super) fn parse_definer_account(sql: &str) -> Option<AccountIdent> {
 }
 
 fn parse_routine_object_name(sql: &str, idx: usize) -> Result<(String, usize), ParseError> {
+    parse_catalog_name_at(sql, idx).map(|(name, end)| (name.to_string(), end))
+}
+
+pub(super) fn parse_catalog_name_at(
+    sql: &str,
+    idx: usize,
+) -> Result<(QualifiedName, usize), ParseError> {
     use crate::sql_lex::{SqlLexMode, SqlTokenCursor, SqlTokenKind};
     let mode = SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
     let mut idx = skip_ws(sql, idx);
@@ -5886,14 +5723,17 @@ fn parse_routine_object_name(sql: &str, idx: usize) -> Result<(String, usize), P
         };
         parts.push(part);
         let after = skip_ws(sql, idx);
-        if parts.len() == 2 || !sql[after..].starts_with('.') {
+        if !sql[after..].starts_with('.') {
             break;
+        }
+        if parts.len() == 2 {
+            return Err(parse_error_at_zero("expected [database.]object"));
         }
         idx = skip_ws(sql, after + 1);
     }
     let object = parts.pop().unwrap();
     let name = QualifiedName::new(parts.pop(), object).map_err(parse_error_at_zero)?;
-    Ok((name.to_string(), idx))
+    Ok((name, idx))
 }
 
 pub(super) fn unquote_identifier(input: &str) -> String {
