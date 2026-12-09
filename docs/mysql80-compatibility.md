@@ -496,6 +496,20 @@ Closing the loop on MySQL 8.0 semantics:
 | `FOR UPDATE` / `FOR SHARE [NOWAIT\|SKIP LOCKED]` | ✅; `OF` alias lists and multiple clauses support per-source lock modes and NOWAIT/SKIP LOCKED; NATURAL/USING, lateral, and grouped locking-join shapes retain explicit restrictions; unsupported aggregate/DISTINCT SKIP LOCKED shapes return 1235 |
 | `SELECT ... INTO OUTFILE` / `INTO DUMPFILE` | ✅ |
 
+Correlated numeric and temporal values retain their declared types while remaining
+eligible for safe index equality/range bounds. With a suitable composite index,
+LATERAL per-group TopN can use an equality prefix followed by ordered index access.
+Lossy numeric conversions and collation-dependent string bindings retain conservative
+access paths; index use is not guaranteed for every correlated comparison.
+TIMESTAMP comparisons against local wall times retain scan evaluation in named/system
+time zones, where daylight-saving transitions can break a single UTC index bound.
+
+Static EXPLAIN (traditional, TREE and JSON) describes LATERAL derived joins as
+structural dependent blocks. Inner access paths are chosen after binding each
+outer row, so these blocks do not advertise a fixed index or row estimate.
+Direct EXPLAIN ANALYZE of these joins returns 1235 without executing the query.
+LATERAL inside materialized CTE definitions continues to use the CTE ANALYZE path.
+
 Aggregates inside correlated scalar subqueries belong to the enclosing block
 when their arguments bind entirely there. The inner `FROM`, filter and
 `LIMIT` still determine whether the scalar subquery returns zero, one or

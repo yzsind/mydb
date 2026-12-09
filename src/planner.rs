@@ -5656,6 +5656,49 @@ pub(crate) fn apply_derived_column_aliases<'a>(
     Ok(())
 }
 
+/// Check all set branches in source order without recursing down a left-deep
+/// UNION chain or requiring output names in non-publishing branches to be unique.
+fn validate_set_branch_scope(
+    db: &Database,
+    query: &SubQuery,
+    outer: Option<&ColumnScope<'_>>,
+    width: usize,
+) -> Result<(), QueryError> {
+    let mut pending = vec![query];
+    while let Some(query) = pending.pop() {
+        let branch_width = match query {
+            SubQuery::Select(select) => {
+                let scope = build_column_scope(db, select, outer)?;
+                validate_select_in_column_scope(db, select, &scope)?;
+                select_output_column_names(select, &scope)?.len()
+            }
+            SubQuery::SetOp(set) => {
+                pending.push(&set.right);
+                pending.push(&set.left);
+                continue;
+            }
+            SubQuery::WithCte(with) => {
+                let stubs =
+                    crate::engine::executor::cte::describe_definitions(&with.ctes, |query| {
+                        crate::engine::executor::select::describe_subquery_columns(db, query)
+                    })?;
+                crate::engine::executor::cte::with_cte_registry_extended(stubs, || {
+                    validate_set_branch_scope(db, &with.body, outer, width)
+                })?;
+                continue;
+            }
+            SubQuery::Rrf(_) => {
+                crate::engine::executor::select::describe_subquery_columns(db, query)?.len()
+            }
+        };
+        if branch_width != width {
+            return Err(crate::error::catalog::ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT
+                .error("The used SELECT statements have a different number of columns"));
+        }
+    }
+    Ok(())
+}
+
 fn scope_table_for_ref(
     db: &Database,
     table: &TableRef,
@@ -5719,8 +5762,7 @@ fn scope_table_for_ref(
     }
     if let Some(derived) = derived {
         // A set-operation derived table exposes the output columns of its
-        // leftmost SELECT (SQL semantics); each branch validates itself when
-        // executed through the derived-table bridge (`execute_subquery`).
+        // leftmost SELECT; every branch uses the same surrounding scope.
         let inner = derived.leftmost_select().ok_or_else(|| {
             error(
                 crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -5732,6 +5774,17 @@ fn scope_table_for_ref(
         let inner_scope = build_column_scope(db, inner, outer)?;
         validate_select_in_column_scope(db, inner, &inner_scope)?;
         let mut columns = select_output_column_names(inner, &inner_scope)?;
+        // Validate remaining set branches without applying derived-output name
+        // rules to them: only the leftmost branch publishes those names.
+        let mut rights = Vec::new();
+        let mut query = derived;
+        while let SubQuery::SetOp(set) = query {
+            rights.push(&set.right);
+            query = &set.left;
+        }
+        for branch in rights.into_iter().rev() {
+            validate_set_branch_scope(db, branch, outer, columns.len())?;
+        }
         apply_derived_column_aliases(table, columns.iter_mut())?;
         return Ok(ScopeTable {
             base_schema: None,
@@ -17821,11 +17874,23 @@ fn index_in_lookup_preserves_comparison(
             | crate::storage::ParamTarget::DateTime
             | crate::storage::ParamTarget::Timestamp
     ) {
+        let preserves_temporal_key = |value: &Value| {
+            // A local wall time can name two UTC instants during a DST fold.
+            // Match the compiled predicate's wall-clock fallback instead of
+            // dropping one of those instants with a single TIMESTAMP bound.
+            if matches!(target, crate::storage::ParamTarget::Timestamp)
+                && !matches!(value, Value::Timestamp(_) | Value::Null)
+                && !crate::engine::expr::session_timestamp_comparison_has_fixed_offset()
+            {
+                return false;
+            }
+            KeyPart::for_target(value.clone(), target).is_ok()
+        };
         return values.iter().all(|v| match v {
-            PlanConstraintValue::Concrete(v) => KeyPart::for_target(v.clone(), target).is_ok(),
+            PlanConstraintValue::Concrete(v) => preserves_temporal_key(v),
             PlanConstraintValue::Param(i) => {
                 crate::engine::expr::eval_const(&Expr::Placeholder(*i))
-                    .is_ok_and(|v| KeyPart::for_target(v, target).is_ok())
+                    .is_ok_and(|v| preserves_temporal_key(&v))
             }
             PlanConstraintValue::Statement(_) => false,
         });
@@ -26410,6 +26475,63 @@ pub(crate) fn expr_literal_value(expr: &Expr) -> Option<Value> {
             }
         }),
         Expr::BoundValue(value) => Some(value.clone()),
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__TYPED_CONST") => {
+            use crate::engine::expr_type::{ExprTypeKind as T, TemporalKind};
+            let domain = crate::engine::expr_type::typed_constant_descriptor(args)?;
+            let value = expr_literal_value(&args[0])?;
+            // Correlation binding preserves the declared domain in the AST.
+            // Extract only scalar lanes whose Value retains that domain;
+            // existing target-specific guards still decide whether the key
+            // conversion and comparison are lossless. Strings, BIT bytes,
+            // ENUM/SET and JSON need their expression metadata to compare.
+            // In particular, never erase a collation to manufacture a bound.
+            let preserved = match (domain.kind, &value) {
+                (_, Value::Null)
+                | (T::Integer { .. }, Value::Int(_) | Value::UInt(_))
+                | (
+                    T::Decimal { .. },
+                    Value::Decimal(_)
+                    | Value::DecimalCompact(..)
+                    | Value::Decimal128(..)
+                    | Value::DecimalWide(_),
+                )
+                | (T::Year, Value::Year(_))
+                | (
+                    T::Temporal {
+                        kind: TemporalKind::Date,
+                        ..
+                    },
+                    Value::Date(_),
+                )
+                | (
+                    T::Temporal {
+                        kind: TemporalKind::Time,
+                        ..
+                    },
+                    Value::Time(_),
+                )
+                | (
+                    T::Temporal {
+                        kind: TemporalKind::DateTime,
+                        ..
+                    },
+                    Value::DateTime(_),
+                )
+                | (
+                    T::Temporal {
+                        kind: TemporalKind::Timestamp,
+                        ..
+                    },
+                    // Public/derived results can carry a localized wall time;
+                    // the index column's Timestamp target converts it to UTC.
+                    Value::Timestamp(_) | Value::DateTime(_),
+                ) => true,
+                (T::Float { single: true, .. }, Value::Float(n)) => n.is_finite(),
+                (T::Float { single: false, .. }, Value::Double(n)) => n.is_finite(),
+                _ => false,
+            };
+            preserved.then_some(value)
+        }
         // Result metadata can require keeping constant arithmetic in the
         // AST. Its exact signed-integer value is nevertheless a valid bound
         // for statistics and index access. Do not evaluate general functions
