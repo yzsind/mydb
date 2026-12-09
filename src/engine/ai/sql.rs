@@ -480,7 +480,7 @@ fn ai_tokens_sensitive(sql: &str) -> bool {
 /// Inspect executable SQL, excluding literal data and ordinary comments.
 pub(crate) fn sql_calls_ai(sql: &str, mode: crate::sql_lex::SqlLexMode) -> bool {
     use crate::sql_lex::{segments, SqlSegmentKind};
-    if !ai_tokens_sensitive(sql) && !sql.contains("/*!") {
+    if !ai_tokens_sensitive(sql) && memchr::memmem::find(sql.as_bytes(), b"/*!").is_none() {
         return false;
     }
     let mut code = String::with_capacity(sql.len().min(4096));
@@ -516,7 +516,7 @@ pub(crate) fn sql_may_have_ai(sql: &str) -> bool {
             return true;
         }
     }
-    if !ai_tokens_sensitive(sql) && !sql.contains("/*!") {
+    if !ai_tokens_sensitive(sql) && memchr::memmem::find(sql.as_bytes(), b"/*!").is_none() {
         return false;
     }
     // Credential-bearing SQL remains sensitive when stored in a string, even

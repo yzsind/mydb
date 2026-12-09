@@ -5,6 +5,14 @@ pub(super) fn end(bytes: &[u8], pos: usize, backslash: bool) -> Option<usize> {
     scan(bytes, pos, backslash).map(|(end, _)| end)
 }
 
+pub(super) fn end_with_escape_info(
+    bytes: &[u8],
+    pos: usize,
+    backslash: bool,
+) -> Option<(usize, bool)> {
+    scan(bytes, pos, backslash)
+}
+
 /// The delimiter scan already proves whether decoding is necessary. Preserve
 /// that result so plain UTF-8 literals need only one scan and one owned copy.
 pub(super) fn literal(source: &str, start: usize, backslash: bool) -> Option<(String, usize)> {

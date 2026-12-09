@@ -289,7 +289,7 @@ pub(crate) fn warn_successful_source_syntax_with_mode(sql: &str, parser_mode_bit
     use sqlparser::dialect::MySqlDialect;
     use sqlparser::tokenizer::{Token, Tokenizer};
 
-    if sql.contains("/*!") {
+    if memchr::memmem::find(sql.as_bytes(), b"/*!").is_some() {
         let mode = crate::sql_lex::SqlLexMode::from_parser_bits(parser_mode_bits);
         for segment in
             crate::sql_lex::segments(sql, mode, crate::parser::MYSQL_VERSION_ID).flatten()
@@ -729,6 +729,26 @@ pub(crate) fn source_syntax_warning_scan_required(sql: &str, parser_mode_bits: u
     {
         return true;
     }
+    // A negative raw-byte filter is sufficient to prove that no warning
+    // marker occurs in syntax. Hits still use the quote-aware pass below,
+    // so marker-like payload data never forces the canonical tokenizer.
+    if sql.len() > 1024 {
+        let keyword_candidate = |word: &[u8]| {
+            memchr::memchr2_iter(word[0], word[0].to_ascii_uppercase(), bytes).any(|index| {
+                bytes
+                    .get(index..index + word.len())
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(word))
+            })
+        };
+        if memchr::memchr3(b'!', b':', b'&', bytes).is_none()
+            && memchr::memchr(b'|', bytes).is_none()
+            && !keyword_candidate(b"binary")
+            && !keyword_candidate(b"utf8")
+            && !keyword_candidate(b"macce")
+        {
+            return false;
+        }
+    }
     // One quote-aware pass. Bulk BLOB/VECTOR INSERTs can contain hundreds of
     // KiB of base64 or text literal bytes per statement. Searching that payload
     // four times for warning markers both wasted bandwidth and produced false
@@ -799,6 +819,12 @@ mod source_syntax_warning_prefilter_tests {
             "INSERT INTO t VALUES (FROM_BASE64('QklOQVJZIT09JiY='))"
         ));
         assert!(!scan("INSERT INTO t VALUES ('BINARY ! && || := UTF8MB3')"));
+        for payload in ["1234567890-中😀", "BINARY ! && || := UTF8MB3"] {
+            assert!(!scan(&format!(
+                "INSERT INTO t VALUES ('{}')",
+                payload.repeat(2048)
+            )));
+        }
     }
 
     #[test]
@@ -816,6 +842,7 @@ mod source_syntax_warning_prefilter_tests {
             "/* lead */ SELECT 1",
         ] {
             assert!(scan(sql), "warning candidate unexpectedly skipped: {sql}");
+            assert!(scan(&format!("{sql} {}", " ".repeat(2048))));
         }
     }
 }
@@ -2427,8 +2454,8 @@ fn text_shape_key_and_params(
         // Keep executable comments and optimizer hints on the exact parser
         // path: both can change semantics/plan shape while an ordinary
         // comment is safely normalized to whitespace.
-        || sql.contains("/*!")
-        || sql.contains("/*+")
+        || memchr::memmem::find(sql.as_bytes(), b"/*!").is_some()
+        || memchr::memmem::find(sql.as_bytes(), b"/*+").is_some()
         // The lightweight scanner deliberately admits only an unambiguous
         // ASCII subset. Escaped/non-ASCII string decoding remains owned by
         // the full parser, so a later spelling cannot alias a proven shape
@@ -2488,8 +2515,8 @@ const TEXT_DML_SHAPE_MAX_BYTES: usize = 4096;
 fn text_dml_digest_shape(sql: &str) -> Option<Arc<str>> {
     if sql.len() > TEXT_DML_SHAPE_MAX_BYTES
         || !bulk_dml_keyword_prefix(sql)
-        || sql.contains("/*!")
-        || sql.contains("/*+")
+        || memchr::memmem::find(sql.as_bytes(), b"/*!").is_some()
+        || memchr::memmem::find(sql.as_bytes(), b"/*+").is_some()
         || sql.as_bytes().iter().any(|byte| !byte.is_ascii())
     {
         return None;
@@ -2510,7 +2537,7 @@ pub(crate) fn has_non_trailing_statement_separator_with_mode(
     // An executable separator must also exist in the raw source.  Check this
     // before `PreparedSql` builds its segment map: bulk DML normally has no
     // semicolon, and memchr is sufficient to prove the answer in that case.
-    if !sql.as_bytes().contains(&b';') {
+    if memchr::memchr(b';', sql.as_bytes()).is_none() {
         return false;
     }
     // Most bulk statements contain semicolons only inside quoted values.
@@ -2599,8 +2626,8 @@ fn scan_literal_normalized_dml(
     // Cold-path parameter equality cannot protect later spellings of a hot
     // shape. Keep ambiguous literals/comments on the authoritative parser
     // path for both single statements and batches.
-    if sql.contains("/*!")
-        || sql.contains("/*+")
+    if memchr::memmem::find(sql.as_bytes(), b"/*!").is_some()
+        || memchr::memmem::find(sql.as_bytes(), b"/*+").is_some()
         || sql
             .as_bytes()
             .iter()
@@ -5563,8 +5590,8 @@ impl QueryEngine for StorageQueryEngine {
             // An exact parser-cache entry is also an authoritative zero-bind
             // template. Preserve literal provenance and keep diagnostics-rich
             // expressions on their ordinary statement path.
-            if sql.contains("/*+")
-                || sql.contains("/*!")
+            if memchr::memmem::find(sql.as_bytes(), b"/*+").is_some()
+                || memchr::memmem::find(sql.as_bytes(), b"/*!").is_some()
                 || source_syntax_warning_scan_required(sql, parser_mode_bits)
             {
                 return None;

@@ -2636,16 +2636,21 @@ where
     fn mark_busy(&mut self, command: &'static str, info: Option<String>) {
         self.stream.clear_waits();
         if let Some(handle) = &self.handle {
-            handle.mark_busy(
-                command,
-                info,
-                self.process_database.as_deref().unwrap_or(""),
-            );
+            let known_safe = info.as_deref().and_then(|sql| {
+                crate::engine::perf_events::process_text_safe_generation(&self.context, sql)
+            });
+            let database = self.process_database.as_deref().unwrap_or("");
+            if let Some(generation) = known_safe {
+                handle.mark_busy_known_safe(command, info, database, generation);
+            } else {
+                handle.mark_busy(command, info, database);
+            }
             self.stream.track_io = handle.process_statement() != 0;
         }
     }
 
     fn mark_idle(&mut self) {
+        self.context.statement_text_identity.borrow_mut().take();
         self.stream.clear_waits();
         if let Some(handle) = &self.handle {
             handle.mark_idle(self.process_database.as_deref().unwrap_or(""));
@@ -2908,7 +2913,10 @@ where
                     // before. The String allocation is unavoidable for
                     // observability; only the registry locking around
                     // it has been reduced.
-                    let sql_for_info = decode_session_sql(&self.context, sql_bytes)
+                    let decoded_sql = decode_session_sql(&self.context, sql_bytes);
+                    let sql_for_info = decoded_sql
+                        .as_ref()
+                        .cloned()
                         .unwrap_or_else(|_| String::from_utf8_lossy(sql_bytes).into_owned());
                     // Statement-level Com_* classification, at the single
                     // client COM_QUERY boundary — one bump per client
@@ -2935,7 +2943,7 @@ where
                         crate::engine::status_counters::SessionCounter::Queries,
                         1,
                     );
-                    self.handle_query(sql_bytes).await?;
+                    self.handle_query(decoded_sql).await?;
                 }
                 COM_STMT_PREPARE => {
                     self.context.refresh_cancel_generations();
@@ -4168,9 +4176,9 @@ where
         }
     }
 
-    async fn handle_query(&mut self, sql_bytes: &[u8]) -> io::Result<()> {
+    async fn handle_query(&mut self, decoded_sql: Result<String, QueryError>) -> io::Result<()> {
         self.context.xml_parameter_types = None;
-        let sql = match decode_session_sql(&self.context, sql_bytes) {
+        let sql = match decoded_sql {
             Ok(sql) => sql,
             Err(err) => return self.write_query_response(Err(err)).await,
         };
@@ -4184,7 +4192,9 @@ where
                 ))
                 .await;
         }
-        if !self.capabilities.has(CLIENT_MULTI_STATEMENTS) || !sql.as_bytes().contains(&b';') {
+        if !self.capabilities.has(CLIENT_MULTI_STATEMENTS)
+            || memchr::memchr(b';', sql.as_bytes()).is_none()
+        {
             return self.handle_single_query(sql).await;
         }
         let mode_bits = crate::engine::api::parse_temporal_sql_mode_bits(&self.context.sql_mode);
