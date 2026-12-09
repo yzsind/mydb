@@ -113,6 +113,38 @@ class BuildCacheTests(unittest.TestCase):
         path.write_text(path.read_text() + '\n# changed package inputs\n')
         self.assertNotEqual(cache_identity(self.root), original)
 
+    def test_vendored_build_scripts_do_not_rebuild_for_unrelated_package_files(self):
+        repository = Path(__file__).resolve().parent.parent
+        for package in ('mysql', 'mysql_common'):
+            with self.subTest(package=package):
+                vendor = self.root / 'vendor/local-dep'
+                script = (repository / 'vendor' / package / 'build.rs').read_text()
+                # Observe actual build-script execution without changing its
+                # declared inputs or Cargo output.
+                audit = ('let trace = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap())'
+                         '.join("execution-count");'
+                         'let count = std::fs::read_to_string(&trace).unwrap_or_default()'
+                         '.parse::<u32>().unwrap_or(0);'
+                         'std::fs::write(trace, (count + 1).to_string()).unwrap();')
+                (vendor / 'build.rs').write_text(script.replace('fn main() {', 'fn main() {' + audit))
+                (vendor / 'src/lib.rs').write_text('pub const VALUE: u32 = 41;\n')
+                if package == 'mysql_common':
+                    (vendor / 'build_test_libs.rs').write_text(
+                        (repository / 'vendor/mysql_common/build_test_libs.rs').read_text())
+                self.build()
+                traces = list((self.target / 'debug/build').glob('local-dep-*/out/execution-count'))
+                before = {p: p.read_text() for p in traces}
+                self.assertTrue(before)
+                (vendor / 'README.md').write_text('Unrelated documentation changed.\n')
+                self.assertTrue(all(a['fresh'] for a in self.build()))
+                self.assertEqual({p: p.read_text() for p in traces}, before)
+                # Rust source is still compiled and linked when its bytes change.
+                (vendor / 'src/lib.rs').write_text('pub const VALUE: u32 = 42;\n')
+                self.assertTrue(any(not a['fresh'] for a in self.build()))
+                self.assertEqual({p: p.read_text() for p in traces}, before)
+                self.assertEqual(subprocess.check_output(
+                    [str(self.target / 'debug/cache-fixture')], text=True).strip(), '42')
+
     def test_added_deleted_and_renamed_files_invalidate_directory_stamps(self):
         prepare(self.root, self.target)
         before = source_state(self.root)
