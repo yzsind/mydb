@@ -23,6 +23,7 @@ Parses text records in bulk from a server-side file or a client LOCAL stream and
 
 ## Behavior and Limitations
 
+- DATA and XML use the same `[database.]table` naming rules, including separately quoted components, Unicode identifiers, and double-quoted identifiers under `ANSI_QUOTES`. Names with more than two components are rejected before importing data.
 - Non-LOCAL paths reside on the server, require the FILE privilege, and are restricted by `secure_file_priv`; LOCAL data is uploaded over the protocol and controlled by client capability negotiation.
 - `REPLACE` and `IGNORE` handle conflicts with replace or warning-and-skip semantics, respectively.
 - Fields and SET expressions go through type conversion, DEFAULT, generated columns, CHECK, foreign keys, and triggers.

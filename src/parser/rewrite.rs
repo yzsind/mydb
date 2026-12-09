@@ -903,6 +903,9 @@ pub(super) fn strip_create_index_visibility(
 /// operations preserve sibling actions, quoting, comments, ALGORITHM and LOCK.
 fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError> {
     use crate::sql_lex::{SqlTokenCursor, SqlTokenKind, StructuralCursor};
+    fn word_is(word: &(crate::sql_lex::SqlToken, String), value: &str) -> bool {
+        word.0.kind == SqlTokenKind::Word && word.1.eq_ignore_ascii_case(value)
+    }
     let mode = crate::sql_lex::SqlLexMode::from_parser_bits(current_parser_sql_mode_bits());
     let tokens = |text: &str| {
         let mut cursor = SqlTokenCursor::new(text, mode, MYSQL_VERSION_ID);
@@ -918,10 +921,7 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         Ok::<_, ParseError>(out)
     };
     let head = tokens(sql)?;
-    if head.len() < 4
-        || !head[0].1.eq_ignore_ascii_case("ALTER")
-        || !head[1].1.eq_ignore_ascii_case("TABLE")
-    {
+    if head.len() < 4 || !word_is(&head[0], "ALTER") || !word_is(&head[1], "TABLE") {
         return Ok(None);
     }
     let mut end = 3;
@@ -982,26 +982,18 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
     for clause in &clauses {
         let words = tokens(clause)?;
         let is_check = words.len() >= 2
-            && (words[0].1.eq_ignore_ascii_case("ALTER")
-                || words[0].1.eq_ignore_ascii_case("DROP"))
-            && (words[1].1.eq_ignore_ascii_case("CHECK")
-                || (words[0].1.eq_ignore_ascii_case("ALTER")
-                    && words[1].1.eq_ignore_ascii_case("CONSTRAINT"))
-                || (words[0].1.eq_ignore_ascii_case("ALTER")
-                    && words[1].1.eq_ignore_ascii_case("INDEX")));
-        let is_convert = words.first().is_some_and(|word| {
-            word.0.kind == SqlTokenKind::Word && word.1.eq_ignore_ascii_case("CONVERT")
-        });
-        let rename_index = words.len() >= 2
-            && words[0].1.eq_ignore_ascii_case("RENAME")
-            && words[1].1.eq_ignore_ascii_case("INDEX");
-        let visibility = words
-            .first()
-            .is_some_and(|word| word.1.eq_ignore_ascii_case("ALTER"))
-            && words.iter().any(|word| word.1.eq_ignore_ascii_case("SET"))
-            && words.last().is_some_and(|word| {
-                word.1.eq_ignore_ascii_case("VISIBLE") || word.1.eq_ignore_ascii_case("INVISIBLE")
-            });
+            && (word_is(&words[0], "ALTER") || word_is(&words[0], "DROP"))
+            && (word_is(&words[1], "CHECK")
+                || (word_is(&words[0], "ALTER") && word_is(&words[1], "CONSTRAINT"))
+                || (word_is(&words[0], "ALTER") && word_is(&words[1], "INDEX")));
+        let is_convert = words.first().is_some_and(|word| word_is(word, "CONVERT"));
+        let rename_index =
+            words.len() >= 2 && word_is(&words[0], "RENAME") && word_is(&words[1], "INDEX");
+        let visibility = words.first().is_some_and(|word| word_is(word, "ALTER"))
+            && words.iter().any(|word| word_is(word, "SET"))
+            && words
+                .last()
+                .is_some_and(|word| word_is(word, "VISIBLE") || word_is(word, "INVISIBLE"));
         has_manual |= is_check || is_convert || rename_index || visibility;
         parts.push((words, is_check, is_convert));
     }
@@ -1029,36 +1021,30 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
     let mut seen_lock = false;
     for (clause, (words, is_check, is_convert)) in clauses.iter().zip(parts) {
         if words.len() == 5
-            && words[0].1.eq_ignore_ascii_case("RENAME")
-            && words[1].1.eq_ignore_ascii_case("INDEX")
-            && words[3].1.eq_ignore_ascii_case("TO")
+            && word_is(&words[0], "RENAME")
+            && word_is(&words[1], "INDEX")
+            && word_is(&words[3], "TO")
         {
             result.actions.push(AlterAction::RenameIndex {
-                old_name: words[2].1.clone(),
-                new_name: words[4].1.clone(),
+                old_name: parse_single_identifier(&clause[words[2].0.span.clone()])?,
+                new_name: parse_single_identifier(&clause[words[4].0.span.clone()])?,
             });
-        } else if words
-            .first()
-            .is_some_and(|word| word.1.eq_ignore_ascii_case("ALTER"))
-            && words.iter().any(|word| word.1.eq_ignore_ascii_case("SET"))
-            && words.last().is_some_and(|word| {
-                word.1.eq_ignore_ascii_case("VISIBLE") || word.1.eq_ignore_ascii_case("INVISIBLE")
-            })
+        } else if words.first().is_some_and(|word| word_is(word, "ALTER"))
+            && words.iter().any(|word| word_is(word, "SET"))
+            && words
+                .last()
+                .is_some_and(|word| word_is(word, "VISIBLE") || word_is(word, "INVISIBLE"))
         {
-            let column = usize::from(
-                words
-                    .get(1)
-                    .is_some_and(|word| word.1.eq_ignore_ascii_case("COLUMN")),
-            ) + 1;
-            if words.len() != column + 3 || !words[column + 1].1.eq_ignore_ascii_case("SET") {
+            let column = usize::from(words.get(1).is_some_and(|word| word_is(word, "COLUMN"))) + 1;
+            if words.len() != column + 3 || !word_is(&words[column + 1], "SET") {
                 return Err(parse_error_full_span(
                     sql,
                     "ALTER [COLUMN] expects column SET VISIBLE or INVISIBLE",
                 ));
             }
             result.actions.push(AlterAction::SetColumnVisibility {
-                column: words[column].1.clone(),
-                invisible: words[column + 2].1.eq_ignore_ascii_case("INVISIBLE"),
+                column: parse_single_identifier(&clause[words[column].0.span.clone()])?,
+                invisible: word_is(&words[column + 2], "INVISIBLE"),
             });
         } else if is_convert {
             let keyword = |position: usize, value: &str| {
@@ -1108,10 +1094,9 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
             result
                 .actions
                 .push(AlterAction::ConvertToCharset { charset, collation });
-        } else if is_check && words[1].1.eq_ignore_ascii_case("INDEX") {
+        } else if is_check && word_is(&words[1], "INDEX") {
             if words.len() != 4
-                || !(words[3].1.eq_ignore_ascii_case("VISIBLE")
-                    || words[3].1.eq_ignore_ascii_case("INVISIBLE"))
+                || !(word_is(&words[3], "VISIBLE") || word_is(&words[3], "INVISIBLE"))
             {
                 return Err(parse_error_full_span(
                     sql,
@@ -1119,15 +1104,14 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
                 ));
             }
             result.actions.push(AlterAction::AlterIndexVisibility {
-                name: words[2].1.clone(),
-                visible: words[3].1.eq_ignore_ascii_case("VISIBLE"),
+                name: parse_single_identifier(&clause[words[2].0.span.clone()])?,
+                visible: word_is(&words[3], "VISIBLE"),
             });
-        } else if is_check && words[0].1.eq_ignore_ascii_case("DROP") {
+        } else if is_check && word_is(&words[0], "DROP") {
             let (name, if_exists) = match words.as_slice() {
                 [_, _, name] => (name, false),
                 [_, _, if_word, exists, name]
-                    if if_word.1.eq_ignore_ascii_case("IF")
-                        && exists.1.eq_ignore_ascii_case("EXISTS") =>
+                    if word_is(if_word, "IF") && word_is(exists, "EXISTS") =>
                 {
                     (name, true)
                 }
@@ -1154,10 +1138,9 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
             });
         } else if is_check {
             let enforced = match words.as_slice() {
-                [_, _, _, enforced] if enforced.1.eq_ignore_ascii_case("ENFORCED") => true,
+                [_, _, _, enforced] if word_is(enforced, "ENFORCED") => true,
                 [_, _, _, not, enforced]
-                    if not.1.eq_ignore_ascii_case("NOT")
-                        && enforced.1.eq_ignore_ascii_case("ENFORCED") =>
+                    if word_is(not, "NOT") && word_is(enforced, "ENFORCED") =>
                 {
                     false
                 }
@@ -1178,7 +1161,7 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
                 ));
             }
             result.actions.push(AlterAction::AlterCheck {
-                name: words[2].1.clone(),
+                name: parse_single_identifier(&clause[words[2].0.span.clone()])?,
                 enforced,
             });
         } else {
@@ -1189,20 +1172,14 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
             };
             result.actions.extend(other.actions);
             result.partition_actions.extend(other.partition_actions);
-            if words
-                .first()
-                .is_some_and(|t| t.1.eq_ignore_ascii_case("ALGORITHM"))
-            {
+            if words.first().is_some_and(|t| word_is(t, "ALGORITHM")) {
                 if seen_algorithm {
                     return Err(parse_error_full_span(sql, "duplicate ALGORITHM clause"));
                 }
                 seen_algorithm = true;
                 result.algorithm = other.algorithm;
             }
-            if words
-                .first()
-                .is_some_and(|t| t.1.eq_ignore_ascii_case("LOCK"))
-            {
+            if words.first().is_some_and(|t| word_is(t, "LOCK")) {
                 if seen_lock {
                     return Err(parse_error_full_span(sql, "duplicate LOCK clause"));
                 }
@@ -1241,21 +1218,15 @@ pub(super) fn parse_manual_alter_table_check_statement(
     {
         return Ok(None);
     }
-    let (table, table_end) = if parts.get(3) == Some(&".") && parts.len() >= 5 {
-        (
-            format!(
-                "{}.{}",
-                unquote_identifier(parts[2]),
-                unquote_identifier(parts[4])
-            ),
-            4,
-        )
-    } else {
-        (unquote_identifier(parts[2]), 2)
-    };
+    let (table, name_end) = parse_catalog_name_at(trimmed, tokens[2].span.start)?;
+    let table = table.to_string();
+    let table_end = tokens
+        .iter()
+        .position(|token| token.span.end == name_end)
+        .ok_or_else(|| parse_error_full_span(sql, "expected [database.]object"))?;
     let tail = trimmed[tokens[table_end].span.end..].trim_start();
-    if table_end == 4 {
-        parts.drain(3..5);
+    if table_end > 2 {
+        parts.drain(3..=table_end);
     }
     if parts.len() == 8
         && parts[3].eq_ignore_ascii_case("RENAME")
@@ -5383,79 +5354,37 @@ pub(super) fn rewrite_returning_with_aliases(
     let Some(ret_end) = returning_end else {
         return Ok(std::borrow::Cow::Borrowed(sql));
     };
-    let mut pos = ret_end;
-    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    if !returning_keyword_at(bytes, pos, b"with") {
+    let mut cursor = GrammarCursor::new(&sql[ret_end..]);
+    if !cursor.keyword(b"WITH")? {
         return Ok(std::borrow::Cow::Borrowed(sql));
     }
-    pos += 4;
-    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    if bytes.get(pos) != Some(&b'(') {
-        return Err(parse_error_at_zero(
-            "RETURNING WITH requires parenthesized OLD/NEW aliases",
-        ));
-    }
-    let open = pos;
-    pos += 1;
-    let mut inner_quote = None;
-    let mut close = None;
-    while pos < bytes.len() {
-        let b = bytes[pos];
-        if let Some(q) = inner_quote {
-            if b == q {
-                inner_quote = None;
-            }
-        } else if matches!(b, b'"' | b'`') {
-            inner_quote = Some(b);
-        } else if b == b')' {
-            close = Some(pos);
-            break;
-        }
-        pos += 1;
-    }
-    let close = close.ok_or_else(|| parse_error_at_zero("unterminated RETURNING WITH clause"))?;
-    let body = &sql[open + 1..close];
+    cursor.expect_symbol(b'(')?;
     let mut markers = Vec::new();
-    for spec in body.split(',') {
-        let words: Vec<&str> = spec.split_whitespace().collect();
-        if words.len() != 3 || !words[1].eq_ignore_ascii_case("as") {
-            return Err(parse_error_at_zero(
-                "RETURNING WITH entries must be OLD AS alias or NEW AS alias",
-            ));
+    loop {
+        let old = cursor.keyword(b"OLD")?;
+        if !old {
+            cursor.expect_keyword(b"NEW")?;
         }
-        let kind = if words[0].eq_ignore_ascii_case("old") {
-            "old"
-        } else if words[0].eq_ignore_ascii_case("new") {
-            "new"
+        cursor.expect_keyword(b"AS")?;
+        let alias = cursor.identifier()?;
+        let extension = if old {
+            extensions::Extension::ReturningOld(alias)
         } else {
-            return Err(parse_error_at_zero(
-                "RETURNING WITH accepts only OLD and NEW",
-            ));
-        };
-        let alias = words[2].trim_matches(['`', '"']);
-        if alias.is_empty() {
-            return Err(parse_error_at_zero("RETURNING WITH alias cannot be empty"));
-        }
-        let extension = if kind == "old" {
-            extensions::Extension::ReturningOld(alias.to_owned())
-        } else {
-            extensions::Extension::ReturningNew(alias.to_owned())
+            extensions::Extension::ReturningNew(alias)
         };
         let marker = extensions::register(sql, extension);
         markers.push(format!("NULL AS {marker}"));
+        if !cursor.symbol(b',')? {
+            break;
+        }
     }
-    if markers.is_empty() {
-        return Err(parse_error_at_zero("RETURNING WITH cannot be empty"));
-    }
+    cursor.expect_symbol(b')')?;
+    let aliases_end = ret_end + cursor.position();
     let replacement = format!(" {}, ", markers.join(", "));
     rewrite_source_edits(
         sql,
         &[TextEdit {
-            range: ret_end..close + 1,
+            range: ret_end..aliases_end,
             replacement: &replacement,
         }],
     )

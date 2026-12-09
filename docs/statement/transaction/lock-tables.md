@@ -15,6 +15,7 @@ Declares explicit table locks and access modes for the current session.
 
 ## Behavior and Limitations
 
+- Table names use `[database.]table`, with each component quoted independently when needed (for example, `` `app`.`orders` ``). Unqualified names use the current database. String literals and names with more than two components are rejected.
 - Each declared alias serves as the accessible name while the lock is held; access to objects that are not locked is rejected according to the explicit lock rules.
 - READ permits reads; WRITE permits writes from this session and excludes conflicting access.
 - LOCK TABLES implicitly commits the existing transaction and replaces earlier explicit table locks. Locks are released by UNLOCK TABLES, a new explicit transaction boundary, or connection cleanup.
@@ -29,6 +30,8 @@ While held, an undeclared table access returns 1100; writing under a READ lock r
 
 ```sql
 LOCK TABLES customer READ, orders AS o WRITE;
+LOCK TABLES `app`.`orders` AS o WRITE;
+UNLOCK TABLES;
 ```
 
 ## See Also

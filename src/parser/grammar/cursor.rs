@@ -4,14 +4,14 @@ use super::super::{
 use crate::sql_lex::{SqlLexMode, SqlToken, SqlTokenCursor, SqlTokenKind};
 
 /// Grammar operations preserve token kind, quote identity and byte positions.
-pub(super) struct Cursor<'a> {
+pub(in crate::parser) struct Cursor<'a> {
     sql: &'a str,
     tokens: SqlTokenCursor<'a>,
     position: usize,
 }
 
 impl<'a> Cursor<'a> {
-    pub(super) fn new(sql: &'a str) -> Self {
+    pub(in crate::parser) fn new(sql: &'a str) -> Self {
         Self {
             sql,
             position: 0,
@@ -23,7 +23,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    pub(super) fn next(&mut self) -> Result<Option<SqlToken>, ParseError> {
+    pub(in crate::parser) fn next(&mut self) -> Result<Option<SqlToken>, ParseError> {
         let token = self
             .tokens
             .next()
@@ -34,14 +34,14 @@ impl<'a> Cursor<'a> {
         Ok(token)
     }
 
-    pub(super) fn peek(&mut self) -> Result<Option<SqlToken>, ParseError> {
+    pub(in crate::parser) fn peek(&mut self) -> Result<Option<SqlToken>, ParseError> {
         self.tokens
             .peek()
             .map(|token| token.cloned())
             .map_err(|err| parse_lex_error(self.sql, err))
     }
 
-    pub(super) fn keyword(&mut self, word: &[u8]) -> Result<bool, ParseError> {
+    pub(in crate::parser) fn keyword(&mut self, word: &[u8]) -> Result<bool, ParseError> {
         let token = self
             .tokens
             .eat_keyword_token(word)
@@ -52,7 +52,7 @@ impl<'a> Cursor<'a> {
         Ok(token.is_some())
     }
 
-    pub(super) fn expect_keyword(&mut self, word: &[u8]) -> Result<(), ParseError> {
+    pub(in crate::parser) fn expect_keyword(&mut self, word: &[u8]) -> Result<(), ParseError> {
         if self.keyword(word)? {
             Ok(())
         } else {
@@ -60,7 +60,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    pub(super) fn symbol(&mut self, symbol: u8) -> Result<bool, ParseError> {
+    pub(in crate::parser) fn symbol(&mut self, symbol: u8) -> Result<bool, ParseError> {
         if self
             .peek()?
             .is_some_and(|token| token.kind == SqlTokenKind::Symbol(symbol))
@@ -72,10 +72,10 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    pub(super) fn source(&self) -> &'a str {
+    pub(in crate::parser) fn source(&self) -> &'a str {
         self.sql
     }
-    pub(super) fn quoted_text(&self, token: &SqlToken) -> Result<String, ParseError> {
+    pub(in crate::parser) fn quoted_text(&self, token: &SqlToken) -> Result<String, ParseError> {
         self.tokens.decoded_quoted_text(token).ok_or_else(|| {
             ParseError::new(
                 self.sql,
@@ -88,13 +88,13 @@ impl<'a> Cursor<'a> {
             )
         })
     }
-    pub(super) fn position(&self) -> usize {
+    pub(in crate::parser) fn position(&self) -> usize {
         self.position
     }
-    pub(super) fn text(&self, token: &SqlToken) -> &'a str {
+    pub(in crate::parser) fn text(&self, token: &SqlToken) -> &'a str {
         self.tokens.token_text(token)
     }
-    pub(super) fn expect_symbol(&mut self, symbol: u8) -> Result<(), ParseError> {
+    pub(in crate::parser) fn expect_symbol(&mut self, symbol: u8) -> Result<(), ParseError> {
         if self.symbol(symbol)? {
             Ok(())
         } else {
@@ -102,7 +102,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    pub(super) fn expected(&mut self, expected: &str) -> ParseError {
+    pub(in crate::parser) fn expected(&mut self, expected: &str) -> ParseError {
         let token = self.peek().ok().flatten();
         let span = token.map_or(
             Span {
@@ -124,6 +124,32 @@ impl<'a> Cursor<'a> {
 
     fn name(&mut self, strings: bool) -> Result<String, ParseError> {
         let token = self.peek()?.ok_or_else(|| self.expected("identifier"))?;
+        if token.kind == SqlTokenKind::Number && !strings {
+            // The lightweight cursor groups digit-leading spellings as numbers.
+            // Ask the expression grammar only on this uncommon path, so 1abc
+            // and 1e remain names while 123, 1e3 and 0xff remain literals.
+            let start = token.span.start;
+            let end = self.sql[start..]
+                .char_indices()
+                .take_while(|(_, ch)| {
+                    super::super::is_ident_char(*ch) || (!ch.is_ascii() && !ch.is_whitespace())
+                })
+                .map(|(offset, ch)| start + offset + ch.len_utf8())
+                .last()
+                .unwrap_or(start);
+            let super::super::Expr::Identifier(name) =
+                super::super::parse_expr_fragment(&self.sql[start..end])?
+            else {
+                return Err(self.expected("identifier"));
+            };
+            while self.position < end {
+                self.next()?.ok_or_else(|| self.expected("identifier"))?;
+            }
+            if self.position != end {
+                return Err(self.expected("identifier"));
+            }
+            return Ok(name);
+        }
         let name = match token.kind {
             SqlTokenKind::Word => {
                 let name = self.tokens.token_text(&token);
@@ -144,13 +170,13 @@ impl<'a> Cursor<'a> {
             _ => return Err(self.expected("identifier")),
         };
         self.next()?;
-        if name.is_empty() && !strings {
+        if !strings && (name.is_empty() || name.contains('\0')) {
             return Err(self.expected("nonempty identifier"));
         }
         Ok(name)
     }
 
-    pub(super) fn account_text(&mut self) -> Result<String, ParseError> {
+    pub(in crate::parser) fn account_text(&mut self) -> Result<String, ParseError> {
         if let Some(token) = self.peek()? {
             if token.kind == SqlTokenKind::Number {
                 self.next()?;
@@ -160,34 +186,24 @@ impl<'a> Cursor<'a> {
         self.name(true)
     }
 
-    pub(super) fn identifier(&mut self) -> Result<String, ParseError> {
+    pub(in crate::parser) fn identifier(&mut self) -> Result<String, ParseError> {
         self.name(false)
     }
 
-    pub(super) fn qualified_name(&mut self) -> Result<super::super::QualifiedName, ParseError> {
-        let start = self
-            .peek()?
-            .map_or(self.sql.len(), |token| token.span.start);
-        let first = self.identifier()?;
-        let (database, object) = if self.symbol(b'.')? {
-            (Some(first), self.identifier()?)
-        } else {
-            (None, first)
-        };
-        super::super::QualifiedName::new(database, object).map_err(|message| {
-            ParseError::new(
-                self.sql,
-                Span {
-                    start,
-                    end: self.position,
-                },
-                message,
-                Vec::new(),
-            )
-        })
+    pub(in crate::parser) fn qualified_name(
+        &mut self,
+    ) -> Result<super::super::QualifiedName, ParseError> {
+        let (name, end) = super::super::parse_catalog_name_at(self.sql, self.position)?;
+        while self.position < end {
+            self.next()?.ok_or_else(|| self.expected("object name"))?;
+        }
+        if self.position != end {
+            return Err(self.expected("[database.]object"));
+        }
+        Ok(name)
     }
 
-    pub(super) fn account(&mut self) -> Result<AccountIdent, ParseError> {
+    pub(in crate::parser) fn account(&mut self) -> Result<AccountIdent, ParseError> {
         let user = self.name(true)?;
         let host = if self.symbol(b'@')? {
             self.name(true)?
@@ -197,7 +213,7 @@ impl<'a> Cursor<'a> {
         Ok(AccountIdent { user, host })
     }
 
-    pub(super) fn accounts(&mut self) -> Result<Vec<AccountIdent>, ParseError> {
+    pub(in crate::parser) fn accounts(&mut self) -> Result<Vec<AccountIdent>, ParseError> {
         let mut accounts = vec![self.account()?];
         while self.symbol(b',')? {
             accounts.push(self.account()?);
@@ -205,7 +221,7 @@ impl<'a> Cursor<'a> {
         Ok(accounts)
     }
 
-    pub(super) fn finish(&mut self) -> Result<(), ParseError> {
+    pub(in crate::parser) fn finish(&mut self) -> Result<(), ParseError> {
         let _ = self.symbol(b';')?;
         if self.peek()?.is_some() {
             Err(self.expected("end of statement"))
