@@ -5,7 +5,7 @@
 //! module coalesces statement-completion notifications and performs allocator
 //! relief on one background thread, never on the client response path.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 thread_local! {
@@ -42,6 +42,11 @@ const MIN_HEADROOM_RECLAIM_PEAK_BYTES: usize = 8 * 1024 * 1024;
 /// owner has dropped. Arm the existing next-statement footprint check so a
 /// sequential client regains the executor headroom before starting more work.
 const LONG_STATEMENT_RECLAIM_THRESHOLD: Duration = Duration::from_millis(50);
+/// Even when the process is below the executor headroom floor, a long
+/// statement can leave allocator arenas resident. Collect once the footprint
+/// has grown by this much since the last collection, so repeated analytical
+/// statements cannot accumulate freelist pages indefinitely.
+const LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES: u64 = 16 * 1024 * 1024;
 /// Re-sample OS pressure after at most this much newly admitted resident
 /// memory. This bounds drift from file-cache/runtime growth without putting a
 /// `/proc` read on every container push.
@@ -739,19 +744,32 @@ fn reclaim_statement_headroom_if_requested() {
     );
     let executor_target =
         crate::engine::executor::mem_budget::executor_memory_target_bytes() as u64;
-    if should_reclaim_statement_headroom(current, memory_target, executor_target) {
-        let previous = LAST_STATEMENT_RECLAIM
-            .lock()
-            .ok()
-            .and_then(|last| last.map(|(at, pressure)| (at.elapsed(), pressure)));
+    let previous = LAST_STATEMENT_RECLAIM
+        .lock()
+        .ok()
+        .and_then(|last| last.map(|(at, pressure)| (at.elapsed(), pressure)));
+    let long_statement = reasons & RECLAIM_LONG_STATEMENT != 0;
+    let pressure_triggered =
+        should_reclaim_statement_headroom(current, memory_target, executor_target);
+    let long_statement_triggered =
+        long_statement && long_statement_growth_reached(current, previous.map(|(_, p)| p));
+    if pressure_triggered {
         if coalesce_time_only_reclaim(reasons, current, memory_target, previous) {
             return;
         }
-        let released = reclaim_using(release_allocator_cached_memory);
-        if let Ok(mut last) = LAST_STATEMENT_RECLAIM.lock() {
-            *last = Some((Instant::now(), current.saturating_sub(released)));
-        }
+    } else if !long_statement_triggered {
+        return;
     }
+    let released = reclaim_using(release_allocator_cached_memory);
+    if let Ok(mut last) = LAST_STATEMENT_RECLAIM.lock() {
+        *last = Some((Instant::now(), current.saturating_sub(released)));
+    }
+}
+
+fn long_statement_growth_reached(current: u64, previous: Option<u64>) -> bool {
+    previous.map_or(true, |pressure| {
+        current.saturating_sub(pressure) >= LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES
+    })
 }
 
 /// Latency alone does not prove allocator retention. Under stable pressure,
@@ -921,7 +939,10 @@ pub(crate) fn try_reserve_process_headroom(
             crate::error::catalog::ER_OUTOFMEMORY,
             format!(
                 "process memory pressure limit exceeded: tried to allocate {} bytes, used {} / {}{}",
-                bytes, used, effective, pressure_error_breakdown()
+                bytes,
+                used,
+                effective,
+                pressure_error_breakdown()
             ),
         ));
     };
@@ -1652,7 +1673,16 @@ fn read_cgroup_u64(path: &std::path::Path) -> Option<u64> {
 }
 
 fn try_reclaim() {
-    if !above_trigger() || ACTIVE_STATEMENTS.load(Ordering::Acquire) != 0 {
+    if ACTIVE_STATEMENTS.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    // A long statement can leave allocator arenas resident even when the
+    // process is still below the headroom floor. Drain that hint on the idle
+    // path, where allocator collection cannot add latency to a client request.
+    if HEADROOM_RECLAIM_PENDING.load(Ordering::Acquire) != 0 {
+        reclaim_statement_headroom_if_requested();
+    }
+    if !above_trigger() {
         return;
     }
     reclaim_using(release_allocator_cached_memory);
@@ -1829,7 +1859,7 @@ fn allocator_pressure_relief() -> bool {
             count: *mut libc::c_uint,
         ) -> libc::c_int;
         fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t)
-            -> libc::size_t;
+        -> libc::size_t;
     }
     // SAFETY: for the current task, malloc_get_all_zones may use a null memory
     // reader and returns an allocator-owned array of registered zone addresses.
@@ -2102,6 +2132,26 @@ mod tests {
     }
 
     #[test]
+    fn long_statement_growth_gate_allows_first_collection_and_bounded_rechecks() {
+        assert!(long_statement_growth_reached(
+            LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES,
+            None
+        ));
+        assert!(!long_statement_growth_reached(
+            LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES - 1,
+            Some(0)
+        ));
+        assert!(long_statement_growth_reached(
+            LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES,
+            Some(0)
+        ));
+        assert!(!long_statement_growth_reached(
+            LONG_STATEMENT_RECLAIM_MIN_GROWTH_BYTES - 1,
+            Some(64 * 1024 * 1024)
+        ));
+    }
+
+    #[test]
     fn substantial_query_peak_arms_headroom_check() {
         let executor = 512 * 1024 * 1024;
         assert!(!should_request_headroom_reclaim(15 * 1024 * 1024, executor));
@@ -2188,9 +2238,12 @@ mod tests {
 
     #[test]
     fn cgroup_pressure_excludes_reclaimable_slab_and_keeps_pinned_pages() {
-        assert_eq!(parse_cgroup_reclaimable_bytes(
-            "file 1000\nshmem 100\nfile_dirty 200\nfile_writeback 100\nslab_reclaimable 150\nslab_unreclaimable 250\nanon 9000\n"
-        ), Some(750));
+        assert_eq!(
+            parse_cgroup_reclaimable_bytes(
+                "file 1000\nshmem 100\nfile_dirty 200\nfile_writeback 100\nslab_reclaimable 150\nslab_unreclaimable 250\nanon 9000\n"
+            ),
+            Some(750)
+        );
         assert_eq!(
             parse_cgroup_reclaimable_bytes("total_inactive_file 400\ntotal_slab_reclaimable 100\n"),
             Some(500)
