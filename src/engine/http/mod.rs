@@ -63,7 +63,7 @@ pub(crate) fn is_function(name: &str) -> bool {
 }
 /// Conservative allocation-free scheduling hint; authoritative checks use ASTs.
 pub(crate) fn mentions(sql: &str) -> bool {
-    if sql.contains("/*!") {
+    if memchr::memmem::find(sql.as_bytes(), b"/*!").is_some() {
         for segment in crate::sql_lex::segments(sql, Default::default(), u32::MAX).flatten() {
             if let crate::sql_lex::SqlSegmentKind::ExecutableComment { body, .. } = segment.kind {
                 // A function name can end at the comment boundary and its arguments

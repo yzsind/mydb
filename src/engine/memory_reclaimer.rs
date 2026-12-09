@@ -1517,21 +1517,37 @@ fn cache_pressure_preflights_compulsory_growth_but_credits_raw_cache_migration()
 /// Whether admitting a forthcoming bulk allocation would consume the
 /// configured resident-memory headroom.
 ///
-/// On Linux this uses the containing cgroup's `memory.current`, so clean file
-/// pages and allocator-retained arenas are considered alongside live engine
-/// allocations. Callers use the result only to reclaim optional state (for
-/// example, clean buffer-pool frames) before acquiring their governed work
-/// reservation; it must not alter a physical query plan.
+/// On Linux, discount reclaimable file cache and slab from `memory.current`,
+/// as physical allocation admission does. Bulk writes can hold both an engine
+/// buffer and its clean filesystem copy; counting both forced offline index
+/// builds to flush and evict the entire buffer pool despite ample headroom.
+/// Anonymous arenas, shmem, dirty/writeback pages and the requested allocation
+/// still count. This is optional pre-reclaim, not a change to hard admission,
+/// controlled-memory reservations or physical query plans.
 pub(crate) fn bulk_allocation_pressure_reclaim_bytes(
     requested_bytes: usize,
     limit_pct: u64,
 ) -> usize {
-    let Some(current) = current_pressure_footprint_bytes() else {
+    #[cfg(target_os = "linux")]
+    let cgroup = current_linux_cgroup_memory_bytes().map(|current| {
+        (
+            current,
+            current_linux_cgroup_reclaimable_bytes().unwrap_or(0),
+        )
+    });
+    #[cfg(not(target_os = "linux"))]
+    let cgroup = None;
+    // Only subtract cgroup cache from a cgroup footprint. If the controller
+    // cannot be read, retain the private-footprint fallback on every platform.
+    let Some((current, reclaimable)) =
+        cgroup.or_else(|| current_private_footprint_bytes().map(|current| (current, 0)))
+    else {
         return 0;
     };
     let target = crate::engine::executor::mem_budget::memory_target_bytes() as u64;
     bulk_allocation_pressure_reclaim_bytes_for_values(
         current,
+        reclaimable,
         requested_bytes.min(u64::MAX as usize) as u64,
         target,
         limit_pct,
@@ -1542,6 +1558,7 @@ pub(crate) fn bulk_allocation_pressure_reclaim_bytes(
 #[inline]
 fn bulk_allocation_pressure_reclaim_bytes_for_values(
     current: u64,
+    reclaimable: u64,
     requested: u64,
     target: u64,
     limit_pct: u64,
@@ -1550,6 +1567,7 @@ fn bulk_allocation_pressure_reclaim_bytes_for_values(
         return 0;
     }
     current
+        .saturating_sub(reclaimable)
         .saturating_add(requested)
         .saturating_sub(target.saturating_mul(limit_pct.min(100)) / 100)
 }
@@ -2148,16 +2166,33 @@ mod tests {
     fn bulk_allocation_pressure_preserves_requested_headroom() {
         let gib = 1024 * 1024 * 1024u64;
         assert_eq!(
-            bulk_allocation_pressure_reclaim_bytes_for_values(7 * gib, gib, 10 * gib, 85,),
+            bulk_allocation_pressure_reclaim_bytes_for_values(7 * gib, 0, gib, 10 * gib, 85,),
             0
         );
         assert_eq!(
-            bulk_allocation_pressure_reclaim_bytes_for_values(8 * gib, gib, 10 * gib, 85,),
+            bulk_allocation_pressure_reclaim_bytes_for_values(8 * gib, 0, gib, 10 * gib, 85,),
             gib / 2
         );
         assert_eq!(
-            bulk_allocation_pressure_reclaim_bytes_for_values(8 * gib, gib, 0, 85,),
+            bulk_allocation_pressure_reclaim_bytes_for_values(8 * gib, 0, gib, 0, 85,),
             0
+        );
+    }
+
+    #[test]
+    fn bulk_allocation_does_not_flush_dirty_buffers_for_clean_kernel_cache() {
+        let gib = 1024 * 1024 * 1024u64;
+        // A bulk writer keeps both engine buffers and clean filesystem pages.
+        // The kernel can retire the latter without writing/evicting the former.
+        assert_eq!(
+            bulk_allocation_pressure_reclaim_bytes_for_values(9 * gib, 4 * gib, gib, 10 * gib, 85,),
+            0,
+        );
+        // Shared, dirty and writeback file pages still consume headroom.
+        let clean = reclaimable_file_bytes(4 * gib, gib, gib, gib);
+        assert_eq!(
+            bulk_allocation_pressure_reclaim_bytes_for_values(9 * gib, clean, gib, 10 * gib, 85,),
+            gib / 2,
         );
     }
 

@@ -184,6 +184,10 @@ clamped to 1 MiB–4 GiB per cache. Byte pressure evicts cached entries; an entr
 larger than its cache ceiling executes normally without being retained. Byte estimates
 include AST payloads and compiled-plan structures, so entry-count caps cannot
 retain an unbounded number of large SQL statements.
+Large text-protocol DML payloads keep their raw AST within the current
+admission/execution lifecycle instead of retaining their rows in the parsed
+statement cache. Execution can consume those values without another deep copy;
+small statements and prepared inputs retain their existing cache routes.
 
 Automatic checkpoints are triggered by `WB_CHECKPOINT_INTERVAL_MS` or
 `WB_CHECKPOINT_WAL_BYTES`. Setting the interval to zero disables only the
@@ -355,6 +359,12 @@ still short. An explicit buffer pool may not exceed the SQL hard limit. The
 `executor_terminal_oom_cancellations` and `physical_memory_pressure_rejections`
 record SQL-level OOM terminations and actual process pressure rejections
 respectively.
+
+B-tree bulk-build scratch pre-reclamation also discounts reclaimable Linux
+file cache and slab. Anonymous memory, shared memory, dirty/writeback pages,
+and the requested scratch space still consume headroom. A large clean kernel
+cache alone does not require flushing and evicting the engine's buffer pool;
+the build still obeys its controlled-memory reservations and admission limits.
 
 In a finite Linux memory cgroup, total residency above 90% of the effective
 limit can request optional clean-cache eviction towards 85%. Large incoming
@@ -583,6 +593,18 @@ taken from the shared queue; no thread is waited on for affinity's sake, and no
 CPU core is pinned. `WB_BLOCKING_AFFINITY=0` (or `off/false/no`) disables it at
 startup; this setting does not change Tokio inline execution or intra-query
 parallel scheduling.
+
+Performance Schema shares the redacted identity of a large text statement
+across its protocol and execution workers. This optional, exact-text memo is
+limited to 1 MiB of source SQL, charged to protocol transient memory, invalidated
+when external-dependency redaction changes, and released at completion or when
+the protocol returns idle. Larger texts and denied reservations derive the
+identity directly.
+
+Bulk INSERT literal parsing admits extra workers by estimated decoding work,
+rather than SQL text size alone. Plain string copies weigh less than escaped
+strings and binary/vector conversions. Existing parser worker caps and memory
+admission still apply; cheap batches can stay on the calling worker.
 
 Synchronous execution uses a CPU-scaled blocking worker pool.
 `WB_BLOCKING_POOL_SIZE` controls the number of pre-started workers,
