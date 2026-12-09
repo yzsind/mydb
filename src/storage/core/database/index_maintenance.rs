@@ -4136,7 +4136,12 @@ impl Database {
         // Partitioned tables have indexes only on physical leaves, including
         // subpartitions. Opening table.id creates an empty parent index and
         // incorrectly sends every cold writer through the heap fallback.
-        for storage_id in table.storage_ids() {
+        let owners = if index.is_global() {
+            vec![table.id]
+        } else {
+            table.storage_ids()
+        };
+        for storage_id in owners {
             let value = self.with_index_read(storage_id, &index.name, |index_file| {
                 let Some((key, _)) = index_file.last_entry()? else {
                     return Ok(Some(0));

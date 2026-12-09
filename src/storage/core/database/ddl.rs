@@ -589,6 +589,21 @@ fn validate_add_index_definition(
             .count()
             + usize::from(!index.primary),
     )?;
+    validate_prepared_index_definition(table, index)
+}
+
+fn validate_prepared_index_definition(
+    table: &TableSchema,
+    index: &IndexSchema,
+) -> Result<(), QueryError> {
+    if index.is_global()
+        && (!table.is_partitioned() || !index.index_type.eq_ignore_ascii_case("BTREE"))
+    {
+        return Err(error(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET,
+            "GLOBAL requires a BTREE index on a partitioned table",
+        ));
+    }
     // Skip expression key parts for column-name validation —
     // their `columns[pos]` slot holds the expression SQL text,
     // not a column name. Functional parts have already passed
@@ -2785,12 +2800,22 @@ impl Database {
                 existed,
             });
         }
+        let auto_increment_max = if table.auto_increment_column_index().is_some() {
+            Some(
+                self.auto_increment_state(table.id, 0)?
+                    .max_value
+                    .load(Ordering::Acquire),
+            )
+        } else {
+            None
+        };
         Ok(TempTableSnapshot {
             _directory: directory,
             _session_charges: session_charges,
             internal_key: internal_key.to_string(),
             table,
             fulltext_counters,
+            auto_increment_max,
             files,
         })
     }
@@ -2850,6 +2875,12 @@ impl Database {
                 )
             })?;
             temp_tables.insert(snapshot.internal_key.clone(), snapshot.table.clone());
+        }
+        if let Some(maximum) = snapshot.auto_increment_max {
+            let state = self.auto_increment_state(snapshot.table.id, 0)?;
+            self.replace_auto_increment_max(&state, maximum)?;
+        } else {
+            self.auto_increment.forget_table(snapshot.table.id);
         }
         self.discard_temp_table_snapshot(snapshot)
     }
@@ -4657,12 +4688,13 @@ impl Database {
                         )?;
                     }
                 }
+                A::DropForeignKey { .. } | A::DropCheck { .. } => {
+                    self.apply_compound_catalog_action(&mut candidate, action)?;
+                }
                 A::Rebuild
                 | A::SetAutoIncrement(_)
                 | A::AddCheck(_)
                 | A::AddForeignKey(_)
-                | A::DropCheck { .. }
-                | A::DropForeignKey { .. }
                 | A::AlterCheck { .. }
                 | A::AlterIndexVisibility { .. }
                 | A::SetStorageProperties { .. }
@@ -7322,35 +7354,18 @@ impl Database {
     /// and execute exactly one build-then-swap COPY. `None` means the action
     /// mix has no atomic candidate implementation; SQL must reject it before
     /// applying any action rather than falling back to sequential mutations.
-    pub fn rewrite_compound_alter_once(
+    /// Build an unreachable descriptor. Partial preparation lets a compound
+    /// partition plan interleave schema and topology changes without publishing
+    /// any intermediate table or prematurely requiring a final supporting key.
+    fn prepare_compound_alter_candidate(
         &self,
-        table_name: &str,
+        old_table: &TableSchema,
         actions: &[crate::parser::AlterAction],
         mut added_indexes: Vec<IndexSchema>,
-        strict: bool,
-        online_owner: Option<(u64, crate::parser::AlterLock)>,
-    ) -> Result<Option<Vec<crate::engine::api::SqlWarning>>, QueryError> {
+        complete: bool,
+    ) -> Result<TableSchema, QueryError> {
         use crate::parser::AlterAction as A;
-        if actions.iter().any(|action| {
-            !matches!(
-                action,
-                A::Rebuild
-                    | A::AddColumn(_)
-                    | A::DropColumn(_)
-                    | A::ModifyColumn(_)
-                    | A::ChangeColumn { .. }
-                    | A::AddIndex(_)
-                    | A::DropIndex(_)
-                    | A::DropPrimaryKey
-                    | A::ConvertToCharset { .. }
-                    | A::MoveColumn { .. }
-                    | A::SetColumnComment { .. }
-            )
-        }) {
-            return Ok(None);
-        }
-        let old_table = self.table(table_name)?;
-        for action in actions {
+        for action in actions.iter().filter(|_| complete) {
             if let A::ChangeColumn { old_name, new_def } = action {
                 if !old_name.eq_ignore_ascii_case(&new_def.name) {
                     if self
@@ -7365,7 +7380,7 @@ impl Database {
                 }
             }
         }
-        let mut candidate = old_table.as_ref().clone();
+        let mut candidate = old_table.clone();
         let mut changes_row_shape = false;
         for action in actions {
             match action {
@@ -7402,7 +7417,7 @@ impl Database {
                     changes_row_shape = true;
                 }
                 A::DropColumn(column_name) => {
-                    if candidate.visible_column_count() <= 1 {
+                    if complete && candidate.visible_column_count() <= 1 {
                         return Err(error(
                             crate::error::catalog::ER_CANT_REMOVE_ALL_FIELDS,
                             "cannot drop the only column in a table",
@@ -7484,30 +7499,23 @@ impl Database {
                     }
                     changes_row_shape |= column_change_requires_copy(&old_column, &schema);
                     let new_name = schema.name.clone();
-                    apply_column_def_preserving_identity(&mut candidate.columns[position], schema);
                     if !old_name.eq_ignore_ascii_case(&new_name) {
-                        for key in &mut candidate.primary_key {
-                            if key.eq_ignore_ascii_case(old_name) {
-                                *key = new_name.clone();
-                            }
-                        }
-                        for index in &mut candidate.indexes {
-                            for column in
-                                index.columns.iter_mut().chain(&mut index.included_columns)
-                            {
-                                if column.eq_ignore_ascii_case(old_name) {
-                                    *column = new_name.clone();
-                                }
-                            }
-                        }
-                        rename_check_constraint_column_references(
-                            &mut candidate,
-                            old_name,
-                            &new_name,
-                        )?;
-                        rename_column_expression_references(&mut candidate, old_name, &new_name)?;
-                        rename_partition_column_references(&mut candidate, old_name, &new_name)?;
+                        self.rename_column_in_candidate(&mut candidate, old_name, &new_name)?;
                     }
+                    apply_column_def_preserving_identity(&mut candidate.columns[position], schema);
+                }
+                A::RenameColumn { old_name, new_name } => {
+                    if complete
+                        && self
+                            .fk_reject_column_referenced(&old_table, old_name)
+                            .is_err()
+                    {
+                        return Err(error(
+                            crate::error::catalog::ER_ALTER_OPERATION_NOT_SUPPORTED_REASON,
+                            "physical COPY cannot atomically rename foreign key columns",
+                        ));
+                    }
+                    self.rename_column_in_candidate(&mut candidate, old_name, new_name)?;
                 }
                 A::MoveColumn { column, position } => {
                     move_column_in_candidate(&mut candidate, column, position)?;
@@ -7611,7 +7619,7 @@ impl Database {
                         }
                     }
                 }
-                _ => unreachable!("compound action gate"),
+                _ => self.apply_compound_catalog_action(&mut candidate, action)?,
             }
             candidate.build_column_index();
             let checks = match action {
@@ -7620,7 +7628,10 @@ impl Database {
                 _ => continue,
             };
             if !checks.is_empty() {
-                let key = table_key(&candidate.database, &candidate.name);
+                let key = self
+                    .catalog
+                    .table_key_by_id(old_table.id)
+                    .unwrap_or_else(|| candidate.qualified_name());
                 let names = {
                     let catalog = self.catalog_read()?;
                     check_constraint_names_in_schema(
@@ -7643,26 +7654,72 @@ impl Database {
         if changes_row_shape {
             candidate.publish_new_row_layout()?;
         }
-        validate_table_column_identifiers(&candidate)?;
-        self.fk_validate_candidate_domains(&candidate)?;
-        validate_and_prepare_generated_columns(&mut candidate)?;
-        validate_auto_increment_schema(&candidate)?;
-        ensure_table_keeps_visible_column(&candidate)?;
-        candidate.compile_pending_index_expressions()?;
-        validate_table_index_count(
-            candidate
-                .indexes
-                .iter()
-                .filter(|index| !index.primary)
-                .count(),
-        )?;
-        validate_bit_widths(&candidate)?;
-        validate_mysql80_partition_compat(&candidate, false)?;
+        if complete {
+            validate_table_column_identifiers(&candidate)?;
+            if !candidate.is_partitioned() && candidate.indexes.iter().any(IndexSchema::is_global) {
+                return Err(error(
+                    crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                    "GLOBAL indexes require a partitioned table",
+                ));
+            }
+            self.fk_validate_candidate_domains(&candidate)?;
+            validate_and_prepare_generated_columns(&mut candidate)?;
+            validate_auto_increment_schema(&candidate)?;
+            ensure_table_keeps_visible_column(&candidate)?;
+            candidate.compile_pending_index_expressions()?;
+            for index in &candidate.indexes {
+                validate_prepared_index_definition(&candidate, index)?;
+            }
+            validate_table_index_count(
+                candidate
+                    .indexes
+                    .iter()
+                    .filter(|index| !index.primary)
+                    .count(),
+            )?;
+            validate_bit_widths(&candidate)?;
+            validate_mysql80_partition_compat(&candidate, false)?;
+        }
         candidate.build_column_index();
-        candidate.bump_schema_version();
+        if complete {
+            candidate.bump_schema_version();
+        }
+        Ok(candidate)
+    }
+
+    pub fn rewrite_compound_alter_once(
+        &self,
+        table_name: &str,
+        actions: &[crate::parser::AlterAction],
+        added_indexes: Vec<IndexSchema>,
+        strict: bool,
+        online_owner: Option<(u64, crate::parser::AlterLock)>,
+    ) -> Result<Option<Vec<crate::engine::api::SqlWarning>>, QueryError> {
+        use crate::parser::AlterAction as A;
+        let _mutations = CompoundCatalogMutationScope::new();
+        if !actions.iter().all(Self::compound_copy_action_supported) {
+            return Ok(None);
+        }
+        let old_table = self.table(table_name)?;
+        let candidate =
+            self.prepare_compound_alter_candidate(&old_table, actions, added_indexes, true)?;
         let diagnostic_candidate = strict.then(|| candidate.clone());
+        let request = actions.iter().rev().find_map(|action| match action {
+            A::SetAutoIncrement(value) => Some(*value),
+            _ => None,
+        });
+        if request.is_some_and(|value| value != 0)
+            && candidate.auto_increment_column_index().is_none()
+        {
+            return Err(error(
+                crate::error::catalog::ER_WRONG_AUTO_KEY,
+                "table has no AUTO_INCREMENT column",
+            ));
+        }
         let result = if let Some((owner, lock)) = online_owner {
-            self.run_online_type_copy(table_name, old_table, candidate, strict, owner, lock)
+            self.run_online_type_copy_with_request(
+                table_name, old_table, candidate, strict, owner, lock, request,
+            )
         } else {
             self.rewrite_table_for_alter_copy(table_name, old_table, candidate, strict)
         };
@@ -8188,6 +8245,11 @@ impl Database {
             capture_skip_txn: AtomicU64::new(0),
             graph_role_filter: AtomicU8::new(0),
             auto_increment_max: AtomicU64::new(0),
+            auto_increment_request: Mutex::new(None),
+            compound_foreign_keys: Mutex::new(None),
+            compound_rows: Mutex::new(None),
+            compound_catalog: Mutex::new(None),
+            compound_outputs: Mutex::new(None),
             cancel_token: crate::engine::cancel::current_token()
                 .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop)
                 .fork_local(),
@@ -8542,8 +8604,8 @@ impl Database {
         let result = if old_table.is_partitioned() {
             let job = self.register_alter_copy_job(&old_table);
             let id = old_table.id;
-            let result =
-                self.rewrite_partitioned_type_copy(old_table, candidate, strict, job, None, None);
+            let result = self
+                .rewrite_partitioned_type_copy(old_table, candidate, strict, job, None, None, None);
             self.unregister_alter_copy_job(id, result.as_ref().err());
             result
         } else {
@@ -8662,7 +8724,8 @@ impl Database {
             }
 
             Self::enter_alter_copy_finalizing(&job)?;
-            self.publish_alter_copy_auto_increment(&candidate, &job)?;
+            let _auto_increment_publication =
+                self.publish_alter_copy_auto_increment(&candidate, &job, &candidate)?;
             self.begin_alter_copy_crash_marker(&old_table, &candidate)?;
             {
                 let mut catalog = self.catalog_write()?;
@@ -9261,6 +9324,13 @@ impl Database {
                             }
                         }
                     }
+                    let certification = self.certify_compound_foreign_keys(
+                        &old_table,
+                        &candidate,
+                        &shadow_table,
+                        ddl_txn,
+                        &job,
+                    )?;
                     #[cfg(test)]
                     {
                         let hook = self.online_copy_publish_test_hook.lock().unwrap().take();
@@ -9270,21 +9340,20 @@ impl Database {
                     }
                     mapping.prepare_final_tail()?;
                     let barrier_started = Instant::now();
-                    self.online_index_barrier_checked(
-                        &old_table,
-                        owner,
-                        false,
-                        MdlLockType::Exclusive,
-                        || Self::check_alter_copy_cancelled(&job),
-                    )?;
+                    self.compound_copy_barrier(&old_table, &job, owner)?;
                     DDL_COPY_BARRIER_WAIT_US.fetch_add(
                         barrier_started.elapsed().as_micros() as u64,
                         Ordering::Relaxed,
                     );
                     let held = OnlineCopyHoldTimer(Instant::now());
-                    self.acquire_table_exclusive(ddl_txn_id, old_table.id)?;
+                    let cohort_ids = Self::compound_copy_lock_ids(&old_table, &job);
+                    self.try_online_index_data_barrier(ddl_txn_id, &cohort_ids)?;
                     let tail = job.changes.len();
-                    if tail <= 1024 {
+                    let certified = certification.as_ref().is_none_or(|c| c.stable(&job));
+                    if certified && tail <= 1024 {
+                        if let Some(certification) = certification {
+                            certification.result?;
+                        }
                         DDL_COPY_FINAL_TAIL_ROWS.fetch_add(tail as u64, Ordering::Relaxed);
                         self.replay_online_copy_rows(
                             &old_table,
@@ -9314,8 +9383,10 @@ impl Database {
                         // A new optional file needs a durable binding. Prepare
                         // it outside X, then retry; never fsync it under X.
                     }
-                    self.table_locks_sharded
-                        .downgrade_exclusive_to_intent_shared(ddl_txn_id, old_table.id)?;
+                    for id in cohort_ids {
+                        self.table_locks_sharded
+                            .downgrade_exclusive_to_intent_shared(ddl_txn_id, id)?;
+                    }
                     self.release_mdl_duration(owner, MdlDuration::Transaction);
                     self.notify_non_row_lock_waiters();
                     attempts += 1;
@@ -9328,7 +9399,9 @@ impl Database {
                 }
             }
             Self::enter_alter_copy_finalizing(&job)?;
-            self.publish_alter_copy_auto_increment(&candidate, &job)?;
+            self.note_compound_foreign_key_publication(&job)?;
+            let _auto_increment_publication =
+                self.publish_alter_copy_auto_increment(&candidate, &job, &shadow_table)?;
             let swap_started = Instant::now();
             let memory_graphs =
                 if !vector_storage_paged() || self.config.durability == DurabilityMode::Memory {
@@ -9424,6 +9497,7 @@ impl Database {
                 build_fk_runtime(&mut catalog);
             }
             self.note_catalog_table(candidate.id);
+            self.note_compound_foreign_key_publication(&job)?;
             // The old and private pathnames must never be reconstructed from
             // row deltas after their bulk-built base generation is retired.
             let retired_paths = file_swap
@@ -9554,6 +9628,9 @@ impl Database {
             Ok(warnings)
         })();
 
+        if result.is_err() && !published && !self.mvcc_quarantined.load(Ordering::Acquire) {
+            self.restore_compound_foreign_key_publication(&job);
+        }
         if let Some((owner, lock)) = online_barrier {
             // Only the hidden heap and future FULLTEXT counter namespaces
             // need undo. The source must be writable while that undo runs.
@@ -12084,6 +12161,19 @@ fn coerce_row_for_alter_copy_masked(
             continue;
         }
         let mut current = std::mem::replace(value, Value::Null);
+        // Adding/replacing a primary key must reject historical NULLs in every
+        // SQL mode, including compound rewrites that also convert its column.
+        if matches!(current, Value::Null)
+            && table
+                .primary_key
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&column.name))
+        {
+            return Err(error(
+                crate::error::catalog::ER_INVALID_USE_OF_NULL,
+                "Invalid use of NULL value",
+            ));
+        }
         // MySQL's TIMESTAMP ALTER semantics apply the new explicit default
         // while rewriting pre-existing NULL rows. In particular, converting
         // a nullable BIGINT/TIMESTAMP to

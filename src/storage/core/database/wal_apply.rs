@@ -1599,6 +1599,14 @@ impl Database {
                     // invisible to normal table lookup until restart.
                     self.catalog.publish_table_deltas(&object_ids);
                     for (id, table) in &loaded {
+                        self.refresh_committed_auto_increment_metadata(
+                            *id,
+                            table
+                                .as_ref()
+                                .is_some_and(|table| table.auto_increment_column_index().is_some()),
+                        )?;
+                    }
+                    for (id, table) in &loaded {
                         let Some(table) = table else {
                             self.drop_table_modification_delta(*id);
                             continue;

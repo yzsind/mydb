@@ -1599,6 +1599,7 @@ fn convert_alter_table(
         hint_warnings: Vec::new(),
         actions,
         partition_actions: Vec::new(),
+        action_order: Vec::new(),
         algorithm,
         lock,
     }))

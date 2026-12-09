@@ -2306,36 +2306,7 @@ impl Database {
             }
         }
         for (child, parent, fk) in pairs {
-            for (child_name, parent_name) in fk.columns.iter().zip(&fk.referenced_columns) {
-                let c = &child.columns[child.column_index(child_name)?];
-                let p = &parent.columns[parent.column_index(parent_name)?];
-                if !c.nullable && matches!(fk.on_delete, ReferentialAction::SetNull)
-                    || !c.nullable && matches!(fk.on_update, ReferentialAction::SetNull)
-                {
-                    return Err(error(
-                        crate::error::catalog::ER_FK_COLUMN_NOT_NULL,
-                        format!(
-                            "Column '{}' cannot be NOT NULL: needed in foreign key '{}' SET NULL",
-                            c.name, fk.name
-                        ),
-                    ));
-                }
-                if !fk_types_compatible(&c.data_type, c.unsigned, &p.data_type, p.unsigned)
-                    || fk_is_string_type(&c.data_type)
-                        && !c
-                            .collation
-                            .as_deref()
-                            .unwrap_or(&child.collation)
-                            .eq_ignore_ascii_case(
-                                p.collation.as_deref().unwrap_or(&parent.collation),
-                            )
-                {
-                    return Err(error(
-                        crate::error::catalog::ER_FK_INCOMPATIBLE_COLUMNS,
-                        format!("Incompatible columns in foreign key '{}'", fk.name),
-                    ));
-                }
-            }
+            validate_compound_fk_domains(&child, &parent, &fk)?;
         }
         Ok(())
     }

@@ -568,39 +568,14 @@ impl Database {
         let (database, _) = split_table_name(DEFAULT_DATABASE, table_name);
         let mut names = BTreeSet::from([table_name.to_string()]);
         if let Ok(source) = self.table(table_name) {
-            let column_change = actions.iter().any(|action| {
-                matches!(
-                    action,
-                    crate::parser::AlterAction::ModifyColumn(_)
-                        | crate::parser::AlterAction::ChangeColumn { .. }
-                        | crate::parser::AlterAction::RenameColumn { .. }
-                )
-            });
-            if column_change {
-                names.extend(
-                    source
-                        .fk_referenced_by
-                        .iter()
-                        .map(|edge| edge.child_table_key.clone()),
-                );
-            }
+            names.extend(
+                source
+                    .fk_referenced_by
+                    .iter()
+                    .map(|edge| edge.child_table_key.clone()),
+            );
             for fk in &source.foreign_keys {
-                if column_change
-                    || actions.iter().any(|action| match action {
-                        crate::parser::AlterAction::DropForeignKey { name }
-                        | crate::parser::AlterAction::DropCheck {
-                            name,
-                            include_foreign_keys: true,
-                            ..
-                        } => fk.name.eq_ignore_ascii_case(name),
-                        crate::parser::AlterAction::RenameIndex { old_name, .. } => {
-                            fk.backing_index.eq_ignore_ascii_case(old_name)
-                        }
-                        _ => false,
-                    })
-                {
-                    names.insert(table_key(&fk.referenced_database, &fk.referenced_table));
-                }
+                names.insert(table_key(&fk.referenced_database, &fk.referenced_table));
             }
         }
         for action in actions {
@@ -861,7 +836,12 @@ impl Database {
             self,
             &*self.catalog_read()?,
             &source.database,
-            Some(&source.qualified_name()),
+            Some(
+                &self
+                    .catalog
+                    .table_key_by_id(source.id)
+                    .unwrap_or_else(|| source.qualified_name()),
+            ),
         )?;
         ensure_check_constraint_names_available(&names, &candidate.check_constraints)?;
         ensure_table_keeps_visible_column(&candidate)?;

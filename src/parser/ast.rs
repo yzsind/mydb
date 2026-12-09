@@ -1548,10 +1548,13 @@ pub struct AlterTable {
     pub actions: Vec<AlterAction>,
     /// Partition-related actions captured by `parser_partition` before
     /// sqlparser runs. Empty when the ALTER TABLE statement carries no
-    /// partition operations. These are executed *after* the
-    /// non-partition `actions`. Execution rejects mixed statements without
-    /// an atomic plan before either action set changes persistent state.
+    /// partition operations. `action_order` retains their interleaving with
+    /// ordinary actions for the atomic compound generation planner.
     pub partition_actions: Vec<crate::parser_partition::PartitionAction>,
+    /// Original clause order for statements containing partition actions.
+    /// Ordinary column clauses may expand to several consecutive AST actions.
+    #[serde(default)]
+    pub action_order: Vec<AlterActionOrder>,
     /// User-supplied `ALGORITHM = INSTANT|INPLACE|COPY|DEFAULT` hint.
     /// `Default` means unspecified — the executor picks the fastest
     /// available algorithm. `Instant` is a contract: the user is
@@ -1564,6 +1567,12 @@ pub struct AlterTable {
     /// `Default` means unspecified. The executor validates this as a
     /// concurrency contract instead of silently ignoring it.
     pub lock: AlterLock,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AlterActionOrder {
+    Action(usize),
+    Partition(usize),
 }
 
 /// Resolution semantics:

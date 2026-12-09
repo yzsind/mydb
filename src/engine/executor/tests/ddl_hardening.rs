@@ -254,20 +254,42 @@ fn shared_ddl_build_and_validation_allow_reads_and_block_writes() {
 }
 
 #[test]
-fn unsupported_partition_mix_fails_before_column_change() {
+fn compound_partition_mix_publishes_one_definition_and_rejects_late_failures() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 2")
         .unwrap();
-    let result = engine.execute("ALTER TABLE t ADD COLUMN c INT, COALESCE PARTITION 1");
-    assert!(result.is_err());
+    engine.execute("INSERT INTO t VALUES(1),(2)").unwrap();
+    engine
+        .execute("ALTER TABLE t ADD COLUMN c INT DEFAULT 7, COALESCE PARTITION 1")
+        .unwrap();
+    let before = engine.database().table("test.t").unwrap();
+    assert_eq!(before.partitioning.as_ref().unwrap().partitions.len(), 1);
+    assert_eq!(
+        super::support::query_rows(&engine, "SELECT id,c FROM t ORDER BY id"),
+        vec![
+            vec![Value::Int(1), Value::Int(7)],
+            vec![Value::Int(2), Value::Int(7)]
+        ]
+    );
     assert!(engine
-        .database()
-        .table("test.t")
-        .unwrap()
-        .column_index("c")
+        .execute("ALTER TABLE t ADD COLUMN invalid INT, COALESCE PARTITION 1")
         .is_err());
+    let error=engine.execute("ALTER TABLE t ADD COLUMN leaked INT, REBUILD PARTITION ALL, ADD CONSTRAINT bad CHECK(id<0)").unwrap_err();
+    assert_eq!(error.code(), 3819);
+    let after = engine.database().table("test.t").unwrap();
+    assert!(after.column_index("invalid").is_err());
+    assert!(after.column_index("leaked").is_err());
+    assert_eq!(after.active_generation, before.active_generation);
+    assert_eq!(after.schema_version, before.schema_version);
+    assert_eq!(
+        super::support::query_rows(&engine, "SELECT id,c FROM t ORDER BY id"),
+        vec![
+            vec![Value::Int(1), Value::Int(7)],
+            vec![Value::Int(2), Value::Int(7)]
+        ]
+    );
 }
 
 #[test]
@@ -488,23 +510,41 @@ fn storage_property_metadata_change_keeps_memory_rows() {
 }
 
 #[test]
-fn explicit_copy_cannot_bypass_lock_capability_validation() {
-    let dir = tempfile::tempdir().unwrap();
+fn explicit_copy_compound_fulltext_check_preserves_algorithm_and_atomicity() {
+    std::fs::create_dir_all("/tmp/mydb/alter-combinations-online").unwrap();
+    let dir = tempfile::tempdir_in("/tmp/mydb/alter-combinations-online").unwrap();
     let engine = open_test_engine(dir.path());
     engine
         .execute("CREATE TABLE t(id INT PRIMARY KEY)")
         .unwrap();
     engine.execute("INSERT INTO t VALUES(1)").unwrap();
+    engine.execute("ALTER TABLE t ADD COLUMN c TEXT, ADD FULLTEXT f(c), ADD CONSTRAINT c_ok CHECK(c IS NULL), ALGORITHM=COPY, LOCK=NONE").unwrap();
+    assert_eq!(
+        engine.execute("UPDATE t SET c='text'").unwrap_err().code(),
+        3819
+    );
+    let before = engine.database().table("test.t").unwrap();
+    assert!(before.column_index("c").is_ok());
+    assert!(before.indexes.iter().any(|index| index.name == "f"));
     let err = engine
-        .execute("ALTER TABLE t ADD COLUMN c TEXT, ADD FULLTEXT f(c), ADD CONSTRAINT c_ok CHECK(c IS NULL), ALGORITHM=COPY, LOCK=NONE")
+        .execute("ALTER TABLE t MODIFY c VARCHAR(100), COMMENT='failed', ALGORITHM=INSTANT")
         .unwrap_err();
     assert_eq!(err.code(), 1846);
-    assert!(engine
-        .database()
-        .table("test.t")
-        .unwrap()
-        .column_index("c")
-        .is_err());
+    let err=engine.execute("ALTER TABLE t COMMENT='failed', ADD CONSTRAINT bad CHECK(c IS NOT NULL), ADD INDEX ix(id), ALGORITHM=COPY, LOCK=NONE").unwrap_err();
+    assert_eq!(err.code(), 3819);
+    let after = engine.database().table("test.t").unwrap();
+    assert_eq!(after.schema_version, before.schema_version);
+    assert_eq!(after.active_generation, before.active_generation);
+    assert_eq!(after.comment, before.comment);
+    assert!(!after.indexes.iter().any(|index| index.name == "ix"));
+    assert!(!after
+        .check_constraints
+        .iter()
+        .any(|check| check.name == "bad"));
+    assert_eq!(
+        super::support::query_rows(&engine, "SELECT id,c FROM t"),
+        vec![vec![Value::Int(1), Value::Null]]
+    );
 }
 
 #[test]

@@ -892,30 +892,22 @@ fn add_ddl_table_mdl_targets(
                     let (schema, name) = crate::storage::split_table_name(&schema, table);
                     add(
                         &crate::storage::table_key(&schema, &name),
-                        if stmt.lock == AlterLock::Exclusive {
-                            MdlLockType::Exclusive
-                        } else {
-                            MdlLockType::SharedUpgradable
+                        match stmt.lock {
+                            AlterLock::Exclusive => MdlLockType::Exclusive,
+                            AlterLock::Shared => MdlLockType::SharedNoWrite,
+                            _ => MdlLockType::SharedUpgradable,
                         },
                     );
                 }
             }
             for action in &stmt.actions {
                 if let AlterAction::RenameTable { new_name } = action {
-                    add(
-                        &qualify_alter_rename_target(session, &stmt.table, new_name),
-                        MdlLockType::Exclusive,
-                    );
+                    let target = qualify_alter_rename_target(session, &stmt.table, new_name);
+                    if target != qualify_persistent_table_name(session, &stmt.table) {
+                        add(&target, MdlLockType::Exclusive);
+                    }
                 }
             }
-            if stmt.partition_actions.is_empty()
-                && (Database::constraint_alter_supported(&stmt.actions)
-                    || stmt.actions.iter().any(|action| {
-                        matches!(
-                            action,
-                            AlterAction::ModifyColumn(_) | AlterAction::ChangeColumn { .. }
-                        )
-                    }))
             {
                 let table = qualify_persistent_table_name(session, &stmt.table);
                 for dependency in db.constraint_alter_dependencies(&table, &stmt.actions) {

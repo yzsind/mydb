@@ -935,6 +935,42 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         return Ok(None);
     }
     let table_sql = &sql[head[2].0.span.start..head[end - 1].0.span.end];
+    let (stripped, partitions, order) =
+        crate::parser_partition::extract_alter_partition_actions_ordered(sql)?;
+    if !partitions.is_empty() {
+        let parsed = parse_statement(&stripped)?;
+        let Statement::AlterTable(mut table) = parsed else {
+            return Ok(Some(parsed));
+        };
+        table.partition_actions = partitions;
+        let mut next_action = 0;
+        for clause in order {
+            match clause {
+                crate::parser_partition::AlterClause::Partition(index) => {
+                    table.action_order.push(AlterActionOrder::Partition(index))
+                }
+                crate::parser_partition::AlterClause::Regular(fragment) => {
+                    let parsed = parse_statement(&fragment)?;
+                    let Statement::AlterTable(fragment) = parsed else {
+                        return Ok(Some(parsed));
+                    };
+                    for _ in fragment.actions {
+                        table
+                            .action_order
+                            .push(AlterActionOrder::Action(next_action));
+                        next_action += 1;
+                    }
+                }
+            }
+        }
+        if next_action != table.actions.len() {
+            return Err(parse_error_full_span(
+                sql,
+                "ALTER clause expansion does not match action order",
+            ));
+        }
+        return Ok(Some(Statement::AlterTable(table)));
+    }
     let tail = sql[head[end].0.span.start..].trim().trim_end_matches(';');
     let clauses = StructuralCursor::split_top_level(tail, b',', mode, MYSQL_VERSION_ID)
         .map_err(|err| parse_lex_error(sql, err))?
@@ -942,7 +978,7 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         .map(|range| &tail[range])
         .collect::<Vec<_>>();
     let mut parts = Vec::new();
-    let mut has_manual = false;
+    let mut has_manual = clauses.len() > 1;
     for clause in &clauses {
         let words = tokens(clause)?;
         let is_check = words.len() >= 2
@@ -976,6 +1012,7 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         table: String::new(),
         actions: Vec::new(),
         partition_actions: Vec::new(),
+        action_order: Vec::new(),
         query_hints: Vec::new(),
         hint_warnings: Vec::new(),
         algorithm: AlterAlgorithm::Default,
@@ -1234,6 +1271,7 @@ pub(super) fn parse_manual_alter_table_check_statement(
                 new_name: unquote_identifier(parts[7]),
             }],
             partition_actions: Vec::new(),
+            action_order: Vec::new(),
             algorithm: AlterAlgorithm::Default,
             lock: AlterLock::Default,
         })));
@@ -1259,6 +1297,7 @@ pub(super) fn parse_manual_alter_table_check_statement(
                 invisible: parts[7].eq_ignore_ascii_case("INVISIBLE"),
             }],
             partition_actions: Vec::new(),
+            action_order: Vec::new(),
             algorithm: AlterAlgorithm::Default,
             lock: AlterLock::Default,
         })));
@@ -1284,6 +1323,7 @@ pub(super) fn parse_manual_alter_table_check_statement(
             hint_warnings: Vec::new(),
             actions: vec![AlterAction::AlterIndexVisibility { name, visible }],
             partition_actions: Vec::new(),
+            action_order: Vec::new(),
             algorithm: AlterAlgorithm::Default,
             lock: AlterLock::Default,
         })));
@@ -1346,6 +1386,7 @@ fn parse_manual_alter_table_options(
             hint_warnings: Vec::new(),
             actions: vec![AlterAction::Rebuild],
             partition_actions: Vec::new(),
+            action_order: Vec::new(),
             algorithm: AlterAlgorithm::Default,
             lock: AlterLock::Default,
         })));
@@ -1373,6 +1414,7 @@ fn parse_manual_alter_table_options(
             hint_warnings: Vec::new(),
             actions: vec![AlterAction::Noop { warning }],
             partition_actions: Vec::new(),
+            action_order: Vec::new(),
             algorithm: AlterAlgorithm::Default,
             lock: AlterLock::Default,
         })));
@@ -1542,6 +1584,7 @@ fn parse_manual_alter_table_options(
         hint_warnings: Vec::new(),
         actions,
         partition_actions: Vec::new(),
+        action_order: Vec::new(),
         algorithm: AlterAlgorithm::Default,
         lock: AlterLock::Default,
     })))

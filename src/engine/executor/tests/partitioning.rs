@@ -7618,10 +7618,32 @@ fn audit_native_global_indexes_allow_metadata_add_columns() {
             .any(|column| column.name == "atomic_col"));
         assert_eq!(
             engine
-                .execute("ALTER TABLE metadata_global ADD COLUMN computed INT AS (id*2) STORED")
+                .execute("ALTER TABLE metadata_global ADD COLUMN computed INT AS (id*2) STORED, ALGORITHM=INSTANT")
                 .unwrap_err()
                 .code(),
-            1235
+            1846
+        );
+        assert!(engine
+            .database()
+            .table("test.metadata_global")
+            .unwrap()
+            .column_index("computed")
+            .is_err());
+        engine
+            .execute(
+                "ALTER TABLE metadata_global ADD COLUMN computed INT AS (id*2) STORED, LOCK=NONE",
+            )
+            .unwrap();
+        assert_eq!(
+            partition_test_rows(
+                &engine,
+                "SELECT id,computed FROM metadata_global FORCE INDEX(PRIMARY) ORDER BY id"
+            ),
+            vec![
+                vec![Value::Int(1), Value::Int(2)],
+                vec![Value::Int(2), Value::Int(4)],
+                vec![Value::Int(3), Value::Int(6)]
+            ]
         );
         engine.database().checkpoint().unwrap();
     }

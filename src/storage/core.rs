@@ -453,6 +453,7 @@ pub(crate) struct TempTableSnapshot {
     internal_key: String,
     table: Arc<TableSchema>,
     fulltext_counters: Option<Arc<TableSchema>>,
+    auto_increment_max: Option<u64>,
     files: Vec<TempTableFileSnapshot>,
 }
 
@@ -2132,6 +2133,11 @@ struct AlterCopyJob {
     capture_skip_txn: AtomicU64,
     graph_role_filter: AtomicU8,
     auto_increment_max: AtomicU64,
+    auto_increment_request: Mutex<Option<u64>>,
+    compound_foreign_keys: Mutex<Option<Arc<CompoundCopyForeignKeys>>>,
+    compound_rows: Mutex<Option<Arc<CompoundRowPlan>>>,
+    compound_catalog: Mutex<Option<Arc<CompoundCatalogGraph>>>,
+    compound_outputs: Mutex<Option<Arc<CompoundCopyOutputs>>>,
     cancel_token: crate::engine::cancel::QueryCancelToken,
     progress: Mutex<AlterCopyJobProgress>,
     changes: AlterCopyCapture,
@@ -4802,6 +4808,11 @@ include!("core/database/rls.rs");
 include!("core/database/txn_ops.rs");
 include!("core/database/vector_index_paths.rs");
 include!("core/database/ddl.rs");
+include!("core/database/compound_alter.rs");
+include!("core/database/compound_foreign_keys.rs");
+include!("core/database/compound_partition.rs");
+include!("core/database/compound_catalog.rs");
+include!("core/database/compound_exchange.rs");
 include!("core/database/online_drop_column.rs");
 include!("core/database/online_index.rs");
 include!("core/database/online_graph.rs");

@@ -1785,7 +1785,11 @@ fn parse_statement_via_sqlparser_normalized(sql: &str) -> Result<Statement, Pars
             }
         }
         if head_is(b"ALTER") {
-            if let Some(statement) = parse_manual_alter_table_check_statement(sql)? {
+            if let Some(mut statement) = parse_manual_alter_table_check_statement(sql)? {
+                if let Statement::AlterTable(table) = &mut statement {
+                    table.query_hints = ddl_query_hints;
+                    table.hint_warnings = ddl_hint_warnings;
+                }
                 return Ok(statement);
             }
         }
