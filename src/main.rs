@@ -24,7 +24,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static GLOBAL: wodenbase::util::mapped_alloc::MappedSystem =
     wodenbase::util::mapped_alloc::MappedSystem;
 
-/// ASCII banner printed with the product identity before server initialization.
+/// Text banner printed with the product identity before server initialization.
 const WB_BANNER: &str = r#"
    ██╗    ██╗  ██████╗  ██████╗  ███████╗ ███╗   ██╗ ██████╗   █████╗  ███████╗ ███████╗
    ██║    ██║ ██╔═══██╗ ██╔══██╗ ██╔════╝ ████╗  ██║ ██╔══██╗ ██╔══██╗ ██╔════╝ ██╔════╝
