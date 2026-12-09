@@ -118,3 +118,10 @@ path = "fuzz_targets/storage_model.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sm_crypto"
+path = "fuzz_targets/sm_crypto.rs"
+test = false
+doc = false
+bench = false

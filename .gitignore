@@ -20,6 +20,7 @@ logs/
 !/tests/fixtures/function-compat/
 !/tests/fixtures/mysql80/
 !/tests/fixtures/xml-functions-mysql80.json
+!/tests/fixtures/sm-crypto-bc180.json
 docs/benchmark-results/
 docs/performance
 docs/validation

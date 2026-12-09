@@ -499,3 +499,8 @@ mod p1_smoke {
         super::mysql_binlog(&[0xff, 0, 0, 0, 0, 0, 0, 0xff, 0, 0]);
     }
 }
+
+/// Exercise bounded ShangMi DER/PEM and SM4-GCM authentication decoders.
+pub fn sm_crypto(bytes: &[u8]) {
+    crate::engine::expr::sm_crypto::fuzz_formats(bytes);
+}

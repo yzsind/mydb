@@ -540,10 +540,14 @@ fn execute_explain_inner(
         crate::engine::api::push_statement_warning(
             crate::error::ConditionLevel::Note,
             crate::error::catalog::ER_YES,
-            format!(
-                "/* select#1 */ {}",
-                crate::parser::select_to_explain_sql(&select)
-            ),
+            format!("/* select#1 */ {}", {
+                let sql = crate::parser::select_to_explain_sql(&select);
+                if crate::engine::logging::is_credential_statement(&sql) {
+                    "[redacted credential statement]".to_owned()
+                } else {
+                    sql
+                }
+            }),
         );
     }
     if matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
@@ -3038,6 +3042,7 @@ fn expr_is_nondeterministic(expr: &Expr) -> bool {
                         | "__SET_USER_VAR"
                 );
                 volatile
+                    || crate::engine::expr::sm_crypto::is_volatile(name)
                     || crate::engine::expr::function_has_external_effect(name)
                     || crate::engine::expr_type::builtin_spec(name).is_some_and(|spec| {
                         spec.volatility == crate::engine::expr_type::Volatility::Volatile

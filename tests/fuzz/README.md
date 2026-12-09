@@ -11,11 +11,12 @@ cargo +nightly fuzz build --fuzz-dir tests/fuzz
 cargo +nightly fuzz run --fuzz-dir tests/fuzz mysql_packet -- -runs=1000
 ```
 
-Available targets (15): `mysql_packet`, `row_codec`, `schema_row_codec`,
+Available targets (16): `mysql_packet`, `row_codec`, `schema_row_codec`,
 `jsonb`, `wal_frame`, `storage_formats`, `expression_differential`,
 `sql_execution_differential`, `native_repl_protocol`, `mysql_binlog`,
 `sql_parser`, `sql_lex`, `parser_roundtrip`,
-`parser_fast_path_differential`, and `storage_model` (stateful model
+`parser_fast_path_differential`, `sm_crypto` (bounded SM2 key/ciphertext/signature
+DER/PEM and SM4-GCM authentication decoders), and `storage_model` (stateful model
 differential over insert/update/delete, savepoints, WAL durability modes,
 checkpoint/reopen and LOB chains). Replace `mysql_packet` in the run command
 with the target you want. The Cargo manifest is the authoritative target list.

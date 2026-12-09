@@ -116,8 +116,10 @@ pub(crate) fn begin(query: &str) {
     traces.working.insert(
         connection_id,
         WorkingTrace {
-            redact_details: crate::engine::http::sensitive(query),
-            query: if crate::engine::ai::sql::sql_may_have_ai(query)
+            redact_details: crate::engine::http::sensitive(query)
+                || crate::engine::logging::is_credential_statement(query),
+            query: if crate::engine::logging::is_credential_statement(query)
+                || crate::engine::ai::sql::sql_may_have_ai(query)
                 || crate::engine::http::sensitive(query)
             {
                 crate::engine::http::redaction_marker(query, false).into()

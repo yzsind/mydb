@@ -14,6 +14,17 @@
 | [`TO_BASE64`](to_base64.md) | Encodes the input bytes as Base64 text. |
 | [`UNCOMPRESS`](uncompress.md) | Uncompresses data produced by `COMPRESS`. |
 | [`UNCOMPRESSED_LENGTH`](uncompressed_length.md) | Returns the original length recorded in compressed data. |
+| [`SM3`](sm3.md) | Returns the 256-bit SM3 digest as 64 lowercase hexadecimal characters. |
+| [`SM2_ENCRYPT`](sm2_encrypt.md) | Encrypts 1..65536 message bytes with an SM2 public key and SM3. Returns ASN.1 DER ciphertext. |
+| [`SM2_DECRYPT`](sm2_decrypt.md) | Authenticates and decrypts ASN.1 DER SM2 ciphertext. Returns binary plaintext. |
+| [`SM2_SIGN`](sm2_sign.md) | Signs message bytes using SM2 with SM3 and returns an ASN.1 DER (r,s) signature. Each call uses fresh randomness. |
+| [`SM2_VERIFY`](sm2_verify.md) | Returns 1 for a valid SM2/SM3 signature and 0 for a malformed or invalid signature. Invalid keys and parameter types are SQL errors. |
+| [`SM4_ENCRYPT`](sm4_encrypt.md) | Encrypts with SM4 using an explicit traditional mode. Returns binary ciphertext without an IV or mode header. |
+| [`SM4_DECRYPT`](sm4_decrypt.md) | Decrypts SM4 traditional-mode ciphertext and returns binary plaintext. Invalid block lengths or PKCS#7 padding cause a generic SQL error. |
+| [`SM4_GCM_ENCRYPT`](sm4_gcm_encrypt.md) | Encrypts and authenticates with SM4-GCM. Returns ciphertext followed by a 16-byte authentication tag. The nonce is not included. |
+| [`SM4_GCM_DECRYPT`](sm4_gcm_decrypt.md) | Authenticates SM4-GCM ciphertext and returns binary plaintext only after successful authentication. Authentication failure is a generic SQL error. |
+
+See [ShangMi functions](../../shangmi-functions.md) for the complete SM2/SM3/SM4 extension contract.
 
 
 ## AES modes and key derivation

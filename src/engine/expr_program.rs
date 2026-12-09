@@ -7053,6 +7053,18 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
             {
                 return Err(CompileError::Unsupported);
             }
+            if crate::engine::expr::sm_crypto::is_key_function(name)
+                && args.iter().any(|arg| {
+                    input_expr_type(arg, schema)
+                        .collation_id
+                        .and_then(crate::charset::resolve_collation_id)
+                        .is_some_and(|c| {
+                            !matches!(c.charset, "binary" | "utf8mb4" | "utf8mb3" | "utf8")
+                        })
+                })
+            {
+                return Err(CompileError::Unsupported);
+            }
             if (crate::engine::expr::is_charset_octet_function(name)
                 || (matches!(name.to_ascii_uppercase().as_str(), "CAST" | "CONVERT_USING")
                     && matches!(args.get(1),Some(Expr::Literal(Literal::String(target))) if target.eq_ignore_ascii_case("BINARY"))))
@@ -7664,7 +7676,18 @@ fn fold_constants(node: ExprNode) -> ExprNode {
         } => {
             let args: Vec<ExprNode> = args.into_iter().map(fold_constants).collect();
             let all_const = args.iter().all(is_const_node);
-            let det = kernel.is_deterministic();
+            let det = kernel.is_deterministic()
+                && !matches!(
+                    kernel,
+                    FunctionKernel::Sm2Encrypt
+                        | FunctionKernel::Sm2Decrypt
+                        | FunctionKernel::Sm2Sign
+                        | FunctionKernel::Sm2Verify
+                        | FunctionKernel::Sm4Encrypt
+                        | FunctionKernel::Sm4Decrypt
+                        | FunctionKernel::Sm4GcmEncrypt
+                        | FunctionKernel::Sm4GcmDecrypt
+                );
             let node = ExprNode::Function {
                 kernel,
                 args,
@@ -9266,6 +9289,40 @@ impl FunctionKernel {
                 expect_len("HEX", args, 1)?;
                 let value = args[0].eval_ref(row, scratch)?;
                 crate::engine::expr::hex_value(value.as_value())
+            }
+            FunctionKernel::Sm3 => {
+                expect_len("SM3", args, 1)?;
+                let value = args[0].eval_ref(row, scratch)?;
+                crate::engine::expr::digest::hash_value(
+                    crate::engine::expr::digest::HashAlgorithm::Sm3,
+                    value.as_value(),
+                )
+            }
+            FunctionKernel::Sm2Encrypt
+            | FunctionKernel::Sm2Decrypt
+            | FunctionKernel::Sm2Sign
+            | FunctionKernel::Sm2Verify
+            | FunctionKernel::Sm4Encrypt
+            | FunctionKernel::Sm4Decrypt
+            | FunctionKernel::Sm4GcmEncrypt
+            | FunctionKernel::Sm4GcmDecrypt => {
+                let name = match self {
+                    FunctionKernel::Sm2Encrypt => "SM2_ENCRYPT",
+                    FunctionKernel::Sm2Decrypt => "SM2_DECRYPT",
+                    FunctionKernel::Sm2Sign => "SM2_SIGN",
+                    FunctionKernel::Sm2Verify => "SM2_VERIFY",
+                    FunctionKernel::Sm4Encrypt => "SM4_ENCRYPT",
+                    FunctionKernel::Sm4Decrypt => "SM4_DECRYPT",
+                    FunctionKernel::Sm4GcmEncrypt => "SM4_GCM_ENCRYPT",
+                    FunctionKernel::Sm4GcmDecrypt => "SM4_GCM_DECRYPT",
+                    _ => unreachable!(),
+                };
+                crate::engine::expr::sm_crypto::arity(name, args.len())?;
+                let values = args
+                    .iter()
+                    .map(|arg| arg.eval(row, scratch))
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::engine::expr::sm_crypto::eval_values(name, &values)
             }
             FunctionKernel::Md5 | FunctionKernel::Sha | FunctionKernel::Sha1 => {
                 use crate::engine::expr::digest::{hash_value, HashAlgorithm};
@@ -13152,6 +13209,29 @@ mod legacy_escape_tests {
             dbl,
             vec![Value::Double(730669.0)],
         );
+    }
+
+    #[test]
+    fn sm_crypto_compiled_kernels_match_legacy_without_folding_keys() {
+        for sql in [
+            "SM3(s)",
+            "SM4_ENCRYPT(s,X'0123456789ABCDEFFEDCBA9876543210','ecb')",
+            "SM4_GCM_ENCRYPT(s,X'0123456789ABCDEFFEDCBA9876543210',X'000102030405060708090A0B')",
+        ] {
+            let expr = crate::parser::parse_expr_fragment(sql).unwrap();
+            let program = assert_parity(
+                &expr,
+                &[("s", ColumnType::Blob)],
+                vec![Value::Bytes(vec![0, 255, 0])],
+            );
+            assert!(!matches!(program.root, ExprNode::LegacyEscape { .. }));
+        }
+        let expr = crate::parser::parse_expr_fragment(
+            "SM4_ENCRYPT('x',X'0123456789ABCDEFFEDCBA9876543210','ecb')",
+        )
+        .unwrap();
+        let program = ExprCompiler::compile(&expr, &input_schema(&[])).unwrap();
+        assert!(!matches!(program.root, ExprNode::Const(_)));
     }
 
     #[test]
