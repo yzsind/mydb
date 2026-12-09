@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/brand/wodenbase-logo.svg" alt="采用 WD 字母与眼形数据库圆柱造型的 wodenbase 标志" width="320" height="279">
+<img src="assets/brand/wodenbase-logo.svg" alt="采用 WB 字母与眼形数据库圆柱造型的 wodenbase 标志" width="320" height="279">
 
 # wodenbase
 
