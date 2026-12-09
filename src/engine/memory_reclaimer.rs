@@ -5,7 +5,7 @@
 //! module coalesces statement-completion notifications and performs allocator
 //! relief on one background thread, never on the client response path.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 thread_local! {
@@ -1859,7 +1859,7 @@ fn allocator_pressure_relief() -> bool {
             count: *mut libc::c_uint,
         ) -> libc::c_int;
         fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t)
-        -> libc::size_t;
+            -> libc::size_t;
     }
     // SAFETY: for the current task, malloc_get_all_zones may use a null memory
     // reader and returns an allocator-owned array of registered zone addresses.
