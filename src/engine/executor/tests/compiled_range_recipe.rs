@@ -1105,3 +1105,101 @@ fn text_integer_range_templates_preserve_signed_unsigned_edges_and_runtime_windo
         }
     }
 }
+
+#[test]
+fn ordered_secondary_range_expressions_match_native_rows_metadata_and_mvcc() {
+    use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let e = open_test_engine(dir.path());
+    e.execute("CREATE TABLE ordered_expr(id INT PRIMARY KEY,k INT,ts INT,j JSON,s VARCHAR(64),d DECIMAL(12,2),KEY latest(k,ts,id))").unwrap();
+    e.execute("INSERT INTO ordered_expr SELECT n,MOD(n,3),n,JSON_OBJECT('v',n),'Métric',n/4 FROM generate_series(1,600) g(n)").unwrap();
+    e.execute("INSERT INTO ordered_expr VALUES(601,0,601,NULL,NULL,NULL)")
+        .unwrap();
+    e.execute("ANALYZE TABLE ordered_expr").unwrap();
+    let check = |sql: &str| {
+        let actual = with_shared_result_metadata(|| owned_result(e.execute(sql).unwrap()));
+        let expected = with_vec_mode(VecMode::On, || owned_result(e.execute(sql).unwrap()));
+        assert_eq!(actual.rows, expected.rows, "{sql}");
+        let packets = |columns: &[Column]| {
+            columns
+                .iter()
+                .map(|c| {
+                    crate::mysql::protocol::column_definition_packet_full(
+                        &c.name,
+                        c.column_type,
+                        &c.source,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            packets(&actual.columns),
+            packets(&expected.columns),
+            "{sql}"
+        );
+    };
+    for projection in [
+        "id,JSON_EXTRACT(j,'$.v') AS v,UPPER(s) AS s,d*1.25 AS amount",
+        "id,id,s",
+        "*",
+        "JSON_EXTRACT(j,'$.missing'),CAST(NULL AS SIGNED),HEX(s)",
+    ] {
+        for (limit, offset) in [(0, 0), (1, 0), (7, 3), (70, 1)] {
+            check(&format!("SELECT {projection} FROM ordered_expr FORCE INDEX(latest) WHERE k=0 ORDER BY ts DESC,id DESC LIMIT {limit} OFFSET {offset}"));
+        }
+    }
+    let sql="SELECT id,JSON_EXTRACT(j,'$.v') v FROM ordered_expr FORCE INDEX(latest) WHERE k=0 ORDER BY ts DESC,id DESC LIMIT 7 OFFSET 1";
+    let mut writer = SessionContext::default();
+    e.execute_with_session(&mut writer, "BEGIN").unwrap();
+    e.execute_with_session(
+        &mut writer,
+        "UPDATE ordered_expr SET k=2,ts=9999 WHERE id=600",
+    )
+    .unwrap();
+    check(sql);
+    e.execute_with_session(&mut writer, "ROLLBACK").unwrap();
+    check(sql);
+    // Uncovered predicates must keep the full execution path even with a
+    // small LIMIT; only visible matches count toward the output row goal.
+    check(&sql.replace("WHERE k=0", "WHERE k=0 AND MOD(id,7)=0"));
+}
+
+#[test]
+fn ordered_secondary_expression_projection_rebinds_json_paths() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let e = open_test_engine(dir.path());
+    e.execute("CREATE TABLE path_range(id INT PRIMARY KEY,k INT,j JSON,KEY latest(k,id))")
+        .unwrap();
+    e.execute("INSERT INTO path_range VALUES(1,1,JSON_OBJECT('a',10,'b',20)),(2,1,JSON_OBJECT('a',30,'b',40))").unwrap();
+    let sql="SELECT JSON_EXTRACT(j,?) v FROM path_range FORCE INDEX(latest) WHERE k=? ORDER BY id DESC LIMIT 1";
+    let mut session = SessionContext::default();
+    let parsed = e.prepare_cached(&mut session, sql, 2).unwrap();
+    let mut state = PreparedSelectMemoState::default();
+    for (path, key, value) in [
+        ("$.a", 1, Some(30)),
+        ("$.b", 1, Some(40)),
+        ("$.missing", 1, None),
+        ("$.a", 2, None),
+        ("$.a", 1, Some(30)),
+    ] {
+        let result = with_shared_result_metadata(|| {
+            e.execute_prepared_select(
+                &mut session,
+                &mut state,
+                &parsed,
+                sql,
+                &[Value::String(path.into()), Value::Int(key)],
+            )
+        })
+        .unwrap()
+        .unwrap();
+        let expected = if key == 2 {
+            vec![]
+        } else {
+            vec![vec![value.map_or(Value::Null, |n| {
+                Value::Json(crate::engine::json::parse_text_opt(&n.to_string()).unwrap())
+            })]]
+        };
+        assert_eq!(owned_result(result).rows, expected, "{path}, {key}");
+    }
+}

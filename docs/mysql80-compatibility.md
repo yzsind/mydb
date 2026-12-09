@@ -505,9 +505,16 @@ access paths; index use is not guaranteed for every correlated comparison.
 TIMESTAMP comparisons against local wall times retain scan evaluation in named/system
 time zones, where daylight-saving transitions can break a single UTC index bound.
 
+Eligible single-table LATERAL bodies reuse a parameterized compiled plan within
+one statement, rebinding correlated integer columns for each outer row. Direct
+comparisons between identical declared integer domains can retain deferred index
+bounds, including NULL bindings and unsigned values. Other correlated domains,
+preflight-only sources, locking reads, and nested-query shapes retain the general
+per-row path. Plans and results are not shared across statement invocations.
+
 Static EXPLAIN (traditional, TREE and JSON) describes LATERAL derived joins as
-structural dependent blocks. Inner access paths are chosen after binding each
-outer row, so these blocks do not advertise a fixed index or row estimate.
+structural dependent blocks. Inner access paths are chosen during execution,
+so these blocks do not advertise a fixed index or row estimate.
 Direct EXPLAIN ANALYZE of these joins returns 1235 without executing the query.
 LATERAL inside materialized CTE definitions continues to use the CTE ANALYZE path.
 
