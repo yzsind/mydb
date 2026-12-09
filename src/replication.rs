@@ -7349,10 +7349,7 @@ fn strip_ctas_start_txn(sql: &str) -> Option<String> {
     // any run of whitespace between the two words)?
     let suffix = "START TRANSACTION";
     let sfx_len = suffix.len();
-    if upper.len() < sfx_len {
-        return None;
-    }
-    if !upper[upper.len() - sfx_len..].eq_ignore_ascii_case(suffix) {
+    if !upper.ends_with(suffix) {
         return None;
     }
     // Snip out the suffix (using the original SQL's byte length up to the
@@ -8258,6 +8255,21 @@ mod auth_security_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_ctas_start_txn_handles_multibyte_tail_without_marker() {
+        let sql = "CREATE TABLE `t` (`c` varchar(20) COMMENT '车牌头，如 赣A')";
+        assert_eq!(super::strip_ctas_start_txn(sql), None);
+    }
+
+    #[test]
+    fn strip_ctas_start_txn_removes_marker_after_multibyte_comment() {
+        let sql = "CREATE TABLE t AS SELECT '赣A' AS c START TRANSACTION";
+        assert_eq!(
+            super::strip_ctas_start_txn(sql).as_deref(),
+            Some("CREATE TABLE t AS SELECT '赣A' AS c")
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn audit_five_replication_credentials_are_private() {
