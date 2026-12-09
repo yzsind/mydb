@@ -36,15 +36,15 @@ pub(crate) use estimate::{
 #[cfg(test)]
 mod expr_visit_tests;
 pub(crate) mod index_bounds;
+#[cfg(test)]
+use crate::parser::Statement;
 use crate::parser::boolean::flip_cmp as mirror_cmp_op;
 use crate::parser::boolean::flip_cmp;
 use crate::parser::boolean::{
     collect_expr_conjuncts, collect_expr_conjuncts as flatten_and, collect_expr_disjuncts,
 };
-#[cfg(test)]
-use crate::parser::Statement;
 use crate::planner_decorrelate::sublink::expr_is_outer_column as expr_resolves_to_outer_column;
-use index_bounds::{target_for_index_column, ColumnRange, ConstraintValue as PlanConstraintValue};
+use index_bounds::{ColumnRange, ConstraintValue as PlanConstraintValue, target_for_index_column};
 mod access;
 pub(crate) mod boolean_range;
 pub(crate) mod explain_access;
@@ -55,7 +55,7 @@ mod tuple_access;
 mod visit;
 pub use filtered_vector::FilteredVectorStrategy;
 pub(crate) use filtered_vector::{covered_scalar_bounds, filtered_vector_remaining_cost};
-pub(crate) use visit::{plan_children, plan_children_mut, PlanChildren, PlanChildrenMut};
+pub(crate) use visit::{PlanChildren, PlanChildrenMut, plan_children, plan_children_mut};
 
 use crate::engine::executor::select::bloom::{BloomFilter, ExactIntKeySet};
 use crate::engine::expr_program::expr_semantically_eq;
@@ -65,8 +65,8 @@ use crate::parser::{
     SetOperation, SubQuery, TableRef, UnaryOp,
 };
 use crate::storage::{
-    error, value_to_string, DataTypeKind, Database, IndexBound, IndexKey, IndexSchema, KeyPart,
-    TableSchema,
+    DataTypeKind, Database, IndexBound, IndexKey, IndexSchema, KeyPart, TableSchema, error,
+    value_to_string,
 };
 use crate::types::{Column, ColumnType, QueryError, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2384,7 +2384,7 @@ fn reduce_distinct_join_to_existence(plan: &mut PhysicalPlan, source: &(u64, Str
 }
 
 fn visit_fulltext_matches(expr: &Expr, mut inspect: impl FnMut(&Expr)) {
-    use crate::parser::visit::{visit_expr, AstVisitor};
+    use crate::parser::visit::{AstVisitor, visit_expr};
     struct Matches<F>(F);
     impl<F: FnMut(&Expr)> AstVisitor for Matches<F> {
         fn enter_expr(&mut self, expr: &Expr) {
@@ -7309,10 +7309,12 @@ fn try_plan_ordered_limit_join(
                 select.joins[right - 1].join_type
             };
             let lookup_hint = [QueryHint::IndexNlj {
-                tables: vec![tables[right]
-                    .alias
-                    .clone()
-                    .unwrap_or_else(|| tables[right].schema.name.clone())],
+                tables: vec![
+                    tables[right]
+                        .alias
+                        .clone()
+                        .unwrap_or_else(|| tables[right].schema.name.clone()),
+                ],
             }];
             candidate = choose_join_with_hints(
                 ctx,
@@ -9373,11 +9375,7 @@ pub(crate) fn default_parallel_degree() -> u32 {
 /// Process default, independent of the currently executing statement.
 pub(crate) fn configured_parallel_degree() -> u32 {
     let config = parallel_planner_config();
-    if config.disabled {
-        1
-    } else {
-        config.degree
-    }
+    if config.disabled { 1 } else { config.degree }
 }
 
 #[cfg(test)]
@@ -10926,11 +10924,12 @@ fn cte_col_index(expr: &Expr, columns: &[Column]) -> Option<usize> {
 pub(crate) fn generate_series_column_names(
     spec: &crate::parser::GenerateSeriesSpec,
 ) -> Vec<String> {
-    let mut names = vec![spec
-        .column_aliases
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "generate_series".to_string())];
+    let mut names = vec![
+        spec.column_aliases
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "generate_series".to_string()),
+    ];
     if spec.with_ordinality {
         names.push(
             spec.column_aliases
@@ -12978,9 +12977,9 @@ fn sample_scan_plan(
     let qual_cost = ctx.model.cpu_operator_cost;
     let cost = if spec.method == SampleMethod::Bernoulli {
         use crate::engine::cbo::{
-            cache_model::{page_io_cost, AccessKind},
-            operator_cost::per_row_decode_cost,
             Cost,
+            cache_model::{AccessKind, page_io_cost},
+            operator_cost::per_row_decode_cost,
         };
         let io = page_io_cost(
             AccessKind::Random,
@@ -15723,11 +15722,7 @@ fn worst_selectivity_source(
             S::Histogram => 2,
         }
     }
-    if rank(a) <= rank(b) {
-        a
-    } else {
-        b
-    }
+    if rank(a) <= rank(b) { a } else { b }
 }
 
 /// Provenance tier for a single `column <op> value` leaf, matching the
@@ -21739,11 +21734,7 @@ fn expr_refs_only_table(expr: &Expr, table: &PlanTable) -> bool {
             | Expr::SystemVariable { .. } => false,
             _ => true,
         };
-        if valid {
-            Ok(true)
-        } else {
-            Err(())
-        }
+        if valid { Ok(true) } else { Err(()) }
     })
     .is_ok()
 }
@@ -24567,7 +24558,7 @@ fn expr_has_volatile_evaluation(expr: &Expr) -> bool {
 }
 
 fn expr_has_only_stable_variable_reads(expr: &Expr) -> bool {
-    use crate::parser::visit::{visit_expr, AstVisitor};
+    use crate::parser::visit::{AstVisitor, visit_expr};
     struct Stable(bool);
     impl AstVisitor for Stable {
         fn enter_expr(&mut self, expr: &Expr) {
@@ -26936,6 +26927,7 @@ fn integer_literal(expr: &Expr) -> Option<i64> {
 }
 
 pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
+    rewrite_date_format_predicates(db, select);
     rewrite_not_null_temporal_is_null_in_where(db, select);
     if let Some(e) = select.selection.take() {
         select.selection = drop_trivially_true(factor_common_or_conjuncts(normalize_expr(e)));
@@ -26971,6 +26963,185 @@ pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
     if decorrelate_enabled() {
         rewrite_subqueries_to_semi_anti(db, select);
     }
+}
+
+/// Rewrite the common `DATE_FORMAT(datetime_col, '%Y-%m-%d') <op> 'YYYY-MM-DD'`
+/// shape into a direct range on `datetime_col`. MySQL compatibility is
+/// preserved for valid DATE/DATETIME values because a date string compares
+/// lexicographically by day, while the rewritten bound lets the planner use a
+/// normal index and zone map instead of evaluating the formatting function for
+/// every row. The original form is left untouched when the column is not
+/// temporal or the literal/format is not a fixed calendar-day expression.
+fn rewrite_date_format_predicates(db: &Database, select: &mut Select) {
+    let Some(selection) = select.selection.take() else {
+        return;
+    };
+    select.selection = Some(rewrite_date_format_expr(db, select, selection));
+}
+
+fn rewrite_date_format_expr(db: &Database, select: &Select, expr: Expr) -> Expr {
+    match expr {
+        Expr::Binary { left, op, right } if op == BinaryOp::And => Expr::Binary {
+            left: Box::new(rewrite_date_format_expr(db, select, *left)),
+            op,
+            right: Box::new(rewrite_date_format_expr(db, select, *right)),
+        },
+        Expr::Binary { left, op, right } => {
+            let Some(rewritten) = rewrite_date_format_comparison(db, select, &left, op, &right)
+                .or_else(|| {
+                    rewrite_date_format_comparison(db, select, &right, flip_cmp(op), &left)
+                })
+            else {
+                return Expr::Binary { left, op, right };
+            };
+            rewritten
+        }
+        other => other,
+    }
+}
+
+fn rewrite_date_format_comparison(
+    db: &Database,
+    select: &Select,
+    left: &Expr,
+    op: BinaryOp,
+    right: &Expr,
+) -> Option<Expr> {
+    let (column, format) = date_format_column_and_format(left)?;
+    let format = match format {
+        Value::String(value) => value,
+        _ => return None,
+    };
+    if format != "%Y-%m-%d" || !date_format_column_is_temporal(db, select, &column) {
+        return None;
+    }
+    let day = date_literal_day(right)?;
+    let start = Expr::Literal(crate::parser::Literal::String(format!(
+        "{} 00:00:00",
+        day.format("%Y-%m-%d")
+    )));
+    let next = Expr::Literal(crate::parser::Literal::String(format!(
+        "{} 00:00:00",
+        day.checked_add_signed(chrono::Duration::try_days(1)?)?
+            .format("%Y-%m-%d")
+    )));
+    let column = Box::new(column);
+    Some(match op {
+        BinaryOp::GtEq => Expr::Binary {
+            left: column,
+            op,
+            right: Box::new(start),
+        },
+        // DATE_FORMAT strips the time, so `> day` means the next calendar
+        // day or later; `< day` excludes the whole day on the other side.
+        BinaryOp::Gt => Expr::Binary {
+            left: column,
+            op: BinaryOp::GtEq,
+            right: Box::new(next),
+        },
+        BinaryOp::Lt => Expr::Binary {
+            left: column,
+            op,
+            right: Box::new(start),
+        },
+        BinaryOp::LtEq => Expr::Binary {
+            left: column,
+            op: BinaryOp::Lt,
+            right: Box::new(next),
+        },
+        BinaryOp::Eq => Expr::Binary {
+            left: Box::new(Expr::Binary {
+                left: column.clone(),
+                op: BinaryOp::GtEq,
+                right: Box::new(start),
+            }),
+            op: BinaryOp::And,
+            right: Box::new(Expr::Binary {
+                left: column,
+                op: BinaryOp::Lt,
+                right: Box::new(next),
+            }),
+        },
+        _ => return None,
+    })
+}
+
+fn date_format_column_and_format(expr: &Expr) -> Option<(Expr, Value)> {
+    match expr {
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("DATE_FORMAT") => {
+            if args.len() != 2 {
+                return None;
+            }
+            Some((args[0].clone(), expr_literal_value(&args[1])?))
+        }
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("DATE") => {
+            if args.len() != 1 {
+                return None;
+            }
+            Some((args[0].clone(), Value::String("%Y-%m-%d".to_string())))
+        }
+        _ => None,
+    }
+}
+
+fn date_literal_day(expr: &Expr) -> Option<chrono::NaiveDate> {
+    let text = match expr_literal_value(expr)? {
+        Value::String(text) => text,
+        _ => return None,
+    };
+    chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()
+}
+
+fn date_format_column_is_temporal(db: &Database, select: &Select, expr: &Expr) -> bool {
+    let (qualifier, column) = match expr {
+        Expr::Identifier(column) => (None, column.as_str()),
+        Expr::CompoundIdentifier(parts) if !parts.is_empty() => {
+            let column = parts.last().unwrap().as_str();
+            let qualifier = (parts.len() >= 2).then(|| parts[parts.len() - 2].as_str());
+            (qualifier, column)
+        }
+        _ => return false,
+    };
+
+    let mut matches = 0usize;
+    let mut temporal = false;
+    let mut consider = |table_ref: &crate::parser::TableRef| {
+        let Ok(table) = db.table(&table_ref.name) else {
+            return;
+        };
+        if let Some(qualifier) = qualifier {
+            let matches_qualifier = [
+                Some(table_ref.name.as_str()),
+                table_ref.name.rsplit('.').next(),
+                table_ref.alias.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|name| name.eq_ignore_ascii_case(qualifier));
+            if !matches_qualifier {
+                return;
+            }
+        }
+        let Some(found) = table
+            .columns
+            .iter()
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(column))
+        else {
+            return;
+        };
+        matches += 1;
+        temporal |= matches!(
+            found.data_type,
+            crate::storage::DataTypeKind::Date | crate::storage::DataTypeKind::DateTime { .. }
+        );
+    };
+    for table_ref in &select.from {
+        consider(table_ref);
+    }
+    for join in &select.joins {
+        consider(&join.table);
+    }
+    matches == 1 && temporal
 }
 
 /// MySQL's legacy zero-date compatibility rule is clause-sensitive:
