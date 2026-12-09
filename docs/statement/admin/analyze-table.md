@@ -19,6 +19,7 @@ Samples table statistics, or creates/drops column histograms.
 ## Behavior, Privileges, and Limitations
 
 - The plain form re-samples each table and updates optimizer statistics; the histogram form allows only one table at a time.
+- Histogram column lists preserve quoted identifiers: `` `a,b` `` selects one column, and `` `x WITH y` `` does not introduce a bucket clause. Empty list entries and string literals in place of identifiers are rejected for both UPDATE and DROP.
 - Background automatic statistics checks run every 60 seconds by default; the check interval can be adjusted
   via the environment variable `WB_AUTO_ANALYZE_INTERVAL_S`
   or at runtime with `SET GLOBAL wb_auto_analyze_interval_s = 60` (minimum 1 second).

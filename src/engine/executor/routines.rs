@@ -6212,7 +6212,7 @@ fn label_matches(label: &Option<String>, target: &str) -> bool {
 }
 
 fn normalize_local(name: &str) -> String {
-    name.trim_matches('`').to_ascii_lowercase()
+    name.to_ascii_lowercase()
 }
 
 fn resolve_statement_functions<'q>(
