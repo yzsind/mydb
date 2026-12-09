@@ -9,6 +9,14 @@
 mod build_test_libs;
 
 fn main() {
+    // Without explicit inputs Cargo fingerprints the entire path package,
+    // including files that cannot affect this normally empty build script.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_test_libs.rs");
     #[cfg(all(feature = "test", unix))]
-    build_test_libs::build_test_libs();
+    {
+        println!("cargo:rerun-if-changed=wrapper.cc");
+        println!("cargo:rerun-if-changed=wrapper.hh");
+        build_test_libs::build_test_libs();
+    }
 }

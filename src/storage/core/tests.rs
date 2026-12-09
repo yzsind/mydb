@@ -31956,6 +31956,35 @@ fn in_place_publication_releases_loader_while_waiting_for_readers() {
 }
 
 #[test]
+fn heap_image_identity_sealing_matches_canonical_encoding() {
+    for populated in [false, true] {
+        for flags in [0, HEAP_PAGE_REDUCED_REDO] {
+            for lsn in [0, 42, u64::MAX] {
+                let mut page = Page::new();
+                if populated {
+                    page.insert(b"first row").unwrap();
+                    page.insert(&vec![0xa5; 1024]).unwrap();
+                }
+                page.set_lsn(lsn);
+                for owner in [[0x5a; 16], [0xa5; 16]] {
+                    for id in [1, 1024, u64::from(u32::MAX)] {
+                        let mut canonical = page.clone().encode_into_owned_with_flags(flags);
+                        stamp_page_owner(&mut canonical, &owner, id);
+                        refresh_page_checksum(&mut canonical);
+                        let sealed = page.clone().encode_into_owned_for_page(flags, &owner, id);
+                        assert_eq!(sealed, canonical);
+                        assert!(backup_page_valid(&sealed));
+                        validate_page_owner(&sealed, &owner, id).unwrap();
+                        assert!(validate_page_owner(&sealed, &owner, id + 1).is_err());
+                        assert_eq!(page_lsn(&sealed), lsn);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn heap_extent_baseline_preparation_does_not_hold_the_wal_latch() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = open_relaxed_test_db(dir.path());

@@ -534,7 +534,20 @@ impl StorageQueryEngine {
                     owned_params = Some(params);
                     source
                 } else {
-                    match self.parse_cached_statement(session, sql) {
+                    // The text-DML executor consumes large literal payloads.
+                    // Caching admission's copy keeps another Arc alive, forcing
+                    // execution to clone every row/string instead of moving it.
+                    // Keep the same envelope as the reusable DML shape path;
+                    // small texts and prepared inputs retain their cache route.
+                    let parsed =
+                        if sql.len() > TEXT_DML_SHAPE_MAX_BYTES && bulk_dml_keyword_prefix(sql) {
+                            parse_statement(sql)
+                                .map(Arc::new)
+                                .map_err(parse_error_to_query_error)
+                        } else {
+                            self.parse_cached_statement(session, sql)
+                        };
+                    match parsed {
                         Ok(statement) => statement,
                         Err(_) => {
                             return Ok(Some(self.workload_envelope(
@@ -565,9 +578,16 @@ impl StorageQueryEngine {
         let mut memo = None;
         let mut memo_source = Arc::clone(&source);
         let mut uncached = None;
+        let mut literal_values = false;
         let mut memo_params = retained_bindings(bound);
         if is_progress_statement(&source) {
             cost = Some(0.0);
+        } else if let Some((insert_cost, insert_deps)) =
+            literal_insert_cost(&self.db, session, &source)
+        {
+            cost = Some(insert_cost);
+            deps = insert_deps;
+            literal_values = true;
         } else {
             let cached = session.workload_memo.as_ref().filter(|memo| {
                 matches!(source.as_ref(), Statement::Select(_))
@@ -796,8 +816,11 @@ impl StorageQueryEngine {
             _deps_charge: None,
             deps,
         });
-        if crate::engine::ai::sql::statement_has_ai(&source)
-            || crate::engine::http::statement_has_http(&source)
+        // The borrowed costing proof also excludes all executable expression
+        // nodes. Keep catalog-aware hidden dependencies on the ordinary route.
+        if (!literal_values
+            && (crate::engine::ai::sql::statement_has_ai(&source)
+                || crate::engine::http::statement_has_http(&source)))
             || self.sql_may_call_http(sql)
         {
             // Network/provider concurrency is governed by its independent
@@ -879,6 +902,56 @@ fn statement_deps(db: &Arc<Database>, statement: &Statement) -> Vec<crate::engin
                 .map(|table| table_plan_dep(&table))
         })
         .collect()
+}
+
+/// Literal VALUES have no expression dependencies or hidden producers. Cost
+/// them from their borrowed row count and qualified target, without cloning
+/// the payload just to qualify names and discover that every value is scalar.
+/// Execution still binds the original source and performs all ordinary checks.
+pub(super) fn literal_insert_cost(
+    db: &Arc<Database>,
+    session: &SessionContext,
+    source: &Statement,
+) -> Option<(f64, Vec<crate::engine::cache::PlanDep>)> {
+    let Statement::Insert(insert) = source else {
+        return None;
+    };
+    if insert.on_duplicate_key_update.is_some()
+        || insert.returning.is_some()
+        || insert.view_check_predicate.is_some()
+        || insert.view_replace_predicate.is_some()
+        || !insert.query_hints.is_empty()
+    {
+        return None;
+    }
+    let InsertSource::Values(rows) = &insert.source else {
+        return None;
+    };
+    if !rows.iter().flatten().all(|value| match value {
+        Expr::Literal(_) | Expr::BoundValue(_) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => matches!(expr.as_ref(), Expr::Literal(_)),
+        _ => false,
+    }) {
+        return None;
+    }
+    let target = qualify_table_name(session, &insert.table);
+    if triggers::table_has_insert_triggers(db, &target) {
+        return None;
+    }
+    let table = db.table(&target).ok()?;
+    let cost = write_cost(&table, rows.len() as f64);
+    if !cost.is_finite() || cost < 0.0 {
+        return None;
+    }
+    let deps = if crate::storage::is_temp_table_id(table.id) {
+        Vec::new()
+    } else {
+        vec![table_plan_dep(&table)]
+    };
+    Some((cost, deps))
 }
 
 fn table_plan_dep(table: &TableSchema) -> crate::engine::cache::PlanDep {

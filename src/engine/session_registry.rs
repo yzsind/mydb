@@ -1452,6 +1452,27 @@ impl SessionHandle {
     /// COM_INIT_DB. Avoids allocating for the common case where
     /// `database` matches the cached value.
     pub fn mark_busy(&self, command: &'static str, info: Option<String>, database: &str) {
+        self.mark_busy_with_text_verdict(command, info, database, None);
+    }
+
+    /// Caller has checked the full source and redaction dependency generation.
+    pub(crate) fn mark_busy_known_safe(
+        &self,
+        command: &'static str,
+        info: Option<String>,
+        database: &str,
+        generation: u64,
+    ) {
+        self.mark_busy_with_text_verdict(command, info, database, Some(generation));
+    }
+
+    fn mark_busy_with_text_verdict(
+        &self,
+        command: &'static str,
+        info: Option<String>,
+        database: &str,
+        known_safe_generation: Option<u64>,
+    ) {
         let started = (matches!(command, "Query" | "Execute" | "Fetch")
             && info.as_deref() != Some("COM_PROCESS_KILL"))
         .then(Instant::now);
@@ -1466,15 +1487,23 @@ impl SessionHandle {
         );
         entry.command = command;
         entry.info = info.map(|sql| {
-            ProcessSqlText::Owned(if crate::engine::logging::is_credential_statement(&sql) {
-                "[redacted credential statement]".to_owned()
-            } else if crate::engine::ai::sql::sql_may_have_ai(&sql)
-                || crate::engine::http::sensitive(&sql)
-            {
-                crate::engine::http::redaction_marker(&sql, false).to_owned()
-            } else {
-                sql
-            })
+            // Recheck after acquiring the entry lock: dependency DDL may have
+            // completed while this publisher was waiting for a reader.
+            ProcessSqlText::Owned(
+                if known_safe_generation.is_some_and(|generation| {
+                    generation == crate::engine::http::dependency_generation()
+                }) {
+                    sql
+                } else if crate::engine::logging::is_credential_statement(&sql) {
+                    "[redacted credential statement]".to_owned()
+                } else if crate::engine::ai::sql::sql_may_have_ai(&sql)
+                    || crate::engine::http::sensitive(&sql)
+                {
+                    crate::engine::http::redaction_marker(&sql, false).to_owned()
+                } else {
+                    sql
+                },
+            )
         });
         entry.killed = false;
         entry.active_stages.fill(0);
@@ -2388,6 +2417,23 @@ fn redact_ai_prepared(row: &mut PreparedStatementSnapshot) {
 #[cfg(test)]
 mod report1204_tests {
     use super::*;
+    #[test]
+    fn cached_process_verdict_rechecks_generation_at_publication() {
+        let registry = SessionRegistry::new();
+        let handle = registry.register(7, "root".into(), "localhost".into(), "test".into());
+        let stale = crate::engine::http::dependency_generation().wrapping_add(1);
+        handle.mark_busy_known_safe(
+            "Query",
+            Some("ALTER USER u IDENTIFIED BY 'secret'".into()),
+            "test",
+            stale,
+        );
+        assert_eq!(
+            handle.entry.lock().info.as_ref().unwrap().as_str(),
+            "[redacted credential statement]"
+        );
+    }
+
     #[test]
     fn report1204_process_info_hides_credentials() {
         let registry = SessionRegistry::new();
