@@ -27,3 +27,8 @@ the patched source with an unverified registry or Git snapshot.
 
 The mysql_common dependency resolves to `../mysql_common`, whose manifest
 uses the fixed zstd compression dependency chain. See its `PATCHES.md`.
+
+The build script declares `build.rs` as its input instead of relying on Cargo's
+implicit whole-package fingerprint. Its target OS and architecture outputs are
+unchanged. This avoids rerunning the script and recompiling consumers because
+of unrelated package files or fresh-checkout package fingerprints.
