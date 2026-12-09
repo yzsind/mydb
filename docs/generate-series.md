@@ -24,9 +24,11 @@ FROM generate_series(
 
 Both boundaries, start and stop, are inclusive. A step of 0 returns error
 1210; a step whose direction contradicts the boundaries returns the empty
-set; a NULL in any parameter also returns the empty set. Integer overflow
-stops at the boundary rather than panicking. Month/year intervals reuse
-the month-end clamping semantics of date arithmetic.
+set; a NULL in any parameter also returns the empty set. Numeric overflow and
+advancing beyond the SQL datetime range stop the series after its last valid
+row. Month/year intervals reuse the month-end clamping semantics of date
+arithmetic, applying each step to the previous row rather than the original
+start date.
 
 `WITH ORDINALITY` appends a BIGINT column starting at 1 whose default
 name is `ordinality`. The default value-column name is `generate_series`;

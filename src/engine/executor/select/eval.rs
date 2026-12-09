@@ -5445,6 +5445,9 @@ fn try_build_cached_subquery_plan(
     subquery: &Select,
     outer_row: &PlanRow,
 ) -> Option<Arc<CachedSubqueryPlan>> {
+    if super::super::temporal::select_has_system_time(subquery) {
+        return None;
+    }
     // Series bounds have invocation-local bindings, not reusable outer parameter slots.
     if subquery
         .from

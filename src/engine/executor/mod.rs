@@ -891,10 +891,12 @@ fn finish_statement_diagnostics(
     }
     if let Ok(response) = result {
         session.last_row_count = response_row_count(response);
-        if !matches!(
-            response,
-            QueryResponse::Ok | QueryResponse::OkAffected { .. }
-        ) {
+        if !preserve_warnings
+            && !matches!(
+                response,
+                QueryResponse::Ok | QueryResponse::OkAffected { .. }
+            )
+        {
             session.found_rows = response.found_rows();
         }
         if session.client_found_rows {
@@ -8064,8 +8066,10 @@ impl StorageQueryEngine {
         // protocol streaming writer.
         let mut deferred = crate::engine::api::take_statement_warnings();
         session.warnings.append(&mut deferred);
-        if let Ok(QueryResponse::ResultSet(result_set)) = &result {
-            session.found_rows = explicit_found_rows.unwrap_or(result_set.rows.len() as u64);
+        if !preserves_statement_diagnostics(sql) {
+            if let Ok(QueryResponse::ResultSet(result_set)) = &result {
+                session.found_rows = explicit_found_rows.unwrap_or(result_set.rows.len() as u64);
+            }
         }
         result
     }

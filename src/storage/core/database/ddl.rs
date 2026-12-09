@@ -3234,7 +3234,7 @@ impl Database {
             }
             new_column.column_id = table.allocate_column_id()?;
             new_column.physical_pos = table.next_physical_pos()?;
-            new_column.logical_pos = table.visible_column_count() as u32;
+            new_column.logical_pos = table.columns.len() as u32;
             new_column.state = ColumnState::Public;
             if table.visible_column_count() >= MYSQL_MAX_COLUMNS_PER_TABLE {
                 return Err(error(
@@ -3394,6 +3394,7 @@ impl Database {
         mut candidate: TableSchema,
         strict: bool,
     ) -> Result<Vec<crate::engine::api::SqlWarning>, QueryError> {
+        validate_auto_increment_schema(&candidate)?;
         let txn = TxnView::read_only(u64::MAX, IsolationLevel::ReadCommitted);
         let source_rows = self.scan_rows(internal_key, txn)?;
         let mut warnings = Vec::new();
@@ -3409,6 +3410,29 @@ impl Database {
             self.check_not_null_constraints(&candidate, &values)?;
             self.check_check_constraints(&candidate, &values, None)?;
             rows.push(values);
+        }
+        // Validate the transformed keys before removing any source files.
+        // A failed ALTER must preserve both the source rows and its indexes.
+        for index in candidate.indexes.iter().filter(|index| index.enforces_uniqueness()) {
+            let mut charge = crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
+                crate::engine::executor::mem_budget::ControlledMemoryCategory::DdlCopy, 0,
+            )?;
+            let mut seen = HashSet::new();
+            for values in &rows {
+                crate::engine::cancel::check_cancelled()?;
+                for key in candidate.index_keys(index, values)? {
+                    if !index.primary && key.0.iter().any(|part| matches!(part, KeyPart::Null)) {
+                        continue;
+                    }
+                    charge.try_grow(crate::engine::executor::mem_budget::estimate_row_bytes(values)
+                        .saturating_add(2 * std::mem::size_of::<IndexKey>() + 32))?;
+                    seen.try_reserve(1).map_err(|_| crate::error::catalog::ER_OUTOFMEMORY
+                        .error("Temporary ALTER unique-key validation exhausted memory"))?;
+                    if !seen.insert(key.clone()) {
+                        return Err(duplicate_entry_error(&candidate, index, &key));
+                    }
+                }
+            }
         }
         candidate.reset_row_layouts_for_rewrite();
         candidate.build_column_index();
@@ -3663,7 +3687,7 @@ impl Database {
     ) -> Result<(), QueryError> {
         self.mutate_temp_table_schema(internal_key, |table| {
             let idx = table.column_index(column_name)?;
-            set_column_default_in_candidate(table, idx, column_name, default, false)?;
+            set_column_default_in_candidate(table, idx, column_name, default, true)?;
             Ok(())
         })
     }
@@ -4553,7 +4577,8 @@ impl Database {
                             format!("unknown database '{new_database}'"),
                         ));
                     }
-                    if catalog.tables.contains_key(&new_key) || catalog.views.contains_key(&new_key)
+                    if new_key != key
+                        && (catalog.tables.contains_key(&new_key) || catalog.views.contains_key(&new_key))
                     {
                         return Err(error(
                             crate::error::catalog::ER_TABLE_EXISTS_ERROR,
@@ -11193,7 +11218,7 @@ impl Database {
         let mut done: Vec<(String, String, Option<PathBuf>)> = Vec::with_capacity(pairs.len());
         let mut renamed: Vec<(String, String)> = Vec::with_capacity(pairs.len());
         for (old, new) in pairs {
-            match self.rename_one(old, new, false) {
+            match self.rename_one(old, new, false, false) {
                 Ok((old_db, old_tbl, intent_path)) => {
                     done.push((new.clone(), old.clone(), intent_path));
                     renamed.push((old_db, old_tbl));
@@ -11205,7 +11230,7 @@ impl Database {
                     // catalog matches disk again, then propagate.
                     for (current_new, original_old, intent_path) in done.into_iter().rev() {
                         if let Ok((_, _, reverse_intent)) =
-                            self.rename_one(&current_new, &original_old, false)
+                            self.rename_one(&current_new, &original_old, false, false)
                         {
                             self.remove_rename_table_intent(reverse_intent.as_ref());
                         }
@@ -11241,6 +11266,14 @@ impl Database {
     /// Single-object `RENAME TABLE old TO new` / `ALTER TABLE old RENAME TO
     /// new`. Persists immediately and invalidates dependent views.
     pub fn rename_table(&self, table_name: &str, new_name: &str) -> Result<(), QueryError> {
+        let (old_database, old_table) = split_table_name(DEFAULT_DATABASE, table_name);
+        let (new_database, new_table) = split_table_name(&old_database, new_name);
+        if table_key(&old_database, &old_table) == table_key(&new_database, &new_table) {
+            // ALTER TABLE permits an identity rename, including alongside
+            // real column changes. RENAME TABLE's multiple-pair API rejects it.
+            self.rename_one(table_name, new_name, false, true)?;
+            return Ok(());
+        }
         self.rename_tables_atomic(&[(table_name.to_owned(), new_name.to_owned())])
     }
 
@@ -11254,6 +11287,7 @@ impl Database {
         table_name: &str,
         new_name: &str,
         flush: bool,
+        allow_identity: bool,
     ) -> Result<(String, String, Option<PathBuf>), QueryError> {
         let (old_database, old_table) = split_table_name(DEFAULT_DATABASE, table_name);
         let (new_database, new_table) = split_table_name(&old_database, new_name);
@@ -11329,7 +11363,7 @@ impl Database {
                     format!("unknown database '{new_database}'"),
                 ));
             }
-            if old_key == new_key {
+            if allow_identity && old_key == new_key {
                 return Ok((old_database, old_table, None));
             }
             if catalog.tables.contains_key(&new_key)

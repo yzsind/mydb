@@ -394,6 +394,7 @@ fn fk_build_one(
     }
 
     // Name: explicit (validated/deduped) or generated `<table>_ibfk_<n>`.
+    let explicitly_named = def.name.is_some();
     let name = match def.name {
         Some(name) => {
             if name.len() > 64 {
@@ -608,10 +609,11 @@ fn fk_build_one(
         match fk_find_child_backing_index(child, pending_indexes, &child_cols) {
             Some(existing) => (existing, None),
             None => {
-                let mut idx_name = name.clone();
+                let base_name = if explicitly_named { &name } else { &child_cols[0] };
+                let mut idx_name = base_name.clone();
                 let mut suffix = 2;
                 while index_names.contains(&normalize_name(&idx_name)) {
-                    idx_name = format!("{name}_{suffix}");
+                    idx_name = format!("{base_name}_{suffix}");
                     suffix += 1;
                 }
                 index_names.insert(normalize_name(&idx_name));

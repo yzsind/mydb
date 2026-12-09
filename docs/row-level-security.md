@@ -55,6 +55,10 @@ restrictive policies combine with AND. At least one permissive policy must
 authorize access. An enabled table with no applicable policy denies access.
 Different required command categories combine with AND.
 
+UPDATE and DELETE use their respective command policies. A WHERE clause,
+RETURNING, or an expression that reads target columns can also require a
+SELECT policy; granting SQL SELECT privilege alone does not supply that policy.
+
 `USING` filters existing rows. FALSE and NULL do not authorize a row.
 `WITH CHECK` checks new row contents and rejects the statement on failure.
 For ALL and UPDATE, an omitted WITH CHECK inherits USING. An omitted expression
@@ -155,6 +159,9 @@ require SUPER or BYPASS_RLS together with the normal DDL privileges. CHECKSUM TA
 uses only the rows visible under the caller's SELECT policies. This also applies, conservatively, to
 structural ALTER actions; index-only actions
 and column comments retain their ordinary privilege checks.
+DROP DATABASE applies the same protection to every table in the schema.
+WB_STATS_HEALTH omits protected tables for callers without RLS bypass, as its
+population and freshness statistics describe all rows rather than a tenant's rows.
 
 `SET SESSION row_security = OFF` does not disable enforcement. A statement
 that would need RLS instead reports an error. SUPER and BYPASS_RLS retain their

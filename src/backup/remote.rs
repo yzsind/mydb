@@ -17,6 +17,13 @@ pub(super) enum Address {
 }
 
 impl Address {
+    pub(super) fn uri(&self) -> String {
+        match self {
+            Self::Local(path) => format!("file://{}", path.display()),
+            Self::Object(location) => location.to_string(),
+        }
+    }
+
     pub(super) fn parse(value: &str, file_uri: bool) -> Result<Self, QueryError> {
         if value.starts_with("s3://") || value.starts_with("oss://") {
             return Ok(Self::Object(Location::parse(value).map_err(remote_error)?));

@@ -3626,9 +3626,15 @@ pub(super) fn execute_plan_rows_inner(
                             Value::DateTime(current),
                             filter.as_ref(),
                         )?;
-                        let next = crate::engine::expr::add_interval_to_micros(
+                        let next = match crate::engine::expr::add_interval_to_micros(
                             current, amount, unit, false,
-                        )?;
+                        ) {
+                            Ok(next) => next,
+                            Err(err) if err.is(crate::error::catalog::ER_DATA_OUT_OF_RANGE) => {
+                                break
+                            }
+                            Err(err) => return Err(err),
+                        };
                         if next == current {
                             break; // zero-length interval safety
                         }

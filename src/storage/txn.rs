@@ -1566,6 +1566,7 @@ pub(crate) struct TransactionManager {
 #[derive(Debug)]
 pub(crate) struct UniqueReservationFilter {
     buckets: Box<[AtomicU32]>,
+    range_versions: Box<[AtomicU64]>,
     point_keys: Box<[parking_lot::RwLock<UniquePointSummary>]>,
     ranges: Box<[AtomicU32]>,
     hash: ahash::RandomState,
@@ -1580,6 +1581,7 @@ const UNIQUE_POINT_FILTER_BUCKETS: usize = 16384;
 struct UniquePointSummary {
     count: usize,
     sole_owner: Option<u64>,
+    version: u64,
 }
 
 impl Default for UniqueReservationFilter {
@@ -1587,6 +1589,9 @@ impl Default for UniqueReservationFilter {
         Self {
             buckets: (0..UNIQUE_RESERVATION_FILTER_BUCKETS)
                 .map(|_| AtomicU32::new(0))
+                .collect(),
+            range_versions: (0..UNIQUE_RESERVATION_FILTER_BUCKETS)
+                .map(|_| AtomicU64::new(0))
                 .collect(),
             point_keys: (0..UNIQUE_POINT_FILTER_BUCKETS)
                 .map(|_| parking_lot::RwLock::new(UniquePointSummary::default()))
@@ -1600,6 +1605,26 @@ impl Default for UniqueReservationFilter {
 }
 
 impl UniqueReservationFilter {
+    /// Sample under the lock directory latch. Key-bucket acquire/release
+    /// cycles and table range changes invalidate I/O; other buckets do not.
+    pub(crate) fn version(&self, table_id: u64, index_name: &str, key: &IndexKey) -> (u64, u64) {
+        let name = super::naming::normalize_name_cow(index_name);
+        let point = self.point_bucket(table_id, &name, key).read().version;
+        (
+            point,
+            self.range_versions[self.version_bucket(table_id)].load(Ordering::Relaxed),
+        )
+    }
+
+    fn version_bucket(&self, table_id: u64) -> usize {
+        (table_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize
+            % UNIQUE_RESERVATION_FILTER_BUCKETS
+    }
+
+    fn changed(&self, table_id: u64) {
+        self.range_versions[self.version_bucket(table_id)].fetch_add(1, Ordering::Relaxed);
+    }
+
     #[inline]
     fn bucket(&self, table_id: u64) -> &AtomicU32 {
         let hash = table_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54;
@@ -1635,6 +1660,7 @@ impl UniqueReservationFilter {
             .write();
         state.sole_owner = (state.count == 0).then_some(txn_id);
         state.count += 1;
+        state.version = state.version.wrapping_add(1);
     }
 
     fn remove_point(&self, key: &UniqueKeyLock) {
@@ -1645,6 +1671,7 @@ impl UniqueReservationFilter {
         state.count -= 1;
         // A remaining colliding key can have a different owner. Do not guess.
         state.sole_owner = None;
+        state.version = state.version.wrapping_add(1);
     }
 
     fn transfer_point(&self, key: &UniqueKeyLock, txn_id: u64) {
@@ -1652,6 +1679,7 @@ impl UniqueReservationFilter {
             .point_bucket(key.table_id, &key.index_name, &key.key)
             .write();
         state.sole_owner = (state.count == 1).then_some(txn_id);
+        state.version = state.version.wrapping_add(1);
     }
 
     fn range_bucket(&self, table_id: u64) -> &AtomicU32 {
@@ -1660,11 +1688,13 @@ impl UniqueReservationFilter {
     }
 
     fn add_range(&self, table_id: u64) {
+        self.changed(table_id);
         self.add(table_id);
         self.range_bucket(table_id).fetch_add(1, Ordering::SeqCst);
     }
 
     fn remove_range(&self, table_id: u64) {
+        self.changed(table_id);
         let previous = self.range_bucket(table_id).fetch_sub(1, Ordering::SeqCst);
         debug_assert!(previous > 0, "range reservation summary underflow");
         self.remove(table_id);

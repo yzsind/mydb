@@ -3117,7 +3117,7 @@ fn populate_trigger_row_locals(
         return;
     };
     for (idx, column) in table.columns.iter().enumerate() {
-        if idx >= row.len() {
+        if column.state == crate::storage::ColumnState::Dropped || idx >= row.len() {
             continue;
         }
         // B4 — generated columns are readable in OLD/NEW (the row already
@@ -3161,7 +3161,7 @@ fn extract_trigger_new_row(
         // storage write path (materialize_generated_columns) recomputes them
         // from the possibly-trigger-modified base columns rather than freezing
         // the pre-trigger value.
-        if column.generated_expr.is_some() {
+        if column.state == crate::storage::ColumnState::Dropped || column.generated_expr.is_some() {
             row.push(Value::Null);
             continue;
         }

@@ -282,8 +282,23 @@ pub(super) fn compare(left: &Json, right: &Json) -> Option<Ordering> {
         },
         (Json::Bool(a), Json::Bool(b)) => Some(a.cmp(b)),
         (Json::String(a), Json::String(b)) => Some(a.cmp(b)),
-        (Json::Array(a), Json::Array(b)) if a == b => Some(Ordering::Equal),
-        (Json::Object(a), Json::Object(b)) if a == b => Some(Ordering::Equal),
+        (Json::Array(a), Json::Array(b))
+            if a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| compare(a, b) == Some(Ordering::Equal)) =>
+        {
+            Some(Ordering::Equal)
+        }
+        (Json::Object(a), Json::Object(b))
+            if a.len() == b.len()
+                && a.iter().all(|(key, a)| {
+                    b.get(key)
+                        .is_some_and(|b| compare(a, b) == Some(Ordering::Equal))
+                }) =>
+        {
+            Some(Ordering::Equal)
+        }
         _ => None,
     }
 }
@@ -341,4 +356,29 @@ pub(super) fn sort_cmp(left: &Json, right: &Json) -> Ordering {
             .cmp(&class(right))
             .then_with(|| left.to_string().cmp(&right.to_string()))
     })
+}
+
+#[cfg(test)]
+mod audit1208_tests {
+    use super::*;
+    #[test]
+    fn audit1208_nested_arrays_and_objects_use_exact_numeric_equality() {
+        use serde_json::json;
+        for (a, b) in [
+            (json!([1,{"x":[2,null]}]), json!([1.0,{"x":[2.0,null]}])),
+            (json!({"x":1,"y":null}), json!({"y":null,"x":1.0})),
+        ] {
+            assert_eq!(compare(&a, &b), Some(Ordering::Equal));
+            assert_eq!(distinct_value(&a), distinct_value(&b));
+        }
+        assert_ne!(
+            compare(&json!([9007199254740993u64]), &json!([9007199254740992.0])),
+            Some(Ordering::Equal)
+        );
+        assert_ne!(compare(&json!([1]), &json!([1, 2])), Some(Ordering::Equal));
+        assert_ne!(
+            compare(&json!({"a":null}), &json!({"b":null})),
+            Some(Ordering::Equal)
+        );
+    }
 }

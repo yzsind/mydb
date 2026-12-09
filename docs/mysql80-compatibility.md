@@ -148,6 +148,7 @@ results or affected-row counts with MySQL:
   `MATCH PARTIAL` return 1235 instead of silently applying SIMPLE semantics.
 - **INSTANT DROP and LOB space**: dropping a column preserves old row layouts and their LOB data without rewriting the heap. OPTIMIZE TABLE or a physical COPY rebuild removes the dropped values and reclaims their LOB space; the instantaneous drop itself does not promise immediate disk reclamation.
 - **Metadata differences**: SHOW FULL TABLES has seven columns, as documented in [SHOW TABLES](statement/metadata/show-tables.md). UPDATE_TIME tracks committed local INSERT/UPDATE/DELETE operations; uncommitted changes and rollback do not publish timestamps. This runtime statistic may be NULL after restart or TRUNCATE. User-view CREATE_TIME is persisted at creation and does not change merely because the server restarts.
+- **TRUNCATE on a view**: returns 1347 (`not BASE TABLE`), preserving an explicit object-type diagnostic instead of MySQL's missing-table error 1146.
 - **Expression defaults during ALTER**: column-dependent defaults are evaluated for existing rows during COPY, including partitioned tables and concurrent-write replay. RENAME COLUMN and CHANGE COLUMN rewrite dependent DEFAULT expressions along with generated expressions. A DEFAULT expression that references an AUTO_INCREMENT column is rejected with error 3768.
 - **Adding AUTO_INCREMENT columns**: a compound ALTER can add the column and its key together, assigning values to existing rows and preserving the session increment/offset. Supported COPY plans allow concurrent writes, including `LOCK=NONE`, on Strict, Relaxed and Memory storage. Existing-row assignments survive replay, and publication advances the allocator highwater. Initial numbering follows the physical scan order.
 - **CHECK constraints**: ✅ all actions
@@ -183,7 +184,7 @@ results or affected-row counts with MySQL:
   `NO_PARALLEL` can force serial execution. Persistent offline FULLTEXT builds also support
   parallel scanning, tokenization, sorting, spill consolidation, and leaf writes;
   explicit parallel requests for other index types return 1235.
-- **`RENAME TABLE`**: ✅ cross-database renames supported
+- **`RENAME TABLE`**: ✅ cross-database renames supported; an existing source renamed to the same normalized name returns 1050, and a missing source returns 1146. Multiple pairs remain atomic.
 - **Atomic recovery**: CREATE/DROP/TRUNCATE/COPY/partition reorganization and RENAME TABLE/INDEX all use
   fsync intents; RENAME startup recovery rolls file moves forward or back based on the stable table identity in the DD.
 - **Temporary table DDL**: CREATE/DROP TEMPORARY do not implicitly commit, but the object operations are not rollbackable (ROLLBACK
@@ -451,16 +452,19 @@ Closing the loop on MySQL 8.0 semantics:
 ### UPDATE / DELETE
 
 - **Single-table UPDATE / DELETE + ORDER BY + LIMIT**: ✅ candidates carry the partition `storage_id` throughout; sort-key errors are not demoted to NULL, and huge LIMITs are not preallocated from the user value; unordered small LIMITs stop early while streaming, and ordered paths support forward/reverse indexes, partition-local index merges, bounded TopN, and spillable sorts for large K, writing row by row in candidate order. UPDATE LIMIT counts matched rows and DELETE LIMIT counts successfully deleted rows; both OFFSET spellings are rejected with 1064.
+  Without ORDER BY, heap processing order is unspecified. Key renumbering can encounter an immediate uniqueness conflict; use explicit ascending or descending key order as appropriate.
 - **Multi-table UPDATE / DELETE**: ✅ inner/cross/comma joins + LEFT JOIN targets on both sides. Only genuinely matched rows on the non-preserving side are writable; NULL-padding virtual rows are skipped; a single plain two-table `a RIGHT JOIN b` may be normalized to `b LEFT JOIN a`.
   Longer INNER/LEFT/RIGHT chains preserve each original ON scope and outer-row semantics.
   Uncorrelated derived SELECT sources, including aliases, grouping and set operations,
   are materialized as read-only sources; derived results cannot be UPDATE/DELETE targets.
   LATERAL DML sources remain explicitly unsupported.
+  Multiple-target assignments read the original joined row, giving deterministic simultaneous assignment semantics. MySQL does not guarantee assignment order for multiple-table UPDATE; do not rely on its observed table or assignment order.
 - **DELETE in both forms**: `DELETE t1,t2 FROM refs` and `DELETE FROM t1,t2 USING refs` are both supported; the `tbl_name.*` target suffix; per-table `PARTITION(...)` pruning.
 - **`UPDATE LOW_PRIORITY [IGNORE]`**: ✅ IGNORE covers everything (unique key 1062 / NOT NULL 1048 / FK 1452·1451 / out-of-range 1264 / truncation 1265·1366 / CHECK 3819 converted row-wise to warnings and skipped).
 - **True no-op detection for UPDATE**: column-wise post-coercion comparison; no-op rows write nothing to heap/undo/binlog and do not refresh `ON UPDATE CURRENT_TIMESTAMP`.
 - **`CLIENT_IGNORE_SPACE`** enables the session's `IGNORE_SPACE` mode at login and on change-user. Reset connection restores the global SQL mode.
 - **`CLIENT_FOUND_ROWS`**: the OK packet returns matched/changed per the bit + `Rows matched: N Changed: M Warnings: W`.
+  Diagnostic statements such as SHOW WARNINGS and SHOW ERRORS preserve the preceding SELECT's FOUND_ROWS() value.
 - **CTE-driven DML**, **`SELECT ... INTO @var`**, **`DO expr`**: ✅
 - ➕ **`INSERT / UPDATE / DELETE ... RETURNING`**: a PostgreSQL 18-style extension returning NEW/NEW/OLD respectively by default, with explicit `OLD`/`NEW` references and `WITH (OLD AS ..., NEW AS ...)` aliases. Supports plain, ODKU, single-target JOIN DML, prepared statements, and updatable views; UPDATE/DELETE RETURNING that genuinely modifies multiple target tables returns 1235.
 - ➕ **[SQL ROWID](rowid.md)**: a read-only, table-scoped `BIGINT UNSIGNED` heap address with stable partition-leaf tags. Explicit projection, direct equality/IN access, DML predicates, and RETURNING are supported. Real `rowid` columns take precedence; addresses may be reused after deletion or physical DDL.
@@ -630,6 +634,10 @@ accept both formats, while variable reads return the canonical hyphenated name.
   `cache_reads / (cache_reads + physical_reads)`; JSON preserves structured query- and node-level statistics.
 - `select_type` covers `DEPENDENT SUBQUERY` / `MATERIALIZED` / `UNCACHEABLE SUBQUERY`.
 - `FORMAT=JSON`'s `cost_info` includes `query_cost` / `read_cost` / `eval_cost` / `prefix_cost` / `data_read_per_join`.
+- JSON preserves wodenbase's physical operator tree, including projection,
+  exchange, pipeline and memory information. It is not a drop-in implementation
+  of MySQL's JSON plan schema; consumers must traverse operator inputs instead
+  of assuming a table is directly under `query_block.table`.
 - Hash-join probe tables are marked `Using join buffer (hash join)`.
 - Hash Join text equality keys are encoded with the common collation resolved from both side expressions; explicit
   `utf8mb4_bin` stays case/accent sensitive, and the NULL-safe bit of `<=>` enters the key specification.
@@ -839,6 +847,9 @@ See [JSON Functions](function/json/README.md) for supported arguments and limita
 
 JSON compatibility differences (deliberately retained): user variables keep the
 JSON type instead of implicitly degrading to strings.
+JSON_TABLE DEFAULT literals are validated when the default is used. An invalid
+JSON default that is not reached does not reject an otherwise valid result;
+reaching it returns 3141.
 For example, after `SET @j=CAST('5' AS JSON)`, `@j='5'` returns 0 while
 `(@j) MEMBER OF(CAST('[5]' AS JSON))` returns 1; both use consistent JSON typing
 rules. Applications relying on MySQL's user-variable stringification must
@@ -1497,7 +1508,7 @@ The following expression differences are retained:
 - SQL and binary `PREPARE` reject missing ordinary tables and invalid SELECT/UPDATE/DELETE column references during preparation. Some grouping and execution-dependent validation remains deferred until `EXECUTE`, where invalid statements return explicit errors. Numeric-string LIMIT/OFFSET parameters are applied; negative limits return 1690 and floating-point bindings return 1210.
 - `PAD_CHAR_TO_FULL_LENGTH` is unsupported and returns 1235 when assigned through `sql_mode`.
 - Error codes and SQLSTATEs are aligned; messages keep wodenbase's clear descriptions and position hints and are not required to copy MySQL's text verbatim.
-- `ONLY_FULL_GROUP_BY` is on by default; loose grouping requires explicitly removing it from the session `sql_mode`. In that explicit permissive mode, wodenbase also permits hidden grouped-row values in HAVING, consistently with loose SELECT and ORDER BY expressions. Primary-key and UNIQUE NOT NULL dependencies retain qualified table and alias identity; unsupported dependency proofs still return 1055. `DISTINCT` does not allow ordering by unprojected source columns.
+- `ONLY_FULL_GROUP_BY` is on by default; loose grouping requires explicitly removing it from the session `sql_mode`. In that explicit permissive mode, wodenbase also permits hidden grouped-row values in HAVING, consistently with loose SELECT and ORDER BY expressions. Primary-key and UNIQUE NOT NULL dependencies retain qualified table and alias identity; unsupported dependency proofs still return 1055. With `ONLY_FULL_GROUP_BY`, `DISTINCT` rejects ordering by unprojected source columns (3065). Removing that mode permits hidden sort keys, consistently with MySQL; duplicate rows with different hidden keys have unspecified representative ordering.
 - B-tree `DESC` declarations are accepted and retained as metadata with a warning; physical keys use ascending encoding, and reverse scans or an explicit sort preserve query ordering. Mixed ASC/DESC declarations do not provide mixed-direction physical ordering.
 
 - Explicit `ANALYZE TABLE ... UPDATE HISTOGRAM` snapshots inform supported range estimates. Equality estimates retain automatic frequency/sketch/zone-map evidence. Histograms remain snapshots until explicitly rebuilt; TRUNCATE discards them to avoid retaining a distribution for removed data. Mixed column requests return per-column status or Error rows, preserving successful columns.

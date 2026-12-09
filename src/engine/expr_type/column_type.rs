@@ -411,8 +411,12 @@ where
                 | ColumnType::MediumInt
                 | ColumnType::Long
                 | ColumnType::LongLong
-                | ColumnType::Year => ColumnType::LongLong,
-                other => other,
+                | ColumnType::Year
+                | ColumnType::Bit { .. } => ColumnType::LongLong,
+                numeric @ (ColumnType::Decimal { .. } | ColumnType::Float | ColumnType::Double) => {
+                    numeric
+                }
+                _ => ColumnType::Double,
             },
         ),
         "ROUND" | "TRUNCATE" => {

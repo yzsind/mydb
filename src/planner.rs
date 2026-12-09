@@ -6793,18 +6793,7 @@ fn build_physical_plan(db: &Database, select: &Select) -> Result<PhysicalPlan, Q
         // index drives a VectorIndexScan (ordered candidates from the graph,
         // re-ranked under MVCC), suppressing the downstream Sort. Falls through
         // to ordinary scan selection when the shape doesn't match.
-        let knn = try_knn_vector_scan(
-            db,
-            &tables[0],
-            select,
-            base_predicates[0].clone(),
-            tables[0]
-                .schema
-                .indexes
-                .iter()
-                .map(|index| index.name.clone())
-                .collect(),
-        );
+        let knn = try_knn_vector_scan(db, &tables[0], select, base_predicates[0].clone());
         let scan = match knn {
             Some(plan) => plan,
             None => choose_scan_for_source(
@@ -11210,14 +11199,14 @@ fn build_timestamp_series(
             crate::types::ColumnType::DateTime,
         ));
     }
-    let next = crate::engine::expr::add_interval_to_micros(start, &amount, &unit, false)?;
-    if next == start {
+    let direction = crate::engine::expr::interval_direction(&amount, &unit)?;
+    if direction == std::cmp::Ordering::Equal {
         return Err(error(
             crate::error::catalog::ER_WRONG_ARGUMENTS,
             "generate_series interval step is zero".to_string(),
         ));
     }
-    let ascending = next > start;
+    let ascending = direction == std::cmp::Ordering::Greater;
     Ok((
         SeriesKind::Ts {
             start,
@@ -11461,16 +11450,11 @@ pub(crate) fn ngram_token_is_like_safe(column: &crate::storage::ColumnSchema, to
     if info.binary || info.accent_sensitive {
         return true;
     }
-    if token.is_empty() || crate::charset::collation_key(collation, token) != token.as_bytes() {
-        return false;
-    }
-    token.chars().all(|ch| {
-        if ch.is_ascii() {
-            return ch.is_ascii_digit();
-        }
-        !unicode_normalization::char::is_combining_mark(ch)
-            && ch.to_lowercase().collect::<String>() == ch.to_string()
-    })
+    // Collation keys encode weights, not UTF-8; comparing the two rejects
+    // every non-binary gram. Decimal digits are stable alphanumeric tokens
+    // across the LIKE and FULLTEXT normalizers. Accent/case-folded letters
+    // retain the ordinary scan until their segmentation is proven safe.
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn find_like_ngram_prefilter(
@@ -12069,13 +12053,17 @@ fn try_knn_vector_scan(
     table: &PlanTable,
     select: &Select,
     filter: Option<Expr>,
-    possible_keys: Vec<String>,
 ) -> Option<PhysicalPlan> {
     let _partial_indexes = crate::storage::schema::PartialIndexScope::new(
         &table.schema,
         filter.as_ref(),
         table.alias.as_deref(),
     );
+    let possible_keys = table
+        .schema
+        .iter_queryable_indexes()
+        .map(|index| index.name.clone())
+        .collect::<Vec<_>>();
     // A scan-level TopK cannot cross operators that change row multiplicity
     // or need the complete input. Keep their final relational TopK intact.
     if select.from.len() > 1

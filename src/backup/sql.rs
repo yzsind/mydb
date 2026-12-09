@@ -471,6 +471,7 @@ pub(crate) fn execute(
                             .into(),
                         );
                         put("Repository_ID", state.repository_id.clone());
+                        put("Repository_URI", state.repository.uri());
                         put("Source_ID", state.source_id.clone());
                         put("Timeline_ID", state.timeline_id.clone());
                         put("Stream_ID", state.stream_id.clone().unwrap_or_default());

@@ -5481,7 +5481,9 @@ fn wb_stats_health_rows(db: &Database) -> Vec<Vec<Value>> {
         if table.system || crate::storage::naming::is_system_database(&table.database) {
             continue;
         }
-        if !visibility.table_visible(&table.database, &table.name) {
+        if !visibility.table_visible(&table.database, &table.name)
+            || !visibility.rls_values_visible(db, table)
+        {
             continue;
         }
         let delta = db.table_modification_delta(table.id);

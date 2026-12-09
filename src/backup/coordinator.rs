@@ -1137,6 +1137,8 @@ impl Coordinator {
                                             .map_err(|e| backup_err(e.to_string()))?,
                                         }),
                                     )?;
+                                    #[cfg(test)]
+                                    super::faults::hit("archive_handoff_lease_saved", &this.root)?;
                                     state.pending = Some(Pending {
                                         base_id: base_id.clone(),
                                         stream_id: stream.clone(),

@@ -1591,6 +1591,7 @@ impl Database {
                         {
                             index.columns.clone_from(&updated.columns);
                             index.included_columns.clone_from(&updated.included_columns);
+                            index.predicate.clone_from(&updated.predicate);
                             index.visible = updated.visible;
                             if index.name != updated.name {
                                 if let Some(stats) =

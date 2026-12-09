@@ -4067,10 +4067,19 @@ fn auth_statement_privileges(
         Statement::AlterEvent(stmt) => {
             let (database, _) =
                 crate::storage::split_table_name(&session.current_database, &stmt.name);
-            vec![RequiredPrivilege {
+            let mut required = vec![RequiredPrivilege {
                 privilege: Privilege::Event,
                 scope: PrivilegeScope::Database { database },
-            }]
+            }];
+            if let Some(target) = &stmt.rename_to {
+                let (database, _) =
+                    crate::storage::split_table_name(&session.current_database, target);
+                required.push(RequiredPrivilege {
+                    privilege: Privilege::Event,
+                    scope: PrivilegeScope::Database { database },
+                });
+            }
+            required
         }
         Statement::DropEvent { name, .. } => {
             let (database, _) = crate::storage::split_table_name(&session.current_database, name);

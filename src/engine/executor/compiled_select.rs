@@ -53,12 +53,41 @@ pub(super) fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<
     let Statement::Select(select) = statement else {
         return None;
     };
+    // Historical reads need statement preflight and retained snapshot guards.
+    if super::temporal::select_has_system_time(select) {
+        return None;
+    }
     struct MetadataAggregate {
         aggregate: bool,
         metadata: bool,
+        bound_count_test: bool,
     }
     impl crate::parser::visit::AstVisitor for MetadataAggregate {
         fn enter_expr(&mut self, expr: &crate::parser::Expr) {
+            use crate::parser::{BinaryOp, Expr, SelectItem};
+            if let Expr::Binary { left, op, right } = expr {
+                let subquery = match (left.as_ref(), op, right.as_ref()) {
+                    (
+                        Expr::Subquery(select),
+                        BinaryOp::Gt | BinaryOp::GtEq,
+                        Expr::Placeholder(_),
+                    )
+                    | (
+                        Expr::Placeholder(_),
+                        BinaryOp::Lt | BinaryOp::LtEq,
+                        Expr::Subquery(select),
+                    ) => Some(select),
+                    _ => None,
+                };
+                self.bound_count_test |= subquery.is_some_and(|select| {
+                    select.group_by.is_empty() && select.grouping_sets.is_empty()
+                        && select.having.is_none() && !select.distinct
+                        && select.limit.is_none() && select.offset.is_none()
+                        && matches!(select.projection.as_slice(), [SelectItem::Expr {
+                            expr: Expr::Function { name, args, distinct: false }, ..
+                        }] if name.eq_ignore_ascii_case("COUNT") && matches!(args.as_slice(), [Expr::Wildcard]))
+                });
+            }
             if let crate::parser::Expr::Function { name, .. } = expr {
                 self.aggregate |= name.eq_ignore_ascii_case("GROUP_CONCAT");
                 self.metadata |= name.eq_ignore_ascii_case("COLLATION")
@@ -70,9 +99,13 @@ pub(super) fn eligible_select(statement: &Statement) -> Option<std::borrow::Cow<
     let mut metadata = MetadataAggregate {
         aggregate: false,
         metadata: false,
+        bound_count_test: false,
     };
     crate::parser::visit::visit_statement(&mut metadata, statement);
-    if metadata.aggregate && metadata.metadata {
+    // COUNT comparisons can normalize into EXISTS only for particular bound
+    // thresholds. Use dispatch's parameter-bound normalization and shared plan
+    // cache rather than retaining that rewrite in a parameter-independent memo.
+    if (metadata.aggregate && metadata.metadata) || metadata.bound_count_test {
         return None;
     }
     if super::graph::statement_has_table(statement) {

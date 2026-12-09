@@ -191,6 +191,7 @@ impl Document {
                     p = s.len();
                     return Err("unexpected END-OF-INPUT".into());
                 }
+                let tag_start = p;
                 let t = scan(s, &mut p);
                 if t.kind == b'C' {
                     continue;
@@ -246,12 +247,12 @@ impl Document {
                 if stack.len() >= 255 {
                     return Err(String::new().into());
                 }
-                let id = self.push(
-                    Kind::Element,
-                    parent,
-                    (t.start, t.end),
-                    (t.start.saturating_sub(1), 0),
-                )?;
+                let element_start = if question || exclam {
+                    t.start.saturating_sub(1)
+                } else {
+                    tag_start
+                };
+                let id = self.push(Kind::Element, parent, (t.start, t.end), (element_start, 0))?;
                 stack.push(id);
                 t = scan(s, &mut p);
                 while t.kind == b'I' || (exclam && t.kind == b'S') {
@@ -275,6 +276,11 @@ impl Document {
                         self.nodes[a].end = self.nodes.len();
                         t = scan(s, &mut p);
                     } else if t.kind == b'I' {
+                        if !exclam {
+                            return Err("attribute requires a value".into());
+                        }
+                        // Declaration words (for example DOCTYPE SYSTEM)
+                        // are not XML attributes and do not require '='.
                         let a = self.push(
                             Kind::Attribute,
                             id,

@@ -873,6 +873,9 @@ fn statement_deps(db: &Arc<Database>, statement: &Statement) -> Vec<crate::engin
         .filter_map(|usage| {
             db.table(&usage.table)
                 .ok()
+                // Session-local DML is rebound by dispatch after admission.
+                // Its schema cannot be validated against the persistent catalog.
+                .filter(|table| !crate::storage::is_temp_table_id(table.id))
                 .map(|table| table_plan_dep(&table))
         })
         .collect()

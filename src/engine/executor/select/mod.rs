@@ -7373,7 +7373,7 @@ pub(crate) fn execute_const_select(
     // nested in arithmetic (`COUNT(*) + 1`) work. Route it through the shared
     // aggregate machinery instead of the per-projection constant evaluator,
     // which would hit the row-level aggregate guard and reject it with 1111.
-    if planner::select_has_aggregate(db, stmt) {
+    if !stmt.group_by.is_empty() || planner::select_has_aggregate(db, stmt) {
         return execute_const_aggregate_select(db, txn, stmt.clone());
     }
     let mut columns = Vec::new();
@@ -7647,6 +7647,18 @@ fn execute_const_aggregate_select(
     }
     let mut sample = PlanRow::default();
     sample.group = Some(Vec::new());
+    for (index, expr) in stmt.group_by.iter().enumerate() {
+        let value = eval_plan_expr_with_db(
+            db,
+            txn,
+            expr,
+            &implicit_row,
+            &mut EvalQueryContext::default(),
+        )?;
+        sample
+            .fields
+            .push(aggregate::group_marker_field(index, value));
+    }
     sample.agg_values = Some(std::sync::Arc::new(cache));
 
     // Output column metadata.
@@ -7687,29 +7699,31 @@ fn execute_const_aggregate_select(
         None => true,
     };
 
-    let rows = if !having_ok || limit == Some(0) || offset > 0 {
-        Vec::new()
-    } else {
-        let mut out = Vec::with_capacity(columns.len());
-        for item in &stmt.projection {
-            if let SelectItem::Expr { expr, .. } = item {
-                let value = self::eval::eval_aggregate_expr(expr, &[], &sample)?;
-                let descriptor = context_free_expr_descriptor(expr);
-                out.push(
-                    if matches!(
-                        descriptor.kind,
-                        crate::engine::expr_type::ExprTypeKind::Unknown
-                    ) || !expr_needs_bound_result_coercion(expr, descriptor)
-                    {
-                        value
-                    } else {
-                        crate::engine::expr::coerce_result_to_expr_type(value, descriptor)?
-                    },
-                );
+    let rows =
+        if !having_ok || (!included && !stmt.group_by.is_empty()) || limit == Some(0) || offset > 0
+        {
+            Vec::new()
+        } else {
+            let mut out = Vec::with_capacity(columns.len());
+            for item in &stmt.projection {
+                if let SelectItem::Expr { expr, .. } = item {
+                    let value = self::eval::eval_aggregate_expr(expr, &[], &sample)?;
+                    let descriptor = context_free_expr_descriptor(expr);
+                    out.push(
+                        if matches!(
+                            descriptor.kind,
+                            crate::engine::expr_type::ExprTypeKind::Unknown
+                        ) || !expr_needs_bound_result_coercion(expr, descriptor)
+                        {
+                            value
+                        } else {
+                            crate::engine::expr::coerce_result_to_expr_type(value, descriptor)?
+                        },
+                    );
+                }
             }
-        }
-        vec![out]
-    };
+            vec![out]
+        };
     Ok(QueryResponse::ResultSet(ResultSet { columns, rows }))
 }
 
