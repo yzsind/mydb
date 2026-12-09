@@ -49,6 +49,88 @@ fn rows(db: &StorageQueryEngine, sql: &str) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn graph_online_objects_and_overlays_survive_sealed_backup_and_restore() {
+    let directory = Path::new("/tmp/mydb/graph-online-ddl/tests");
+    fs::create_dir_all(directory).unwrap();
+    let root = tempfile::tempdir_in(directory).unwrap();
+    let source = engine(&root.path().join("source"));
+    let mut session = crate::engine::SessionContext::default();
+    for sql in [
+        "CREATE GRAPH kg ANY PROPERTY GRAPH",
+        "SESSION SET GRAPH kg",
+        "FOR k IN [0,1,2,3,4,5,6,7,8,9] INSERT (:N {id:k,k:k,v:0})",
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+        "MATCH (a:N {id:0}), (b:N) INSERT (a)-[:R {w:0}]->(b)",
+        "CREATE GRAPH PROJECTION pn ON kg NODE LABEL N (k,v)",
+        "CREATE GRAPH PROJECTION pe ON kg EDGE LABEL R (w)",
+        "MATCH (n:N) SET n.v=7",
+        "MATCH (n:N {id:1}) SET n.k=101",
+        "MATCH ()-[e:R]->() SET e.w=5",
+        "MATCH (n:N {id:2}) DETACH DELETE n",
+        "MATCH (a:N {id:0}) INSERT (b:N {id:20,k:20,v:20}), (a)-[:R {w:20}]->(b)",
+    ] {
+        source.execute_with_session(&mut session, sql).unwrap();
+    }
+    let queries = [
+        "SELECT id,k,v FROM GRAPH_TABLE(kg MATCH (n:N) COLUMNS(CAST(n.id AS INT64) AS id,CAST(n.k AS INT64) AS k,CAST(n.v AS INT64) AS v)) AS g ORDER BY id",
+        "SELECT id,w FROM GRAPH_TABLE(kg MATCH (:N {id:0})-[e:R]->(n:N) COLUMNS(CAST(n.id AS INT64) AS id,CAST(e.w AS INT64) AS w)) AS g ORDER BY id,w",
+    ];
+    let expected = queries.map(|query| rows(&source, query));
+    let coordinator = Coordinator::get(source.db_handle()).unwrap();
+    let repository = root.path().join("repository");
+    let base = job(&coordinator, coordinator.backup(&repository).unwrap())
+        .base_id
+        .unwrap();
+    source
+        .execute_with_session(&mut session, "MATCH (n:N {id:1}) SET n.k=999")
+        .unwrap();
+    let runtime = root.path().join("runtime");
+    let image = super::open_base(&repository, &base, &runtime).unwrap();
+    let reader = StorageQueryEngine::open_backup_image(
+        image.data_dir.clone(),
+        runtime,
+        Default::default(),
+        Arc::new(crate::engine::session_registry::SessionRegistry::new()),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(queries.map(|query| rows(&reader, query)), expected);
+    reader.shutdown().unwrap();
+    drop(reader);
+    let restored = root.path().join("restored");
+    super::restore::restore(
+        &repository,
+        Some(&base),
+        None,
+        Target::Base,
+        &restored,
+        None,
+        false,
+    )
+    .unwrap();
+    let reader = engine(&restored);
+    assert_eq!(queries.map(|query| rows(&reader, query)), expected);
+    reader.shutdown().unwrap();
+    drop(reader);
+    native::promote(&restored).unwrap();
+    let reader = engine(&restored);
+    let mut session = crate::engine::SessionContext::default();
+    reader
+        .execute_with_session(&mut session, "SESSION SET GRAPH kg")
+        .unwrap();
+    assert!(reader
+        .execute_with_session(&mut session, "INSERT (:N {k:101})")
+        .unwrap_err()
+        .is(crate::error::catalog::ER_DUP_ENTRY));
+    reader
+        .execute_with_session(&mut session, "MATCH (n:N {k:101}) SET n.v=8")
+        .unwrap();
+    reader.shutdown().unwrap();
+    drop(reader);
+    discard_source(source, coordinator);
+}
+
+#[test]
 fn sealed_partition_indexes_use_leaf_heaps() {
     let root = root();
     let source = engine(&root.path().join("source"));

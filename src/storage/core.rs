@@ -1979,6 +1979,12 @@ pub struct AlterCopyJobSnapshot {
     pub replay_watermark: Option<u64>,
     pub error_message: Option<String>,
     pub cancel_allowed: bool,
+    pub captured_entries: u64,
+    pub replayed_rows: u64,
+    pub capture_peak_bytes: u64,
+    pub cutover_retries: u64,
+    pub prepare_us: u64,
+    pub publish_us: u64,
 }
 
 #[derive(Debug)]
@@ -2008,13 +2014,17 @@ struct AlterCopyJobProgress {
     total_rows: Option<u64>,
     replay_watermark: Option<u64>,
     error_message: Option<String>,
+    replayed_rows: u64,
+    cutover_retries: u64,
+    prepare_us: u64,
+    publish_us: u64,
 }
 
-#[derive(Debug)]
 struct AlterCopyChangeLog {
     touched_rows: Vec<(u64, u64, RowId)>,
     spill: Option<File>,
     spilled_rows: u64,
+    spill_charge: Result<crate::engine::executor::spill_quota::SpillCharger, QueryError>,
     data_dir: PathBuf,
     memory_charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
 }
@@ -2025,6 +2035,7 @@ impl AlterCopyChangeLog {
             touched_rows: Vec::new(),
             spill: None,
             spilled_rows: 0,
+            spill_charge: crate::engine::executor::spill_quota::charger_for_new_dir(data_dir),
             data_dir: data_dir.to_path_buf(),
             memory_charge: crate::engine::executor::mem_budget::ControlledMemoryCharge::try_new(
                 crate::engine::executor::mem_budget::ControlledMemoryCategory::DdlOnlineLog,
@@ -2037,6 +2048,8 @@ impl AlterCopyChangeLog {
 
 #[derive(Debug)]
 struct AlterCopyCapture {
+    captured_entries: AtomicU64,
+    peak_bytes: AtomicU64,
     shards: [Mutex<AlterCopyChangeLog>; 16],
     rows: AtomicUsize,
     invalidated: AtomicBool,
@@ -2046,6 +2059,8 @@ impl AlterCopyCapture {
     fn new(data_dir: &Path) -> Self {
         Self {
             shards: std::array::from_fn(|_| Mutex::new(AlterCopyChangeLog::new(data_dir))),
+            captured_entries: AtomicU64::new(0),
+            peak_bytes: AtomicU64::new(0),
             rows: AtomicUsize::new(0),
             invalidated: AtomicBool::new(false),
         }
@@ -2078,6 +2093,11 @@ impl AlterCopyCapture {
                     "online ALTER change log reached its 64 MiB limit",
                 ));
             }
+            self.captured_entries.fetch_add(1, Ordering::Relaxed);
+            self.peak_bytes.fetch_max(
+                (self.rows.load(Ordering::Acquire) as u64).saturating_mul(24),
+                Ordering::Relaxed,
+            );
             if let Err(err) = log.record_buffered((txn, storage, row), 4096 / self.shards.len()) {
                 self.rows.fetch_sub(1, Ordering::AcqRel);
                 self.invalidated.store(true, Ordering::Release);
@@ -2109,6 +2129,8 @@ struct AlterCopyJob {
     operation: &'static str,
     object_name: String,
     capture_rows: bool,
+    capture_skip_txn: AtomicU64,
+    graph_role_filter: AtomicU8,
     auto_increment_max: AtomicU64,
     cancel_token: crate::engine::cancel::QueryCancelToken,
     progress: Mutex<AlterCopyJobProgress>,
@@ -4782,6 +4804,7 @@ include!("core/database/vector_index_paths.rs");
 include!("core/database/ddl.rs");
 include!("core/database/online_drop_column.rs");
 include!("core/database/online_index.rs");
+include!("core/database/online_graph.rs");
 include!("core/database/online_vector.rs");
 include!("core/database/online_constraints.rs");
 include!("core/database/constraint_index_merge.rs");

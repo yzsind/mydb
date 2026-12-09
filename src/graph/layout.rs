@@ -8,6 +8,8 @@ pub(crate) const EDGE_LABEL: u64 = 4;
 pub(crate) const INDEX: u64 = 5;
 pub(crate) const DEFINITION: u64 = 7;
 pub(crate) const FRAGMENT: u64 = 8;
+pub(crate) const PROPERTY_ENTRY: u64 = 9;
+pub(crate) const PROJECTION_DELTA: u64 = 10;
 
 pub(crate) const ID: usize = 0;
 pub(crate) const ROLE: usize = 1;
@@ -22,8 +24,8 @@ pub(crate) const PROPERTY_KEYS: usize = 8;
 // Each role has a pair of stable layout IDs, starting with the u32-ID
 // variant. Role 6 was retired and keeps its reserved position.
 pub(crate) const HEAP_LAYOUT_BASE: u32 = 32;
-pub(crate) const HEAP_COLUMNS: [&[usize]; 9] = [
-    &[ID, ROLE, PAYLOAD, UNIQUE_KEYS, PROPERTY_KEYS],
+pub(crate) const HEAP_COLUMNS: [&[usize]; 11] = [
+    &[ID, ROLE, PAYLOAD],
     &[ID, ROLE, A, B, PAYLOAD, LABELS],
     &[ID, ROLE, A, B, PAYLOAD, LABELS],
     &[ID, ROLE, A, TOKEN],
@@ -31,6 +33,8 @@ pub(crate) const HEAP_COLUMNS: [&[usize]; 9] = [
     &[ID, ROLE, TOKEN, PAYLOAD],
     &[],
     &[ID, ROLE, TOKEN, PAYLOAD],
+    &[ID, ROLE, A, B, PAYLOAD],
+    &[ID, ROLE, A, B, TOKEN, PAYLOAD],
     &[ID, ROLE, A, B, PAYLOAD],
 ];
 

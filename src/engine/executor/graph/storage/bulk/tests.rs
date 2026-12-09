@@ -60,11 +60,11 @@ fn graph_import_survives_restart_and_preserves_indexes_for_writes() {
             .unwrap()
             .keys
     };
-    assert_eq!(keys("PRIMARY"), 13);
+    assert_eq!(keys("PRIMARY"), 16);
     assert_eq!(keys(ADJ_OUT), 2);
     assert_eq!(keys(ADJ_IN), 2);
-    assert_eq!(keys(NODE_UNIQUE), 3);
-    assert_eq!(keys(NODE_PROPERTY), 0);
+    assert_eq!(keys(property::PROPERTY_KEY), 3);
+    assert_eq!(keys(property::PROPERTY_NODE), 3);
 
     let engine = StorageQueryEngine::open(&data).unwrap();
     let mut session = SessionContext::default();

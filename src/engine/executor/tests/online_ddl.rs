@@ -3104,8 +3104,22 @@ fn wb_ddl_jobs_view_retains_terminal_index_history_when_idle() {
     };
     assert_eq!(
         rs.columns.len(),
-        11,
-        "wb_ddl_jobs has identity, progress, replay, error, and cancellation columns"
+        17,
+        "wb_ddl_jobs includes identity, progress, cancellation, and capture/publication telemetry"
+    );
+    assert_eq!(
+        rs.columns[11..]
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "CAPTURED_ENTRIES",
+            "REPLAYED_ROWS",
+            "CAPTURE_PEAK_BYTES",
+            "CUTOVER_RETRIES",
+            "PREPARE_US",
+            "PUBLISH_US"
+        ]
     );
     assert_eq!(rs.rows.len(), 1);
     assert_eq!(rs.rows[0][3], Value::String("INDEX".into()));

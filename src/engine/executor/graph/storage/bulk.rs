@@ -14,13 +14,12 @@ const BATCH_ROWS: usize = 4096;
 const BATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 type GraphRow = [Value; PROPERTY_KEYS + 1];
-const IMPORT_ROLE_COUNT: usize = INDEX as usize + 1;
+const IMPORT_ROLE_COUNT: usize = PROPERTY_ENTRY as usize + 1;
 
 struct ImportIndex {
     program: CompiledIndexKeyProgram,
-    member_by_role: Option<u8>,
+    member_by_role: Option<u16>,
     multi_valued: bool,
-    binary_expansion: Option<(usize, SmallVec<[usize; 4]>)>,
     adjacency: Option<[usize; 4]>,
     range_property: Option<String>,
 }
@@ -59,28 +58,10 @@ fn prepare_indexes(table: &TableSchema) -> Result<Vec<ImportIndex>, QueryError> 
             } else {
                 CompiledIndexKeyProgram::compile(table, index)?
             };
-            let array_column = match index.name.as_str() {
-                NODE_UNIQUE => Some(UNIQUE_KEYS),
-                NODE_PROPERTY => Some(PROPERTY_KEYS),
-                _ => None,
-            };
-            let binary_expansion = if let Some(column) = array_column.filter(|_| {
-                index.has_multi_valued_parts()
-                    && program.supports_binary_with_unsigned_suffix(index.columns.len() - 1)
-            }) {
-                let suffix = index.columns[1..]
-                    .iter()
-                    .map(|name| table.column_index(name))
-                    .collect::<Result<SmallVec<_>, _>>()?;
-                Some((column, suffix))
-            } else {
-                None
-            };
             Ok(ImportIndex {
                 program,
                 member_by_role,
                 multi_valued: index.has_multi_valued_parts(),
-                binary_expansion,
                 range_property: index
                     .name
                     .starts_with("g_range_")
@@ -99,7 +80,7 @@ fn index_keys(
     table: &TableSchema,
     indexes: &[ImportIndex],
     rows: &[GraphRow],
-    roles: u8,
+    roles: u16,
     edge_codes: Option<&[u64]>,
 ) -> Result<Vec<LoadDataIndexKeyBatch>, QueryError> {
     indexes
@@ -174,32 +155,7 @@ fn index_keys(
                     slots,
                 });
             }
-            if let Some((column, suffix)) = &index.binary_expansion {
-                let mut arena = Vec::new();
-                let mut slots = Vec::new();
-                for (slot, row) in rows.iter().enumerate() {
-                    if matches!(row[*column], Value::Null) {
-                        continue;
-                    }
-                    let suffix = suffix
-                        .iter()
-                        .map(|&field| uint(&row[field]))
-                        .collect::<Result<SmallVec<[u64; 4]>, _>>()?;
-                    for key in key_array(&row[*column])? {
-                        CompiledIndexKeyProgram::append_binary_with_unsigned_suffix_order(
-                            key?.as_bytes(),
-                            &suffix,
-                            &mut arena,
-                        );
-                        slots.push((slot, arena.len(), false));
-                    }
-                }
-                return Ok(LoadDataIndexKeyBatch::EncodedOrder {
-                    rows: rows.len(),
-                    arena,
-                    slots,
-                });
-            }
+
             if let Some(key_width) = index.program.fixed_key_width() {
                 let mut keys = Vec::with_capacity(rows.len() * key_width);
                 for row in rows {
@@ -356,7 +312,7 @@ struct SourcePlan<'a> {
     edge_labels: Value,
     edge_label_values: AhHashMap<&'a [u8], Value>,
     edge_codes: Option<SmallVec<[u64; 4]>>,
-    roles: u8,
+    roles: u16,
     indexes: Vec<(u64, &'a PropertyIndex)>,
     kind: InputKind<'a>,
     field_count: usize,
@@ -430,14 +386,14 @@ impl<'a> SourcePlan<'a> {
         let mut edge_label_values = ah_hash_map();
         let mut edge_codes = None;
         let roles = match kind {
-            InputKind::Node(_) => (1 << NODE) | (1 << NODE_LABEL),
+            InputKind::Node(_) => (1 << NODE) | (1 << NODE_LABEL) | (1 << PROPERTY_ENTRY),
             InputKind::Edge {
                 undirected: true, ..
             } => 1 << UNDIRECTED,
             InputKind::Edge { .. } => 1 << DIRECTED,
         };
         let stride = if matches!(kind, InputKind::Node(_)) {
-            1 + labels.len() + usize::from(extra.is_some())
+            1 + labels.len() + usize::from(extra.is_some()) + indexes.len()
         } else {
             let mut codes = labels
                 .iter()
@@ -539,8 +495,7 @@ impl<'a> SourcePlan<'a> {
                 property.parse(fields[property.column])?,
             );
         }
-        let mut unique = Vec::new();
-        let mut indexed = Vec::new();
+        let mut property_entries = Vec::new();
         for (owner, spec) in &self.indexes {
             let label = spec.label.as_bytes();
             if !self.labels.iter().any(|candidate| candidate == label)
@@ -552,13 +507,8 @@ impl<'a> SourcePlan<'a> {
                 .get(&spec.property)
                 .filter(|value| !value.is_null())
             {
-                let token = property_token(spec.kind, value)?;
-                let keys = if spec.unique {
-                    &mut unique
-                } else {
-                    &mut indexed
-                };
-                keys.push(property_index_key(*owner, spec.kind, &token));
+                property_entries
+                    .push((*owner, property::ordered_property_token(spec.kind, value)?));
             }
         }
         let properties = if properties.is_empty() {
@@ -583,8 +533,8 @@ impl<'a> SourcePlan<'a> {
             } else {
                 Value::Null
             },
-            encode_key_array(unique),
-            encode_key_array(indexed),
+            Value::Null,
+            Value::Null,
         ]);
         if role != NODE {
             return Ok(());
@@ -601,6 +551,20 @@ impl<'a> SourcePlan<'a> {
                 Value::UInt(id),
                 Value::UInt(0),
                 Value::Bytes(label.clone()),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ]);
+            next += 1;
+        }
+        for (owner, key) in property_entries {
+            output.push([
+                Value::UInt(next),
+                Value::UInt(PROPERTY_ENTRY),
+                Value::UInt(id),
+                Value::UInt(owner),
+                Value::Bytes(key),
                 Value::Null,
                 Value::Null,
                 Value::Null,
@@ -1096,7 +1060,6 @@ fn import_new_graph(
     let mut builder = db
         .try_begin_shadow_generation(txn.txn_id, table.clone(), estimates.as_deref())?
         .ok_or_else(|| invalid("Graph import target is not empty"))?;
-    builder.require_unique_keys(NODE_UNIQUE)?;
     builder.start_parallel_index_feed(workers)?;
     let mut loader = Loader {
         table,
@@ -1123,8 +1086,13 @@ fn import_new_graph(
                 ));
             }
             token(&index.spec.label)?;
-            let descriptor = serde_json::to_value(&index.spec)
-                .map_err(|_| invalid("Invalid graph index definition"))?;
+            let descriptor = serde_json::to_value(PropertyDescriptor {
+                version: crate::storage::format_versions::GRAPH_STORAGE_VERSION,
+                generation: table.active_generation.max(1),
+                state: ObjectState::Public,
+                spec: index.spec.clone(),
+            })
+            .map_err(|_| invalid("Invalid graph index definition"))?;
             rows.push([
                 Value::UInt(loader.next_id),
                 Value::UInt(INDEX),
@@ -1215,6 +1183,17 @@ fn import_new_graph(
     let started = Instant::now();
     db.advance_load_auto_increment_explicit_max(table, loader.next_id - 1)?;
     let mut published = loader.builder.finish_and_publish()?;
+    let published_table = db.graph_descriptor(&table.qualified_name())?;
+    let view = db.session_statement_view(txn.txn_id, IsolationLevel::ReadCommitted, None);
+    let store = GraphStore::new(db, published_table, view)?;
+    for def in store.definitions_at(view)? {
+        let mut validation = property::PropertyValidation::default();
+        store.initialize_property_validation(def.element.id, &mut validation, def.spec.unique)?;
+        if let Err(error) = store.check_property_validation(&def, &validation) {
+            published.rollback_uncommitted();
+            return Err(error);
+        }
+    }
     if let Err(error) = db.commit_txn(txn.txn_id) {
         published.rollback_uncommitted();
         return Err(error);

@@ -2122,14 +2122,14 @@ impl RowCodec {
 
     fn layout_for_write(&self, values: &[Value]) -> &RowLayoutCodec {
         if let Some(start) = self.graph_layout_start {
-            use crate::graph::layout::{A, B, DIRECTED, FRAGMENT, HEAP_COLUMNS, ID, NODE_LABEL, ROLE, UNDIRECTED};
+            use crate::graph::layout::{A, B, DIRECTED, FRAGMENT, HEAP_COLUMNS, ID, NODE_LABEL, PROPERTY_ENTRY, PROJECTION_DELTA, ROLE, UNDIRECTED};
             if let Some(Value::UInt(role)) = values.get(ROLE) {
                 if HEAP_COLUMNS.get(*role as usize).is_some_and(|fields| !fields.is_empty()) {
                     let fits = |column| {
                         matches!(values.get(column), Some(Value::UInt(id)) if u32::try_from(*id).is_ok())
                     };
                     let narrow = fits(ID) && match *role {
-                        DIRECTED | UNDIRECTED | FRAGMENT => fits(A) && fits(B),
+                        DIRECTED | UNDIRECTED | FRAGMENT | PROPERTY_ENTRY | PROJECTION_DELTA => fits(A) && fits(B),
                         NODE_LABEL => fits(A),
                         _ => true,
                     };
@@ -7064,7 +7064,7 @@ mod row_codec_tests {
         let table = engine.database_for_replication()
             .table_in_database("test", "__wb_graph_compact").unwrap();
         let codec = &table.row_codec;
-        for role in [NODE, DIRECTED, NODE_LABEL] {
+        for role in [NODE, DIRECTED, NODE_LABEL, PROPERTY_ENTRY, PROJECTION_DELTA] {
             let mut row = vec![Value::Null; PROPERTY_KEYS + 1];
             row[ID] = Value::UInt(15);
             row[ROLE] = Value::UInt(role);
@@ -7074,6 +7074,9 @@ mod row_codec_tests {
                 row[A] = Value::UInt(7);
                 row[B] = Value::UInt(u64::from(u32::MAX));
                 row[LABELS] = Value::Json(crate::engine::json::from_serde(&serde_json::json!(["1"])));
+            }
+            if role == PROPERTY_ENTRY || role == PROJECTION_DELTA {
+                row[A] = Value::UInt(8); row[B] = Value::UInt(9);
             }
             if role == NODE_LABEL {
                 row[A] = Value::UInt(8);

@@ -672,6 +672,102 @@ mod online_apply {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_online_indexes_and_projection_deltas_replicate_and_promote() {
+        let directory = std::path::Path::new("/tmp/mydb/graph-online-ddl/tests");
+        std::fs::create_dir_all(directory).unwrap();
+        let source_dir = tempfile::tempdir_in(directory).unwrap();
+        std::fs::write(source_dir.path().join(".wodenbase-test-fresh-data-dir"), []).unwrap();
+        let sync = crate::platform::fs::FixtureSyncBatch::new(source_dir.path()).unwrap();
+        let source = Arc::new(StorageQueryEngine::open(source_dir.path()).unwrap());
+        sync.finish().unwrap();
+        let db = source.database_for_replication().clone();
+        let service = master::start_master_service(MasterServiceInit {
+            bind_host: "127.0.0.1".into(),
+            bind_port: 0,
+            config: ReplConfig {
+                heartbeat: Duration::from_millis(10),
+                ..ReplConfig::test_defaults()
+            },
+            master_uuid: generate_uuid_bytes(),
+            epoch: 1,
+            server_version: "graph-test".into(),
+            log: db.wal_log(),
+            slots: Arc::new(PlMutex::new(SlotRegistry::open(source_dir.path()).unwrap())),
+            db: Some(db.clone()),
+            data_dir: Some(source_dir.path().to_path_buf()),
+            role_state: None,
+        })
+        .await
+        .unwrap();
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut session = crate::engine::SessionContext::default();
+            for sql in [
+                "CREATE GRAPH kg ANY PROPERTY GRAPH",
+                "SESSION SET GRAPH kg",
+                "FOR k IN [0,1,2,3,4,5,6,7,8,9] INSERT (:N {id:k,k:k,g:k})",
+                "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+                "CREATE GRAPH PROJECTION pn ON kg NODE LABEL N (k,g)",
+            ] {
+                writer.execute_with_session(&mut session, sql).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let (replica, _replica_dir, mut lifecycle, status) = spawn_replica_in(
+            service.bind_addr(),
+            tempfile::tempdir_in(directory).unwrap(),
+        )
+        .await;
+        let writer = source.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut session = crate::engine::SessionContext::default();
+            for sql in [
+                "SESSION SET GRAPH kg",
+                "CREATE GRAPH INDEX groups ON kg NODE LABEL N (g INT64)",
+                "CREATE GRAPH PROJECTION pe ON kg EDGE LABEL R (w)",
+                "MATCH (a:N {id:0}), (b:N) INSERT (a)-[:R {w:1}]->(b)",
+                "MATCH (n:N {id:1}) SET n.k=101,n.g=99",
+                "MATCH (n:N {id:2}) DETACH DELETE n",
+                "MATCH (a:N {id:0}) INSERT (b:N {id:20,k:20,g:20}), (a)-[:R {w:20}]->(b)",
+                "BEGIN",
+                "MATCH (n:N {id:1}) SET n.g=999",
+                "ROLLBACK",
+            ] {
+                writer.execute_with_session(&mut session, sql).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let target = db.wal_log().lock().next_lsn().saturating_sub(1);
+        wait_for_replica_lsn(&replica, target, &status, Duration::from_secs(10))
+            .await
+            .unwrap();
+        for query in [
+            "SELECT id,k,g FROM GRAPH_TABLE(kg MATCH (n:N) COLUMNS(CAST(n.id AS INT64) AS id,CAST(n.k AS INT64) AS k,CAST(n.g AS INT64) AS g)) AS t ORDER BY id",
+            "SELECT id FROM GRAPH_TABLE(kg MATCH (n:N {g:99}) COLUMNS(CAST(n.id AS INT64) AS id)) AS t",
+            "SELECT id,w FROM GRAPH_TABLE(kg MATCH (:N {id:0})-[e:R]->(n:N) COLUMNS(CAST(n.id AS INT64) AS id,CAST(e.w AS INT64) AS w)) AS t ORDER BY id,w",
+        ] {
+            let QueryResponse::ResultSet(expected) = source.execute(query).unwrap() else { panic!() };
+            assert_eq!(poll_select_exact(&replica, query, &expected.rows, 10_000).await, expected.rows);
+        }
+        lifecycle.stop_and_wait().await;
+        replica
+            .database_for_replication()
+            .set_physical_replica_mode(false)
+            .unwrap();
+        let mut session = crate::engine::SessionContext::default();
+        replica
+            .execute_with_session(&mut session, "SESSION SET GRAPH kg")
+            .unwrap();
+        assert!(replica
+            .execute_with_session(&mut session, "INSERT (:N {k:101})")
+            .unwrap_err()
+            .is(crate::error::catalog::ER_DUP_ENTRY));
+        service.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn audit1123_partition_shadow_build_and_retirement_replicate() {
         let (source, _source_dir, service) = build_master_engine().await;
         let writer = source.clone();
@@ -780,6 +876,18 @@ mod online_apply {
         Arc<PlMutex<String>>,
     ) {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        spawn_replica_in(master_addr, dir).await
+    }
+
+    async fn spawn_replica_in(
+        master_addr: std::net::SocketAddr,
+        dir: TempDir,
+    ) -> (
+        Arc<StorageQueryEngine>,
+        TempDir,
+        ReceiverLifecycle,
+        Arc<PlMutex<String>>,
+    ) {
         // This private base is not opened until every received file has
         // completed the shared device barrier.
         let preparation = crate::platform::fs::FixtureSyncBatch::new(dir.path()).unwrap();

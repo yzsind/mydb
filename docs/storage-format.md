@@ -120,6 +120,30 @@ allocated while old versions refer to them. Purge and compaction reclaim space
 only after the applicable safety horizons have passed. See
 [MVCC and Locking](mvcc-and-locking.md#undo-retention-purge-and-space-reclamation).
 
+## Property Graph Storage v2
+
+Graph data and derived access paths share a transactional heap and internal
+B-trees. Format v2 stores property-index entries as separate MVCC records,
+identified by index object and node ID, with an ordered property key and source
+heap location. STRING keys retain byte ordering; signed INT64 keys use an
+order-preserving encoding. Missing and null properties have no entry.
+
+Projection base records contain immutable column fragments. A unique
+projection-object/element-ID key locates each current MVCC overlay, including
+membership changes and tombstones for elements present in the base. Source
+changes and published derived records share the same WAL/undo transaction.
+
+Versioned object descriptors distinguish Building, Public and Failed objects.
+Only snapshot-visible Public objects participate in queries and constraints.
+Publication commits the final derived tail and Public descriptor together.
+Writable startup and replica promotion reclaim incomplete candidates in
+batches; ordinary replica replay and sealed backup reads leave them hidden.
+
+The graph format version participates in directory and physical-transfer
+compatibility checks. V1 directories and physical images are rejected; rebuild
+or logically reload with the matching old binary. There is no implicit v1-to-v2
+migration. See [online graph DDL](graph-rag.md#online-graph-ddl-operations).
+
 ## Crash Recovery and Corruption
 
 Startup validates physical format admission and the catalog, replays required

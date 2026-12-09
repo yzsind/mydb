@@ -18,6 +18,527 @@ fn open_graph(engine: &StorageQueryEngine, session: &mut SessionContext) {
     query(engine, session, "SESSION SET GRAPH kg");
 }
 
+fn graph_online_tempdir() -> tempfile::TempDir {
+    let path = std::path::Path::new("/tmp/mydb/graph-online-ddl/tests");
+    std::fs::create_dir_all(path).unwrap();
+    tempfile::tempdir_in(path).unwrap()
+}
+
+#[test]
+fn graph_create_access_paths_allow_writers_during_backfill() {
+    use std::time::Duration;
+    for ddl in [
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+        "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+    ] {
+        let tmp = graph_online_tempdir();
+        let engine = Arc::new(open_strict_test_engine(tmp.path()));
+        let mut session = SessionContext::default();
+        open_graph(&engine, &mut session);
+        query(&engine, &mut session, "INSERT (:N {k:1})");
+        let hook = engine.database().install_ddl_backfill_test_hook();
+        let other = engine.clone();
+        let build = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 81;
+            other.execute_with_session(&mut session, ddl)
+        });
+        let reached = hook.wait_until_reached(Duration::from_secs(5));
+        if !reached {
+            hook.release();
+            build.join().unwrap().unwrap();
+            panic!("graph DDL never entered online backfill: {ddl}");
+        }
+        let jobs = rows(&engine, &mut session,
+            "SELECT OBJECT_KIND, TABLE_NAME FROM information_schema.WB_DDL_JOBS WHERE TABLE_NAME='kg' AND STATE='INDEX_BUILD'");
+        assert_eq!(
+            jobs,
+            vec![vec![
+                Value::String(if ddl.contains(" PROJECTION ") {
+                    "GRAPH_PROJECTION".into()
+                } else {
+                    "GRAPH_INDEX".into()
+                }),
+                Value::String("kg".into())
+            ]]
+        );
+        let (sent, received) = std::sync::mpsc::channel();
+        let writer_engine = engine.clone();
+        let writer = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 82;
+            query(&writer_engine, &mut session, "SESSION SET GRAPH kg");
+            let result = writer_engine.execute_with_session(&mut session, "INSERT (:N {k:2})");
+            sent.send(result.is_ok()).unwrap();
+            result
+        });
+        let progressed = received.recv_timeout(Duration::from_secs(3));
+        hook.release();
+        build.join().unwrap().unwrap();
+        writer.join().unwrap().unwrap();
+        assert_eq!(progressed.unwrap(), true, "{ddl}");
+        assert_eq!(
+            rows(&engine, &mut session, "MATCH (n:N) RETURN COUNT(*)"),
+            vec![vec![Value::Int(2)]]
+        );
+    }
+}
+
+#[test]
+fn graph_projection_changes_keep_materialized_coverage() {
+    let tmp = graph_online_tempdir();
+    let engine = open_strict_test_engine(tmp.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(
+        &engine,
+        &mut session,
+        "FOR k IN [0,1,2,3,4,5,6,7,8,9] INSERT (:N {k:k})",
+    );
+    query(
+        &engine,
+        &mut session,
+        "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+    );
+    query(
+        &engine,
+        &mut session,
+        "MATCH (a:N {k:0}), (b:N) INSERT (a)-[:R {w:0}]->(b)",
+    );
+    query(
+        &engine,
+        &mut session,
+        "CREATE GRAPH PROJECTION edge_fields ON kg EDGE LABEL R (w)",
+    );
+    query(
+        &engine,
+        &mut session,
+        "MATCH (n:N) SET n.other=9,n:Unrelated",
+    );
+    query(
+        &engine,
+        &mut session,
+        "MATCH ()-[e:R]->() SET e.other=9,e:Unrelated",
+    );
+    let db = engine.database();
+    let snapshot = db.begin_read_only_txn().unwrap();
+    let untouched = db
+        .scan_rows_with_storage("test.__wb_graph_kg", snapshot)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, row)| row.values[1] == Value::UInt(10))
+        .count();
+    db.rollback_txn(snapshot.txn_id).unwrap();
+    assert_eq!(
+        untouched, 0,
+        "unprojected fields and unrelated labels must not write overlays"
+    );
+    query(&engine, &mut session, "MATCH (n:N) SET n.k=11");
+    query(&engine, &mut session, "MATCH ()-[e:R]->() SET e.w=11");
+    let snapshot = db.begin_read_only_txn().unwrap();
+    let records = db
+        .scan_rows_with_storage("test.__wb_graph_kg", snapshot)
+        .unwrap()
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect::<Vec<_>>();
+    db.rollback_txn(snapshot.txn_id).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.values[1] == Value::UInt(10))
+            .count(),
+        20,
+        "updated elements need current projection deltas, not a heap-read fallback"
+    );
+    assert_eq!(
+        rows(
+            &engine,
+            &mut session,
+            "MATCH (n:N) WHERE n.k >= 10 RETURN COUNT(*)"
+        ),
+        vec![vec![Value::Int(10)]]
+    );
+}
+
+#[test]
+fn graph_property_entries_recheck_snapshot_visible_keys() {
+    let tmp = graph_online_tempdir();
+    let engine = open_strict_test_engine(tmp.path());
+    let mut reader = SessionContext::default();
+    let mut writer = SessionContext::default();
+    writer.connection_id = 86;
+    open_graph(&engine, &mut reader);
+    query(&engine, &mut writer, "SESSION SET GRAPH kg");
+    query(
+        &engine,
+        &mut reader,
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+    );
+    query(
+        &engine,
+        &mut reader,
+        "CREATE GRAPH INDEX groups ON kg NODE LABEL N (g INT64)",
+    );
+    query(&engine, &mut reader, "INSERT (:N {k:1,g:1})");
+    query(&engine, &mut writer, "BEGIN");
+    query(&engine, &mut writer, "MATCH (n:N {k:1}) SET n.k=2, n.g=2");
+    for property in ["k", "g"] {
+        assert_eq!(
+            rows(
+                &engine,
+                &mut reader,
+                &format!("MATCH (n:N {{{property}:2}}) RETURN COUNT(*)")
+            ),
+            vec![vec![Value::Int(0)]]
+        );
+        assert_eq!(
+            rows(
+                &engine,
+                &mut reader,
+                &format!("MATCH (n:N {{{property}:1}}) RETURN COUNT(*)")
+            ),
+            vec![vec![Value::Int(1)]]
+        );
+        assert_eq!(
+            rows(
+                &engine,
+                &mut writer,
+                &format!("MATCH (n:N {{{property}:2}}) RETURN COUNT(*)")
+            ),
+            vec![vec![Value::Int(1)]]
+        );
+    }
+    query(&engine, &mut writer, "ROLLBACK");
+    query(&engine, &mut reader, "MATCH (n:N {k:1}) SET n.k=2, n.g=2");
+    assert!(rows(&engine, &mut reader, "MATCH (n:N {k:1}) RETURN n").is_empty());
+}
+
+#[test]
+fn graph_online_candidates_validate_final_committed_data() {
+    use std::time::Duration;
+    for (value, should_fix) in [("1", false), ("'bad'", false), ("1", true), ("'bad'", true)] {
+        let tmp = graph_online_tempdir();
+        let engine = Arc::new(open_strict_test_engine(tmp.path()));
+        let mut session = SessionContext::default();
+        open_graph(&engine, &mut session);
+        query(&engine, &mut session, "INSERT (:N {k:1})");
+        let hook = engine
+            .database()
+            .install_online_index_validation_test_hook();
+        let other = engine.clone();
+        let build = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 83;
+            other.execute_with_session(
+                &mut session,
+                "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+            )
+        });
+        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        query(
+            &engine,
+            &mut session,
+            &format!("INSERT (:N {{k:{value}, marker:7}})"),
+        );
+        query(&engine, &mut session, "BEGIN");
+        query(&engine, &mut session, "SAVEPOINT mark");
+        query(&engine, &mut session, "INSERT (:N {k:1})");
+        query(&engine, &mut session, "ROLLBACK TO mark");
+        query(&engine, &mut session, "COMMIT");
+        if should_fix {
+            query(&engine, &mut session, "MATCH (n:N {marker:7}) SET n.k=2");
+        }
+        hook.release();
+        let result = build.join().unwrap();
+        assert_eq!(
+            result.is_ok(),
+            should_fix,
+            "{value}/{should_fix}: {result:?}"
+        );
+        assert_eq!(
+            rows(&engine, &mut session, "MATCH (n:N) RETURN COUNT(*)"),
+            vec![vec![Value::Int(2)]]
+        );
+        if !should_fix {
+            let error = result.unwrap_err();
+            assert!(
+                error.message().contains("Graph test.kg object 'keys'"),
+                "{error}"
+            );
+            let job = engine
+                .database()
+                .alter_copy_job_snapshots()
+                .into_iter()
+                .find(|job| job.operation == "GRAPH_INDEX")
+                .unwrap();
+            assert!(job
+                .error_message
+                .unwrap()
+                .contains("Graph test.kg object 'keys'"));
+            query(&engine, &mut session, "MATCH (n:N {marker:7}) SET n.k=2");
+            query(
+                &engine,
+                &mut session,
+                "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+            );
+        }
+        assert!(engine
+            .execute_with_session(&mut session, "INSERT (:N {k:2})")
+            .unwrap_err()
+            .is(crate::error::catalog::ER_DUP_ENTRY));
+        assert_eq!(engine.database().active_snapshot_count(), 0);
+    }
+}
+
+#[test]
+fn graph_online_cancellation_and_capture_failure_preserve_writes() {
+    use std::time::Duration;
+    for fail_capture in [false, true] {
+        let tmp = graph_online_tempdir();
+        let engine = Arc::new(open_strict_test_engine(tmp.path()));
+        let mut session = SessionContext::default();
+        open_graph(&engine, &mut session);
+        query(&engine, &mut session, "INSERT (:N {k:1})");
+        let hook = engine
+            .database()
+            .install_online_index_validation_test_hook();
+        let other = engine.clone();
+        let build = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 84;
+            other.execute_with_session(
+                &mut session,
+                "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+            )
+        });
+        assert!(hook.wait_until_reached(Duration::from_secs(10)));
+        let job = engine
+            .database()
+            .alter_copy_job_snapshots()
+            .into_iter()
+            .find(|job| job.operation == "GRAPH_PROJECTION")
+            .unwrap();
+        if fail_capture {
+            engine
+                .database()
+                .invalidate_graph_capture_for_test(job.table_id);
+        } else {
+            engine.database().cancel_ddl_job(job.job_id).unwrap();
+        }
+        query(&engine, &mut session, "INSERT (:N {k:2})");
+        hook.release();
+        assert!(build.join().unwrap().is_err());
+        assert_eq!(
+            rows(&engine, &mut session, "MATCH (n:N) RETURN COUNT(*)"),
+            vec![vec![Value::Int(2)]]
+        );
+        assert_eq!(engine.database().active_snapshot_count(), 0);
+        query(
+            &engine,
+            &mut session,
+            "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+        );
+    }
+}
+
+#[test]
+fn graph_capture_disk_quota_failure_is_candidate_local() {
+    const CHILD: &str = "WB_GRAPH_SPILL_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine::executor::tests::graph::graph_capture_disk_quota_failure_is_candidate_local"])
+            .env(CHILD, "1").env("WB_TEMP_FILE_LIMIT_PER_QUERY", "1").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use std::time::Duration;
+    let tmp = graph_online_tempdir();
+    let engine = Arc::new(open_strict_test_engine(tmp.path()));
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    let hook = engine.database().install_ddl_backfill_test_hook();
+    let worker = engine.clone();
+    let build = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 87;
+        worker.execute_with_session(
+            &mut session,
+            "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+        )
+    });
+    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    let values = (0..1000)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    query(
+        &engine,
+        &mut session,
+        &format!("FOR k IN [{values}] INSERT (:N {{k:k}})"),
+    );
+    hook.release();
+    assert!(build.join().unwrap().is_err());
+    assert_eq!(
+        rows(&engine, &mut session, "MATCH (n:N) RETURN COUNT(*)"),
+        vec![vec![Value::Int(1000)]]
+    );
+    assert_eq!(engine.database().active_snapshot_count(), 0);
+    query(
+        &engine,
+        &mut session,
+        "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+    );
+}
+
+#[test]
+fn graph_online_ddl_preserves_session_access_mode() {
+    let tmp = graph_online_tempdir();
+    let engine = open_strict_test_engine(tmp.path());
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(&engine, &mut session, "SET TRANSACTION READ ONLY");
+    assert!(engine
+        .execute_with_session(
+            &mut session,
+            "CREATE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)"
+        )
+        .unwrap_err()
+        .is(crate::error::catalog::ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION));
+    // A statement rejected by the session guard has not started a transaction;
+    // replace its pending one-shot access mode explicitly before checking RU.
+    query(&engine, &mut session, "SET TRANSACTION READ WRITE");
+    query(
+        &engine,
+        &mut session,
+        "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+    );
+    assert!(engine
+        .execute_with_session(
+            &mut session,
+            "CREATE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)"
+        )
+        .is_err());
+    query(
+        &engine,
+        &mut session,
+        "CREATE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+    );
+}
+
+#[test]
+fn graph_online_index_replays_label_changes_without_payload_changes() {
+    use std::time::Duration;
+    let tmp = graph_online_tempdir();
+    let engine = Arc::new(open_strict_test_engine(tmp.path()));
+    let mut session = SessionContext::default();
+    open_graph(&engine, &mut session);
+    query(
+        &engine,
+        &mut session,
+        "INSERT (:N & Keep {k:1}), (:Keep {k:2})",
+    );
+    let hook = engine.database().install_ddl_backfill_test_hook();
+    let worker = engine.clone();
+    let build = std::thread::spawn(move || {
+        let mut session = SessionContext::default();
+        session.connection_id = 88;
+        worker.execute_with_session(
+            &mut session,
+            "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+        )
+    });
+    assert!(hook.wait_until_reached(Duration::from_secs(10)));
+    query(&engine, &mut session, "MATCH (n:Keep {k:1}) REMOVE n:N");
+    query(&engine, &mut session, "MATCH (n:Keep {k:2}) SET n:N");
+    hook.release();
+    build.join().unwrap().unwrap();
+    assert!(rows(&engine, &mut session, "MATCH (n:N {k:1}) RETURN n").is_empty());
+    assert_eq!(
+        rows(&engine, &mut session, "MATCH (n:N {k:2}) RETURN COUNT(*)"),
+        vec![vec![Value::Int(1)]]
+    );
+}
+
+#[test]
+fn graph_online_crash_recovers_candidates_and_public_objects() {
+    const DIRECTORY: &str = "WB_GRAPH_ONLINE_CRASH_DIR";
+    if let Some(path) = std::env::var_os(DIRECTORY) {
+        use std::time::Duration;
+        let engine = Arc::new(open_strict_test_engine(std::path::Path::new(&path)));
+        let mut session = SessionContext::default();
+        open_graph(&engine, &mut session);
+        query(&engine, &mut session, "INSERT (:N {k:1})");
+        let scan = engine.database().install_ddl_backfill_test_hook();
+        let tail = engine
+            .database()
+            .install_online_index_validation_test_hook();
+        let other = engine.clone();
+        let build = std::thread::spawn(move || {
+            let mut session = SessionContext::default();
+            session.connection_id = 85;
+            other
+                .execute_with_session(
+                    &mut session,
+                    &std::env::var("WB_GRAPH_ONLINE_CRASH_SQL").unwrap(),
+                )
+                .unwrap();
+        });
+        assert!(scan.wait_until_reached(Duration::from_secs(10)));
+        query(&engine, &mut session, "INSERT (:N {k:2})");
+        scan.release();
+        assert!(tail.wait_until_reached(Duration::from_secs(10)));
+        query(&engine, &mut session, "MATCH (n:N {k:1}) SET n.k=3");
+        query(&engine, &mut session, "MATCH (n:N {k:2}) DELETE n");
+        tail.release();
+        build.join().unwrap();
+        panic!("graph crash point was not reached");
+    }
+    for ddl in [
+        "CREATE UNIQUE GRAPH INDEX keys ON kg NODE LABEL N (k INT64)",
+        "CREATE GRAPH PROJECTION fields ON kg NODE LABEL N (k)",
+    ] {
+        for phase in 1..=4 {
+            let tmp = graph_online_tempdir();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "engine::executor::tests::graph::graph_online_crash_recovers_candidates_and_public_objects"])
+                .env(DIRECTORY, tmp.path()).env("WB_GRAPH_ONLINE_CRASH_SQL", ddl)
+                .env("WB_GRAPH_ONLINE_CRASH_PHASE", phase.to_string()).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(86),
+                "{ddl}/{phase}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let engine = open_strict_test_engine(tmp.path());
+            let mut session = SessionContext::default();
+            query(&engine, &mut session, "SESSION SET GRAPH kg");
+            let expected = if phase == 2 {
+                vec![vec![Value::Int(1)], vec![Value::Int(2)]]
+            } else {
+                vec![vec![Value::Int(if phase == 1 { 1 } else { 3 })]]
+            };
+            assert_eq!(
+                rows(
+                    &engine,
+                    &mut session,
+                    "MATCH (n:N) RETURN CAST(n.k AS INT64) AS k ORDER BY k"
+                ),
+                expected
+            );
+            if phase < 4 {
+                query(&engine, &mut session, ddl);
+            } else {
+                assert!(engine.execute_with_session(&mut session, ddl).is_err());
+            }
+        }
+    }
+}
+
 #[test]
 fn property_graph_double_quoted_strings_and_delimited_names() {
     let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
@@ -324,7 +845,7 @@ fn property_graph_indexes_follow_updates_and_statement_rollback() {
     assert!(err.is(crate::error::catalog::ER_DUP_ENTRY));
     assert_eq!(
         err.message(),
-        "Duplicate value for unique graph index 'keys'"
+        "Graph test.kg object 'keys': Duplicate value for unique graph index 'keys'"
     );
     assert_eq!(
         rows(&engine, session, "MATCH (n:Entity {k: 'b'}) RETURN n").len(),
@@ -342,7 +863,10 @@ fn property_graph_indexes_follow_updates_and_statement_rollback() {
         )
         .unwrap_err();
     assert!(err.is(crate::error::catalog::ER_DUP_ENTRY));
-    assert_eq!(err.message(), "Graph index 'keys' already exists");
+    assert_eq!(
+        err.message(),
+        "Graph test.kg object 'keys': Graph index 'keys' already exists"
+    );
 }
 
 #[test]

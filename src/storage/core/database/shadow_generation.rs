@@ -495,20 +495,6 @@ impl Database {
 }
 
 impl ShadowGenerationBuilder {
-    /// Require distinct keys in one private index stream before publication.
-    /// The caller owns enforcement for future writes when the catalog index
-    /// is nonunique.
-    pub(crate) fn require_unique_keys(&mut self, index_name: &str) -> Result<(), QueryError> {
-        let index = self.index_builders.as_mut()
-            .and_then(|builders| builders.plans.iter_mut().find(|plan| plan.index.name == index_name))
-            .ok_or_else(|| error(
-                crate::error::catalog::ER_GET_ERRNO,
-                format!("Private index '{index_name}' is unavailable for uniqueness validation"),
-            ))?;
-        index.index.unique = true;
-        Ok(())
-    }
-
     pub(crate) fn start_parallel_index_feed(&mut self, workers: usize) -> Result<(), QueryError> {
         let lanes = self
             .index_builders

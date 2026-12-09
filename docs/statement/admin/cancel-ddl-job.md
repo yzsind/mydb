@@ -12,7 +12,7 @@ Requests cancellation of a specific job before an online DDL performs its final 
 
 ## Behavior, Privileges, and Limitations
 
-- Job IDs come from information_schema.WB_DDL_JOBS.
+- Job IDs come from information_schema.WB_DDL_JOBS. Online graph index and projection creation use GRAPH_INDEX and GRAPH_PROJECTION object kinds, with the logical graph name in TABLE_NAME.
 - Only cancellable phases accept the request; jobs that are finished, already swapped, or nonexistent return an explicit status error.
 - Cancellation cleans up the shadow generation and reservations; it does not roll back other committed DDL.
 - COPY, online BTREE builds, online column/constraint validation, and supported partition jobs expose cancellable phases. An accepted cancellation prevents publication even with an empty final delta; requests after the finalization gate are rejected.

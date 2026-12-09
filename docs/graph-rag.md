@@ -47,7 +47,13 @@ wodenbase adds `CREATE [UNIQUE] GRAPH INDEX name ON graph NODE LABEL label (prop
 and `DROP GRAPH INDEX name ON graph`. A graph index targets one property on
 nodes with the specified label. Indexes accept UTF-8 strings up to 512 bytes
 or signed `INT64` values. A missing or null property has no index entry.
-Non-null values on indexed nodes must match the declared index type.
+Non-null values on indexed nodes must match the declared index type after
+publication. Creation is online by default: concurrent readers and writers
+continue during snapshot backfill and incremental catch-up. The candidate is
+hidden from queries and does not enforce new constraints before publication.
+Duplicate values or incompatible types in the final committed data fail the
+DDL without rolling back committed business transactions. Missing and null
+properties remain unindexed.
 
 Grouped `RETURN` supports `COUNT(*)` and `COUNT(expression)`. The other
 projected expressions form the grouping key. A null expression contributes
@@ -79,11 +85,49 @@ CREATE GRAPH PROJECTION citation_scores ON knowledge EDGE LABEL CITES (weight);
 DROP GRAPH PROJECTION citation_scores ON knowledge;
 ```
 
-Creating a projection takes the graph's exclusive metadata lock and builds
-the blocks from the current data. New elements use normal indexed traversal.
-Changing an element retires its block transactionally. Recreate a projection
-to cover new or changed elements. Projections use the database memory target
-and may be omitted on a particular access.
+Projection creation is online by default. Immutable property blocks are built
+from a pinned snapshot, then concurrent committed changes are replayed before
+publication. After publication, inserts, property changes, label changes and
+deletes maintain per-element MVCC overlays in the same transaction as the
+source data. Reads merge visible overlays with the blocks, including for old
+transaction snapshots. Recreating a projection is not required to cover new
+or changed elements. Projections use the database memory target and may be
+omitted on a particular access; ordinary graph evaluation remains the fallback.
+
+### Online graph DDL operations
+
+Graph index and projection creation serialize with other DDL on the same graph.
+Preparation and publication retain short writer barriers; these do not imply a
+lock-free DDL contract. Existing read-only snapshots can continue across
+publication. The final writer fence uses a cooperative 100 ms budget and up to
+64 tail-admission attempts. Synchronous I/O and scheduling can exceed that
+budget; actual request latency is not a hard real-time guarantee. A build that
+cannot converge, capture changes within its 64 MiB log limit, or obtain its
+memory/disk reservation fails explicitly.
+
+Use `information_schema.WB_DDL_JOBS` to inspect `GRAPH_INDEX` and
+`GRAPH_PROJECTION` jobs. `TABLE_NAME` contains the logical graph name and
+`OBJECT_NAME` identifies the index or projection. Progress includes captured
+entries, replayed elements, peak capture bytes, cutover retries, and preparation
+and publication durations. Captured entries include deferred-transaction
+requeues; publication duration includes unsuccessful writer-admission attempts.
+
+```sql
+SELECT JOB_ID, OBJECT_KIND, STATE, PROGRESS_ROWS,
+       CAPTURED_ENTRIES, REPLAYED_ROWS, CAPTURE_PEAK_BYTES,
+       CUTOVER_RETRIES, PREPARE_US, PUBLISH_US
+FROM information_schema.WB_DDL_JOBS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'knowledge';
+```
+
+`CANCEL DDL JOB` is accepted before the finalization gate. A failed or cancelled
+candidate is hidden immediately and its records are reclaimed in batches.
+Restart discards incomplete builds; committed objects recover through ordinary
+WAL and undo. Physical replica replay and read-only backup queries do not
+perform local candidate cleanup.
+
+These layouts require graph storage format v2. Older stores are rejected by
+the storage format check and must be re-imported; there is no implicit upgrade.
 
 ## Transactions and privileges
 
