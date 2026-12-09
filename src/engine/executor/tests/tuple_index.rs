@@ -19,6 +19,24 @@ fn explain(engine: &StorageQueryEngine, sql: &str) -> String {
         .join("\n")
 }
 
+// These access-path matrices require UTC key ordering. The ordinary row
+// differentials still run in SYSTEM; DST folds have a separate scan oracle.
+fn explain_in_utc(engine: &StorageQueryEngine, sql: &str) -> String {
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET time_zone='+00:00'")
+        .unwrap();
+    let response = engine
+        .execute_with_session(&mut session, &format!("EXPLAIN FORMAT=TREE {sql}"))
+        .unwrap();
+    super::support::result_rows(response)
+        .into_iter()
+        .flatten()
+        .map(|v| crate::storage::value_to_string(&v))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn boolean_range_numeric_text_endpoints() {
     use crate::engine::executor::vec::config::{with_vec_mode, VecMode};
@@ -352,7 +370,7 @@ fn tuple_index_type_matrix() {
             ))
             .unwrap();
         engine.execute(&format!("INSERT INTO {t} VALUES (1,{lo},1),(2,{mid},1),(3,{mid},2),(4,{hi},1),(5,NULL,1),(6,{mid},NULL)")).unwrap();
-        let point_plan = explain(
+        let point_plan = explain_in_utc(
             &engine,
             &format!("SELECT id FROM {t} FORCE INDEX(ab) WHERE (a,b) IN (({hi},1))"),
         );
@@ -960,7 +978,7 @@ fn boolean_range_types_in_every_key_position() {
             let pred = expanded_bound(&["a", "b", "c"], &[mid, mid, "0"], op, false);
             differential(&engine, &t, "PRIMARY,abc", &pred);
             if *full {
-                let plan=explain(&engine,&format!("SELECT a,b,c FROM {t} FORCE INDEX(abc) WHERE {pred} ORDER BY a,b,c LIMIT 10"));
+                let plan=explain_in_utc(&engine,&format!("SELECT a,b,c FROM {t} FORCE INDEX(abc) WHERE {pred} ORDER BY a,b,c LIMIT 10"));
                 assert!(
                     plan.contains(&format!("(a,b,c) {op} (const,const,const)")),
                     "type {ty}, {pred}: {plan}"

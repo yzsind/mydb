@@ -1,5 +1,6 @@
 // Keep formatting helpers in this module while separating their source.
 include!("explain/node.rs");
+mod lateral;
 
 use super::super::*;
 use super::analyze_stats::{self, NodeIoStats, NodeStats, NodeStatsMap};
@@ -378,6 +379,9 @@ fn execute_explain_inner(
         other => other,
     };
     if let Statement::WithCte(mut with) = target {
+        if analyze && lateral::in_statement(&with.body) {
+            return Err(lateral::analyze_error());
+        }
         if matches!(
             with.body.as_ref(),
             Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
@@ -425,6 +429,15 @@ fn execute_explain_inner(
 
         let mut statement = Statement::SetOperation(set.clone());
         prepare_query(db, &mut statement)?;
+        if lateral::in_statement(&statement) {
+            if analyze {
+                return Err(lateral::analyze_error());
+            }
+            return Ok(lateral::result(
+                explain_statement_body(db, &statement)?,
+                format,
+            ));
+        }
         let Statement::SetOperation(prepared) = statement else {
             unreachable!()
         };
@@ -549,6 +562,14 @@ fn execute_explain_inner(
                 }
             }),
         );
+    }
+    if lateral::in_select(&select) {
+        if analyze {
+            return Err(lateral::analyze_error());
+        }
+        let mut rows = explain_select_node(db, &select)?;
+        tag_view_rows(db, &mut rows);
+        return Ok(lateral::result(rows, format));
     }
     if matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
         return execute_explain_formatted(db, session, registry, &select, format, analyze);
@@ -1540,7 +1561,8 @@ fn explain_with_cte(
     with: crate::parser::WithCte,
     format: ExplainFormat,
 ) -> Result<QueryResponse, QueryError> {
-    if matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
+    let has_lateral = lateral::in_statement(&Statement::WithCte(with.clone()));
+    if !has_lateral && matches!(format, ExplainFormat::Tree | ExplainFormat::Json) {
         return explain_with_cte_formatted(db, current_db, with, format);
     }
     let mut rows: Vec<planner::ExplainRow> = Vec::new();
@@ -1595,6 +1617,9 @@ fn explain_with_cte(
         }
     }
     renumber_explain_rows(&mut rows);
+    if has_lateral {
+        return Ok(lateral::result(rows, format));
+    }
     Ok(QueryResponse::ResultSet(ResultSet {
         columns: planner::explain_result_columns(),
         rows: planner::explain_rows_to_values(rows),
@@ -2563,6 +2588,9 @@ fn explain_select_node(
     db: &Arc<Database>,
     select: &Select,
 ) -> Result<Vec<planner::ExplainRow>, QueryError> {
+    if lateral::in_select(select) && needs_multi_source_explain(select) {
+        return explain_multi_source_select(db, select);
+    }
     if select_has_window_in_projection(select) {
         let QueryResponse::ResultSet(rs) = explain_select_with_window(db, select)? else {
             unreachable!();
@@ -2599,6 +2627,11 @@ fn explain_multi_source_select(
     db: &Arc<Database>,
     select: &Select,
 ) -> Result<Vec<planner::ExplainRow>, QueryError> {
+    // Validate once in the complete scope before emitting dependent blocks.
+    // Standalone planning of a LATERAL body cannot resolve outer columns.
+    if lateral::in_select(select) {
+        planner::validate_select_column_references(db, select)?;
+    }
     let mut top: Vec<planner::ExplainRow> = Vec::new();
     let mut subplans: Vec<planner::ExplainRow> = Vec::new();
 
@@ -2608,6 +2641,7 @@ fn explain_multi_source_select(
             table,
             select.derived.as_ref(),
             None,
+            false,
             &mut top,
             &mut subplans,
         )?;
@@ -2618,6 +2652,7 @@ fn explain_multi_source_select(
             &join.table,
             join.derived.as_ref(),
             Some(&join.join_type),
+            join.lateral,
             &mut top,
             &mut subplans,
         )?;
@@ -2639,6 +2674,7 @@ fn explain_one_source(
     table: &TableRef,
     derived: Option<&SubQuery>,
     join_type: Option<&crate::parser::JoinType>,
+    lateral: bool,
     top: &mut Vec<planner::ExplainRow>,
     subplans: &mut Vec<planner::ExplainRow>,
 ) -> Result<(), QueryError> {
@@ -2670,17 +2706,29 @@ fn explain_one_source(
                 "cannot explain derived set operation",
             )
         })?;
-        let mut sub_rows = explain_select_node(db, inner)?;
-        estimated_rows = planner::plan_select(db, inner)
-            .map(|planned| planner::estimated_rows(&planned.physical))
-            .unwrap_or_else(|_| sub_rows.iter().map(|row| row.rows).max().unwrap_or(0) as f64);
+        let mut sub_rows = if lateral {
+            lateral::dependent_rows(sub)
+        } else {
+            explain_select_node(db, inner)?
+        };
+        estimated_rows = if lateral {
+            0.0
+        } else {
+            planner::plan_select(db, inner)
+                .map(|planned| planner::estimated_rows(&planned.physical))
+                .unwrap_or_else(|_| sub_rows.iter().map(|row| row.rows).max().unwrap_or(0) as f64)
+        };
         for row in &mut sub_rows {
             if row.select_type == "SIMPLE" || row.select_type == "PRIMARY" {
                 row.select_type = "DERIVED".to_string();
             }
         }
         subplans.extend(sub_rows);
-        extra = format!("Derived: {alias}");
+        extra = if lateral {
+            format!("LATERAL derived: {alias}; access path chosen after binding each outer row")
+        } else {
+            format!("Derived: {alias}")
+        };
     } else if super::cte::has_cte(&table.name) {
         extra = format!("CTE scan: {}", table.name);
     }
@@ -2689,7 +2737,7 @@ fn explain_one_source(
         select_type: "PRIMARY".to_string(),
         table: alias,
         partitions: "NULL".to_string(),
-        access_type: access,
+        access_type: if lateral { "DEPENDENT".into() } else { access },
         possible_keys: String::new(),
         key: String::new(),
         key_len: String::new(),
