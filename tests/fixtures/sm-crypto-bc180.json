@@ -1,0 +1,289 @@
+{
+  "source": "Bouncy Castle bcprov-jdk18on 1.80; scripts/SmCryptoVectors.java; test scalar 1",
+  "private_key_der": "308193020100301306072a8648ce3d020106082a811ccf5501822d0479307702010104200000000000000000000000000000000000000000000000000000000000000001a00a06082a811ccf5501822da1440342000432c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7bc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0",
+  "public_key_der": "3059301306072a8648ce3d020106082a811ccf5501822d0342000432c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7bc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0",
+  "message": "00616263ff00e4b8ade69687",
+  "ciphertext_der": "30740220050408815ac488cef437bb39b2055a56995847d2480f61aa7dc835c0de8242f00220119c490c5b16a0f8d9bfb5ae8b7bb729951d9193dd87129bcf7b6944db5695a204202a05a3eae0a0a7bf732d4ccf0c60d29cf278f081ba5295b4ff917581d51f055b040cb311969418e26fb3fea92cc7",
+  "signatures": [
+    {
+      "id": "31323334353637383132333435363738",
+      "message": "00616263ff00e4b8ade69687",
+      "signature": "304402205578cb012ccd781c67cce3dbd1d3dae4e40455534ff84628cf80462c2768da1e022063c169fd71a5c62b9462613de969550b62a8dff130a4dfe100c697c8d82b6fb6"
+    },
+    {
+      "id": "31323334353637383132333435363738",
+      "message": "",
+      "signature": "3046022100d521640ab8c1fda4ca845e6d2456203cb4276fd275283bea894af24a13e863b602210087cb0a5320c673ed965dfafe51b81356b205493dd8af741458c3365431263448"
+    },
+    {
+      "id": "",
+      "message": "00616263ff00e4b8ade69687",
+      "signature": "304402206cb569740f743a7764c236998886daf067e0e8cbc3166e9df9d5803fafdb29be022017ff9581e6113547ffc3ba9984642a3176828f009ef0fc20fa5e68a875b7f496"
+    },
+    {
+      "id": "",
+      "message": "",
+      "signature": "3044022038d19d0371a014b4c7076baea54d5741be613dffedb3e8faa6c5a0be401d5de802204e5d0b068e337f07fae04558f721deb7e04b26cc889c69952d56ac618d3708b0"
+    },
+    {
+      "id": "0075736572ff",
+      "message": "00616263ff00e4b8ade69687",
+      "signature": "3046022100d39c14731db4f8e5c522ee2274da0c0d36848b73ca253718d0dcf4ce66ecdd6402210095f14d143339d66a92d742039e9e44cea8fbd16e3b564db74ef09a9325aeb6f4"
+    },
+    {
+      "id": "0075736572ff",
+      "message": "",
+      "signature": "304502206f21b50470a8d866f4b8e11df060fb54c5f5b4b804ea4174515259dea357b67b022100a2fe34ec168e2fbffc77a83f05248635913aa85ee23d673ecce82d18d59b0867"
+    }
+  ],
+  "sm4": [
+    {
+      "mode": "ecb",
+      "length": 0,
+      "ciphertext": "002a8a4efa863ccad024ac0300bb40d2"
+    },
+    {
+      "mode": "ecb",
+      "length": 1,
+      "ciphertext": "bf4e788fd44e5711329137cdb1d89488"
+    },
+    {
+      "mode": "ecb",
+      "length": 15,
+      "ciphertext": "e5d731f882a5b168622c2a4a6f68ccf4"
+    },
+    {
+      "mode": "ecb",
+      "length": 16,
+      "ciphertext": "06989c613da668ad2a8df782e1a8f96a002a8a4efa863ccad024ac0300bb40d2"
+    },
+    {
+      "mode": "ecb",
+      "length": 17,
+      "ciphertext": "06989c613da668ad2a8df782e1a8f96a72e77b6eec45d69a56c6dd612ad546b4"
+    },
+    {
+      "mode": "ecb",
+      "length": 31,
+      "ciphertext": "06989c613da668ad2a8df782e1a8f96a4125b407135883950e14377b4f6eaa48"
+    },
+    {
+      "mode": "ecb",
+      "length": 32,
+      "ciphertext": "06989c613da668ad2a8df782e1a8f96a4b910651754b5553f10cfa0c8a09e9e5002a8a4efa863ccad024ac0300bb40d2"
+    },
+    {
+      "mode": "ecb",
+      "length": 33,
+      "ciphertext": "06989c613da668ad2a8df782e1a8f96a4b910651754b5553f10cfa0c8a09e9e5e19846bc38d4ab6ec6d896735f5b22ad"
+    },
+    {
+      "mode": "ecb",
+      "length": 65537,
+      "ciphertext_sha256": "5b125365914ed8b8deb321f63cd25164cac207eb7ed0e4af32ca2e135ac296bd"
+    },
+    {
+      "mode": "cbc",
+      "length": 0,
+      "ciphertext": "4b910651754b5553f10cfa0c8a09e9e5"
+    },
+    {
+      "mode": "cbc",
+      "length": 1,
+      "ciphertext": "1959f0f91c5cde355e10f33c074317a7"
+    },
+    {
+      "mode": "cbc",
+      "length": 15,
+      "ciphertext": "4d950697534850c92dca2e02785d5ef4"
+    },
+    {
+      "mode": "cbc",
+      "length": 16,
+      "ciphertext": "2677f46b09c122cc975533105bd4a22a3b880e6867772522ae55d2f0ae7478ae"
+    },
+    {
+      "mode": "cbc",
+      "length": 17,
+      "ciphertext": "2677f46b09c122cc975533105bd4a22afa0d4b95a5e96da824f52031975c7efc"
+    },
+    {
+      "mode": "cbc",
+      "length": 31,
+      "ciphertext": "2677f46b09c122cc975533105bd4a22a1bb67ca6b6a7a8b99bec2690a9f3366d"
+    },
+    {
+      "mode": "cbc",
+      "length": 32,
+      "ciphertext": "2677f46b09c122cc975533105bd4a22ad9ee98830e69745c9827f934a19621f80b38553051d4a47aec8e4315d21f0c07"
+    },
+    {
+      "mode": "cbc",
+      "length": 33,
+      "ciphertext": "2677f46b09c122cc975533105bd4a22ad9ee98830e69745c9827f934a19621f8db9222b553b1f80c13b9d8005f6f5a4d"
+    },
+    {
+      "mode": "cbc",
+      "length": 65537,
+      "ciphertext_sha256": "7de4c78d749c8e3325a1afd5b776eb117111244fd7b2652d7997a28c9a363190"
+    },
+    {
+      "mode": "ctr",
+      "length": 0,
+      "ciphertext": ""
+    },
+    {
+      "mode": "ctr",
+      "length": 1,
+      "ciphertext": "06"
+    },
+    {
+      "mode": "ctr",
+      "length": 15,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7"
+    },
+    {
+      "mode": "ctr",
+      "length": 16,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765"
+    },
+    {
+      "mode": "ctr",
+      "length": 17,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7657f"
+    },
+    {
+      "mode": "ctr",
+      "length": 31,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7657f161f5854b6ea16c28809fe9d1db3"
+    },
+    {
+      "mode": "ctr",
+      "length": 32,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7657f161f5854b6ea16c28809fe9d1db305"
+    },
+    {
+      "mode": "ctr",
+      "length": 33,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7657f161f5854b6ea16c28809fe9d1db3053c"
+    },
+    {
+      "mode": "ctr",
+      "length": 65537,
+      "ciphertext_sha256": "001065e84c6f6826b2d0070747dd50d7472b0813f14ab047e67b386c3dbbeeeb"
+    },
+    {
+      "mode": "cfb128",
+      "length": 0,
+      "ciphertext": ""
+    },
+    {
+      "mode": "cfb128",
+      "length": 1,
+      "ciphertext": "06"
+    },
+    {
+      "mode": "cfb128",
+      "length": 15,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7"
+    },
+    {
+      "mode": "cfb128",
+      "length": 16,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765"
+    },
+    {
+      "mode": "cfb128",
+      "length": 17,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765ca"
+    },
+    {
+      "mode": "cfb128",
+      "length": 31,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765cab243c911b87479b3c487b45ecea6"
+    },
+    {
+      "mode": "cfb128",
+      "length": 32,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765cab243c911b87479b3c487b45ecea658"
+    },
+    {
+      "mode": "cfb128",
+      "length": 33,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765cab243c911b87479b3c487b45ecea6584a"
+    },
+    {
+      "mode": "cfb128",
+      "length": 65537,
+      "ciphertext_sha256": "1b2d52147debfee5e6e67fc419e5788b33e4e58786033a072329524739e84a50"
+    },
+    {
+      "mode": "ofb",
+      "length": 0,
+      "ciphertext": ""
+    },
+    {
+      "mode": "ofb",
+      "length": 1,
+      "ciphertext": "06"
+    },
+    {
+      "mode": "ofb",
+      "length": 15,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f7"
+    },
+    {
+      "mode": "ofb",
+      "length": 16,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765"
+    },
+    {
+      "mode": "ofb",
+      "length": 17,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765e3"
+    },
+    {
+      "mode": "ofb",
+      "length": 31,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765e3fe505fa3964c6a7946f68fc13ef6"
+    },
+    {
+      "mode": "ofb",
+      "length": 32,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765e3fe505fa3964c6a7946f68fc13ef63f"
+    },
+    {
+      "mode": "ofb",
+      "length": 33,
+      "ciphertext": "06999e6239a36eaa2284fd89eda5f765e3fe505fa3964c6a7946f68fc13ef63f7b"
+    },
+    {
+      "mode": "ofb",
+      "length": 65537,
+      "ciphertext_sha256": "689a538a0784191c1aa2173fef46e1e5c3826d0b40839786759c5495f64f993d"
+    }
+  ],
+  "gcm": [
+    {
+      "message": "",
+      "aad": "",
+      "ciphertext_and_tag": "a1af29f378b4e8f05c2ae596b99753f6"
+    },
+    {
+      "message": "00616263ff00e4b8ade69687",
+      "aad": "",
+      "ciphertext_and_tag": "55407af24eb14da7c966152c82c77604affd0fb8a9a23e1d0398a9c4"
+    },
+    {
+      "message": "",
+      "aad": "00ff616164",
+      "ciphertext_and_tag": "3982434b6288e26fb3a76fe7793a6c9a"
+    },
+    {
+      "message": "00616263ff00e4b8ade69687",
+      "aad": "00ff616164",
+      "ciphertext_and_tag": "55407af24eb14da7c966152c1f6f1d14d4902c1e6e52f6a27be56cb6"
+    }
+  ],
+  "generator_jar_sha256": "e8ad209f8c58d291a37ca9750e9e9fac60596956c983e49dd8282381dd8b3249"
+}

@@ -31,6 +31,12 @@ def seeds(output, targets):
         examples = [b'', b'\0', bytes(range(64)), b'\xff' * 64]
         if target == 'sql_execution_differential':
             examples = [bytes([family, stress, 7, 13, 0, 255, 128]) for family in range(16) for stress in (0, 1)]
+        elif target == 'sm_crypto':
+            fixture = json.loads((ROOT / 'tests/fixtures/sm-crypto-bc180.json').read_text())
+            examples += [bytes.fromhex(fixture[name]) for name in
+                         ('private_key_der', 'public_key_der', 'ciphertext_der')]
+            examples += [bytes.fromhex(row['signature']) for row in fixture['signatures']]
+            examples += [bytes.fromhex(row['ciphertext_and_tag']) for row in fixture['gcm']]
         elif target == 'mysql_binlog':
             examples += [bytes([tag, 0]) + bytes(16) for tag in range(10)]
         elif target == 'schema_row_codec':

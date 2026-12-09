@@ -1042,11 +1042,23 @@ pub(crate) fn is_credential_statement(sql: &str) -> bool {
             Ok(None) => return false,
             Err(_) => return true,
         };
+        if matches!(
+            token.kind,
+            SqlTokenKind::QuotedIdentifier | SqlTokenKind::String
+        ) {
+            let quoted = &sql[token.span.clone()];
+            if quoted.len() >= 2
+                && crate::engine::expr::sm_crypto::is_key_function(&quoted[1..quoted.len() - 1])
+            {
+                return true;
+            }
+        }
         if token.kind != SqlTokenKind::Word {
             continue;
         }
         let word = &sql[token.span];
-        if word.eq_ignore_ascii_case("SOURCE_PASSWORD")
+        if crate::engine::expr::sm_crypto::is_key_function(word)
+            || word.eq_ignore_ascii_case("SOURCE_PASSWORD")
             || word.eq_ignore_ascii_case("MASTER_PASSWORD")
             || word.eq_ignore_ascii_case("KEYRING_KEY_STORE")
             || (word.eq_ignore_ascii_case("USER")

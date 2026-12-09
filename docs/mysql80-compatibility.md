@@ -709,7 +709,7 @@ compatibility for every input shape.** Category overview
 | GIS | ◑ 111 official entry points registered; core constructors, accessors, measurements, predicates, aggregates, and spatial indexes work, but full compatibility acceptance has not been reached |
 | Vector | L2/COSINE/DOT distances + `VECTOR_NORM`/`L2_NORMALIZE`/`SUBVECTOR`/`MAX_INNER_PRODUCT_DISTANCE` |
 | Regex | `REGEXP_*`, linked to MySQL collations |
-| Crypto/hash | AES mode matrix `aes-{128,192,256}-{ecb,cbc,cfb1,cfb8,cfb128,ofb,ctr}`; CTR is a wodenbase extension; SHA, CRC, UUID, INET |
+| Crypto/hash | AES mode matrix `aes-{128,192,256}-{ecb,cbc,cfb1,cfb8,cfb128,ofb,ctr}`; CTR is a wodenbase extension; SHA, CRC, UUID, INET; [SM2/SM3/SM4 SQL extensions](shangmi-functions.md), including SM4-GCM |
 | Locks | The `GET_LOCK` family |
 | Aggregates | Common numeric/string/bit/JSON aggregates; `ST_COLLECT` as a plain aggregate; eligible aggregates support `OVER()` — see §4 for window limitations |
 | Misc | `COERCIBILITY`, multi-locale `FORMAT(N,D,locale)`, MySQL-compatible `RAND(seed)` sequences, `GTID_SUBSET`/`GTID_SUBTRACT`, unary `BINARY`, `DEFAULT(col)`, `CAST AS YEAR\|REAL\|NCHAR`, `ICU_VERSION` |

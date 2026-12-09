@@ -43,6 +43,7 @@ mod rls;
 mod routine_handler_continuation;
 mod routines_views_triggers_events_1109;
 mod salvage;
+mod sm_crypto;
 mod sql_execution_audit_1015;
 mod sql_execution_audit_1027;
 mod sql_execution_audit_1108;

@@ -6,6 +6,7 @@ use sha2::Digest;
 #[derive(Clone, Copy)]
 pub(crate) enum HashAlgorithm {
     Md5,
+    Sm3,
     Sha1,
     Sha224,
     Sha256,
@@ -28,7 +29,7 @@ impl HashAlgorithm {
             Self::Md5 => 32,
             Self::Sha1 => 40,
             Self::Sha224 => 56,
-            Self::Sha256 => 64,
+            Self::Sha256 | Self::Sm3 => 64,
             Self::Sha384 => 96,
             Self::Sha512 => 128,
         }
@@ -56,6 +57,15 @@ impl HashAlgorithm {
             Ok(())
         }
         match self {
+            Self::Sm3 => {
+                let digest = super::sm_crypto::sm3_digest(&[input])?;
+                const DIGITS: &[u8; 16] = b"0123456789abcdef";
+                for byte in digest {
+                    output.push(DIGITS[(byte >> 4) as usize]);
+                    output.push(DIGITS[(byte & 15) as usize]);
+                }
+                Ok(())
+            }
             Self::Md5 => append::<md5::Md5>(input, output),
             Self::Sha1 => append::<sha1::Sha1>(input, output),
             Self::Sha224 => append::<sha2::Sha224>(input, output),

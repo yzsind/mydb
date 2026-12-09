@@ -70,3 +70,7 @@ retiring old keys. Never paste secret material into issue reports or SQL logs.
 SELECT permission alone does not authorize arbitrary remote access. Allow only
 required destinations, bound time and response sizes, and inspect remote outcomes
 before retrying external side effects. SQL rollback does not undo those effects.
+
+## ShangMi SQL functions
+
+[SM2/SM3/SM4 functions](shangmi-functions.md) operate on application values. Use TLS and bound parameters for messages and keys. Prefer SM4-GCM, persist the nonce with its ciphertext, and never reuse a nonce under the same key. Applications own key generation, access control, retention, and rotation. These functions do not change TLS, authentication, database storage, backups, or credential encryption, and do not establish commercial-cryptography certification.

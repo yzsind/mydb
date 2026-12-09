@@ -2616,7 +2616,9 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     result.collation_id = Some(context.connection_collation_id);
                     result
                 }
-                "AES_ENCRYPT" | "AES_DECRYPT" | "COMPRESS" | "UNCOMPRESS" | "RANDOM_BYTES" => {
+                "SM2_ENCRYPT" | "SM2_DECRYPT" | "SM2_SIGN" | "SM4_ENCRYPT" | "SM4_DECRYPT"
+                | "SM4_GCM_ENCRYPT" | "SM4_GCM_DECRYPT" | "AES_ENCRYPT" | "AES_DECRYPT"
+                | "COMPRESS" | "UNCOMPRESS" | "RANDOM_BYTES" => {
                     let mut result = ExprType::new(
                         String {
                             kind: StringKind::Blob,
@@ -2978,8 +2980,10 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     result.coercibility = 4;
                     result
                 }
-                "MD5" | "SHA" | "SHA1" | "SHA2" => {
+                "SM2_VERIFY" => fixed_integer_result(IntegerWidth::Big, false, true),
+                "SM3" | "MD5" | "SHA" | "SHA1" | "SHA2" => {
                     let digits = match normalized.as_str() {
+                        "SM3" => 64,
                         "MD5" => 32,
                         "SHA" | "SHA1" => 40,
                         _ => 128,

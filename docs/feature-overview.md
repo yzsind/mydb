@@ -192,3 +192,7 @@ B-tree DESC declarations currently retain metadata and emit a warning. Physical
 keys use ascending encoding; reverse scans or an explicit sort preserve query
 ordering. Mixed ASC/DESC declarations do not provide mixed-direction physical
 ordering.
+
+### ShangMi SQL cryptography
+
+wodenbase provides [SM2 encryption/signatures, SM3 digests, and SM4 encryption](shangmi-functions.md), including authenticated SM4-GCM and explicit traditional modes. These are SQL extensions and do not enable ShangMi TLS, storage encryption, or certified cryptographic-module operation.

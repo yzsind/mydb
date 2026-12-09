@@ -208,7 +208,7 @@ fn expression_column_source_for_expr(
         Expr::Function { name, .. }
             if matches!(
                 name.to_ascii_uppercase().as_str(),
-                "MD5" | "SHA" | "SHA1" | "SHA2"
+                "MD5" | "SHA" | "SHA1" | "SHA2" | "SM3"
             )
     ) {
         source.decimals = Some(31);

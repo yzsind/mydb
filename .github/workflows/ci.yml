@@ -162,6 +162,7 @@ jobs:
       - run: python scripts/test_native_readiness.py --binary target/debug/wodenbase --output /tmp/mydb/native-readiness-ci
       - run: python scripts/test_backup_recovery.py --profile debug --rows 1000 --pairs 1
       - run: python scripts/test_backup_recovery.py --profile debug --rows 1000 --pairs 1 --encrypted
+      - run: python scripts/test_sm_crypto.py --binary target/debug/wodenbase --backup-binary target/debug/wodenbase-backup --output /tmp/mydb/sm-crypto-ci
       - run: python scripts/test_release_security.py --binary target/debug/wodenbase --output /tmp/mydb/release-security-ci
       - run: python scripts/test_release_storage.py --binary target/debug/wodenbase --output /tmp/mydb/release-storage-ci
       - run: python scripts/test_crash_recovery.py --binary target/debug/wodenbase --output /tmp/mydb/crash-recovery-ci --rows 200 --rounds 1
@@ -183,6 +184,7 @@ jobs:
             /tmp/mydb/documentation-examples-ci
             /tmp/mydb/native-acceptance-*
             /tmp/mydb/backup-recovery-*
+            /tmp/mydb/sm-crypto-ci
             /tmp/mydb/release-security-ci
             /tmp/mydb/release-storage-ci
             /tmp/mydb/crash-recovery-ci

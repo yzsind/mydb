@@ -9,6 +9,7 @@ pub(crate) mod math;
 pub(crate) mod network;
 pub(crate) mod prime;
 mod regexp_binary;
+pub(crate) mod sm_crypto;
 pub(crate) mod xml;
 crate::engine::builtin_catalog::declare_retains_ast!();
 #[cfg(test)]
@@ -523,6 +524,7 @@ pub(crate) fn with_session_expr_info<R>(
     session: &crate::engine::api::SessionContext,
     f: impl FnOnce() -> R,
 ) -> R {
+    let _crypto_scope = sm_crypto::ExecutionScope::enter();
     struct PtrGuard {
         prev: Option<NonNull<crate::engine::api::SessionContext>>,
     }
@@ -556,6 +558,7 @@ pub(crate) unsafe fn with_session_expr_info_raw<R>(
     session: NonNull<crate::engine::api::SessionContext>,
     f: impl FnOnce() -> R,
 ) -> R {
+    let _crypto_scope = sm_crypto::ExecutionScope::enter();
     struct PtrGuard {
         prev: Option<NonNull<crate::engine::api::SessionContext>>,
     }
@@ -580,6 +583,7 @@ fn with_session_expr_info_snapshot_arc<R>(
     info: std::sync::Arc<SessionExprInfo>,
     f: impl FnOnce() -> R,
 ) -> R {
+    let _crypto_scope = sm_crypto::ExecutionScope::enter();
     let _xml_locals = xml::enter_locals(info.xml_locals.clone());
     let _statement_now = crate::engine::api::StatementNowScope::enter(info.statement_now_micros);
     let _security =
@@ -6358,6 +6362,11 @@ pub(crate) fn validate_native_function_arity(name: &str, args: &[Expr]) -> Resul
         "SETVAL" => expect_arg_range(name, args, 2, 3),
         "SLEEP" => expect_arg_count(name, args, 1),
         "SHA2" => expect_arg_count(name, args, 2),
+        "SM3" => expect_arg_count(name, args, 1),
+        "SM2_ENCRYPT" | "SM2_DECRYPT" | "SM2_SIGN" | "SM2_VERIFY" | "SM4_ENCRYPT"
+        | "SM4_DECRYPT" | "SM4_GCM_ENCRYPT" | "SM4_GCM_DECRYPT" => {
+            sm_crypto::arity(upper, args.len())
+        }
         "JSON_EXTRACT" => expect_min_args(name, args, 2),
         "JSON_LENGTH" => expect_arg_range(name, args, 1, 2),
         "JSON_KEYS" => expect_arg_range(name, args, 1, 2),
@@ -9370,6 +9379,16 @@ fn eval_function_inner(
             Ok(Value::Int(0))
         }
         // -- Hash functions --
+        "SM3" => {
+            let value = eval_one(name, args, &mut eval_arg)?;
+            digest::hash_value(digest::HashAlgorithm::Sm3, &value)
+        }
+        "SM2_ENCRYPT" | "SM2_DECRYPT" | "SM2_SIGN" | "SM2_VERIFY" | "SM4_ENCRYPT"
+        | "SM4_DECRYPT" | "SM4_GCM_ENCRYPT" | "SM4_GCM_DECRYPT" => {
+            sm_crypto::arity(upper, args.len())?;
+            let values = eval_args(args, &mut eval_arg)?;
+            sm_crypto::eval_values(upper, &values)
+        }
         "MD5" => {
             let value = eval_one(name, args, &mut eval_arg)?;
             digest::hash_value(digest::HashAlgorithm::Md5, &value)
@@ -21363,6 +21382,15 @@ pub(crate) fn expression_metadata_length(expr: &Expr) -> Option<u32> {
     // the file observed during one execution. Carry the declared maximum into
     // prepared/derived/CTAS metadata so an empty or small fixture cannot
     // silently narrow the result to BLOB.
+    if sm_crypto::is_key_function(&upper) {
+        return Some(match upper.as_str() {
+            "SM2_VERIFY" => 1,
+            "SM2_SIGN" => 72,
+            "SM2_ENCRYPT" => (sm_crypto::MAX_SM2_MESSAGE + 256) as u32,
+            "SM2_DECRYPT" => sm_crypto::MAX_SM2_MESSAGE as u32,
+            _ => crate::storage::schema::LONG_LOB_MAX,
+        });
+    }
     if upper == "LOAD_FILE" {
         return Some(crate::storage::schema::LONG_LOB_MAX);
     }
@@ -21407,7 +21435,7 @@ pub(crate) fn expression_metadata_length(expr: &Expr) -> Option<u32> {
             // width in prepared-statement metadata.
             _ => 128,
         },
-        "STATEMENT_DIGEST" => 64,
+        "SM3" | "STATEMENT_DIGEST" => 64,
         _ => return None,
     };
     let max_bytes_per_character =
@@ -23725,7 +23753,7 @@ pub(crate) fn expr_is_constant(expr: &Expr) -> bool {
 fn function_is_runtime_dependent(upper: &str) -> bool {
     // Match the sys. alias accepted by scalar dispatch; callers already uppercase names.
     let upper = upper.strip_prefix("SYS.").unwrap_or(upper);
-    if prime::is_function(upper) {
+    if prime::is_function(upper) || sm_crypto::is_key_function(upper) {
         return true;
     }
     if xml::is_xml(upper) || upper.starts_with("KEYRING_") {
@@ -34179,6 +34207,7 @@ pub(crate) fn function_uses_numeric_display(name: &str) -> bool {
         "SHA",
         "SHA1",
         "SHA2",
+        "SM3",
         "LOWER",
         "LCASE",
         "UPPER",
@@ -34209,6 +34238,9 @@ pub(crate) fn function_uses_numeric_display(name: &str) -> bool {
 /// Argument positions that consume SQL strings. Numeric extents, bit masks
 /// and flags retain their original domain even when they are temporal.
 pub(crate) fn function_consumes_string_argument(name: &str, args: &[Expr], index: usize) -> bool {
+    if sm_crypto::is_key_function(name) {
+        return index == 0;
+    }
     match name.to_ascii_uppercase().as_str() {
         "CONCAT"
         | "CONCAT_WS"
@@ -34246,6 +34278,7 @@ pub(crate) fn function_consumes_string_argument(name: &str, args: &[Expr], index
         | "SHA"
         | "SHA1"
         | "SHA2"
+        | "SM3"
         | "LEFT"
         | "RIGHT"
         | "SUBSTRING"
@@ -34405,6 +34438,9 @@ pub(crate) fn format_zerofill_value(value: Value, width: u16) -> Value {
 }
 
 pub(crate) fn is_charset_octet_function(name: &str) -> bool {
+    if sm_crypto::is_key_function(name) {
+        return true;
+    }
     [
         "HEX",
         "LENGTH",
@@ -34419,6 +34455,7 @@ pub(crate) fn is_charset_octet_function(name: &str) -> bool {
         "SHA",
         "SHA1",
         "SHA2",
+        "SM3",
     ]
     .iter()
     .any(|n| name.eq_ignore_ascii_case(n))
