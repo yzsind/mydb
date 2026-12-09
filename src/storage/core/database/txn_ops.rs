@@ -2227,6 +2227,17 @@ impl Database {
         index_name: &str,
         key: &IndexKey,
     ) -> Result<bool, QueryError> {
+        self.check_unique_key_lock_blocking_with_budget(txn_id, table_id, index_name, key, None)
+    }
+
+    fn check_unique_key_lock_blocking_with_budget(
+        &self,
+        txn_id: u64,
+        table_id: u64,
+        index_name: &str,
+        key: &IndexKey,
+        budget: Option<Duration>,
+    ) -> Result<bool, QueryError> {
         crate::engine::cancel::check_cancelled()?;
         // No reservation on the table: nothing to wait for, and no latch.
         if !self
@@ -2247,7 +2258,7 @@ impl Database {
             return Ok(false);
         }
         let started = Instant::now();
-        let timeout = self.lock_wait_timeout();
+        let timeout = budget.unwrap_or_else(|| self.lock_wait_timeout());
         let _park_guard =
             row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
         let mut waited = false;
@@ -2301,72 +2312,59 @@ impl Database {
         }
     }
 
-    /// Revalidate a missing unique-index candidate while preventing another
-    /// writer from reserving/removing that key between the ownership check
-    /// and the probe. Only the rare miss path holds the lock directory across
-    /// an index read; ordinary hits keep the existing row-lock/reprobe path.
+    /// Probe outside the global directory latch, then validate that no key
+    /// reservation changed across the read. An acquire/release cycle must
+    /// invalidate the result even when the directory is empty again.
     fn recheck_unique_index_miss<T>(
         &self,
         txn_id: u64,
         table_id: u64,
         index_name: &str,
         key: &IndexKey,
-        probe: impl FnOnce() -> Result<T, QueryError>,
+        mut probe: impl FnMut() -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
-        crate::engine::cancel::check_cancelled()?;
-        {
-            // A shared guard also prevents a new key reservation throughout
-            // the index recheck, without excluding unrelated check-only reads.
-            let locks = self.lock_manager_read();
-            if locks.unique_key_uncontended(
-                txn_id,
-                table_id,
-                index_name,
-                key,
-                &self.lock_owner_status(),
-            ) {
-                return probe();
-            }
-        }
         let started = Instant::now();
         let timeout = self.lock_wait_timeout();
-        let _park_guard =
-            row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
-        let mut wait = None;
         loop {
             crate::engine::cancel::check_cancelled()?;
-            let mut locks = self.lock_manager();
-            match locks.check_unique_key_lock(
-                txn_id,
-                table_id,
-                index_name,
-                key,
-                &self.lock_owner_status(),
-            ) {
-                Ok(()) => {
-                    let result = probe();
+            if started.elapsed() >= timeout {
+                return Err(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT
+                    .error("Lock wait timeout exceeded; retry unique-index probe"));
+            }
+            let version = {
+                let locks = self.lock_manager_read();
+                if !locks.unique_key_uncontended(
+                    txn_id, table_id, index_name, key, &self.lock_owner_status(),
+                ) {
                     drop(locks);
-                    return result;
+                    self.check_unique_key_lock_blocking_with_budget(
+                        txn_id, table_id, index_name, key,
+                        Some(timeout.saturating_sub(started.elapsed())),
+                    )?;
+                    continue;
                 }
-                Err(err) => {
-                    drop(locks);
-                    if !is_lock_wait_pending_error(&err) {
-                        self.clear_blocking_lock_wait(txn_id);
-                        return Err(err);
-                    }
+                self.unique_reservations.version(table_id, index_name, key)
+            };
+            let result = probe()?;
+            crate::engine::cancel::check_cancelled()?;
+            {
+                let locks = self.lock_manager_read();
+                if self.unique_reservations.version(table_id, index_name, key) == version
+                    && locks.unique_key_uncontended(
+                        txn_id, table_id, index_name, key, &self.lock_owner_status(),
+                    )
+                {
+                    return Ok(result);
                 }
             }
-            wait.get_or_insert_with(|| {
-                crate::engine::cancel::enter_wait_since(
-                    ProcessWait::UniqueKeyLock,
-                    WaitTarget::Transaction(txn_id),
-                    None,
-                )
-            });
-            if let Err(err) = self.wait_for_global_signal(started, timeout) {
-                self.clear_blocking_lock_wait(txn_id);
-                return Err(err);
+            // Conflicting keys retain the normal blocking/deadlock path on
+            // the next iteration. Unrelated reservations can only cause a
+            // conservative retry; bound such retries under sustained churn.
+            if started.elapsed() >= timeout {
+                return Err(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT
+                    .error("Lock wait timeout exceeded; retry unique-index probe"));
             }
+            std::thread::yield_now();
         }
     }
 

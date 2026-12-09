@@ -6589,9 +6589,16 @@ impl BatchOperator for GenerateSeriesValueBatchStream {
                         None
                     } else {
                         let value = Value::DateTime(*current);
-                        let next = crate::engine::expr::add_interval_to_micros(
+                        let next = match crate::engine::expr::add_interval_to_micros(
                             *current, amount, unit, false,
-                        )?;
+                        ) {
+                            Ok(next) => next,
+                            Err(err) if err.is(crate::error::catalog::ER_DATA_OUT_OF_RANGE) => {
+                                self.done = true;
+                                *current
+                            }
+                            Err(err) => return Err(err),
+                        };
                         if next == *current {
                             self.done = true;
                         } else {

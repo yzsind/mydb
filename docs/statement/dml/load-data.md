@@ -69,3 +69,10 @@ FIELDS TERMINATED BY '\t';
 - [SELECT INTO OUTFILE](../query/select-into-file.md)
 - [INSERT](insert.md)
 - [LOAD XML](load-xml.md)
+
+
+For a short DATA row, missing listed columns retain their column defaults and
+produce diagnostic 1261 (an error in strict non-IGNORE loads, otherwise a
+warning). A present empty string is distinct from a missing field. This
+consistent default policy is retained even where MySQL 8.0 fills a listed
+missing string field with an empty string.

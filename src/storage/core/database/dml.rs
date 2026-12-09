@@ -848,8 +848,9 @@ impl Database {
                 )?;
             }
         }
-        self.check_not_null_constraints_batch(&table, &prepared_rows)?;
-        self.check_check_constraints_batch(&table, &prepared_rows)?;
+        // ODKU must resolve conflicts before checking the proposed row's
+        // constraints. The consuming insert checks conflict-free prefixes;
+        // duplicate rows use the canonical update checks instead.
         Ok(PreparedInsertBatch {
             table_id: table.id,
             rows: prepared_rows,

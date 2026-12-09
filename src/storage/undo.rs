@@ -3428,6 +3428,24 @@ impl UndoManager {
         self.persist_manifest_with_recovery_segments(&[])
     }
 
+    fn retained_forwardings(&self) -> HashMap<u64, u64> {
+        // Retain the hasher and iteration order so an unchanged manifest
+        // keeps its existing byte identity and can reuse its sync proof.
+        let mut forwarded = self.compaction_forwarded.clone();
+        forwarded.retain(|old, home| {
+            if let Some(retained) = self
+                .resolve_forwarded(*old)
+                .filter(|retained| self.records.contains_key(retained))
+            {
+                *home = retained;
+                true
+            } else {
+                false
+            }
+        });
+        forwarded
+    }
+
     fn persist_manifest_with_recovery_segments(&self, pending: &[u32]) -> Result<(), QueryError> {
         let Some(path) = self.manifest_path.as_ref() else {
             return Ok(());
@@ -3448,7 +3466,10 @@ impl UndoManager {
             shard_active_segments: shard_active,
             compensated: self.compensated.clone(),
             discarded: self.discarded.clone(),
-            forwardings: self.compaction_forwarded.clone(),
+            // Recovery and purge can reclaim an entire relocation output.
+            // A published manifest must describe only retained homes: native
+            // receivers install those files before applying these aliases.
+            forwardings: self.retained_forwardings(),
         };
         let tmp = path.with_extension("manifest.tmp");
         let bytes = encode_undo_manifest(&manifest)?;
@@ -5810,7 +5831,7 @@ impl UndoManager {
                 .iter()
                 .map(|s| s.lock().active_segment_id)
                 .collect();
-            let mut forwarded = self.compaction_forwarded.clone();
+            let mut forwarded = self.retained_forwardings();
             let mut compensated = self.compensated.clone();
             for (old, new, _) in &built.moves {
                 forwarded.insert(*old, *new);
@@ -8157,6 +8178,76 @@ mod update_delta_codec_tests {
 #[cfg(test)]
 mod buffer_tests {
     use super::*;
+
+    #[test]
+    fn hunt1209_published_manifest_only_references_retained_relocation_outputs() {
+        let root = Path::new("/tmp/mydb/bug-hunt-followup-20261209/tests");
+        fs::create_dir_all(root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let mut undo = open(dir.path());
+        let first = make_undo_ptr(make_segment_id(0, 7), 4096).unwrap();
+        let second = make_undo_ptr(make_segment_id(0, 8), 4096).unwrap();
+        for (id, txn_id) in [(first, 71), (second, 72)] {
+            let mut rec = record(txn_id);
+            rec.id = id;
+            let bytes = encode_undo_record(&rec).unwrap();
+            undo.apply_replicated_wal_record(id, &bytes).unwrap();
+            undo.persist_replicated_frames_for_promotion().unwrap();
+        }
+        let dead_home = undo.canonical_ptr(first);
+        let live_home = undo.canonical_ptr(second);
+        assert_ne!(undo_ptr_segment(dead_home), undo_ptr_segment(live_home));
+        let outcome = undo.apply_purge_victims(&[dead_home], &BTreeMap::new());
+        UndoManager::unlink_segments(&outcome.removable_segments);
+        assert!(!undo
+            .segment_path(undo_ptr_segment(dead_home))
+            .unwrap()
+            .exists());
+        undo.checkpoint_sync_manifest().unwrap();
+        let manifest =
+            decode_undo_manifest(&fs::read(undo.manifest_path.as_ref().unwrap()).unwrap()).unwrap();
+        assert_eq!(manifest.forwardings.get(&second), Some(&live_home));
+        for home in manifest.forwardings.values() {
+            assert!(
+                undo.segment_path(undo_ptr_segment(*home)).unwrap().exists(),
+                "published alias points to reclaimed output {home}"
+            );
+        }
+        let plan = undo
+            .plan_compaction_candidates(vec![undo_ptr_segment(live_home)])
+            .unwrap();
+        let built = UndoManager::build_compaction_segments(&plan).unwrap();
+        undo.archive_floor.store(1, Ordering::Release);
+        let mut published = false;
+        undo.commit_compaction_logged(plan, built, |records| {
+            for record in records {
+                if let crate::wal::WalPayload::FileCreate { path, after } = record {
+                    if path == "system/undo/undo.manifest" {
+                        let manifest = decode_undo_manifest(&after)?;
+                        assert!(
+                            !manifest.forwardings.contains_key(&first),
+                            "WAL publication retained a reclaimed alias"
+                        );
+                        assert!(manifest.forwardings.contains_key(&second));
+                        published = true;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(published);
+        let stable = fs::read(undo.manifest_path.as_ref().unwrap()).unwrap();
+        undo.checkpoint_sync_manifest().unwrap();
+        assert_eq!(
+            fs::read(undo.manifest_path.as_ref().unwrap()).unwrap(),
+            stable,
+            "unchanged live aliases must not rewrite manifest identity"
+        );
+        drop(undo);
+        let reopened = open(dir.path());
+        assert_eq!(reopened.load_owned(second).unwrap().txn_id, 72);
+    }
 
     fn record(txn_id: u64) -> UndoRecord {
         UndoRecord {

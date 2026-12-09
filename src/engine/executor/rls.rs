@@ -305,7 +305,19 @@ pub(super) fn enforce_statement(
 ) -> Result<(), QueryError> {
     let mut whole_table = Vec::new();
     let mut dropped = Vec::new();
+    let database_tables;
     match statement {
+        Statement::DropDatabase { name, .. } => {
+            database_tables = db
+                .catalog()
+                .tables
+                .values()
+                .filter(|table| table.database.eq_ignore_ascii_case(name))
+                .map(|table| table.qualified_name())
+                .collect::<Vec<_>>();
+            whole_table.extend(database_tables.iter().map(String::as_str));
+            dropped.extend(database_tables.iter().map(String::as_str));
+        }
         Statement::TruncateTable { name } => whole_table.push(name.as_str()),
         Statement::AlterTable(alter)
             if !alter.partition_actions.is_empty()

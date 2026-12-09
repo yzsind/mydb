@@ -514,6 +514,7 @@ scalar_catalog! {
             [("FIELD", "field")] => (CheapString, LongLong, None, false);
         }
         LegacyDeterministic {
+            [("GTID_SUBSET", "gtid_subset")] => (Unknown, LongLong, None, true);
             [("WEIGHT_STRING_TYPED", "weight_string_typed")] => (Unknown, Blob, None, true);
             [("CHAR_USING", "char_using")] => (CheapString, VarString, None, true);
             [("__INTERVAL_LIST", "__interval_list"), ("__MEMBER_OF", "__member_of")] => (IntegerArith, LongLong, None, true);
@@ -586,7 +587,7 @@ scalar_catalog! {
             [("AI_GENERATE_DETAIL", "ai_generate_detail"), ("AI_EMBED_DETAIL", "ai_embed_detail")] => (Volatile, Json, ( AiDetail, 2, 3, Volatile, ExprType::new(ExprTypeKind::Json, true)), false);
             [("AI_EMBED", "ai_embed")] => (Volatile, Vector, ( AiEmbed, 2, 3, Volatile, fixed_ai_vector_result()), false);
             [("SLEEP", "sleep")] => (Volatile, LongLong, None, false);
-            [("GET_LOCK", "get_lock"), ("RELEASE_LOCK", "release_lock"), ("IS_FREE_LOCK", "is_free_lock"), ("IS_USED_LOCK", "is_used_lock"), ("RELEASE_ALL_LOCKS", "release_all_locks")] => (Volatile, VarString, None, false);
+            [("GET_LOCK", "get_lock"), ("RELEASE_LOCK", "release_lock"), ("IS_FREE_LOCK", "is_free_lock"), ("IS_USED_LOCK", "is_used_lock"), ("RELEASE_ALL_LOCKS", "release_all_locks")] => (Volatile, LongLong, None, true);
             [("LOAD_FILE", "load_file")] => (Volatile, Blob, None, false);
             [("KEYRING_KEY_FETCH", "keyring_key_fetch")] => (Volatile, Blob, None, false);
             [("__MATCH_AGAINST", "__match_against")] => (Unknown, Double, None, false);

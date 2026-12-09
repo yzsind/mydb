@@ -7521,6 +7521,14 @@ fn eval_function_inner(
                         Value::SmallString(s) => {
                             lenient_str_to_i64(unsafe { std::str::from_utf8_unchecked(s) })?
                         }
+                        Value::Float(_)
+                        | Value::Double(_)
+                        | Value::Decimal(_)
+                        | Value::DecimalCompact(..)
+                        | Value::Decimal128(..)
+                        | Value::DecimalWide(..) => {
+                            int_value(&round_or_truncate_value(&value, 0, true)?)?
+                        }
                         _ => int_value(&value)?,
                     };
                     let expanded = match year {
@@ -8815,6 +8823,13 @@ fn eval_function_inner(
                     -(TIME_MAX_SECONDS as i128) * 1_000_000,
                     TIME_MAX_SECONDS as i128 * 1_000_000,
                 ) as i64;
+                if signed != i128::from(clamped) {
+                    crate::engine::api::push_statement_warning(
+                        crate::error::ConditionLevel::Warning,
+                        crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+                        format!("Truncated incorrect time value: '{h}:{m:02}:{s:02}'"),
+                    );
+                }
                 Ok(Value::Time(clamped))
             }
         }
@@ -8831,7 +8846,9 @@ fn eval_function_inner(
                     }
                     let text = string_value(value);
                     let bytes = text.trim_ascii().as_bytes();
-                    if bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-') {
+                    if bytes.get(4).is_some_and(|b| b.is_ascii_punctuation())
+                        && bytes.get(7).is_some_and(|b| b.is_ascii_punctuation())
+                    {
                         return u8::from(bytes.len() > 10);
                     }
                     2
@@ -8888,6 +8905,13 @@ fn eval_function_inner(
                 };
                 let diff = a.saturating_sub(b);
                 let max_micros = TIME_MAX_SECONDS * 1_000_000;
+                if diff < -max_micros || diff > max_micros {
+                    crate::engine::api::push_statement_warning(
+                        crate::error::ConditionLevel::Warning,
+                        crate::error::catalog::ER_TRUNCATED_WRONG_VALUE,
+                        format!("Truncated incorrect time value: '{} microseconds'", diff),
+                    );
+                }
                 Ok(Value::Time(diff.clamp(-max_micros, max_micros)))
             })
         }
@@ -15987,6 +16011,45 @@ pub(crate) fn value_to_datetime_micros(value: &Value) -> Result<i64, QueryError>
 /// Advance a microsecond timestamp by one interval step (tz-free wall-clock
 /// arithmetic). Used by the `generate_series` timestamp family's planner
 /// direction probe and execution loop.
+/// Direction without advancing a datetime beyond its representable range.
+/// Uses the same amount coercions as date arithmetic, including compound
+/// intervals and subsecond rounding.
+pub(crate) fn interval_direction(
+    amount: &Value,
+    unit: &str,
+) -> Result<std::cmp::Ordering, QueryError> {
+    match unit {
+        "YEAR_MONTH" | "DAY_HOUR" | "DAY_MINUTE" | "DAY_SECOND" | "DAY_MICROSECOND"
+        | "HOUR_MINUTE" | "HOUR_SECOND" | "HOUR_MICROSECOND" | "MINUTE_SECOND"
+        | "MINUTE_MICROSECOND" | "SECOND_MICROSECOND" => {
+            let (months, micros) = parse_composite_interval(amount, unit)?.ok_or_else(|| {
+                crate::error::catalog::ER_DATA_OUT_OF_RANGE.error("interval is out of range")
+            })?;
+            Ok(months.cmp(&0).then_with(|| micros.cmp(&0)))
+        }
+        "YEAR" | "YEARS" | "QUARTER" | "MONTH" | "MONTHS" | "WEEK" | "WEEKS" | "DAY" | "DAYS"
+        | "HOUR" | "HOURS" | "MINUTE" | "MINUTES" | "SECOND" | "SECONDS" | "MICROSECOND"
+        | "MICROSECONDS" => {
+            if matches!(unit, "SECOND" | "SECONDS") {
+                if let Some(micros) = fractional_seconds_to_micros(amount) {
+                    return Ok(micros.cmp(&0));
+                }
+            }
+            if let Value::UInt(n) = amount {
+                return Ok(n.cmp(&0));
+            }
+            let n = if value_is_stringish(amount) {
+                int_value(amount)?
+            } else {
+                int_value(&round_or_truncate_value(amount, 0, true)?)?
+            };
+            Ok(n.cmp(&0))
+        }
+        _ => Err(crate::error::catalog::ER_WRONG_VALUE
+            .error(format!("unsupported interval unit '{unit}'"))),
+    }
+}
+
 pub(crate) fn add_interval_to_micros(
     micros: i64,
     amount: &Value,
@@ -23705,6 +23768,11 @@ fn function_is_runtime_dependent(upper: &str) -> bool {
             | "SCHEMA"
             | "VERSION"
             | "SLEEP"
+            | "GET_LOCK"
+            | "RELEASE_LOCK"
+            | "RELEASE_ALL_LOCKS"
+            | "IS_FREE_LOCK"
+            | "IS_USED_LOCK"
             | "SYSDATE"
             | "UTC_DATE"
             | "UTC_TIME"

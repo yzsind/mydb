@@ -113,6 +113,9 @@ do not retain their original character offsets.
 With `like_ngram_prefilter=on`, a suitable single-column ngram index can also
 prefilter unanchored `LIKE` patterns. The original `LIKE` predicate is always
 rechecked. An ordinary full-text index is not a substring index.
+For accent-insensitive collations, only ASCII-digit grams currently qualify
+for this prefilter; other tokens retain the ordinary LIKE scan. Binary and
+accent-sensitive collations retain their existing token eligibility.
 
 ## Ranking and configuration
 

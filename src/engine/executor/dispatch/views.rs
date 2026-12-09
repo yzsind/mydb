@@ -1114,6 +1114,7 @@ fn revalidate_views(
                 continue;
             }
             let mut context = session.clone();
+            context.temp_tables.clear();
             context.current_database = view.database.clone();
             let columns: Vec<_> = view
                 .columns

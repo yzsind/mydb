@@ -500,7 +500,13 @@ impl Database {
     }
 
     pub(crate) fn graph_descriptor(&self, name: &str) -> Result<Arc<TableSchema>, QueryError> {
-        self.table_descriptor(name).and_then(|table| {
+        self.table_descriptor(name).map_err(|err| {
+            if err.is(crate::error::catalog::ER_NO_SUCH_TABLE) {
+                crate::error::catalog::ER_NO_SUCH_TABLE.error("Unknown property graph")
+            } else {
+                err
+            }
+        }).and_then(|table| {
             if table.table_type == crate::graph::STORAGE_TYPE {
                 Ok(table)
             } else {

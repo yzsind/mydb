@@ -56,6 +56,8 @@ pub(crate) mod faults;
 #[cfg(test)]
 mod followup_tests;
 #[cfg(test)]
+mod hunt_tests;
+#[cfg(test)]
 mod object_tests;
 #[cfg(test)]
 mod safety_tests;
@@ -215,11 +217,7 @@ fn capture_database(
     let initial_freeze_started = Instant::now();
     let initial_freeze = db.capture.freeze();
     let drain_started = Instant::now();
-    drain_backup_conflicts(
-        db,
-        Duration::from_millis(resources::limits()?.freeze_budget_ms),
-        cancelled,
-    )?;
+    drain_backup_conflicts(db, Duration::from_secs(30), cancelled)?;
     capture_stats.insert("initial_drain_us".into(), micros(drain_started.elapsed()));
     if db.physical_replica_mode() {
         return Err(backup_err(
@@ -313,6 +311,8 @@ fn capture_database(
     bytes_done = bytes_done.saturating_add(copied.iter().map(|file| file.len).sum::<u64>());
     files_done = files_done.saturating_add(copied.len() as u64);
     files.extend(copied);
+    #[cfg(test)]
+    faults::hit("capture_data_copied", db.data_dir())?;
     capture_stats.insert("copy_read_bytes".into(), read_bytes);
     drop(source_files);
 

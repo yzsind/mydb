@@ -535,6 +535,17 @@ fn ensure_statement_txn_slot(
         ));
     }
     let isolation = session.start_transaction_isolation();
+    if !dml {
+        if let Some(branch) = session
+            .xa_branch
+            .as_ref()
+            .filter(|b| b.state == XaBranchState::Idle)
+        {
+            let txn_id = branch.txn_id;
+            session.set_current_txn(Some(txn_id));
+            return Ok((txn_id, isolation));
+        }
+    }
     if dml && session.read_only_txn {
         return Err(error(
             crate::error::catalog::ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION,
@@ -753,6 +764,12 @@ pub(super) fn finish_statement_txn<T>(
         session.read_only_txn = session.sysvars.transaction_read_only;
         result
     } else {
+        if session.xa_branch.as_ref().is_some_and(|branch| {
+            branch.state == XaBranchState::Idle && session.current_txn == Some(branch.txn_id)
+        }) {
+            session.set_current_txn(None);
+            session.clear_transaction_snapshot();
+        }
         result
     }
 }
@@ -1195,9 +1212,12 @@ pub(super) fn xa_start(
     session.start_transaction_isolation();
     let txn = db.begin_txn()?;
     if let Err(err) = db.reserve_xa(&xid, txn.txn_id) {
-        db.rollback_txn(txn.txn_id)?;
+        let cleanup = db.rollback_txn(txn.txn_id);
         session.clear_active_transaction_isolation();
-        return Err(err);
+        return Err(match cleanup {
+            Ok(()) => err,
+            Err(cleanup) => err.with_followup_error(cleanup),
+        });
     }
     session.set_current_txn(Some(txn.txn_id));
     session.clear_transaction_snapshot();

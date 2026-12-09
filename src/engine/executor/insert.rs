@@ -1478,6 +1478,16 @@ fn execute_insert_from_select_stream(
             columns,
             rows: returning_rows,
         }))
+    } else if stmt.returning.is_some() {
+        Ok(super::returning::ReturningCollector::new(
+            stmt.returning.as_ref(),
+            &target,
+            super::returning::DefaultImage::New,
+            stmt.target_alias.as_deref(),
+        )?
+        .finish(QueryResponse::OkAffected {
+            affected_rows: total_affected,
+        }))
     } else {
         Ok(QueryResponse::OkAffected {
             affected_rows: total_affected,
@@ -3453,14 +3463,12 @@ fn apply_insert_duplicate<const TRIGGERS: bool>(
                 new_values,
                 hook.registry,
             )?;
-            if view_check.is_some() {
-                db.coerce_row_for_load(table, &mut new_values)?;
-                db.materialize_generated_columns_for_insert(table, &mut new_values)?;
-            }
         } else {
             super::dml::apply_on_update_timestamps(table, &mut new_values, &on_update);
         }
         if let Some(predicate) = view_check {
+            db.coerce_row_for_load(table, &mut new_values)?;
+            db.materialize_generated_columns_for_insert(table, &mut new_values)?;
             if !super::dml::eval_view_check(db, txn, predicate, table, &new_values, None)? {
                 return Err(error(
                     crate::error::catalog::ER_VIEW_CHECK_FAILED,

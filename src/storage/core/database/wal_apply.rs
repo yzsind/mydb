@@ -874,13 +874,15 @@ impl Database {
             }
             WalPayload::EndTxn => {
                 self.replicated_hnsw_dirty.lock().remove(&txn_id);
-                if self
+                let completion = self
                     .txns
                     .read()
-                    .status(txn_id)
-                    .is_some_and(|status| status.is_in_flight())
-                {
+                    .slot(txn_id)
+                    .filter(|slot| slot.status.is_in_flight())
+                    .map(|slot| slot.xa_xid.clone());
+                if let Some(xid) = completion {
                     self.apply_abort_txn(txn_id, true);
+                    self.finish_replicated_xa(txn_id, xid)?;
                 }
                 let delta = self.applier_dd_dirty_txns.lock().remove(&txn_id);
                 if delta.is_some_and(|delta| delta.has_binlog_intent) {
@@ -1316,6 +1318,7 @@ impl Database {
     }
 
     fn apply_commit_txn(&self, txn_id: u64, commit_scn: u64) -> Result<(), QueryError> {
+        let mut completed_xid = None;
         let (ddl_ids, mut old_tables) = self
             .applier_dd_dirty_txns
             .lock()
@@ -1374,6 +1377,7 @@ impl Database {
                 txns.next_txn_id = txns.next_txn_id.max(txn_id + 1);
                 txns.next_scn = txns.next_scn.max(commit_scn + 1);
                 let was_writer = if let Some(slot) = txns.slots.get_mut(&txn_id) {
+                    completed_xid = slot.xa_xid.clone();
                     let was_writer = slot.is_writer && slot.status.is_in_flight();
                     slot.status = TxnStatus::Committed;
                     slot.commit_scn = Some(commit_scn);
@@ -1708,7 +1712,39 @@ impl Database {
                 self.applier_dd_dirty_txns.lock().insert(txn_id, delta);
             }
         }
-        result
+        result?;
+        self.finish_replicated_xa(txn_id, completed_xid)
+    }
+
+    /// Restart restores prepared XA's data and metadata locks locally. A
+    /// streamed decision must release them just like a local XA completion,
+    /// after COMMIT publication or the final rollback compensation record.
+    fn finish_replicated_xa(&self, txn_id: u64, xid: Option<crate::xa::Xid>) -> Result<(), QueryError> {
+        let Some(xid) = xid else { return Ok(()); };
+        let removed = {
+            let mut prepared = self.prepared_xa.write();
+            if prepared.get(&xid).is_some_and(|branch| branch.txn_id != txn_id) {
+                return Err(crate::error::catalog::ER_XAER_RMFAIL
+                    .error("replicated XA decision has a different reservation owner"));
+            }
+            prepared.remove(&xid).is_some()
+        };
+        self.table_locks_sharded.release_txn(txn_id);
+        let release = self.lock_manager().unlock_txn(txn_id);
+        let mut rows = self.wake_released_lock_waiters(release);
+        if row_lock_sharding_enabled() {
+            rows.extend(self.row_locks_sharded.release_txn(txn_id));
+        }
+        self.notify_lock_waiters_for_rows(rows);
+        self.release_xa(&xid, txn_id);
+        self.release_prepared_mdl(txn_id);
+        if removed {
+            self.xa_prepared_active.fetch_sub(1, Ordering::Relaxed);
+        }
+        if let Some(slot) = self.txns.write().slots.get_mut(&txn_id) {
+            slot.xa_xid = None;
+        }
+        Ok(())
     }
 
     fn apply_abort_txn(&self, txn_id: u64, complete: bool) {

@@ -16,6 +16,10 @@ the former source can be resolved with local binlog disabled; their retained
 intent files remain subject to recovery validation. The promotion boundary
 separates imported branches from new local logging obligations. The base seed
 and subsequent WAL also retain `sys.sys_config` settings.
+After a replica restart, a streamed XA decision releases the recovered branch's
+reservation, row/table locks, and prepared metadata locks. Rollback retains
+these protections until its EndTxn compensation boundary, so subsequent DDL
+can proceed without restarting or reseeding the replica.
 
 ## Local two-node rehearsal
 

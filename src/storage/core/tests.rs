@@ -28002,6 +28002,245 @@ fn check_only_unique_probe_uses_shared_global_latch() {
 }
 
 #[test]
+fn hunt1209_unique_miss_io_releases_global_latch_and_retries_reservations() {
+    let root = Path::new("/tmp/mydb/bug-hunt-followup-20261209/tests");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let db = Arc::new(open_memory_test_db(dir.path()));
+    let reader = db.begin_txn().unwrap();
+    let writer = db.begin_txn().unwrap();
+    let key = IndexKey::from(vec![KeyPart::Int(7)]);
+    let other = db.clone();
+    let other_key = key.clone();
+    let (begin, begun) = std::sync::mpsc::channel();
+    let (done, completed) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        begun.recv().unwrap();
+        other
+            .lock_manager()
+            .acquire_unique_key_lock(
+                writer.txn_id,
+                9,
+                "pk",
+                &other_key,
+                true,
+                &other.lock_owner_status(),
+            )
+            .unwrap();
+        other.rollback_txn(writer.txn_id).unwrap();
+        done.send(()).unwrap();
+    });
+    let mut probes = 0;
+    let result = db.recheck_unique_index_miss(reader.txn_id, 9, "pk", &key, || {
+        probes += 1;
+        if probes == 1 {
+            begin.send(()).unwrap();
+            completed
+                .recv_timeout(crate::util::file::test_wait_timeout(Duration::from_secs(1)))
+                .map_err(|_| {
+                    crate::error::catalog::ER_UNKNOWN_ERROR
+                        .error("index I/O retained global lock directory")
+                })?;
+        }
+        Ok(probes)
+    });
+    worker.join().unwrap();
+    db.rollback_txn(reader.txn_id).unwrap();
+    assert_eq!(
+        result.unwrap(),
+        2,
+        "a reservation acquired and released during I/O must invalidate the probe"
+    );
+}
+
+#[test]
+fn hunt1209_unique_miss_retries_share_one_wait_budget() {
+    let root = Path::new("/tmp/mydb/bug-hunt-followup-20261209/tests");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let mut config = test_storage_config(DurabilityMode::Memory, true);
+    config.lock_wait = Duration::from_secs(1);
+    let db = Arc::new(Database::open_with_config(dir.path(), config).unwrap());
+    let reader = db.begin_txn().unwrap();
+    let writer = db.begin_txn().unwrap();
+    let key = IndexKey::from(vec![KeyPart::Int(7)]);
+    let mut probes = 0;
+    let mut release = None;
+    let result = db.recheck_unique_index_miss(reader.txn_id, 9, "pk", &key, || {
+        probes += 1;
+        if probes == 1 {
+            // I/O consumed most of the budget. A fresh conflicting owner
+            // must get only the remainder, not another full second.
+            std::thread::sleep(Duration::from_millis(700));
+            db.lock_manager().acquire_unique_key_lock(
+                writer.txn_id,
+                9,
+                "pk",
+                &key,
+                true,
+                &db.lock_owner_status(),
+            )?;
+            let other = db.clone();
+            release = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(600));
+                other.rollback_txn(writer.txn_id).unwrap();
+            }));
+        }
+        Ok(17)
+    });
+    release.unwrap().join().unwrap();
+    db.rollback_txn(reader.txn_id).unwrap();
+    assert!(result
+        .unwrap_err()
+        .is(crate::error::catalog::ER_LOCK_WAIT_TIMEOUT));
+    assert_eq!(
+        probes, 1,
+        "a conflicting owner cannot restart an exhausted budget"
+    );
+}
+
+#[test]
+fn hunt1209_unique_miss_does_not_retry_unrelated_keys_on_the_same_table() {
+    let root = Path::new("/tmp/mydb/bug-hunt-followup-20261209/tests");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let db = open_memory_test_db(dir.path());
+    let reader = db.begin_txn().unwrap();
+    let writer = db.begin_txn().unwrap();
+    let key = IndexKey::from(vec![KeyPart::Int(7)]);
+    let mut separate = None;
+    for n in 8..100 {
+        let candidate = IndexKey::from(vec![KeyPart::Int(n)]);
+        let before = db.unique_reservations.version(9, "pk", &key);
+        db.lock_manager()
+            .acquire_unique_key_lock(
+                writer.txn_id,
+                9,
+                "pk",
+                &candidate,
+                true,
+                &db.lock_owner_status(),
+            )
+            .unwrap();
+        let unrelated = before == db.unique_reservations.version(9, "pk", &key);
+        db.lock_manager().unlock_txn(writer.txn_id);
+        if unrelated {
+            separate = Some(candidate);
+            break;
+        }
+    }
+    let separate = separate.expect("unrelated keys must have independent probe epochs");
+    let mut probes = 0;
+    let value = db
+        .recheck_unique_index_miss(reader.txn_id, 9, "pk", &key, || {
+            probes += 1;
+            if probes == 1 {
+                db.lock_manager().acquire_unique_key_lock(
+                    writer.txn_id,
+                    9,
+                    "pk",
+                    &separate,
+                    true,
+                    &db.lock_owner_status(),
+                )?;
+                db.rollback_txn(writer.txn_id)?;
+            }
+            Ok(17)
+        })
+        .unwrap();
+    db.rollback_txn(reader.txn_id).unwrap();
+    assert_eq!(value, 17);
+    assert_eq!(probes, 1, "unrelated writes must not starve a miss probe");
+}
+
+#[test]
+fn hunt1209_replicated_recovered_xa_decisions_release_reservations_and_locks() {
+    use crate::engine::{SessionContext, StorageQueryEngine};
+    let root = Path::new("/tmp/mydb/bug-hunt-followup-20261209/tests");
+    std::fs::create_dir_all(root).unwrap();
+    for commit in [false, true] {
+        let dir = tempfile::tempdir_in(root).unwrap();
+        {
+            let e = StorageQueryEngine::open(dir.path()).unwrap();
+            let mut s = SessionContext::default();
+            for sql in [
+                "CREATE TABLE t(id INT PRIMARY KEY)",
+                "INSERT INTO t VALUES(1)",
+                "XA START 'recovered'",
+                "SELECT * FROM t FOR UPDATE",
+                "XA END 'recovered'",
+                "XA PREPARE 'recovered'",
+            ] {
+                e.execute_with_session(&mut s, sql).unwrap();
+            }
+            e.shutdown().unwrap();
+        }
+        let e = StorageQueryEngine::open(dir.path()).unwrap();
+        let db = e.db_handle();
+        db.set_physical_replica_mode(true).unwrap();
+        let branch = db.prepared_xa.read().values().next().unwrap().clone();
+        let txn_id = branch.txn_id;
+        let table_id = db.table("t").unwrap().id;
+        assert!(!db
+            .mdl
+            .prepared_entries_for_owner(crate::storage::mdl::prepared_owner_id(txn_id))
+            .is_empty());
+        let waiter = db.begin_read_only_txn().unwrap();
+        let row = db.scan_rows("test.t", waiter).unwrap()[0].row_id;
+        assert!(!db
+            .try_row_lock_without_wait(waiter.txn_id, table_id, row, LockMode::Exclusive)
+            .unwrap());
+        let lsn = db.wal_log().lock().last_lsn() + 1;
+        let record = |lsn, payload| WalRecord {
+            source_time_us: 1,
+            lsn,
+            txn_id,
+            prev_txn_lsn: 0,
+            payload,
+        };
+        if commit {
+            db.apply_wal_record(&record(
+                lsn,
+                WalPayload::CommitTxn {
+                    commit_scn: db.visible_scn() + 1,
+                    commit_unix_us: 0,
+                    binlog: None,
+                },
+            ))
+            .unwrap();
+        } else {
+            db.apply_wal_record(&record(lsn, WalPayload::AbortTxn))
+                .unwrap();
+            assert!(
+                db.prepared_xa_contains(&branch.xid),
+                "abort intent must retain protection until compensation ends"
+            );
+            db.apply_wal_record(&record(lsn + 1, WalPayload::EndTxn))
+                .unwrap();
+        }
+        assert!(
+            !db.prepared_xa_contains(&branch.xid),
+            "terminal decision left XA RECOVER stale"
+        );
+        assert!(db
+            .mdl
+            .prepared_entries_for_owner(crate::storage::mdl::prepared_owner_id(txn_id))
+            .is_empty());
+        assert_eq!(db.lock_manager_read().lock_log_len(txn_id), 0);
+        assert!(db
+            .try_row_lock_without_wait(waiter.txn_id, table_id, row, LockMode::Exclusive)
+            .unwrap());
+        db.rollback_txn(waiter.txn_id).unwrap();
+        db.check_ddl_table_lock(table_id).unwrap();
+        // Duplicate delivery remains harmless and never decrements twice.
+        db.apply_wal_record(&record(lsn + 2, WalPayload::EndTxn))
+            .unwrap();
+        assert_eq!(db.xa_prepared_active.load(Ordering::Relaxed), 0);
+        e.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn unique_probe_releases_transaction_directory_with_live_repairs() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_memory_test_db(dir.path());

@@ -1434,6 +1434,9 @@ fn coerce_column_value_for_schema(
     mut value: Value,
     column: &ColumnSchema,
 ) -> Result<Value, QueryError> {
+    if column.state == ColumnState::Dropped {
+        return Ok(Value::Null);
+    }
     value = normalize_string_assignment(value, &column.data_type);
     // Already typed text within the byte bound is also within the character
     // bound. Keep charset validation, and canonicalize CHAR padding in place.

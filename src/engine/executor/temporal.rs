@@ -35,6 +35,25 @@ pub(crate) fn capture() -> Option<Arc<TemporalReadContext>> {
     CURRENT.with(|slot| slot.borrow().clone())
 }
 
+pub(super) fn select_has_system_time(select: &Select) -> bool {
+    struct HasSystemTime(bool);
+    impl crate::parser::visit::AstVisitor for HasSystemTime {
+        fn enter_select(&mut self, select: &Select) {
+            self.0 |= select
+                .from
+                .iter()
+                .chain(select.joins.iter().map(|join| &join.table))
+                .any(|table| table.system_time.is_some());
+        }
+        fn walk_expr_children(&self, _: &crate::parser::Expr) -> bool {
+            !self.0
+        }
+    }
+    let mut visitor = HasSystemTime(false);
+    crate::parser::visit::visit_select(&mut visitor, select);
+    visitor.0
+}
+
 pub(crate) fn enter(context: Option<Arc<TemporalReadContext>>) -> TemporalScope {
     let previous = CURRENT.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), context));
     TemporalScope(previous)

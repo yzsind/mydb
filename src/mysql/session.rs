@@ -14095,6 +14095,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audit1208_prepared_long_data_spills_share_global_disk_quota() {
+        use crate::engine::executor::spill_quota;
+        std::fs::create_dir_all("/tmp/mydb/pre-release-fixes/tests").unwrap();
+        let dir = tempfile::tempdir_in("/tmp/mydb/pre-release-fixes/tests").unwrap();
+        let previous = spill_quota::global_limit_bytes();
+        spill_quota::set_global_limit_bytes(32);
+        let first =
+            append_prepared_spill(PreparedParamLongData::Empty, &[1; 24], dir.path(), 1).unwrap();
+        assert_eq!(spill_quota::global_spilled_bytes(), 24);
+        assert!(
+            append_prepared_spill(PreparedParamLongData::Empty, &[2; 16], dir.path(), 2).is_err()
+        );
+        assert_eq!(spill_quota::global_spilled_bytes(), 24);
+        drop(first);
+        assert_eq!(spill_quota::global_spilled_bytes(), 0);
+        let second =
+            append_prepared_spill(PreparedParamLongData::Empty, &[2; 16], dir.path(), 2).unwrap();
+        drop(second);
+        assert_eq!(spill_quota::global_spilled_bytes(), 0);
+        spill_quota::set_global_limit_bytes(previous);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn prepared_long_data_spill_preserves_bytes_and_is_statement_scoped() {
         use crate::mysql::packet::{read_packet, write_packet};

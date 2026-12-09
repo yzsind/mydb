@@ -1948,6 +1948,15 @@ impl TableSchema {
     }
 
     pub(crate) fn rebuild_generated_column_runtime(&mut self) {
+        // Tombstones retain physical decoding metadata, never executable SQL.
+        for column in &mut self.columns {
+            if column.state == ColumnState::Dropped {
+                column.generated_expr = None;
+                column.generated_expr_ast = None;
+                column.generated_program = None;
+                column.generated_column_names.clear();
+            }
+        }
         if !self
             .columns
             .iter()
@@ -6165,7 +6174,7 @@ fn cast_multi_valued_index_element(value: Value, target: &str) -> Result<Value, 
                         })
                         .unwrap_or_default();
                     let precision = params.first().copied().unwrap_or(65);
-                    let scale = params.get(1).copied().unwrap_or(30);
+                    let scale = params.get(1).copied().unwrap_or(0);
                     let (magnitude, source_scale) =
                         crate::util::decimal::parse_exact_decimal_big(&text)
                             .ok_or_else(|| mvi_cast_error(base))?;
