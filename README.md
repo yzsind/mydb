@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo/wodenbase-whale.png" alt="wodenbase whale logo with layered database storage" width="256" height="256">
+<img src="assets/brand/wodenbase-icon.svg" alt="wodenbase W logo with a layered database cylinder" width="256" height="256">
 
 # wodenbase
 

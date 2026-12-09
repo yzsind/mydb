@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo/wodenbase-whale.png" alt="采用分层数据库存储造型的 wodenbase 鲸鱼标志" width="256" height="256">
+<img src="assets/brand/wodenbase-icon.svg" alt="融合 W 字母与分层数据库圆柱的 wodenbase 标志" width="256" height="256">
 
 # wodenbase
 

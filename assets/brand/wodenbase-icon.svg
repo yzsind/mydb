@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="#0b3b89">
+  <title>wodenbase</title>
+  <defs>
+    <mask id="wodenbase-cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64" style="mask-type:luminance">
+      <path fill="#fff" d="M0 0h64v64H0z"/>
+      <path fill="#000" stroke="#000" stroke-linejoin="round" stroke-width="0.6" d="M11.8 27h7l5.3 16.1 6-14.8h3.8l6 14.8L45.2 27h7l-9 25h-5.8L32 39.6 26.6 52h-5.8z"/>
+      <path fill="none" stroke="#000" stroke-width="2.2" d="M5 33.7c0 3.1 7.2 6.5 17 8.1m20 0c9.8-1.6 17-5 17-8.1"/>
+    </mask>
+  </defs>
+  <ellipse cx="32" cy="15.7" rx="26" ry="8.7"/>
+  <path mask="url(#wodenbase-cutouts)" d="M6 19.7c4.1 5.1 14.4 7 26 7s21.9-1.9 26-7V48c0 5-11.6 9-26 9S6 53 6 48z"/>
+</svg>
