@@ -13,3 +13,9 @@ RUSTSEC-2026-0410. Protocol and binlog parsing source is unchanged.
 Both the root package and vendored mysql client resolve to this directory.
 Upstream updates must review and reapply this dependency patch until the
 maintained upstream release uses the fixed compression dependencies.
+
+The build script declares its Rust inputs explicitly instead of relying on
+Cargo's implicit whole-package fingerprint. The Unix `test` feature also watches
+the C++ wrapper sources. The ordinary empty build script no longer causes
+consumer rebuilds when unrelated package files change; protocol and binlog
+behavior is unchanged.
