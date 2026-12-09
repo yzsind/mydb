@@ -347,6 +347,33 @@ scalar_catalog! {
         Hex => (true, |_arity| true) {
             [("HEX", "hex")] => (CheapString, VarString, (Hex, 1, 1, Immutable, fixed_string_result(None, true)), true);
         }
+        Sm3 => (true, |_arity| true) {
+            [("SM3", "sm3")] => (CryptoHash, VarString, None, false);
+        }
+        Sm2Encrypt => (false, |_arity| true) {
+            [("SM2_ENCRYPT", "sm2_encrypt")] => (Volatile, Blob, None, false);
+        }
+        Sm2Decrypt => (true, |_arity| true) {
+            [("SM2_DECRYPT", "sm2_decrypt")] => (CryptoHash, Blob, None, false);
+        }
+        Sm2Sign => (false, |_arity| true) {
+            [("SM2_SIGN", "sm2_sign")] => (Volatile, Blob, None, false);
+        }
+        Sm2Verify => (true, |_arity| true) {
+            [("SM2_VERIFY", "sm2_verify")] => (CryptoHash, LongLong, None, false);
+        }
+        Sm4Encrypt => (true, |_arity| true) {
+            [("SM4_ENCRYPT", "sm4_encrypt")] => (CryptoHash, Blob, None, false);
+        }
+        Sm4Decrypt => (true, |_arity| true) {
+            [("SM4_DECRYPT", "sm4_decrypt")] => (CryptoHash, Blob, None, false);
+        }
+        Sm4GcmEncrypt => (true, |_arity| true) {
+            [("SM4_GCM_ENCRYPT", "sm4_gcm_encrypt")] => (CryptoHash, Blob, None, false);
+        }
+        Sm4GcmDecrypt => (true, |_arity| true) {
+            [("SM4_GCM_DECRYPT", "sm4_gcm_decrypt")] => (CryptoHash, Blob, None, false);
+        }
         Md5 => (true, |arity| arity != 1) {
             [("MD5", "md5")] => (CryptoHash, VarString, None, false);
         }

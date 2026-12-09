@@ -13,7 +13,7 @@ The `README.md` in each category directory lists one function per line and links
 | [Date and Time Functions](date-time/README.md) | Date and time construction, extraction, arithmetic, and formatting |
 | [Type Conversion and Charset Functions](conversion-charset/README.md) | Type conversion, charsets, collations, and weight strings |
 | [JSON Functions](json/README.md) | JSON construction, querying, modification, validation, and storage information |
-| [Encryption, Hashing, and Compression Functions](encryption-compression/README.md) | Hashing, AES, Base64, random bytes, and compression |
+| [Encryption, Hashing, and Compression Functions](encryption-compression/README.md) | Hashing, AES, SM2/SM3/SM4, Base64, random bytes, and compression |
 | [Information and System Functions](information-system/README.md) | Session information, server information, diagnostics, and sys schema helper functions |
 | [Network, UUID, and Sequence Functions](network-uuid-sequence/README.md) | IP addresses, UUIDs, and sequence operations |
 | [Data Masking and Keyring Functions](masking-keyring/README.md) | Data masking, password strength, and keyring operations |

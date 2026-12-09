@@ -23690,6 +23690,13 @@ fn format_adaptive_join_candidates(candidates: &[AdaptiveJoinCandidate]) -> Stri
 }
 
 pub(crate) fn expr_to_explain_string(expr: &Expr) -> String {
+    if crate::parser::visit::try_inspect_value_expr(expr, |node| {
+        if matches!(node, Expr::Function { name, .. } if crate::engine::expr::sm_crypto::is_key_function(name)) {
+            Err(())
+        } else { Ok(true) }
+    }).is_err() {
+        return "[redacted cryptographic expression]".into();
+    }
     match expr {
         Expr::Identifier(name) => name.clone(),
         Expr::CompoundIdentifier(parts) => parts.join("."),

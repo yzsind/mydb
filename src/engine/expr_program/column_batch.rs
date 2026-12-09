@@ -830,6 +830,7 @@ fn contract(node: &ExprNode, schema: &BatchSchema) -> Option<Contract> {
                         FunctionKernel::Hex
                         | FunctionKernel::Md5
                         | FunctionKernel::Sha
+                        | FunctionKernel::Sm3
                         | FunctionKernel::Sha1,
                         [arg],
                     ) => {
@@ -1120,6 +1121,7 @@ fn workspace(node: &ExprNode, batch: &Batch) -> Option<(usize, usize)> {
                 FunctionKernel::Hex => input.checked_mul(2)?.checked_add(offsets)?,
                 FunctionKernel::Md5
                 | FunctionKernel::Sha
+                | FunctionKernel::Sm3
                 | FunctionKernel::Sha1
                 | FunctionKernel::Sha2 => hash_algorithm(*kernel, args)?
                     .hex_len()
@@ -1731,6 +1733,7 @@ fn evaluate(node: &ExprNode, batch: &Batch) -> Option<ColumnVector> {
                 }
                 FunctionKernel::Md5
                 | FunctionKernel::Sha
+                | FunctionKernel::Sm3
                 | FunctionKernel::Sha1
                 | FunctionKernel::Sha2 => {
                     let column = operand(&args[0], batch)?;
@@ -2139,6 +2142,7 @@ fn hash_algorithm(
 ) -> Option<crate::engine::expr::digest::HashAlgorithm> {
     use crate::engine::expr::digest::HashAlgorithm;
     match kernel {
+        FunctionKernel::Sm3 => Some(HashAlgorithm::Sm3),
         FunctionKernel::Md5 => Some(HashAlgorithm::Md5),
         FunctionKernel::Sha | FunctionKernel::Sha1 => Some(HashAlgorithm::Sha1),
         FunctionKernel::Sha2 => HashAlgorithm::from_sha2_length(integer(args.get(1)?)?),

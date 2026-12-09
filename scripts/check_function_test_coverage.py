@@ -37,6 +37,7 @@ WINDOW_NAMES = {
 # Extensions with dedicated SQL integration suites rather than oracle fixtures.
 # Keep these explicit so a newly registered function still requires coverage.
 INTEGRATION_SUITES = {
+    "sm_crypto.rs": {'SM4_GCM_DECRYPT', 'SM2_DECRYPT', 'SM4_DECRYPT', 'SM2_SIGN', 'SM3', 'SM4_GCM_ENCRYPT', 'SM2_ENCRYPT', 'SM2_VERIFY', 'SM4_ENCRYPT'},
     "ai.rs": {"AI_GENERATE", "AI_GENERATE_DETAIL", "AI_EMBED", "AI_EMBED_DETAIL"},
     "xml_functions.rs": {"EXTRACTVALUE", "UPDATEXML"},
     "rls.rs": {"RLS_CONTEXT"},
@@ -198,6 +199,7 @@ def main() -> int:
     catalog = (ROOT / "src/engine/builtin_catalog.rs").read_text()
     external = set(re.findall(r'\("(HTTP_[A-Z_]+)",\s*"http_[a-z_]+"\)', catalog))
     registered |= external
+    registered |= set(re.findall(r'\("(SM[234](?:_[A-Z]+)*)",\s*"sm[234][a-z_]*"\)', catalog))
     external_tests = names_from_const(ROOT / "src/engine/executor/tests/http.rs", "HTTP_TEST_FUNCTIONS")
     if external_tests != external:
         errors.append("HTTP function registrations and live integration coverage differ")

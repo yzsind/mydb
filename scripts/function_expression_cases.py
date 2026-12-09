@@ -739,6 +739,28 @@ def build_cases():
     cases.append(make_case('RLS_CONTEXT', 'information-system',
                            "RLS_CONTEXT(CONCAT('bench-',CAST(id%8 AS CHAR)))",
                            oracle_class='wb_extension', mysql_unavailable='wb_extension'))
+    # ShangMi extensions use public test keys and independent known-answer
+    # fixtures; randomized results are measured without checksum equivalence.
+    sm = json.loads((ROOT / "tests/fixtures/sm-crypto-bc180.json").read_text())
+    private, public = "X'" + sm["private_key_der"] + "'", "X'" + sm["public_key_der"] + "'"
+    key = "X'0123456789ABCDEFFEDCBA9876543210'"
+    iv, nonce = "X'000102030405060708090A0B0C0D0E0F'", "X'000102030405060708090A0B'"
+    expressions = {
+        "SM3": "SM3(s)",
+        "SM2_ENCRYPT": f"SM2_ENCRYPT(s,{public})",
+        "SM2_DECRYPT": f"SM2_DECRYPT(SM2_ENCRYPT(s,{public}),{private})",
+        "SM2_SIGN": f"SM2_SIGN(s,{private})",
+        "SM2_VERIFY": f"SM2_VERIFY(s,SM2_SIGN(s,{private}),{public})",
+        "SM4_ENCRYPT": f"SM4_ENCRYPT(s,{key},'cbc',{iv})",
+        "SM4_DECRYPT": f"SM4_DECRYPT(SM4_ENCRYPT(s,{key},'cbc',{iv}),{key},'cbc',{iv})",
+        "SM4_GCM_ENCRYPT": f"SM4_GCM_ENCRYPT(s,{key},{nonce})",
+        "SM4_GCM_DECRYPT": f"SM4_GCM_DECRYPT(SM4_GCM_ENCRYPT(s,{key},{nonce}),{key},{nonce})",
+    }
+    for name, expression in expressions.items():
+        cases.append(make_case(name, "encryption-compression", expression,
+                               oracle_class="wb_extension", mysql_unavailable="wb_extension"))
+        if name in ("SM2_ENCRYPT", "SM2_SIGN"):
+            cases[-1]["comparison"] = "environment"
     seen = set()
     for case in cases:
         if case["id"] in seen:
