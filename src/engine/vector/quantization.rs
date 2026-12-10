@@ -709,6 +709,14 @@ impl QuantQuery {
         };
         1. - cosine.clamp(-1., 1.)
     }
+    /// A byte-pair dot can produce the canonical SQ8 scan score in one pass.
+    pub(super) fn direct_byte_scores(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if self.has_scan() {
+            return self.sq_scan.as_ref().is_some_and(|w| w.has_split_bytes());
+        }
+        false
+    }
     pub(crate) fn allocated_bytes(&self) -> usize {
         self._charge.bytes()
     }
@@ -1672,7 +1680,16 @@ impl Quantizer {
                 .map(|(x, lo)| x * lo)
                 .sum();
             if matches!(self.model.config, QuantizationConfig::Sq8) {
-                q.sq_scan = super::scan_codes::CodeWeights::new(&q.sq_weights);
+                // Graph probes visit short, scattered groups. Dense scans
+                // reuse the split-byte weights over complete posting lists.
+                q.sq_scan = if navigation {
+                    super::scan_codes::CodeWeights::new(&q.sq_weights)
+                } else {
+                    super::scan_codes::CodeWeights::for_byte_rows(
+                        &q.sq_weights,
+                        super::scan_codes::CodeKernel::detected(),
+                    )
+                };
                 q.scan_metric = self.metric();
             }
         }
@@ -2504,7 +2521,7 @@ impl Quantizer {
                 let weighted = if matches!(self.model.config, QuantizationConfig::Sq4) {
                     scan.dot_packed(codes, fast.values.len()).unwrap()
                 } else {
-                    scan.dot_batch4(codes)
+                    scan.dot_batch(codes)
                 };
                 return Ok(std::array::from_fn(|j| {
                     let dot = fast.center_dot + weighted[j];

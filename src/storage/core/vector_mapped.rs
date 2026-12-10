@@ -34,6 +34,30 @@ struct MappedRecordCache {
     _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
 }
 
+/// Valid only in the immutable mapping that validated the record.
+#[derive(Clone, Copy, Debug)]
+struct MappedRecordLocation(u16);
+
+impl MappedRecordLocation {
+    const CODED: u16 = 1 << 15;
+
+    fn new(offset: usize, flags: u8) -> Self {
+        const { assert!(PAGE_SIZE <= MappedRecordLocation::CODED as usize) };
+        debug_assert!((1..PAGE_SIZE).contains(&offset));
+        let coded = flags & (REC_FLAG_INITIALIZED | REC_FLAG_NAV_CODE)
+            == (REC_FLAG_INITIALIZED | REC_FLAG_NAV_CODE);
+        Self(offset as u16 | if coded { Self::CODED } else { 0 })
+    }
+
+    fn offset(self) -> usize {
+        usize::from(self.0 & !Self::CODED)
+    }
+
+    fn coded(self) -> bool {
+        self.0 & Self::CODED != 0
+    }
+}
+
 impl MappedRecordCache {
     fn try_new(pages: usize, record_bytes: usize, limit: usize) -> Option<Self> {
         use crate::engine::executor::mem_budget::{
@@ -95,17 +119,22 @@ impl MappedRecordCache {
 
     #[inline]
     fn get(&self, vid: VecId) -> Option<usize> {
-        let offset = self.slot(vid)?.load(Ordering::Acquire);
-        (offset != 0).then_some(usize::from(offset))
+        self.location(vid).map(MappedRecordLocation::offset)
     }
 
     #[inline]
-    fn remember(&self, vid: VecId, offset: usize) {
-        debug_assert!(vid_page(vid) != 0 && offset != 0 && offset < PAGE_SIZE);
+    fn location(&self, vid: VecId) -> Option<MappedRecordLocation> {
+        let word = self.slot(vid)?.load(Ordering::Acquire);
+        (word != 0).then_some(MappedRecordLocation(word))
+    }
+
+    #[inline]
+    fn remember(&self, vid: VecId, location: MappedRecordLocation) {
+        debug_assert_ne!(vid_page(vid), 0);
         if let Some(slot) = self.slot(vid) {
             // The complete page and record validation precedes publication.
             // Racing readers publish the same immutable record location.
-            slot.store(offset as u16, Ordering::Release);
+            slot.store(location.0, Ordering::Release);
         }
     }
 }
@@ -491,11 +520,18 @@ impl MappedVectorNavigation {
         }
     }
 
-    /// Queue only the requested posting page; oversized IVF scans retain
-    /// random demand reads without the kernel's unbounded sequential readahead.
+    /// Overlap the next posting header load with scanning the current run.
+    /// Oversized mappings additionally use bounded file readahead.
     pub(crate) fn prefetch_ivf_page(&self, location: u64) {
         let page = vid_page(location) as usize;
-        if self.bounded_streaming && page != 0 && page < self.len / PAGE_SIZE {
+        if page == 0 || page >= self.len / PAGE_SIZE {
+            return;
+        }
+        // SAFETY: the header is within this live mapping. Demand reads still
+        // validate the checksum, posting geometry and any paired suffix.
+        let header = unsafe { self.address.cast::<i8>().add(page * PAGE_SIZE) };
+        crate::engine::vector::distance::prefetch_read(header);
+        if self.bounded_streaming {
             if let Some(prefetch) = &self.prefetch {
                 prefetch.prefetch_view(&self._mapping, page * PAGE_SIZE, PAGE_SIZE);
             }
@@ -738,7 +774,13 @@ impl MappedVectorNavigation {
 
     #[inline]
     fn record(&self, vid: VecId) -> Result<(&[u8], usize), QueryError> {
-        if let Some(offset) = self.records.as_ref().and_then(|cache| cache.get(vid)) {
+        let (page, location) = self.locate_record(vid)?;
+        Ok((page, location.offset()))
+    }
+
+    #[inline]
+    fn locate_record(&self, vid: VecId) -> Result<(&[u8], MappedRecordLocation), QueryError> {
+        if let Some(location) = self.records.as_ref().and_then(|cache| cache.location(vid)) {
             // SAFETY: this location was published only after page/slot/record
             // bounds validation on this immutable mapping. Its source cannot
             // change until all mapping readers drain and the memo is retired.
@@ -750,7 +792,7 @@ impl MappedVectorNavigation {
                     PAGE_SIZE,
                 )
             };
-            return Ok((page, offset));
+            return Ok((page, location));
         }
         self.record_uncached(vid)
     }
@@ -758,7 +800,7 @@ impl MappedVectorNavigation {
     /// First access to a record in this mapping: validate and remember it.
     #[cold]
     #[inline(never)]
-    fn record_uncached(&self, vid: VecId) -> Result<(&[u8], usize), QueryError> {
+    fn record_uncached(&self, vid: VecId) -> Result<(&[u8], MappedRecordLocation), QueryError> {
         let page = self.page(vid)?;
         let offset = node_record_offset(page, vid_slot(vid))?;
         let level = page[offset + 1] as usize;
@@ -777,10 +819,11 @@ impl MappedVectorNavigation {
                 "corrupt mapped vector record",
             ));
         }
+        let location = MappedRecordLocation::new(offset, page[offset]);
         if let Some(cache) = &self.records {
-            cache.remember(vid, offset);
+            cache.remember(vid, location);
         }
-        Ok((page, offset))
+        Ok((page, location))
     }
 
     /// Borrow a native payload while the caller retains the mapping read guard.
@@ -1004,6 +1047,15 @@ impl MappedVectorNavigation {
             self.exact_payload(vids[6], query.dimension())?,
             self.exact_payload(vids[7], query.dimension())?,
         ];
+        Ok(self.score_with_cached_norms(vids, rows, query))
+    }
+
+    fn score_with_cached_norms(
+        &self,
+        vids: [VecId; 8],
+        rows: [&[u8]; 8],
+        query: &crate::engine::vector::distance::PreparedF32Distance<'_>,
+    ) -> [f64; 8] {
         let cells = std::array::from_fn::<_, 8, _>(|j| {
             self.records
                 .as_ref()
@@ -1024,7 +1076,7 @@ impl MappedVectorNavigation {
                 }
             }
         }
-        Ok(scores)
+        scores
     }
 
     fn exact_batch4(
@@ -1170,16 +1222,20 @@ impl MappedVectorNavigation {
         Ok(())
     }
 
-    /// The scan-code lane of a coded record (NAV_CODE set).
+    /// Select the same payload on cache hits and first (validated) reads.
+    /// Remembering the coded flag avoids fetching a separate record header.
     #[inline]
-    fn code_lane<'a>(&self, page: &'a [u8], offset: usize) -> Option<&'a [u8]> {
-        let flags = page[offset];
-        if flags & REC_FLAG_INITIALIZED == 0 || flags & REC_FLAG_NAV_CODE == 0 {
-            return None;
+    fn navigation_payload(&self, vid: VecId) -> Result<(&[u8], bool), QueryError> {
+        let (page, location) = self.locate_record(vid)?;
+        let dimension = self.meta.dim as usize;
+        let start = location.offset() + 10;
+        let end = start + dimension * 4;
+        if location.coded() {
+            let len = dimension + crate::engine::vector::scan_codes::RECORD_HEADER;
+            Ok((&page[end..end + len], true))
+        } else {
+            Ok((&page[start..end], false))
         }
-        let dim = self.meta.dim as usize;
-        let start = offset + 10 + dim * 4;
-        Some(&page[start..start + dim + crate::engine::vector::scan_codes::RECORD_HEADER])
     }
 
     #[inline]
@@ -1189,11 +1245,12 @@ impl MappedVectorNavigation {
         query: &crate::engine::vector::distance::PreparedF32Distance<'_>,
         code: &crate::engine::vector::scan_codes::ScanQuery,
     ) -> Result<f64, QueryError> {
-        let (page, offset) = self.record(vid)?;
-        match self.code_lane(page, offset) {
-            Some(lane) => Ok(code.estimate(lane)),
-            None => Ok(query.score_bytes(self.exact_payload(vid, query.dimension())?)),
-        }
+        let (payload, coded) = self.navigation_payload(vid)?;
+        Ok(if coded {
+            code.estimate(payload)
+        } else {
+            query.score_bytes(payload)
+        })
     }
 
     /// Navigation distances on scan codes: one code lane (`dim + 8` bytes)
@@ -1207,81 +1264,55 @@ impl MappedVectorNavigation {
         out: &mut Vec<f64>,
     ) -> Result<(), QueryError> {
         use crate::engine::vector::distance::prefetch_read;
-        // Lanes are 13 cache lines at 768 dimensions. Requesting every
-        // neighbour's lane at once overflows the core's fill buffers, so start
-        // with each record's first line and stream full lanes a few rows
-        // ahead of the scorer.
-        const AHEAD: usize = 4;
-        let dim = self.meta.dim as usize;
-        let lane_len = dim + crate::engine::vector::scan_codes::RECORD_HEADER;
-        let lane_address = |vid: VecId| -> Option<*const i8> {
-            let page = vid_page(vid) as usize;
-            if page >= self.len / PAGE_SIZE {
-                return None;
-            }
-            let offset = self.records.as_ref().and_then(|cache| cache.get(vid))?;
-            // SAFETY: a remembered offset was validated against this
-            // immutable mapping, so the lane lies inside it.
-            Some(unsafe {
-                self.address
-                    .cast::<i8>()
-                    .add(page * PAGE_SIZE + offset + 10 + dim * 4)
-                    .cast_const()
-            })
-        };
-        let prefetch_lane = |vid: VecId| {
-            if let Some(lane) = lane_address(vid) {
-                for position in (64..lane_len).step_by(64) {
-                    prefetch_read(lane.wrapping_add(position));
-                }
-            }
-        };
-        for &vid in vids {
-            let page = vid_page(vid) as usize;
-            if page >= self.len / PAGE_SIZE {
-                continue;
-            }
-            match lane_address(vid) {
-                Some(lane) => {
-                    // SAFETY: inside the mapping (see `lane_address`).
-                    let record = unsafe { lane.sub(10 + dim * 4) };
-                    prefetch_read(record);
-                    prefetch_read(lane);
-                }
-                // SAFETY: the page lies inside the live mapping.
-                None => prefetch_read(unsafe {
-                    self.address.cast::<i8>().add(page * PAGE_SIZE).cast_const()
-                }),
-            }
-        }
-        for &vid in vids.iter().take(AHEAD) {
-            prefetch_lane(vid);
-        }
         out.clear();
         out.resize(vids.len(), 0.0);
-        let mut lanes: [&[u8]; 4] = [&[]; 4];
+        let mut lanes = [&[][..]; 4];
         let mut slots = [0usize; 4];
         let mut pending = 0;
-        for (index, &vid) in vids.iter().enumerate() {
-            if let Some(&ahead) = vids.get(index + AHEAD) {
-                prefetch_lane(ahead);
+        // Resolve independent neighbors once while earlier payloads are in flight.
+        // A fixed tile bounds scratch even on high-degree graphs.
+        const TILE: usize = 16;
+        let mut rows = [(&[][..], false); TILE];
+        for (tile, ids) in vids.chunks(TILE).enumerate() {
+            if let Some(cache) = &self.records {
+                for &vid in ids {
+                    if let Some(slot) = cache.slot(vid) {
+                        prefetch_read(std::ptr::from_ref(slot).cast());
+                    }
+                }
             }
-            let (page, offset) = self.record(vid)?;
-            match self.code_lane(page, offset) {
-                Some(lane) => {
-                    lanes[pending] = lane;
+            for (row, &vid) in rows.iter_mut().zip(ids) {
+                *row = self.navigation_payload(vid)?;
+                prefetch_read(row.0.as_ptr().cast());
+            }
+            let rows = &rows[..ids.len()];
+            // Touch all first lines early, but only stream the next score group
+            // into cache. This bounds the number of outstanding payload hints.
+            let hint_body = |bytes: &[u8]| {
+                for offset in (128..bytes.len()).step_by(128) {
+                    prefetch_read(bytes.as_ptr().wrapping_add(offset).cast());
+                }
+            };
+            for &(payload, _) in rows.iter().take(4) {
+                hint_body(payload);
+            }
+            for (i, &(payload, coded)) in rows.iter().enumerate() {
+                if let Some(&(ahead, _)) = rows.get(i + 4) {
+                    hint_body(ahead);
+                }
+                let index = tile * TILE + i;
+                if coded {
+                    lanes[pending] = payload;
                     slots[pending] = index;
                     pending += 1;
                     if pending == 4 {
-                        let estimates = code.estimate_batch4(lanes);
-                        for (slot, estimate) in slots.iter().zip(estimates) {
+                        for (slot, estimate) in slots.iter().zip(code.estimate_batch4(lanes)) {
                             out[*slot] = estimate;
                         }
                         pending = 0;
                     }
-                }
-                None => {
-                    out[index] = query.score_bytes(self.exact_payload(vid, query.dimension())?);
+                } else {
+                    out[index] = query.score_bytes(payload);
                 }
             }
         }
@@ -1387,9 +1418,7 @@ impl MappedVectorNavigation {
                 let previous = current;
                 self.neighbors(current, level, &mut neighbors)?;
                 match code {
-                    Some(code) => {
-                        self.code_distances(&neighbors, &prepared, code, &mut distances)?
-                    }
+                    Some(code) => self.code_distances(&neighbors, &prepared, code, &mut distances)?,
                     None => self.distances(&neighbors, &prepared, &codes, norm, &mut distances)?,
                 }
                 for (&vid, &score) in neighbors.iter().zip(&distances) {
@@ -1505,10 +1534,12 @@ impl MappedVectorNavigation {
                     };
                     frontier.push(Reverse(entry));
                     if live(vid)? {
-                        if results.len() == ef {
-                            results.pop();
+                        if ef != 0 && results.len() == ef {
+                            // Replacing the worst requires only one sift.
+                            *results.peek_mut().unwrap() = entry;
+                        } else {
+                            results.push(entry);
                         }
-                        results.push(entry);
                     }
                 }
             }
@@ -1528,13 +1559,25 @@ impl MappedVectorNavigation {
         } else if code.is_some() {
             // Code estimates only navigated: score the pool exactly with the
             // cached-norm kernel, then read identity and deletion state.
-            let ids: Vec<VecId> = candidates.iter().map(|candidate| candidate.id).collect();
-            for chunk in ids.chunks(8) {
-                let scores = self.exact_distances8(chunk, &prepared)?;
-                for (&vid, &distance) in chunk.iter().zip(&scores) {
-                    let (page, offset) = self.record(vid)?;
+            for chunk in candidates.chunks(8) {
+                // Resolve each record once for its exact score and identity.
+                let mut records = [(&[][..], 0); 8];
+                let mut ids = [chunk[0].id; 8];
+                for (i, candidate) in chunk.iter().enumerate() {
+                    ids[i] = candidate.id;
+                    let record = self.record(candidate.id)?;
+                    crate::engine::vector::distance::prefetch_read(record.0[record.1..].as_ptr().cast());
+                    records[i] = record;
+                }
+                let first = records[0];
+                records[chunk.len()..].fill(first);
+                let payloads = records.map(|(page, offset)| {
+                    &page[offset + 10..offset + 10 + 4 * prepared.dimension()]
+                });
+                let scores = self.score_with_cached_norms(ids, payloads, &prepared);
+                for (&(page, offset), score) in records[..chunk.len()].iter().zip(scores) {
                     if page[offset] & REC_FLAG_TOMBSTONE == 0 {
-                        out.push((vec_unpack_row(read_u64(page, offset + 2)), distance));
+                        out.push((vec_unpack_row(read_u64(page, offset + 2)), score));
                     }
                 }
             }

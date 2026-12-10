@@ -438,7 +438,7 @@ impl ScanQuery {
 
     /// Code estimate of the row's ordering distance, on the scale of the
     /// exact scorers (`1 − cos`, `−dot`, squared L2). It navigates; only
-    /// [`Self::bounds_batch4`] or an exact score may decide a result.
+    /// [`Self::bounds_batch`] or an exact score may decide a result.
     #[inline]
     pub(crate) fn estimate(&self, record: &[u8]) -> f64 {
         self.estimate_from_dot(record, self.weights.dot(&record[RECORD_HEADER..]))
@@ -450,7 +450,7 @@ impl ScanQuery {
     pub(crate) fn estimate_batch4(&self, records: [&[u8]; 4]) -> [f64; 4] {
         let dots = self
             .weights
-            .dot_batch4(records.map(|record| &record[RECORD_HEADER..]));
+            .dot_batch(records.map(|record| &record[RECORD_HEADER..]));
         std::array::from_fn(|j| self.estimate_from_dot(records[j], dots[j]))
     }
 
@@ -480,10 +480,8 @@ impl ScanQuery {
     /// Each bound equals the single-row bound; integer kernels share weights
     /// across independently located records without changing any sum.
     #[inline]
-    pub(crate) fn bounds_batch4(&self, records: [&[u8]; 4]) -> [(f64, f64); 4] {
-        let dots = self
-            .weights
-            .dot_batch4(records.map(|r| &r[RECORD_HEADER..]));
+    pub(crate) fn bounds_batch<const N: usize>(&self, records: [&[u8]; N]) -> [(f64, f64); N] {
+        let dots = self.weights.dot_batch(records.map(|r| &r[RECORD_HEADER..]));
         std::array::from_fn(|j| self.bounds_from_dot(records[j], dots[j]))
     }
 
@@ -586,6 +584,9 @@ pub(crate) struct CodeWeights {
     float: Vec<f32>,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     integer: Vec<i16>,
+    // Full-byte VNNI scans split the same allocation into high and low bytes.
+    #[cfg(target_arch = "x86_64")]
+    byte_bias: Option<i64>,
     /// `1 / s` for integer weights `round(wᵢ·s)`.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     inverse_scale: f64,
@@ -611,7 +612,7 @@ impl CodeWeights {
             return None;
         }
         #[cfg(target_arch = "x86_64")]
-        if self.kernel == CodeKernel::Vnni {
+        if self.kernel == CodeKernel::Vnni && self.byte_bias.is_none() {
             // SAFETY: VNNI dispatch and the row length checks above cover all loads.
             let len = dimension.min(self.integer.len());
             let sums = unsafe { packed_codes_vnni::<N, 4>(codes, &self.integer[..len]) };
@@ -645,7 +646,7 @@ impl CodeWeights {
             return None;
         }
         #[cfg(target_arch = "x86_64")]
-        if self.kernel == CodeKernel::Vnni {
+        if self.kernel == CodeKernel::Vnni && self.byte_bias.is_none() {
             // SAFETY: VNNI dispatch and the row length checks above cover all loads.
             let len = dimension.min(self.integer.len());
             let sums = unsafe { packed_codes_vnni::<N, 1>(codes, &self.integer[..len]) };
@@ -675,6 +676,22 @@ impl CodeWeights {
         Self::with_kernel(weights, CodeKernel::detected())
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn has_split_bytes(&self) -> bool {
+        self.byte_bias.is_some()
+    }
+
+    pub(crate) fn for_byte_rows(weights: &[f64], kernel: CodeKernel) -> Option<Self> {
+        let prepared = Self::with_kernel(weights, kernel)?;
+        #[cfg(target_arch = "x86_64")]
+        if kernel == CodeKernel::Vnni && (64..=32768).contains(&weights.len()) {
+            let mut prepared = prepared;
+            prepared.byte_bias = Some(split_byte_weights(&mut prepared.integer));
+            return Some(prepared);
+        }
+        Some(prepared)
+    }
+
     pub(crate) fn with_kernel(weights: &[f64], kernel: CodeKernel) -> Option<Self> {
         if weights.iter().any(|w| !w.is_finite()) {
             return None;
@@ -701,6 +718,8 @@ impl CodeWeights {
                     float,
                     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     integer: Vec::new(),
+                    #[cfg(target_arch = "x86_64")]
+                    byte_bias: None,
                     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                     inverse_scale: 0.0,
                     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -752,6 +771,8 @@ impl CodeWeights {
                     #[cfg(target_arch = "aarch64")]
                     integer_bias: integer.iter().map(|&w| i64::from(w >> 8) * 32768).sum(),
                     integer,
+                    #[cfg(target_arch = "x86_64")]
+                    byte_bias: None,
                     inverse_scale: 1.0 / scale,
                     shift: 127.5 * shift,
                     error: error * (1.0 + 1e-9),
@@ -778,6 +799,11 @@ impl CodeWeights {
             CodeKernel::Float(isa) => f64::from(weighted_codes(isa, codes, &self.float)),
             #[cfg(target_arch = "x86_64")]
             CodeKernel::Vnni => {
+                if let Some(bias) = self.byte_bias {
+                    // SAFETY: this layout is prepared only after VNNI detection.
+                    let sum = unsafe { byte_weight_dots([codes], &self.integer, bias)[0] };
+                    return self.shift + sum as f64 * self.inverse_scale;
+                }
                 let len = codes.len().min(self.integer.len());
                 // SAFETY: `CodeKernel::detected` confirmed AVX-512F/BW/VNNI;
                 // `len` bounds every load.
@@ -803,7 +829,7 @@ impl CodeWeights {
     /// [`Self::dot`] of four code rows (each at least as long as the
     /// weights); every lane is identical to the single-row result.
     #[inline]
-    pub(crate) fn dot_batch4(&self, codes: [&[u8]; 4]) -> [f64; 4] {
+    pub(crate) fn dot_batch<const N: usize>(&self, codes: [&[u8]; N]) -> [f64; N] {
         match self.kernel {
             #[cfg(target_arch = "aarch64")]
             CodeKernel::NeonDot => {
@@ -813,13 +839,18 @@ impl CodeWeights {
             }
             #[cfg(target_arch = "x86_64")]
             CodeKernel::Vnni => {
+                if let Some(bias) = self.byte_bias {
+                    // SAFETY: this layout is prepared only after VNNI detection.
+                    let sums = unsafe { byte_weight_dots(codes, &self.integer, bias) };
+                    return sums.map(|sum| self.shift + sum as f64 * self.inverse_scale);
+                }
                 let len = codes
                     .iter()
                     .fold(self.integer.len(), |len, row| len.min(row.len()));
                 // SAFETY: `CodeKernel::detected` confirmed AVX-512F/BW/VNNI;
                 // `len` bounds every load of every row.
                 let sums = unsafe {
-                    integer_codes_vnni_batch4(codes.map(<[u8]>::as_ptr), self.integer.as_ptr(), len)
+                    integer_codes_vnni_batch(codes.map(<[u8]>::as_ptr), self.integer.as_ptr(), len)
                 };
                 sums.map(|sum| self.shift + sum as f64 * self.inverse_scale)
             }
@@ -1019,22 +1050,90 @@ unsafe fn packed_codes_vnni<const N: usize, const BITS: usize>(
     })
 }
 
-/// [`integer_codes_vnni`] over four rows sharing each weight load. Every
+/// Store 64 signed high bytes then 64 unsigned low bytes per full block, in
+/// the original query allocation. A partial block keeps ordinary i16 weights.
+#[cfg(target_arch = "x86_64")]
+fn split_byte_weights(weights: &mut [i16]) -> i64 {
+    let mut low_sum = 0i64;
+    for chunk in weights.chunks_exact_mut(64) {
+        let block: [i16; 64] = chunk.try_into().unwrap();
+        for (i, pair) in block.chunks_exact(2).enumerate() {
+            let [l0, h0] = pair[0].to_le_bytes();
+            let [l1, h1] = pair[1].to_le_bytes();
+            chunk[i] = i16::from_le_bytes([h0, h1]);
+            chunk[32 + i] = i16::from_le_bytes([l0, l1]);
+            low_sum += i64::from(l0) + i64::from(l1);
+        }
+    }
+    low_sum * 128
+}
+
+/// For unsigned code c and weight 256*h+l, evaluate 256*c*h + (c-128)*l
+/// and restore 128*sum(l) once. For up to 32768 coordinates each horizontal
+/// sum fits in i32. Combine the two sums only after widening.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+unsafe fn byte_weight_dots<const N: usize>(
+    rows: [&[u8]; N],
+    weights: &[i16],
+    bias: i64,
+) -> [i64; N] {
+    use std::arch::x86_64::*;
+    let len = rows.iter().fold(weights.len(), |n, row| n.min(row.len()));
+    let packed_len = weights.len() / 64 * 64;
+    // A truncated input cannot use the complete query's low-byte correction.
+    if len < packed_len {
+        return rows.map(|row| {
+            (0..len)
+                .map(|i| {
+                    let block = &weights[i / 64 * 64..];
+                    let pair = i % 64 / 2;
+                    let high = block[pair].to_le_bytes()[i % 2];
+                    let low = block[32 + pair].to_le_bytes()[i % 2];
+                    i64::from(i16::from_le_bytes([low, high])) * i64::from(row[i])
+                })
+                .sum()
+        });
+    }
+    let mut high = [_mm512_setzero_si512(); N];
+    let mut low = high;
+    for i in (0..packed_len).step_by(64) {
+        let h = _mm512_loadu_si512(weights.as_ptr().add(i).cast());
+        let l = _mm512_loadu_si512(weights.as_ptr().add(i + 32).cast());
+        for j in 0..N {
+            let c = _mm512_loadu_si512(rows[j].as_ptr().add(i).cast());
+            high[j] = _mm512_dpbusd_epi32(high[j], c, h);
+            let centered = _mm512_xor_si512(c, _mm512_set1_epi8(-128));
+            low[j] = _mm512_dpbusd_epi32(low[j], l, centered);
+        }
+    }
+    std::array::from_fn(|j| {
+        let mut sum = 256 * i64::from(_mm512_reduce_add_epi32(high[j]))
+            + i64::from(_mm512_reduce_add_epi32(low[j]))
+            + bias;
+        for i in packed_len..len {
+            sum += i64::from(weights[i]) * i64::from(rows[j][i]);
+        }
+        sum
+    })
+}
+
+/// [`integer_codes_vnni`] over multiple rows sharing each weight load. Every
 /// accumulator sees the same per-block product count as the single-row
 /// kernel (32 per lane per 1024 dimensions), so sums stay exact.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
-unsafe fn integer_codes_vnni_batch4(
-    codes: [*const u8; 4],
+unsafe fn integer_codes_vnni_batch<const N: usize>(
+    codes: [*const u8; N],
     weights: *const i16,
     len: usize,
-) -> [i64; 4] {
+) -> [i64; N] {
     use std::arch::x86_64::*;
-    let mut total = [0i64; 4];
+    let mut total = [0i64; N];
     let mut i = 0;
     while i + 32 <= len {
         let block_end = (i + 1024).min(len - (len - i) % 32);
-        let mut acc = [_mm512_setzero_si512(); 4];
+        let mut acc = [_mm512_setzero_si512(); N];
         while i + 32 <= block_end {
             let w = _mm512_loadu_si512(weights.add(i).cast());
             for (row, acc) in acc.iter_mut().enumerate() {
@@ -1740,19 +1839,55 @@ mod tests {
         assert_eq!(f32::from_le_bytes(record[..4].try_into().unwrap()), 0.0);
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn split_byte_weights_match_wide_products_for_full_and_partial_rows() {
+        if CodeKernel::detected() != CodeKernel::Vnni {
+            return;
+        }
+        for dim in [64, 65, 127, 128, 769, 32768] {
+            for high in [i16::MAX, i16::MIN] {
+                let weights: Vec<_> = (0..dim)
+                    .map(|i| if i % 7 == 0 { -1 } else { high })
+                    .collect();
+                let mut packed = weights.clone();
+                let bias = split_byte_weights(&mut packed);
+                let codes: [Vec<u8>; 4] = std::array::from_fn(|j| {
+                    (0..=dim)
+                        .map(|i| if j == 0 { 255 } else { (i * j) as u8 })
+                        .collect()
+                });
+                for count in [0, 63, dim - 1, dim] {
+                    let rows = codes.each_ref().map(|r| &r[1..1 + count]);
+                    let expected = rows.map(|r| {
+                        weights
+                            .iter()
+                            .zip(r)
+                            .map(|(&w, &c)| i64::from(w) * i64::from(c))
+                            .sum::<i64>()
+                    });
+                    // SAFETY: runtime dispatch above and the matching packed query.
+                    assert_eq!(unsafe { byte_weight_dots(rows, &packed, bias) }, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn batch_dots_match_single_rows_for_every_kernel() {
         let mut rng = Rng(0xba7c4);
         for len in [1usize, 31, 32, 33, 768, 1024, 1056, 2049] {
             let weights: Vec<f64> = (0..len).map(|_| (rng.next() - 0.5) * 1e-2).collect();
-            let rows: Vec<Vec<u8>> = (0..4)
+            let rows: Vec<Vec<u8>> = (0..8)
                 .map(|_| (0..len + 1).map(|_| (rng.next() * 256.0) as u8).collect())
                 .collect();
             for kernel in CodeKernel::supported() {
                 let prepared = CodeWeights::with_kernel(&weights, kernel).unwrap();
                 // Unaligned starts exercise unaligned loads.
-                let batch = prepared.dot_batch4(std::array::from_fn(|j| &rows[j][1..]));
-                for j in 0..4 {
+                let batch: [f64; 8] = prepared.dot_batch(std::array::from_fn(|j| &rows[j][1..]));
+                let first: [f64; 4] = prepared.dot_batch(std::array::from_fn(|j| &rows[j][1..]));
+                assert_eq!(&batch[..4], &first);
+                for j in 0..8 {
                     assert_eq!(
                         batch[j].to_bits(),
                         prepared.dot(&rows[j][1..]).to_bits(),

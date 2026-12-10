@@ -2737,9 +2737,10 @@ impl NativeIvf {
             .quantizer()
             .map(|q| q.prepare_ivf(query, state.codec.is_some()))
             .transpose()?;
-        let lookup = state
-            .codec
-            .is_none()
+        // The full-byte SIMD scorer needs the same payload as the preliminary
+        // bound. Score once when its canonical integer kernel is available.
+        let direct = prepared.as_ref().is_some_and(|q| q.direct_byte_scores());
+        let lookup = (state.codec.is_none() && !direct)
             .then(|| {
                 self.quantizer()
                     .zip(prepared.as_ref())
