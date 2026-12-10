@@ -796,6 +796,10 @@ pub fn enforce_replica_read_only(statement: &Statement) -> Result<(), QueryError
     if !replica_read_only()
         || replication_applier_active()
         || matches!(statement, Statement::Call(_))
+        || matches!(
+            statement,
+            Statement::ReplicationAdmin { .. } | Statement::WbReplicationAdmin { .. }
+        )
         || !is_replica_write_statement(statement)
     {
         return Ok(());
@@ -12500,6 +12504,23 @@ mod release1202_tests {
             extract_ddl_target_tables("ALTER TABLE app.t RENAME TO ignored", "test"),
             vec![("app".into(), "t".into()), ("app".into(), "ignored".into())]
         );
+    }
+}
+
+#[cfg(test)]
+mod replica_admin_read_only_tests {
+    use super::*;
+
+    #[test]
+    fn stop_slave_is_allowed_while_replica_read_only() {
+        set_replica_read_only(true);
+        let stop = crate::parser::parse_statement("STOP SLAVE").unwrap();
+        assert!(matches!(stop, Statement::ReplicationAdmin { .. }));
+        assert!(enforce_replica_read_only(&stop).is_ok());
+
+        let drop_db = crate::parser::parse_statement("DROP DATABASE guard_test").unwrap();
+        assert!(enforce_replica_read_only(&drop_db).is_err());
+        set_replica_read_only(false);
     }
 }
 
