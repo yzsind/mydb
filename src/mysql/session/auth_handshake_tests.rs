@@ -36,6 +36,27 @@ async fn native_login(
     deferred: bool,
     accepted: bool,
 ) {
+    native_login_with_charset(
+        engine,
+        user,
+        password,
+        deferred,
+        accepted,
+        crate::charset::UTF8MB4_0900_AI_CI_ID as u8,
+        None,
+    )
+    .await;
+}
+
+async fn native_login_with_charset(
+    engine: Arc<StorageQueryEngine>,
+    user: &str,
+    password: &str,
+    deferred: bool,
+    accepted: bool,
+    charset_id: u8,
+    set_names: Option<&str>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap())
         .await
@@ -69,7 +90,7 @@ async fn native_login(
     let mut response = Vec::new();
     response.extend_from_slice(&flags.to_le_bytes());
     response.extend_from_slice(&(16_u32 * 1024 * 1024).to_le_bytes());
-    response.push(crate::charset::UTF8MB4_0900_AI_CI_ID as u8);
+    response.push(charset_id);
     response.extend_from_slice(&[0; 23]);
     response.extend_from_slice(user.as_bytes());
     response.push(0);
@@ -106,6 +127,13 @@ async fn native_login(
     assert_eq!(result.sequence_id, final_sequence);
     assert_eq!(result.payload[0], if accepted { 0x00 } else { 0xff });
     if accepted {
+        if let Some(sql) = set_names {
+            let mut command = vec![0x03];
+            command.extend_from_slice(sql.as_bytes());
+            write_packet(&mut client, 0, &command).await.unwrap();
+            let response = packet(&mut client).await;
+            assert_eq!(response.payload[0], 0x00, "{sql}: {:?}", response.payload);
+        }
         write_packet(&mut client, 0, b"\x03SELECT CURRENT_USER()")
             .await
             .unwrap();
@@ -131,6 +159,29 @@ async fn native_login(
         .expect("authentication session did not exit")
         .expect("authentication session panicked");
     assert_eq!(outcome.is_ok(), accepted);
+}
+
+#[tokio::test]
+async fn handshake_accepts_gbk_client_collation_and_set_names() {
+    std::fs::create_dir_all("/tmp/mydb").unwrap();
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+    engine
+        .execute_with_session(
+            &mut SessionContext::default(),
+            "CREATE USER 'native'@'%' IDENTIFIED WITH mysql_native_password BY 'secret'",
+        )
+        .unwrap();
+    native_login_with_charset(
+        engine,
+        "native",
+        "secret",
+        false,
+        true,
+        28,
+        Some("SET NAMES gbk"),
+    )
+    .await;
 }
 
 #[tokio::test]
