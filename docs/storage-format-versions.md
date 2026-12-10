@@ -11,7 +11,7 @@ The current development format is incompatible with earlier versions. If version
 | storage control / owner-transfer proof | 3 / 2 |
 | semantic view / graph storage / partial-index predicate | 3 / 2 / 1 |
 | row codec specification | 1 |
-| collation key semantics | 4 |
+| collation key semantics | 5 |
 | catalog / WAL | 77 / 45 |
 | heap page / MVCC row | 15 / 9 |
 | B-tree index file / page | 27 / 18 |

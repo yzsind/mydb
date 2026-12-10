@@ -385,6 +385,14 @@ pub(crate) fn fixed_string_result(max_octets: Option<u32>, nullable: bool) -> Ex
     result
 }
 
+fn json_unquote_result_type() -> ExprType {
+    let collation = crate::engine::expr::JSON_UNQUOTE_COLLATION;
+    let mut result = fixed_string_result(None, true);
+    result.collation_id = Some(collation.collation_id);
+    result.coercibility = collation.coercibility;
+    result
+}
+
 fn fixed_ascii_string_result(max_octets: Option<u32>, nullable: bool) -> ExprType {
     let mut result = fixed_string_result(max_octets, nullable);
     // ASCII numerical text has one byte per character. An explicit charset
@@ -1566,16 +1574,7 @@ fn binary_type(
             ),
         ),
         BinaryOp::Arrow => ExprType::new(Json, true),
-        BinaryOp::LongArrow => {
-            let mut result = ExprType::new(
-                String {
-                    kind: StringKind::Character,
-                },
-                true,
-            );
-            result.collation_id = Some(context.connection_collation_id);
-            result
-        }
+        BinaryOp::LongArrow => json_unquote_result_type(),
         BinaryOp::Concat => {
             let mut result = ExprType::new(
                 String {
@@ -2384,6 +2383,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                 );
             }
             match normalized.as_str() {
+                "JSON_UNQUOTE" if args.len() == 1 => json_unquote_result_type(),
                 "__JSON_AGG_VALUE" if args.len() == 1 => {
                     let input = infer_expr_type(&args[0], context);
                     if crate::engine::json::SqlScalarSource::for_type(&input).is_some() {

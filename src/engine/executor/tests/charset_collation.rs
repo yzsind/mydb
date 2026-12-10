@@ -9,6 +9,248 @@ fn one_row(engine: &StorageQueryEngine, session: &mut SessionContext, sql: &str)
     result.rows.into_iter().next().unwrap()
 }
 
+fn json_unquote_fixture() -> (tempfile::TempDir, StorageQueryEngine, SessionContext) {
+    let root = std::path::Path::new("/tmp/mydb/json-unquote-collation/tests");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    for sql in [
+        "CREATE TABLE unquote_values(id INT PRIMARY KEY,j JSON,t VARCHAR(100) COLLATE utf8mb4_general_ci)",
+        "INSERT INTO unquote_values VALUES
+         (1,JSON_OBJECT('v','a'),'\"a\"'),(2,JSON_OBJECT('v','A'),'\"A\"'),
+         (3,JSON_OBJECT('v','é'),'\"é\"'),(4,JSON_OBJECT('v','e'),'\"e\"'),
+         (5,JSON_OBJECT('v','文🙂'),'\"文🙂\"'),(6,JSON_OBJECT('v',''),'\"\"'),
+         (7,NULL,NULL),(8,JSON_OBJECT('other',1),NULL)",
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+    }
+    (dir, engine, session)
+}
+
+#[test]
+fn json_unquote_fixed_collation_survives_sessions_constants_and_nulls() {
+    let (_dir, engine, mut session) = json_unquote_fixture();
+    for collation in [
+        "utf8mb4_0900_ai_ci",
+        "latin1_swedish_ci",
+        "utf16_unicode_ci",
+        "utf8mb4_bin",
+    ] {
+        engine
+            .execute_with_session(
+                &mut session,
+                &format!("SET collation_connection={collation}"),
+            )
+            .unwrap();
+        for expr in [
+            "JSON_UNQUOTE(JSON_SET('{}','$','a'))",
+            "JSON_UNQUOTE(_latin1'\"a\"' COLLATE latin1_bin)",
+            "JSON_UNQUOTE('plain')",
+            "JSON_UNQUOTE(JSON_ARRAY(1))",
+            "JSON_UNQUOTE(JSON_OBJECT('v',NULL))",
+            "JSON_UNQUOTE(NULL)",
+            "JSON_UNQUOTE(JSON_EXTRACT('{\"v\":\"a\"}','$.missing'))",
+            "'{\"v\":\"a\"}'->>'$.v'",
+        ] {
+            let sql = format!("SELECT CHARSET({expr}),COLLATION({expr}),COERCIBILITY({expr})");
+            assert_eq!(
+                one_row(&engine, &mut session, &sql),
+                vec![
+                    Value::String("utf8mb4".into()),
+                    Value::String("utf8mb4_bin".into()),
+                    Value::Int(4)
+                ],
+                "{collation}: {sql}"
+            );
+        }
+        assert_eq!(
+            one_row(
+                &engine,
+                &mut session,
+                "SELECT HEX(WEIGHT_STRING(JSON_UNQUOTE(JSON_SET('{}','$','')))),
+                 JSON_UNQUOTE(JSON_SET('{}','$','a'))='A',
+                 JSON_UNQUOTE(JSON_SET('{}','$','a'))=JSON_UNQUOTE(JSON_SET('{}','$','A'))"
+            ),
+            vec![Value::String(String::new()), Value::Int(0), Value::Int(0)],
+            "{collation}"
+        );
+    }
+}
+
+#[test]
+fn json_unquote_fixed_collation_matches_row_vector_and_derived_paths() {
+    let _env = test_env_lock();
+    let (_dir, engine, mut session) = json_unquote_fixture();
+    for mode in ["off", "on", "auto"] {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
+            for collation in ["utf8mb4_0900_ai_ci", "utf16_unicode_ci"] {
+                engine
+                    .execute_with_session(
+                        &mut session,
+                        &format!("SET collation_connection={collation}"),
+                    )
+                    .unwrap();
+                for expr in [
+                    "JSON_UNQUOTE(JSON_EXTRACT(j,'$.v'))",
+                    "j->>'$.v'",
+                    "JSON_UNQUOTE(t)",
+                ] {
+                    for (predicate, id) in [("='A'", 2), ("LIKE 'a%'", 1), ("IN ('e')", 4)] {
+                        let sql = format!("SELECT id FROM unquote_values WHERE {expr} {predicate}");
+                        assert_eq!(
+                            one_row(&engine, &mut session, &sql),
+                            vec![Value::Int(id)],
+                            "{mode}/{collation}: {sql}"
+                        );
+                    }
+                    let sql = format!("SELECT COUNT(DISTINCT {expr}) FROM unquote_values");
+                    assert_eq!(
+                        one_row(&engine, &mut session, &sql),
+                        vec![Value::Int(6)],
+                        "{mode}/{collation}: {sql}"
+                    );
+                    let sql = format!("SELECT COUNT(*) FROM unquote_values WHERE ({expr}) COLLATE utf8mb4_0900_ai_ci='A'");
+                    assert_eq!(
+                        one_row(&engine, &mut session, &sql),
+                        vec![Value::Int(2)],
+                        "{mode}/{collation}: {sql}"
+                    );
+                    for sql in [
+                        format!("SELECT id FROM (SELECT id,{expr} AS v FROM unquote_values) q WHERE v='A'"),
+                        format!("WITH q AS (SELECT id,{expr} AS v FROM unquote_values) SELECT id FROM q WHERE v='A'"),
+                    ] {
+                        assert_eq!(one_row(&engine, &mut session, &sql), vec![Value::Int(2)], "{mode}/{collation}: {sql}");
+                    }
+                    let sql = format!("SELECT COUNT(*) FROM (SELECT {expr} AS v FROM unquote_values GROUP BY v) q");
+                    assert_eq!(
+                        one_row(&engine, &mut session, &sql),
+                        vec![Value::Int(7)],
+                        "{mode}/{collation}: {sql}"
+                    );
+                    let sql = format!("SELECT {expr} AS v FROM unquote_values ORDER BY id");
+                    let QueryResponse::ResultSet(result) =
+                        engine.execute_with_session(&mut session, &sql).unwrap()
+                    else {
+                        panic!("{sql}")
+                    };
+                    assert_eq!(
+                        result.columns[0].source.collation_id,
+                        Some(46),
+                        "{mode}/{collation}: {sql}"
+                    );
+                    assert_eq!(
+                        result.rows,
+                        vec![
+                            vec![Value::String("a".into())],
+                            vec![Value::String("A".into())],
+                            vec![Value::String("é".into())],
+                            vec![Value::String("e".into())],
+                            vec![Value::String("文🙂".into())],
+                            vec![Value::String(String::new())],
+                            vec![Value::Null],
+                            vec![Value::Null],
+                        ],
+                        "{mode}/{collation}: {sql}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn json_unquote_fixed_collation_matches_functional_indexes_joins_and_sorting() {
+    let _env = test_env_lock();
+    let (_dir, engine, mut session) = json_unquote_fixture();
+    engine
+        .execute_with_session(
+            &mut session,
+            "CREATE INDEX unquote_idx ON unquote_values ((JSON_UNQUOTE(JSON_EXTRACT(j,'$.v'))))",
+        )
+        .unwrap();
+    for mode in ["off", "on", "auto"] {
+        with_test_env(&[("WB_VECTORIZED", Some(mode))], || {
+            for expr in ["JSON_UNQUOTE(JSON_EXTRACT(j,'$.v'))", "j->>'$.v'"] {
+                for access in ["FORCE INDEX(unquote_idx)", "IGNORE INDEX(unquote_idx)"] {
+                    let sql = format!("SELECT id FROM unquote_values {access} WHERE {expr}='A'");
+                    assert_eq!(
+                        one_row(&engine, &mut session, &sql),
+                        vec![Value::Int(2)],
+                        "{mode}: {sql}"
+                    );
+                }
+                let sql = format!("SELECT id FROM unquote_values WHERE id<=6 ORDER BY {expr},id");
+                let QueryResponse::ResultSet(result) =
+                    engine.execute_with_session(&mut session, &sql).unwrap()
+                else {
+                    panic!("{sql}")
+                };
+                assert_eq!(
+                    result.rows,
+                    [6, 2, 1, 4, 3, 5].map(|id| vec![Value::Int(id)]),
+                    "{mode}: {sql}"
+                );
+            }
+            assert_eq!(
+                one_row(
+                    &engine,
+                    &mut session,
+                    "SELECT COUNT(*) FROM unquote_values a JOIN unquote_values b
+                 ON JSON_UNQUOTE(JSON_EXTRACT(a.j,'$.v'))=b.j->>'$.v'"
+                ),
+                vec![Value::Int(6)],
+                "{mode}"
+            );
+        });
+    }
+}
+
+#[test]
+fn json_unquote_fixed_collation_survives_ctas_and_prepared_rebinding() {
+    let (_dir, engine, mut session) = json_unquote_fixture();
+    for sql in [
+        "SET collation_connection=utf16_unicode_ci",
+        "CREATE TABLE unquote_ctas AS SELECT id,JSON_UNQUOTE(JSON_EXTRACT(j,'$.v')) AS v FROM unquote_values",
+        "PREPARE unquote_p FROM 'SELECT JSON_UNQUOTE(?) AS v,CHARSET(JSON_UNQUOTE(?)) AS cs,COLLATION(JSON_UNQUOTE(?)) AS co,JSON_UNQUOTE(?) = JSON_UNQUOTE(?) AS eq'",
+    ] {
+        engine.execute_with_session(&mut session, sql).unwrap();
+    }
+    assert_eq!(one_row(&engine, &mut session, "SELECT COLLATION_NAME FROM information_schema.columns WHERE table_name='unquote_ctas' AND column_name='v'"), vec![Value::String("utf8mb4_bin".into())]);
+    assert_eq!(
+        one_row(
+            &engine,
+            &mut session,
+            "SELECT id FROM unquote_ctas WHERE v='A'"
+        ),
+        vec![Value::Int(2)]
+    );
+    for (binding, expected, eq) in [
+        ("'\"a\"'", Value::String("a".into()), Value::Int(0)),
+        ("NULL", Value::Null, Value::Null),
+    ] {
+        engine
+            .execute_with_session(&mut session, &format!("SET @v={binding},@other='\"A\"'"))
+            .unwrap();
+        assert_eq!(
+            one_row(
+                &engine,
+                &mut session,
+                "EXECUTE unquote_p USING @v,@v,@v,@v,@other"
+            ),
+            vec![
+                expected,
+                Value::String("utf8mb4".into()),
+                Value::String("utf8mb4_bin".into()),
+                eq
+            ]
+        );
+    }
+    engine
+        .execute_with_session(&mut session, "DEALLOCATE PREPARE unquote_p")
+        .unwrap();
+}
+
 #[test]
 fn charset_defaults_inherit_and_surface_in_metadata() {
     let dir = tempfile::tempdir().unwrap();
