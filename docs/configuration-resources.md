@@ -1096,6 +1096,9 @@ source charset carried in TABLE_MAP. When `MINIMAL` carries no source charset,
 both ends must have identical schemas; invalid character bytes return an explicit
 error instead of U+FFFD replacement. After fixing the replica schema,
 `START REPLICA SQL_THREAD` retries the retained relay.
+Identical schemas include column order, types, signedness and character sets;
+matching column counts alone does not establish compatibility. FULL metadata
+provides additional source-column identity and encoding checks.
 
 The relay is reclaimed once its applied prefix reaches 16 MiB and at least half
 of the file, preserving the unapplied tail; the reclaim intent, the new file, and

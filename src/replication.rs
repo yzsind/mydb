@@ -335,7 +335,12 @@ impl ReplicationStatus {
             Value::String(cfg.ssl_key.clone().unwrap_or_default()), // 32 Source_SSL_Key
             // MySQL reports NULL while the SQL (applier) thread is not running
             // — there is no meaningful "behind" measure without an applier.
-            if self.sql_running && self.io_connected() {
+            if self.sql_running
+                && (self.io_connected()
+                    || (!self.source_log_file.is_empty()
+                        && (self.exec_source_log_file != self.source_log_file
+                            || self.exec_source_log_pos < self.source_log_pos)))
+            {
                 if self.running
                     && !self.source_log_file.is_empty()
                     && self.exec_source_log_file == self.source_log_file
@@ -8930,6 +8935,27 @@ mod tests {
         assert_eq!(status.row(&cfg)[32], Value::UInt(0));
         status.source_log_pos = 200;
         assert_eq!(status.row(&cfg)[32], Value::UInt(109));
+        status.sql_running = false;
+        assert_eq!(status.row(&cfg)[32], Value::Null);
+    }
+
+    #[test]
+    fn audit1209_disconnected_applier_reports_retained_backlog_lag() {
+        let cfg = ReplicationChannelConfig::default();
+        let tmp = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut status = ReplicationStatus::from_config(&cfg, tmp.path());
+        status.running = true;
+        status.sql_running = true;
+        status.source_log_file = "binlog.000001".into();
+        status.exec_source_log_file = status.source_log_file.clone();
+        status.source_log_pos = 200;
+        status.exec_source_log_pos = 100;
+        status.seconds_behind_source = Some(109);
+        assert_eq!(status.row(&cfg)[32], Value::UInt(109));
+        status.exec_source_log_pos = 200;
+        assert_eq!(status.row(&cfg)[32], Value::Null);
+        status.last_source_activity = Some(Instant::now());
+        assert_eq!(status.row(&cfg)[32], Value::UInt(0));
         status.sql_running = false;
         assert_eq!(status.row(&cfg)[32], Value::Null);
     }

@@ -1,3 +1,8 @@
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_RENAME_COMPENSATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn rename_index_in_candidate(
     table: &mut TableSchema,
     old_name: &str,
@@ -11300,18 +11305,22 @@ impl Database {
                     done.push((new.clone(), old.clone(), intent_path));
                     renamed.push((old_db, old_tbl));
                 }
-                Err(err) => {
+                Err(mut err) => {
                     // Nothing has been flushed yet, so the persisted data
                     // dictionary is still pristine. Reverse every applied pair
                     // in memory so the in-memory
                     // catalog matches disk again, then propagate.
                     for (current_new, original_old, intent_path) in done.into_iter().rev() {
-                        if let Ok((_, _, reverse_intent)) =
-                            self.rename_one(&current_new, &original_old, false, false)
-                        {
-                            self.remove_rename_table_intent(reverse_intent.as_ref());
+                        match self.compensate_table_rename(&current_new, &original_old) {
+                            Ok((_, _, reverse_intent)) => {
+                                self.remove_rename_table_intent(reverse_intent.as_ref());
+                                self.remove_rename_table_intent(intent_path.as_ref());
+                            }
+                            Err(cleanup) => {
+                                self.quarantine_mvcc(format!("RENAME compensation failed: {}",cleanup.message()));
+                                err = err.with_followup_error(cleanup);
+                            }
                         }
-                        self.remove_rename_table_intent(intent_path.as_ref());
                     }
                     return Err(err);
                 }
@@ -11359,6 +11368,14 @@ impl Database {
     /// passes false and flushes once after all pairs). Returns the renamed
     /// object's `(old_database, old_table)` so callers can invalidate
     /// dependent views. Does *not* itself invalidate views.
+    fn compensate_table_rename(&self, current: &str, original: &str) -> Result<(String,String,Option<PathBuf>),QueryError> {
+        #[cfg(test)]
+        if FAIL_NEXT_RENAME_COMPENSATION.with(|flag|flag.replace(false)) {
+            return Err(crate::error::catalog::ER_GET_ERRNO.error("injected RENAME compensation I/O failure"));
+        }
+        self.rename_one(current,original,false,false)
+    }
+
     fn rename_one(
         &self,
         table_name: &str,

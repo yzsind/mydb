@@ -35,6 +35,10 @@ Result:
 
 ## Notes
 
+- USING preserves the requested charset for CHARSET, HEX and result metadata.
+  If its default linguistic collation is unavailable, CHAR uses the implemented
+  binary collation of that charset, such as gbk_bin.
+
 - See [text and binary semantics](README.md#text-and-binary-semantics) for encoding, indexing and result-size limits.
 
 ## Related Functions

@@ -17,7 +17,7 @@ GROUP_CONCAT([DISTINCT] expr [, expr ...] [ORDER BY ...] [SEPARATOR str])
 | `expr` | Yes, repeatable | Any expression | Value in the group to concatenate |
 | `DISTINCT` | No | Keyword | Removes duplicate values |
 | `ORDER BY` | No | Ordering clause | Controls the concatenation order |
-| `SEPARATOR` | No | String | Separator; defaults to a comma |
+| `SEPARATOR` | No | String or hexadecimal literal | Separator; defaults to a comma. Hex bytes must form valid connection text. |
 
 ## Return Value
 

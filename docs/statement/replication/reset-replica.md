@@ -27,6 +27,21 @@ STOP REPLICA FOR CHANNEL 'main';
 RESET REPLICA ALL FOR CHANNEL 'main';
 ```
 
+## Corrupt Relay Recovery
+
+A corrupt relay record stops the channel with the file and byte offset in
+Last_Error. The relay is a durable receive boundary; wodenbase does not silently
+discard corruption or skip the damaged transaction. Preserve the damaged file
+and inspect the source's retained history before resetting the channel.
+
+For GTID auto-position channels, stop the channel, run plain RESET REPLICA
+(which retains connection settings and executed GTIDs), then START REPLICA to
+retrieve the unapplied history again. The source must still retain that history;
+otherwise restore/reseed the replica from a consistent backup. File/position
+channels require verified coordinates for the last fully applied transaction
+before reconfiguration. Do not use the discarded relay receive position as an
+applied position, and do not reset the server's executed GTID history.
+
 ## See Also
 
 - [Replication and binlog index](README.md)

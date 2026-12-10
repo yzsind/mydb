@@ -4667,13 +4667,7 @@ fn eval_const_inner(expr: &Expr) -> Result<Value, QueryError> {
         } => {
             let value = prepared_arithmetic_expr_value(expr, eval_const(expr)?, BinaryOp::Sub)?;
             duplicate_negated_int_div_zero_warning(expr, &value);
-            eval_negate_typed(
-                value,
-                !matches!(
-                    expr.as_ref(),
-                    Expr::Literal(Literal::UInt(_) | Literal::Int(_))
-                ),
-            )
+            eval_negate_typed(value, negate_uses_runtime_integer_domain(expr))
         }
         Expr::Unary {
             op: UnaryOp::Not,
@@ -4846,16 +4840,23 @@ fn eval_const_inner(expr: &Expr) -> Result<Value, QueryError> {
             )?;
             let mut iter = list.iter();
             with_compare_collation(collation_id, || {
-                eval_in_list(value, *negated, || match iter.next() {
-                    Some(item) => bind_binary_comparison_value(
-                        item,
-                        empty_expr_schema(),
-                        collation_id,
-                        eval_const(item)?,
-                    )
-                    .map(Some),
-                    None => Ok(None),
-                })
+                eval_in_list_compared(
+                    value,
+                    *negated,
+                    || match iter.next() {
+                        Some(item) => bind_binary_comparison_value(
+                            item,
+                            empty_expr_schema(),
+                            collation_id,
+                            eval_const(item)?,
+                        )
+                        .map(Some),
+                        None => Ok(None),
+                    },
+                    |left, right, index| {
+                        compare_hexbit_expr_values(expr, &list[index], left, right)
+                    },
+                )
             })
         }
         Expr::Between {
@@ -5064,15 +5065,7 @@ fn eval_expr_legacy_inner(
                 BinaryOp::Sub,
             )?;
             duplicate_negated_int_div_zero_warning(expr, &value);
-            let evaluate = || {
-                eval_negate_typed(
-                    value,
-                    !matches!(
-                        expr.as_ref(),
-                        Expr::Literal(Literal::UInt(_) | Literal::Int(_))
-                    ),
-                )
-            };
+            let evaluate = || eval_negate_typed(value, negate_uses_runtime_integer_domain(expr));
             if table_expr_uses_silent_implicit_string_conversion(expr, table) {
                 with_suppressed_expression_warnings(evaluate)
             } else {
@@ -10713,7 +10706,12 @@ where
         // -- comparison / misc --
         "INTERVAL" | "__INTERVAL_LIST" => {
             expect_min_args(name, args, 2)?;
-            let values = eval_args(args, eval_arg)?;
+            let mut values = eval_args(args, eval_arg)?;
+            for (expr, value) in args.iter().zip(&mut values) {
+                if expr_is_numeric_hexbit_literal(expr) {
+                    *value = coerce_hex_bytes_to_uint(std::mem::replace(value, Value::Null));
+                }
+            }
             if matches!(values[0], Value::Null) {
                 return Ok(Value::Int(-1));
             }
@@ -10753,7 +10751,7 @@ where
         "NAME_CONST" => {
             expect_arg_count(name, args, 2)?;
             // NAME_CONST is a replication/binlog primitive, not a general
-            // aliasing function. MySQL accepts only a constant string name
+            // aliasing function. MySQL accepts only a constant scalar name
             // and a literal value (optionally unary-minus or COLLATE
             // decorated); allowing identifiers or arbitrary functions here
             // changes evaluation order and used to make invalid statements
@@ -12260,20 +12258,25 @@ fn eval_logarithm(x: f64, f: impl FnOnce(f64) -> f64) -> Result<Value, QueryErro
     Ok(Value::Double(f(x)))
 }
 
-fn name_const_literal(expr: &Expr, allow_non_string: bool) -> bool {
+fn name_const_literal(expr: &Expr, value_argument: bool) -> bool {
     match expr {
-        Expr::Literal(literal) => allow_non_string || matches!(literal, Literal::String(_)),
+        Expr::Literal(literal) => value_argument || !matches!(literal, Literal::Null),
         Expr::BoundValue(value) => {
-            allow_non_string
+            value_argument
+                || (value_is_numeric(value) && !value_is_negative_numeric(value))
                 || matches!(
                     value,
                     Value::String(_) | Value::SmallString(_) | Value::Bytes(_)
                 )
         }
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("__TYPED_CONST") => {
+            crate::engine::expr_type::typed_constant_payload(args)
+                .is_ok_and(|value| name_const_literal(value, value_argument))
+        }
         Expr::Unary {
             op: UnaryOp::Neg,
             expr,
-        } if allow_non_string => matches!(
+        } if value_argument => matches!(
             expr.as_ref(),
             Expr::Literal(Literal::Int(_))
                 | Expr::Literal(Literal::UInt(_))
@@ -12291,7 +12294,7 @@ fn name_const_literal(expr: &Expr, allow_non_string: bool) -> bool {
                 || name.eq_ignore_ascii_case("CONVERT_USING") =>
         {
             args.first()
-                .is_some_and(|value| name_const_literal(value, allow_non_string))
+                .is_some_and(|value| name_const_literal(value, value_argument))
         }
         _ => false,
     }
@@ -21943,7 +21946,9 @@ fn expr_collation_checked(
                 return None;
             };
             let collation = crate::charset::default_collation_for_charset(charset).ok()?;
-            let info = crate::charset::resolve_collation(collation).ok()?;
+            let info = crate::charset::resolve_collation(collation)
+                .or_else(|_| crate::charset::resolve_collation(&format!("{charset}_bin")))
+                .ok()?;
             return Some(ExprCollation {
                 charset: info.charset,
                 collation_id: info.id,
@@ -22634,8 +22639,23 @@ where
         let op_val = eval(operand)?;
         for (cond, result) in conditions.iter().zip(results.iter()) {
             let cond_val = eval(cond)?;
+            let converted = ((expr_is_numeric_hexbit_literal(operand)
+                && value_is_numeric(&cond_val))
+                || (expr_is_numeric_hexbit_literal(cond) && value_is_numeric(&op_val)))
+            .then(|| {
+                coerce_binary_literal_operands(
+                    operand,
+                    BinaryOp::Eq,
+                    cond,
+                    op_val.clone(),
+                    cond_val.clone(),
+                )
+            });
+            let (left, right) = converted
+                .as_ref()
+                .map_or((&op_val, &cond_val), |(left, right)| (left, right));
             let collation = aggregate_static_expr_collations(&[operand.as_ref(), cond], "case")?;
-            if with_compare_collation(collation, || compare_case_values(&op_val, &cond_val))?
+            if with_compare_collation(collation, || compare_case_values(left, right))?
                 == Ordering::Equal
             {
                 return eval(result);
@@ -22876,7 +22896,7 @@ fn coerce_year_equality_operands(
 /// Hex/bit literal coercion is shared by constant and schema-bound binary
 /// evaluation. YEAR, collation and diagnostics remain with the caller.
 #[inline]
-fn coerce_binary_literal_operands(
+pub(crate) fn coerce_binary_literal_operands(
     left: &Expr,
     op: BinaryOp,
     right: &Expr,
@@ -22929,6 +22949,29 @@ fn coerce_binary_literal_operands(
         }
     }
     (l, r)
+}
+
+/// Preserve literal provenance without copying ordinary string operands.
+pub(crate) fn compare_hexbit_expr_values(
+    left_expr: &Expr,
+    right_expr: &Expr,
+    left: &Value,
+    right: &Value,
+) -> Result<Option<Ordering>, QueryError> {
+    if (expr_is_numeric_hexbit_literal(left_expr) && value_is_numeric(right))
+        || (expr_is_numeric_hexbit_literal(right_expr) && value_is_numeric(left))
+    {
+        let (left, right) = coerce_binary_literal_operands(
+            left_expr,
+            BinaryOp::Eq,
+            right_expr,
+            left.clone(),
+            right.clone(),
+        );
+        compare_nullable_values(&left, &right)
+    } else {
+        compare_nullable_values(left, right)
+    }
 }
 
 pub(crate) fn coerce_json_boolean_comparison(
@@ -24590,6 +24633,11 @@ pub(crate) fn validate_expr_numeric_operands(
                 let upper = name.to_ascii_uppercase();
                 if xml::is_xml(&upper) {
                     xml::validate(name, args, table)?;
+                }
+                if upper == "GROUP_CONCAT" {
+                    if let Some(Expr::Literal(Literal::HexBytes(bytes))) = args.get(1) {
+                        crate::charset::decode_bytes(connection_charset(), bytes)?;
+                    }
                 }
                 let requires_scalar_numeric = matches!(
                     upper.as_str(),
@@ -26984,6 +27032,13 @@ fn value_is_negative_numeric(value: &Value) -> bool {
 /// so all paths agree on the result type.
 pub(crate) fn eval_negate(value: Value) -> Result<Value, QueryError> {
     eval_negate_typed(value, false)
+}
+
+/// Keep the literal exception before folding erases nested unary syntax.
+pub(crate) fn negate_uses_runtime_integer_domain(expr: &Expr) -> bool {
+    !matches!(expr, Expr::Literal(Literal::Int(_) | Literal::UInt(_)))
+        && !matches!(expr,Expr::Unary {op:UnaryOp::Neg,expr}
+            if matches!(expr.as_ref(),Expr::Literal(Literal::UInt(v)) if *v == (i64::MAX as u64)+1))
 }
 
 /// Typed unary minus. MySQL treats a positive integer token above

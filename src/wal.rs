@@ -146,6 +146,7 @@ pub(crate) const WAL_FRAME_HEADER_LEN: usize = 48;
 thread_local! {
     static WAL_CLEANUP_FAILPOINT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_NEXT_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FAIL_APPEND_COUNT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static DIRECTORY_SYNC_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_WAL_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -2131,7 +2132,16 @@ impl LogManager {
     /// Prune every sealed segment whose `last_lsn` is strictly below
     /// `keep_above_lsn`. Returns the total bytes reclaimed. Archive mode
     /// (if enabled) copies the segments out before deletion.
+    fn ensure_writable_maintenance(&self) -> Result<(), QueryError> {
+        if self.read_only || crate::storage::image_io::immutable_path(&self.dir) {
+            Err(crate::storage::image_io::read_only_error())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn prune_segments_below_lsn(&mut self, keep_above_lsn: u64) -> Result<u64, QueryError> {
+        self.ensure_writable_maintenance()?;
         let (removed, result) = Self::reclaim_segments(
             &self.dir,
             &mut self.archive,
@@ -2160,6 +2170,7 @@ impl LogManager {
     ) -> Result<u64, QueryError> {
         let (dir, mut archive, segments) = {
             let guard = log.lock();
+            guard.ensure_writable_maintenance()?;
             (
                 guard.dir.clone(),
                 ArchiveManager {
@@ -2782,7 +2793,13 @@ impl LogManager {
         administrative: bool,
     ) -> Result<u64, QueryError> {
         #[cfg(test)]
-        if FAIL_NEXT_APPEND.with(|flag| flag.replace(false)) {
+        if FAIL_NEXT_APPEND.with(|flag| flag.replace(false))
+            || FAIL_APPEND_COUNT.with(|count| {
+                let remaining = count.get();
+                count.set(remaining.saturating_sub(1));
+                remaining != 0
+            })
+        {
             return Err(io_err(std::io::Error::other("injected WAL append failure")));
         }
         self.publish_buffered_begin(rec.txn_id)?;
@@ -3833,6 +3850,7 @@ impl LogManager {
         gc_safe_txn_frontier: u64,
         defer_cleanup: bool,
     ) -> Result<(), QueryError> {
+        self.ensure_writable_maintenance()?;
         self.flush_pending_writes()?;
         // Collapse only when the WAL tail is clean: nothing was appended
         // after the CheckpointEnd at `checkpoint_lsn`. (`next_lsn ==
@@ -10403,6 +10421,28 @@ mod tests {
         drop(log);
         let reopened = LogManager::open(dir.path()).unwrap();
         assert_log_state_atomics_match(&reopened);
+    }
+
+    #[test]
+    fn audit1209_checkpoint_and_pruning_refuse_an_immutable_replacement() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let mut log = open_log_with_segment_cap(dir.path(), 2048);
+        append_filler(&mut log, 1, 30);
+        log.flush().unwrap();
+        let before = log.segment_snapshot();
+        let next = log.next_lsn();
+        std::fs::write(
+            dir.path().join("wodenbase-snapshot.id"),
+            b"immutable replacement",
+        )
+        .unwrap();
+        assert!(log.compact_to_checkpoint(next, 50, 100).is_err());
+        assert!(log.prune_segments_below_lsn(u64::MAX).is_err());
+        assert_eq!(log.next_lsn(), next);
+        assert_eq!(log.segment_snapshot().len(), before.len());
+        for segment in before {
+            assert!(segment.path.exists());
+        }
     }
 
     #[test]

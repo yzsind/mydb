@@ -47,7 +47,7 @@ pub(super) use views::{
 };
 mod setop;
 pub(in crate::engine::executor) use setop::{
-    coerce_setop_value, coerce_setop_value_from, set_row_key,
+    coerce_setop_value, coerce_setop_value_from, combine_set_operation_results, set_row_key,
 };
 pub(crate) use setop::{
     combine_buffered_unordered_set_sources_spillable, combine_set_rows_spillable_charged,

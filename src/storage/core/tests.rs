@@ -6,6 +6,36 @@ include!("replication_switchover_tests.rs");
 include!("wal_fault_replay_tests.rs");
 
 #[test]
+fn audit1209_failed_rename_compensation_is_visible_and_recovers() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    {
+        let engine = crate::engine::executor::StorageQueryEngine::open(dir.path()).unwrap();
+        engine
+            .execute("CREATE TABLE a(id INT PRIMARY KEY)")
+            .unwrap();
+        engine.execute("INSERT INTO a VALUES(7)").unwrap();
+        FAIL_NEXT_RENAME_COMPENSATION.with(|flag| flag.set(true));
+        let result = engine.execute("RENAME TABLE a TO moved, absent TO target");
+        FAIL_NEXT_RENAME_COMPENSATION.with(|flag| flag.set(false));
+        let err = result.unwrap_err();
+        assert_eq!(err.code(), 1146, "{err:?}");
+        assert!(!err.followup_errors().is_empty(), "{err:?}");
+        assert!(engine.db_handle().ensure_operational().is_err());
+    }
+    let engine = crate::engine::executor::StorageQueryEngine::open(dir.path()).unwrap();
+    let crate::engine::api::QueryResponse::ResultSet(result) = engine
+        .execute("SELECT id FROM a")
+        .unwrap()
+        .materialize()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, vec![vec![Value::Int(7)]]);
+    assert!(engine.execute("SELECT * FROM moved").is_err());
+}
+
+#[test]
 fn release_audit_20261203_background_purge_skips_restored_candidate() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = open_relaxed_test_db(dir.path());

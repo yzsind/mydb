@@ -95,6 +95,20 @@ results or affected-row counts with MySQL:
 - When several columns in one strict INSERT are invalid, the first reported
   error can differ because expressions are evaluated before row coercion. The
   rejected statement remains atomic.
+- Scalar operand evaluation is not suppressed just because a comparison has
+  a NULL operand, or because IS NULL/COUNT can sometimes infer non-nullability.
+  Invalid JSON paths and arithmetic overflow still raise their normal errors.
+  Use CASE to guard computations that must not execute.
+- Date-only TIMEDIFF operands denote midnight on their calendar dates:
+  `TIMEDIFF('2024-01-01','2023-12-31')` returns `24:00:00`.
+- Unicode comparisons may promote utf8mb3 text and utf8mb4 literals to a common
+  Unicode domain instead of rejecting a supplementary character literal with
+  MySQL error 1267. Persisting four-byte characters in an utf8mb3 column remains
+  invalid. Regular expressions consistently reject mixed binary/text operands
+  with error 3995, including when a numeric subject is converted to text.
+- Error locations and explanatory messages need not use MySQL's exact English
+  wording. JSON argument-type errors use the JSON error family; strict writes
+  of non-finite DOUBLE strings use error 1367. These are explicit rejections.
 - For very large finite DOUBLE values, `ROUND`/`TRUNCATE` preserve the input
   when the requested decimal positions are below its numeric resolution;
   `FORMAT` renders that finite result instead of an intermediate-overflow zero.

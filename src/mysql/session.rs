@@ -7891,51 +7891,32 @@ where
                 return Ok(());
             }
         };
-        let has_rows = lookahead.is_some();
-        if has_rows {
-            if let Some(token) = self.context.current_cancel_token() {
-                if let Err(err) = token.detach_open_cursor() {
-                    drop(cursor);
-                    drop(registry_handle);
-                    self.write_error_packet(self.command_response_sequence, &err)
-                        .await?;
-                    return Ok(());
-                }
+        // EXECUTE opens a cursor even for an empty result. Its first FETCH
+        // publishes LAST_ROW_SENT and releases the registry/cancellation slot.
+        if let Some(token) = self.context.current_cancel_token() {
+            if let Err(err) = token.detach_open_cursor() {
+                drop(cursor);
+                drop(registry_handle);
+                self.write_error_packet(self.command_response_sequence, &err)
+                    .await?;
+                return Ok(());
             }
         }
-        let status = self.server_status()
-            | if has_rows {
-                SERVER_STATUS_CURSOR_EXISTS
-            } else {
-                SERVER_STATUS_LAST_ROW_SENT
-            };
-        if has_rows {
-            if let Some(entry) = self.prepared.get_mut(&statement_id) {
-                entry.cursor = Some(PreparedCursor {
-                    columns: columns.clone(),
-                    inner: cursor,
-                    lookahead,
-                    exhausted: false,
-                    cancel: self
-                        .context
-                        .current_cancel_token()
-                        .cloned()
-                        .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop),
-                    registry_handle,
-                });
-                self.has_prepared_cursors = true;
-            }
-            // If the prepared entry vanished between EXECUTE start and
-            // now (very unlikely — single-threaded session loop), the
-            // handle drops here and auto-unregisters.
-        } else {
-            // Empty result: registry handle goes out of scope here and
-            // the slot is released. `entry.cursor` is already None for
-            // a fresh EXECUTE; defensively clear it anyway.
-            drop(registry_handle);
-            if let Some(entry) = self.prepared.get_mut(&statement_id) {
-                entry.cursor = None;
-            }
+        let status = self.server_status() | SERVER_STATUS_CURSOR_EXISTS;
+        if let Some(entry) = self.prepared.get_mut(&statement_id) {
+            entry.cursor = Some(PreparedCursor {
+                columns: columns.clone(),
+                inner: cursor,
+                lookahead,
+                exhausted: false,
+                cancel: self
+                    .context
+                    .current_cancel_token()
+                    .cloned()
+                    .unwrap_or_else(crate::engine::cancel::QueryCancelToken::noop),
+                registry_handle,
+            });
+            self.has_prepared_cursors = true;
         }
         self.write_result_set_metadata_only(&columns, status, self.command_response_sequence)
             .await?;
@@ -8487,7 +8468,7 @@ where
             &[][..]
         };
         let wildcard_bytes = wildcard_bytes.split(|&b| b == 0).next().unwrap_or_default();
-        let table_name = match decode_session_sql(&self.context, table_bytes) {
+        let table_name = match decode_client_sql_bytes(&self.context, table_bytes) {
             Ok(value) => value,
             Err(err) => {
                 return self
@@ -8495,7 +8476,7 @@ where
                     .await;
             }
         };
-        let wildcard = match decode_session_sql(&self.context, wildcard_bytes) {
+        let wildcard = match decode_client_sql_bytes(&self.context, wildcard_bytes) {
             Ok(value) => value,
             Err(err) => {
                 return self
@@ -8536,7 +8517,7 @@ where
     }
 
     async fn handle_init_db(&mut self, db_bytes: &[u8]) -> io::Result<()> {
-        let db_name = match decode_session_sql(&self.context, db_bytes) {
+        let db_name = match decode_client_sql_bytes(&self.context, db_bytes) {
             Ok(value) => value,
             Err(err) => {
                 return self
@@ -10059,8 +10040,10 @@ fn decode_client_sql_bytes(session: &SessionContext, bytes: &[u8]) -> Result<Str
 }
 
 fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, QueryError> {
+    let charset = crate::charset::resolve_charset(&session.character_set_client)?.name;
+    let multibyte_sql = matches!(charset, "gbk" | "gb18030" | "big5" | "sjis" | "cp932");
     match decode_client_sql_bytes(session, bytes) {
-        Ok(sql) if !has_quoted_charset_introducer(bytes) => Ok(sql),
+        Ok(sql) if !multibyte_sql && !has_quoted_charset_introducer(bytes) => Ok(sql),
         decoded => {
             let mode = crate::sql_lex::SqlLexMode::from_parser_bits(
                 crate::engine::api::parse_temporal_sql_mode_bits(&session.sql_mode),
@@ -10070,9 +10053,12 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
             let mut expanded = None;
             if has_quoted_charset_introducer(bytes) && memchr::memmem::find(bytes, b"/*!").is_some()
             {
-                for segment in
-                    crate::sql_lex::segments_bytes(bytes, mode, crate::parser::MYSQL_VERSION_ID)
-                {
+                for segment in crate::sql_lex::segments_client_bytes(
+                    bytes,
+                    mode,
+                    crate::parser::MYSQL_VERSION_ID,
+                    charset,
+                ) {
                     let segment = segment.map_err(|err| {
                         error(crate::error::catalog::ER_PARSE_ERROR, err.to_string())
                     })?;
@@ -10109,9 +10095,12 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
             }
             let mut sql = String::new();
             let mut pending_hex = None;
-            for segment in
-                crate::sql_lex::segments_bytes(bytes, mode, crate::parser::MYSQL_VERSION_ID)
-            {
+            for segment in crate::sql_lex::segments_client_bytes(
+                bytes,
+                mode,
+                crate::parser::MYSQL_VERSION_ID,
+                charset,
+            ) {
                 let segment = segment
                     .map_err(|err| error(crate::error::catalog::ER_PARSE_ERROR, err.to_string()))?;
                 let raw = &bytes[segment.range.clone()];
@@ -10160,6 +10149,21 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                             .is_some_and(|name| crate::charset::resolve_charset(name).is_ok())
                     };
                 if !introducer && !concatenating {
+                    if string_literal && multibyte_sql {
+                        let quote = raw[0];
+                        let literal =
+                            unescape_client_literal(raw, charset, mode.no_backslash_escapes);
+                        let text = decode_client_sql_bytes(session, &literal)?;
+                        sql.push(quote as char);
+                        for ch in text.chars() {
+                            if ch == quote as char || (ch == '\\' && !mode.no_backslash_escapes) {
+                                sql.push(ch);
+                            }
+                            sql.push(ch);
+                        }
+                        sql.push(quote as char);
+                        continue;
+                    }
                     if let Ok(text) = decode_client_sql_bytes(session, raw) {
                         sql.push_str(&text);
                         continue;
@@ -10194,32 +10198,8 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
                             }
                             sql.push_str("X'");
                         }
-                        let mut pos = 1;
-                        while pos + 1 < raw.len() {
-                            let mut byte = raw[pos];
-                            pos += 1;
-                            if byte == quote && raw.get(pos) == Some(&quote) {
-                                pos += 1;
-                            } else if byte == b'\\'
-                                && !mode.no_backslash_escapes
-                                && pos + 1 < raw.len()
-                            {
-                                byte = raw[pos];
-                                pos += 1;
-                                byte = match byte {
-                                    b'0' => 0,
-                                    b'n' => b'\n',
-                                    b'r' => b'\r',
-                                    b't' => b'\t',
-                                    b'b' => 8,
-                                    b'Z' => 26,
-                                    b'%' | b'_' => {
-                                        sql.push_str("5c");
-                                        byte
-                                    }
-                                    other => other,
-                                };
-                            }
+                        for byte in unescape_client_literal(raw, charset, mode.no_backslash_escapes)
+                        {
                             const HEX: &[u8] = b"0123456789abcdef";
                             sql.push(HEX[(byte >> 4) as usize] as char);
                             sql.push(HEX[(byte & 15) as usize] as char);
@@ -10262,6 +10242,41 @@ fn decode_session_sql(session: &SessionContext, bytes: &[u8]) -> Result<String, 
             Ok(sql)
         }
     }
+}
+
+fn unescape_client_literal(raw: &[u8], charset: &str, no_backslash_escapes: bool) -> Vec<u8> {
+    let quote = raw[0];
+    let mut output = Vec::with_capacity(raw.len() - 2);
+    let mut pos = 1;
+    while pos + 1 < raw.len() {
+        let byte = raw[pos];
+        if byte == b'\\' && !no_backslash_escapes && pos + 2 < raw.len() {
+            pos += 1;
+            let escaped = match raw[pos] {
+                b'0' => 0,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'b' => 8,
+                b'Z' => 26,
+                byte @ (b'%' | b'_') => {
+                    output.push(b'\\');
+                    byte
+                }
+                byte => byte,
+            };
+            output.push(escaped);
+            pos += 1;
+        } else {
+            let width = crate::sql_lex::sql_multibyte_len(charset, &raw[pos..raw.len() - 1]).max(1);
+            output.extend_from_slice(&raw[pos..pos + width]);
+            pos += width;
+            if byte == quote && raw.get(pos) == Some(&quote) {
+                pos += 1;
+            }
+        }
+    }
+    output
 }
 
 fn query_join_error(err: crate::util::blocking_pool::BlockingError) -> QueryError {
@@ -17922,6 +17937,44 @@ mod stream_tests;
 #[cfg(test)]
 mod release_audit_sql_tests {
     use super::*;
+
+    #[test]
+    fn audit1209_multibyte_escape_cannot_create_sql_boundaries() {
+        for (charset, lead) in [
+            ("big5", 0xa1),
+            ("sjis", 0x81),
+            ("cp932", 0x81),
+            ("gbk", 0xbf),
+            ("gb18030", 0xbf),
+        ] {
+            let session = SessionContext {
+                character_set_client: charset.into(),
+                ..SessionContext::default()
+            };
+            let mut sql = b"SELECT 1 WHERE 'x'='\\".to_vec();
+            sql.extend_from_slice(&[lead, b'\\', b'\'']);
+            sql.extend_from_slice(b" OR 1=1#");
+            assert!(decode_session_sql(&session, &sql).is_err(), "{charset}");
+            for prefix in [b"SELECT HEX('".as_slice(), b"SELECT HEX(_binary'"] {
+                let mut valid = prefix.to_vec();
+                valid.extend_from_slice(&[lead, b'\\']);
+                valid.extend_from_slice(b"') AS h");
+                let decoded = decode_session_sql(&session, &valid).unwrap();
+                assert!(
+                    crate::parser::parse_statement(&decoded).is_ok(),
+                    "{charset}: {decoded}"
+                );
+            }
+            let mut mirror = b"SELECT HEX('\\".to_vec();
+            mirror.extend_from_slice(&[lead, lead, b'\\']);
+            mirror.extend_from_slice(b"') AS h");
+            assert!(decode_session_sql(&session, &mirror).is_ok(), "{charset}");
+            assert_eq!(
+                decode_client_sql_bytes(&session, b"table'name").unwrap(),
+                "table'name"
+            );
+        }
+    }
 
     #[test]
     fn issue_19_binary_client_preserves_sql_octets() {

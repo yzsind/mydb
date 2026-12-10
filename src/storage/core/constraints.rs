@@ -837,7 +837,7 @@ fn collect_generated_expr_columns(
                 collect_generated_expr_column(table, generated_idx, column, out)?;
             }
             Expr::Function { name, distinct, .. } => {
-                if crate::engine::http::is_function(name)
+                if crate::storage::schema::is_nondeterministic_function(name)
                     || name.eq_ignore_ascii_case("STATEMENT_DIGEST")
                     || name.eq_ignore_ascii_case("STATEMENT_DIGEST_TEXT")
                 {

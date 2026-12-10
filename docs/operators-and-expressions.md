@@ -246,6 +246,18 @@ SELECT 2 NOT IN (1, NULL);  -- NULL
 If the business requires ignoring nulls, add an explicit `WHERE key IS NOT NULL` to the
 subquery, or rewrite it as `NOT EXISTS` with the intended null semantics.
 
+Hex/bit literals projected directly by an `IN` subquery retain their integer
+meaning when compared with a numeric operand. This also applies to individual
+`UNION` branches and corresponding fields of row comparisons. A binary column
+read from a derived table or CTE retains its string domain; selecting it with
+`*` does not restore literal semantics.
+
+```sql
+SELECT 5 IN (SELECT b'101' UNION SELECT 7);           -- 1
+SELECT (1, 5) IN (SELECT 1, b'101');                 -- 1
+SELECT 5 IN (SELECT * FROM (SELECT b'101' AS v) d);  -- 0
+```
+
 ### 6.4 `LIKE` and Regular Expressions
 
 ```sql
