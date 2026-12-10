@@ -13,6 +13,30 @@ fn owned_result(response: QueryResponse) -> crate::engine::api::ResultSet {
 }
 
 #[test]
+fn range_index_coverage_memo_rechecks_domains_before_reuse() {
+    use std::sync::atomic::AtomicU64;
+
+    let memo = AtomicU64::new(0);
+    for (value, expected, must_check) in [
+        (Value::Int(4), true, true),
+        (Value::Int(7), true, false),
+        (Value::UInt(u64::MAX), false, true),
+        (Value::Null, false, true),
+        (Value::Int(6), true, true),
+    ] {
+        let mut checked = false;
+        let covered = crate::engine::params::with_params_slice(&[value], || {
+            super::super::memoized_index_coverage(&memo, || {
+                checked = true;
+                expected
+            })
+        });
+        assert_eq!(covered, expected);
+        assert_eq!(checked, must_check);
+    }
+}
+
+#[test]
 fn exact_small_primary_range_reuses_plan_across_range_selectivity_tiers() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let engine = open_test_engine(dir.path());

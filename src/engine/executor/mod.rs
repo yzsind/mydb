@@ -4022,7 +4022,10 @@ impl QueryEngine for StorageQueryEngine {
             table.has_table_function()
                 || self
                     .db
-                    .read_table_requires_worker(&qualify_table_name(session, &table.name))
+                    .read_table_requires_worker(&qualification::table_lookup_key(
+                        session,
+                        &table.name,
+                    ))
         })
     }
     fn sql_may_call_http(&self, sql: &str) -> bool {
@@ -5555,8 +5558,8 @@ impl QueryEngine for StorageQueryEngine {
                 return Some(Err(error));
             }
         }
-        // The protocol holds admission through the response, including writes
-        // that park on a slow client.
+        // The protocol owns the permit until it starts response handling or
+        // hands the same admission to a retry.
         *permit = workload.take_inline_permit();
         Some(result)
     }
@@ -5955,11 +5958,8 @@ impl StorageQueryEngine {
         )
     }
 
-    /// Execute a validated, memoized prepared read plan with the same
-    /// diagnostics / cancel / logging wrapper as the legacy path, but
-    /// borrowing the cached AST + plan (no clone) and the session
-    /// immutably (no `session.clone()`). Parameters bind late through the
-    /// thread-local context installed here.
+    /// Check statement eligibility and bind-time LIMIT/OFFSET errors before
+    /// selecting a prepared read plan.
     fn prepared_select_preflight(
         &self,
         session: &SessionContext,
@@ -6014,6 +6014,8 @@ impl StorageQueryEngine {
         self.run_admitted_prepared_select(session, rp, sql, params, &workload)
     }
 
+    /// Run the memo under either queued or immediate admission, using the
+    /// same diagnostics, cancellation and logging scope for both.
     fn run_admitted_prepared_select(
         &self,
         session: &mut SessionContext,

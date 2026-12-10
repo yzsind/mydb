@@ -2254,8 +2254,9 @@ pub trait QueryEngine: Send + Sync + 'static {
     }
 
     /// Try a ready SELECT on the caller's thread with an immediate CPU grant.
-    /// A miss leaves admission to the ordinary protocol path. The caller
-    /// retains any permit through response delivery and pre-execution retries.
+    /// A miss leaves admission to the ordinary protocol path. A handled
+    /// attempt returns its permit for response handling or a pre-execution
+    /// retry under the same admission.
     fn try_execute_prepared_select_inline(
         &self,
         _session: &mut SessionContext,

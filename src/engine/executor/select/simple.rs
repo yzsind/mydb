@@ -2389,12 +2389,23 @@ pub(super) fn simple_scan_source(
     txn: TxnView,
     plan: &PhysicalPlan,
 ) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
+    simple_scan_source_with_coverage(db, txn, plan, None)
+}
+
+fn simple_scan_source_with_coverage(
+    db: &Arc<Database>,
+    txn: TxnView,
+    plan: &PhysicalPlan,
+    coverage: Option<&AtomicU64>,
+) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
     match plan {
         PhysicalPlan::Limit { input, .. }
         | PhysicalPlan::Projection { input, .. }
         | PhysicalPlan::Sort { input, .. }
         | PhysicalPlan::StreamingDistinct { input, .. }
-        | PhysicalPlan::HashAggregate { input, .. } => simple_scan_source(db, txn, input),
+        | PhysicalPlan::HashAggregate { input, .. } => {
+            simple_scan_source_with_coverage(db, txn, input, coverage)
+        }
         PhysicalPlan::ParallelHashAggregate {
             input,
             group_by,
@@ -2406,7 +2417,7 @@ pub(super) fn simple_scan_source(
                 crate::engine::executor::vec::DEFAULT_BATCH_ROWS,
             )? =>
         {
-            simple_scan_source(db, txn, input)
+            simple_scan_source_with_coverage(db, txn, input, coverage)
         }
         PhysicalPlan::SeqScan { table, filter, .. } => {
             if crate::storage::rowid::query_column_index(&table.schema).is_some() {
@@ -2516,11 +2527,20 @@ pub(super) fn simple_scan_source(
                 {
                     return Some(expr.clone());
                 }
-                let access = EngineIndexAccess::Range {
-                    low: low.clone(),
-                    high: high.clone(),
+                let check = || {
+                    crate::planner::index_residual::all_covered(
+                        expr,
+                        &table.schema,
+                        index,
+                        low.as_ref(),
+                        high.as_ref(),
+                    )
                 };
-                index_access_residual_filter(&table.schema, index, &access, expr)
+                let covered = match coverage {
+                    Some(memo) => memoized_index_coverage(memo, check),
+                    None => check(),
+                };
+                (!covered).then(|| expr.clone())
             });
             Ok(Some((table.clone(), Some(ids), residual_filter)))
         }
@@ -3173,6 +3193,7 @@ pub(crate) struct CompactRangeRecipe {
     order_by: Vec<OrderBy>,
     distinct: bool,
     filter: Option<Expr>,
+    range_coverage: AtomicU64,
     columns: Arc<[Column]>,
     without_filter: CompactRangeInput,
     with_filter: Option<CompactRangeInput>,
@@ -3532,6 +3553,7 @@ pub(crate) fn compile_compact_range_recipe(
         order_by: stmt.order_by.clone(),
         distinct: stmt.distinct,
         filter: filter.cloned(),
+        range_coverage: AtomicU64::new(0),
         columns,
         without_filter,
         with_filter,
@@ -3789,7 +3811,9 @@ pub(crate) fn execute_compact_range_recipe(
     if recipe.ordered_limit {
         return execute_compact_ordered_limit(db, txn, stmt, plan, recipe);
     }
-    let Some(source) = simple_scan_source(db, txn, plan)? else {
+    let Some(source) =
+        simple_scan_source_with_coverage(db, txn, plan, Some(&recipe.range_coverage))?
+    else {
         return Ok(None);
     };
     let input = match &source.2 {
