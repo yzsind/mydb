@@ -492,10 +492,19 @@ pub(super) fn memo_matches_execution(
     params: &[crate::types::Value],
     selectivity: &mut Option<String>,
 ) -> bool {
+    memo_is_current(db, memo, current_epoch, session)
+        && current_parameter_signature_matches(db, memo, params, selectivity)
+}
+
+pub(super) fn memo_is_current(
+    db: &Database,
+    memo: &PreparedSelectMemo,
+    current_epoch: u64,
+    session: &SessionContext,
+) -> bool {
     !memo.compiled.replan_partial_indexes
         && memo.semantics.matches_session(db, session)
         && memo_catalog_is_valid(db, memo, current_epoch)
-        && current_parameter_signature_matches(db, memo, params, selectivity)
 }
 
 /// The signature `memo` would record for `params`. The selectivity tier is

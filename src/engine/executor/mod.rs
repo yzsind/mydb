@@ -5396,6 +5396,18 @@ impl QueryEngine for StorageQueryEngine {
         // Resolve the memo: reuse a still-valid plan, recompile a stale one,
         // compile an unclassified one, short-circuit a known-ineligible one.
         let (reusable, workload_adopted) = match &*state {
+            // The protocol has just computed the selectivity for these
+            // exact bindings. Recheck live dependencies after admission,
+            // then reuse that result without walking the predicate again.
+            PreparedSelectMemoState::Ready(rp)
+                if session.workload_external
+                    && session.workload.as_ref().is_some_and(|execution| {
+                        execution.matches_select_bindings(&self.db, sql, rp, params)
+                    })
+                    && compiled_select::memo_is_current(&self.db, rp, current_epoch, session) =>
+            {
+                (Some(Arc::clone(rp)), false)
+            }
             PreparedSelectMemoState::Ready(rp) => (
                 compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params),
                 false,
@@ -5432,7 +5444,10 @@ impl QueryEngine for StorageQueryEngine {
                     self.db.record_prepared_plan_reuse();
                 }
                 let rp = reusable.expect("checked above");
-                *state = PreparedSelectMemoState::Ready(Arc::clone(&rp));
+                if !matches!(state, PreparedSelectMemoState::Ready(active) if Arc::ptr_eq(active, &rp))
+                {
+                    *state = PreparedSelectMemoState::Ready(Arc::clone(&rp));
+                }
                 rp
             }
             _ => {

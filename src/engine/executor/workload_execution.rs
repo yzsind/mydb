@@ -13,6 +13,7 @@ pub struct PreparedExecution {
     pub(crate) sql: String,
     pub(crate) original_source: parking_lot::Mutex<Option<Arc<Statement>>>,
     pub(crate) select: Option<Arc<crate::engine::api::PreparedSelectMemo>>,
+    select_bindings: Option<SelectAdmissionBindings>,
     pub(crate) uncached: Option<(
         Arc<crate::engine::api::PreparedSelectTemplate>,
         Arc<crate::engine::cache::CompiledSelectPlan>,
@@ -27,6 +28,47 @@ pub struct PreparedExecution {
 }
 
 #[derive(Debug)]
+struct SelectAdmissionBindings {
+    catalog_epoch: u64,
+    // Encodes both the value and its signed/unsigned SQL domain.
+    integers: smallvec::SmallVec<[i128; 4]>,
+}
+
+impl SelectAdmissionBindings {
+    fn integer(value: &Value) -> Option<i128> {
+        match value {
+            Value::Int(value) => Some(i128::from(*value)),
+            Value::UInt(value) => Some((1_i128 << 64) + i128::from(*value)),
+            _ => None,
+        }
+    }
+
+    fn capture(catalog_epoch: u64, params: &[Value]) -> Option<Self> {
+        let mut integers = smallvec::SmallVec::new();
+        if params.len() > integers.inline_size() {
+            return None;
+        }
+        for value in params {
+            integers.push(Self::integer(value)?);
+        }
+        Some(Self {
+            catalog_epoch,
+            integers,
+        })
+    }
+
+    fn matches(&self, db: &Database, params: &[Value]) -> bool {
+        self.catalog_epoch == db.catalog_publication_epoch()
+            && self.integers.len() == params.len()
+            && self
+                .integers
+                .iter()
+                .zip(params)
+                .all(|(&retained, value)| Self::integer(value) == Some(retained))
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct PrepareMemo {
     source: Arc<Statement>,
     select: Arc<crate::engine::api::PreparedSelectMemo>,
@@ -37,6 +79,22 @@ pub(crate) struct PrepareMemo {
 }
 
 impl PreparedExecution {
+    pub(super) fn matches_select_bindings(
+        &self,
+        db: &Database,
+        sql: &str,
+        memo: &Arc<crate::engine::api::PreparedSelectMemo>,
+        params: &[Value],
+    ) -> bool {
+        self.select_bindings.as_ref().is_some_and(|bindings| {
+            self.select
+                .as_ref()
+                .is_some_and(|select| Arc::ptr_eq(select, memo))
+                && self.sql == sql
+                && bindings.matches(db, params)
+        })
+    }
+
     pub fn is_current(&self, engine: &StorageQueryEngine) -> bool {
         // Fallbacks retain no executable access path. The ordinary dispatcher
         // binds them after admission; their own DDL cache invalidation must
@@ -128,6 +186,9 @@ impl StorageQueryEngine {
         let Some(cost) = memo.workload_cost else {
             return Ok(None);
         };
+        // Stamp before validation. A catalog publication between admission
+        // and execution must force a fresh parameter selectivity check.
+        let catalog_epoch = self.db.catalog_publication_epoch();
         if !workload::config().enabled
             || transaction_progress(session)
             || !self.plan_cache_enabled
@@ -149,8 +210,13 @@ impl StorageQueryEngine {
         }
         // Retain the handle's validated plan and dependencies through admission.
         // Execution still validates the plan and acquires its metadata locks.
-        self.workload_envelope(session, sql, Some(cost), None, Some(Arc::clone(memo)))
-            .map(Some)
+        let mut prepared =
+            self.workload_envelope(session, sql, Some(cost), None, Some(Arc::clone(memo)))?;
+        if memo.selectivity_vector_dependency.get() == Some(&false) {
+            Arc::get_mut(&mut prepared).unwrap().select_bindings =
+                SelectAdmissionBindings::capture(catalog_epoch, params);
+        }
+        Ok(Some(prepared))
     }
 
     pub(super) fn try_prepare_workload_from_locking_memo(
@@ -447,6 +513,7 @@ impl StorageQueryEngine {
                         value.sql.reserve_exact(sql.len());
                         value.sql.push_str(sql);
                         value.select = select;
+                        value.select_bindings = None;
                         value.uncached = None;
                         value.deps = Vec::new();
                         value._deps_charge = None;
@@ -478,6 +545,7 @@ impl StorageQueryEngine {
             sql: sql.to_owned(),
             original_source: parking_lot::Mutex::new(None),
             select,
+            select_bindings: None,
             uncached: None,
             epoch,
             cbo_epoch,
@@ -807,6 +875,7 @@ impl StorageQueryEngine {
                     .then(|| Arc::clone(&source)),
             ),
             select: memo,
+            select_bindings: None,
             uncached,
             epoch: self.plan_cache.current_epoch(),
             cbo_epoch: crate::engine::cbo::cbo_epoch(),

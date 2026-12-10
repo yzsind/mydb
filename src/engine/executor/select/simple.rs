@@ -3804,10 +3804,29 @@ pub(crate) fn execute_compact_range_recipe(
     // Expression programs retain placeholders and bind them at execution.
     // Type-dependent coercion still gets a fresh program when a handle changes
     // its parameter domains, rather than reusing the initial typed binding.
+    // The caller already proves this range fits one batch. Keep the program
+    // for that whole batch instead of recompiling after an arbitrary row cap.
     let reusable_filter = input.predicate.as_ref().filter(|_| {
-        source.1.as_ref().is_some_and(|ids| ids.len() <= 16)
-            && input.parameter_types
-                == crate::engine::expr_type::current_parameter_type_fingerprint()
+        input.parameter_types == crate::engine::expr_type::current_parameter_type_fingerprint()
+    });
+    // Bind exact integer bounds once per execution. Larger ranges must not
+    // recompile a parameter-independent program or resolve the same bounds
+    // for every row. Other domains retain the expression coercion oracle.
+    let integer_between = reusable_filter.and_then(|program| {
+        let (slot, negated) = program.as_column_between_shape()?;
+        if !source.0.schema.columns[input.columns[slot]]
+            .data_type
+            .is_integer()
+        {
+            return None;
+        }
+        let (low, high) = program.column_between_bounds()?;
+        Some((
+            slot,
+            negated,
+            integer_range_operand(&low)?,
+            integer_range_operand(&high)?,
+        ))
     });
     let filter = match (&source.2, &input.schema) {
         (Some(_), Some(_)) if reusable_filter.is_some() => None,
@@ -3836,7 +3855,13 @@ pub(crate) fn execute_compact_range_recipe(
     let mut rows = Vec::with_capacity(pairs.len());
     let mut scratch = crate::engine::expr_program::EvalScratch::default();
     for (_, values) in pairs {
-        let accepted = if let Some(program) = reusable_filter {
+        let integer_result = integer_between.and_then(|(slot, negated, low, high)| {
+            integer_range_operand(&values[slot])
+                .map(|value| (value >= low && value <= high) != negated)
+        });
+        let accepted = if let Some(accepted) = integer_result {
+            accepted
+        } else if let Some(program) = reusable_filter {
             eval_compact_range_predicate(program, &values, &mut scratch)?
         } else {
             filter

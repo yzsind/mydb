@@ -363,6 +363,58 @@ fn workload_reuses_active_prepared_select_memo_until_its_dependencies_change() {
 }
 
 #[test]
+fn admitted_range_selectivity_is_scoped_to_exact_bindings_and_catalog() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE bindings(id BIGINT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO bindings VALUES (1,10),(2,20),(3,30)")
+        .unwrap();
+    engine.execute("ANALYZE TABLE bindings").unwrap();
+    let mut session = SessionContext::default();
+    let sql = "SELECT v FROM bindings WHERE id BETWEEN ? AND ?";
+    let parsed = engine.prepare_cached(&mut session, sql, 2).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    let params = [Value::Int(1), Value::Int(2)];
+    engine
+        .execute_prepared_select(&mut session, &mut state, &parsed, sql, &params)
+        .unwrap()
+        .unwrap();
+    let crate::engine::api::PreparedSelectMemoState::Ready(memo) = &state else {
+        panic!("expected prepared range memo");
+    };
+    let memo = Arc::clone(memo);
+    let execution = engine
+        .try_prepare_execution_from_select_memo(&mut session, sql, &params, &memo)
+        .unwrap()
+        .unwrap();
+    assert!(execution.matches_select_bindings(&engine.db, sql, &memo, &params));
+    for changed in [
+        [Value::Int(2), Value::Int(3)],
+        [Value::UInt(1), Value::Int(2)],
+        [Value::Null, Value::Int(2)],
+    ] {
+        assert!(!execution.matches_select_bindings(&engine.db, sql, &memo, &changed));
+    }
+    session.workload_external = true;
+    session.workload = Some(Arc::clone(&execution));
+    let result = engine
+        .execute_prepared_select(&mut session, &mut state, &parsed, sql, &params)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rows_of(result),
+        vec![vec![Value::Int(10)], vec![Value::Int(20)]]
+    );
+    engine
+        .execute("ALTER TABLE bindings ADD COLUMN extra INT")
+        .unwrap();
+    assert!(!execution.matches_select_bindings(&engine.db, sql, &memo, &params));
+}
+
+#[test]
 fn workload_simple_session_assignments_are_high_without_planning() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
