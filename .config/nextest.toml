@@ -24,6 +24,22 @@ test-threads = 16
 filter = "all()"
 setup = "wodenbase-test-seed"
 
+# Wall-clock performance assertions need uncontended nextest process slots.
+# Preserve the speedup threshold while avoiding a vector/row timing comparison
+# across different bursts of internally parallel fixtures.
+# Projection cancellation also asserts wall-clock latency after closing a stream.
+# Mixed vector/scalar late-writer convergence must finish inside the unchanged
+# 100ms publication budget; concurrent persistence fixtures can consume it.
+# The decided-commit maintenance fixture also pauses a writer during that
+# budget, so unrelated scheduling and I/O must not consume its remaining time.
+# Run exclusive fixtures before ordinary work. A pending all-slot reservation
+# in the middle of the queue prevents short fixtures from filling free slots
+# while earlier long-running tests drain.
+[[profile.default.overrides]]
+filter = 'test(b14_vec_like_kernel_beats_row_oracle_release) | test(parallel_projection_matches_serial_and_releases_workers_on_close) | test(vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers) | test(vector_online_ddl_waits_for_decided_commit_maintenance_and_preserves_old_snapshot)'
+priority = 100
+threads-required = "num-test-threads"
+
 [[profile.default.overrides]]
 filter = 'test(quantized_hnsw_parallel_paged_image_survives_restart_and_dml)'
 test-group = 'parallel-vector-builds'
@@ -78,6 +94,13 @@ threads-required = 5
 filter = 'test(/(partition_check_spills_and_maintenance_releases_memory|high_ndv_count_topn_single_scan_matches_full_aggregate|integer_count_topk_|stats_proven_count_topk_is_exact_for_string_and_integer_keys|online_type_copy_vector_generations_allow_tail_writes|optimize_online_reclaims_heap_indexes_lob_and_reopens|online_type_copy_matches_exclusive_across_types|online_fk_parallel_ranges_match_serial_and_respect_memory_budget|partition_online_reorg_replays_cross_leaf_writes_and_rollback|mixed_primitive_and_string_dictionaries_align_exactly_across_workers|composite_constant_frequency_caps_correlated_estimates|selective_composite_join_considers_multi_lookup_inner)/)'
 priority = 90
 
+# Start independent long computations before the short default-priority work.
+# Starting one corpus shard early prepares the private image before its peers
+# need it, avoiding occupied process slots waiting on the preparation lock.
+[[profile.default.overrides]]
+filter = 'test(engine::executor::tests::differential_corpus::tpcds_1) | test(compressed_native_scan_matches_reconstruction_oracle_and_snapshot) | test(lazy_collation_comparison_matches_materialized_keys) | test(prime_pp1_expands_without_exhausting_redundant_starts)'
+priority = 90
+
 # Exhaustive distance checks should not become a serial tail.
 [[profile.default.overrides]]
 filter = 'test(engine::vector::centroids::tests::assignment_matches_exact_nearest_within_rounding)'
@@ -87,10 +110,10 @@ priority = 20
 filter = 'test(/storage::core::vector_page_tests::/)'
 priority = 80
 
-# Bulk-load and vector datatype/quantization matrices are among the slowest
-# CI fixtures. Start the whole categories early to avoid a long serial tail.
+# Bulk-load and vector datatype, quantization and online-DDL matrices are among
+# the slowest CI fixtures. Start them early to avoid a long serial tail.
 [[profile.default.overrides]]
-filter = 'test(/engine::executor::(load_data::tests|tests::(vector_datatypes|vector_quantization))::/)'
+filter = 'test(/engine::executor::(load_data::tests|tests::(vector_datatypes|vector_quantization|vector_online_ddl))::/)'
 priority = 80
 
 # Each per-function compatibility test opens an isolated engine. Limit the
@@ -106,18 +129,6 @@ test-group = 'persistence'
 # Start bounded durable work early so short tests fill the remaining slots
 # instead of leaving an I/O-only tail after all other categories finish.
 priority = 10
-
-# Wall-clock performance assertions need uncontended nextest process slots.
-# Preserve the speedup threshold while avoiding a vector/row timing comparison
-# across different bursts of internally parallel fixtures.
-# Projection cancellation also asserts wall-clock latency after closing a stream.
-# Mixed vector/scalar late-writer convergence must finish inside the unchanged
-# 100ms publication budget; concurrent persistence fixtures can consume it.
-# The decided-commit maintenance fixture also pauses a writer during that
-# budget, so unrelated scheduling and I/O must not consume its remaining time.
-[[profile.default.overrides]]
-filter = 'test(b14_vec_like_kernel_beats_row_oracle_release) | test(parallel_projection_matches_serial_and_releases_workers_on_close) | test(vector_online_ddl_mixed_indexes_converge_with_repeated_late_writers) | test(vector_online_ddl_waits_for_decided_commit_maintenance_and_preserves_old_snapshot)'
-threads-required = "num-test-threads"
 
 # Inherit the bounded default concurrency, setup, resource groups, priorities
 # and exclusive timing tests. Stop stalled CI tests and retain their results.
