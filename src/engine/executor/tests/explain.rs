@@ -851,7 +851,7 @@ fn date_format_predicate_rewrites_to_indexable_range() {
     let QueryResponse::ResultSet(explain) = engine
         .execute(
             "EXPLAIN SELECT id FROM date_format_filter AS l \
-             WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= '2026-11-01' \
+             WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= STR_TO_DATE('2026-11-01', '%Y-%m-%d') \
              ORDER BY id",
         )
         .unwrap()
@@ -865,7 +865,7 @@ fn date_format_predicate_rewrites_to_indexable_range() {
         engine
             .execute(
                 "SELECT id FROM date_format_filter AS l \
-                 WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= '2026-11-01' \
+                 WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= STR_TO_DATE('2026-11-01', '%Y-%m-%d') \
                  ORDER BY id",
             )
             .unwrap(),

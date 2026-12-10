@@ -26936,6 +26936,7 @@ fn integer_literal(expr: &Expr) -> Option<i64> {
 }
 
 pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
+    rewrite_isnull_predicates(select);
     rewrite_date_format_predicates(db, select);
     rewrite_not_null_temporal_is_null_in_where(db, select);
     if let Some(e) = select.selection.take() {
@@ -26971,6 +26972,49 @@ pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
     // information.
     if decorrelate_enabled() {
         rewrite_subqueries_to_semi_anti(db, select);
+    }
+}
+
+/// Turn boolean `ISNULL(x)` / `NOT ISNULL(x)` predicates into the native
+/// `IS NULL` / `IS NOT NULL` forms before the regular predicate normalizer
+/// runs. This exposes the null test to index/zone-map analysis and avoids
+/// evaluating a scalar function for every joined row.
+fn rewrite_isnull_predicates(select: &mut Select) {
+    let Some(selection) = select.selection.take() else {
+        return;
+    };
+    select.selection = Some(rewrite_isnull_expr(selection));
+}
+
+fn rewrite_isnull_expr(expr: Expr) -> Expr {
+    match expr {
+        Expr::Binary { left, op, right } if op == BinaryOp::And || op == BinaryOp::Or => {
+            Expr::Binary {
+                left: Box::new(rewrite_isnull_expr(*left)),
+                op,
+                right: Box::new(rewrite_isnull_expr(*right)),
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => match *inner {
+            Expr::Function { name, args, .. }
+                if name.eq_ignore_ascii_case("ISNULL") && args.len() == 1 =>
+            {
+                Expr::IsNotNull(Box::new(args[0].clone()))
+            }
+            other => Expr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(other),
+            },
+        },
+        Expr::Function { name, args, .. }
+            if name.eq_ignore_ascii_case("ISNULL") && args.len() == 1 =>
+        {
+            Expr::IsNull(Box::new(args[0].clone()))
+        }
+        other => other,
     }
 }
 
@@ -27094,6 +27138,25 @@ fn date_format_column_and_format(expr: &Expr) -> Option<(Expr, Value)> {
 }
 
 fn date_literal_day(expr: &Expr) -> Option<chrono::NaiveDate> {
+    // The historical query shape uses `STR_TO_DATE('2026-11-01',
+    // '%Y-%m-%d')` rather than a bare string. Treat that constant form as
+    // the same calendar day so the rewrite applies without requiring the
+    // caller to edit the SQL.
+    if let Expr::Function { name, args, .. } = expr {
+        if name.eq_ignore_ascii_case("STR_TO_DATE") && args.len() == 2 {
+            let text = match expr_literal_value(&args[0])? {
+                Value::String(text) => text,
+                _ => return None,
+            };
+            let format = match expr_literal_value(&args[1])? {
+                Value::String(format) => format,
+                _ => return None,
+            };
+            if format == "%Y-%m-%d" {
+                return chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok();
+            }
+        }
+    }
     let text = match expr_literal_value(expr)? {
         Value::String(text) => text,
         _ => return None,
