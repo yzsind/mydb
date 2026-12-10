@@ -1550,6 +1550,85 @@ fn json_value(text: &str) -> Value {
 }
 
 #[test]
+fn json_unquote_fixed_collation_reaches_native_columns_and_compiled_rows() {
+    let mut session = SessionContext::default();
+    for collation in [
+        "utf8mb4_0900_ai_ci",
+        "utf16_unicode_ci",
+        "latin1_swedish_ci",
+    ] {
+        session.collation_connection = collation.into();
+        session.character_set_connection = crate::charset::resolve_collation(collation)
+            .unwrap()
+            .charset
+            .into();
+        crate::engine::expr::with_session_expr_info(&session, || {
+            for (expression, values) in [
+                (
+                    "JSON_UNQUOTE(x)",
+                    vec![
+                        json_value("\"a\""),
+                        json_value("\"A\""),
+                        json_value("\"é\""),
+                        Value::Null,
+                    ],
+                ),
+                (
+                    "x->>'$.v'",
+                    vec![
+                        json_value("{\"v\":\"a\"}"),
+                        json_value("{\"v\":\"A\"}"),
+                        json_value("{\"v\":\"é\"}"),
+                        Value::Null,
+                    ],
+                ),
+            ] {
+                let (program, _) = compile(expression, ColumnType::Json);
+                assert_eq!(
+                    program.result_type().collation_id,
+                    Some(46),
+                    "{collation}/{expression}"
+                );
+                assert_eq!(
+                    program.result_type().coercibility,
+                    4,
+                    "{collation}/{expression}"
+                );
+                for (suffix, expected) in [
+                    (
+                        "='A'",
+                        vec![Value::Int(0), Value::Int(1), Value::Int(0), Value::Null],
+                    ),
+                    (
+                        "LIKE 'a%'",
+                        vec![Value::Int(1), Value::Int(0), Value::Int(0), Value::Null],
+                    ),
+                ] {
+                    let sql = format!("{expression} {suffix}");
+                    let (program, schema) = compile(&sql, ColumnType::Json);
+                    let batch = Batch::new(schema, vec![ColumnVector::from_values(values.clone())]);
+                    assert_eq!(
+                        oracle(&program, &batch).unwrap(),
+                        expected,
+                        "compiled row: {collation}/{sql}"
+                    );
+                    let column = program
+                        .try_eval_column(&batch)
+                        .unwrap_or_else(|| panic!("native column declined {collation}/{sql}"));
+                    assert_eq!(
+                        (0..batch.num_rows())
+                            .map(|row| column.value_at(row))
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "native column: {collation}/{sql}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn typed_json_columns_preserve_nulls_numbers_strings_containers_and_composition() {
     let mut values = vec![Value::Null];
     for text in [

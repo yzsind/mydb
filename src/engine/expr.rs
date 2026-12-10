@@ -21068,6 +21068,7 @@ fn derive_coercibility(expr: &Expr) -> i64 {
                 // non-character operand. The result is coercible (4), not a
                 // numeric/temporal value inheriting level 5.
                 "BIN" | "OCT" | "CONV" | "HEX" | "CHAR" | "FORMAT" => 4,
+                "JSON_UNQUOTE" => i64::from(JSON_UNQUOTE_COLLATION.coercibility),
                 "USER" | "CURRENT_USER" | "SESSION_USER" | "SYSTEM_USER" | "DATABASE"
                 | "SCHEMA" | "VERSION" | "CURRENT_ROLE" | "ICU_VERSION" => 3,
                 "CAST" | "CONVERT" => 2,
@@ -21114,6 +21115,10 @@ fn derive_coercibility(expr: &Expr) -> i64 {
             .map(derive_coercibility)
             .min()
             .unwrap_or(6),
+        Expr::Binary {
+            op: BinaryOp::LongArrow,
+            ..
+        } => i64::from(JSON_UNQUOTE_COLLATION.coercibility),
         Expr::Unary { .. } | Expr::Binary { .. } => 5,
         _ => 4,
     }
@@ -21128,6 +21133,14 @@ pub(crate) struct ExprCollation {
     pub(crate) collation_id: u16,
     pub(crate) coercibility: u8,
 }
+
+/// JSON_UNQUOTE and ->> manufacture coercible UTF-8 text rather than
+/// inheriting an argument's derivation or the connection collation.
+pub(crate) const JSON_UNQUOTE_COLLATION: ExprCollation = ExprCollation {
+    charset: "utf8mb4",
+    collation_id: 46, // utf8mb4_bin
+    coercibility: 4,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExprTypeClass {
@@ -21871,7 +21884,19 @@ fn expr_collation_checked(
     table: &TableSchema,
     memo: Option<&CollationValidationMemo>,
 ) -> Option<ExprCollation> {
+    if matches!(
+        expr,
+        Expr::Binary {
+            op: BinaryOp::LongArrow,
+            ..
+        }
+    ) {
+        return Some(JSON_UNQUOTE_COLLATION);
+    }
     if let Expr::Function { name, args, .. } = expr {
+        if name.eq_ignore_ascii_case("JSON_UNQUOTE") {
+            return Some(JSON_UNQUOTE_COLLATION);
+        }
         if name.eq_ignore_ascii_case("__TYPED_CONST") {
             let ty = crate::engine::expr_type::typed_constant_descriptor(args)?;
             let info = crate::charset::resolve_collation_id(ty.collation_id?)?;
