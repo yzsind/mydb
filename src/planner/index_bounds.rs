@@ -517,3 +517,184 @@ pub(crate) fn concrete_comparison_preserved(target: ParamTarget, value: &Constra
         _ => super::index_in_lookup_preserves_comparison(target, std::slice::from_ref(value)),
     }
 }
+
+/// Recognize a warning-free, canonical DATE constant without evaluating an
+/// arbitrary expression or capturing a live prepared value in a cached plan.
+pub(crate) fn typed_calendar_day(expr: &Expr) -> Option<i32> {
+    use crate::parser::Literal;
+    match expr {
+        Expr::BoundValue(Value::Date(days))
+            if (MIN_CALENDAR_DAY..=MAX_CALENDAR_DAY).contains(days) =>
+        {
+            Some(*days)
+        }
+        Expr::Function {
+            name,
+            args,
+            distinct: false,
+        } => match args.as_slice() {
+            [Expr::Literal(Literal::String(text)), Expr::Literal(Literal::String(target))]
+                if (name.eq_ignore_ascii_case("CAST") && target.eq_ignore_ascii_case("DATE"))
+                    || (name.eq_ignore_ascii_case("STR_TO_DATE") && target == "%Y-%m-%d") =>
+            {
+                canonical_calendar_day(text)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+const MIN_CALENDAR_DAY: i32 = crate::types::MIN_DATETIME_MICROS.div_euclid(MICROS_PER_DAY) as i32;
+const MAX_CALENDAR_DAY: i32 = crate::types::MAX_DATETIME_MICROS.div_euclid(MICROS_PER_DAY) as i32;
+
+fn canonical_calendar_day(text: &str) -> Option<i32> {
+    if text.len() != 10 {
+        return None;
+    }
+    let day = crate::engine::expr::parse_datetime_text_fast(text)?;
+    Some(day.and_utc().timestamp().div_euclid(86_400) as i32)
+}
+
+pub(crate) struct CalendarDayBounds<'a> {
+    pub(crate) column: &'a crate::storage::ColumnSchema,
+    pub(crate) low: Option<(Value, bool)>,
+    pub(crate) high: Option<(Value, bool)>,
+    /// Formatting a zero sentinel emits a warning even though it cannot pass.
+    pub(crate) warning_zero: Option<Value>,
+}
+
+impl CalendarDayBounds<'_> {
+    /// The index orders tagged and zero values below the calendar lane.
+    /// Return disjoint inputs for Index Merge so both lanes reach the
+    /// residual, including values that may produce warnings.
+    pub(super) fn btree_split(self) -> Option<(Expr, Expr)> {
+        let (low, inclusive) = self.low?;
+        let min_calendar = match &low {
+            Value::Date(_) => Value::Date(MIN_CALENDAR_DAY),
+            Value::DateTime(_) => Value::DateTime(crate::types::MIN_DATETIME_MICROS),
+            _ => return None,
+        };
+        let comparison = |op, value| Expr::Binary {
+            left: Box::new(Expr::Identifier(self.column.name.clone())),
+            op,
+            right: Box::new(Expr::BoundValue(value)),
+        };
+        let low = comparison(
+            if inclusive {
+                BinaryOp::GtEq
+            } else {
+                BinaryOp::Gt
+            },
+            low,
+        );
+        let calendar = match self.high {
+            Some((high, inclusive)) => Expr::Binary {
+                left: Box::new(low),
+                op: BinaryOp::And,
+                right: Box::new(comparison(
+                    if inclusive {
+                        BinaryOp::LtEq
+                    } else {
+                        BinaryOp::Lt
+                    },
+                    high,
+                )),
+            },
+            None => low,
+        };
+        Some((calendar, comparison(BinaryOp::Lt, min_calendar)))
+    }
+}
+
+/// Produce necessary bounds for the valid calendar lane. The caller must
+/// retain the original predicate and allow special temporal values through.
+pub(crate) fn calendar_day_bounds<'a>(
+    table: &'a TableSchema,
+    expr: &Expr,
+) -> Option<CalendarDayBounds<'a>> {
+    use crate::parser::Literal;
+    use crate::storage::DataTypeKind;
+    let Expr::Binary { left, op, right } = expr else {
+        return None;
+    };
+    if !matches!(
+        op,
+        BinaryOp::Eq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
+    ) {
+        return None;
+    }
+    let analyze = |function: &Expr, bound: &Expr, op: BinaryOp| {
+        let Expr::Function {
+            name,
+            args,
+            distinct: false,
+        } = function
+        else {
+            return None;
+        };
+        let (column, formatted) = match args.as_slice() {
+            [column] if name.eq_ignore_ascii_case("DATE") => (column, false),
+            [column, Expr::Literal(Literal::String(format))]
+                if name.eq_ignore_ascii_case("DATE_FORMAT") && format == "%Y-%m-%d" =>
+            {
+                (column, true)
+            }
+            _ => return None,
+        };
+        // This receives an already scoped scan predicate. Locate the column
+        // in that scan's schema; synthetic relations do not enumerate these
+        // storage access paths.
+        let column = &table.columns[table.column_index(expr_column_name(column)?).ok()?];
+        let day = typed_calendar_day(bound).or_else(|| {
+            let Expr::Literal(Literal::String(text)) = bound else {
+                return None;
+            };
+            if formatted {
+                let collation = crate::engine::expr::aggregate_expr_collations(
+                    [function, bound].into_iter(),
+                    table,
+                    "comparison",
+                )
+                .ok()?
+                .unwrap_or_else(crate::engine::expr::connection_collation_id);
+                if !crate::charset::resolve_collation_id(collation)?.binary {
+                    return None;
+                }
+            }
+            canonical_calendar_day(text)
+        })?;
+        let (first, last, zero) = match column.data_type {
+            DataTypeKind::Date => (
+                Value::Date(day),
+                Value::Date(day),
+                Value::Date(crate::types::ZERO_DATE),
+            ),
+            DataTypeKind::DateTime { .. } => {
+                let first = i64::from(day) * MICROS_PER_DAY;
+                (
+                    Value::DateTime(first),
+                    Value::DateTime(first + MICROS_PER_DAY - 1),
+                    Value::DateTime(crate::types::ZERO_DATETIME),
+                )
+            }
+            _ => return None,
+        };
+        let (low, high) = match op {
+            BinaryOp::Eq => (Some((first, true)), Some((last, true))),
+            BinaryOp::Lt => (None, Some((first, false))),
+            BinaryOp::LtEq => (None, Some((last, true))),
+            BinaryOp::Gt => (Some((last, false)), None),
+            BinaryOp::GtEq => (Some((first, true)), None),
+            _ => return None,
+        };
+        Some(CalendarDayBounds {
+            column,
+            low,
+            high,
+            warning_zero: formatted.then_some(zero),
+        })
+    };
+    analyze(left, right, *op).or_else(|| analyze(right, left, flip_cmp(*op)))
+}

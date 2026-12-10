@@ -14583,6 +14583,9 @@ fn mysql_date_format_components(
 ) -> String {
     use std::fmt::Write as _;
 
+    if format == "%Y-%m-%d" && year <= 9999 {
+        return format_canonical_calendar_day(year, month, day);
+    }
     let locale = session_time_locale();
     let mut out = String::with_capacity(format.len() + 12);
     let mut chars = format.chars();
@@ -15344,7 +15347,7 @@ fn parse_temporal_function_datetime(
 /// accepts for these shapes; anything else (flexible whitespace, short or
 /// signed years, `T` without seconds — which the chain rejects) returns
 /// `None` and the caller falls back to chrono.
-fn parse_datetime_text_fast(text: &str) -> Option<NaiveDateTime> {
+pub(crate) fn parse_datetime_text_fast(text: &str) -> Option<NaiveDateTime> {
     let b = text.as_bytes();
     let d2 = |i: usize| -> Option<u32> {
         let (hi, lo) = (b[i], b[i + 1]);
@@ -15732,7 +15735,7 @@ fn parse_datetime_for_comparison(value: &Value) -> Result<NaiveDateTime, QueryEr
         Value::String(_) | Value::SmallString(_) | Value::Bytes(_)
     ) {
         let text = str_value(value);
-        if NaiveTime::parse_from_str(text.trim(), "%H:%M:%S%.f").is_ok() {
+        if text.contains(':') && NaiveTime::parse_from_str(text.trim(), "%H:%M:%S%.f").is_ok() {
             return Err(error(
                 crate::error::catalog::ER_WRONG_VALUE,
                 "datetime comparison requires a date component",
@@ -15805,8 +15808,19 @@ fn parse_timestamp_function_datetime(value: &Value) -> Result<NaiveDateTime, Que
     ))
 }
 
+fn format_canonical_calendar_day(year: u32, month: u32, day: u32) -> String {
+    let mut buffer = [0; 32];
+    let day = crate::types::write_ymd_canonical(year, month, day, &mut buffer);
+    std::str::from_utf8(day)
+        .expect("ASCII calendar components")
+        .to_owned()
+}
+
 pub(crate) fn mysql_date_format(dt: &NaiveDateTime, format: &str) -> String {
     use std::fmt::Write as _;
+    if format == "%Y-%m-%d" && (0..=9999).contains(&dt.year()) {
+        return format_canonical_calendar_day(dt.year() as u32, dt.month(), dt.day());
+    }
     // P1-3: `write!` formats straight into `out` (no per-specifier
     // intermediate String), %r/%T are expanded inline instead of four
     // recursive `mysql_date_format` calls, and the session locale is
@@ -29000,6 +29014,33 @@ fn compare_temporal_string_values(
         }));
     }
 
+    // Fixed-width calendar days need neither the zero-sentinel probe nor
+    // the more permissive text parser. Keep tagged and zero temporal values
+    // on the general path, where comparison and diagnostics are defined.
+    let text = str_value(literal);
+    if text.len() == 10 {
+        if let Some(day) = parse_datetime_text_fast(&text) {
+            let order = match temporal {
+                Value::Date(days)
+                    if (crate::types::MIN_DATETIME_MICROS.div_euclid(86_400_000_000)
+                        ..=crate::types::MAX_DATETIME_MICROS.div_euclid(86_400_000_000))
+                        .contains(&i64::from(*days)) =>
+                {
+                    let day = day.and_utc().timestamp().div_euclid(86_400);
+                    Some(i64::from(*days).cmp(&day))
+                }
+                Value::DateTime(micros)
+                    if crate::types::datetime_micros_in_calendar_range(*micros) =>
+                {
+                    Some(micros.cmp(&day.and_utc().timestamp_micros()))
+                }
+                _ => None,
+            };
+            if let Some(order) = order {
+                return Ok(Some(if flipped { order.reverse() } else { order }));
+            }
+        }
+    }
     // The all-zero sentinel has no chrono calendar representation.
     if crate::util::temporal::parse_delimited_datetime_components(&str_value(literal)).is_some_and(
         |parts| {
