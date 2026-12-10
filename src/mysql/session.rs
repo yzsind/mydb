@@ -4942,6 +4942,11 @@ where
         }
         let result = self.write_query_response_inner(result).await;
         self.command_response_sequence = original;
+        // Response buffers have now been encoded and sent. Collect the
+        // connection task's allocator heap here, after the last live buffer
+        // owner is gone; the earlier statement guard runs while the response
+        // writer can still retain those buffers.
+        crate::engine::memory_reclaimer::reclaim_local_allocator_cached_memory();
         result
     }
 
