@@ -18,6 +18,8 @@ mod sip;
 pub(crate) use enum_set::{rewrite_enum_set_dml, rewrite_enum_set_numeric_semantics};
 use sip::*;
 mod enum_set;
+mod flatten;
+pub(crate) use flatten::flatten_grouped_derived;
 mod prune;
 use prune::*;
 pub(crate) use prune::{
@@ -1740,6 +1742,11 @@ pub fn plan_select(db: &Database, select: &Select) -> Result<PlannedSelect, Quer
     resolve_join_using_natural(db, &mut select_owned)?;
     expand_grouped_select_wildcards(db, &mut select_owned)?;
     resolve_group_by_refs(db, &mut select_owned);
+    // Collapse `SUM(...)` over a grouped derived table into one aggregate over
+    // its source when the outer query groups by the same derived key. Runs
+    // before rollup binding so the outer projection still holds plain
+    // expressions; every unsupported shape is left untouched.
+    flatten_grouped_derived(db, &mut select_owned);
     prune_redundant_constant_group_keys(&mut select_owned);
     prune_redundant_functional_group_keys(db, &mut select_owned);
     resolve_order_by_output_refs(db, &mut select_owned)?;
@@ -29849,6 +29856,10 @@ pub(crate) fn window_referenced_columns(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "planner/flatten_tests.rs"]
+mod flatten_tests;
 
 #[cfg(test)]
 mod audit_arithmetic_tests {

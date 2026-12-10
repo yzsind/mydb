@@ -3203,6 +3203,12 @@ pub(super) fn prepare_select_for_planning(
     // evaluate `stmt.group_by` directly would never see the resolution.
     planner::expand_grouped_select_wildcards(db, stmt)?;
     planner::resolve_group_by_refs(db, stmt);
+    // Collapse an aggregate over a grouped derived table into one aggregate
+    // over the derived source when the outer query groups by the same key.
+    // This must happen before the derived-table execution boundary is chosen
+    // and before rollup binding, so the flattening replaces the materialised
+    // intermediate aggregate with a single aggregation.
+    planner::flatten_grouped_derived(db, stmt);
     // Positional references may resolve to a constant select item (for
     // example ClickBench's `SELECT 1, url ... GROUP BY 1, url`). Prune that
     // redundant lane before GROUP BY references are bound to physical slot
