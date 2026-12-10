@@ -601,7 +601,7 @@ pub(crate) struct CodeWeights {
 
 impl CodeWeights {
     /// Packed four-bit coordinates use the same 0..255 code domain as `dot`.
-    /// Decode in registers on I8MM; other kernels retain a bounded workspace.
+    /// Decode in registers on VNNI and I8MM; other kernels use bounded scratch.
     pub(crate) fn dot_packed<const N: usize>(
         &self,
         codes: [&[u8]; N],
@@ -609,6 +609,13 @@ impl CodeWeights {
     ) -> Option<[f64; N]> {
         if dimension > 1024 || codes.iter().any(|row| row.len() < dimension.div_ceil(2)) {
             return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.kernel == CodeKernel::Vnni {
+            // SAFETY: VNNI dispatch and the row length checks above cover all loads.
+            let len = dimension.min(self.integer.len());
+            let sums = unsafe { packed_codes_vnni::<N, 4>(codes, &self.integer[..len]) };
+            return Some(sums.map(|n| (self.shift + n as f64 * self.inverse_scale) / 17.));
         }
         #[cfg(target_arch = "aarch64")]
         if !self.mixed.is_empty() && self.mixed.len() / 2 == dimension {
@@ -636,6 +643,13 @@ impl CodeWeights {
     ) -> Option<[f64; N]> {
         if dimension > 1024 || codes.iter().any(|row| row.len() < dimension.div_ceil(8)) {
             return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.kernel == CodeKernel::Vnni {
+            // SAFETY: VNNI dispatch and the row length checks above cover all loads.
+            let len = dimension.min(self.integer.len());
+            let sums = unsafe { packed_codes_vnni::<N, 1>(codes, &self.integer[..len]) };
+            return Some(sums.map(|n| self.shift + n as f64 * self.inverse_scale));
         }
         #[cfg(target_arch = "aarch64")]
         if !self.mixed.is_empty() && self.mixed.len() / 2 == dimension {
@@ -962,6 +976,47 @@ unsafe fn integer_codes_neon_batch<const N: usize>(
         i += 1;
     }
     total
+}
+
+/// Dot signed query weights with packed coordinates, then rescale the exact
+/// integer sum to the byte domain used by the expanded-code oracle.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+unsafe fn packed_codes_vnni<const N: usize, const BITS: usize>(
+    rows: [&[u8]; N],
+    weights: &[i16],
+) -> [i64; N] {
+    use std::arch::x86_64::*;
+    // At most 1024 * 15 * 32767 fits in i32, even for a single-sign row.
+    debug_assert!(weights.len() <= 1024 && (BITS == 1 || BITS == 4));
+    let mut acc = [_mm512_setzero_si512(); N];
+    let mut i = 0;
+    while i + 32 <= weights.len() {
+        let w = _mm512_loadu_si512(weights.as_ptr().add(i).cast());
+        for (row, sum) in rows.iter().zip(&mut acc) {
+            if BITS == 4 {
+                // Each packed byte contributes two adjacent 16-bit lanes.
+                let bytes = _mm_loadu_si128(row.as_ptr().add(i / 2).cast());
+                let v = _mm512_cvtepu8_epi32(bytes);
+                let lo = _mm512_and_si512(v, _mm512_set1_epi32(15));
+                let hi = _mm512_slli_epi32::<12>(_mm512_and_si512(v, _mm512_set1_epi32(0xf0)));
+                *sum = _mm512_dpwssd_epi32(*sum, _mm512_or_si512(lo, hi), w);
+            } else {
+                let bits = std::ptr::read_unaligned(row.as_ptr().add(i / 8).cast::<u32>());
+                *sum = _mm512_dpwssd_epi32(*sum, _mm512_maskz_set1_epi16(bits, 1), w);
+            }
+        }
+        i += 32;
+    }
+    std::array::from_fn(|j| {
+        let mut sum = _mm512_reduce_add_epi32(acc[j]);
+        let per_byte = 8 / BITS;
+        for (k, &weight) in weights.iter().enumerate().skip(i) {
+            let code = (rows[j][k / per_byte] >> ((k % per_byte) * BITS)) & ((1 << BITS) - 1);
+            sum += i32::from(code) * i32::from(weight);
+        }
+        i64::from(sum) * (255 / ((1 << BITS) - 1))
+    })
 }
 
 /// [`integer_codes_vnni`] over four rows sharing each weight load. Every
@@ -1341,7 +1396,9 @@ mod tests {
 
     #[test]
     fn packed_and_bit_dots_preserve_expanded_scores_across_kernels() {
-        for dimension in [1usize, 7, 8, 15, 16, 17, 31, 768, 769, 1024] {
+        for dimension in [
+            1usize, 7, 8, 15, 16, 17, 31, 32, 33, 63, 65, 768, 769, 1023, 1024,
+        ] {
             for kernel in CodeKernel::supported() {
                 for prefix in 0..8 {
                     let packed: [Vec<u8>; 4] = std::array::from_fn(|j| {
@@ -1396,6 +1453,19 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn packed_dot_rescaling_preserves_sums_wider_than_i32() {
+        let codes = [u8::MAX; 512];
+        for sign in [-1., 1.] {
+            for kernel in CodeKernel::supported() {
+                let weights = CodeWeights::with_kernel(&[sign; 1024], kernel).unwrap();
+                let expanded = weights.dot(&[u8::MAX; 1024]);
+                assert_eq!(weights.dot_bits([&codes], 1024), Some([expanded]));
+                assert_eq!(weights.dot_packed([&codes], 1024), Some([expanded / 17.]));
+            }
+        }
+    }
+
     use crate::engine::vector::distance::{typed_ordering_distance, PreparedF32Distance};
     use crate::vector::VectorValue;
 
