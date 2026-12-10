@@ -508,6 +508,26 @@ fn admitted_range_selectivity_is_scoped_to_exact_bindings_and_catalog() {
 }
 
 #[test]
+fn workload_bare_transaction_controls_skip_ast_lookup() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    let before = engine.statement_cache.stats();
+    for sql in ["BEGIN", " Commit; ", "ROLLBACK"] {
+        let prepared = engine
+            .prepare_execution(&mut session, sql, None, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.cost, Some(0.0));
+        assert_eq!(prepared.ticket.priority, Priority::High);
+        assert!(prepared.ticket.bypass);
+    }
+    let after = engine.statement_cache.stats();
+    assert_eq!(after.hits, before.hits);
+    assert_eq!(after.misses, before.misses);
+}
+
+#[test]
 fn workload_simple_session_assignments_are_high_without_planning() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());

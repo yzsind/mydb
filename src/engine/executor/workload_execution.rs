@@ -580,7 +580,9 @@ impl StorageQueryEngine {
                 None,
             )?));
         }
-        if sql.len() <= 256 && crate::mysql::session::is_simple_session_set_sql(sql) {
+        if classify_simple_txn_control(sql).is_some()
+            || (sql.len() <= 256 && crate::mysql::session::is_simple_session_set_sql(sql))
+        {
             return self
                 .workload_envelope(session, sql, Some(0.0), None, None)
                 .map(Some);
