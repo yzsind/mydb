@@ -18,7 +18,7 @@ LOWER(str)
 
 ## Return Value
 
-Returns lowercase text using Unicode case mapping. Binary input has no character-case conversion. SQL NULL returns NULL.
+Returns lowercase text using the source character set's case mapping. Unicode text uses simple character mappings; latin1, ASCII, GBK and GB18030 retain their own case tables. Binary input has no character-case conversion. SQL NULL returns NULL.
 
 ## Examples
 

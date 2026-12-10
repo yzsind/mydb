@@ -66,7 +66,9 @@ pub const INDEX_PAGE_VERSION: u16 = 18;
 /// v4 uses complete UCA 4.0 and latin1 Swedish primary weights.
 /// v5 fixes JSON_UNQUOTE/->> result derivation to utf8mb4_bin, including
 /// persisted functional keys and partial-index membership expressions.
-pub const COLLATION_KEY_VERSION: u32 = 5;
+/// v6 (unreleased charset worktree) adds native weights and PAD SPACE keys.
+/// v7 combines both semantics with exact mainstream and ASCII primary weights.
+pub const COLLATION_KEY_VERSION: u32 = 7;
 /// v15: header-only inline delete undo.
 pub const UNDO_BINARY_VERSION: u8 = 15;
 pub const UNDO_TABLESPACE_VERSION: u32 = 3;

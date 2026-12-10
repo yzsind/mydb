@@ -2133,6 +2133,11 @@ fn hash_key_part(hasher: &mut StatsHasher, part: &KeyPart) {
                 hasher.write_bytes(bytes);
             });
         }
+        KeyPart::CollationBound { collation_id, key } => {
+            hasher.write_u8(12);
+            hasher.write_bytes(&collation_id.to_le_bytes());
+            hasher.write_bytes(key);
+        }
         KeyPart::Date(value) => {
             hasher.write_u8(8);
             hasher.write_bytes(&value.to_le_bytes());

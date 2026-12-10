@@ -147,6 +147,9 @@ pub(crate) fn encode_part_memcmp(part: &KeyPart, out: &mut Vec<u8>) {
                 encode_varlen_into(bytes, out);
             });
         }
+        KeyPart::CollationBound {collation_id,key} => {
+            out.push(NON_NULL_MARKER);out.extend_from_slice(&collation_id.to_be_bytes());encode_varlen_into(key,out);
+        }
         KeyPart::Param { .. } | KeyPart::Statement { .. } => {
             panic!("internal error: KeyPart::Param leaked into memcmp encoding")
         }
@@ -200,6 +203,7 @@ fn estimated_memcmp_len(key: &IndexKey) -> usize {
             KeyPart::Bytes(v) => 1 + v.len() + 2,
             KeyPart::String(v) => 1 + v.len() + 2,
             KeyPart::CollatedString { value, .. } => 1 + 2 + value.len() + 2,
+            KeyPart::CollationBound { key, .. } => 1 + 2 + key.len() + 2,
             KeyPart::Param { .. } | KeyPart::Statement { .. } => 0,
         })
         .sum()
@@ -403,6 +407,7 @@ pub(crate) fn encoded_index_key_len_v6(key: &IndexKey) -> usize {
             KeyPart::Bytes(v) => 4 + v.len(),
             KeyPart::String(v) => 4 + v.as_bytes().len(),
             KeyPart::CollatedString { value, .. } => 2 + 4 + value.as_bytes().len(),
+            KeyPart::CollationBound { key, .. } => 2 + 4 + key.len(),
             KeyPart::Param { .. } | KeyPart::Statement { .. } => 0,
         };
     }

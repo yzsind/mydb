@@ -65,7 +65,7 @@ pub(crate) fn try_sort_by_string_prefix<T>(
     };
     // Accent-sensitive normalization can need a complete temporary key.
     // Keep this optional path bounded even for very long strings.
-    if info.accent_sensitive && !info.binary {
+    if !info.is_compiled || (info.accent_sensitive && !info.binary) {
         return false;
     }
     if items.len() < 32 || items.len() > u32::MAX as usize {
@@ -156,6 +156,23 @@ mod tests {
             "abcdEFGH尾",
         ];
         for info in crate::charset::collations() {
+            if !info.is_compiled {
+                assert!(crate::charset::resolve_collation_id_checked(info.id).is_err());
+                let mut rows = vec![Value::String("text".into()); 64];
+                let original = rows.clone();
+                assert!(!try_sort_by_string_prefix(
+                    &mut rows,
+                    SortField {
+                        ascending: true,
+                        nulls_first: true,
+                        collation_id: Some(info.id),
+                    },
+                    |row| row,
+                    |_, _| unreachable!("unimplemented collations must decline")
+                ));
+                assert_eq!(rows, original);
+                continue;
+            }
             if info.accent_sensitive && !info.binary {
                 continue;
             }

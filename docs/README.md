@@ -28,6 +28,7 @@ retain their original scope and measurements.
 | [Historical MyDB 1.0.0 Release Notes](release-notes-1.0.0.md) | Public-preview scope, features, packages, and compatibility boundaries |
 | [Why wodenbase](why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
 | [Feature Overview](feature-overview.md) | Capabilities, limitations, and release maturity |
+| [Character sets and collations](character-sets.md) | Repertoires, conversion, comparisons, and storage compatibility |
 | [Current Source Changes](current-source.md) | Current SQL behavior, credentials, and physical compatibility |
 | [Product Namespace and Migration](wodenbase-renaming.md) | Old-to-new names, server/client configuration, logical transfer, and verification after the rename |
 | [MySQL 8.0 Compatibility](mysql80-compatibility.md) | Supported behavior, intentional differences, and migration boundaries |

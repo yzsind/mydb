@@ -23,6 +23,7 @@ mod http;
 mod identifier_boundaries;
 mod lateral_explain;
 mod lateral_index_bounds;
+mod mainstream_charsets;
 mod metadata_naming;
 mod p1_issues_20261203;
 mod pagination;

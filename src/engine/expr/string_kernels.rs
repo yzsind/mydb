@@ -103,8 +103,119 @@ pub(crate) fn eval_case_map_value(value: Value, upper: bool) -> Result<Value, Qu
         if matches!(value, Value::Bytes(_)) {
             return Ok(value);
         }
-        Ok(Value::String(mysql_case_map(&str_value(&value), upper)))
+        let charset = super::current_compare_collation_id()
+            .and_then(crate::charset::resolve_collation_id)
+            .filter(|info| {
+                matches!(
+                    info.charset,
+                    "latin1" | "gbk" | "gb18030" | "ascii" | "binary"
+                )
+            })
+            .and_then(|info| crate::charset::resolve_charset(info.charset).ok());
+        let text = str_value(&value);
+        let mapped = if let Some(charset) = charset
+            .filter(|info| matches!(info.name, "latin1" | "gbk" | "gb18030" | "ascii" | "binary"))
+        {
+            text.chars()
+                .map(|ch| crate::charset::legacy_case_char(charset, ch, upper).unwrap())
+                .collect()
+        } else {
+            mysql_case_map(&text, upper)
+        };
+        Ok(Value::String(mapped))
     })
+}
+
+/// MySQL case-maps genuine BLOB bind parameters in the connection charset,
+/// while retaining their byte-valued result. Binary columns and casts keep
+/// their ordinary identity mapping. UTF-8 stops at an invalid unit; invalid
+/// legacy units retain their octets, matching their native case routines.
+pub(crate) fn eval_prepared_byte_case_map(value: Value, upper: bool) -> Result<Value, QueryError> {
+    let Value::Bytes(mut bytes) = value else {
+        return eval_case_map_value(value, upper);
+    };
+    if bytes.is_ascii() {
+        if upper {
+            bytes.make_ascii_uppercase();
+        } else {
+            bytes.make_ascii_lowercase();
+        }
+        return Ok(Value::Bytes(bytes));
+    }
+    let charset = super::connection_charset();
+    let map = |text: String| -> Result<Vec<u8>, QueryError> {
+        let value = super::with_compare_collation(Some(super::connection_collation_id()), || {
+            eval_case_map_value(Value::String(text), upper)
+        })?;
+        crate::charset::encode_string(charset, &str_value(&value))
+    };
+    if matches!(charset, "utf8mb4" | "utf8mb3") {
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(err) => {
+                // SAFETY: valid_up_to is the decoder's complete valid prefix.
+                unsafe { std::str::from_utf8_unchecked(&bytes[..err.valid_up_to()]) }
+            }
+        };
+        // MySQL's UTF-8 case mapper stops at its first invalid unit. A
+        // supplementary scalar is invalid for the three-byte repertoire.
+        let end = if charset == "utf8mb3" {
+            text.char_indices()
+                .find(|(_, ch)| (*ch as u32) > 0xffff)
+                .map_or(text.len(), |(pos, _)| pos)
+        } else {
+            text.len()
+        };
+        return Ok(Value::Bytes(
+            mysql_case_map(&text[..end], upper).into_bytes(),
+        ));
+    }
+    if let Ok(text) = crate::charset::decode_bytes(charset, &bytes) {
+        return Ok(Value::Bytes(map(text)?));
+    }
+    // The valid-input path above decodes/maps in bulk. This cold path walks
+    // malformed or unassigned native units once, preserving each whole unit
+    // rather than accidentally folding an ASCII-valued multibyte trail.
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let lead = bytes[pos];
+        if lead < 128 {
+            output.push(if upper {
+                lead.to_ascii_uppercase()
+            } else {
+                lead.to_ascii_lowercase()
+            });
+            pos += 1;
+            continue;
+        }
+        let width = if matches!(charset, "gbk" | "gb18030") && (0x81..=0xfe).contains(&lead) {
+            match bytes.get(pos + 1).copied() {
+                Some(trail)
+                    if charset == "gb18030"
+                        && trail.is_ascii_digit()
+                        && bytes
+                            .get(pos + 2)
+                            .is_some_and(|b| (0x81..=0xfe).contains(b))
+                        && bytes.get(pos + 3).is_some_and(u8::is_ascii_digit) =>
+                {
+                    4
+                }
+                Some(trail) if (0x40..=0xfe).contains(&trail) && trail != 0x7f => 2,
+                _ => 1,
+            }
+        } else {
+            1
+        };
+        let unit = &bytes[pos..pos + width];
+        if let Ok(text) = crate::charset::decode_bytes(charset, unit) {
+            output.extend_from_slice(&map(text)?);
+        } else {
+            output.extend_from_slice(unit);
+        }
+        pos += width;
+    }
+    Ok(Value::Bytes(output))
 }
 
 #[inline]

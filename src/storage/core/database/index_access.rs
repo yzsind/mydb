@@ -155,6 +155,15 @@ fn resolve_index_bound(
                 let pos = prior.0.len();
                 let concrete = KeyPart::for_target(raw_value, base_target)?;
                 let low_part = index.apply_prefix_to_key_part(pos, concrete);
+                if is_prefix {
+                    if let Some((low,high))=low_part.like_order_bounds() {
+                        let part=if upper {high} else {Some(low)};
+                        return Ok((part.map(|part| {
+                            let mut parts=prior.0.to_vec();parts.push(part);
+                            IndexBound {key:IndexKey::from(parts),inclusive:!upper}
+                        }).or_else(|| (!prior.0.is_empty()).then_some(IndexBound {key:prior,inclusive:true})),false));
+                    }
+                }
                 if !upper {
                     let mut parts = prior.0.to_vec();
                     parts.push(low_part);

@@ -6,9 +6,11 @@ native replication peers are incompatible. See [the namespace boundary](wodenbas
 and [current formats](storage-format-versions.md). The version comparisons below
 describe historical MyDB releases before this rename.
 
-The current development collation-key semantics version is 5. JSON_UNQUOTE and
+The current development collation-key semantics version is 7. JSON_UNQUOTE and
 `->>` now derive `utf8mb4_bin` results independently of their inputs and session.
-Functional keys and partial-index membership can depend on this derivation;
+Version 7 also includes exact mainstream native and ASCII weights and virtual
+PAD SPACE ordering. Functional keys and partial-index membership can depend on
+these semantics;
 directories, physical backups and native replication peers using the preceding
 semantics are rejected. Transfer logical schema and data into a fresh directory.
 

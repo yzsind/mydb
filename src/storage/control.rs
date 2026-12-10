@@ -289,6 +289,32 @@ mod tests {
     }
 
     #[test]
+    fn mainstream_collation_directories_are_rejected_before_recovery_writes() {
+        let path = std::path::Path::new("/tmp/mydb/charset-audit/format-tests");
+        fs::create_dir_all(path).unwrap();
+        for old in [
+            include_bytes!("../../tests/fixtures/storage-format-v1/collation-v5-control.bin"),
+            include_bytes!("../../tests/fixtures/storage-format-v1/collation-v6-control.bin"),
+        ] {
+            let directory = tempfile::tempdir_in(path).unwrap();
+            let root = directory.path();
+            fs::create_dir(root.join("system")).unwrap();
+            fs::write(root.join(PATH), old).unwrap();
+            fs::write(root.join("system/wal-proof"), b"must remain untouched").unwrap();
+            let error = crate::storage::Database::open(root).err().unwrap();
+            assert!(error
+                .message()
+                .contains("incompatible data-directory format fingerprint"));
+            assert_eq!(fs::read(root.join(PATH)).unwrap(), old);
+            assert_eq!(
+                fs::read(root.join("system/wal-proof")).unwrap(),
+                b"must remain untouched"
+            );
+            assert_eq!(fs::read_dir(root.join("system")).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
     fn release_format_startup_rejection_preserves_existing_recovery_files() {
         let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
         let root = dir.path();

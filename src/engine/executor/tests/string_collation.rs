@@ -907,13 +907,13 @@ fn byte_functions_over_convert_using_use_target_encoding() {
 
     let row = one_row(&engine, "SELECT LENGTH(CONVERT(NULL USING utf16))");
     assert_eq!(row[0], Value::Null);
-    // Encoding support cannot make an unimplemented default comparison collation usable.
-    for sql in [
-        "SELECT CONVERT('中' USING gbk)",
-        "SELECT CONVERT('啊' USING gbk)<CONVERT('中' USING gbk)",
-    ] {
-        assert_eq!(engine.execute(sql).unwrap_err().code(), 1235, "{sql}");
-    }
+    assert_eq!(
+        one_row(
+            &engine,
+            "SELECT HEX(CONVERT('中' USING gbk)), CONVERT('啊' USING gbk)<CONVERT('中' USING gbk)"
+        ),
+        vec![Value::String("D6D0".into()), Value::Int(1)]
+    );
 }
 
 /// Binary strings are byte sequences, not lossy UTF-8 strings, when assigned

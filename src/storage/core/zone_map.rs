@@ -3742,7 +3742,10 @@ mod zone_map_worker_budget_tests {
             "utf8mb4_0900_ai_ci",
             "utf8mb4_general_ci",
             "utf8mb4_bin",
-            "utf8mb4_0900_as_cs",
+            "latin1_swedish_ci",
+            "latin1_bin",
+            "gbk_chinese_ci",
+            "gb18030_chinese_ci",
         ] {
             let info =
                 crate::charset::resolve_collation_id(crate::charset::collation_id(name)).unwrap();
@@ -3771,6 +3774,26 @@ mod zone_map_worker_budget_tests {
             }
             drop(limit);
         }
+    }
+
+    #[test]
+    fn zone_map_unimplemented_collations_decline_without_pruning_or_allocation() {
+        let info = crate::charset::collations().iter()
+            .find(|info| info.name == "utf8mb4_0900_as_cs").unwrap();
+        assert!(crate::charset::resolve_collation(info.name).is_err());
+        assert!(!info.is_compiled);
+        let mut scratch = Vec::new();
+        let mut lease = ZoneScratchLease::default();
+        assert!(!write_zone_text_weight(info, "seed", &mut scratch, &mut lease));
+        assert_eq!(scratch.capacity(), 0);
+        assert_eq!(lease.bytes(), 0);
+        let mut state = WorkerColumnState::default();
+        state.observe_text_bytes(info.id, b"seed", &mut scratch, &mut lease);
+        assert_eq!(state.state, ZoneMapState::Unknown);
+        assert!(state.min.is_none() && state.max.is_none() && state.membership.is_none());
+        let mut unknown = WorkerColumnState::default();
+        unknown.observe_text_bytes(u16::MAX, b"seed", &mut scratch, &mut lease);
+        assert_eq!(unknown.state, ZoneMapState::Unknown);
     }
 
     #[test]
@@ -5589,8 +5612,11 @@ fn write_zone_text_weight(
     scratch: &mut Vec<u8>,
     lease: &mut ZoneScratchLease,
 ) -> bool {
-    let bound = ZONE_TEXT_PREFIX_BYTES + 1;
     scratch.clear();
+    if !collation.is_compiled {
+        return false;
+    }
+    let bound = ZONE_TEXT_PREFIX_BYTES + 1;
     if scratch.capacity() < bound {
         // Reserve the old and replacement allocations before growing. Once
         // this bounded scratch is large enough, reuse both its allocation
@@ -5963,10 +5989,10 @@ impl WorkerColumnState {
         text_scratch: &mut Vec<u8>,
         text_lease: &mut ZoneScratchLease,
     ) {
-        let info = crate::charset::resolve_collation_id(collation_id).unwrap_or_else(|| {
-            crate::charset::resolve_collation_id(crate::charset::UTF8MB4_0900_AI_CI_ID)
-                .expect("default collation id must resolve")
-        });
+        let Some(info) = crate::charset::resolve_collation_id(collation_id) else {
+            self.mark_unknown();
+            return;
+        };
         self.observe_text_bytes_for_info(info, bytes, text_scratch, text_lease);
     }
 
@@ -5979,6 +6005,10 @@ impl WorkerColumnState {
         text_lease: &mut ZoneScratchLease,
     ) {
         if self.state == ZoneMapState::Unknown {
+            return;
+        }
+        if !collation.is_compiled {
+            self.mark_unknown();
             return;
         }
         // A complete short NO PAD value is already its normalized prefix.
@@ -7353,7 +7383,10 @@ fn like_prefix_zone_bounds(
     if !info.binary && info.case_sensitive {
         return None;
     }
-    let (weight, truncated) = zone_text_weight(prefix, id);
+    let mut weight=Vec::with_capacity(ZONE_TEXT_PREFIX_BYTES+1);
+    crate::charset::collation_order_prefix_by_id_into(id,prefix,ZONE_TEXT_PREFIX_BYTES+1,&mut weight);
+    let truncated=weight.len()>ZONE_TEXT_PREFIX_BYTES;
+    weight.truncate(ZONE_TEXT_PREFIX_BYTES);
     // PAD SPACE normalization can remove spaces that LIKE still observes;
     // its lower bound is conservative, and the successor covers every suffix.
     let mut upper_weight = weight.clone();
@@ -13594,6 +13627,12 @@ mod zone_map_tests {
                     "{}: {value:?}",
                     collation.name
                 );
+                if !collation.is_compiled {
+                    assert_eq!(cached.state, ZoneMapState::Unknown);
+                    assert!(cached.min.is_none() && cached.max.is_none());
+                    assert!(cached.membership.is_none());
+                    assert!(cached.text_weight_cache.is_empty());
+                }
                 assert_eq!(cached.has_non_null, uncached.has_non_null);
                 assert_eq!(cached.truncated, uncached.truncated);
                 assert_eq!(cached.membership, uncached.membership);

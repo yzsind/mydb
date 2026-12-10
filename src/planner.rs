@@ -18314,6 +18314,7 @@ fn concrete_key_part_value(
             .resolve_param()
             .ok()
             .and_then(|resolved| concrete_key_part_value(&resolved, data_type)),
+        KeyPart::CollationBound { .. } => None,
         _ => Some(part.to_value(data_type)),
     }
 }

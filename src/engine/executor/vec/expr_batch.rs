@@ -3308,8 +3308,19 @@ pub(crate) fn transform_utf8_column(
         }
         let output_start = output.len();
         match kind {
-            StringTransformKind::Lower | StringTransformKind::Upper => {
-                let upper = matches!(kind, StringTransformKind::Upper);
+            StringTransformKind::Lower
+            | StringTransformKind::Upper
+            | StringTransformKind::LowerCharset(_)
+            | StringTransformKind::UpperCharset(_) => {
+                let upper = matches!(
+                    kind,
+                    StringTransformKind::Upper | StringTransformKind::UpperCharset(_)
+                );
+                let charset = match kind {
+                    StringTransformKind::LowerCharset(info)
+                    | StringTransformKind::UpperCharset(info) => Some(info),
+                    _ => None,
+                };
                 if value.is_ascii() {
                     output.extend(value.bytes().map(|byte| {
                         if upper {
@@ -3322,7 +3333,9 @@ pub(crate) fn transform_utf8_column(
                     for ch in value.chars() {
                         let mut bytes = [0u8; 4];
                         output.extend_from_slice(
-                            crate::engine::expr::mysql_case_char(ch, upper)
+                            charset
+                                .and_then(|info| crate::charset::legacy_case_char(info, ch, upper))
+                                .unwrap_or_else(|| crate::engine::expr::mysql_case_char(ch, upper))
                                 .encode_utf8(&mut bytes)
                                 .as_bytes(),
                         );

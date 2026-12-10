@@ -6823,3 +6823,132 @@ fn audit1123_decorrelation_switch_gates_semi_join_lifting() {
         });
     }
 }
+
+#[test]
+fn canonical_like_bounds_keep_text_histogram_rank_and_null_cardinality() {
+    use crate::storage::{ColumnStats, HistogramBucket, ValueFrequency};
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    for (charset, collation) in [
+        ("latin1", "latin1_bin"),
+        ("latin1", "latin1_swedish_ci"),
+        ("gbk", "gbk_bin"),
+        ("gbk", "gbk_chinese_ci"),
+        ("gb18030", "gb18030_chinese_ci"),
+        ("utf8mb4", "utf8mb4_bin"),
+        ("utf8mb4", "utf8mb4_general_ci"),
+        ("utf8mb4", "utf8mb4_unicode_ci"),
+        ("ascii", "ascii_general_ci"),
+    ] {
+        engine.execute(&format!("CREATE TABLE rank_bounds(id INT PRIMARY KEY,S VARCHAR(40) CHARACTER SET {charset} COLLATE {collation},KEY ix(S),KEY cx(id,S))")).unwrap();
+        engine.execute("INSERT INTO rank_bounds SELECT n,CASE WHEN n<=10 THEN CONCAT('a',CHAR(0)) WHEN n<=20 THEN 'a!' WHEN n<=50 THEN 'b' WHEN n<100 THEN 'z' ELSE NULL END FROM generate_series(1,100) AS t(n)").unwrap();
+        engine
+            .execute("ANALYZE TABLE rank_bounds UPDATE HISTOGRAM ON S WITH 4 BUCKETS")
+            .unwrap();
+        let mut table = engine
+            .db_for_tests()
+            .table("rank_bounds")
+            .unwrap()
+            .as_ref()
+            .clone();
+        let explicit = table.stats.explicit_histograms.remove("s").unwrap();
+        table.stats.row_count = 1_000_000;
+        table.stats.columns.insert(
+            "s".into(),
+            ColumnStats {
+                null_count: 10_000,
+                distinct_count: 1000,
+                min: Some(Value::String("\0".into())),
+                max: Some(Value::String("z".into())),
+                top_values: vec![
+                    ValueFrequency {
+                        value: Value::String("a\0".into()),
+                        count: 10_000,
+                    },
+                    ValueFrequency {
+                        value: Value::String("a!".into()),
+                        count: 10_000,
+                    },
+                ],
+                frequency: Default::default(),
+                average_width_bytes: Some(16.0),
+                histogram: vec![
+                    HistogramBucket {
+                        upper: Value::String("a!".into()),
+                        cumulative_count: 100_000,
+                    },
+                    HistogramBucket {
+                        upper: Value::String("b".into()),
+                        cumulative_count: 200_000,
+                    },
+                    HistogramBucket {
+                        upper: Value::String("z".into()),
+                        cumulative_count: 990_000,
+                    },
+                ],
+            },
+        );
+        let id = crate::charset::resolve_collation(collation).unwrap().id;
+        let endpoints = |text: &str| {
+            let (lo, hi) = KeyPart::CollatedString {
+                collation_id: id,
+                value: text.into(),
+            }
+            .like_order_bounds()
+            .unwrap();
+            (
+                Some(IndexBound {
+                    key: IndexKey::from(vec![lo]),
+                    inclusive: true,
+                }),
+                hi.map(|p| IndexBound {
+                    key: IndexKey::from(vec![p]),
+                    inclusive: false,
+                }),
+            )
+        };
+        let ix = table
+            .indexes
+            .iter()
+            .find(|i| i.name == "ix")
+            .unwrap()
+            .clone();
+        let (low, high) = endpoints("a");
+        let estimate = estimate_index_range_access_rows(&table, &ix, &low, &high, 1_000_000.0);
+        assert_eq!(estimate, 100_000.0, "auto histogram {collation}");
+        let (all_low, all_high) = endpoints("");
+        assert_eq!(
+            estimate_index_range_access_rows(&table, &ix, &all_low, &all_high, 1_000_000.0),
+            990_000.0,
+            "NULL {collation}"
+        );
+        table.stats.explicit_histograms.insert("s".into(), explicit);
+        assert!(
+            (estimate_index_range_access_rows(&table, &ix, &low, &high, 1_000_000.0) - 200_000.0)
+                .abs()
+                < 0.001,
+            "explicit histogram {collation}"
+        );
+        let cx = table.indexes.iter().find(|i| i.name == "cx").unwrap();
+        let with_prefix = |bound: &Option<IndexBound>| {
+            bound.as_ref().map(|b| IndexBound {
+                key: IndexKey::from(vec![KeyPart::Int(7), b.key.0[0].clone()]),
+                inclusive: b.inclusive,
+            })
+        };
+        let prefix_rows = estimate_index_lookup_rows(&table, cx, 1, false, 1_000_000.0);
+        assert!(
+            (estimate_index_range_access_rows(
+                &table,
+                cx,
+                &with_prefix(&low),
+                &with_prefix(&high),
+                1_000_000.0
+            ) - prefix_rows * 0.2)
+                .abs()
+                < 0.001,
+            "composite {collation}"
+        );
+        engine.execute("DROP TABLE rank_bounds").unwrap();
+    }
+}

@@ -1226,6 +1226,8 @@ pub(crate) struct RuntimeScalarPointPlan {
 
 #[derive(Debug)]
 pub struct CompiledSelectPlan {
+    pub(crate) charset_parameters:
+        Vec<crate::engine::expr::prepared_charset::ParameterCharsetCheck>,
     /// Intrinsic optimizer fallback diagnostics survive preparation/cache hits.
     pub(crate) planning_warnings: Vec<crate::engine::api::SqlWarning>,
     pub semantic_select: Arc<Select>,
@@ -1401,6 +1403,10 @@ impl CompiledSelectPlan {
                 if point.index.predicate.is_none());
         let replan_partial_indexes = replan_partial_indexes && !complete_point;
         Self {
+            charset_parameters: crate::engine::expr::prepared_charset::bind(
+                &semantic_select,
+                &physical,
+            ),
             planning_warnings: crate::engine::api::statement_warnings_snapshot()
                 .iter()
                 .filter(|warning| warning.code() == 50003)
@@ -1703,6 +1709,12 @@ impl PlanCache {
         crate::planner::walk_plan(&entry.physical, &mut |_| nodes = nodes.saturating_add(1));
         let bytes = key_bytes(&key)
             .saturating_add(estimate.0.saturating_mul(3))
+            .saturating_add(
+                (entry.charset_parameters.capacity()
+                    * std::mem::size_of::<
+                        crate::engine::expr::prepared_charset::ParameterCharsetCheck,
+                    >()) as u64,
+            )
             .saturating_add(nodes.saturating_mul(PLAN_ENTRY_OVERHEAD))
             .saturating_add(
                 entry

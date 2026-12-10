@@ -693,7 +693,7 @@ struct CachedRangeOrderStats {
 
 fn range_order_key_part_capacity_bytes(part: &KeyPart) -> usize {
     match part {
-        KeyPart::Bytes(value) => value.capacity(),
+        KeyPart::Bytes(value) | KeyPart::CollationBound {key:value,..} => value.capacity(),
         KeyPart::String(value) | KeyPart::CollatedString { value, .. } => value.capacity(),
         KeyPart::DecimalWide { value, .. } => value.bits().div_ceil(8) as usize,
         _ => 0,
@@ -1989,6 +1989,26 @@ mod raw_internal_route_tests {
         header.payload = &corrupted;
         let mut cursor = header.read_slot_offset(0);
         assert!(header.decode_numeric_part_at(&mut cursor, 1).is_err());
+    }
+
+    #[test]
+    fn generic_collated_keys_reject_unknown_and_unimplemented_metadata() {
+        for id in [u16::MAX, 278] {
+            let key = IndexKey::from(vec![KeyPart::CollatedString {
+                collation_id: id,
+                value: "a".into(),
+            }]);
+            let mut encoded = vec![0; 64];
+            let mut end = 0;
+            encode_index_key_into_page(&key, &mut encoded, &mut end).unwrap();
+            assert!(decode_index_key_from(&encoded[..end], &mut 0).is_err());
+            let mut leaf_encoded = vec![0; 64];
+            let mut end = 0;
+            encode_index_key_into_leaf_page(&key, &mut leaf_encoded, &mut end).unwrap();
+            leaf_encoded.truncate(end);
+            assert!(decode_index_key_from_leaf_page(&leaf_encoded, &mut 0).is_err());
+            assert!(compare_generic_index_key_from(&leaf_encoded, &mut 0, &key).is_err());
+        }
     }
 
     #[test]
@@ -13292,6 +13312,7 @@ fn index_fillfactor_pct() -> u8 {
 
 fn encoded_key_part_len(part: &KeyPart) -> usize {
     match part {
+        KeyPart::CollationBound {key,..} => 7+key.len(),
         KeyPart::Null => 1,
         KeyPart::Int(_) => 9,
         KeyPart::UInt(value) => 1 + compact_unsigned_key_part(*value).1,
@@ -15309,7 +15330,7 @@ impl<'a> LeafPayloadHeader<'a> {
                 // parts. Keep that corruption check without allocating them.
                 if tag == 5 || tag == 13 {
                     if tag == 13 {
-                        let _ = read_u16_checked(self.payload, cursor)?;
+                        validate_index_collation(read_u16_checked(self.payload, cursor)?)?;
                     }
                     let bytes = read_index_bytes_ref(self.payload, cursor)?;
                     std::str::from_utf8(bytes).map_err(|err| {
@@ -23200,6 +23221,7 @@ fn encode_index_key_into(key: &IndexKey, out: &mut Vec<u8>) -> Result<(), QueryE
                 out.extend_from_slice(&collation_id.to_le_bytes());
                 encode_bytes_into(value.as_bytes(), out)?;
             }
+            KeyPart::CollationBound {..} => return Err(error(crate::error::catalog::ER_WRONG_ARGUMENTS,"query-only collation bound cannot be persisted")),
             KeyPart::Param { .. } | KeyPart::Statement { .. } => {
                 panic!("internal error: KeyPart::Param leaked into btree encoding")
             }
@@ -23332,6 +23354,7 @@ fn encode_index_key_parts_into_page<const COMPACT: bool>(
                 write_index_payload_u16(buf, offset, *collation_id)?;
                 encode_bytes_into_page(value.as_bytes(), buf, offset)?;
             }
+            KeyPart::CollationBound {..} => return Err(error(crate::error::catalog::ER_WRONG_ARGUMENTS,"query-only collation bound cannot be persisted")),
             KeyPart::Param { .. } | KeyPart::Statement { .. } => {
                 panic!("internal error: KeyPart::Param leaked into btree page encoding")
             }
@@ -23351,6 +23374,7 @@ fn encoded_index_key_len(key: &IndexKey) -> Result<usize, QueryError> {
     for part in &key.0 {
         len = len
             .checked_add(match part {
+                KeyPart::CollationBound {..} => return Err(error(crate::error::catalog::ER_WRONG_ARGUMENTS,"query-only collation bound cannot be persisted")),
                 KeyPart::Null => 1,
                 KeyPart::Int(_) | KeyPart::UInt(_) => 1 + 8,
                 KeyPart::Float32(_) => 1 + 4,
@@ -23594,8 +23618,13 @@ fn compare_generic_index_key_from_mode(
             }
             13 => {
                 let collation_id = read_u16_checked(buf, offset)?;
+                let info = validate_index_collation(collation_id)?;
                 let bytes = read_index_bytes_ref(buf, offset)?;
                 match target_part {
+                    Some(KeyPart::CollationBound {collation_id:target_id,key}) => {
+                        let stored=validate_index_string(bytes)?;
+                        collation_id.cmp(target_id).then_with(||crate::charset::compare_string_to_order_key(collation_id,stored,key))
+                    },
                     Some(KeyPart::CollatedString {
                         collation_id: target_id,
                         value: target_value,
@@ -23606,8 +23635,16 @@ fn compare_generic_index_key_from_mode(
                         } else {
                             match collation_id.cmp(target_id) {
                                 Ordering::Equal if ordering == Ordering::Equal => {
-                                    match crate::charset::resolve_collation_id(collation_id) {
-                                        Some(info) if info.binary => {
+                                    match info {
+                                        info
+                                            if info.binary
+                                                && !info.pad_space
+                                                && matches!(
+                                                    info.charset,
+                                                    "binary" | "utf8mb4" | "utf8mb3" | "ucs2"
+                                                        | "utf16" | "utf16le" | "utf32"
+                                                ) =>
+                                        {
                                             // ASCII proves UTF-8 validity without a second
                                             // decoder pass. Non-ASCII bytes still receive
                                             // the complete corruption check.
@@ -23634,13 +23671,8 @@ fn compare_generic_index_key_from_mode(
                                                 left.cmp(right)
                                             }
                                         }
-                                        Some(info) => crate::charset::compare_strings_for_info(
+                                        info => crate::charset::compare_strings_for_info(
                                             info,
-                                            validate_index_string(bytes)?,
-                                            target_value,
-                                        ),
-                                        None => crate::charset::compare_strings_by_id(
-                                            collation_id,
                                             validate_index_string(bytes)?,
                                             target_value,
                                         ),
@@ -23683,6 +23715,14 @@ fn compare_generic_index_key_from_mode(
         };
     }
     Ok(ordering)
+}
+
+#[inline]
+fn validate_index_collation(id: u16) -> Result<&'static crate::charset::CollationInfo, QueryError> {
+    crate::charset::resolve_collation_id(id)
+        .filter(|info| info.is_compiled)
+        .ok_or_else(|| error(crate::error::catalog::ER_GET_ERRNO,
+            format!("corrupt index: unsupported collation id {id}")))
 }
 
 #[inline]
@@ -23880,6 +23920,7 @@ fn decode_index_key_parts_from(
             12 => KeyPart::Year(read_u8_checked(buf, offset)?),
             13 => {
                 let collation_id = read_u16_checked(buf, offset)?;
+                validate_index_collation(collation_id)?;
                 let value = String::from_utf8(read_bytes_from(buf, offset)?).map_err(|err| {
                     error(
                         crate::error::catalog::ER_GET_ERRNO,
@@ -25599,5 +25640,42 @@ mod cursor_repair_merge_tests {
             )
             .unwrap();
         assert_eq!(out, vec![entry(80, 1), entry(50, 5), entry(40, 2)]);
+    }
+}
+
+#[cfg(test)]
+mod charset_like_bound_tests {
+    use super::*;
+    #[test]
+    fn collation_search_bounds_agree_with_raw_and_memcmp_and_cannot_persist() {
+        for name in ["gbk_chinese_ci", "gb18030_chinese_ci", "latin1_bin", "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "ascii_general_ci"] {
+            let id = crate::charset::resolve_collation(name).unwrap().id;
+            let part = |s: &str| KeyPart::CollatedString { collation_id:id, value:s.into() };
+            for prefix in ["", "a", "a ", "a  "] {
+                let (low, high) = part(prefix).like_order_bounds().unwrap();
+                let low = IndexKey::from(vec![low]);
+                let high = high.map(|p| IndexKey::from(vec![p]));
+                for value in ["", "\0", "a", "a\0", "a \0", "a  \0", "a  !", "a b", "b"] {
+                    let stored = IndexKey::from(vec![part(value)]);
+                    let mut raw = vec![];
+                    let mut page = vec![0;1024];
+                    let mut end = 0;
+                    encode_index_key_into_leaf_page(&stored, &mut page, &mut end).unwrap();
+                    raw.extend_from_slice(&page[..end]);
+                    for bound in std::iter::once(&low).chain(high.iter()) {
+                        assert_eq!(compare_generic_index_key_from(&raw, &mut 0, bound).unwrap(), stored.cmp(bound), "{name} {prefix:?} {value:?}");
+                        assert_eq!(encode_key_memcmp(&stored).cmp(&encode_key_memcmp(bound)), stored.cmp(bound));
+                    }
+                    if value.starts_with(prefix) {
+                        assert!(stored >= low, "{name} {prefix:?} {value:?}");
+                        assert!(high.as_ref().is_none_or(|b| stored < *b));
+                    }
+                }
+                assert!(encode_index_key_into(&low,&mut vec![]).is_err());
+                assert!(encoded_index_key_len(&low).is_err());
+                assert!(encode_index_key_into_leaf_page(&low,&mut [0;1024],&mut 0).is_err());
+                assert!(serde_json::to_vec(&low).is_err());
+            }
+        }
     }
 }
