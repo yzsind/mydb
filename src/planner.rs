@@ -27026,6 +27026,15 @@ fn rewrite_isnull_expr(expr: Expr) -> Expr {
 /// every row. The original form is left untouched when the column is not
 /// temporal or the literal/format is not a fixed calendar-day expression.
 fn rewrite_date_format_predicates(db: &Database, select: &mut Select) {
+    // Invalid/zero calendar components have tagged scalar ordering that a
+    // normal temporal range cannot reproduce. Leave such sessions on the
+    // original expression rather than risk changing rows or warnings.
+    if crate::engine::expr::session_temporal_sql_mode_bits()
+        & crate::engine::api::TEMPORAL_MODE_ALLOW_INVALID_DATES
+        != 0
+    {
+        return;
+    }
     let Some(selection) = select.selection.take() else {
         return;
     };
