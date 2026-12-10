@@ -3585,6 +3585,13 @@ pub enum KeyPart {
         value: StatementValue,
         target: ParamTarget,
     },
+    /// Query-only position in a collation's canonical ordering. LIKE prefix
+    /// bounds must precede every continuation, including control suffixes.
+    #[serde(skip)]
+    CollationBound {
+        collation_id: u16,
+        key: Vec<u8>,
+    },
 }
 
 impl PartialEq for KeyPart {
@@ -3665,6 +3672,40 @@ fn key_part_cmp_fast(left: &KeyPart, right: &KeyPart) -> std::cmp::Ordering {
             Ordering::Equal => crate::charset::compare_strings_by_id(*aid, av, bv),
             ord => ord,
         },
+        (
+            KeyPart::CollationBound {
+                collation_id: a,
+                key,
+            },
+            KeyPart::CollatedString {
+                collation_id: b,
+                value,
+            },
+        ) => a
+            .cmp(b)
+            .then_with(|| crate::charset::compare_string_to_order_key(*a, value, key).reverse()),
+        (
+            KeyPart::CollatedString {
+                collation_id: a,
+                value,
+            },
+            KeyPart::CollationBound {
+                collation_id: b,
+                key,
+            },
+        ) => a
+            .cmp(b)
+            .then_with(|| crate::charset::compare_string_to_order_key(*a, value, key)),
+        (
+            KeyPart::CollationBound {
+                collation_id: a,
+                key: x,
+            },
+            KeyPart::CollationBound {
+                collation_id: b,
+                key: y,
+            },
+        ) => a.cmp(b).then_with(|| x.cmp(y)),
         (KeyPart::Date(a), KeyPart::Date(b)) => a.cmp(b),
         (KeyPart::Time(a), KeyPart::Time(b)) => a.cmp(b),
         (KeyPart::DateTime(a), KeyPart::DateTime(b)) => a.cmp(b),
@@ -3741,6 +3782,10 @@ impl Hash for KeyPart {
                     bytes.hash(state)
                 });
             }
+            KeyPart::CollationBound { collation_id, key } => {
+                collation_id.hash(state);
+                key.as_slice().hash(state);
+            }
             KeyPart::Date(v) => v.hash(state),
             KeyPart::Time(v) => v.hash(state),
             KeyPart::DateTime(v) => v.hash(state),
@@ -3768,7 +3813,7 @@ pub(crate) fn key_part_rank(part: &KeyPart) -> u8 {
         KeyPart::Decimal { .. } | KeyPart::DecimalWide { .. } => 5,
         KeyPart::Bytes(_) => 6,
         KeyPart::String(_) => 7,
-        KeyPart::CollatedString { .. } => 8,
+        KeyPart::CollatedString { .. } | KeyPart::CollationBound { .. } => 8,
         KeyPart::Date(_) => 9,
         KeyPart::Time(_) => 10,
         KeyPart::DateTime(_) => 11,
@@ -3996,6 +4041,46 @@ impl IndexKey {
 }
 
 impl KeyPart {
+    /// Conservative canonical-byte bounds after index-prefix truncation.
+    pub(crate) fn like_order_bounds(&self) -> Option<(Self, Option<Self>)> {
+        let Self::CollatedString {
+            collation_id,
+            value,
+        } = self
+        else {
+            return None;
+        };
+        let info = crate::charset::resolve_collation_id(*collation_id)?;
+        if info.pad_key.is_none() || !info.is_compiled {
+            return None;
+        }
+        let mut key = Vec::new();
+        crate::charset::collation_order_prefix_by_id_into(
+            *collation_id,
+            value,
+            usize::MAX,
+            &mut key,
+        );
+        let low = Self::CollationBound {
+            collation_id: *collation_id,
+            key: key.clone(),
+        };
+        let high = loop {
+            let Some(last) = key.last_mut() else {
+                break None;
+            };
+            if *last != 255 {
+                *last += 1;
+                break Some(Self::CollationBound {
+                    collation_id: *collation_id,
+                    key,
+                });
+            }
+            key.pop();
+        };
+        Some((low, high))
+    }
+
     pub(crate) fn is_deferred(&self) -> bool {
         matches!(self, Self::Param { .. } | Self::Statement { .. })
     }
@@ -6038,6 +6123,9 @@ impl KeyPart {
                 }
             }
             KeyPart::Year(y) => Value::Year(*y),
+            KeyPart::CollationBound { .. } => {
+                panic!("query-only collation bound has no scalar value")
+            }
             KeyPart::Param { .. } | KeyPart::Statement { .. } => {
                 panic!("internal error: KeyPart::Param has no concrete value")
             }

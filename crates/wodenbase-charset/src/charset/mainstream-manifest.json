@@ -1,0 +1,35 @@
+{
+  "mysql_version": "8.0.46",
+  "format": "WB factual charset mappings v1",
+  "generator": "scripts/generate_mainstream_charsets.py",
+  "files": {
+    "gbk_bmp.bin": {
+      "bytes": 786432,
+      "sha256": "50340ad50391681def88a1f7a1c09f58349883093a5173a30ce39dea569b65aa"
+    },
+    "gbk_decode2.bin": {
+      "bytes": 47880,
+      "sha256": "35539c4f073429f1167d22a349ef916ce431b71ea5b96381c1b7c21878cd9132"
+    },
+    "gb18030_bmp.bin": {
+      "bytes": 786432,
+      "sha256": "0c3e0e6ba96d017886194c3bb876effcfb20a7bb8075fa630a64af2f43323ef0"
+    },
+    "gb18030_decode2.bin": {
+      "bytes": 47880,
+      "sha256": "f3b40371ab5f1457cec42b70a415284f2b47fb9561c605538d8dc870a0bc9131"
+    },
+    "gb18030_decode4.bin": {
+      "bytes": 78840,
+      "sha256": "f4b262cb231f9489131b933e1d7666563455ca235cddad88ea138e90768225f5"
+    },
+    "gb18030_supplement.bin": {
+      "bytes": 233280,
+      "sha256": "610b1c8eea981f2f380bf052b6455a27aa97870e0ec15134923fb96eb55c4b14"
+    },
+    "latin1.bin": {
+      "bytes": 8704,
+      "sha256": "fbaf0c196c7805abad1021946e503b792e8da7f1e2f315175c703629223fdc51"
+    }
+  }
+}

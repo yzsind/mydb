@@ -7,6 +7,7 @@ mod formatting_tests;
 mod gtid_tests;
 pub(crate) mod math;
 pub(crate) mod network;
+pub(crate) mod prepared_charset;
 pub(crate) mod prime;
 mod regexp_binary;
 pub(crate) mod sm_crypto;
@@ -21,7 +22,7 @@ pub(crate) use crate::parser::boolean::flip_cmp;
 pub(crate) use crate::storage::is_numeric_value as is_numeric;
 pub(crate) use string_kernels::{
     eval_ascii_value, eval_case_map_value, eval_char_length_value, eval_edge_trim_value,
-    eval_ord_value, eval_replace_values, eval_reverse_value,
+    eval_ord_value, eval_prepared_byte_case_map, eval_replace_values, eval_reverse_value,
 };
 
 use crate::engine::expr_type::column_type::cast_target_name;
@@ -3396,7 +3397,8 @@ pub(crate) fn like_prefix_successor_for_collation(
     if info.id == crate::charset::UTF8MB4_0900_AI_CI_ID {
         return crate::charset::uca9_prefix_successor(prefix).map(Value::String);
     }
-    let weight = crate::charset::collation_key(name, prefix);
+    let mut weight = Vec::new();
+    crate::charset::collation_search_key_by_id_into(info.id, prefix, &mut weight);
     let legacy = matches!(info.name, "utf8mb4_general_ci" | "utf8mb3_general_ci");
     let text = if legacy {
         weight
@@ -3419,7 +3421,9 @@ pub(crate) fn like_prefix_successor_for_collation(
     } else {
         next.as_bytes().to_vec()
     };
-    (crate::charset::collation_key(name, &next) == expected).then_some(Value::String(next))
+    let mut actual = Vec::new();
+    crate::charset::collation_search_key_by_id_into(info.id, &next, &mut actual);
+    (actual == expected).then_some(Value::String(next))
 }
 
 /// Same as [`like_match_chars_ci`] but honours an explicit
@@ -5327,7 +5331,11 @@ fn eval_expr_legacy_inner(
                     eval_field_values(&field_values, domain)
                 });
             }
-            let function_collation = if name.eq_ignore_ascii_case("GREATEST") {
+            let function_collation = if is_case_map_function(name) {
+                args.first()
+                    .and_then(|arg| expr_collation(arg, table))
+                    .map(|c| c.collation_id)
+            } else if name.eq_ignore_ascii_case("GREATEST") {
                 aggregate_expr_collations(args.iter(), table, "greatest")?
             } else if name.eq_ignore_ascii_case("LEAST") {
                 aggregate_expr_collations(args.iter(), table, "least")?
@@ -6137,6 +6145,38 @@ fn uses_binary_geometry_arguments_upper(upper: &str) -> bool {
     )
 }
 
+fn prepared_parameter_collation(mut expr: &Expr) -> Option<&'static crate::charset::CollationInfo> {
+    while let Expr::Function { name, args, .. } = expr {
+        if !name.eq_ignore_ascii_case("__COLLATED_CONST") && !is_case_map_function(name) {
+            break;
+        }
+        expr = args.first()?;
+    }
+    let Expr::Placeholder(index) = expr else {
+        return None;
+    };
+    if !crate::engine::params::user_parameter_active(*index) {
+        return None;
+    }
+    crate::engine::params::with_current_param(*index, |value| {
+        value
+            .filter(|value| {
+                matches!(
+                    value,
+                    Value::String(_) | Value::SmallString(_) | Value::Bytes(_) | Value::Null
+                )
+            })
+            .map(|_| connection_collation_info())
+    })
+}
+
+pub(crate) fn is_case_map_function(name: &str) -> bool {
+    name.eq_ignore_ascii_case("LOWER")
+        || name.eq_ignore_ascii_case("LCASE")
+        || name.eq_ignore_ascii_case("UPPER")
+        || name.eq_ignore_ascii_case("UCASE")
+}
+
 pub(crate) fn eval_function<F>(
     name: &str,
     args: &[Expr],
@@ -6165,6 +6205,13 @@ where
         return Err(crate::engine::rls::violation(
             "Row security policies cannot execute side-effecting functions",
         ));
+    }
+    if is_case_map_function(name) {
+        let collation = current_compare_collation_id()
+            .or_else(|| args.first().and_then(expression_metadata_collation_id));
+        return with_compare_collation(collation, || {
+            eval_function_inner(name, args, &mut eval_arg)
+        });
     }
     if name.eq_ignore_ascii_case("FIELD") {
         let no_column = |_: &Expr| None;
@@ -6752,10 +6799,18 @@ fn eval_function_inner(
         }
         "LOWER" | "LCASE" => {
             let value = eval_one(name, args, &mut eval_arg)?;
+            if matches!(value, Value::Bytes(_)) && prepared_parameter_collation(&args[0]).is_some()
+            {
+                return eval_prepared_byte_case_map(value, false);
+            }
             eval_case_map_value(value, false)
         }
         "UPPER" | "UCASE" => {
             let value = eval_one(name, args, &mut eval_arg)?;
+            if matches!(value, Value::Bytes(_)) && prepared_parameter_collation(&args[0]).is_some()
+            {
+                return eval_prepared_byte_case_map(value, true);
+            }
             eval_case_map_value(value, true)
         }
         "TRIM" => eval_trim(name, args, &mut eval_arg),
@@ -7626,7 +7681,12 @@ fn eval_function_inner(
                     // byte encoding — `string_value` would lossily map any
                     // non-UTF-8 byte to U+FFFD instead.
                     if let Value::Bytes(bytes) = &value {
-                        let text = match crate::charset::decode_bytes(charset.name, bytes) {
+                        let decoded = if introducer {
+                            crate::charset::decode_literal_bytes(charset.name, bytes)
+                        } else {
+                            crate::charset::decode_bytes(charset.name, bytes)
+                        };
+                        let text = match decoded {
                             Ok(text) => text,
                             Err(_) => {
                                 let message = format!(
@@ -10372,6 +10432,9 @@ where
                     expr_collation(&args[0], empty_expr_schema()).map(|collation| collation.charset)
                 });
             let value = eval_one(name, args, eval_arg)?;
+            if let Some(info) = prepared_parameter_collation(&args[0]) {
+                return Ok(Value::String(info.charset.to_owned()));
+            }
             Ok(Value::String(
                 if statically_binary || matches!(value, Value::Bytes(_)) {
                     "binary".to_string()
@@ -10412,6 +10475,9 @@ where
                 .and_then(|collation| crate::charset::resolve_collation_id(collation.collation_id))
                 .map(|collation| collation.name);
             let value = eval_one(name, args, eval_arg)?;
+            if let Some(info) = prepared_parameter_collation(&args[0]) {
+                return Ok(Value::String(info.name.to_owned()));
+            }
             Ok(Value::String(
                 if statically_binary || matches!(value, Value::Bytes(_)) {
                     "binary".to_string()
@@ -13683,6 +13749,7 @@ pub(crate) fn find_in_set_strings_equal(left: &str, right: &str, collation: Opti
         .and_then(crate::charset::resolve_collation_id)
         .unwrap_or_else(crate::charset::default_collation_info);
     info.pad_space = false;
+    info.pad_key = None;
     info.pad_attribute = "NO PAD";
     crate::charset::compare_strings_for_info(&info, left, right).is_eq()
 }
@@ -14143,7 +14210,7 @@ fn decode_introducer_operand(value: Value, operand: &Expr) -> Result<Value, Quer
             if !source.eq_ignore_ascii_case("binary") =>
         {
             let source = crate::charset::resolve_charset(source)?;
-            Ok(Value::String(crate::charset::decode_bytes(
+            Ok(Value::String(crate::charset::decode_literal_bytes(
                 source.name,
                 bytes,
             )?))
@@ -14232,7 +14299,7 @@ where
                 bytes = aligned;
             }
         }
-        crate::charset::decode_bytes(charset.name, &bytes).map_err(|_| {
+        crate::charset::decode_literal_bytes(charset.name, &bytes).map_err(|_| {
             crate::error::catalog::ER_INVALID_CHARACTER_STRING.error(format!(
                 "Invalid {} character string: '{}'",
                 charset.name,
@@ -21848,8 +21915,8 @@ fn empty_expr_schema() -> &'static TableSchema {
 // metadata only; conversion evaluation and error ordering stay in the visitor.
 #[derive(Default)]
 struct CollationValidationMemo {
-    collations: std::cell::RefCell<ahash::AHashMap<*const Expr, Option<ExprCollation>>>,
-    static_values: std::cell::RefCell<ahash::AHashMap<*const Expr, bool>>,
+    collations: Option<std::cell::RefCell<ahash::AHashMap<*const Expr, Option<ExprCollation>>>>,
+    static_values: Option<std::cell::RefCell<ahash::AHashMap<*const Expr, bool>>>,
 }
 
 pub(crate) fn expr_collation(expr: &Expr, table: &TableSchema) -> Option<ExprCollation> {
@@ -21869,16 +21936,18 @@ fn expr_collation_memo(
     };
     // Synthetic literals may reuse a stack address. Only cache compound
     // nodes of the immutable AST that can entail repeated subtree walks.
-    let Some(memo) = memo.filter(|_| matches!(expr, Expr::Function { .. } | Expr::Case { .. }))
+    let Some(cache) = memo
+        .and_then(|memo| memo.collations.as_ref())
+        .filter(|_| matches!(expr, Expr::Function { .. } | Expr::Case { .. }))
     else {
         return infer();
     };
     let key = std::ptr::from_ref(expr);
-    if let Some(value) = memo.collations.borrow().get(&key).copied() {
+    if let Some(value) = cache.borrow().get(&key).copied() {
         return value;
     }
     let value = infer();
-    memo.collations.borrow_mut().insert(key, value);
+    cache.borrow_mut().insert(key, value);
     value
 }
 
@@ -22475,6 +22544,49 @@ where
         ));
     }
     if let Some(target) = winner {
+        // A Unicode operand cannot be silently compared in a stronger legacy
+        // column's charset if its characters are not representable there.
+        // Validate fixed operands at bind time, never in a row comparison.
+        if memo.is_some()
+            && !is_unicode_charset(target.charset)
+            && target.charset != "binary"
+            && ["comparison", "like", "in", "between"]
+                .iter()
+                .any(|op| operation.eq_ignore_ascii_case(op))
+        {
+            for &(expr, candidate) in &collated {
+                if candidate.charset != target.charset
+                    && is_unicode_charset(candidate.charset)
+                    && candidate.coercibility > target.coercibility
+                    && !expr_has_ascii_repertoire(expr, table)
+                    && (expr_is_static_value_memo(expr, memo)
+                        || matches!(expr, Expr::Placeholder(index) if crate::engine::params::has_active_param(*index)))
+                {
+                    if let Ok(value) = eval_const(expr) {
+                        if let Some(text) = crate::types::value_str(&value) {
+                            if crate::charset::validate_text_for_charset(target.charset, text)
+                                .is_err()
+                            {
+                                let left =
+                                    crate::charset::resolve_collation_id(target.collation_id)
+                                        .unwrap();
+                                let right =
+                                    crate::charset::resolve_collation_id(candidate.collation_id)
+                                        .unwrap();
+                                let spec = match operands.clone().count() {
+                                    0..=2 => crate::error::catalog::ER_CANT_AGGREGATE_2COLLATIONS,
+                                    3 => crate::error::catalog::ER_CANT_AGGREGATE_3COLLATIONS,
+                                    _ => crate::error::catalog::ER_CANT_AGGREGATE_NCOLLATIONS,
+                                };
+                                return Err(spec.error(format!(
+                                    "Illegal mix of collations ({},{}) and ({},{}) for operation '{operation}'",
+                                    left.name, target.coercibility, right.name, candidate.coercibility)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if target.charset != "binary" && !is_unicode_charset(target.charset) {
             for &(expr, candidate) in &collated {
                 if candidate.charset != target.charset
@@ -23914,16 +24026,18 @@ fn expr_is_static_value_memo(expr: &Expr, memo: Option<&CollationValidationMemo>
             || expr_is_static_value_checked(expr, memo),
         )
     };
-    let Some(memo) = memo.filter(|_| !matches!(expr, Expr::Literal(_) | Expr::BoundValue(_)))
+    let Some(cache) = memo
+        .and_then(|memo| memo.static_values.as_ref())
+        .filter(|_| !matches!(expr, Expr::Literal(_) | Expr::BoundValue(_)))
     else {
         return inspect();
     };
     let key = std::ptr::from_ref(expr);
-    if let Some(value) = memo.static_values.borrow().get(&key).copied() {
+    if let Some(value) = cache.borrow().get(&key).copied() {
         return value;
     }
     let value = inspect();
-    memo.static_values.borrow_mut().insert(key, value);
+    cache.borrow_mut().insert(key, value);
     value
 }
 
@@ -26107,8 +26221,13 @@ pub(crate) fn validate_expr_collations(expr: &Expr, table: &TableSchema) -> Resu
         }
     })
     .is_err();
-    let memo = large.then(CollationValidationMemo::default);
-    visit(expr, table, memo.as_ref())
+    // Presence marks bind-time validation even for tiny expressions. Only
+    // large ASTs allocate caches; row evaluation passes no validation scope.
+    let memo = CollationValidationMemo {
+        collations: large.then(Default::default),
+        static_values: large.then(Default::default),
+    };
+    visit(expr, table, Some(&memo))
 }
 
 #[inline]

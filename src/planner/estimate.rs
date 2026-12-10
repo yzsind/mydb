@@ -1627,6 +1627,24 @@ pub(super) fn estimate_ordered_range_rows(
         }
     }
 
+    estimate_ordered_bound_rows(
+        table, column, stats, min, max, low, high, total_rows, compare,
+    )
+}
+
+/// Share the rank model with query-only canonical bounds. Their bytes need
+/// not decode to a scalar, but remain comparable with every sampled value.
+fn estimate_ordered_bound_rows<B: ?Sized>(
+    table: &TableSchema,
+    column: &str,
+    stats: &crate::storage::ColumnStats,
+    min: &Value,
+    max: &Value,
+    low: Option<(&B, bool)>,
+    high: Option<(&B, bool)>,
+    total_rows: f64,
+    compare: impl Fn(&Value, &B) -> std::cmp::Ordering,
+) -> f64 {
     let in_range = |value: &Value| {
         let above_low = low.is_none_or(|(bound, inclusive)| {
             let ord = compare(value, bound);
@@ -1640,8 +1658,8 @@ pub(super) fn estimate_ordered_range_rows(
     };
 
     if !in_range(min) && !in_range(max) {
-        if low.is_some_and(|(bound, _)| compare(bound, max).is_gt())
-            || high.is_some_and(|(bound, _)| compare(bound, min).is_lt())
+        if low.is_some_and(|(bound, _)| compare(max, bound).is_lt())
+            || high.is_some_and(|(bound, _)| compare(min, bound).is_gt())
         {
             return 0.0;
         }
@@ -1810,19 +1828,34 @@ pub(super) fn estimate_index_range_access_rows(
                 .columns
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(column))?;
-            let value = concrete_key_part_value(&bound.key.0[pos], &schema.data_type)?;
+            let part = &bound.key.0[pos];
+            let value = if matches!(part, KeyPart::CollationBound { .. }) {
+                None
+            } else {
+                Some(concrete_key_part_value(part, &schema.data_type)?)
+            };
             let prefix_rows = if pos == 0 {
                 total_rows
             } else {
                 estimate_index_lookup_rows(table, index, pos, false, total_rows)
             };
-            let fraction = estimate_range_rows_for_column(
-                table,
-                column,
-                None,
-                Some((BinaryOp::Lt, &value)),
-                total_rows,
-            ) / total_rows;
+            let fraction = if let Some(value) = &value {
+                estimate_range_rows_for_column(
+                    table,
+                    column,
+                    None,
+                    Some((BinaryOp::Lt, value)),
+                    total_rows,
+                )
+            } else {
+                estimate_collation_bound_range_rows(
+                    table,
+                    column,
+                    None,
+                    Some((part, false)),
+                    total_rows,
+                )?
+            } / total_rows;
             less += prefix_rows * fraction;
         }
         if inclusive {
@@ -1843,6 +1876,121 @@ pub(super) fn estimate_index_range_access_rows(
         .and_then(|b| cdf(b, !b.inclusive))
         .unwrap_or(0.0);
     (upper - lower).clamp(0.0, domain)
+}
+
+/// Cost a canonical collation interval in the histogram's own text domain.
+/// Do not turn an unrepresentable endpoint into an absent SQL predicate.
+fn estimate_collation_bound_range_rows(
+    table: &TableSchema,
+    column: &str,
+    low: Option<(&KeyPart, bool)>,
+    high: Option<(&KeyPart, bool)>,
+    total_rows: f64,
+) -> Option<f64> {
+    let normalized = normalize_expr_column(column);
+    let column = normalized.as_str();
+    let schema = table
+        .columns
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(column))?;
+    let id = crate::charset::resolve_collation(
+        schema
+            .collation
+            .as_deref()
+            .unwrap_or(crate::charset::DEFAULT_COLLATION),
+    )
+    .ok()?
+    .id;
+    if !low.iter().chain(high.iter()).all(|(part, _)| match part {
+        KeyPart::CollationBound { collation_id, .. }
+        | KeyPart::CollatedString { collation_id, .. } => *collation_id == id,
+        KeyPart::Null => true,
+        _ => false,
+    }) {
+        return None;
+    }
+    let compare = |value: &Value, bound: &KeyPart| {
+        use std::cmp::Ordering;
+        if matches!(bound, KeyPart::Null) {
+            return Ordering::Greater;
+        }
+        let text = crate::types::value_str(value).expect("validated text statistics");
+        match bound {
+            KeyPart::CollationBound { key, .. } => {
+                crate::charset::compare_string_to_order_key(id, text, key)
+            }
+            KeyPart::CollatedString { value, .. } => {
+                crate::charset::compare_strings_by_id(id, text, value)
+            }
+            _ => unreachable!("validated collation endpoint"),
+        }
+    };
+    if let Some(histogram) = table.stats.explicit_histograms.get(column) {
+        if histogram.collation_id != u64::from(id)
+            || !histogram.buckets.iter().all(|b| {
+                crate::types::value_str(&b.lower).is_some()
+                    && crate::types::value_str(&b.upper).is_some()
+            })
+        {
+            return None;
+        }
+        let cdf = |bound: &KeyPart, inclusive: bool| {
+            let mut previous = 0.0_f64;
+            for bucket in &histogram.buckets {
+                let lower = compare(&bucket.lower, bound);
+                let upper = compare(&bucket.upper, bound);
+                if lower.is_gt() {
+                    return previous;
+                }
+                if upper.is_lt() {
+                    previous = bucket.cumulative_frequency;
+                    continue;
+                }
+                let ndv = bucket.distinct_count.max(1) as f64;
+                let fraction = if lower.is_eq() && upper.is_eq() {
+                    u8::from(inclusive) as f64
+                } else if lower.is_eq() {
+                    if inclusive {
+                        1.0 / ndv
+                    } else {
+                        0.0
+                    }
+                } else if upper.is_eq() {
+                    if inclusive {
+                        1.0
+                    } else {
+                        1.0 - 1.0 / ndv
+                    }
+                } else {
+                    0.5
+                };
+                return previous + (bucket.cumulative_frequency - previous).max(0.0) * fraction;
+            }
+            previous
+        };
+        let lower = low.map_or(0.0, |(part, inclusive)| cdf(part, !inclusive));
+        let upper = high.map_or(
+            (1.0 - histogram.null_fraction).clamp(0.0, 1.0),
+            |(part, inclusive)| cdf(part, inclusive),
+        );
+        return Some(((upper - lower).max(0.0) * total_rows).clamp(0.0, total_rows));
+    }
+    let stats = table.stats.columns.get(column)?;
+    if non_null_rows(table, column, total_rows) == 0.0 {
+        return Some(0.0);
+    }
+    let (min, max) = (stats.min.as_ref()?, stats.max.as_ref()?);
+    if !std::iter::once(min)
+        .chain(std::iter::once(max))
+        .chain(stats.top_values.iter().map(|v| &v.value))
+        .chain(stats.histogram.iter().map(|b| &b.upper))
+        .all(|v| crate::types::value_str(v).is_some())
+    {
+        return None;
+    }
+    Some(estimate_ordered_bound_rows(
+        table, column, stats, min, max, low, high, total_rows, compare,
+    ))
 }
 
 pub(super) fn estimate_scalar_index_range_access_rows(
@@ -1871,6 +2019,32 @@ pub(super) fn estimate_scalar_index_range_access_rows(
     else {
         return default_range_rows(total_rows);
     };
+    let low_part = low
+        .as_ref()
+        .and_then(|b| b.key.0.get(range_pos).map(|p| (p, b.inclusive)));
+    let high_part = high
+        .as_ref()
+        .and_then(|b| b.key.0.get(range_pos).map(|p| (p, b.inclusive)));
+    if low_part
+        .iter()
+        .chain(high_part.iter())
+        .any(|(part, _)| matches!(part, KeyPart::CollationBound { .. }))
+    {
+        let range_rows = estimate_collation_bound_range_rows(
+            table,
+            range_column,
+            low_part,
+            high_part,
+            total_rows,
+        )
+        .unwrap_or_else(|| default_range_rows(total_rows));
+        if range_pos == 0 {
+            return range_rows;
+        }
+        let prefix_rows = estimate_index_lookup_rows(table, index, range_pos, false, total_rows);
+        return (prefix_rows * (range_rows / total_rows.max(1.0)).clamp(0.0, 1.0))
+            .clamp(0.0, total_rows);
+    }
     let low_value = low
         .as_ref()
         .and_then(|bound| bound.key.0.get(range_pos))

@@ -1099,10 +1099,34 @@ pub(crate) enum StringLengthKind {
 pub(crate) enum StringTransformKind {
     Lower,
     Upper,
+    LowerCharset(&'static crate::charset::CharsetInfo),
+    UpperCharset(&'static crate::charset::CharsetInfo),
     Ltrim,
     Rtrim,
     Trim,
     Reverse,
+}
+
+impl StringTransformKind {
+    pub(crate) fn with_collation(self, id: Option<u16>) -> Self {
+        let Some(info) = id
+            .and_then(crate::charset::resolve_collation_id)
+            .filter(|info| {
+                matches!(
+                    info.charset,
+                    "latin1" | "gbk" | "gb18030" | "ascii" | "binary"
+                )
+            })
+            .and_then(|info| crate::charset::resolve_charset(info.charset).ok())
+        else {
+            return self;
+        };
+        match self {
+            Self::Lower => Self::LowerCharset(info),
+            Self::Upper => Self::UpperCharset(info),
+            _ => self,
+        }
+    }
 }
 
 /// Shared exact-numeric batch IR. Both fused aggregate expressions and the
@@ -1486,7 +1510,13 @@ impl ExprProgram {
     }
 
     pub(crate) fn as_string_transform_column(&self) -> Option<(StringTransformKind, usize)> {
-        let ExprNode::Function { kernel, args, .. } = &self.root else {
+        let ExprNode::Function {
+            kernel,
+            args,
+            collation_id,
+            ..
+        } = &self.root
+        else {
             return None;
         };
         let [ExprNode::Column(index)] = args.as_slice() else {
@@ -1501,7 +1531,7 @@ impl ExprProgram {
             FunctionKernel::Reverse => StringTransformKind::Reverse,
             _ => return None,
         };
-        Some((kind, *index))
+        Some((kind.with_collation(*collation_id), *index))
     }
 
     pub(crate) fn as_xml_const_column(
@@ -3996,6 +4026,23 @@ fn like_plan_heap_bytes(plan: &LikePlan) -> usize {
         LikePlan::CiGeneral { compiled, raw, .. } => std::mem::size_of::<UnicodeLikePlan>()
             .saturating_add(compiled.heap_capacity_bytes())
             .saturating_add(raw.len()),
+    }
+}
+
+fn case_byte_parameter_source(node: &ExprNode) -> bool {
+    match node {
+        ExprNode::Placeholder(index) => {
+            crate::engine::params::user_parameter_active(*index)
+                && crate::engine::params::with_current_param(*index, |value| {
+                    matches!(value, Some(Value::Bytes(_)))
+                })
+        }
+        ExprNode::Function {
+            kernel: FunctionKernel::Lower | FunctionKernel::Upper,
+            args,
+            ..
+        } => args.first().is_some_and(case_byte_parameter_source),
+        _ => false,
     }
 }
 
@@ -6998,7 +7045,10 @@ fn compile_node_inner(expr: &Expr, schema: &InputSchema) -> Result<ExprNode, Com
                 }
                 _ => None,
             };
-            let collation_id = if name.eq_ignore_ascii_case("GREATEST") {
+            let collation_id = if crate::engine::expr::is_case_map_function(name) {
+                args.first()
+                    .and_then(|arg| input_expr_type(arg, schema).collation_id)
+            } else if name.eq_ignore_ascii_case("GREATEST") {
                 aggregate_input_collation(args, schema, "greatest")?
             } else if name.eq_ignore_ascii_case("LEAST") {
                 aggregate_input_collation(args, schema, "least")?
@@ -8982,11 +9032,17 @@ impl FunctionKernel {
             FunctionKernel::Lower => {
                 expect_len("LOWER", args, 1)?;
                 let value = args[0].eval(row, scratch)?;
+                if matches!(value, Value::Bytes(_)) && case_byte_parameter_source(&args[0]) {
+                    return crate::engine::expr::eval_prepared_byte_case_map(value, false);
+                }
                 crate::engine::expr::eval_case_map_value(value, false)
             }
             FunctionKernel::Upper => {
                 expect_len("UPPER", args, 1)?;
                 let value = args[0].eval(row, scratch)?;
+                if matches!(value, Value::Bytes(_)) && case_byte_parameter_source(&args[0]) {
+                    return crate::engine::expr::eval_prepared_byte_case_map(value, true);
+                }
                 crate::engine::expr::eval_case_map_value(value, true)
             }
             FunctionKernel::Ltrim | FunctionKernel::Rtrim => {
